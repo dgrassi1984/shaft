@@ -370,7 +370,7 @@ private struct GeneralPane: View {
             } header: {
                 Text("Threads")
             } footer: {
-                Text("Off, Close Thread ends it at once. It still writes up its journal, and the thread stays in Earlier chats.")
+                Text("Off, Close Thread ends it at once. It still writes up its journal, and the thread stays in the Archive.")
                     .foregroundStyle(Color.textSecondary)
             }
             .listRowBackground(Color.elevated)

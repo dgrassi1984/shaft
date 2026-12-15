@@ -34,10 +34,10 @@ class ThreadsAppTest(AppTest):
         got = self.get("/app/v1/threads/wisp")
         self.assertRegex(got.pop("threads_rev"), r"^[0-9a-f]{16}$")
         self.assertEqual(got, {"order": "updated", "threads": [
-            {"id": "web-b", "title": "Topic B", "created": app_api.stamp(self.b["created"]), "pinned": False, "movable": True,
+            {"id": "web-b", "title": "Topic B", "kind": "topic", "created": app_api.stamp(self.b["created"]), "pinned": False, "movable": True,
              "updated": app_api.stamp("2026-11-03T14:01:00"), "last": app_api.stamp("2026-11-03T14:01:00"), "line": "Answer B", "state": "replying",
              "waiting": "waiting for Topic A", "unread": True, "failed": False, "empty": False, "event": None},
-            {"id": "web-a", "title": "Topic A", "created": app_api.stamp(self.a["created"]), "pinned": False, "movable": True,
+            {"id": "web-a", "title": "Topic A", "kind": "topic", "created": app_api.stamp(self.a["created"]), "pinned": False, "movable": True,
              "updated": app_api.stamp("2026-11-03T14:00:00"), "last": app_api.stamp("2026-11-03T14:00:00"), "line": "Answer A", "state": "idle",
              "waiting": None, "unread": True, "failed": False, "empty": False, "event": None}],
             # From's state is its conversation's: idle before its first message (2026-11-11)
@@ -184,3 +184,64 @@ class ThreadsAppTest(AppTest):
         feed = self.get("/app/v1/chat/wisp")
         self.get("/app/v1/chat/wisp/seen", method="POST", data={"version": feed["version"]})
         self.assertEqual(set(web._read(web_seen.STORE)["operator"]["wisp"]), {"from"})
+
+    def test_threads_rows_report_kind_and_rev_changes_when_kind_changes(self):
+        from supervisor import event_threads, reminder_threads
+        self.chat([], cid="web-meet", title="Design review", created="2026-11-03T13:50:00")
+        self.chat([], cid="web-rem", title="⏰ Pay rent", created="2026-11-03T13:51:00")
+        with event_threads._locked("wisp") as st:
+            st["events"]["ev-1|"] = {"cid": "web-meet", "title": "Design review",
+                                     "start": "2026-11-03T15:00:00+00:00", "end": "2026-11-03T16:00:00+00:00",
+                                     "cancelled": False, "link": None}
+        with reminder_threads._locked("wisp") as entries:
+            entries["rem-1"] = {"cid": "web-rem", "title": "Pay rent", "opened": "2026-11-03T13:51:00+00:00",
+                                "fired": []}
+        got = self.get("/app/v1/threads/wisp")
+        rows = {c["id"]: c for c in got["threads"]}
+        self.assertEqual(rows["web-meet"]["kind"], "meeting")
+        self.assertIsNotNone(rows["web-meet"]["event"])
+        self.assertEqual(rows["web-rem"]["kind"], "reminder")
+        self.assertIsNone(rows["web-rem"]["event"])
+        self.assertEqual(rows["web-a"]["kind"], "topic")
+        self.assertNotIn("kind", got["from"])
+        rev_before = got["threads_rev"]
+        with reminder_threads._locked("wisp") as entries:
+            entries["rem-2"] = {"cid": "web-a", "title": "Topic A", "opened": "2026-11-03T14:00:00+00:00", "fired": []}
+        after = self.get("/app/v1/threads/wisp")
+        self.assertEqual(next(c for c in after["threads"] if c["id"] == "web-a")["kind"], "reminder")
+        self.assertNotEqual(after["threads_rev"], rev_before)
+
+    def test_earlier_chats_report_title_kind_and_updated_for_all_kinds(self):
+        from supervisor import event_threads, reminder_threads
+        self.chat([turn("user", "2026-11-02T10:05:00", "notes", shown="Agenda notes")],
+                  cid="web-meetend", title="Q4 sync", state="ended",
+                  created="2026-11-02T10:00:00", ended="2026-11-02T12:00:00")
+        self.chat([turn("user", "2026-11-02T11:02:00", "done", shown="Done")],
+                  cid="web-remend", title="⏰ Renew pass", state="ended",
+                  created="2026-11-02T11:00:00", ended="2026-11-02T23:00:00")
+        self.chat([turn("user", "2026-11-02T13:00:00", "Check totals", shown="Check totals"),
+                   turn("assistant", "2026-11-02T13:15:00", "All matched.")],
+                  cid="web-topend", state="ended",
+                  created="2026-11-02T12:55:00", ended="2026-11-02T14:00:00")
+        with event_threads._locked("wisp") as st:
+            st["events"]["ev-end|"] = {"cid": "web-meetend", "title": "Q4 sync", "closed": True,
+                                       "start": "2026-11-02T10:00:00+00:00", "end": "2026-11-02T11:00:00+00:00"}
+        with reminder_threads._locked("wisp") as entries:
+            entries["rem-end"] = {"cid": "web-remend", "title": "Renew pass", "closed": "2026-11-02T23:00:00+00:00",
+                                  "opened": "2026-11-02T11:00:00+00:00", "fired": []}
+        rows = {c["id"]: c for c in self.get("/app/v1/chats/wisp")["chats"]}
+        self.assertEqual(rows["web-meetend"], {
+            "id": "web-meetend", "title": "Q4 sync", "kind": "meeting",
+            "created": app_api.stamp("2026-11-02T10:00:00"), "ended": app_api.stamp("2026-11-02T12:00:00"),
+            "updated": app_api.stamp("2026-11-02T10:05:00"), "excerpt": "Agenda notes", "messages": 1,
+        })
+        self.assertEqual(rows["web-remend"], {
+            "id": "web-remend", "title": "⏰ Renew pass", "kind": "reminder",
+            "created": app_api.stamp("2026-11-02T11:00:00"), "ended": app_api.stamp("2026-11-02T23:00:00"),
+            "updated": app_api.stamp("2026-11-02T11:02:00"), "excerpt": "Done", "messages": 1,
+        })
+        self.assertEqual(rows["web-topend"], {
+            "id": "web-topend", "title": "Check totals", "kind": "topic",
+            "created": app_api.stamp("2026-11-02T12:55:00"), "ended": app_api.stamp("2026-11-02T14:00:00"),
+            "updated": app_api.stamp("2026-11-02T13:15:00"), "excerpt": "Check totals", "messages": 1,
+        })

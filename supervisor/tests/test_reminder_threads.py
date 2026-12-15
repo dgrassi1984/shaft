@@ -382,3 +382,101 @@ class ReminderThreadsTest(unittest.TestCase):
                 reminders.finish(rid, "done", by="operator")
         reminder_threads.run_pass(DUE + timedelta(hours=reminder_threads.KEEP_H + 1))
         self.assertEqual(len(web_chat.threads(NAME)), 3)
+
+    def _open_at(self, at):
+        self.clock.return_value = at - timedelta(minutes=1)
+        local = at.astimezone().replace(tzinfo=None)
+        with mock.patch.object(web_chat, "_now", return_value=local.isoformat(timespec="seconds")), \
+                mock.patch.object(messages, "datetime", wraps=datetime) as msg_clock:
+            msg_clock.now.return_value = local
+            row = reminders.create(NAME, "Check the slides", at.isoformat(), by="operator", body="Read the draft.")
+            self.fire_and_pass(at)
+            return row["id"], reminders.get(row["id"])["thread_id"]
+
+    def test_thread_ids_returns_open_and_closed_and_caches_unchanged_file(self):
+        self.assertEqual(reminder_threads.thread_ids(NAME), set())
+        self.assertEqual(reminder_threads.thread_ids("../bad"), set())
+        rid1, cid1 = self.opened()
+        self.clock.return_value = NOW
+        rid2, cid2 = self.opened()
+        reminders.finish(rid1, "done", by="operator")
+        reminder_threads.run_pass(DUE + timedelta(hours=reminder_threads.KEEP_H))
+        self.assertEqual(web_chat.load(cid1)["state"], "ended")
+        self.assertEqual(web_chat.load(cid2)["state"], "idle")
+        self.assertEqual(reminder_threads.thread_ids(NAME), {cid1, cid2})
+        with mock.patch.object(reminder_threads, "_read", side_effect=AssertionError("should not reparse unchanged file")):
+            self.assertEqual(reminder_threads.thread_ids(NAME), {cid1, cid2})
+        self.clock.return_value = NOW
+        _, cid3 = self.opened()
+        self.assertEqual(reminder_threads.thread_ids(NAME), {cid1, cid2, cid3})
+
+    def test_tidy_closes_touched_reminder_thread_after_quiet_keep_hours_and_not_before(self):
+        keep = timedelta(hours=reminder_threads.KEEP_H)
+
+        # Turn written after finish: must wait KEEP_H after last activity, not just finished + KEEP_H.
+        rid, cid = self._open_at(DUE)
+        self.clock.return_value = DUE
+        reminders.finish(rid, "done", by="operator")
+        turn_at = DUE + timedelta(hours=4)
+        chat = web_chat.load(cid)
+        chat["turns"] = [{"role": "user", "content": "Follow up",
+                          "ts": turn_at.astimezone().replace(tzinfo=None).isoformat(timespec="seconds")}]
+        web_chat.save(chat)
+        reminder_threads.run_pass(DUE + keep)
+        self.assertEqual(web_chat.load(cid)["state"], "idle")
+        reminder_threads.run_pass(turn_at + keep - timedelta(seconds=1))
+        self.assertEqual(web_chat.load(cid)["state"], "idle")
+        reminder_threads.run_pass(turn_at + keep)
+        self.assertEqual(web_chat.load(cid)["state"], "ended")
+
+        # Turn written before finish: must wait finished + KEEP_H as well as quiet KEEP_H.
+        rid2, cid2 = self._open_at(DUE)
+        chat2 = web_chat.load(cid2)
+        chat2["turns"] = [{"role": "user", "content": "Early note",
+                           "ts": DUE.astimezone().replace(tzinfo=None).isoformat(timespec="seconds")}]
+        web_chat.save(chat2)
+        finish_at = DUE + timedelta(hours=5)
+        self.clock.return_value = finish_at
+        reminders.finish(rid2, "done", by="operator")
+        reminder_threads.run_pass(DUE + keep)
+        self.assertEqual(web_chat.load(cid2)["state"], "idle")
+        reminder_threads.run_pass(finish_at + keep - timedelta(seconds=1))
+        self.assertEqual(web_chat.load(cid2)["state"], "idle")
+        reminder_threads.run_pass(finish_at + keep)
+        self.assertEqual(web_chat.load(cid2)["state"], "ended")
+
+        # Operator unsettled background note (no turns): also closes after quiet KEEP_H.
+        rid3, cid3 = self._open_at(DUE)
+        note_at = DUE + timedelta(hours=2)
+        note_local = note_at.astimezone().replace(tzinfo=None)
+        with mock.patch.object(messages, "datetime", wraps=datetime) as msg_clock:
+            msg_clock.now.return_value = note_local
+            messages.deliver_background(NAME, "My note", shown="My note", thread=(cid3, "Check the slides"))
+        self.clock.return_value = DUE
+        reminders.finish(rid3, "done", by="operator")
+        reminder_threads.run_pass(note_at + keep - timedelta(seconds=1))
+        self.assertEqual(web_chat.load(cid3)["state"], "idle")
+        reminder_threads.run_pass(note_at + keep)
+        self.assertEqual(web_chat.load(cid3)["state"], "ended")
+
+    def test_tidy_never_closes_pinned_replying_or_queued_touched_reminder_threads(self):
+        cids = []
+        for guard in ("pin", "replying", "queued"):
+            rid, cid = self._open_at(DUE)
+            chat = web_chat.load(cid)
+            chat["turns"] = [{"role": "user", "content": "Notes",
+                              "ts": DUE.astimezone().replace(tzinfo=None).isoformat(timespec="seconds")}]
+            if guard == "replying":
+                chat["state"] = "replying"
+            elif guard == "queued":
+                chat["queued"] = [{"role": "user", "content": "Still waiting"}]
+            web_chat.save(chat)
+            if guard == "pin":
+                order.set_thread_pin(NAME, cid, True)
+            self.clock.return_value = DUE
+            reminders.finish(rid, "done", by="operator")
+            cids.append((guard, cid))
+        reminder_threads.run_pass(DUE + timedelta(days=5))
+        for guard, cid in cids:
+            with self.subTest(guard=guard):
+                self.assertNotEqual(web_chat.load(cid)["state"], "ended")

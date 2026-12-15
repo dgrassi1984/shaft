@@ -208,8 +208,9 @@ struct RatingSheet: View {
     }
 }
 
-/// Earlier chats (§5): every ended chat, newest first, each with its date, first line and how many messages. One opens
-/// read-only.
+/// The Archive (§5): every closed thread, newest first, each with its kind, title, date and how many messages; a search
+/// field finds one by its title or first line. One opens read-only. Threads land here when the operator closes them and
+/// on their own: a reminder's once it is done, a meeting's a week after it went quiet (2026-12-15).
 struct EarlierChatsSheet: View {
     let instance: String
     /// Opens the chosen chat by its id.
@@ -218,28 +219,27 @@ struct EarlierChatsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var chats: [ChatSummary]?
     @State private var error: String?
+    @State private var query = ""
+
+    private var shown: [ChatSummary] {
+        (chats ?? []).filter { ThreadSearch.matches(query, $0.shownTitle, $0.excerpt) }
+    }
 
     var body: some View {
         NavigationStack {
             Group {
                 if let chats {
                     if chats.isEmpty {
-                        MarkMessage("No earlier chats", message: Text("Ended chats with \(instance) show here."))
+                        MarkMessage("Nothing archived", message: Text("Closed threads with \(instance) show here."))
+                    } else if shown.isEmpty {
+                        MarkMessage("No match", message: Text("No archived thread with \(instance) matches \u{201C}\(query)\u{201D}."))
                     } else {
-                        List(chats) { chat in
+                        List(shown) { chat in
                             Button {
                                 dismiss()
                                 open(chat.id)
                             } label: {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(chat.excerpt.isEmpty ? String(localized: "(no message)") : chat.excerpt)
-                                        .lineLimit(2)
-                                        .foregroundStyle(Color.textPrimary)
-                                    Text("\(Stamp.short(chat.created)) · \(chat.messages == 1 ? String(localized: "1 message") : String(localized: "\(chat.messages) messages"))")
-                                        .font(Design.Text.metadata)
-                                        .foregroundStyle(Color.textSecondary)
-                                }
-                                .frame(minHeight: 44)
+                                ArchivedChatRow(chat: chat)
                             }
                             .tint(Color.textPrimary)
                             .listRowBackground(Color.clear)
@@ -249,12 +249,13 @@ struct EarlierChatsSheet: View {
                         .scrollContentBackground(.hidden)
                     }
                 } else if let error {
-                    MarkMessage("Could not load the earlier chats", message: Text(error))
+                    MarkMessage("Could not load the archive", message: Text(error))
                 } else {
                     ProgressView()
                 }
             }
-            .navigationTitle("Earlier chats")
+            .searchable(text: $query, prompt: "Search the archive")
+            .navigationTitle("Archive")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -273,5 +274,49 @@ struct EarlierChatsSheet: View {
         .sheetFrame()
         .presentationDetents([.medium, .large])
         .presentationBackground(Color.canvas)       // nothing of the chat behind it shows through
+    }
+}
+
+/// An archived thread's row: its kind's mark, its title (its first line from a server before titles), when it was
+/// closed and how many messages it holds.
+struct ArchivedChatRow: View {
+    let chat: ChatSummary
+    /// The instance's name, in search results that list several instances.
+    var instance: String? = nil
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            // A reminder's title carries its own ⏰.
+            Image(systemName: chat.kind.symbol).font(.system(size: 11)).foregroundStyle(Color.textSecondary)
+                .frame(width: 14).accessibilityHidden(true)
+                .opacity(chat.shownTitle.hasPrefix("⏰") ? 0 : 1)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(chat.shownTitle.isEmpty ? String(localized: "(no message)") : chat.shownTitle)
+                    .lineLimit(2)
+                    .foregroundStyle(Color.textPrimary)
+                Text(details)
+                    .font(Design.Text.metadata)
+                    .foregroundStyle(Color.textSecondary)
+            }
+        }
+        .frame(minHeight: 44, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var details: String {
+        let count = chat.messages == 1 ? String(localized: "1 message") : String(localized: "\(chat.messages) messages")
+        let closed = String(localized: "closed \(Stamp.short(chat.ended))")
+        return [instance, closed, count].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+extension ThreadKind {
+    /// Its mark in the sidebar and the Archive.
+    var symbol: String {
+        switch self {
+        case .topic: "bubble.left"
+        case .meeting: "calendar"
+        case .reminder: "alarm"
+        }
     }
 }

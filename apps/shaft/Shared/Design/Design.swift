@@ -419,6 +419,11 @@ enum SidebarRowLabels {
         return parts.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
+    static func group(_ group: ThreadGroup, count: Int, folded: Bool) -> String {
+        let threads = count == 1 ? String(localized: "1 thread") : String(localized: "\(count) threads")
+        return "\(group.title), \(threads), \(folded ? String(localized: "folded") : String(localized: "open"))"
+    }
+
     static func thread(_ thread: ThreadRow) -> String {
         let status: String
         if let waiting = thread.waiting, !waiting.isEmpty { status = "waiting: \(waiting)" }

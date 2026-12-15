@@ -340,11 +340,7 @@ struct NavigationStoreRegressionTests {
         #expect(list.move("a", by: -1) == nil)                         // already on top of the movable ones
         #expect(list.move("c", by: 1) == nil)
         #expect(list.move("p", by: 1) == nil)                          // a pinned row is not moved by hand
-        #expect(list.drop(from: 3, to: 0) == .init(id: "c", after: nil))   // dropped above the pin: top of the others
-        #expect(list.drop(from: 3, to: 2) == .init(id: "c", after: "a"))
-        #expect(list.drop(from: 1, to: 4) == .init(id: "a", after: "c"))
-        #expect(list.drop(from: 1, to: 1) == nil)
-        #expect(list.drop(from: 0, to: 3) == nil)
+        // Drags go through ThreadGroups.drop (within one group): ThreadGroupsTests.
     }
 
     @Test func aHandMoveShowsAtOnceAndAsksTheServer() async throws {

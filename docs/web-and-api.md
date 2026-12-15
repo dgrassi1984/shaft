@@ -1063,8 +1063,15 @@ set by `SHAFT_APP_API_FIXTURES`.
   or enter a new path on the server Mac. SHAFT uses the grant's returned label and holds Send while sharing.
   On iPhone and iPad, **+** → **Take Photo** opens the camera and attaches the photo to the draft as a JPEG. The
   first time, iOS asks for camera access; if it is off, SHAFT offers to open Settings.
+  In the apps' sidebar an instance's threads come in groups, each under a header that folds it (on this device):
+  **Pinned**, **Topics**, **Meetings** (calendar events' threads), **Reminders**, and **Older**, the topics quiet for
+  two weeks and neither unread nor replying, folded until opened. Headers show only when there is more than one group;
+  moves (drag, Move Up/Down/to Top) stay within a group. Each instance ends with an **Archive** row: its closed threads,
+  searchable, read-only. **Search threads** at the top of the sidebar finds open threads by title or last line across
+  instances, and archived ones by title or first line. Reminder threads archive themselves once done and quiet, meeting
+  threads a week after they went quiet ([app-api.md §3.1](app-api.md)).
   The menu bar has New Message (⌘N), New Chat (⇧⌘N), Stop (⌘.), End (⇧⌘E),
-  Queue after reply (⌘↩), Next cycle, Documents (⌥⌘D), Earlier chats (⇧⌘Y), Next/Previous chat (⌥↓/⌥↑) and Reload
+  Queue after reply (⌘↩), Next cycle, Documents (⌥⌘D), Archive (⇧⌘Y), Next/Previous chat (⌥↓/⌥↑) and Reload
   (⌘R). In Settings (⌘,), **Server** has the service controls and **This device** has Unpair. **Appearance**
   stores theme, text size, typeface and message spacing on this device. iPad and Mac also offer reading width. The chat long-polls and is marked seen while the window
   shows it, in front or beside another app's window; the Dock icon carries the server's badge; a notification click

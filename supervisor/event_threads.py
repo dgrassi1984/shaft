@@ -12,8 +12,9 @@ and answers there with send_message(conversation=<thread id>), as it answers any
 The event stays in step: moved, the row shows its new time and the instance is told in the thread; cancelled,
 declined or left with nobody else, the row says so and the instance is told. The sidebar lists the upcoming event
 threads right after the pinned ones, by start time (order.threads). KEEP_H hours after an event ends, its thread is
-closed when the operator never wrote in it and did not pin it; one they wrote in stays a thread like any other. A
-thread the operator closed is never opened again for that event.
+closed when the operator never wrote in it and did not pin it; one they wrote in closes once the event is over and the
+thread has been quiet for ARCHIVE_DAYS days (never while pinned, replying or holding queued messages). A thread the
+operator closed is never opened again for that event.
 
 When Listen names a recording after an event (listen_worker.calendar_event), the meeting keeps the event's key; once
 it is ready (watch.meeting_ready), an instance that holds that event's open thread and the meeting's grant is asked
@@ -45,6 +46,9 @@ AHEAD_H = knob("SHAFT_EVENT_THREADS_AHEAD_H", "24", positive_int,
 KEEP_H = knob("SHAFT_EVENT_THREADS_KEEP_H", "12", positive_int,
               "hours after an event ends that its thread closes, when the operator never wrote in it nor pinned it",
               group="Inbox and benchmarks", services=("web",))[0]
+ARCHIVE_DAYS = knob("SHAFT_EVENT_THREADS_ARCHIVE_DAYS", "7", positive_int,
+                    "quiet days after an event ends before a meeting thread the operator wrote in closes (unless pinned)",
+                    group="Inbox and benchmarks", services=("web",))[0]
 FORGET_DAYS = 30                       # an entry is dropped this long after its event ended (its thread stays)
 SKIPPED_TYPES = {"focusTime", "outOfOffice", "workingLocation", "birthday", "fromGmail"}
 
@@ -353,9 +357,20 @@ def _gone(name: str, entry: dict, now: datetime) -> None:
     _follow(name, entry, fresh, _alive(ev, acct.address) if entry.get("manual") else relevant(ev, acct.address))
 
 
+def _parse_ts(raw: str | None) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.astimezone()
+
+
 def _tidy(name: str, entry: dict, now: datetime) -> None:
-    """Close the thread KEEP_H after its event when the operator never wrote in it nor pinned it; note one they
-    closed, so it is never opened again."""
+    """Close an unpinned, idle thread with no queued messages: KEEP_H after its event when untouched, or once the event
+    is over and the thread has been quiet for ARCHIVE_DAYS days when written in. Note one already closed, so it is
+    never opened again."""
     from . import order, web_chat
     if entry.get("closed") or not entry.get("cid"):
         return
@@ -363,18 +378,27 @@ def _tidy(name: str, entry: dict, now: datetime) -> None:
     if not chat or chat.get("state") == "ended":
         entry["closed"] = True
         return
-    if _over(entry) + timedelta(hours=KEEP_H) > now:
+    if _over(entry) > now:
         return
-    if (chat.get("turns") or chat.get("queued") or chat.get("state") != "idle" or _noted_in(name, entry["cid"])
-            or entry["cid"] in order.pinned_threads(name)):
+    if chat.get("queued") or chat.get("state") != "idle" or entry["cid"] in order.pinned_threads(name):
         return
+    touched = bool(chat.get("turns") or _noted_in(name, entry["cid"]))
+    if touched:
+        last = _parse_ts(web_chat.updated(name, chat))
+        if last is None or last + timedelta(days=ARCHIVE_DAYS) > now:
+            return
+        why = f"quiet for {ARCHIVE_DAYS} d after the event"
+    else:
+        if _over(entry) + timedelta(hours=KEEP_H) > now:
+            return
+        why = f"{KEEP_H} h after the event"
     try:
         web_chat.end(entry["cid"])
     except web_chat.Refused as e:
         log(f"event threads: {name}: {entry['cid']} not closed: {e}")
         return
     entry["closed"] = True
-    log(f"event threads: {name}: closed {entry['cid']} («{entry['title']}»), {KEEP_H} h after the event")
+    log(f"event threads: {name}: closed {entry['cid']} («{entry['title']}»), {why}")
 
 
 def _noted_in(name: str, cid: str) -> bool:
@@ -560,12 +584,12 @@ def _entries(name: str) -> dict:
         path = _path(name)
     except ValueError:
         return {}
-    stamp = core.file_stamp(path)
+    key_stamp = (str(path), core.file_stamp(path))
     hit = _cache.get(name)
-    if hit and hit[0] == stamp:
+    if hit and hit[0] == key_stamp:
         return hit[1]
     out = _read(path)["events"]
-    _cache[name] = (stamp, out)
+    _cache[name] = (key_stamp, out)
     return out
 
 
@@ -574,6 +598,11 @@ def index(name: str) -> dict[str, dict]:
     return {e["cid"]: {"start": e["start"], "end": e["end"], "cancelled": bool(e.get("cancelled")),
                       "link": e.get("link") or None}
             for e in _entries(name).values() if e.get("cid") and not e.get("closed")}
+
+
+def thread_ids(name: str) -> set[str]:
+    """Every thread id recorded for `name`'s calendar events (open or closed), cached by state file stamp."""
+    return {e["cid"] for e in _entries(name).values() if isinstance(e.get("cid"), str) and e["cid"]}
 
 
 def _without_writers(name: str, ids: set[str], chats: list[dict]) -> set[str]:

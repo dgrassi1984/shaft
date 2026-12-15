@@ -1,4 +1,5 @@
-"""Open reminder threads in the web process and push if the instance has not replied in time."""
+"""Open reminder threads in the web process, push if the instance has not replied in time, and close finished unpinned
+threads KEEP_H hours after the reminder finishes or goes missing (and after KEEP_H quiet hours when written in)."""
 from __future__ import annotations
 
 import fcntl
@@ -11,7 +12,7 @@ from pathlib import Path
 
 from . import core, reminders
 from .core import knob, positive_int
-from .event_threads import _noted_in, _save
+from .event_threads import _noted_in, _parse_ts, _save
 
 EVERY_S = knob("SHAFT_REMINDER_THREADS_EVERY_S", "30", positive_int,
                "seconds between two passes that open threads for due reminders",
@@ -20,7 +21,7 @@ GRACE_S = knob("SHAFT_REMINDER_THREADS_GRACE_S", "600", positive_int,
                "seconds an instance has to notify the operator after receiving a reminder in its thread",
                group="Inbox and benchmarks", services=("web",))[0]
 KEEP_H = knob("SHAFT_REMINDER_THREADS_KEEP_H", "12", positive_int,
-              "hours after a reminder finishes or goes missing before an untouched, unpinned thread closes",
+              "hours after a reminder finishes or goes missing (and quiet hours when written in) before an unpinned thread closes",
               group="Inbox and benchmarks", services=("web",))[0]
 FORGET_AFTER = timedelta(days=30)
 
@@ -134,6 +135,8 @@ def _notify(name: str, entry: dict, row: dict, now: datetime, history: list[dict
 
 
 def _tidy(name: str, entry: dict, row: dict | None, now: datetime) -> None:
+    """Close a finished or missing reminder's unpinned, idle thread with no queued messages once KEEP_H hours have
+    passed since it finished (and, when written in, since the thread last moved)."""
     from . import order, web_chat
 
     if entry.get("closed"):
@@ -152,16 +155,21 @@ def _tidy(name: str, entry: dict, row: dict | None, now: datetime) -> None:
             finished = row.get("completed_at") if row["status"] not in reminders.ACTIVE else None
         if not finished or datetime.fromisoformat(finished) + timedelta(hours=KEEP_H) > now:
             return
-        if (chat.get("turns") or chat.get("queued") or chat.get("state") != "idle"
-                or cid in order.pinned_threads(name) or _noted_in(name, cid)):
+        if chat.get("queued") or chat.get("state") != "idle" or cid in order.pinned_threads(name):
             return
+        touched = bool(chat.get("turns") or _noted_in(name, cid))
+        if touched:
+            last = _parse_ts(web_chat.updated(name, chat))
+            if last is None or last + timedelta(hours=KEEP_H) > now:
+                return
         try:
             web_chat.end(cid)
         except web_chat.Refused as e:
             core.log(f"reminder threads: {name}: {cid} not closed: {e}")
             return
         entry["closed"] = now.isoformat()
-        core.log(f"reminder threads: {name}: closed {cid} («{entry['title']}»)")
+        why = f", quiet for {KEEP_H} h" if touched else ""
+        core.log(f"reminder threads: {name}: closed {cid} («{entry['title']}»){why}")
 
 
 def run_pass(now: datetime | None = None) -> None:
@@ -231,6 +239,26 @@ def _chat_open(cid: str, stamp: tuple) -> bool:
 
     chat = web_chat.load(cid)
     return bool(chat and chat.get("state") != "ended")
+
+
+@lru_cache(maxsize=256)
+def _all_cids(path: Path, stamp: tuple) -> frozenset[str]:
+    try:
+        items = _read(path).get("reminders")
+        if not isinstance(items, dict):
+            return frozenset()
+        return frozenset(e["cid"] for e in items.values() if isinstance(e, dict) and isinstance(e.get("cid"), str) and e["cid"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return frozenset()
+
+
+def thread_ids(name: str) -> set[str]:
+    """Every thread id ever recorded for `name`'s reminders (open or closed), cached by state file stamp."""
+    if not name or not core.NAME_RE.fullmatch(name):
+        return set()
+    path = _path(name)
+    stamp = core.file_stamp(path)
+    return set(_all_cids(path, stamp)) if stamp else set()
 
 
 def thread_id(name: str | None, rid: str) -> str | None:

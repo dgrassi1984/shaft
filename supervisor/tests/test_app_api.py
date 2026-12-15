@@ -873,7 +873,9 @@ class FeedTest(AppTest):
                   state="ended", cid="web-77ab02c4e9d15f30", created="2026-11-02T21:40:03", ended="2026-11-02T22:12:44")
         self.chat([turn("user", "2026-11-03T13:58:40", "now", shown="now")])
         got = self.get("/app/v1/chats/wisp")["chats"]
-        self.assertEqual(got, [{"id": "web-77ab02c4e9d15f30", "created": got[0]["created"], "ended": got[0]["ended"],
+        self.assertEqual(got, [{"id": "web-77ab02c4e9d15f30", "title": "What did October look like?", "kind": "topic",
+                                "created": got[0]["created"], "ended": got[0]["ended"],
+                                "updated": app_api.stamp("2026-11-02T21:40:03"),
                                 "excerpt": "What did October look like?", "messages": 1}])
 
 

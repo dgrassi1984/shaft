@@ -392,6 +392,38 @@ enum SidebarDisclosure {
     }
 }
 
+/// Which thread groups (ThreadGroups) the operator folded, per instance, on this device: Older starts folded, the others
+/// open.
+enum ThreadGroupFolding {
+    static let key = "chat.foldedThreadGroups"
+    static func values(_ raw: String) -> [String: Bool] { SidebarDisclosure.values(raw) }
+    static func folded(_ name: String, _ group: ThreadGroup, raw: String? = nil) -> Bool {
+        values(raw ?? UserDefaults.standard.string(forKey: key) ?? "")["\(name)/\(group.rawValue)"] ?? group.foldedByDefault
+    }
+    static func set(_ name: String, _ group: ThreadGroup, folded: Bool) {
+        var values = values(UserDefaults.standard.string(forKey: key) ?? "")
+        values["\(name)/\(group.rawValue)"] = folded
+        if let data = try? JSONEncoder().encode(values), let raw = String(data: data, encoding: .utf8) {
+            UserDefaults.standard.set(raw, forKey: key)
+        }
+    }
+
+    /// The threads in the order the sidebar shows them: by group, a folded group's left out (its headers are shown
+    /// only when there is more than one group). What the Mac's Next/Previous Chat walks.
+    static func visible(_ name: String, _ threads: [ThreadRow], raw: String? = nil) -> [ThreadRow] {
+        let groups = ThreadGroups(threads)
+        return groups.sections.flatMap { section in
+            groups.showsHeaders && folded(name, section.group, raw: raw) ? [] : section.threads
+        }
+    }
+}
+
+/// The instance whose Archive sheet is open from the sidebar.
+private struct ArchiveSheet: Identifiable {
+    let instance: String
+    var id: String { instance }
+}
+
 struct InstancesList: View {
     var switcher = false
     @Binding var selection: ChatSelection?
@@ -413,11 +445,18 @@ struct InstancesList: View {
     var meetingsWindow: (() -> Void)? = nil
     /// Show a pinned artifact in its instance's chat (§10.9); nil: no Pinned section.
     var openArtifact: ((SidebarPin) -> Void)? = nil
+    /// Open a closed thread read-only (the Archive row's sheet, archived search results); nil: no Archive row.
+    var openArchived: ((ArchivedRoute) -> Void)? = nil
     var sidebarVisible = true
     @Environment(InstancesStore.self) private var store
     @Environment(ContactsStore.self) private var contactsStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(SidebarDisclosure.key) private var expanded = ""
+    @AppStorage(ThreadGroupFolding.key) private var foldedRaw = ""
+    /// The sidebar's search: thread titles and last lines of every instance, and its archived threads.
+    @State private var query = ""
+    @State private var archived: [String: [ChatSummary]] = [:]
+    @State private var archiveSheet: ArchiveSheet?
     @State private var closing: ChatSelection?
     @State private var renaming: ChatSelection?
     @State private var newTitle = ""
@@ -432,6 +471,93 @@ struct InstancesList: View {
 
     var body: some View {
         List(selection: $selection) {
+            if searching {
+                searchResults
+            } else {
+                browseRows
+            }
+        }
+        .tint(Color.brand)
+        #if os(iOS)
+        .searchable(text: $query, prompt: "Search threads")
+        #else
+        .searchable(text: $query, placement: .sidebar, prompt: "Search threads")
+        #endif
+        .task(id: searching) { if searching { await loadArchived() } }
+        .sheet(item: $archiveSheet) { sheet in
+            EarlierChatsSheet(instance: sheet.instance) { cid in
+                openArchived?(ArchivedRoute(instance: sheet.instance, cid: cid))
+            }
+        }
+        #if os(iOS)
+        .scrollContentBackground(.hidden)
+        .listSectionSpacing(0)
+        .background(Color.elevated)
+        #else
+        .listStyle(.sidebar)
+        .environment(\.defaultMinListRowHeight, 28)
+        .background(QuietListSelection())
+        #endif
+        .overlay { if !store.loaded && store.error == nil { ProgressView() } }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                HeartbeatFooter(sidebarVisible: sidebarVisible)
+                WhatsNewFooter { whatsNew = true }
+            }
+        }
+        .sheet(isPresented: $whatsNew) {
+            WhatsNewSheet(store: store)
+                #if os(macOS)
+                .environment(\.serverUpdater, serverUpdater)
+                .environment(\.serverRestartFallback, serverRestartFallback)
+                #endif
+        }
+        .refreshable {
+            await store.refresh()
+            await store.refreshMovedThreads(all: true)
+            await contactsStore.refresh()
+        }
+        .onChange(of: selection) { _, chosen in
+            if chosen != nil { TransitionClock.beginIfIdle("open chat") }
+            if let chosen { SidebarDisclosure.set(chosen.instance, expanded: true) }
+            if let chosen, case .thread(let id) = chosen.ref, let threads = store.threads(chosen.instance)?.threads,
+               let group = ThreadGroups(threads).section(of: id),
+               ThreadGroupFolding.folded(chosen.instance, group, raw: foldedRaw) {
+                ThreadGroupFolding.set(chosen.instance, group, folded: false)     // a thread chosen elsewhere shows
+            }
+        }
+        .navigationTitle(title)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button(action: settings) { Image(systemName: "gearshape") }.accessibilityLabel("Settings")
+            }
+        }
+        .confirmationDialog(closeTitle, isPresented: Binding(get: { closing != nil }, set: { if !$0 { closing = nil } }),
+                            titleVisibility: .visible) {
+            Button("End it", role: .destructive) {
+                if let closing { end(closing) }
+                closing = nil
+            }
+            Button("Cancel", role: .cancel) { closing = nil }
+        } message: {
+            Text("It writes up its journal. Its other threads stay open.")
+        }
+        .alert("Rename the thread", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Title", text: $newTitle)
+            Button("Rename") {
+                if let renaming, let ref = renaming.ref {
+                    Task { await store.chat(renaming.instance, ref).rename(newTitle) }
+                }
+            }
+            .disabled(newTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private var searching: Bool { !ThreadSearch.words(query).isEmpty }
+
+    /// The sidebar as it is browsed: destinations, pinned artifacts, then each instance with its threads in groups.
+    @ViewBuilder private var browseRows: some View {
             if let waiting, store.waiting != nil {
                 WaitingRow(counts: store.waiting, open: waiting)
                     .listRowInsets(SidebarMetrics.rowInsets)
@@ -502,66 +628,6 @@ struct InstancesList: View {
                 Text("No instances yet. They are created from the terminal with `shaft new <name>`.")
                     .foregroundStyle(Color.textSecondary)
             }
-        }
-        .tint(Color.brand)
-        #if os(iOS)
-        .scrollContentBackground(.hidden)
-        .listSectionSpacing(0)
-        .background(Color.elevated)
-        #else
-        .listStyle(.sidebar)
-        .environment(\.defaultMinListRowHeight, 28)
-        .background(QuietListSelection())
-        #endif
-        .overlay { if !store.loaded && store.error == nil { ProgressView() } }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                HeartbeatFooter(sidebarVisible: sidebarVisible)
-                WhatsNewFooter { whatsNew = true }
-            }
-        }
-        .sheet(isPresented: $whatsNew) {
-            WhatsNewSheet(store: store)
-                #if os(macOS)
-                .environment(\.serverUpdater, serverUpdater)
-                .environment(\.serverRestartFallback, serverRestartFallback)
-                #endif
-        }
-        .refreshable {
-            await store.refresh()
-            await store.refreshMovedThreads(all: true)
-            await contactsStore.refresh()
-        }
-        .onChange(of: selection) { _, chosen in
-            if chosen != nil { TransitionClock.beginIfIdle("open chat") }
-            if let chosen { SidebarDisclosure.set(chosen.instance, expanded: true) }
-        }
-        .navigationTitle(title)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button(action: settings) { Image(systemName: "gearshape") }.accessibilityLabel("Settings")
-            }
-        }
-        .confirmationDialog(closeTitle, isPresented: Binding(get: { closing != nil }, set: { if !$0 { closing = nil } }),
-                            titleVisibility: .visible) {
-            Button("End it", role: .destructive) {
-                if let closing { end(closing) }
-                closing = nil
-            }
-            Button("Cancel", role: .cancel) { closing = nil }
-        } message: {
-            Text("It writes up its journal. Its other threads stay open.")
-        }
-        .alert("Rename the thread", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-            TextField("Title", text: $newTitle)
-            Button("Rename") {
-                if let renaming, let ref = renaming.ref {
-                    Task { await store.chat(renaming.instance, ref).rename(newTitle) }
-                }
-            }
-            .disabled(newTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            Button("Cancel", role: .cancel) {}
-        }
     }
 
     private var instanceRows: some View {
@@ -693,19 +759,120 @@ struct InstancesList: View {
         Task { await store.setPin(pin, pinned: false) }
     }
 
-    private func threadRows(_ name: String, _ threads: ThreadsResponse) -> some View {
-        // The server orders pins, upcoming events by start, then the other threads by last update, or as the operator
-        // dragged them once he moved one (new ones on top): only those are dragged.
-        ForEach(threads.threads) { thread in
-            threadRow(name, thread, last: thread.id == threads.threads.last?.id)
-                .moveDisabled(thread.movable != true || store.moving.contains(name))
+    /// The instance's threads in their groups (ThreadGroups): pinned, topics, meetings, reminders, then the topics quiet
+    /// for two weeks under a folded Older; each group under a header that folds it, when there is more than one; then
+    /// the Archive row. Each group keeps the server's order (pins, upcoming events by start, the rest by last update or
+    /// as the operator dragged them); only the movable rows of one group are dragged, within it.
+    @ViewBuilder private func threadRows(_ name: String, _ threads: ThreadsResponse) -> some View {
+        let groups = ThreadGroups(threads.threads)
+        ForEach(groups.sections) { section in
+            if groups.showsHeaders {
+                groupHeader(name, section)
+            }
+            if !groups.showsHeaders || !ThreadGroupFolding.folded(name, section.group, raw: foldedRaw) {
+                ForEach(section.threads) { thread in
+                    threadRow(name, thread, last: openArchived == nil && thread.id == threads.threads.last?.id
+                              && section.id == groups.sections.last?.id)
+                        .moveDisabled(thread.movable != true || store.moving.contains(name))
+                }
+                .onMove { source, destination in
+                    guard source.count == 1, let index = source.first,
+                          let move = groups.drop(in: section.group, from: index, to: destination) else { return }
+                    Task { await store.moveThread(name, id: move.id, after: move.after) }
+                    selectionHaptic()
+                }
+            }
         }
-        .onMove { source, destination in
-            guard source.count == 1, let index = source.first,
-                  let move = threads.drop(from: index, to: destination) else { return }
-            Task { await store.moveThread(name, id: move.id, after: move.after) }
+        if openArchived != nil {
+            archiveRow(name)
+        }
+    }
+
+    /// A group's header: its name and count, folding it on a tap; a dot while it is folded over an unread thread.
+    private func groupHeader(_ name: String, _ section: ThreadGroups.Section) -> some View {
+        let folded = ThreadGroupFolding.folded(name, section.group, raw: foldedRaw)
+        return Button {
+            ThreadGroupFolding.set(name, section.group, folded: !folded)
             selectionHaptic()
+        } label: {
+            ThreadGroupHeaderView(group: section.group, count: section.threads.count, folded: folded,
+                                  unread: folded && section.unread)
         }
+        .buttonStyle(.plain)
+        .listRowInsets(SidebarMetrics.threadInsets)
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+        .moveDisabled(true)
+        .accessibilityLabel(SidebarRowLabels.group(section.group, count: section.threads.count, folded: folded))
+    }
+
+    /// The instance's closed threads, searchable, in a sheet.
+    private func archiveRow(_ name: String) -> some View {
+        Button { archiveSheet = ArchiveSheet(instance: name) } label: {
+            ThreadArchiveRowView()
+        }
+        .buttonStyle(.plain)
+        .listRowInsets(SidebarMetrics.threadInsets)
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+        .moveDisabled(true)
+        .accessibilityLabel("Archive of \(name)")
+    }
+
+    /// Search results: the open threads whose title or last line holds every word, by instance, then the archived ones.
+    @ViewBuilder private var searchResults: some View {
+        let open = store.instances.compactMap { row -> (String, [ThreadRow])? in
+            let hits = (store.threads(row.name)?.threads ?? []).filter { ThreadSearch.matches(query, $0.title, $0.line) }
+            return hits.isEmpty ? nil : (row.name, hits)
+        }
+        let closed = store.instances.flatMap { row in
+            (archived[row.name] ?? []).filter { ThreadSearch.matches(query, $0.shownTitle, $0.excerpt) }.map { (row.name, $0) }
+        }
+        if open.isEmpty && closed.isEmpty {
+            Text(archived.isEmpty ? "Searching…" : "No thread matches \u{201C}\(query)\u{201D}.")
+                .foregroundStyle(Color.textSecondary)
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+        }
+        ForEach(open, id: \.0) { name, hits in
+            Section {
+                ForEach(hits) { thread in
+                    let tag = ChatSelection(name, .thread(thread.id))
+                    ThreadRowView(thread: thread, selected: place == .chat && selection == tag, last: thread.id == hits.last?.id)
+                        .tag(tag)
+                        .help(thread.title)
+                        .listRowInsets(SidebarMetrics.threadInsets)
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(rowFill(selected: place == .chat && selection == tag))
+                }
+            } header: {
+                Text(name).font(.caption.weight(.semibold)).foregroundStyle(Color.textSecondary)
+            }
+        }
+        if !closed.isEmpty, let openArchived {
+            Section {
+                ForEach(closed, id: \.1.id) { name, chat in
+                    Button { openArchived(ArchivedRoute(instance: name, cid: chat.id)) } label: {
+                        ArchivedChatRow(chat: chat, instance: store.instances.count > 1 ? name : nil)
+                    }
+                    .buttonStyle(.plain)
+                    .listRowInsets(SidebarMetrics.rowInsets)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                }
+            } header: {
+                Text("Archive").font(.caption.weight(.semibold)).foregroundStyle(Color.textSecondary)
+            }
+        }
+    }
+
+    /// Every instance's archived threads, read when a search begins (a closed thread changes rarely).
+    private func loadArchived() async {
+        var found: [String: [ChatSummary]] = [:]
+        for row in store.instances {
+            found[row.name] = (try? await store.client.chats(row.name).chats) ?? []
+        }
+        archived = found
     }
 
     private func threadRow(_ name: String, _ thread: ThreadRow, last: Bool) -> some View {
@@ -758,11 +925,12 @@ struct InstancesList: View {
     /// threads are in hand order.
     @ViewBuilder private func moveThreadMenu(_ name: String, _ thread: ThreadRow) -> some View {
         if let list = store.threads(name), !store.moving.contains(name) {
-            if list.move(thread.id, by: -1) != nil {
-                Button("Move to Top") { moveThread(name, list.move(thread.id, by: nil)) }
-                Button("Move Up") { moveThread(name, list.move(thread.id, by: -1)) }
+            let groups = ThreadGroups(list.threads)
+            if groups.move(thread.id, by: -1) != nil {
+                Button("Move to Top") { moveThread(name, groups.move(thread.id, by: nil)) }
+                Button("Move Up") { moveThread(name, groups.move(thread.id, by: -1)) }
             }
-            if list.move(thread.id, by: 1) != nil { Button("Move Down") { moveThread(name, list.move(thread.id, by: 1)) } }
+            if groups.move(thread.id, by: 1) != nil { Button("Move Down") { moveThread(name, groups.move(thread.id, by: 1)) } }
             if list.isHandOrdered {
                 Button("Sort by Last Update") { Task { await store.sortThreadsByUpdate(name) } }
             }
@@ -955,6 +1123,84 @@ struct ThreadRowView: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(SidebarRowLabels.thread(thread))
+    }
+}
+
+/// A thread group's header under an instance: on the threads' rail, its name in small capitals, its count, a chevron.
+struct ThreadGroupHeaderView: View {
+    let group: ThreadGroup
+    let count: Int
+    let folded: Bool
+    var unread = false
+
+    var body: some View {
+        HStack(spacing: SidebarMetrics.stateGap) {
+            Color.clear.frame(width: SidebarMetrics.state)
+            Text(group.title.uppercased())
+                .font(.caption2.weight(.semibold))
+                .tracking(0.4)
+                .foregroundStyle(Color.textSecondary)
+            Text("\(count)").font(.caption2).foregroundStyle(Color.textTertiary)
+            if unread { Circle().fill(Color.brand).frame(width: 5, height: 5) }
+            Spacer(minLength: 4)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(Color.textTertiary)
+                .rotationEffect(.degrees(folded ? 0 : 90))
+        }
+        .padding(.trailing, SidebarMetrics.threadTrailing)
+        #if os(macOS)
+        .frame(minHeight: 22)
+        #else
+        .frame(minHeight: 32)
+        #endif
+        .contentShape(Rectangle())
+        .background(alignment: .leading) {
+            ThreadRail(selected: false, last: false, showsMark: false)
+                .frame(width: SidebarMetrics.state)
+                .padding(.vertical, -SidebarMetrics.railBleed)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+/// The Archive row closing an instance's threads.
+struct ThreadArchiveRowView: View {
+    var body: some View {
+        HStack(spacing: SidebarMetrics.stateGap) {
+            Image(systemName: "archivebox").font(.system(size: 10)).foregroundStyle(Color.textSecondary)
+                .frame(width: SidebarMetrics.state)
+            Text("Archive").font(.subheadline).foregroundStyle(Color.textSecondary)
+            Spacer(minLength: 4)
+        }
+        .padding(.trailing, SidebarMetrics.threadTrailing)
+        #if os(macOS)
+        .frame(minHeight: 28)
+        #else
+        .frame(minHeight: 44)
+        #endif
+        .contentShape(Rectangle())
+        .background(alignment: .leading) {
+            ThreadRail(selected: false, last: true, showsMark: true)
+                .frame(width: SidebarMetrics.state)
+                .padding(.vertical, -SidebarMetrics.railBleed)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+extension ThreadGroup {
+    /// Its header in the sidebar.
+    var title: String {
+        switch self {
+        case .pinned: String(localized: "Pinned")
+        case .topics: String(localized: "Topics")
+        case .meetings: String(localized: "Meetings")
+        case .reminders: String(localized: "Reminders")
+        case .older: String(localized: "Older")
+        }
     }
 }
 

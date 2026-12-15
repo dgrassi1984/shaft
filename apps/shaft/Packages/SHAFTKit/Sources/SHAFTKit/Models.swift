@@ -209,27 +209,10 @@ public struct ThreadsResponse: Codable, Sendable, Equatable {
     /// The movable threads' ids (neither pinned nor of an upcoming event), in order: listed together below the others.
     public var movableIDs: [String] { threads.filter { $0.movable == true }.map(\.id) }
 
-    /// Move to Top / Up / Down: `id` moved by `offset` among the movable threads (nil: to their top); nil when it is
-    /// not movable or cannot move so.
+    /// Move to Top / Up / Down: `id` moved by `offset` among the movable threads of its own group (ThreadGroups: a topic
+    /// among topics, a reminder among reminders; nil: to their top); nil when it is not movable or cannot move so.
     public func move(_ id: String, by offset: Int?) -> Move? {
-        let ids = movableIDs
-        guard let index = ids.firstIndex(of: id) else { return nil }
-        let target = offset.map { index + $0 } ?? 0
-        guard ids.indices.contains(target), target != index else { return nil }
-        let remaining = ids.filter { $0 != id }
-        return Move(id: id, after: target == 0 ? nil : remaining[target - 1])
-    }
-
-    /// A drag of the row at `source` to `destination` (a List's onMove indices, over every row): the movable row it then
-    /// sits right below, or none (on top of the movable ones) when a pinned or an event's row is above it.
-    public func drop(from source: Int, to destination: Int) -> Move? {
-        guard threads.indices.contains(source), threads[source].movable == true else { return nil }
-        var rows = threads
-        let row = rows.remove(at: source)
-        let target = min(max(0, destination > source ? destination - 1 : destination), rows.count)
-        guard target != source else { return nil }
-        let above = target > 0 ? rows[target - 1] : nil
-        return Move(id: row.id, after: above?.movable == true ? above?.id : nil)
+        ThreadGroups(threads).move(id, by: offset)
     }
 
     /// Where an unpinned `row` goes among `rows` (the server's order: pinned first, then by last update, newest
@@ -272,6 +255,8 @@ public struct ThreadRow: Codable, Sendable, Equatable, Identifiable {
     /// It can be moved by hand among the instance's other unpinned threads (neither pinned nor of an upcoming event);
     /// nil from a server before hand order.
     public var movable: Bool? = nil
+    /// `"topic"`, `"meeting"` or `"reminder"`: the group it is listed in (ThreadGroups); nil from a server before kinds.
+    public var kindName: String? = nil
 
     public init(id: String, title: String, created: Date, last: Date?, line: String, state: String, waiting: String?,
                 unread: Bool) {
@@ -289,6 +274,8 @@ public struct ThreadRow: Codable, Sendable, Equatable, Identifiable {
 
     public var isPinned: Bool { pinned == true }
 
+    public var kind: ThreadKind { ThreadKind.of(kind: kindName, event: event != nil, title: title) }
+
     /// The time its row shows: when it last moved (its last answer from a server before pins); none while nothing was
     /// said in it.
     public var shownTime: Date? {
@@ -302,6 +289,7 @@ public struct ThreadRow: Codable, Sendable, Equatable, Identifiable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, created, last, line, state, waiting, unread, failed, empty, pinned, updated, event, movable
+        case kindName = "kind"
     }
 
     /// `last` and `waiting` are null-able; a server that leaves them out means null too.
@@ -321,6 +309,7 @@ public struct ThreadRow: Codable, Sendable, Equatable, Identifiable {
         updated = try container.decodeIfPresent(Date.self, forKey: .updated)
         event = try container.decodeIfPresent(ThreadEvent.self, forKey: .event)
         movable = try container.decodeIfPresent(Bool.self, forKey: .movable)
+        kindName = try container.decodeIfPresent(String.self, forKey: .kindName)
     }
 }
 
@@ -892,6 +881,33 @@ public struct ChatSummary: Codable, Sendable, Equatable, Identifiable {
     public var ended: Date
     public var excerpt: String
     public var messages: Int
+    /// Its title and kind (`"topic"`, `"meeting"`, `"reminder"`) and when it last moved; nil from a server before the
+    /// Archive.
+    public var title: String? = nil
+    public var kindName: String? = nil
+    public var updated: Date? = nil
+
+    public init(id: String, created: Date, ended: Date, excerpt: String, messages: Int, title: String? = nil,
+                kindName: String? = nil, updated: Date? = nil) {
+        self.id = id
+        self.created = created
+        self.ended = ended
+        self.excerpt = excerpt
+        self.messages = messages
+        self.title = title
+        self.kindName = kindName
+        self.updated = updated
+    }
+
+    public var kind: ThreadKind { ThreadKind.of(kind: kindName, event: false, title: title ?? "") }
+
+    /// What the Archive lists it by: its title, or its first line for a chat from before titles.
+    public var shownTitle: String { (title?.isEmpty == false ? title : nil) ?? excerpt }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, created, ended, excerpt, messages, title, updated
+        case kindName = "kind"
+    }
 }
 
 // MARK: - Sending and actions (§6, §7)
