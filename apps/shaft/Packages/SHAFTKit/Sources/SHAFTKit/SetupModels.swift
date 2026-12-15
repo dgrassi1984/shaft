@@ -136,6 +136,8 @@ public struct AccessResponse: Codable, Sendable, Equatable {
     public var eventThreadsQuiet: Bool?
     /// Whether it may see the operator's shared location, nil on older servers.
     public var location: Bool?
+    /// Whether it may print files of its folder on the server Mac's printers, nil on older servers.
+    public var printing: Bool?
     /// Signal and WhatsApp on the server Mac, nil on older servers.
     public var messengers: [Messenger]?
     /// The operator's Shortcuts it may run on the server Mac, nil on older servers.

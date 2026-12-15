@@ -101,6 +101,26 @@
         }
       }
     },
+    "Could not read the downloaded file.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile leggere il file scaricato."
+          }
+        }
+      }
+    },
+    "Could not save the download: %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile salvare il download: %@"
+          }
+        }
+      }
+    },
     "Create presentations in your Drive. SHAFT sees only files it makes with this permission.": {
       "localizations": {
         "it": {
@@ -357,6 +377,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Al momento non è possibile modificare la presentazione."
+          }
+        }
+      }
+    },
+    "The download failed: %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il download non è riuscito: %@"
           }
         }
       }

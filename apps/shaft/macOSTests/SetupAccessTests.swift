@@ -241,6 +241,37 @@ struct SetupAccessTests {
         #expect(!kept.contains("never-kept"))
     }
 
+    /// "Your printers": ticked, Continue sends the `printing` grant (after the folder, in `AccessRow.applied`'s order);
+    /// a server that says it is on shows the row on and sends nothing again.
+    @Test func printersRowGrantsPrintingAndAServerThatHasItShowsItOn() async throws {
+        let printing = Self.nothingGranted.replacingOccurrences(of: #""telegram":false"#,
+                                                                with: #""telegram":false,"printing":false"#)
+        let printingOn = printing.replacingOccurrences(of: #""printing":false"#, with: #""printing":true"#)
+        let f = try Fixture(step: .access) { $0.createdInstance = "ledger" }
+        f.server.answer { request in
+            if let read = Self.read(request, access: printing) { return read }
+            if request.path == "/app/v1/access/ledger", request.json?["grant"] as? String == "printing" {
+                return .init(200, printingOn)
+            }
+            return Self.notFound
+        }
+        await prepared(f)
+        let steps = f.setup.steps
+        #expect(steps.access?.printing == false)
+        #expect(!AccessRow.granted(in: steps.access).contains(.printers))
+        steps.accessChecked = [.printers]
+        steps.applyAccess(store: f.store, setup: f.setup)
+        await f.settle()
+        let sent = f.server.requests.filter { $0.method == "POST" }
+        #expect(posts(f) == ["printing"])
+        #expect(sent.first?.json as? [String: String] == ["grant": "printing", "action": "grant"])
+        #expect(steps.accessDone == [.printers])
+        #expect(AccessRow.granted(in: steps.access).contains(.printers))
+        // An older server has no printing field: no row, never on.
+        let older = try SHAFTJSON.decoder().decode(AccessResponse.self, from: Data(Self.nothingGranted.utf8))
+        #expect(older.printing == nil && !AccessRow.granted(in: older).contains(.printers))
+    }
+
     @Test func aTickedRowWithoutItsInputStopsThereAndSendsNothing() async throws {
         let f = try Fixture(step: .access) { $0.createdInstance = "ledger" }
         f.server.answer { Self.read($0) ?? Self.notFound }

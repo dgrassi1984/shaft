@@ -75,6 +75,9 @@ struct ArtifactWindow: View {
         .toolbar {
             if !presenting {
                 ToolbarItem(placement: .primaryAction) {
+                    ArtifactBrowserButton(instance: ref.instance, slug: ref.slug)
+                }
+                ToolbarItem(placement: .primaryAction) {
                     ArtifactDownloadButton(slug: ref.slug, artifacts: artifacts, saver: saver)
                 }
                 ToolbarItem(placement: .primaryAction) {

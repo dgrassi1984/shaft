@@ -725,6 +725,11 @@ def setup(base: Path, port: int):
                 return False, f"no instance named {args[1]!r}"
             core.set_location_enabled(args[1], args[2] == "on")
             return True, f"{args[1]}: location {args[2]}"
+        if verb == "printing" and len(args) == 3 and args[2] in ("on", "off"):   # the real switch, on this folder
+            if args[1] not in names():
+                return False, f"no instance named {args[1]!r}"
+            core.set_printing_enabled(args[1], args[2] == "on")
+            return True, f"{args[1]}: printing {args[2]}"
         if verb == "tools" and len(args) == 4 and args[2] in ("on", "off"):
             name, tool = args[1], args[3]
             if name not in names():

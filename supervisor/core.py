@@ -1291,6 +1291,15 @@ def set_location_enabled(name: str, on: bool) -> None:
     _update_tool_settings(name, location=True if on else None)
 
 
+def printing_enabled(name: str) -> bool:
+    """Whether the operator lets this instance print files on this Mac's printers (printing.py); off by default."""
+    return _tool_settings(name).get("printing") is True
+
+
+def set_printing_enabled(name: str, on: bool) -> None:
+    _update_tool_settings(name, printing=True if on else None)
+
+
 def _browser_tabs_settings(raw) -> dict:
     raw = raw if isinstance(raw, dict) else {}
     never = raw.get("never")

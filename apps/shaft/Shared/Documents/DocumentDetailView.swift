@@ -47,6 +47,7 @@ struct DocumentDetailView: View {
     @State private var focusedThread: String?
     @State private var revealing: DocumentReveal?
     @State private var exporter = DocumentExporter()
+    private let printer = DocumentPrinter.shared
     /// The pop out's mode (`DocumentSurface`: the document in the editor, read, edited or suggested on); the Markdown
     /// its Edit Markdown hands to the Markdown editor.
     @State private var mode = DocumentMode.view
@@ -316,6 +317,9 @@ struct DocumentDetailView: View {
             }
         }
         .documentExporter(exporter, docs: docs, saver: saver)
+        #if os(macOS)
+        .menuDocumentPrint(printAction)
+        #endif
         .onChange(of: docs.said) { _, new in said = new }
         .task(id: said) {
             // A write's answer shows for a moment: left up it hid the page, and any failure after it.
@@ -413,6 +417,10 @@ struct DocumentDetailView: View {
             if !actions.archived && doc != nil && instances.docPinsSupported {
                 DocPinButton(instance: docs.instance, path: path)
             }
+            if doc != nil {
+                Button(action: printDocument) { Label("Print…", systemImage: "printer") }
+                    .disabled(printer.busy)
+            }
             Button { saver.download(path, from: docs) } label: { Label("Download…", systemImage: "arrow.down.doc") }
             if doc != nil {
                 Button { exporter.word(path, docs: docs, saver: saver) } label: {
@@ -434,6 +442,22 @@ struct DocumentDetailView: View {
     }
 
     private var showsHistory: Bool { doc?.history == true && !actions.archived }
+
+    /// What ⌘P prints in this window: this document, once loaded, while its page is the one in use.
+    private var printAction: (() -> Void)? {
+        guard doc != nil, active else { return nil }
+        return printDocument
+    }
+
+    /// Print…: the document as it reads, without its comments, through the system's print panel.
+    private func printDocument() {
+        guard let doc, !printer.busy else { return }
+        let title = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+        Task {
+            do { try await printer.print(markdown: AgentMarkdown.documentBody(doc.text), title: title) }
+            catch { saver.problem = error.localizedDescription }
+        }
+    }
 
     @ViewBuilder
     private func suggestionSummary(_ doc: DocumentDetail, proxy: ScrollViewProxy) -> some View {

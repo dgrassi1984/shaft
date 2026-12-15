@@ -2216,6 +2216,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `event_threads` | bool | its relevant calendar events open as threads it prepares (needs a calendar grant) |
 | `event_threads_quiet` | bool | new event threads stay hidden until the instance sends a message there, the operator writes there, or the operator pins them. Applies while `event_threads` is on |
 | `location` | bool | the instance sees the operator's location as the iPhone and Mac apps share it (§22) |
+| `printing` | bool | the instance may list the server Mac's CUPS printers (`printer_list`) and print files from its folder (`print_file`, `shaft printing`) |
 | `browser_tabs` | {`on`: bool, `alone`: bool, `never`: [host], `linked`: [browser]} | open tabs in the operator's own browser (§26). Each `linked` row has the fields returned by `GET /browser`. |
 | `screen` | {`on`: bool, `alone`: bool, `never`: [bundle id], `linked`: [mac]} | the instance may look at the operator's Mac screen when he asks (§27). Each `linked` row has the fields returned by `GET /screen`. Grants: `screen`, `screen_alone`, `screen_never` (`what`: a bundle id) |
 | `shortcuts` | [{`id`, `name`, `present`: bool or null}] | the operator's Shortcuts it may run (`shaft shortcuts`), by identifier, with their names now; `present` false: no longer on the Mac, null: the Mac's shortcuts could not be listed |
@@ -2244,6 +2245,7 @@ object:
 | `event_threads` | None | `event-threads <n> on` for grant and `event-threads <n> off` for revoke |
 | `event_threads_quiet` | None | `event-threads <n> quiet on` for grant and `event-threads <n> quiet off` for revoke |
 | `location` | None | `location <n> on` for grant and `location <n> off` for revoke |
+| `printing` | None | `printing <n> on` for grant and `printing <n> off` for revoke |
 | `browser_tabs` | None | `tabs <n> on\|off` |
 | `browser_tabs_alone` | None | `tabs <n> alone on\|off` |
 | `browser_never` | `what` (a host name) | `tabs <n> never <what>` for grant and `tabs <n> allow <what>` for revoke |

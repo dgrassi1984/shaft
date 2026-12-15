@@ -2768,7 +2768,7 @@ GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", 
                 "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "chat": {"alias", "writable"},
                 "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
                 "messenger": {"app", "what", "all"}, "reminders": set(), "event_threads": set(),
-                "event_threads_quiet": set(), "location": set(), "browser_tabs": set(), "browser_tabs_alone": set(),
+                "event_threads_quiet": set(), "location": set(), "printing": set(), "browser_tabs": set(), "browser_tabs_alone": set(),
                 "browser_never": {"what"}, "screen": set(), "screen_alone": set(), "screen_never": {"what"}, "tailnet": {"what"}}
 GRANT_VERBS = {"mail": "mail", "mail_watch": "mail", "calendar": "calendar", "drive": "gdrive", "chat": "gchat", "meetings": "meetings"}
 
@@ -2823,6 +2823,8 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
         return [["screen", n, "never" if action == "grant" else "allow", app]]
     if grant == "location":
         return [["location", n, "on" if action == "grant" else "off"]]
+    if grant == "printing":
+        return [["printing", n, "on" if action == "grant" else "off"]]
     if grant == "shortcut":
         return [["shortcuts", n, action, _text(data, "what", 200)]]
     if grant == "messenger":   # one conversation (what: its id), or (all: true) every one of the app
