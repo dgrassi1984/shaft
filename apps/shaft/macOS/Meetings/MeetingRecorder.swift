@@ -286,7 +286,8 @@ final class MeetingRecorder {
         var ready: [URL] = []
         var bad: [URL] = []
         for file in files.filter({ Self.audioExtensions.contains($0.pathExtension) }).sorted(by: { $0.path < $1.path }) {
-            guard file != self.file else { continue }
+            // contentsOfDirectory resolves /var to /private/var.
+            guard file.lastPathComponent != self.file?.lastPathComponent else { continue }
             if MeetingCapture.recover(file) { ready.append(file) } else { bad.append(file) }
         }
         damaged = bad
