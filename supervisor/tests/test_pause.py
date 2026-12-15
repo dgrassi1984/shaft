@@ -126,12 +126,12 @@ while time.time() < end:
 
 class SupervisorSideTest(unittest.TestCase):
     def test_a_reply_takes_the_instance_from_a_running_cycle_and_gives_it_back(self):
-        from supervisor import runner
+        from supervisor import gate, runner
         project = Path(tempfile.mkdtemp(prefix="shaft-proj-")).resolve()
         self.addCleanup(shutil.rmtree, project, True)
         sup, root = project / ".supervisor", project / "instances" / "shaft"
         root.mkdir(parents=True)
-        settles = []
+        settles, deferred = [], []
         (root / "config.env").write_text('LLM_BASE_URL="broker"\n')
         broker = mock.Mock(handoffs=[], config_writes=[], counts={}, begun=True)   # at work: paused, never started over
         cmd = [sys.executable, "-c", FAKE_CYCLE]
@@ -141,7 +141,8 @@ class SupervisorSideTest(unittest.TestCase):
              mock.patch.object(runner, "_launch", return_value=(broker, cmd, env)), \
              mock.patch.object(runner, "_snapshot", side_effect=lambda r, *a: {"t": time.monotonic()}), \
              mock.patch.object(runner, "_reconcile"), mock.patch.object(runner, "_record_cycle"), \
-             mock.patch.object(runner, "_settle", side_effect=lambda *a, **k: settles.append(a[3]) or True), \
+             mock.patch.object(runner, "_settle", side_effect=lambda *a, **k: deferred.append(gate._DEFER_SHARED.get())
+                               or settles.append(a[3]) or True), \
              mock.patch.object(runner, "commit_state", return_value=True), \
              mock.patch.object(runner, "log"), mock.patch.object(runner, "instance_root", return_value=root), \
              mock.patch.object(runner, "PROJECT", Path(__file__).resolve().parents[2]), \
@@ -176,6 +177,10 @@ class SupervisorSideTest(unittest.TestCase):
         self.assertEqual(result.get("code"), 0)                   # then it resumed and finished
         self.assertEqual(len(settles), 2)                         # and its own work after the pause was checked
         self.assertIsNot(settles[0], settles[1])                  # from a fresh baseline: the chat's work is not its
+        # Regression (2026-12-15): the settle before the reply ran 641 s of shared supervisor tests while the operator
+        # waited. Only that settle defers them (the change is held on the code, gate.SharedDeferred); the cycle's own
+        # settle at its end gates as always.
+        self.assertEqual(deferred, [True, False])
         self.assertEqual(list((root / ".tmp").glob("pause-*")), [])
 
 

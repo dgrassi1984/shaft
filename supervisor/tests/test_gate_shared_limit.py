@@ -175,6 +175,53 @@ class WaitsTest(tg.SharedFixtureCase):
         self.assertIn("AssertionError: mine", next(iter(got.values())))
 
 
+class DeferredBeforeReplyTest(tg.SharedFixtureCase):
+    """Regression 2026-12-15: the operator's reply waited 648 s while the settle before it ran the shared supervisor
+    tests (a warm-up had failed on a flake under load 38, so no pass was recorded). Under gate.shared_deferred the
+    shared part is read from its record or not run at all, and the change is held on the code (#243)."""
+
+    def deferred_gate(self):
+        sup = Path(tempfile.mkdtemp(prefix="shaft-deferred-"))
+        with mock.patch.object(core, "SUP_DIR", sup), mock.patch("supervisor.core.log"), gate.shared_deferred():
+            ok, out = self.gate()
+        parts = sup / gate.PARTS_LOG
+        rows = [json.loads(line) for line in parts.read_text().splitlines()] if parts.exists() else []
+        return ok, out, [r["part"] for r in rows]
+
+    def test_no_record_the_shared_part_is_not_run_and_the_change_waits(self):
+        ok, out, parts = self.deferred_gate()
+        self.assertFalse(ok, out)
+        self.assertEqual(self.runs(), 0, "the shared tests ran while the operator waited for his reply")
+        self.assertNotIn("shared", parts)
+        self.assertTrue(out.waits, out)                               # held on the code, never reverted for it
+        self.assertEqual(out.cause, "baseline")
+        self.assertIn("have not run on this commit yet", out.why)
+        self.assertIn("-- instance part: 1 tests --", out)            # the check that reads the change still ran
+        self.assertFalse(self.record().exists())
+
+    def test_a_recorded_pass_is_read_as_usual(self):
+        self.assertTrue(self.gate()[0])
+        ok, out, _ = self.deferred_gate()
+        self.assertTrue(ok, out)
+        self.assertEqual(self.runs(), 1)
+        self.assertIn("not run again --", out)
+
+    def test_a_failing_check_of_the_change_is_still_the_change_s(self):
+        (self.inst / "tests").mkdir()
+        (self.inst / "tests" / "test_own.py").write_text(OWN_TEST)
+        ok, out, _ = self.deferred_gate()
+        self.assertFalse(ok)
+        self.assertFalse(out.waits)
+        self.assertEqual(out.cause, "candidate")
+
+    def test_the_mode_ends_with_its_context(self):
+        with gate.shared_deferred():
+            self.assertTrue(gate._DEFER_SHARED.get())
+        self.assertFalse(gate._DEFER_SHARED.get())
+        self.assertTrue(self.gate()[0])                               # outside it, the shared part runs as before
+        self.assertEqual(self.runs(), 1)
+
+
 class HoldOnCodeCase(HeldCase):
     def fake_gate(self, root, home, env_root=None, data_root=None):
         if self.verdict != "waits":

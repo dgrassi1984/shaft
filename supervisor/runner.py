@@ -785,8 +785,10 @@ def _pause(name: str, root: Path, kind: str, proc, held: _Held, run: dict, broke
         except OSError as e:
             hold = None
             log(f"{name}: commitments copy not held for the pause: {e}")
-        try:
-            _settle(name, root, kind, run["before"], broker.handoffs[run["seen"]:], broker.config_writes[run["cseen"]:])
+        try:   # the operator waits for this: a gate in it reads the shared tests' record, never runs them (#243 hold)
+            with gate.shared_deferred():
+                _settle(name, root, kind, run["before"], broker.handoffs[run["seen"]:],
+                        broker.config_writes[run["cseen"]:])
         except BaseException:
             if hold is not None:
                 hold.__exit__(None, None, None)
@@ -1741,7 +1743,7 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
                         "it was not taken off my code and I can use it now, but it is not committed yet. It is gated "
                         "again automatically once the shared tests pass (I will be told the outcome here).")
                 journal_note(root, "Supervisor: code change held on my code", text)
-                _tell(name, root, "code change held on my code (the shared tests ran out of time)", text)
+                _tell(name, root, "code change held on my code (the shared tests have not passed yet)", text)
         else:
             approved = None   # a failed gate records nothing: the record before it is what was put back
             if getattr(test_log, "secret_leak", False):   # #104: no copy of a secret into notes/ or the mind store
