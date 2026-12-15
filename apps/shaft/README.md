@@ -390,7 +390,12 @@ SHAFT_DEV_DIR=/tmp/shaft-mac SHAFT_DEV_VOICE_FILES=dict.aiff@1 SHAFT_DEV_VOICE_S
 The watch holds no server credential. When the iPhone is reachable, it asks the iPhone app over WatchConnectivity (`iOS/WatchRelay.swift`; the messages are SHAFTKit's
 `Watch/WatchProtocol.swift`, which the watch target compiles as a file). The iPhone lists the instances, sends what was
 dictated as a voice message (`voice=1`, the watch's own `mid`), follows the reply to its end (`WatchTurn`) and pushes it
-back with its language, the instance's voice for it and the sentences to speak. iOS wakes the iPhone app for a watch
+back with its language, the instance's voice for it and the sentences to speak. The watch cannot ask the server for a
+voice of the server's (Pocket, ZONOS), so the iPhone has each sentence made after the reply and sends it as an AAC clip
+(`WatchSpeechClip`, SHAFTKit `Voice/WatchSpeech.swift`); through the mailbox the Mac puts the clips inside the answer.
+The watch says a sentence whose clip does not come in time in its own voice. Every device waits as long for the server
+before its own voice stands in (`ServerSpeech.patience`), so an instance sounds the same on the Mac, the iPhone (voice
+mode, CarPlay, ▶) and the watch. iOS wakes the iPhone app for a watch
 message and gives it a short while; a reply that outlasts it still comes as the usual notification, and opening the
 instance on the watch again fetches it (`latest`).
 

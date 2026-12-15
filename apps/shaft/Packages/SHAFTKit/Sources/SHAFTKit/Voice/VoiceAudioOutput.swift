@@ -62,7 +62,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     var onFirstBuffer: (@Sendable () -> Void)?
     var hasPlayedBuffer: Bool { queue.sync { playedBuffer } }
 
-    public init(graph: VoiceAudioGraph, client: APIClient? = nil, serverPatience: TimeInterval = 2.5) {
+    public init(graph: VoiceAudioGraph, client: APIClient? = nil, serverPatience: TimeInterval = ServerSpeech.patience) {
         self.graph = graph
         self.client = client
         self.serverPatience = serverPatience

@@ -97,9 +97,16 @@ public struct WatchReplyPayload: Equatable, Sendable {
     public var voice: String?
     /// The reply failed or was cut short: why, in words.
     public var failure: String?
+    /// `spoken` already in a voice of the server's (`voice` is `server:…`), one AAC clip per sentence; an empty clip is
+    /// a sentence the server could not say, which the watch says in its own voice. The watch cannot ask the server
+    /// itself, so whoever answers it (the Mac through the mailbox) has the clips made and sends them with the reply.
+    public var speech: [Data]?
+    /// The clips come after the reply, one `WatchSpeechClip` each (the iPhone sends them as the server makes them, so
+    /// the watch starts speaking after the first sentence rather than the whole reply).
+    public var speechFollows: Bool
 
     public init(instance: String, mid: String?, text: String, spoken: [String], language: String, voice: String?,
-                failure: String? = nil) {
+                failure: String? = nil, speech: [Data]? = nil, speechFollows: Bool = false) {
         self.instance = instance
         self.mid = mid
         self.text = text
@@ -107,7 +114,12 @@ public struct WatchReplyPayload: Equatable, Sendable {
         self.language = language
         self.voice = voice
         self.failure = failure
+        self.speech = speech
+        self.speechFollows = speechFollows
     }
+
+    /// Whether the instance's voice is one of the server's, which the watch can only play as clips.
+    public var hasServerVoice: Bool { voice?.hasPrefix("server:") == true }
 
     /// `text` as the watch draws it: its Markdown's emphasis, links and code rendered, its block markup reduced to plain
     /// lines (a heading's `#`, a list's `-` as •, code fences and table rules dropped). A watch has no room for blocks.
@@ -135,6 +147,8 @@ public struct WatchReplyPayload: Equatable, Sendable {
         if let mid { out["mid"] = mid }
         if let voice { out["voice"] = voice }
         if let failure { out["failure"] = failure }
+        if let speech { out["speech"] = speech }
+        if speechFollows { out["speechFollows"] = true }
         return out
     }
 
@@ -149,6 +163,39 @@ public struct WatchReplyPayload: Equatable, Sendable {
         self.language = language
         voice = dictionary["voice"] as? String
         failure = dictionary["failure"] as? String
+        speech = dictionary["speech"] as? [Data]
+        speechFollows = dictionary["speechFollows"] as? Bool ?? false
+    }
+}
+
+/// One sentence of a reply in the instance's server voice, pushed by the iPhone after the reply it belongs to
+/// (`WatchReplyPayload.speechFollows`). An empty `audio` is a sentence the server could not say.
+public struct WatchSpeechClip: Equatable, Sendable {
+    public static let kind = "shaft.watch.speech"
+    public var instance: String
+    public var mid: String?
+    public var index: Int
+    /// AAC in an MPEG-4 container (`.m4a`).
+    public var audio: Data
+
+    public init(instance: String, mid: String?, index: Int, audio: Data) {
+        self.instance = instance
+        self.mid = mid
+        self.index = index
+        self.audio = audio
+    }
+
+    public var dictionary: [String: Any] {
+        var out: [String: Any] = ["kind": Self.kind, "instance": instance, "index": index, "audio": audio]
+        if let mid { out["mid"] = mid }
+        return out
+    }
+
+    public init?(_ dictionary: [String: Any]) {
+        guard dictionary["kind"] as? String == Self.kind, let instance = dictionary["instance"] as? String,
+              let index = dictionary["index"] as? Int, index >= 0, let audio = dictionary["audio"] as? Data
+        else { return nil }
+        self.init(instance: instance, mid: dictionary["mid"] as? String, index: index, audio: audio)
     }
 }
 

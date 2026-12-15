@@ -508,6 +508,8 @@ extension WatchModel: WCSessionDelegate {
     private nonisolated func receive(_ dictionary: [String: Any]) {
         if let receipt = WatchMeetingReceipt(dictionary) {
             Task { @MainActor in self.meetings.received(receipt) }
+        } else if let clip = WatchSpeechClip(dictionary) {
+            Task { @MainActor in self.speaker.received(clip) }
         } else if let reply = WatchReplyPayload(dictionary) {
             Task { @MainActor in self.received(reply) }
         }

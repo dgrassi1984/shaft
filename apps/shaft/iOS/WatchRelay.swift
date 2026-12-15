@@ -66,21 +66,32 @@ final class WatchRelay: NSObject {
         else { task = nil }
         Task {
             defer { task?.end() }
-            if let reply = await WatchDesk.handle(request, client: client,
+            if var reply = await WatchDesk.handle(request, client: client,
                                                  language: { VoicePreferences.language(for: $0) },
                                                  answer: { answer($0) }) {
+                // A voice of the server's reaches the watch as clips, sentence by sentence after the reply, so it
+                // speaks in the same voice as this iPhone and the Mac.
+                reply.speechFollows = reply.hasServerVoice && !reply.spoken.isEmpty
                 Self.push(.reply(reply), over: .default)
+                if reply.speechFollows {
+                    await WatchSpeech.clips(for: reply, client: client) { index, audio in
+                        Self.push(.clip(WatchSpeechClip(instance: reply.instance, mid: reply.mid, index: index,
+                                                        audio: audio)), over: .default)
+                    }
+                }
             }
         }
     }
 
     private enum Push: Sendable {
         case reply(WatchReplyPayload)
+        case clip(WatchSpeechClip)
         case receipt(WatchMeetingReceipt)
 
         var dictionary: [String: Any] {
             switch self {
             case .reply(let reply): reply.dictionary
+            case .clip(let clip): clip.dictionary
             case .receipt(let receipt): receipt.dictionary
             }
         }

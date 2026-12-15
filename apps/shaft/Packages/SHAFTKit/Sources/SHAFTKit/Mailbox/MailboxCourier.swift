@@ -165,7 +165,7 @@ public final class MailboxCourier {
             try Task.checkCancellation()
             guard current == key else { return }
             var immediate = WatchAnswer()
-            let reply: WatchReplyPayload?
+            var reply: WatchReplyPayload?
             if age > 3600 {
                 immediate = .failed("This Watch request is more than an hour old. Send it again if you still need it.")
                 reply = nil
@@ -174,6 +174,8 @@ public final class MailboxCourier {
                                                answer: { immediate = $0 })
                 // A cancelled follow can return a failure. Keep a completed reply even if the poller just stopped.
                 if reply?.text.isEmpty != false { try Task.checkCancellation() }
+                // The watch speaks in the instance's voice of the server's only from clips made here: it cannot ask.
+                if let made = reply, made.hasServerVoice { reply = await WatchSpeech.embedding(made, client: client) }
             }
             let item = MailboxItem.answer(requestID: envelope.id, reply.map(MailboxItem.Answer.pushed)
                                          ?? .immediate(immediate))

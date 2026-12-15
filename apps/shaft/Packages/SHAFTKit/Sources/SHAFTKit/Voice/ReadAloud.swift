@@ -173,8 +173,9 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
         self.onFinish = onFinish
         guard !utterances.isEmpty else { finish(); return }
         let graph = VoiceAudioGraph(playbackOnly: true)
-        // Longer than voice mode waits: an engine not used for a while takes some seconds to load.
-        let output = EngineSpeechOutput(graph: graph, server: server, standIn: voice, patience: voice == nil ? 45 : 6)
+        // With no voice of this device to stand in, longer still: an engine not used for a while takes a while to load.
+        let output = EngineSpeechOutput(graph: graph, server: server, standIn: voice,
+                                        patience: voice == nil ? 45 : ServerSpeech.patience)
         output.onServerFailure = { [weak self, weak output] in
             Task { @MainActor in if let self, self.output === output { self.serverFailed = true } }
         }
