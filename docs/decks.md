@@ -42,7 +42,8 @@ last child.
 
 Anything else is dropped and listed in `problems`: scripts, event handlers, forms, frames, `<style>` in a slide,
 `url()` and `@import` in CSS except `data:` URLs. Rules in `deck.css` reach only the slides (`:root` and `body` mean
-the slide).
+the slide). A rule for `section` also reaches the slide itself, and a slide with no padding of its own gets 64 px
+vertically and 80 px horizontally.
 
 ## How it is shown
 

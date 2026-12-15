@@ -266,9 +266,11 @@ def artifact_drawer(name: str, listing: list[dict], chosen: str, shown: dict | N
         target = f"notes/artifacts/{chosen}/"
         sha = shown["version"] if shown else "none"
         # Comment on what is selected in the page: shown by web.js once the page's selection script reports one
-        create = Html('<button type="button" class="small" data-comment-doc '
-                      'aria-label="Comment on the whole artifact">💬 Comment</button> '
-                      '<button type="button" class="small" data-comment-doc data-comment-selection hidden '
+        # A deck comments on its current slide from its own bar, so it gets no second Comment here
+        whole = Html('<button type="button" class="small" data-comment-doc '
+                     'aria-label="Comment on the whole artifact">💬 Comment</button> '
+                     ) if shown and shown.get("kind") != "deck" else Html("")
+        create = whole + Html('<button type="button" class="small" data-comment-doc data-comment-selection hidden '
                       'aria-label="Comment on the text selected in the artifact">💬 Comment on the selection</button>'
                       ) if shown else Html("")
         if archived:
