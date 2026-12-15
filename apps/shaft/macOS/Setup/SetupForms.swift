@@ -270,12 +270,14 @@ enum CodexLogin {
 /// shows them. Continue applies the checked rows of `applied`, in that order; the Google rows are granted by the Google
 /// setup (Set up Google…), and a ticked one still off stops Continue there, saying so.
 enum AccessRow: String, CaseIterable, Identifiable, Sendable {
-    case folder, browser, messengers, mail, calendar, drive, chat, web, telegram
+    case folder, browser, messengers, reminders, location, mail, calendar, drive, chat, web, telegram
     var id: String { rawValue }
 
     /// The rows Continue goes through, in order: the Google rows last, each already on (granted in the Google setup)
     /// or the stop that asks for it.
-    static let applied: [AccessRow] = [.folder, .browser, .messengers, .web, .telegram, .mail, .calendar, .drive, .chat]
+    static let applied: [AccessRow] = [
+        .folder, .browser, .messengers, .web, .telegram, .reminders, .location, .mail, .calendar, .drive, .chat,
+    ]
     static let google: [AccessRow] = [.mail, .calendar, .drive, .chat]
 
     var title: String {
@@ -283,6 +285,8 @@ enum AccessRow: String, CaseIterable, Identifiable, Sendable {
         case .folder: "A folder you choose"
         case .browser: "A real browser"
         case .messengers: "Signal and WhatsApp"
+        case .reminders: "Reminders"
+        case .location: "Your location"
         case .mail: "Mail labels"
         case .calendar: "Calendars"
         case .drive: "Drive files"
@@ -304,6 +308,8 @@ enum AccessRow: String, CaseIterable, Identifiable, Sendable {
         guard let access else { return on }
         if access.folders?.isEmpty == false || access.folder != nil { on.insert(.folder) }
         if access.browser.installed != nil, access.browser.run { on.insert(.browser) }
+        if access.reminders == true { on.insert(.reminders) }
+        if access.location == true { on.insert(.location) }
         if access.webSearch { on.insert(.web) }
         if !access.mail.isEmpty { on.insert(.mail) }
         if !access.calendar.isEmpty { on.insert(.calendar) }

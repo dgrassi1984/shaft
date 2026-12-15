@@ -39,8 +39,8 @@ TOOL_SOURCES = {
     "calendar_move": ("calendar",), "calendar_respond": ("calendar",), "record": ("record",), "history": ("record",),
     "delegate_coding": ("coder",),
     "shortcut_list": ("shortcuts",), "shortcut_run": ("shortcuts",),
-    **{t: ("reminders",) for t in ("reminder_create", "reminder_list", "reminder_update", "reminder_complete",
-                                   "reminder_cancel")}, **{t: ("memory",) for t in MEMORY_TOOLS}}
+    **{t: ("reminders",) for t in ("reminder_create", "reminder_on_arrival", "reminder_list", "reminder_update",
+                                   "reminder_complete", "reminder_cancel")}, **{t: ("memory",) for t in MEMORY_TOOLS}}
 PLUGIN_SOURCES = ((re.compile(r"mail"), "mail"), (re.compile(r"(?:^|[-_])cal(?:endar)?(?:$|[-_])"), "calendar"),
                   (re.compile(r"drive"), "drive"), (re.compile(r"notion"), "notion"))
 # The agent's own tools (a copy of shaft/tools.py's built-ins and the control and sleep tools): with the supervisor's

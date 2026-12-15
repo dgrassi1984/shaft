@@ -27,8 +27,14 @@ public struct Reminder: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var completedAt: Date?
     public var note: String?
     public var rev: Int
+    /// A place reminder's circle: it fires when the operator's iPhone reports him there, not at a time.
+    public var place: ReminderPlace? = nil
+    /// When a place reminder's arrival was reported (it has a due time since); nil while it waits.
+    public var arrivedAt: Date? = nil
 
     public var active: Bool { status == "open" || status == "snoozed" }
+    /// A place reminder still waiting for him: no time to snooze yet.
+    public var waitingForArrival: Bool { place != nil && arrivedAt == nil }
 
     public init(id: String, instance: String?, title: String, body: String? = nil, dueAt: Date?, fireAt: Date?,
                 due: Bool, status: String, snoozedUntil: Date? = nil, notifyOperator: Bool, createdBy: String,
@@ -50,6 +56,21 @@ public struct Reminder: Codable, Sendable, Equatable, Hashable, Identifiable {
         self.completedAt = completedAt
         self.note = note
         self.rev = rev
+    }
+}
+
+/// Where a place reminder fires (docs/app-api.md "Reminders").
+public struct ReminderPlace: Codable, Sendable, Equatable, Hashable {
+    public var label: String
+    public var latitude: Double
+    public var longitude: Double
+    public var radiusM: Double
+
+    public init(label: String, latitude: Double, longitude: Double, radiusM: Double) {
+        self.label = label
+        self.latitude = latitude
+        self.longitude = longitude
+        self.radiusM = radiusM
     }
 }
 

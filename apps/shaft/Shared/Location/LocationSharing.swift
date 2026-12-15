@@ -13,6 +13,10 @@ import AppKit
 /// system's location permission it asks for, the significant-change monitoring (and, on the iPhone, visits) and the
 /// queue of reports to the server. Turning it on asks for the permission when the system has not been asked yet; a
 /// refusal is shown with a way to the system's settings (`permissionDenied`, `settingsURL`).
+/// On the iPhone it also watches the places whose reminders wait for his arrival (the server's `places`, iOS region
+/// monitoring, the nearest `maxWatched`): entering one reports the circle itself at once (its centre, its radius as the
+/// accuracy: iOS says he is somewhere in it), so the reminder fires on arrival rather than at the next visit or larger
+/// move. No second fix is asked for: in the background iOS gives a region event seconds, not a fix.
 @MainActor
 @Observable
 final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate {
@@ -35,6 +39,11 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
     private var requestingAlways = false
     private var needsInitialFix = false
     private var initialFixManager: CLLocationManager?
+    /// The places the server last listed (`LocationState.places`).
+    private var watched: [WatchedPlace] = []
+    static let placePrefix = "shaft.place."
+    /// iOS monitors at most 20 regions per app.
+    static let maxWatched = 20
     private var geocoding: MKReverseGeocodingRequest?
     private var syncing = false
     private var retryRequested = false
@@ -81,6 +90,7 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         lastSentAt = nil
         isUnsupported = false
         instances = nil
+        watched = []
         lastError = nil
         loadError = nil
         forgetError = nil
@@ -324,6 +334,8 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         loadError = nil
         instances = state.instances
         retentionDays = state.days
+        if let places = state.places { watched = places }
+        updatePlaces()
         defaults.set(state.days, forKey: preferenceKey(client) + ".retentionDays")
     }
 
@@ -371,6 +383,7 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         #if os(iOS)
         manager.startMonitoringVisits()
         #endif
+        updatePlaces()
     }
 
     private func stopMonitoring() {
@@ -384,6 +397,41 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         manager?.stopMonitoringVisits()
         #endif
         monitoring = false
+        updatePlaces()
+    }
+
+    /// The watched places as iOS region monitoring has them: the nearest `maxWatched` to the last fix sent, while
+    /// sharing runs; none otherwise. Regions iOS keeps from an earlier launch are matched by identifier.
+    private func updatePlaces() {
+        #if os(iOS)
+        guard let manager else { return }
+        let wanted = monitoring && CLLocationManager.isMonitoringAvailable(for: CLCircularRegion.self)
+            ? nearest(watched) : []
+        let ids = Set(wanted.map { Self.placePrefix + $0.id })
+        for region in manager.monitoredRegions where region.identifier.hasPrefix(Self.placePrefix)
+            && !ids.contains(region.identifier) {
+            manager.stopMonitoring(for: region)
+        }
+        let have = Set(manager.monitoredRegions.map(\.identifier))
+        for place in wanted where !have.contains(Self.placePrefix + place.id) {
+            let region = CLCircularRegion(
+                center: CLLocationCoordinate2D(latitude: place.latitude, longitude: place.longitude),
+                radius: min(place.radiusM, manager.maximumRegionMonitoringDistance),
+                identifier: Self.placePrefix + place.id)
+            region.notifyOnEntry = true
+            region.notifyOnExit = false
+            manager.startMonitoring(for: region)
+        }
+        #endif
+    }
+
+    private func nearest(_ places: [WatchedPlace]) -> [WatchedPlace] {
+        let anchor = lastSent.map { CLLocation(latitude: $0.latitude, longitude: $0.longitude) } ?? manager?.location
+        guard places.count > Self.maxWatched, let here = anchor else { return Array(places.prefix(Self.maxWatched)) }
+        return Array(places.sorted {
+            here.distance(from: CLLocation(latitude: $0.latitude, longitude: $0.longitude))
+                < here.distance(from: CLLocation(latitude: $1.latitude, longitude: $1.longitude))
+        }.prefix(Self.maxWatched))
     }
 
     private func markUnsupported() {
@@ -409,7 +457,24 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         let report = LocationReport(latitude: fix.coordinate.latitude, longitude: fix.coordinate.longitude,
                                     accuracyM: fix.horizontalAccuracy, at: fix.timestamp, kind: .moved)
         enqueue(report, isInitialFix: isInitialFix)
+        updatePlaces()
     }
+
+    #if os(iOS)
+    /// Entered a watched place: the circle itself, reported at once (each entry queued, none dropped).
+    func locationManager(_ manager: CLLocationManager, didEnterRegion region: CLRegion) {
+        guard manager === self.manager, monitoring, region.identifier.hasPrefix(Self.placePrefix),
+              let circle = region as? CLCircularRegion else { return }
+        let report = LocationReport(latitude: circle.center.latitude, longitude: circle.center.longitude,
+                                    accuracyM: circle.radius, at: Date(), kind: .moved)
+        enqueue(report, unthrottled: true)
+    }
+
+    func locationManager(_ manager: CLLocationManager, monitoringDidFailFor region: CLRegion?, withError error: any Error) {
+        guard manager === self.manager, region?.identifier.hasPrefix(Self.placePrefix) == true else { return }
+        log.warning("A watched place could not be monitored: \(error.localizedDescription, privacy: .public)")
+    }
+    #endif
 
     #if os(iOS)
     func locationManager(_ manager: CLLocationManager, didVisit visit: CLVisit) {
@@ -427,7 +492,7 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         if monitoring { lastError = error.localizedDescription }
     }
 
-    private func enqueue(_ observation: LocationReport, isInitialFix: Bool = false) {
+    private func enqueue(_ observation: LocationReport, isInitialFix: Bool = false, unthrottled: Bool = false) {
         guard monitoring, let client, client === pairedClient(), let optInAt,
               let report = LocationFilter.observedSinceOptIn(observation, optInAt: optInAt,
                                                              requested: isInitialFix) else { return }
@@ -437,7 +502,9 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         let previous = pendingReports.last.flatMap { entry in
             entry.report.at >= cutoff ? LocationFilter.SentPoint(report: entry.report, sentAt: entry.report.at) : nil
         } ?? lastSent
-        guard LocationFilter.shouldSend(report, lastSent: isInitialFix ? nil : previous, now: now) else { return }
+        // A region entry is sent whatever the throttle says: its accuracy is the circle's radius, up to 5 km.
+        guard unthrottled || LocationFilter.shouldSend(report, lastSent: isInitialFix ? nil : previous, now: now)
+        else { return }
         pendingReports.removeAll { $0.report.at < cutoff }
         pendingReports.append(PendingReport(report: report))
         if pendingReports.count > 200 { pendingReports.removeFirst(pendingReports.count - 200) }

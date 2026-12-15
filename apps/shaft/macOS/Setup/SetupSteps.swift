@@ -598,6 +598,12 @@ final class SetupSteps {
             if current(), webKey.trimmingCharacters(in: .whitespacesAndNewlines) == key { webKey = "" }
         case .telegram:
             try await applyTelegram(to: name, client: client, current: current)
+        case .reminders:
+            let answer = try await client.grantAccess(name, AccessGrant(grant: "reminders", action: "grant"))
+            if current() { access = answer }
+        case .location:
+            let answer = try await client.grantAccess(name, AccessGrant(grant: "location", action: "grant"))
+            if current() { access = answer }
         case .mail, .calendar, .drive, .chat:
             // Granted in the Google setup, never from here: a ticked row still off waits for it (or an untick).
             throw FormProblem("\(row.title) is granted through Set up Google… above: finish it there, or untick "
