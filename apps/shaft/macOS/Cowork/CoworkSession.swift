@@ -115,6 +115,8 @@ final class CoworkSession {
         didSet {
             guard oldValue != mode else { return }
             defaults.set(mode.rawValue, forKey: "cowork.mode")
+            holdPending = false     // a hold's key state does not carry into another mode, nor back
+            holdKeyDown = false
             clear()
             tick()   // into hold mode the microphone closes; out of it, it opens
         }
@@ -234,6 +236,9 @@ final class CoworkSession {
     /// Hold mode: the key is down but the microphone is still starting; listening begins (and is confirmed) when it
     /// is ready. The microphone is off the rest of the time.
     private var holdPending = false
+    /// Hold mode: the key itself is down. Stopping the microphone (another app takes it, a failure) ends the hold but
+    /// not the key, and a reply is not said over someone who is still holding it to talk.
+    private var holdKeyDown = false
     /// Hold mode: the key was let go; the last words are still coming before the request is taken.
     private var releasing: Task<Void, Never>?
     private var readySince: TimeInterval?
@@ -352,6 +357,8 @@ final class CoworkSession {
 
     /// Hold mode: the microphone opens when the key goes down and closes after it is let go.
     private func holdKey(_ down: Bool) {
+        holdKeyDown = down
+        if !down { lastHeard = VoiceClock.now() }   // a reply is said two seconds after the key is let go
         if down {
             guard enabled, !holding, !holdPending, releasing == nil else { return }
             if speechInterruption != nil { interruptDelivery() }
@@ -933,7 +940,7 @@ final class CoworkSession {
 
     private func quietForSpeech(at now: TimeInterval) -> TimeInterval {
         CoworkDeliveryRoute.quietFor(holdMode: mode == .hold,
-                                     keyDown: holding || holdPending || releasing != nil,
+                                     keyDown: holding || releasing != nil || (mode == .hold && (holdPending || holdKeyDown)),
                                      listening: ready, hearingWords: !capture.text.isEmpty,
                                      lastHeard: lastHeard, now: now)
     }
