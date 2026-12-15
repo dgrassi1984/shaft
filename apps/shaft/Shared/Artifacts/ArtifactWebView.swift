@@ -34,6 +34,9 @@ struct ArtifactWebView {
     var deckFile: ((DeckExport) -> Void)? = nil
     var deckFailure: ((String) -> Void)? = nil
     var fetchDeckImage: ((String) async throws -> DeckImage)? = nil
+    /// A file the page hands over itself (`<a download href="data:…">`, a blob: link): its bytes and the name it
+    /// suggests, for the operator to save. Nothing comes from the network: the rule list still blocks every load.
+    var onDownload: ((Data, String) -> Void)? = nil
 
     static func compileRules() async throws -> WKContentRuleList? {
         try await WKContentRuleListStore.default().compileContentRuleList(
@@ -54,6 +57,14 @@ struct ArtifactWebView {
         copy.title = state.title
         copy.threads = []
         return copy
+    }
+
+    /// The name a page suggests for a download, as one plain file name: no folder, no hidden or empty name.
+    nonisolated static func downloadName(_ suggested: String) -> String {
+        let last = (suggested as NSString).lastPathComponent
+            .replacingOccurrences(of: ":", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+        return last.isEmpty ? "download" : last
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(openLink: openLink, onSelection: onSelection) }
@@ -93,7 +104,7 @@ struct ArtifactWebView {
     }
 
     @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate {
         private var loadedPageKey: String?
         private var awaitingInitialLoad = false
         private let openLink: (URL) -> Void
@@ -801,6 +812,12 @@ struct ArtifactWebView {
             exportTask?.cancel()
             outgoing?.cancel()
             imageTask?.cancel()
+            // A download still writing when the view goes: cancelled, its folder removed (its delegate is weak).
+            for (download, file) in downloads.values {
+                download.cancel(nil)
+                try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+            }
+            downloads = [:]
             view.configuration.userContentController.removeScriptMessageHandler(forName: ArtifactWebView.selectionHandler)
             view.configuration.userContentController.removeScriptMessageHandler(forName: ArtifactWebView.deckHandler)
         }
@@ -814,11 +831,57 @@ struct ArtifactWebView {
                 decisionHandler(.allow)
                 return
             }
+            // A download link of the page's own bytes (data: or blob:, never the network) becomes a file to save.
+            if action.shouldPerformDownload, host?.onDownload != nil, url?.scheme == "data" || url?.scheme == "blob" {
+                decisionHandler(.download)
+                return
+            }
             decisionHandler(.cancel)
             if !deckEnabled, action.navigationType == .linkActivated, action.targetFrame?.isMainFrame != false, let url,
                url.scheme == "https" || url.scheme == "http" {
                 openLink(url)
             }
+        }
+
+        func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+            download.delegate = self
+        }
+
+        func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+            download.delegate = self
+        }
+
+        /// Where each download is written before its bytes go to the save step: one fresh folder per file.
+        private var downloads: [ObjectIdentifier: (download: WKDownload, file: URL)] = [:]
+
+        func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
+                      suggestedFilename: String) async -> URL? {
+            let folder = FileManager.default.temporaryDirectory.appending(path: "shaft-artifact-download-\(UUID().uuidString)")
+            do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) } catch {
+                host?.deckFailure?(String(localized: "Could not save the download: \(error.localizedDescription)", table: "Deck"))
+                return nil
+            }
+            let name = ArtifactWebView.downloadName(suggestedFilename)
+            let file = folder.appending(path: name)
+            downloads[ObjectIdentifier(download)] = (download, file)
+            return file
+        }
+
+        func downloadDidFinish(_ download: WKDownload) {
+            guard let file = downloads.removeValue(forKey: ObjectIdentifier(download))?.file else { return }
+            defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+            guard let data = try? Data(contentsOf: file) else {
+                host?.deckFailure?(String(localized: "Could not read the downloaded file.", table: "Deck"))
+                return
+            }
+            host?.onDownload?(data, file.lastPathComponent)
+        }
+
+        func download(_ download: WKDownload, didFailWithError error: any Error, resumeData: Data?) {
+            if let file = downloads.removeValue(forKey: ObjectIdentifier(download))?.file {
+                try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+            }
+            host?.deckFailure?(String(localized: "The download failed: \(error.localizedDescription)", table: "Deck"))
         }
 
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,

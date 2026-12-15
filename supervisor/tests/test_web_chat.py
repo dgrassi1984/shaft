@@ -723,7 +723,8 @@ class PinnedCardRoutesTest(ChatRoutesCase):
         (root / "notes/artifacts/books/index.html").write_text("<title>Live</title>")
         frame = self.req("/i/wisp/artifact?a=books", cookie=self.cookie,
                          headers={"sec-fetch-dest": "iframe", "sec-fetch-site": "same-origin"})
-        self.assertEqual(frame.headers["Content-Security-Policy"].split(";")[0], "sandbox allow-scripts")
+        self.assertEqual(frame.headers["Content-Security-Policy"].split(";")[0],
+                         "sandbox allow-scripts allow-downloads")
         thread = self.chat_with([], state="ended")
         pinned_cards.pin("wisp", thread["id"], "plan", "Read only", "Step", "notes/docs/example.md")
         ended = self.req(f"/fragment/chat/wisp?id={thread['id']}", cookie=self.cookie).body

@@ -41,3 +41,16 @@ final class ThreadArtifacts {
         defaults.set(slugs, forKey: Self.storageKey)
     }
 }
+
+extension ServerCredential {
+    /// Open in Browser's address (ArtifactBrowserButton): the web UI's Artifacts tab on this artifact. Nil for a Mac
+    /// paired at its own loopback, which reaches /app/v1 only: the web pages answer on the tailnet alone.
+    func artifactBrowserURL(instance: String, slug: String) -> URL? {
+        guard !PairingLoss.isLoopback(baseURL) else { return nil }
+        var parts = URLComponents()
+        parts.path = "/i/\(instance)/artifacts"
+        parts.queryItems = [URLQueryItem(name: "a", value: slug)]
+        guard let path = parts.string else { return nil }
+        return URL(string: path, relativeTo: baseURL)?.absoluteURL
+    }
+}

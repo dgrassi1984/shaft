@@ -80,8 +80,11 @@ class ArtifactsTest(unittest.TestCase):
             self.assertIn(directive, artifacts.POLICY)
         self.assertNotIn("'self'", artifacts.POLICY)          # nothing of the origin that serves it
         self.assertNotRegex(artifacts.POLICY, r"https?:")
-        self.assertTrue(artifacts.HEADER_POLICY.startswith("sandbox allow-scripts;"))
-        self.assertNotIn("allow-same-origin", artifacts.HEADER_POLICY)
+        # Downloads of the page's own bytes are the one thing added to scripts: an Excel export link did nothing in
+        # the web UI's frame while the sandbox lacked allow-downloads. Nothing that reaches out comes with it.
+        self.assertTrue(artifacts.HEADER_POLICY.startswith("sandbox allow-scripts allow-downloads;"))
+        for widened in ("allow-same-origin", "allow-top-navigation", "allow-popups", "allow-forms", "allow-modals"):
+            self.assertNotIn(widened, artifacts.HEADER_POLICY)
 
     def test_files_beside_it_are_inlined_and_data_json_becomes_window_shaft_data(self):
         self.put("board", index_html='<!doctype html><html><head><title>Sales &amp; costs</title>'
@@ -124,6 +127,17 @@ class ArtifactsTest(unittest.TestCase):
         self.assertIn("index.html loads //img.example/p.png: a page loads nothing", text)
         self.assertIn("data.json is not valid JSON", text)
         self.assertEqual(artifacts.listing("wisp")[0]["problems"], problems)
+
+    def test_a_blob_download_in_a_script_is_not_a_load_but_a_css_url_still_is(self):
+        """An export built in the page (URL.createObjectURL(new Blob(…)), an <a download href="data:…">) loads
+        nothing: it was listed as "index.html loads new", read as CSS url(new). A real url() is still said."""
+        self.put("export", index_html='<a download="t.xlsx" href="data:application/octet-stream;base64,UEsD">Excel</a>'
+                                      '<script>var u = URL.createObjectURL(new Blob(["a,b"])); window.url(x);</script>'
+                                      '<style>.a{background:url( "bg.png")}</style>')
+        problems = "\n".join(artifacts.page("wisp", "export")["problems"])
+        self.assertNotIn("new", problems)
+        self.assertNotIn(" x", problems)
+        self.assertIn("index.html loads bg.png", problems)
 
     def test_review_2026_11_28_assembly_edges(self):
         """The independent review of the first cut: each of these was a real defect."""
@@ -273,7 +287,7 @@ class RoutesTest(test_app_api.AppTest):
         self.assertEqual(r.status, 200, r.body)
         body = r.body.decode()
         version = artifacts.summary("wisp", "board")["version"]
-        self.assertIn(f'sandbox="allow-scripts" referrerpolicy="no-referrer" src="/i/wisp/artifact?a=board&amp;v={version}"',
+        self.assertIn(f'sandbox="allow-scripts allow-downloads" referrerpolicy="no-referrer" src="/i/wisp/artifact?a=board&amp;v={version}"',
                       body)
         self.assertEqual(r.headers["X-Frame-Options"], "DENY")       # the tab itself is the site's own page
         # opened on its own (a tab, not the tab's frame) it is refused: there it could navigate the tab anywhere
@@ -302,7 +316,7 @@ class RoutesTest(test_app_api.AppTest):
         self.assertIn('selected aria-current="page">Board</option>', listed)    # the one shown, said to a screen reader
         self.assertNotIn("<th>Folder</th>", listed)                               # its folder name is only in the URL
         frame = re.search(r"<iframe [^>]*>", stage)[0]
-        self.assertIn('sandbox="allow-scripts"', frame)          # nothing more for the page: the stage asks, not it
+        self.assertIn('sandbox="allow-scripts allow-downloads"', frame)   # nothing more: the stage asks, not it
         self.assertNotIn("allowfullscreen", frame)
         self.assertNotIn(" allow=", frame)
         # no artifact chosen (none yet): no button for nothing
@@ -372,7 +386,7 @@ class RoutesTest(test_app_api.AppTest):
             self.assertIn('>Forecast &amp; costs</option>', html)
             self.assertIn('selected aria-current="page">Board</option>', html)
             [frame] = re.findall(r"<iframe [^>]+>", html)
-            self.assertEqual(re.findall(r'sandbox="([^"]+)"', frame), ["allow-scripts"])
+            self.assertEqual(re.findall(r'sandbox="([^"]+)"', frame), ["allow-scripts allow-downloads"])
             self.assertIn('referrerpolicy="no-referrer"', frame)
             self.assertIn('src="/i/wisp/artifact?a=board&amp;v=', frame)
             if path.startswith("/fragment/"):
