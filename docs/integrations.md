@@ -489,13 +489,13 @@ It does not erase memories or copies the instance made elsewhere.
 
 An instance may search and read every conversation on a granted Google Chat account, including DMs, group chats,
 spaces, and the operator's own messages. It can download uploaded files. Access is read-only, with no per-conversation
-hide list. The supervisor holds the credential and checks the account grant on every call.
+hide list, unless you add drafts you send (below). The supervisor holds the credential and checks the account grant on every call.
 See [Chat tools](../supervisor/broker.py), [Chat reads](../supervisor/gchat.py), and the
 plan.
 
 Enable the **Google Chat API** in the account's Google Cloud project. On its **Configuration** tab, enter an app name,
-an avatar URL and a description, turn **Enable interactive features** off (SHAFT only reads, so it needs no HTTP
-endpoint URL), and save. In Google Auth Platform → **Data Access**, add:
+an avatar URL and a description, turn **Enable interactive features** off (SHAFT is no Chat app: it reads, and sends a
+draft only as you, so it needs no HTTP endpoint URL), and save. In Google Auth Platform → **Data Access**, add:
 
 - `https://www.googleapis.com/auth/chat.spaces.readonly`
 - `https://www.googleapis.com/auth/chat.messages.readonly`
@@ -543,6 +543,31 @@ The first pass, a new grant, or switching the watch on again starts from now wit
 A newly seen conversation reports messages since the previous pass. Edits and deletions are not news.
 Source: [watch](../supervisor/watch.py).
 
+**Drafts you send (`grant-send`).** Off by default. With it, the instance may write a Chat message for you, and it is
+sent as you only when you ask:
+
+```bash
+shaft gchat example grant-send work     # reading, plus drafts you send; needs chat.messages.create
+shaft gchat example revoke-send work    # back to reading only
+```
+
+Add `https://www.googleapis.com/auth/chat.messages.create` in Data Access and log in again first (`shaft google login
+work …`); the grant refuses without it. In the apps: Access → the account → **Chat drafts you send**.
+
+| Tool | What it does |
+|---|---|
+| `gchat_draft` | Writes a draft for a conversation handle (`<alias>/<spaceId>`), at most 4,000 characters. The supervisor keeps it (`.supervisor/drafts/<instance>.json`) and shows you a card with the text and **Send as me** / **Don't send**: in the thread of the conversation you are having, else in From. Nothing is sent. |
+| `gchat_send` | Sends a draft as you, because you asked in words after seeing it: only in a conversation with you (never in a cycle or a trial replay), and only in a later reply than the one that wrote it. |
+
+Pressing **Send as me** on the card sends it at once, as you; if Google refuses, the card says why and stays, so you can try
+again. **Don't send** discards it. Each send checks the grant and the scope again, and uses the draft's id as Chat's
+`requestId`, so a retry never posts twice. The account allows no other Chat write: no edit, delete or reaction.
+`broker.log` keeps handles, ids and lengths, never the text. At most 5 drafts and sends per run. With conservative
+actions (`SHAFT_ACTION_INSTANCES`), `gchat_send` is an irreversible action and is refused: the card's Send as me
+still works. In a terminal talk (`shaft talk`) every message is one reply as far as drafts go: use the card there.
+Answering the card with Other… closes it and leaves the draft waiting: in a conversation, your words may ask the
+instance to send it; a draft from a cycle is then sent only through a new card.
+
 ### The Chat risks you accept
 
 1. **Colleagues' messages reach model providers** (the instance's model, the judges), and what the instance writes from them
@@ -554,6 +579,8 @@ Source: [watch](../supervisor/watch.py).
 3. **Downloads in `gchat/` are deleted on revoke; memories formed from them are not.**
 4. **A Workspace admin may see the OAuth client** in the Admin console's app access list, and can block it at any time
    (the tools would then refuse with Google's reason).
+5. **A draft you send goes out as you.** The instance writes it; you decide. Read the card before Send, and keep in mind
+   that "send it" in a conversation is enough for the instance to send its latest draft.
 
 ## Signal and WhatsApp (`shaft messenger`)
 
@@ -603,6 +630,13 @@ operator's; the operator's own messages are labelled `you`. Deleted and view-onc
 existed. WhatsApp's hidden chats and status updates, and Signal's stories, are left out. There are at most 30 counted
 calls per run; further pages of a conversation already opened do not count. Trial replays hide messages written after
 the replay time. Battery exams get no messenger tools.
+
+**WhatsApp drafts.** SHAFT never sends on WhatsApp: there is no API for a personal account. With a WhatsApp
+conversation granted, `whatsapp_draft` (conversation handle, text up to 4,000 characters) puts the text in front of you
+with **Open in WhatsApp**: a `https://wa.me/<number>?text=…` link that opens WhatsApp on the iPhone or the Mac in that
+chat with the text written. You press send there. For a group, or a person known only by a hidden identifier, the link
+has no number and WhatsApp asks which chat. The number is not in the tool's answer, but it is in the message you get,
+which the instance can read back in the thread.
 
 **Watch for new messages.** `WATCH_MESSENGER` in the instance's `config.env` accepts `off` (default), `inbox`, or `wake`,
 set with `set_config`, and works as [`WATCH_GCHAT`](#the-operators-google-chat-shaft-gchat) does. Messages that reach the

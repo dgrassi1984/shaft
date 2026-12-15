@@ -234,6 +234,13 @@ public struct AccessResponse: Codable, Sendable, Equatable {
 
     public struct ChatGrant: Codable, Sendable, Equatable {
         public var account: String
+        /// Drafts it may write for the operator to send as himself, sent only on his request; nil on older servers.
+        public var send: Bool?
+
+        public init(account: String, send: Bool? = nil) {
+            self.account = account
+            self.send = send
+        }
     }
 
     public struct MeetingGrant: Codable, Sendable, Equatable {
@@ -361,8 +368,10 @@ public struct AccessGrant: Codable, Sendable, Equatable {
         AccessGrant(grant: "drive", action: action, alias: alias, all: all && action == "grant" ? true : nil)
     }
     /// `gchat <n> grant|revoke <alias>`.
-    public static func chat(alias: String, action: String = "grant") -> AccessGrant {
-        AccessGrant(grant: "chat", action: action, alias: alias)
+    /// `writable`: drafts the operator sends (`gchat grant-send`, which grants reading too); revoking with it keeps
+    /// reading.
+    public static func chat(alias: String, action: String = "grant", writable: Bool = false) -> AccessGrant {
+        AccessGrant(grant: "chat", action: action, alias: alias, writable: writable ? true : nil)
     }
 
     /// `shortcuts <n> grant|revoke <id>`: the instance may run that one shortcut on the server Mac.

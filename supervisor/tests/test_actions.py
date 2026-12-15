@@ -31,7 +31,11 @@ class ClassificationTest(unittest.TestCase):
         self.assertEqual(set(actions.OPERATOR_TOOLS),
                          set(broker.MAIL_ALL_TOOLS + broker.CALENDAR_TOOLS + broker.DRIVE_TOOLS + broker.GCHAT_TOOLS
                              + broker.MESSENGER_TOOLS + broker.BROWSER_TAB_TOOLS + broker.SCREEN_TOOLS
-                             + broker.SHORTCUT_TOOLS + broker.PRINT_TOOLS))
+                             + broker.SHORTCUT_TOOLS + broker.PRINT_TOOLS + broker.DRAFT_TOOLS))
+        # a Chat draft only shows the operator a card; sending it posts as the operator to someone else
+        self.assertEqual(actions.classify('gchat_draft', {}), 'reversible')
+        self.assertEqual(actions.classify('whatsapp_draft', {}), 'reversible')
+        self.assertEqual(actions.classify('gchat_send', {}), 'irreversible')
         # a shortcut runs as the operator and may send or delete: never direct for a conservative instance
         self.assertEqual(actions.classify('shortcut_run', {}), 'irreversible')
         self.assertIsNone(actions.classify('shortcut_list', {}))

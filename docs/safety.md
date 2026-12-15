@@ -147,6 +147,16 @@ memories remain. Content reaches the instance's model and may reach judges. See
 `Broker.gchat_grants`, `Broker._gchat_read`, `supervisor/gchat.py`, `marking`, and
 `supervisor/__main__.py`, `cmd_gchat`.
 
+`shaft gchat <name> grant-send <alias>` adds `gchat_draft` and `gchat_send`: the one Chat write SHAFT makes, a new
+message posted as the operator (`google.check_drive_write` refuses every other Chat write before a connection opens).
+A draft is held by the supervisor (`supervisor/outbox.py`) and shown to the operator as a card with Send as me and Don't send;
+nothing is sent until the operator presses Send there (`app_api._draft_answered`) or asks in a later reply of a
+conversation (`outbox.sendable`: never a cycle, never the reply that wrote it). Each send checks the grant and the
+`chat.messages.create` scope again (the grant once more under the draft's lock, just before the post), and Chat's
+`requestId` is the draft's id, so a retry never posts twice. A trial replay keeps its drafts in the run and never
+sends; `gchat_draft` there still reads the conversation's name from Google. `whatsapp_draft` never sends: the operator gets a `wa.me` link that opens WhatsApp with the text
+and presses send there.
+
 ### Signal and WhatsApp grants
 
 `shaft messenger <name> grant signal|whatsapp <conversation>|--all` enables `messenger_search`, `messenger_read`, and

@@ -53,13 +53,18 @@ CALENDAR_EVENTS = "https://www.googleapis.com/auth/calendar.events"
 CHAT_SPACES = "https://www.googleapis.com/auth/chat.spaces.readonly"
 CHAT_MESSAGES = "https://www.googleapis.com/auth/chat.messages.readonly"
 CHAT_MEMBERS = "https://www.googleapis.com/auth/chat.memberships.readonly"
+# A message sent as the operator in a Chat conversation (gchat.send): only on a draft the operator asked to send —
+# its card's Send, or their words in a later turn of a conversation (broker gchat_send). The account allows no other
+# Chat write: no edit, delete or reaction (check_drive_write).
+CHAT_SEND = "https://www.googleapis.com/auth/chat.messages.create"
 # Operator consent; per-calendar write grants stay separate.
-SCOPES = (GMAIL, GMAIL_COMPOSE, GMAIL_MODIFY, CALENDAR, CALENDAR_EVENTS, DRIVE_READONLY, DRIVE_FILE, CHAT_SPACES, CHAT_MESSAGES, CHAT_MEMBERS)
+SCOPES = (GMAIL, GMAIL_COMPOSE, GMAIL_MODIFY, CALENDAR, CALENDAR_EVENTS, DRIVE_READONLY, DRIVE_FILE, CHAT_SPACES, CHAT_MESSAGES, CHAT_MEMBERS,
+          CHAT_SEND)
 SCOPE_NAMES = {GMAIL: "gmail.readonly", GMAIL_COMPOSE: "gmail.compose", CALENDAR: "calendar.readonly", CALENDAR_EVENTS: "calendar.events",
                GMAIL_MODIFY: "gmail.modify", DRIVE_READONLY: "drive.readonly", DRIVE_FILE: "drive.file", DRIVE: "drive",
                SHEETS: "spreadsheets", DOCS: "documents", SLIDES: "presentations",
                CHAT_SPACES: "chat.spaces.readonly", CHAT_MESSAGES: "chat.messages.readonly",
-               CHAT_MEMBERS: "chat.memberships.readonly"}
+               CHAT_MEMBERS: "chat.memberships.readonly", CHAT_SEND: "chat.messages.create"}
 # The only writes any operator account's session makes to Gmail, whatever its token allows: a draft upload (new or
 # replaced) and a label change on one message. Account refuses every other one before a request exists, so no send,
 # insert, import, trash, delete, batch or settings call can leave this process by a later mistake or a new caller.
@@ -95,6 +100,9 @@ def check_drive_write(method: str, url: str) -> None:
             return
         if (parts.netloc, method, parts.path) == ("chat.googleapis.com", "POST", "/v1/spaces/-/messages:search"):
             return
+        if (parts.netloc == "chat.googleapis.com" and method == "POST"
+                and re.fullmatch(r"/v1/spaces/[A-Za-z0-9_-]+/messages", parts.path)):   # gchat.send: one new message
+            return
         if (parts.netloc == "www.googleapis.com" and method in ("POST", "PATCH")
                 and re.fullmatch(r"/calendar/v3/calendars/[^/]+/events(?:/[^/]+)?", parts.path)):
             return
@@ -103,7 +111,8 @@ def check_drive_write(method: str, url: str) -> None:
 
 # What still works without a scope that was added to the consent later, said before its missing-scope message.
 LATER_SCOPES = {GMAIL_COMPOSE: "Drafting needs Log in again. ", GMAIL_MODIFY: "Labelling drafts needs Log in again. ",
-                DRIVE_FILE: "Exporting to Google Slides needs Log in again. "}
+                DRIVE_FILE: "Exporting to Google Slides needs Log in again. ",
+                CHAT_SEND: "Sending Google Chat drafts needs Log in again. "}
 # What an instance's own Google key may be granted (a bundle of scopes, all or nothing), and the hosts its token is
 # good for (the key is bound to them).
 # gmail.modify: read, send, label, trash; never a permanent delete, the settings or anything outside Gmail.

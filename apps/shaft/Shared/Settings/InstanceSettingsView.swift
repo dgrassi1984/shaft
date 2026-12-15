@@ -1056,6 +1056,11 @@ private struct GoogleAccountAccess: View {
                 set: { setGrants(AccessChanges.chat(alias: alias, on: $0)) }
             )) { Label("Google Chat", systemImage: "bubble.left.and.bubble.right") }
             footer("Revoking Google Chat deletes its downloaded copies.")
+            Toggle(isOn: Binding(
+                get: { AccessChanges.chatDraftsOn(alias: alias, current: access) },
+                set: { setGrants(AccessChanges.chatDrafts(alias: alias, on: $0, current: access)) }
+            )) { Label("Chat drafts you send", systemImage: "paperplane") }
+            footer("It may write Chat messages for you. Each is sent as you only when you press Send as me on its card or ask it to send it.")
         }
         VStack(alignment: .leading, spacing: Design.Space.s4) {
             Toggle(isOn: Binding(

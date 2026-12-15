@@ -43,7 +43,9 @@ fakes is what lies outside the web service, as supervisor/tests/test_app_api.py 
 account `google` signed in, as the app's local `shaft google login` would), `messenger <app> <state>`
 (the state of an invented Signal or WhatsApp reader), `message <instance> [text]` and
 `question <instance> [text]` (the instance sends you one, with a push; `choice` and `choices` the same with
-single- and multiple-choice options), `state <instance> <state>` (its state in the
+single- and multiple-choice options), `chatdraft <instance> [text]` (a Google Chat draft's card with Send and Don't
+send; Send "posts" it to <dir>/chat-sent.jsonl, a text containing "fail" is refused as Google would),
+`whatsappdraft <instance> [text]` (a WhatsApp draft with its Open in WhatsApp link), `state <instance> <state>` (its state in the
 rail), `doc <instance> <path> [text]` (it writes a document), `long <instance> [turns]` (a chat past the 80-turn
 window), `rich <instance> [turns]` (Main grows by turns with answers the size of real ones, for timing the chat
 screen), `meeting ready|failed [title]` (Listen finishes or fails a meeting, with its push),
@@ -213,6 +215,16 @@ def setup(base: Path, port: int):
     mock.patch.object(speech.MANAGERS["pocket"], "stream", _speech_tone).start()
     mock.patch.object(version, "SERVICES", base / "sup" / "services").start()
     mock.patch.object(core, "SETTINGS_FILE", base / "sup" / "settings.env").start()
+    from supervisor import gchat
+    from supervisor import google as google_errors
+
+    def chat_send(acct, space_id, text, request_id):   # never Google: the message lands in <dir>/chat-sent.jsonl
+        if "fail" in text:
+            raise google_errors.ApiError(403, "PERMISSION_DENIED: the fixture's Chat refused this message")
+        with (base / "chat-sent.jsonl").open("a") as f:
+            f.write(json.dumps({"space": space_id, "text": text, "request_id": request_id}) + "\n")
+        return {"name": f"spaces/{space_id}/messages/{request_id}"}
+    mock.patch.object(gchat, "send", chat_send).start()
 
     inst = base / "instances"
     template = base / "template"
@@ -830,8 +842,10 @@ def setup(base: Path, port: int):
             core.set_gdrive_grants(name, [g for g in core.gdrive_grants(name) if g["account"] != alias]
                                    + [{"account": alias, "reach": "all" if "--all" in args else "own"}])
             return True, f"{name}: Drive {alias}"
-        core.set_gchat_grants(name, [g for g in core.gchat_grants(name) if g["account"] != alias] + [{"account": alias}])
-        return True, f"{name}: Chat {alias}"
+        prior = next((g for g in core.gchat_grants(name) if g["account"] == alias), {})
+        core.set_gchat_grants(name, [g for g in core.gchat_grants(name) if g["account"] != alias]
+                              + [{"account": alias, **({"send": True} if op == "grant-send" or prior.get("send") else {})}])
+        return True, f"{name}: Chat {op} {alias}"
 
     def mail_watch_choice(args):
         # `mail <n> watch|unwatch <alias> [<label>]` as the CLI decides it: a label it reads, on the real setter
@@ -873,6 +887,9 @@ def setup(base: Path, port: int):
             core.set_calendar_grants(name, rest)
         elif verb == "gdrive":
             core.set_gdrive_grants(name, [g for g in core.gdrive_grants(name) if g["account"] != alias])
+        elif op == "revoke-send":                       # back to reading only
+            core.set_gchat_grants(name, [g for g in core.gchat_grants(name) if g["account"] != alias]
+                                  + [{"account": alias}])
         else:
             core.set_gchat_grants(name, [g for g in core.gchat_grants(name) if g["account"] != alias])
         return True, f"{name}: {verb} {op} {alias} {what}".strip()
@@ -1721,6 +1738,32 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
         webpush.notify(event, skip=web_chat.watchers(name, event["cid"]))
         with web_chat.chat_saved:
             web_chat.chat_saved.notify_all()
+    elif what in ("chatdraft", "whatsappdraft"):        # a draft the instance wrote, as its broker shows it (outbox.py)
+        from supervisor import core as core_mod, outbox, questions
+        if what == "chatdraft":
+            core_mod.set_gchat_grants(name, [g for g in core_mod.gchat_grants(name) if g["account"] != "google"]
+                                      + [{"account": "google", "send": True}])
+            draft = outbox.new(name, "gchat", conversation="google/AAAAroom", label="Project room",
+                               text=text or "Ciao a tutti, confermo la riunione di domani alle 10.",
+                               account="google", space="AAAAroom")
+            body, choices = outbox.card_text(draft), questions.validate_choices(
+                {"options": [{"label": outbox.SEND}, {"label": outbox.DISCARD}]})
+        else:
+            draft = outbox.new(name, "whatsapp", conversation="whatsapp/0123456789abcdef", label="Anna",
+                               text=text or "Ciao Anna, ci vediamo alle 8?")
+            body, choices = outbox.whatsapp_note(draft, "393331234567"), None
+        file = f"{datetime.now():%Y%m%d-%H%M%S-%f}-from-{name}.md"
+        outbox.update(name, draft["id"], card=file, **({} if choices else {"state": "shown"}))
+        row = {"ts": now, "from": name, "to": "operator", "kind": "question" if choices else "message", "file": file,
+               "text": body, "talk": None, **({"choices": choices} if choices else {})}
+        with (base / "sup" / "messages.jsonl").open("a") as f:
+            f.write(json.dumps(row) + "\n")
+        box = base / "sup" / "operator-inbox"
+        box.mkdir(parents=True, exist_ok=True)
+        (box / file).write_text(body)
+        with web_chat.chat_saved:
+            web_chat.chat_saved.notify_all()
+        print(f"draft {draft['id']} on card {file}")
     elif what == "state":
         state = _state(base)
         state.setdefault(name, {})["state"] = text or "idle"

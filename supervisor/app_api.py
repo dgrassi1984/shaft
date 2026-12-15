@@ -837,7 +837,9 @@ def _answer_question(n: str, login: str, data: dict, *, client: str) -> dict:
             chat = web_chat.load(cid)
             if not chat or chat.get("instance") != n:
                 raise Refusal(404, "not_found", "No such thread from this instance.")
-        text = questions.reply_text(question, answer)
+        # A Chat draft's card: Send sends it now, as the operator, before the answer is kept — a send that fails
+        # keeps nothing, and the card stays to try again.
+        text = questions.reply_text(question, answer) + _draft_answered(n, file, answer)
         # Recorded before it is delivered: a store that cannot be written stops the delivery, so a second device can
         # never deliver a different answer because the first one's was not kept. A refused delivery takes it back.
         stored[file] = {"mid": mid, "said": "", "answer": answer}
@@ -860,6 +862,41 @@ def _answer_question(n: str, login: str, data: dict, *, client: str) -> dict:
         stored[file] = {"mid": mid, "said": said, "answer": answer}
         questions.save_answers(stored)
         return {"said": said, "answer": {**answer, "ts": stamp(answer["ts"])}}
+
+
+def _draft_answered(n: str, card: str, answer: dict) -> str:
+    """What a draft's card answer did (outbox.py), said to the instance after the answer: Send posts the Chat draft as
+    the operator (grant and scope checked again), Don't send discards it. Other words alone leave it waiting. A send
+    Google refuses is the answer's refusal: nothing is kept."""
+    from . import google, outbox
+    from .core import gchat_grants, secrets_env
+    draft = outbox.of_card(n, card)
+    if not draft or draft.get("app") != "gchat":
+        return ""
+    picked = answer["picked"]
+    if picked == [1]:   # under the lock a send holds: one sent meanwhile is said as sent, never as discarded
+        state = outbox.discard(n, draft["id"], answer["ts"])["state"]
+        if state == "discarded" and draft["state"] == "pending":
+            return "\n\n(Draft discarded: nothing was sent.)"
+        return f"\n\n(This draft was {state} already.)"
+    if picked != [0]:
+        return ""
+    if draft["state"] == "sent":
+        return f"\n\n(Already sent to {draft['label']}.)"
+    if draft["state"] != "pending":
+        raise Refusal(409, "not_sent", f"This draft was {draft['state']}: nothing was sent.")
+    if not any(g["account"] == draft["account"] and g.get("send") for g in gchat_grants(n)):
+        raise Refusal(409, "not_sent", f"Not sent: {n} no longer has Google Chat drafts on {draft['account']}.")
+    try:
+        acct = google.Account(draft["account"], secrets_env()).require(google.CHAT_SEND)
+        sent = outbox.send_gchat(n, draft, acct, "card")
+    except outbox.Refused as e:
+        if (now := outbox.get(n, draft["id"]))["state"] == "sent":   # sent meanwhile, in words: done, not refused
+            return f"\n\n(Already sent to {now['label']}.)"
+        raise Refusal(409, "not_sent", f"Not sent: {e}") from None
+    except Exception as e:   # Google's refusal or a network failure: said as it is, so he can retry or log in again
+        raise Refusal(502, "not_sent", f"Not sent: {type(e).__name__}: {e}") from None
+    return f"\n\n(Sent to {sent['label']} in Google Chat as the operator, at {sent['sent'][11:16]}.)"
 
 
 def _action(req: Request, n: str, act: str) -> Response:
@@ -2728,7 +2765,7 @@ def _setup_hello(req: Request, n: str) -> Response:
 # -- access (§18.6) ---------------------------------------------------------------------------------------------------
 GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", "all", "writable"},
                 "mail_watch": {"alias", "what"},
-                "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "chat": {"alias"},
+                "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "chat": {"alias", "writable"},
                 "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
                 "messenger": {"app", "what", "all"}, "reminders": set(), "event_threads": set(),
                 "event_threads_quiet": set(), "location": set(), "printing": set(), "browser_tabs": set(), "browser_tabs_alone": set(),
@@ -2837,7 +2874,9 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
         return [[verb, n, op, alias, *what]]
     if grant == "meetings":
         return [[verb, action, n, alias]]
-    if grant in ("drive", "chat"):
+    if grant == "chat":   # writable: drafts it sends on the operator's request; revoking that keeps reading
+        return [[verb, n, action + ("-send" if data.get("writable") else ""), alias]]
+    if grant == "drive":
         return [[verb, n, action, alias] + (["--all"] if action == "grant" and data.get("all") else [])]
     op = action
     if data.get("writable") and not (grant == "calendar" and action == "grant"):   # granted first, then upgraded

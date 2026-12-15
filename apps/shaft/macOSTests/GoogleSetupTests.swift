@@ -39,7 +39,7 @@ struct GoogleSetupTests {
             .appending(path: "supervisor/tests/google_scopes.json")
         let object = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
         let requested = try #require(object["scopes"] as? [String])
-        #expect(requested.count == 10)
+        #expect(requested.count == 11)
         for row in AccessRow.google {
             let card = GoogleScopes.card(for: [row])
             #expect(card.map(\.scope.url) == requested, "\(row)")
@@ -88,6 +88,14 @@ struct GoogleSetupTests {
                                       pickedCalendars: ["a@x", "team"], writable: ["a@x"], driveAll: true, chat: true)
         #expect(GoogleGrants.plan(alias: "google", chosen: [.mail, .calendar, .drive, .chat], current: current,
                                   picks: same).isEmpty)
+        // Chat drafts: an upgrade of the reading grant, a downgrade back to reading, never a second grant.
+        var drafts = same
+        drafts.chatDrafts = true
+        #expect(GoogleGrants.plan(alias: "google", chosen: [.chat], current: current, picks: drafts) ==
+                [.chat(alias: "google", writable: true)])
+        let fresh = try GrantsFake(mail: [], calendars: [:], drive: nil, chat: false).access()
+        #expect(GoogleGrants.plan(alias: "google", chosen: [.chat], current: fresh, picks: drafts) ==
+                [.chat(alias: "google", writable: true)])
         #expect(GoogleGrants.plan(alias: "google", chosen: [.drive], current: current, picks: picks)
                 == [.drive(alias: "google", all: false)])
         // Fix round 2: nothing picked and nothing held is reached already (no change), never a refusal; nothing picked

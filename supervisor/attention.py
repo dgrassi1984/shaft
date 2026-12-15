@@ -34,6 +34,7 @@ TOOL_SOURCES = {
     "drive_search": ("drive",), "drive_read": ("drive",), "drive_download": ("drive",),
     "gchat_search": ("gchat",), "gchat_read": ("gchat",), "gchat_download": ("gchat",),
     "messenger_search": ("messenger",), "messenger_read": ("messenger",), "messenger_download": ("messenger",),
+    "gchat_draft": ("gchat",), "gchat_send": ("gchat",), "whatsapp_draft": ("messenger",),
     "web_research": ("web",), "mail_search": ("mail",), "mail_read": ("mail",), "mail_attachment": ("mail",),
     "calendar_events": ("calendar",), "calendar_event": ("calendar",), "calendar_create": ("calendar",),
     "calendar_move": ("calendar",), "calendar_respond": ("calendar",), "record": ("record",), "history": ("record",),

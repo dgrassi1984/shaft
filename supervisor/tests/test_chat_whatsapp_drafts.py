@@ -1,0 +1,345 @@
+"""Drafts for the operator's own conversations (outbox.py): a Google Chat draft is sent as the operator only on his
+request (its card's Send, or his words in a later turn of a conversation), a WhatsApp draft never by SHAFT. No real
+Google call, archive or saved account."""
+import json
+import tempfile
+import shutil
+import unittest
+import urllib.parse
+from pathlib import Path
+from unittest import mock
+
+from supervisor import core, google, outbox
+from supervisor.tests.test_gchat import FakeChat, answer
+from supervisor.tests.test_mail import MailCase
+
+SEND_SCOPES = ' '.join((google.CHAT_SPACES, google.CHAT_MESSAGES, google.CHAT_MEMBERS, google.CHAT_SEND))
+CARD_FILE = "20261215-090000-000000-from-wisp.md"
+
+
+class SendingChat(FakeChat):
+    """FakeChat that also takes the one write SHAFT makes: a new message in a conversation."""
+
+    def __init__(self):
+        super().__init__()
+        self.posted = []
+
+    def __call__(self, req, timeout=30):
+        url = urllib.parse.urlsplit(req.full_url)
+        path = urllib.parse.unquote(url.path.removeprefix('/v1/'))
+        if req.get_method() == 'POST' and path.endswith('/messages'):
+            self.posted.append((path, dict(urllib.parse.parse_qsl(url.query)), json.loads(req.data)))
+            return answer({'name': f'{path}/sent1', 'text': json.loads(req.data)['text']})
+        return super().__call__(req, timeout)
+
+
+class WriteListTest(unittest.TestCase):
+    def test_only_a_new_message_is_an_allowed_chat_write(self):
+        google.check_drive_write("POST", "https://chat.googleapis.com/v1/spaces/AAAA/messages")
+        for method, url in (("PATCH", "https://chat.googleapis.com/v1/spaces/AAAA/messages/m1"),
+                            ("DELETE", "https://chat.googleapis.com/v1/spaces/AAAA/messages/m1"),
+                            ("POST", "https://chat.googleapis.com/v1/spaces/AAAA/messages/m1/reactions"),
+                            ("POST", "https://chat.googleapis.com/v1/spaces/AAAA/members"),
+                            ("POST", "https://chat.googleapis.com/v1/spaces/../messages"),
+                            ("POST", "https://chat.googleapis.com/v1/spaces")):
+            with self.subTest(method=method, url=url), self.assertRaises(google.ForbiddenWrite):
+                google.check_drive_write(method, url)
+
+    def test_login_asks_the_send_scope(self):
+        self.assertIn(google.CHAT_SEND, google.SCOPES)
+        self.assertEqual(google.SCOPE_NAMES[google.CHAT_SEND], "chat.messages.create")
+        self.assertIn(google.CHAT_SEND, google.LATER_SCOPES)   # older logins keep reading without it
+
+
+class OutboxTest(unittest.TestCase):
+    def setUp(self):
+        self.sup = Path(tempfile.mkdtemp(prefix="shaft-outbox-")).resolve()
+        self.addCleanup(shutil.rmtree, self.sup, True)
+        p = mock.patch.object(core, "SUP_DIR", self.sup)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def draft(self, **kw):
+        return outbox.new("wisp", "gchat", conversation="work/room", label="Project room", text="Ciao, a domani",
+                          account="work", space="room", **kw)
+
+    def test_sendable_only_in_a_later_turn_of_a_conversation(self):
+        d = self.draft(talk="api-1", turn="t1")
+        self.assertIn("same reply", outbox.sendable(d, "api-1", "t1"))
+        self.assertIn("in a conversation with you", outbox.sendable(d, None, "t2"), "never from a cycle")
+        self.assertEqual(outbox.sendable(d, "api-1", "t2"), "")
+        made_in_cycle = self.draft(talk=None, turn="c1")
+        self.assertEqual(outbox.sendable(made_in_cycle, "api-9", "t9"), "")
+        outbox.update("wisp", d["id"], state="discarded")
+        self.assertIn("discarded", outbox.sendable(outbox.get("wisp", d["id"]), "api-1", "t3"))
+
+    def test_whatsapp_draft_is_never_sendable(self):
+        d = outbox.new("wisp", "whatsapp", conversation="whatsapp/0123456789abcdef", label="Anna", text="ciao")
+        with self.assertRaises(outbox.Refused):
+            outbox.sendable(d, "api-1", "t2")
+
+    def test_limits_and_unknown_ids(self):
+        with self.assertRaises(outbox.Refused):
+            outbox.new("wisp", "gchat", conversation="work/room", label="r", text="x" * (outbox.TEXT_MAX + 1))
+        with self.assertRaises(outbox.Refused):
+            outbox.new("wisp", "gchat", conversation="work/room", label="r", text="   ")
+        for bad in ("", "d-zz", "../x", "d-0123456789ab"):
+            with self.subTest(bad=bad), self.assertRaises(outbox.Refused):
+                outbox.get("wisp", bad)
+
+    def test_whatsapp_link_writes_the_text_and_opens_the_person(self):
+        self.assertEqual(outbox.whatsapp_link("393331234567", "Ciao & a domani?"),
+                         "https://wa.me/393331234567?text=Ciao%20%26%20a%20domani%3F")
+        self.assertEqual(outbox.whatsapp_link(None, "hi"), "https://wa.me/?text=hi")
+        d = outbox.new("wisp", "whatsapp", conversation="whatsapp/0123456789abcdef", label="Anna", text="ciao\n\nci sei?")
+        note = outbox.whatsapp_note(d, None)
+        self.assertIn("WhatsApp asks which chat", note)
+        self.assertIn("> ciao\n>\n> ci sei?", note)
+
+
+class DraftBrokerTest(MailCase):
+    """gchat_draft, gchat_send and whatsapp_draft through the broker: wisp granted work with send, a fake Chat behind
+    google.urlopen, the card's delivery captured."""
+
+    def fake_gmail(self):
+        self.fake = SendingChat()
+        return self.fake
+
+    def setUp(self):
+        super().setUp()
+        from supervisor import broker
+        self.broker_module = broker
+        core.set_gchat_grants('wisp', [{'account': 'work', 'send': True}])
+        google._save_account('work', {'address': 'operator@work.example', 'client': 'work', 'refresh_token': 'rt',
+                                      'scope': SEND_SCOPES})
+        self.fake.page_size = 100
+        self.fake.spaces = [{'name': 'spaces/room', 'spaceType': 'SPACE', 'displayName': 'Project room'}]
+        self.cards = []
+
+        def card(b, to, text, kind="note", attachments=None, urgent=False, conversation="", choices=None, **kw):
+            self.cards.append({"to": to, "text": text, "kind": kind, "choices": choices, "conversation": conversation,
+                               **kw})
+            return f"delivered to the operator ({kind}); message_file {CARD_FILE}"
+        for p in (mock.patch.object(core, 'INSTANCES', self.root.parent),
+                  mock.patch.object(google.Account, 'token', return_value='token'),
+                  mock.patch.object(broker.Broker, '_send_message', card)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def names(self, b):
+        return {s['function']['name'] for s in b.tool_specs()}
+
+    def test_tools_need_the_send_grant(self):
+        core.set_gchat_grants('wisp', [{'account': 'work'}])
+        b = self.broker()
+        self.assertFalse({'gchat_draft', 'gchat_send'} & self.names(b))
+        self.assertIn('for drafts the operator sends',
+                      self.refused(b, 'gchat_draft', {'conversation': 'work/room', 'text': 'hi'}))
+        core.set_gchat_grants('wisp', [{'account': 'work', 'send': True}])
+        self.assertTrue({'gchat_draft', 'gchat_send'} <= self.names(b))
+
+    def test_draft_shows_a_card_and_sends_nothing(self):
+        b = self.broker()
+        out = self.ok(b, 'gchat_draft', {'conversation': 'work/room', 'text': 'SECRET-DRAFT ci vediamo alle 10'})
+        self.assertEqual(self.fake.posted, [], "a draft is never sent by itself")
+        [card] = self.cards
+        self.assertEqual(card["kind"], "question")
+        self.assertEqual([o["label"] for o in card["choices"]["options"]], [outbox.SEND, outbox.DISCARD])
+        self.assertIn("Google Chat draft to Project room", card["text"])
+        self.assertIn("> SECRET-DRAFT ci vediamo alle 10", card["text"])
+        [d] = json.loads((self.sup / "drafts" / "wisp.json").read_text())
+        self.assertEqual((d["state"], d["card"], d["space"], d["account"]), ("pending", CARD_FILE, "room", "work"))
+        self.assertIn(d["id"], out)
+        self.assertNotIn("SECRET-DRAFT", (self.sup / "broker.log").read_text(), "the log keeps sizes, never the text")
+
+    def test_send_only_on_a_later_turn_of_a_conversation(self):
+        b = self.broker()
+        b.talk_id = "api-1"
+        self.ok(b, 'gchat_draft', {'conversation': 'work/room', 'text': 'ok, confermo'})
+        did = json.loads((self.sup / "drafts" / "wisp.json").read_text())[-1]["id"]
+        self.assertIn("same reply", self.refused(b, 'gchat_send', {'id': did}))
+        cycle = self.broker()
+        self.assertIn("in a conversation with you", self.refused(cycle, 'gchat_send', {'id': did}))
+        self.assertEqual(self.fake.posted, [])
+        b.turn = "next-reply"                       # the operator wrote again: a warm session's next reply
+        self.assertIn("sent to Project room", self.ok(b, 'gchat_send', {'id': did}))
+        [(path, params, body)] = self.fake.posted
+        self.assertEqual((path, params, body), ("spaces/room/messages", {"requestId": f"shaft-{did}"},
+                                                {"text": "ok, confermo"}))
+        self.assertEqual(outbox.get("wisp", did)["state"], "sent")
+        self.assertIn("already", self.refused(b, 'gchat_send', {'id': did}))
+        self.assertEqual(len(self.fake.posted), 1)
+
+    def test_revoked_send_grant_or_missing_scope_sends_nothing(self):
+        b = self.broker()
+        b.talk_id = "api-1"
+        did = outbox.new("wisp", "gchat", conversation="work/room", label="Project room", text="x", account="work",
+                         space="room", talk="api-1", turn="old")["id"]
+        core.set_gchat_grants('wisp', [{'account': 'work'}])
+        self.refused(b, 'gchat_send', {'id': did})
+        core.set_gchat_grants('wisp', [{'account': 'work', 'send': True}])
+        google._save_account('work', {'address': 'operator@work.example', 'client': 'work', 'refresh_token': 'rt',
+                                      'scope': ' '.join((google.CHAT_SPACES, google.CHAT_MESSAGES, google.CHAT_MEMBERS))})
+        self.assertIn("chat.messages.create", self.refused(b, 'gchat_send', {'id': did}))
+        self.assertIn("chat.messages.create",
+                      self.refused(b, 'gchat_draft', {'conversation': 'work/room', 'text': 'x'}))
+        self.assertEqual((self.fake.posted, self.cards), ([], []), "no card the operator could not use")
+
+    def test_whatsapp_draft_links_the_person_and_hides_the_number(self):
+        from supervisor import messengers
+        convo = messengers.Conversation("0123456789abcdef", "393331234567@s.whatsapp.net", "Anna", "dm", None)
+        group = messengers.Conversation("fedcba9876543210", "120363000@g.us", "Famiglia", "group", None)
+
+        class Store:
+            app = "whatsapp"
+
+            def conversations(self):
+                return [convo, group]
+
+            def number(self, cid):
+                return "393331234567" if cid == convo.id else None
+        core.set_messenger_grants('wisp', [{'app': 'whatsapp', 'chat': messengers.ALL}])
+        with mock.patch.object(messengers, 'store', return_value=Store()):
+            b = self.broker()
+            self.assertIn('whatsapp_draft', self.names(b))
+            out = self.ok(b, 'whatsapp_draft', {'conversation': f'whatsapp/{convo.id}', 'text': 'Ciao Anna, a domani?'})
+            self.assertNotIn("393331234567", out)
+            self.assertIn("https://wa.me/393331234567?text=Ciao%20Anna%2C%20a%20domani%3F", self.cards[-1]["text"])
+            self.assertIsNone(self.cards[-1]["choices"], "a note, not a question: SHAFT has nothing to send")
+            self.ok(b, 'whatsapp_draft', {'conversation': f'whatsapp/{group.id}', 'text': 'Ciao a tutti'})
+            self.assertIn("https://wa.me/?text=Ciao%20a%20tutti", self.cards[-1]["text"])
+            self.assertIn("only a Google Chat draft", self.refused(b, 'gchat_send', {
+                'id': json.loads((self.sup / "drafts" / "wisp.json").read_text())[0]["id"]}))
+        self.assertEqual(self.fake.posted, [])
+
+    def test_a_replay_keeps_its_drafts_to_itself(self):
+        import threading
+        from datetime import datetime, timezone
+        b = self.broker_module.ReplayBroker(
+            'wisp', self.project, self.secrets, self.sup / 'broker.log',
+            state_root=Path(tempfile.mkdtemp(dir=self.project)), start_commit='0',
+            as_of=datetime(2026, 12, 15, 9, 0, tzinfo=timezone.utc), cache={}, cache_lock=threading.Lock(),
+            billed='wisp@trial:t', tools_log=self.sup / 't.log', max_calls=200)
+        self.ok(b, 'gchat_draft', {'conversation': 'work/room', 'text': 'replayed'})
+        self.assertFalse((self.sup / "drafts" / "wisp.json").exists())
+        self.assertEqual(self.fake.posted, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+from supervisor.tests.test_app_api import AppTest, NEXT   # noqa: E402 — the card's answer goes through the app API
+
+
+class DraftCardAnswerTest(AppTest):
+    """The draft's card: Send posts it as the operator before the answer is kept; Don't send discards it; a send that
+    fails keeps nothing, and the card stays."""
+
+    def setUp(self):
+        super().setUp()
+        from supervisor import autonomy, gchat
+        self.gchat = gchat
+        core.set_gchat_grants("wisp", [{"account": "work", "send": True}])
+        self.draft = outbox.new("wisp", "gchat", conversation="work/room", label="Project room", text="A domani",
+                                account="work", space="room", talk=None, turn="c1")
+        outbox.update("wisp", self.draft["id"], card="card.md")
+        choices = {"options": [{"label": outbox.SEND, "detail": None}, {"label": outbox.DISCARD, "detail": None}],
+                   "multiple": False}
+        text = outbox.card_text(self.draft)
+        self.message("2026-12-15T09:00:00", "card.md", text, kind="question", read=False, choices=choices, talk=None)
+        (self.sup / "operator-inbox" / "card.md").write_text(f"From: wisp\nTo: operator\nKind: question\n\n{text}\n")
+        for p in (mock.patch.object(autonomy, "next_cycle", return_value=NEXT),
+                  mock.patch.object(google.Account, "require", lambda acct, scope: acct)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def press(self, picked, mid="answer-1"):
+        return self.api("/app/v1/chat/wisp/answer", "POST", {"cid": "from", "file": "card.md", "picked": picked,
+                                                             "mid": mid})
+
+    def delivered(self):
+        return "\n".join(p.read_text() for p in (self.inst / "wisp/inbox").glob("*.md"))
+
+    def test_send_posts_it_as_the_operator(self):
+        with mock.patch.object(self.gchat, "send", return_value={"name": "spaces/room/messages/m9"}) as send:
+            self.assertEqual(self.press([0]).status, 200)
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[1:], ("room", "A domani"))
+        self.assertEqual(send.call_args.kwargs, {"request_id": f"shaft-{self.draft['id']}"})
+        d = outbox.get("wisp", self.draft["id"])
+        self.assertEqual((d["state"], d["how"], d["message"]), ("sent", "card", "spaces/room/messages/m9"))
+        self.assertIn("(Sent to Project room in Google Chat", self.delivered())
+
+    def test_dont_send_discards(self):
+        with mock.patch.object(self.gchat, "send") as send:
+            self.assertEqual(self.press([1]).status, 200)
+        send.assert_not_called()
+        self.assertEqual(outbox.get("wisp", self.draft["id"])["state"], "discarded")
+        self.assertIn("Draft discarded: nothing was sent", self.delivered())
+
+    def test_a_failed_send_keeps_nothing_and_the_card_stays(self):
+        from supervisor import questions
+        with mock.patch.object(self.gchat, "send", side_effect=google.ApiError(403, "PERMISSION_DENIED")):
+            self.error(self.press([0]), 502, "not_sent")
+        self.assertEqual(outbox.get("wisp", self.draft["id"])["state"], "pending")
+        self.assertNotIn("card.md", questions.answers())
+        self.assertTrue((self.sup / "operator-inbox" / "card.md").exists(), "he can press Send again")
+        self.assertEqual(self.delivered(), "")
+        with mock.patch.object(self.gchat, "send", return_value={"name": "spaces/room/messages/m9"}):
+            self.assertEqual(self.press([0], mid="answer-2").status, 200)
+        self.assertEqual(outbox.get("wisp", self.draft["id"])["state"], "sent")
+
+    def test_dont_send_after_a_words_send_says_sent_never_discarded_20261215(self):
+        """Review 2026-12-15: Don't send read `pending`, then a words-send posted, then the discard overwrote `sent`:
+        the operator was told nothing was sent though Chat had the message."""
+        outbox.update("wisp", self.draft["id"], state="sent", sent="2026-12-15T09:01:00")   # the words-send won
+        with mock.patch.object(outbox, "of_card", return_value=dict(self.draft)):         # read before it, pending
+            self.assertEqual(self.press([1]).status, 200)
+        self.assertEqual(outbox.get("wisp", self.draft["id"])["state"], "sent")
+        self.assertIn("This draft was sent already", self.delivered())
+        self.assertNotIn("nothing was sent", self.delivered())
+
+    def test_send_after_a_words_send_is_done_not_refused(self):
+        outbox.update("wisp", self.draft["id"], state="sent", sent="2026-12-15T09:01:00")
+        with mock.patch.object(outbox, "of_card", return_value=dict(self.draft)), \
+                mock.patch.object(self.gchat, "send") as send:
+            self.assertEqual(self.press([0]).status, 200)
+        send.assert_not_called()
+        self.assertIn("Already sent to Project room", self.delivered())
+
+    def test_a_revoke_after_the_check_still_stops_the_post_20261215(self):
+        """Review 2026-12-15: the grant was read only before the outbox lock, so a revoke landing during the wait
+        still posted. send_gchat reads it again under the lock, just before the post."""
+        real = outbox._locked
+
+        def revoke_then_lock(name):
+            core.set_gchat_grants("wisp", [{"account": "work"}])
+            return real(name)
+        with mock.patch.object(outbox, "_locked", revoke_then_lock), mock.patch.object(self.gchat, "send") as send:
+            self.error(self.press([0]), 409, "not_sent")
+        send.assert_not_called()
+        self.assertEqual(outbox.get("wisp", self.draft["id"])["state"], "pending")
+
+    def test_send_needs_the_grant_still(self):
+        core.set_gchat_grants("wisp", [{"account": "work"}])
+        with mock.patch.object(self.gchat, "send") as send:
+            self.error(self.press([0]), 409, "not_sent")
+        send.assert_not_called()
+
+
+from supervisor.tests.test_gchat import TemplatePromptTest   # noqa: E402
+
+
+class DraftPromptTest(TemplatePromptTest):
+    """The instance is told how drafts go out only when the broker offers the tools (the send grant, WhatsApp)."""
+
+    def test_chat_draft_line_only_with_the_tool(self):
+        with_drafts = self.prompt('work', 'supervisor: gchat_search, gchat_read, gchat_draft, gchat_send')
+        self.assertIn("gchat_draft puts it on a card with Send as me: it goes out as the operator only when they press "
+                      "it, or tell you to send it in a later message (then gchat_send)", with_drafts)
+        self.assertIn("Never send on your own initiative", with_drafts)
+        self.assertNotIn("gchat_draft", self.prompt('work'))
+
+    def test_prompt_line_only_when_granted(self):   # the parent's, unchanged: inherited, not run twice
+        pass

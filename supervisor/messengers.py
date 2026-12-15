@@ -248,6 +248,24 @@ class WhatsApp(Store):
             self._chats = sorted(found, key=lambda c: c.last or 0, reverse=True)
         return self._chats
 
+    def number(self, cid: str) -> str | None:
+        """The phone number of a one-to-one conversation (digits, country code first), for a link that opens WhatsApp
+        on it (outbox.whatsapp_link); None for a group or a person known only by a hidden identifier (@lid) the
+        address book does not resolve. Not in a tool's answer: it is in the operator's message that carries the link."""
+        c = self.conversation(cid)
+        if not c or c.kind != "dm":
+            return None
+        jid = c.key
+        if jid.endswith("@lid"):
+            try:
+                rows = self._rows("SELECT ZWHATSAPPID FROM ZWAADDRESSBOOKCONTACT WHERE ZLID = ?", [jid], store="contacts")
+            except (ReaderError, StoreError):
+                rows = []
+            jid = next((str(r[0]) for r in rows if r and r[0]), "")
+        user, _, domain = jid.partition("@")
+        user = user.split(":")[0]
+        return user if domain == "s.whatsapp.net" and user.isdigit() else None
+
     def _members(self) -> dict[int, str]:
         if self._senders is None:
             self._senders = {pk: self._person(jid, first) for pk, jid, first in

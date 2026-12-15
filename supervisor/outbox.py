@@ -1,0 +1,185 @@
+"""Drafts an instance writes for the operator's own conversations, held by the supervisor. Stdlib only.
+
+Google Chat: the instance drafts (broker gchat_draft) and the operator is shown a card with Send as me and Don't send. Only
+the operator's request sends it, as the operator: the card's Send (app_api answer hook, `answered`), or their words in
+a later turn of a conversation with the instance (broker gchat_send, `sendable`). The account's send grant and its
+chat.messages.create scope are checked again at the send.
+
+WhatsApp: SHAFT never sends. The operator is shown the text and a link that opens WhatsApp on that conversation with
+the text written (`whatsapp_link`); they press send there. The number is in the link only, never in the instance's
+answer.
+
+  new(name, app, ...)          a pending draft, with its id
+  get(name, id) / of_card(name, file)
+  update(name, id, **fields)   under the store's lock
+  sendable(draft, talk, turn)  why gchat_send may not send it now, or ""
+  send_gchat(name, draft, acct, how)  posts it (gchat.send), marks it sent; the one place a draft is sent
+"""
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import json
+import os
+import re
+import secrets
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import quote
+
+from . import core
+
+ID_RE = re.compile(r"d-[0-9a-f]{12}")
+APPS = ("gchat", "whatsapp")
+SEND, DISCARD = "Send as me", "Don't send"      # the card's options: a label is what the answer carries back
+TEXT_MAX = 4_000
+KEEP = 200                                # drafts kept per instance: the oldest settled ones go first
+
+
+class Refused(ValueError):
+    """A draft that cannot be sent (or found): the message says why, for the instance or the operator."""
+
+
+def store() -> Path:
+    return core.SUP_DIR / "drafts"
+
+
+def _path(name: str) -> Path:
+    if not core.NAME_RE.fullmatch(name):
+        raise ValueError("bad instance name")
+    return store() / f"{name}.json"
+
+
+@contextlib.contextmanager
+def _locked(name: str):
+    store().mkdir(parents=True, exist_ok=True)
+    with (store() / f"{name}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _load(name: str) -> list[dict]:
+    try:
+        data = json.loads(_path(name).read_text())
+    except FileNotFoundError:
+        return []
+    return [d for d in data if isinstance(d, dict) and ID_RE.fullmatch(str(d.get("id")))] if isinstance(data, list) else []
+
+
+def _save(name: str, drafts: list[dict]) -> None:
+    settled = [d for d in drafts if d.get("state") != "pending"]
+    drop = {d["id"] for d in settled[:max(0, len(drafts) - KEEP)]}
+    path = _path(name)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps([d for d in drafts if d["id"] not in drop], ensure_ascii=False, indent=1))
+    os.replace(tmp, path)
+
+
+def new(name: str, app: str, *, conversation: str, label: str, text: str, account: str = "", space: str = "",
+        talk: str | None = None, turn: str = "", now: datetime | None = None) -> dict:
+    """A pending draft. `conversation` is the instance's handle, `label` the conversation's name as the operator
+    knows it; `talk`/`turn` say in which conversation and which reply of it the draft was made (sendable)."""
+    if app not in APPS:
+        raise ValueError(f"app is one of {', '.join(APPS)}")
+    text = text.strip()
+    if not text:
+        raise Refused("a draft needs text")
+    if len(text) > TEXT_MAX:
+        raise Refused(f"a draft is at most {TEXT_MAX:,} characters ({len(text):,} given)")
+    draft = {"id": f"d-{secrets.token_hex(6)}", "app": app, "conversation": conversation, "label": label,
+             "text": text, "state": "pending", "created": (now or datetime.now()).isoformat(timespec="seconds"),
+             "talk": talk, "turn": turn, **({"account": account, "space": space} if app == "gchat" else {})}
+    with _locked(name):
+        _save(name, _load(name) + [draft])
+    return draft
+
+
+def get(name: str, draft_id: str) -> dict:
+    draft_id = str(draft_id or "").strip()
+    found = next((d for d in _load(name) if d["id"] == draft_id), None) if ID_RE.fullmatch(draft_id) else None
+    if not found:
+        raise Refused(f"no draft {draft_id[:40]!r} of yours")
+    return found
+
+
+def of_card(name: str, card: str) -> dict | None:
+    """The draft whose card (the question message's file) this is, or None."""
+    return next((d for d in _load(name) if d.get("card") == card), None)
+
+
+def update(name: str, draft_id: str, **fields) -> dict:
+    with _locked(name):
+        drafts = _load(name)
+        for d in drafts:
+            if d["id"] == draft_id:
+                d.update(fields)
+                _save(name, drafts)
+                return d
+    raise Refused(f"no draft {draft_id!r}")
+
+
+def card_text(draft: dict) -> str:
+    """What the operator's card says: where it goes and the whole text, quoted."""
+    quoted = "\n".join("> " + line if line else ">" for line in draft["text"].splitlines())
+    return f"Google Chat draft to {draft['label']}:\n\n{quoted}\n\nSend it as you?"
+
+
+def sendable(draft: dict, talk: str | None, turn: str) -> str:
+    """Why gchat_send may not send `draft` now ("" when it may): only a pending Chat draft, in a conversation with the
+    operator (never a cycle), in a later turn than the one that wrote it — the operator spoke after seeing it."""
+    if draft.get("app") != "gchat":
+        raise Refused("only a Google Chat draft is sent; a WhatsApp draft is sent by the operator in WhatsApp")
+    if draft["state"] != "pending":
+        return f"this draft was {draft['state']} already"
+    if not talk:
+        return ("a draft is sent only when the operator asks, in a conversation with you: they press Send on its card, "
+                "or ask you in a later message")
+    if draft.get("turn") and draft["turn"] == turn:
+        return ("you wrote this draft in this same reply: the operator has not seen it yet. Show it and let them ask "
+                "(or press Send on its card)")
+    return ""
+
+
+def discard(name: str, draft_id: str, at: str) -> dict:
+    """Discard a pending draft, under the lock a send holds: a draft sent meanwhile stays sent (its state says so)."""
+    with _locked(name):
+        drafts = _load(name)
+        current = next((d for d in drafts if d["id"] == draft_id), None)
+        if not current:
+            raise Refused(f"no draft {draft_id!r}")
+        if current["state"] == "pending":
+            current.update(state="discarded", discarded=at)
+            _save(name, drafts)
+        return current
+
+
+def send_gchat(name: str, draft: dict, acct, how: str) -> dict:
+    """Post a pending Chat draft as the operator and mark it sent. `how`: "card" or "words". The send grant is read
+    again under the lock, just before the post: a revoke that lands after the caller's check still holds. Chat's
+    requestId is the draft's id: a retry after a lost answer returns the message already posted, never a second one."""
+    from . import gchat
+    with _locked(name):
+        drafts = _load(name)
+        current = next((d for d in drafts if d["id"] == draft["id"]), None)
+        if not current or current["state"] != "pending":
+            raise Refused(f"this draft was {current['state'] if current else 'removed'} already")
+        if not any(g["account"] == current["account"] and g.get("send") for g in core.gchat_grants(name)):
+            raise Refused(f"Google Chat drafts on {current['account']} are no longer granted")
+        posted = gchat.send(acct, current["space"], current["text"], request_id=f"shaft-{current['id']}")
+        current.update(state="sent", sent=datetime.now().isoformat(timespec="seconds"), how=how,
+                       message=str(posted.get("name") or ""))
+        _save(name, drafts)
+        return current
+
+
+def whatsapp_link(number: str | None, text: str) -> str:
+    """A link that opens WhatsApp (app or web) with `text` written: on the person's chat when the number is known, else
+    WhatsApp asks which chat. Nothing is sent until the operator presses send there."""
+    return f"https://wa.me/{number or ''}?text={quote(text, safe='')}"
+
+
+def whatsapp_note(draft: dict, number: str | None) -> str:
+    quoted = "\n".join("> " + line if line else ">" for line in draft["text"].splitlines())
+    where = "" if number else " (WhatsApp asks which chat: pick it there)"
+    return (f"WhatsApp draft to {draft['label']}:\n\n{quoted}\n\n"
+            f"[Open in WhatsApp]({whatsapp_link(number, draft['text'])}){where}. It is not sent: you press send there.")

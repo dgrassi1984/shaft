@@ -78,6 +78,16 @@ public enum AccessChanges {
         [.chat(alias: alias, action: on ? "grant" : "revoke")]
     }
 
+    public static func chatDraftsOn(alias: String, current: AccessResponse) -> Bool {
+        current.chat.contains { $0.account == alias && $0.send == true }
+    }
+
+    /// Chat drafts the operator sends: on grants reading too; off keeps reading.
+    public static func chatDrafts(alias: String, on: Bool, current: AccessResponse) -> [AccessGrant] {
+        guard chatDraftsOn(alias: alias, current: current) != on else { return [] }
+        return [.chat(alias: alias, action: on ? "grant" : "revoke", writable: true)]
+    }
+
     /// The accounts to show: those signed in, then any alias that still holds a grant though it is no longer signed in
     /// (address empty), so that grant stays visible and can be revoked.
     public static func accounts(current: AccessResponse) -> [AccessResponse.GoogleAccount] {
@@ -109,7 +119,9 @@ public enum AccessChanges {
         case .own: parts.append("Drive: its own files")
         case .all: parts.append("Drive: also shared files")
         }
-        if current.chat.contains(where: { $0.account == alias }) { parts.append("Google Chat") }
+        if current.chat.contains(where: { $0.account == alias }) {
+            parts.append(chatDraftsOn(alias: alias, current: current) ? "Google Chat + drafts" : "Google Chat")
+        }
         if current.meetings?.contains(where: { $0.account == alias }) == true { parts.append("Meetings") }
         return parts
     }

@@ -408,6 +408,11 @@ struct GoogleSetupSheet: View {
                     Toggle("Google Chat: every conversation of the account, read-only", isOn: $google.chatOn)
                         .toggleStyle(.checkbox)
                         .disabled(google.applying.running)
+                    Toggle("Also Chat drafts you send: each goes out as you only when you press Send or ask for it",
+                           isOn: $google.chatDraftsOn)
+                        .toggleStyle(.checkbox)
+                        .disabled(google.applying.running || !google.chatOn)
+                        .padding(.leading, Design.Space.s16)
                 }
                 applyRow
             }

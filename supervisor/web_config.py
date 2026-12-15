@@ -181,7 +181,7 @@ def run(verb: str, name: str, form: dict) -> tuple[int, str]:
         op, alias = form.get("op", ""), form.get("alias", "").strip()
         if op == "off":
             return _ran(["gchat", name, "off"])
-        if op not in ("grant", "revoke") or not alias:
+        if op not in ("grant", "revoke", "grant-send", "revoke-send") or not alias:
             raise Refused("gchat grant or revoke needs an account")
         return _ran(["gchat", name, op, alias])
 
@@ -831,7 +831,15 @@ def _google_grant_block(n: str, a: dict, kind: str, alias: str) -> Html:
                   'from outside</label><button type="submit" class="small">Grant</button></form>',
                   n=n, account=account_field, a=post_attrs("Access", actions.RUN_NOW_S))
     elif kind == "gchat":
-        rows = [h('<li>{alias} {b}</li>', alias=g["account"],
+        rows = [h('<li>{alias}{send} {s} {b}</li>', alias=g["account"],
+                  send=" (+ drafts it sends when you ask)" if g.get("send") else "",
+                  s=button("gchat", "Stop drafts" if g.get("send") else "Allow drafts",
+                           (f"Stop {n} from sending Chat drafts as you on {g['account']}? Reading stays."
+                            if g.get("send") else
+                            f"Let {n} write Google Chat drafts on {g['account']} that are sent as you only when you "
+                            "press Send on their card or ask it to send them?"),
+                           {"name": n, "op": "revoke-send" if g.get("send") else "grant-send", "alias": g["account"]},
+                           cls="small"),
                   b=button("gchat", "Revoke", f"revoke {n}'s Chat grant {g['account']} and delete its copies?",
                            {"name": n, "op": "revoke", "alias": g["account"]}, cls="small")) for g in items]
         grant = h('<form class="act" data-post="/action/gchat" data-confirm="Let {n} read every Google Chat conversation '
