@@ -95,6 +95,8 @@ public struct WatchReplyPayload: Equatable, Sendable {
     /// The language of the reply (BCP 47, e.g. `en-US`) and the instance's voice for it, when it has one.
     public var language: String
     public var voice: String?
+    /// How fast the instance speaks (§17), for the server's clips and the watch's own voice alike; nil is normal.
+    public var speed: Double?
     /// The reply failed or was cut short: why, in words.
     public var failure: String?
     /// `spoken` already in a voice of the server's (`voice` is `server:…`), one AAC clip per sentence; an empty clip is
@@ -106,13 +108,14 @@ public struct WatchReplyPayload: Equatable, Sendable {
     public var speechFollows: Bool
 
     public init(instance: String, mid: String?, text: String, spoken: [String], language: String, voice: String?,
-                failure: String? = nil, speech: [Data]? = nil, speechFollows: Bool = false) {
+                speed: Double? = nil, failure: String? = nil, speech: [Data]? = nil, speechFollows: Bool = false) {
         self.instance = instance
         self.mid = mid
         self.text = text
         self.spoken = spoken
         self.language = language
         self.voice = voice
+        self.speed = speed
         self.failure = failure
         self.speech = speech
         self.speechFollows = speechFollows
@@ -120,6 +123,9 @@ public struct WatchReplyPayload: Equatable, Sendable {
 
     /// Whether the instance's voice is one of the server's, which the watch can only play as clips.
     public var hasServerVoice: Bool { voice?.hasPrefix("server:") == true }
+
+    /// The speed to play at, kept within `VoiceSpeed.range` (a payload from an older app has none: normal).
+    public var playbackSpeed: Double { VoiceSpeed.clamped(speed) }
 
     /// `text` as the watch draws it: its Markdown's emphasis, links and code rendered, its block markup reduced to plain
     /// lines (a heading's `#`, a list's `-` as •, code fences and table rules dropped). A watch has no room for blocks.
@@ -146,6 +152,7 @@ public struct WatchReplyPayload: Equatable, Sendable {
                                   "language": language]
         if let mid { out["mid"] = mid }
         if let voice { out["voice"] = voice }
+        if let speed { out["speed"] = speed }
         if let failure { out["failure"] = failure }
         if let speech { out["speech"] = speech }
         if speechFollows { out["speechFollows"] = true }
@@ -162,6 +169,7 @@ public struct WatchReplyPayload: Equatable, Sendable {
         spoken = dictionary["spoken"] as? [String] ?? []
         self.language = language
         voice = dictionary["voice"] as? String
+        speed = dictionary["speed"] as? Double
         failure = dictionary["failure"] as? String
         speech = dictionary["speech"] as? [Data]
         speechFollows = dictionary["speechFollows"] as? Bool ?? false

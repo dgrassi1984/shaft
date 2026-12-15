@@ -58,6 +58,7 @@ final class WatchSpeaker: NSObject {
         let key = Self.key(reply.instance, reply.mid)
         // The clips follow the spoken sentences one to one; with no spoken sentences there are none.
         let clipped = reply.hasServerVoice && !reply.spoken.isEmpty
+        let speed = reply.playbackSpeed
         reading = Task { [weak self] in
             var serverQuiet = false
             for (index, sentence) in sentences.enumerated() {
@@ -70,9 +71,9 @@ final class WatchSpeaker: NSObject {
                     if clip == nil { serverQuiet = true }
                 }
                 guard !Task.isCancelled else { return }
-                if let clip, !clip.isEmpty, await self.play(clip) { continue }
+                if let clip, !clip.isEmpty, await self.play(clip, speed: speed) { continue }
                 guard !Task.isCancelled else { return }
-                await self.say(sentence, voice: voice)
+                await self.say(sentence, voice: voice, speed: speed)
             }
             guard let self, !Task.isCancelled else { return }
             self.speaking = false
@@ -92,13 +93,15 @@ final class WatchSpeaker: NSObject {
 
     /// Play one clip to its end; false when it cannot be played or fails on the way (the synthesizer says the sentence
     /// instead). A clip that never reports its end (an interruption) is over a moment after its length.
-    private func play(_ clip: Data) async -> Bool {
+    private func play(_ clip: Data, speed: Double) async -> Bool {
         guard let player = try? AVAudioPlayer(data: clip, fileTypeHint: AVFileType.m4a.rawValue) else { return false }
         player.delegate = self
+        player.enableRate = true                     // set before playing: the instance's speed, with the pitch kept
+        player.rate = Float(speed)
         self.player = player
         clipFailed = false
         guard player.play() else { self.player = nil; return false }
-        let length = player.duration
+        let length = player.duration / speed
         watchdog?.cancel()
         watchdog = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(length + 3)) } catch { return }
@@ -111,9 +114,10 @@ final class WatchSpeaker: NSObject {
         return !clipFailed
     }
 
-    private func say(_ sentence: String, voice: AVSpeechSynthesisVoice?) async {
+    private func say(_ sentence: String, voice: AVSpeechSynthesisVoice?, speed: Double) async {
         let utterance = AVSpeechUtterance(string: sentence)
         utterance.voice = voice
+        utterance.rate = VoiceSpeed.utteranceRate(speed)
         self.utterance = utterance
         armWatchdog()
         synthesizer.speak(utterance)

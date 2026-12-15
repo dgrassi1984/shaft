@@ -2173,7 +2173,8 @@ def _voices_of(n: str) -> dict:
     def stamped(row: dict | None) -> dict | None:
         return row and {**row, **({"ts": stamp(row["ts"]) or row["ts"]} if row.get("ts") else {})}
     return {"voices": {lang: stamped(v) for lang, v in voices.get(n).items()},
-            "proposals": [stamped(p) for p in voices.proposals(n)], "available": voices.available()}
+            "proposals": [stamped(p) for p in voices.proposals(n)], "available": voices.available(),
+            "speed": voices.speed(n)}
 
 
 def _voices(req: Request, n: str) -> Response:
@@ -2185,18 +2186,28 @@ def _refused_voice(e: Exception) -> Refusal:
 
 
 def _set_voice(req: Request, n: str) -> Response:
-    """The operator picks a voice for a language ({language, identifier}), or clears it ({language, clear: true})."""
+    """The operator picks a voice for a language ({language, identifier}), clears it ({language, clear: true}),
+    or sets the playback speed ({speed})."""
     from . import voices
     data = _body(req)
-    language = _str(data, "language")
-    if data.get("clear") is True and set(data) == {"language", "clear"}:
-        act = lambda: voices.clear(n, language)                                    # noqa: E731
-    elif set(data) == {"language", "identifier"}:
-        identifier = _str(data, "identifier")
-        act = lambda: voices.assign(n, language, identifier, "operator")           # noqa: E731
+    if set(data) == {"speed"}:
+        speed = data["speed"]
+        if isinstance(speed, bool) or not isinstance(speed, (int, float)):
+            raise Refusal(400, "bad_request", "speed must be a number.")
+        act = lambda: voices.set_speed(n, speed)                                   # noqa: E731
+        what = f"speed for {n}: {speed}"
     else:
-        raise Refusal(400, "bad_request", "Send {language, identifier} to pick a voice, or {language, clear: true}.")
-    log(f"{_who(req)}: operator voice {language} for {n}: {data.get('identifier') or 'cleared'}")
+        language = _str(data, "language")
+        if data.get("clear") is True and set(data) == {"language", "clear"}:
+            act = lambda: voices.clear(n, language)                                # noqa: E731
+        elif set(data) == {"language", "identifier"}:
+            identifier = _str(data, "identifier")
+            act = lambda: voices.assign(n, language, identifier, "operator")       # noqa: E731
+        else:
+            raise Refusal(400, "bad_request",
+                          "Send {language, identifier} to pick a voice, {language, clear: true}, or {speed}.")
+        what = f"{language} for {n}: {data.get('identifier') or 'cleared'}"
+    log(f"{_who(req)}: operator voice {what}")
     try:
         act()
     except voices.Refused as e:
