@@ -295,6 +295,31 @@ extension CoworkTests {
                                             quietFor: 2, waitingFor: 2) == .note)
     }
 
+    // Bug 2026-12-15 (1.0.6): in hold mode the microphone is off between holds, so the quiet a spoken reply waits on
+    // was always 0; every done or voice reply waited 30 s and became a tick or a note, never read aloud.
+    @Test func holdModeRepliesAreSpokenWithTheMicrophoneOffBetweenHolds() {
+        let quiet = CoworkDeliveryRoute.quietFor(holdMode: true, keyDown: false, listening: false,
+                                                 hearingWords: false, lastHeard: 100, now: 105)
+        #expect(quiet == 5)
+        #expect(quiet != 0)
+        for kind in [CoworkDelivery.Delivery.done, .voice] {
+            #expect(CoworkDeliveryRoute.resolve(kind, voiceReplies: true, paused: false,
+                                                quietFor: quiet, waitingFor: 3) == .speak)
+        }
+        // Just let go, or the key held: not yet, and never while the operator talks.
+        #expect(CoworkDeliveryRoute.quietFor(holdMode: true, keyDown: false, listening: false, hearingWords: false,
+                                             lastHeard: 100, now: 101) < 2)
+        #expect(CoworkDeliveryRoute.quietFor(holdMode: true, keyDown: true, listening: true, hearingWords: false,
+                                             lastHeard: 0, now: 100) == 0)
+        // Listening modes still need a working microphone that hears nothing.
+        #expect(CoworkDeliveryRoute.quietFor(holdMode: false, keyDown: false, listening: false, hearingWords: false,
+                                             lastHeard: 0, now: 100) == 0)
+        #expect(CoworkDeliveryRoute.quietFor(holdMode: false, keyDown: false, listening: true, hearingWords: true,
+                                             lastHeard: 0, now: 100) == 0)
+        #expect(CoworkDeliveryRoute.quietFor(holdMode: false, keyDown: false, listening: true, hearingWords: false,
+                                             lastHeard: 97, now: 100) == 3)
+    }
+
     @Test func feedAssociatesRepliesWithTheirRequestIDs() throws {
         let wire = #"""
         {

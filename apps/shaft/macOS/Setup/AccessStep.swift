@@ -3,8 +3,8 @@ import SHAFTKit
 import SwiftUI
 
 /// The wizard's Access step: what the new instance may reach beyond its own folder, every row optional. "Your Mac" (a
-/// folder you choose, the real browser) and "Elsewhere" (web search through a ScrapeBadger key, a Telegram bot); the
-/// rows the chosen drive suggests come ticked, tagged "suggested". Telegram is whole: the bot's token, the service on,
+/// folder you choose, the real browser), "You" (reminders, your location) and "Elsewhere" (web search through a
+/// ScrapeBadger key, a Telegram bot); the rows the chosen drive suggests come ticked, tagged "suggested". Telegram is whole: the bot's token, the service on,
 /// and your account paired with the code shown here. Continue applies the ticked rows in order and stops
 /// at the first failure with its real words and Try again (SetupSteps.applyAccess); "Skip all", in the footer, goes on
 /// granting nothing. "Google" ticks what may be read there (mail labels, calendars, Drive, Chat) and "Set up Google…"
@@ -50,6 +50,13 @@ struct AccessStepView: View {
                         messengerRows(apps, client: client, instance: instance)
                     }
                 }
+            }
+            group("You") {
+                row(.reminders, detail: "\(name) may set reminders that show in your Reminders, including ones that "
+                    + "fire when you arrive somewhere.") { EmptyView() }
+                row(.location, detail: "Where you are, as your iPhone and this Mac share it. Turn on Settings › "
+                    + "Location › Share my location in the iPhone app and allow Always, so \(name) can tell when you "
+                    + "arrive somewhere.") { EmptyView() }
             }
             if let tabs = steps.access?.browserTabs, let store = session.store,
                let instance = setup.state.createdInstance {

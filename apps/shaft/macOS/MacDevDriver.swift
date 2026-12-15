@@ -16,6 +16,7 @@ import WebKit
 ///     thread <n>                    show the n-th thread (from 1) of the instance shown, as a click on its row
 ///     endit                         End it in the chat's ⋯ → Close thread, confirmed
 ///     endrow <n>                    End it on the n-th thread's Close Thread in the sidebar, confirmed
+///     endrowlater <n>               the same, not waited for: the next steps see the sidebar while the end is asked
 ///     key <combo>                   return, shift+return, option+return, cmd+return, option+down, cmd+., slash, …
 ///     type <text>                   type the text, a key at a time
 ///     select <text>                 select <text> in the first message that shows it (as a selection made there)
@@ -225,6 +226,18 @@ enum MacDevDriver {
             }
             let ended = ChatSelection(name, .thread(ids[index - 1]))
             if let next = await store.end(ended), state.selection == ended { state.open(next) }
+        case "endrowlater":
+            guard state.place == .chat, let store = state.store, let name = state.selection?.instance,
+                  let index = Int(rest), index > 0, let ids = store.threads(name)?.threads.map(\.id),
+                  ids.indices.contains(index - 1) else {
+                return log("no thread \(rest) for the instance shown")
+            }
+            let ended = ChatSelection(name, .thread(ids[index - 1]))
+            Task { @MainActor in
+                let next = await store.end(ended)
+                log("endrowlater: \(next == nil ? "not ended" : "ended")")
+                if let next, state.selection == ended { state.open(next) }
+            }
         case "wait":
             try? await Task.sleep(for: .seconds(Double(rest) ?? 1))
         case "key":
@@ -854,7 +867,7 @@ enum MacDevDriver {
             case "hold off": cowork.hold(false)
             default: return log("cowork: expected on, off, state, hold on or hold off")
             }
-            log("cowork: \(cowork.debugStatus) mode=\(cowork.mode.rawValue) cues=\(delegate.coworkSystem?.cues.map { "\($0)" }.joined(separator: ",") ?? "-") audio=\(String(describing: IOSAudioUse.shared.owner)) reading=\(IOSAudioUse.shared.isReadingAloud)")
+            log("cowork: \(cowork.debugStatus) mode=\(cowork.mode.rawValue) cues=\(delegate.coworkSystem?.cues.map { "\($0)" }.joined(separator: ",") ?? "-") spoken=\(delegate.coworkSystem?.spoken.count ?? 0) audio=\(String(describing: IOSAudioUse.shared.owner)) reading=\(IOSAudioUse.shared.isReadingAloud)")
             for request in cowork.queue.active + cowork.queue.finished {
                 let state = switch request.state {
                 case .sending: "sending"

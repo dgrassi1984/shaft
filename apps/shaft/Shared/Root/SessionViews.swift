@@ -812,9 +812,17 @@ struct InstancesList: View {
         }
     }
 
+    /// The row goes at once (the store hides a thread being ended), so the screen leaves it at once too, as an
+    /// unasked close does: a selection on a row no longer listed crashed the iOS list (2026-11-25). An end that is
+    /// refused brings the row back, and the screen with it if nothing else was chosen meanwhile.
     private func end(_ thread: ChatSelection) {
-        // Where the screen is when the end comes back, not when it was asked: another chat chosen meanwhile stays.
-        Task { if let next = await store.end(thread), selection == thread { selection = next } }
+        let main = ChatSelection(thread.instance, store.defaultRef(thread.instance)), shown = selection == thread
+        if shown, thread.ref != main.ref { selection = main }
+        Task {
+            if await store.end(thread) == nil, shown, selection == main, case .thread = thread.ref {
+                selection = thread
+            }
+        }
     }
 
     private func moveInstance(_ name: String, offset: Int?) {

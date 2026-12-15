@@ -57,6 +57,31 @@ public struct LocationState: Codable, Sendable, Equatable {
     public let last: LocationRecord?
     public let instances: [String]
     public let days: Int
+    /// The places whose reminders wait for the operator's arrival; the iPhone watches them (region monitoring) so an
+    /// arrival is reported when it happens. Nil from servers before place reminders.
+    public var places: [WatchedPlace]? = nil
+
+    public init(last: LocationRecord?, instances: [String], days: Int, places: [WatchedPlace]? = nil) {
+        self.last = last
+        self.instances = instances
+        self.days = days
+        self.places = places
+    }
+}
+
+/// A place reminder's circle, as the iPhone watches it.
+public struct WatchedPlace: Codable, Sendable, Equatable, Hashable {
+    public let id: String
+    public let latitude: Double
+    public let longitude: Double
+    public let radiusM: Double
+
+    public init(id: String, latitude: Double, longitude: Double, radiusM: Double) {
+        self.id = id
+        self.latitude = latitude
+        self.longitude = longitude
+        self.radiusM = radiusM
+    }
 }
 
 public struct LocationForgetResponse: Codable, Sendable, Equatable {
@@ -64,6 +89,7 @@ public struct LocationForgetResponse: Codable, Sendable, Equatable {
     public let last: LocationRecord?
     public let instances: [String]
     public let days: Int
+    public var places: [WatchedPlace]? = nil
 
-    public var state: LocationState { LocationState(last: last, instances: instances, days: days) }
+    public var state: LocationState { LocationState(last: last, instances: instances, days: days, places: places) }
 }

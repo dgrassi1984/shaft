@@ -51,7 +51,8 @@ class RemindersTest(test_app_api.AppTest):
 
     def test_switched_on_offers_all_five_and_off_again_refuses_the_next_call(self):
         self.switch(True)
-        self.assertEqual(self.offered(), set(broker.REMINDER_TOOLS))
+        # the place reminder needs his location too (test_place_reminders)
+        self.assertEqual(self.offered(), set(broker.REMINDER_TOOLS) - {"reminder_on_arrival"})
         row = self.make()
         self.switch(False)
         self.assertFalse(self.broker.call("reminder_list", {})["ok"])

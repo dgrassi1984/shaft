@@ -205,7 +205,8 @@ class LocationTest(test_app_api.AppTest):
 
     # -- the apps' API ------------------------------------------------------------------------------------------------
     def test_app_reports_reads_and_forgets(self):
-        self.assertEqual(self.get("/app/v1/location"), {"last": None, "instances": [], "days": location.DAYS})
+        self.assertEqual(self.get("/app/v1/location"),
+                         {"last": None, "instances": [], "days": location.DAYS, "places": []})
         r = self.api("/app/v1/location", "POST", report())
         self.assertEqual(r.status, 200, r.body)
         got = json.loads(r.body)

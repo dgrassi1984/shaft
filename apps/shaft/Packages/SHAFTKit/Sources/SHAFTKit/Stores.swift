@@ -51,6 +51,10 @@ public final class InstancesStore {
     @ObservationIgnored private var migrated: Set<String> = []
     /// Created ids stay open until a successful list read checks them.
     @ObservationIgnored private var createdThreads: [String: Set<String>] = [:]
+    /// Threads being ended, by instance: their sidebar rows go at once, not when the server's list next comes back
+    /// without them (2026-12-15: the row lingered after End, as if the close had not worked). An end that fails
+    /// brings the row back; one that succeeds keeps it hidden until a list without it lands.
+    private var endingThreads: [String: Set<String>] = [:]
     /// Instances a New thread is being started for, until the server answers: the buttons show it and take no second tap.
     public private(set) var creatingThread: Set<String> = []
 
@@ -381,9 +385,22 @@ public final class InstancesStore {
     public func threadsState(_ name: String) -> ThreadsState { threadStates[name] ?? .unknown }
 
     /// The instance's open threads and From feed, once read; nil before, and from a server before threads.
+    /// Threads being ended are left out: their rows leave the sidebar as soon as End is chosen.
     public func threads(_ name: String) -> ThreadsResponse? {
-        if case .loaded(let answer) = threadsState(name) { return answer }
-        return nil
+        guard case .loaded(var answer) = threadsState(name) else { return nil }
+        if let ending = endingThreads[name], !ending.isEmpty { answer.threads.removeAll { ending.contains($0.id) } }
+        return answer
+    }
+
+    /// The sidebar row of `id` goes now, while its end is asked (§7.3).
+    func beginEnding(_ name: String, _ id: String) {
+        endingThreads[name, default: []].insert(id)
+    }
+
+    /// The end of `id` came back: refused, the row comes back; ended, it stays hidden until a list without it lands.
+    func finishEnding(_ name: String, _ id: String, ended: Bool) {
+        guard !ended else { return }
+        endingThreads[name]?.remove(id)
     }
 
     /// An untargeted navigation opens Main. Only a confirmed server before threads uses the legacy current chat.
@@ -419,6 +436,10 @@ public final class InstancesStore {
             guard threadsGeneration[name] == generation else { return }
             migrateHistoricalCurrent(name, answer: answer)
             createdThreads[name] = nil
+            if let ending = endingThreads[name] {
+                // A list read before the end landed may still hold the thread: it stays hidden while it is listed.
+                endingThreads[name] = ending.filter { id in answer.threads.contains { $0.id == id } }
+            }
             threadStates[name] = .loaded(answer)
             threadsError[name] = nil
             threadsReadAt[name] = row
@@ -1239,9 +1260,18 @@ public final class ChatStore {
     public func end() async -> Bool {
         guard let cid = chatID else { return false }
         let name = instance
+        let thread = threadID
+        if let thread { owner?.beginEnding(name, thread) }
         let ended = await act { try await $0.end(name, cid: cid) }
+        if let thread { owner?.finishEnding(name, thread, ended: ended) }
         owner?.threadsMoved(instance)
         return ended
+    }
+
+    /// This conversation's thread id, when it is an open thread: the one whose sidebar row an end hides at once.
+    private var threadID: String? {
+        if case .thread(let id) = ref { return id }
+        return nil
     }
 
     /// Close this thread unasked because it looked empty. False when the server found something in it since
@@ -1249,10 +1279,14 @@ public final class ChatStore {
     public func endIfEmpty() async -> Bool {
         guard let cid = chatID, let client else { return true }
         let name = instance
+        let thread = threadID
+        if let thread { owner?.beginEnding(name, thread) }
         do {
             said = try await client.end(name, cid: cid, ifEmpty: true).said
             actionError = nil
+            if let thread { owner?.finishEnding(name, thread, ended: true) }
         } catch {
+            if let thread { owner?.finishEnding(name, thread, ended: false) }
             guard let error = APIError.from(error) else { return true }
             if error.code == "not_empty" {
                 owner?.threadsMoved(instance)

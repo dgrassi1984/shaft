@@ -173,6 +173,17 @@ public enum CoworkDeliveryRoute: Equatable {
         microphoneBusy ? .note : delivery
     }
 
+    /// How long the operator has been quiet, which a spoken reply waits on (two seconds).
+    /// Hold mode: the microphone is off between holds, so the operator is quiet unless the key is down; the
+    /// microphone's readiness says nothing then. Live 2026-12-15 on 1.0.6: hold mode always gave 0 here (the
+    /// microphone is never ready between holds), so every reply waited 30 s and fell back to a tick or a note.
+    public static func quietFor(holdMode: Bool, keyDown: Bool, listening: Bool, hearingWords: Bool,
+                                lastHeard: TimeInterval, now: TimeInterval) -> TimeInterval {
+        if keyDown { return 0 }
+        if holdMode { return max(0, now - lastHeard) }
+        return listening && !hearingWords ? max(0, now - lastHeard) : 0
+    }
+
     public static func resolve(_ delivery: CoworkDelivery.Delivery, voiceReplies: Bool, paused: Bool,
                                quietFor: TimeInterval, waitingFor: TimeInterval) -> Self {
         guard !paused else { return .wait }

@@ -27,6 +27,29 @@ struct RemindersTests {
         #expect(answer.undatedOpen == 0)
     }
 
+    @Test func aPlaceReminderDecodesItsCircleAndWaitsForArrival() throws {
+        let json = #"""
+        {"reminders": [], "undated": [
+          {"id":"r-20261215-0a1b2c3d","instance":"wisp","title":"Buy milk","due_at":null,"fire_at":null,"due":false,
+           "status":"open","notify_operator":false,"created_by":"instance","rev":1,"arrived_at":null,
+           "place":{"label":"the shop","latitude":45.4642,"longitude":9.19,"radius_m":200}}],
+         "due": 0, "open": 0, "undated_open": 1, "enabled": ["wisp"]}
+        """#
+        let answer = try SHAFTJSON.decoder().decode(RemindersResponse.self, from: Data(json.utf8))
+        let reminder = try #require(answer.undated.first)
+        #expect(reminder.place == ReminderPlace(label: "the shop", latitude: 45.4642, longitude: 9.19, radiusM: 200))
+        #expect(reminder.waitingForArrival)
+        let state = try SHAFTJSON.decoder().decode(LocationState.self, from: Data(#"""
+        {"last": null, "instances": ["wisp"], "days": 7,
+         "places": [{"id": "r-20261215-0a1b2c3d", "latitude": 45.4642, "longitude": 9.19, "radius_m": 200}]}
+        """#.utf8))
+        #expect(state.places == [WatchedPlace(id: "r-20261215-0a1b2c3d", latitude: 45.4642, longitude: 9.19,
+                                              radiusM: 200)])
+        let older = try SHAFTJSON.decoder().decode(LocationState.self,
+                                                   from: Data(#"{"last": null, "instances": [], "days": 7}"#.utf8))
+        #expect(older.places == nil)
+    }
+
     @MainActor
     @Test func theStoreMergesDatedAndUndatedRowsIntoSections() async throws {
         let json = #"""
