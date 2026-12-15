@@ -16,7 +16,6 @@ struct PinnedCardsBar: View {
                             chip(card).id(card.id)
                         }
                     }
-                    .padding(.horizontal, Design.Space.gutter)
                 }
                 .scrollIndicators(.never)
                 .onChange(of: shown.openID, initial: true) { _, id in
@@ -26,11 +25,11 @@ struct PinnedCardsBar: View {
             if let card = cards.first(where: { $0.id == shown.openID }) {
                 OpenPinnedCard(card: card, bodyLimit: bodyLimit)
                     .id(card.id)
-                    .padding(.horizontal, Design.Space.gutter)
             }
         }
         .padding(.vertical, Design.Space.s4)
-        .readingColumn()                    // the feed's own column, on a wide window
+        // The feed's own column, which keeps the gutter: padded here too, the cards sat a gutter inside the messages.
+        .readingColumn()
         .background(Color.canvas)
     }
 

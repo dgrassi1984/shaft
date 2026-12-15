@@ -353,11 +353,11 @@ struct ChatScreen: View {
                     Text("Review").foregroundStyle(Color.brand)
                 }
                 .font(Design.Text.pill)
-                .padding(.horizontal, Design.Space.gutter)
                 .padding(.vertical, Design.Space.s8)
                 .quietHitArea()
             }
             .buttonStyle(.plain)
+            .stripColumn()
             .background(Color.canvas)
             .accessibilityHint("Opens Approvals")
         }
@@ -372,11 +372,11 @@ struct ChatScreen: View {
                     .font(Design.Text.pill)
                     .foregroundStyle(Color.danger)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, Design.Space.gutter)
                     .padding(.vertical, Design.Space.s8)
                     .quietHitArea()
             }
             .buttonStyle(.plain)
+            .stripColumn()
             .background(Color.canvas)
             .accessibilityHint("Opens Reminders")
         }
@@ -394,11 +394,11 @@ struct ChatScreen: View {
                     .font(Design.Text.pill)
                     .foregroundStyle(Color.brand)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, Design.Space.gutter)
                     .padding(.vertical, Design.Space.s8)
                     .quietHitArea()
             }
             .buttonStyle(.plain)
+            .stripColumn()
             .background(Color.canvas)
             .accessibilityHint("Scrolls to the oldest unanswered question")
         }
@@ -921,5 +921,17 @@ struct NewThreadIcon: View {
             .opacity(starting ? 0 : 1)
             .overlay { if starting { ProgressView().controlSize(.small) } }
             .accessibilityValue(starting ? Text("Starting") : Text(""))
+    }
+}
+
+private extension View {
+    /// A strip over the feed (approvals, reminders, questions): on iOS in the feed's own column, its words where the
+    /// messages' start; on a wide iPad they sat at the window's edges (2026-12-15).
+    func stripColumn() -> some View {
+        #if os(iOS)
+        readingColumn()
+        #else
+        padding(.horizontal, Design.Space.gutter)
+        #endif
     }
 }

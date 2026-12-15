@@ -265,6 +265,7 @@ private struct ArtifactDetail: View {
     @State private var pageWidth: CGFloat = 0
     #else
     @State private var poppedOut = false
+    private var popoutOnPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     #endif
 
     @Environment(ChatScreenModel.self) private var screen
@@ -382,7 +383,10 @@ private struct ArtifactDetail: View {
                 ToolbarItem(placement: .primaryAction) { actions(title) }
             }
             .deckPresentation(isPresented: $presenting, slug: slug, artifacts: artifacts, editor: deck)
-            .sheet(isPresented: $poppedOut) {
+            .fullScreenCover(isPresented: popoutOnPad ? $poppedOut : .constant(false)) {
+                ArtifactPopout(slug: slug, artifacts: artifacts, readOnly: screen.archived)
+            }
+            .sheet(isPresented: popoutOnPad ? .constant(false) : $poppedOut) {
                 ArtifactPopout(slug: slug, artifacts: artifacts, readOnly: screen.archived)
                     .presentationSizing(.page)
                     .presentationDetents([.large])

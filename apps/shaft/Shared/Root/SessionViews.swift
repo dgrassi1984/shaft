@@ -259,7 +259,9 @@ private enum SidebarMetrics {
     static let chevron: CGFloat = 44
     static let compose: CGFloat = 44
     static let controlHeight: CGFloat = 44
-    static let rowInsets = EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16)
+    /// 2 pt above and below, not 6: on an iPad in landscape the destinations and the instances took most of the sidebar's
+    /// height, two threads left in sight (2026-12-15). Rows keep their 44 pt target.
+    static let rowInsets = EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16)
     /// An iOS sidebar list keeps 8 pt between rows whatever the insets: a thread's rail reaches half of it each way.
     static let railBleed: CGFloat = 4
     static let pinTrailing: CGFloat = 8
@@ -492,7 +494,11 @@ struct InstancesList: View {
         #if os(iOS)
         .scrollContentBackground(.hidden)
         .listSectionSpacing(0)
+        .environment(\.defaultMinListRowHeight, 44)
         .background(Color.elevated)
+        // The rows scrolled up read clearly behind the search field and the title (iPad, 2026-12-15): a hard edge
+        // hides them there.
+        .scrollEdgeEffectStyle(.hard, for: .top)
         #else
         .listStyle(.sidebar)
         .environment(\.defaultMinListRowHeight, 28)
