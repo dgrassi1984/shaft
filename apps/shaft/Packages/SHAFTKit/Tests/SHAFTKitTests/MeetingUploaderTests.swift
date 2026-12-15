@@ -43,14 +43,15 @@ struct MeetingUploaderTests {
     }
 
     nonisolated private static func answer(_ request: StubServer.Request, chunkSize: Int = 4,
-                                           received: [Int] = []) -> StubServer.Response {
+                                           received: [Int] = [], id: String = Self.id) -> StubServer.Response {
+        let detail = "\(base)/\(id)"
         switch (request.method, request.path) {
         case ("POST", base):
             return .json(201, #"{"id":"\#(id)","chunk_size":\#(chunkSize),"received":[]}"#)
         case ("GET", "\(detail)/upload"):
             return .json(200, #"{"chunk_size":\#(chunkSize),"received":\#(received)}"#)
         case ("POST", "\(detail)/finish"):
-            return .json(200, metadata)
+            return .json(200, metadata.replacingOccurrences(of: Self.id, with: id))
         case ("PUT", let path) where path.hasPrefix("\(detail)/chunk/"):
             return .json(200, #"{"received":[0]}"#)
         default:
@@ -138,6 +139,50 @@ struct MeetingUploaderTests {
         #expect(resumed.bytesSent == 10)
         #expect(server.requests.dropFirst(count).map(\.path) == ["\(Self.detail)/upload", "\(Self.detail)/chunk/2",
                                                                  "\(Self.detail)/finish"])
+    }
+
+    // 2026-12-15: in-progress iPad recording uploaded at 2:50, then 'audio file changed' forever.
+    @Test(arguments: [true, false])
+    func changedAudioUploadsAsANewMeeting(finished: Bool) async throws {
+        let recording = try Recording()
+        defer { recording.cleanUp() }
+        let server = StubServer { request in
+            if !finished && request.path == "\(Self.detail)/chunk/2" {
+                return .json(400, #"{"error":{"code":"bad_request","message":"Upload interrupted."}}"#)
+            }
+            return Self.answer(request)
+        }
+        let uploader = MeetingUploader(client: server.client, audioURL: recording.audio)
+        await uploader.upload(create)
+        #expect(uploader.state == (finished ? .done(Self.id) : .failed("Upload interrupted.")))
+
+        if finished {
+            let handle = try FileHandle(forWritingTo: recording.audio)
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data("kl".utf8))
+        } else {
+            try Data("abcdefghXY".utf8).write(to: recording.audio)
+        }
+        let audio = try Data(contentsOf: recording.audio)
+        let digest = SHA256.hash(data: audio).map { String(format: "%02x", $0) }.joined()
+        let clientId = try #require(MeetingUploader.clientId(for: digest))
+        let newId = "m-20261125-1402-00b0"
+        let newDetail = "\(Self.base)/\(newId)"
+        let count = server.requests.count
+        server.setAnswer { Self.answer($0, id: newId) }
+        await uploader.upload(create)
+
+        #expect(uploader.state == .done(newId))
+        let requests = server.requests.dropFirst(count)
+        #expect(requests.map(\.path) == [Self.base, "\(newDetail)/chunk/0", "\(newDetail)/chunk/1",
+                                         "\(newDetail)/chunk/2", "\(newDetail)/finish"])
+        let sentClientId = requests.first?.json?["client_id"] as? String
+        #expect(sentClientId.flatMap { UUID(uuidString: $0) } == clientId)
+        #expect(sentClientId != server.requests.first?.json?["client_id"] as? String)
+        #expect(requests.filter { $0.method == "PUT" }.reduce(into: Data()) { $0.append($1.body) } == audio)
+        #expect(requests.last?.json?["sha256"] as? String == digest)
+        #expect(requests.last?.json?["size"] as? Int == audio.count)
     }
 
     @Test func retries503WithTheSameChunk() async throws {

@@ -21,6 +21,16 @@ struct IOSMeetingRecorderTests {
             return "Example microphone"
         }
 
+        func writePlayableAudio() throws {
+            let file = try #require(self.file)
+            let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1))
+            let audio = try AVAudioFile(forWriting: file, settings: format.settings)
+            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: audio.processingFormat, frameCapacity: 24_000))
+            buffer.frameLength = 24_000
+            buffer.floatChannelData?[0].update(repeating: 0, count: 24_000)
+            try audio.write(from: buffer)
+        }
+
         func pause() { paused = true }
 
         func resume() throws -> Bool {
@@ -38,7 +48,8 @@ struct IOSMeetingRecorderTests {
 
     @MainActor
     private final class Fixture {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        private let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        lazy var folder = root
         let audio = Audio()
         let audioUse = IOSAudioUse()
         var time = Date(timeIntervalSince1970: 0)
@@ -50,7 +61,7 @@ struct IOSMeetingRecorderTests {
                                                interruptionLimit: interruptionLimit, retryInterval: retryInterval,
                                                notify: { [unowned self] in self.notified.append($0) })
 
-        deinit { try? FileManager.default.removeItem(at: folder) }
+        deinit { try? FileManager.default.removeItem(at: root) }
 
         func file(_ ext: String) throws -> URL {
             let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
@@ -267,6 +278,38 @@ struct IOSMeetingRecorderTests {
         let create = try #require(server.requests.first { $0.method == "POST" && $0.path == "/app/v1/meetings" }?.json)
         #expect(create["ext"] as? String == "caf")
         #expect((create["sidecar"] as? [String: Any])?["problems"] as? [String] == ["The app stopped before the recording ended."])
+    }
+
+    // 2026-12-15: in-progress iPad recording uploaded at 2:50, then 'audio file changed' forever.
+    @Test func uploadPassSkipsAnInProgressRecording() async throws {
+        let fixture = Fixture()
+        let manager = FileManager.default
+        let directory = fixture.folder.appendingPathComponent("real")
+        let alias = fixture.folder.appendingPathComponent("alias")
+        try manager.createDirectory(at: directory.appendingPathComponent("meetings"), withIntermediateDirectories: true)
+        try manager.createSymbolicLink(at: alias, withDestinationURL: directory)
+        fixture.folder = alias.appendingPathComponent("meetings")
+        let recorder = fixture.recorder
+        let server = StubServer { Self.watchUploadAnswer($0) }
+        let client = server.client
+        recorder.updateUploadContext(foreground: false, client: client)
+        await recorder.uploadTask?.value
+        await recorder.start()
+        try #require(recorder.started != nil)
+        try fixture.audio.writePlayableAudio()
+        let listed = try fixture.file(IOSMeetingRecorder.recordingExtension)
+        try #require(listed != fixture.folder.appendingPathComponent(listed.lastPathComponent))
+
+        recorder.updateUploadContext(foreground: true, client: client)
+        let pass = try #require(recorder.uploadTask)
+        await pass.value
+
+        #expect(server.requests.isEmpty)
+        #expect(recorder.lastSent == nil)
+        #expect(recorder.damagedRecordings.isEmpty)
+        let sidecar = try fixture.sidecar()
+        #expect(sidecar["ended"] == nil)
+        #expect((sidecar["problems"] as? [String])?.contains("The app stopped before the recording ended.") == false)
     }
 
     @Test func launchSendsPlayableOrphansAndKeepsDamagedAudio() async throws {

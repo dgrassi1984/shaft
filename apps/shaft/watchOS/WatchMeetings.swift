@@ -79,7 +79,9 @@ final class WatchMeetings {
             let files = manager.fileExists(atPath: folder.path)
                 ? try manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) : []
             pending = files.filter {
-                $0 != capture.file && WatchMeetingTransfer.isAudioName($0.lastPathComponent)
+                // contentsOfDirectory resolves /var to /private/var.
+                $0.lastPathComponent != capture.file?.lastPathComponent
+                    && WatchMeetingTransfer.isAudioName($0.lastPathComponent)
             }.sorted { $0.lastPathComponent > $1.lastPathComponent }.map {
                 Pending(file: $0, started: (try? MeetingSidecar.read(for: $0))?.started)
             }

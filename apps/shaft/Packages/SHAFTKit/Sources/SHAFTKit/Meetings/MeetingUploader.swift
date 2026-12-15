@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import Observation
 
-/// Uploads a finalized recording. Keep the audio file unchanged until upload finishes.
+/// Uploads a finalized recording. If its audio changes, the new fingerprint starts a new upload.
 @MainActor @Observable
 public final class MeetingUploader {
     public enum State: Sendable, Equatable {
@@ -58,12 +58,19 @@ public final class MeetingUploader {
     public func upload(_ create: MeetingCreate, sidecarJSON: Data? = nil) async {
         guard Self.activeRecordings.insert(audioURL).inserted else { return }
         defer { Self.activeRecordings.remove(audioURL) }
-        bytesSent = 0
-        totalBytes = 0
-        state = .creating
-
         do {
-            try await runUpload(create, sidecarJSON: sidecarJSON)
+            var delay = 1
+            for attempt in 1...3 {
+                bytesSent = 0
+                totalBytes = 0
+                state = .creating
+                do {
+                    try await runUpload(create, sidecarJSON: sidecarJSON)
+                    return
+                } catch LocalError.audioChanged where attempt < 3 {
+                    try await Self.backoff(&delay)
+                }
+            }
         } catch {
             if Task.isCancelled || APIError.isCancellation(error) {
                 state = .idle
@@ -79,10 +86,8 @@ public final class MeetingUploader {
         totalBytes = sizeAndDigest.size
 
         var record: UploadRecord
-        if let saved = try Self.loadRecord(at: recordURL) {
-            guard saved.size == totalBytes, saved.sha256 == sizeAndDigest.sha256 else {
-                throw LocalError.audioChanged
-            }
+        if let saved = try Self.loadRecord(at: recordURL),
+           saved.size == totalBytes, saved.sha256 == sizeAndDigest.sha256 {
             record = saved
         } else {
             record = UploadRecord(clientId: Self.clientId(for: sizeAndDigest.sha256), size: totalBytes, sha256: sizeAndDigest.sha256)

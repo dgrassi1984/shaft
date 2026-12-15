@@ -206,7 +206,8 @@ final class IOSMeetingRecorder {
             var pending: [(URL, MeetingSidecar)] = []
             for file in files {
                 try Task.checkCancellation()
-                guard file != capture.file else { continue }
+                // contentsOfDirectory resolves /var to /private/var.
+                guard file.lastPathComponent != capture.file?.lastPathComponent else { continue }
                 guard manager.fileExists(atPath: file.path) else {
                     // pruneUploaded owns the audio and upload record. The app owns the sidecar.
                     try? manager.removeItem(at: MeetingSidecar.url(for: file))
