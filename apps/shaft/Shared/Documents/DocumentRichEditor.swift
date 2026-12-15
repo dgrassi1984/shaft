@@ -55,6 +55,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     private(set) var failure: String?
     /// The text selected in the page, as a comment's anchor (its `start` found in the rendered text by the host).
     private(set) var selection: (exact: String, prefix: String, suffix: String)?
+    /// Where that selection ends in the web view (its `rect`), for 💬 Comment floating there; nil from an older editor.
+    private(set) var selectionEnd: CGRect?
     /// ⌘S pressed inside the page (the web view takes the key before the window's menu).
     var onShortcutSave: (() -> Void)?
     /// A highlighted passage clicked: its threads.
@@ -140,6 +142,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         self.markdown = markdown
         guard loaded else { return }
         loaded = false
+        // The new version's text replaces the page: a selection in the old one is not in it any more.
+        selection = nil
+        selectionEnd = nil
         pageReady()
     }
 
@@ -186,6 +191,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
             guard let exact = a["exact"] as? String, !exact.isEmpty else { return nil }
             return (exact, a["prefix"] as? String ?? "", a["suffix"] as? String ?? "")
         }
+        let rect = PageSelection.numbers(body["rect"])
         let raw = body["suggestions"] as? [[String: Any]]
         let proposals = raw?.compactMap { item -> Proposal? in
             guard let old = item["old"] as? String, let new = item["new"] as? String else { return nil }
@@ -197,6 +203,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
             return Proposal(old: old, new: new, anchor: anchor)
         }
         MainActor.assumeIsolated {
+            let end = PageSelection.end(rect, zoom: message.webView?.pageZoom ?? 1)
             switch type {
             case "ready": pageReady()
             case "link": if let href { onLink?(href) }
@@ -225,6 +232,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
                 if let id, let action { onDecide?(id, action == "accept") }
             case "selection":
                 selection = selected.map { (exact: $0.0, prefix: $0.1, suffix: $0.2) }
+                selectionEnd = selected == nil ? nil : end
             case "error": failure = error
             default: break
             }
@@ -241,6 +249,8 @@ typealias PlatformViewRepresentable = UIViewRepresentable
 /// The editor's web view: the bundled page only, nothing from the network (its links open in the browser).
 struct DocumentRichEditorView: PlatformViewRepresentable {
     let bridge: EditorBridge
+    /// 💬 Comment in the selection's own menu (iOS: CommentMenuWebView); nil where it cannot be commented.
+    var comment: (() -> Void)? = nil
 
     func make() -> WKWebView {
         let configuration = WKWebViewConfiguration()
@@ -248,7 +258,11 @@ struct DocumentRichEditorView: PlatformViewRepresentable {
         configuration.userContentController.addUserScript(WKUserScript(source: Self.links, injectionTime: .atDocumentStart,
                                                                        forMainFrameOnly: true))
         configuration.websiteDataStore = .nonPersistent()
+        #if os(iOS)
+        let view: WKWebView = CommentMenuWebView(frame: .zero, configuration: configuration)
+        #else
         let view = WKWebView(frame: .zero, configuration: configuration)
+        #endif
         view.navigationDelegate = NavigationGuard.shared
         view.uiDelegate = NavigationGuard.shared
         #if os(macOS)
@@ -289,7 +303,7 @@ struct DocumentRichEditorView: PlatformViewRepresentable {
     func updateNSView(_ view: WKWebView, context: Context) {}
     #else
     func makeUIView(context: Context) -> WKWebView { make() }
-    func updateUIView(_ view: WKWebView, context: Context) {}
+    func updateUIView(_ view: WKWebView, context: Context) { (view as? CommentMenuWebView)?.comment = comment }
     #endif
 }
 
@@ -397,7 +411,10 @@ struct DocumentSurface: View {
     }
 
     var body: some View {
-        DocumentRichEditorView(bridge: bridge)
+        DocumentRichEditorView(bridge: bridge, comment: archived ? nil : { commentOnSelection() })
+            .selectionCommentButton(at: archived || bridge.selection == nil ? nil : bridge.selectionEnd) {
+                commentOnSelection()
+            }
             .background(Color.canvas)
             .overlay {
                 if !bridge.loaded && bridge.failure == nil { ProgressView() }
@@ -465,16 +482,20 @@ struct DocumentSurface: View {
             }
     }
 
+    /// A comment on the text selected in the editor, anchored where it starts in the rendered text.
+    private func commentOnSelection() {
+        guard let selection = bridge.selection, !archived else { return }
+        let rendered = RenderedText.plain(AgentMarkdown.documentBody(doc.text))
+        var anchor = CommentAnchor(exact: selection.exact, prefix: selection.prefix, suffix: selection.suffix, start: 0)
+        anchor.start = Anchoring.locate(anchor, in: rendered)?.location ?? 0
+        comment(anchor)
+    }
+
     @ViewBuilder
     private var actions: some View {
-        if let selection = bridge.selection, !archived {
-            Button {
-                let rendered = RenderedText.plain(AgentMarkdown.documentBody(doc.text))
-                var anchor = CommentAnchor(exact: selection.exact, prefix: selection.prefix, suffix: selection.suffix,
-                                           start: 0)
-                anchor.start = Anchoring.locate(anchor, in: rendered)?.location ?? 0
-                comment(anchor)
-            } label: { Label("Comment", systemImage: "text.bubble") }
+        // Kept beside the floating one: it still comments on a selection scrolled out of sight.
+        if bridge.selection != nil, !archived {
+            Button { commentOnSelection() } label: { Label("Comment", systemImage: "text.bubble") }
                 .help("Comment on the selection")
         }
         switch mode {

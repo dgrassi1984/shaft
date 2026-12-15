@@ -47,7 +47,7 @@ struct ArtifactWindow: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ArtifactPageView(slug: ref.slug, artifacts: artifacts, deck: deck,
+            ArtifactPageView(slug: ref.slug, artifacts: artifacts, commentOnSelection: true, deck: deck,
                              deckJump: presenting && session.jump?.source != source ? session.jump : nil,
                              onDeckMessage: { message in
                 deck.receive(message, present: presentDeck, moved: { position in
@@ -56,8 +56,9 @@ struct ArtifactWindow: View {
                     }
                 })
             }, presenting: presenting, readOnly: ref.readOnly == true)
-            if isDeck && !presenting {
-                ArtifactComments(slug: ref.slug, artifacts: artifacts, selection: nil, deck: deck)
+            if !presenting {
+                ArtifactComments(slug: ref.slug, artifacts: artifacts, selection: nil, deck: deck,
+                                 readOnly: ref.readOnly == true)
             }
         }
         .navigationTitle(title)

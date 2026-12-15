@@ -796,6 +796,16 @@ async function click(href, popout = "", blocked = false) {
         for never in ("addEventListener('message'", "fetch(", "XMLHttpRequest", "cookie", "localStorage"):
             self.assertNotIn(never, artifacts.SELECTION_JS)              # it only sends, and only the selection
 
+    def test_the_selection_report_says_where_it_ends_and_again_after_a_scroll(self):
+        """Operator, 2026-12-15: a small Comment button by the selected text. The apps draw it under the selection's end,
+        so the report carries that rectangle (rect) and is sent again when a scroll or a zoom moves it."""
+        js = artifacts.SELECTION_JS
+        self.assertIn("m.rect=end(r)", js)
+        self.assertIn("getClientRects()", js)                            # the last line of the selection, not its box
+        self.assertIn("visualViewport", js)                              # a pinch-zoomed page on iPhone and iPad
+        for moved in ("addEventListener('scroll',moved", "addEventListener('resize',moved)"):
+            self.assertIn(moved, js)
+
     def test_the_apps_demo_page_carries_the_same_selection_script(self):
         """The demo's artifact (DemoServer.swift) is not assembled by the supervisor: it carries SELECTION_JS as written
         here, so Comment on selection works in the demo too, and a change here must be copied there."""

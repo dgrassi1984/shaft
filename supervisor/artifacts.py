@@ -135,14 +135,24 @@ SELECTION_JS = (
     "x.setEnd(r.startContainer,r.startOffset);return cp(String(x),-32);}"
     "x.setStart(r.endContainer,r.endOffset);x.setEnd(b,b.childNodes.length);return cp(String(x),0,32);}"
     "catch(e){return '';}}"
+    # where the selection ends, in the visible viewport's points (x, y, w, h): the apps float 💬 Comment under it
+    "function end(r){try{var l=r.getClientRects(),e=l.length?l[l.length-1]:r.getBoundingClientRect(),"
+    "v=window.visualViewport,s=v?v.scale:1,ox=v?v.offsetLeft:0,oy=v?v.offsetTop:0;"
+    "return [Math.round((e.left-ox)*s),Math.round((e.top-oy)*s),Math.round(e.width*s),Math.round(e.height*s)];}"
+    "catch(e){return null;}}"
     "function send(){t=null;var g=window.getSelection&&getSelection(),m={shaft:'selection',exact:'',prefix:'',suffix:''};"
     "if(g&&g.rangeCount&&!g.isCollapsed&&document.body){var r=g.getRangeAt(0);m.exact=cp(String(g).trim(),0,2000);"
-    "if(m.exact){m.prefix=around(r,true);m.suffix=around(r,false);}}"
+    "if(m.exact){m.prefix=around(r,true);m.suffix=around(r,false);m.rect=end(r);}}"
     "var k=JSON.stringify(m);if(k===last)return;last=k;"
     "try{if(window.parent!==window)window.parent.postMessage(m,'*');}catch(e){}"
     "try{var h=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.shaftSelection;"
     "if(h)h.postMessage(m);}catch(e){}}"
-    "document.addEventListener('selectionchange',function(){if(t)clearTimeout(t);t=setTimeout(send,250);});"
+    "function soon(d){if(t)clearTimeout(t);t=setTimeout(send,d);}"
+    "document.addEventListener('selectionchange',function(){soon(250);});"
+    # a scroll or a zoom moves the selection on screen: told again, sooner, while there is one
+    "function moved(){if(last.indexOf('\"rect\"')>=0)soon(60);}"
+    "window.addEventListener('scroll',moved,{capture:true,passive:true});window.addEventListener('resize',moved);"
+    "if(window.visualViewport){visualViewport.addEventListener('scroll',moved);visualViewport.addEventListener('resize',moved);}"
     "})();")
 
 

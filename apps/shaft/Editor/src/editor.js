@@ -208,6 +208,20 @@ function toolbar(parent, exec) {
   return bar;
 }
 
+/** Where the selection ends on screen, [x, y, w, h] in the visible viewport's points; null when it cannot be told. */
+export function selectionEnd(view) {
+  try {
+    const { to, from } = view.state.selection;
+    const end = view.coordsAtPos(Math.max(from, to), -1);
+    const viewport = window.visualViewport;
+    const scale = viewport?.scale ?? 1, left = viewport?.offsetLeft ?? 0, top = viewport?.offsetTop ?? 0;
+    const values = [(end.left - left) * scale, (end.top - top) * scale, 0, (end.bottom - end.top) * scale].map(Math.round);
+    return values.every(Number.isFinite) ? values : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function create(container, {
   markdown, onChange, readOnly = false, mode = 'edit', modePicker = false,
   threads, suggestions, onThreads, onDecide, onSelection,
@@ -241,15 +255,42 @@ export async function create(container, {
         },
       },
     },
-    view: () => ({
-      update(view, previous) {
-        if (view.state.doc !== previous.doc) notify?.();
-        if (!view.state.selection.eq(previous.selection)) {
-          onSelection?.(selectionAnchor(view.state.doc, view.state.selection));
-        }
-      },
-    }),
+    view: view => {
+      // A scroll or a zoom moves the selection on screen: its end is told again (the apps float 💬 Comment there).
+      let moving = 0;
+      const moved = () => {
+        if (view.state.selection.empty || moving) return;
+        moving = setTimeout(() => {
+          moving = 0;
+          if (!view.state.selection.empty) tellSelection(view);
+        }, 50);
+      };
+      const viewport = window.visualViewport;
+      window.addEventListener('scroll', moved, { capture: true, passive: true });
+      window.addEventListener('resize', moved);
+      window.addEventListener('shaft-zoom', moved);
+      viewport?.addEventListener('scroll', moved);
+      viewport?.addEventListener('resize', moved);
+      return {
+        update(view, previous) {
+          if (view.state.doc !== previous.doc) notify?.();
+          if (!view.state.selection.eq(previous.selection)) tellSelection(view);
+        },
+        destroy() {
+          clearTimeout(moving);
+          window.removeEventListener('scroll', moved, { capture: true });
+          window.removeEventListener('resize', moved);
+          window.removeEventListener('shaft-zoom', moved);
+          viewport?.removeEventListener('scroll', moved);
+          viewport?.removeEventListener('resize', moved);
+        },
+      };
+    },
   }));
+  function tellSelection(view) {
+    const anchor = selectionAnchor(view.state.doc, view.state.selection);
+    onSelection?.(anchor, anchor ? selectionEnd(view) : null);
+  }
   const editor = Editor.make().config(ctx => {
     ctx.set(rootCtx, content);
     ctx.set(defaultValueCtx, body);
@@ -405,6 +446,7 @@ function nativeBridge(container) {
   function setZoom(zoom) {
     const value = Number(zoom);
     container.style.setProperty('--doc-zoom', Number.isFinite(value) && value > 0 ? value : 1);
+    window.dispatchEvent(new Event('shaft-zoom'));       // the text moved: a selection is told where it ends now
   }
   function save(requested) {
     try {
@@ -430,7 +472,7 @@ function nativeBridge(container) {
           onChange: dirty => post({ type: 'changed', dirty }),
           onThreads: ids => post({ type: 'threads', ids }),
           onDecide: (id, action) => post({ type: 'decide', id, action }),
-          onSelection: anchor => post({ type: 'selection', anchor }),
+          onSelection: (anchor, rect) => post({ type: 'selection', anchor, rect }),
         });
         if (loading !== generation) { await next.destroy(); return; }
         container.replaceChildren(mount);
