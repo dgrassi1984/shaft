@@ -37,7 +37,8 @@ def access(name: str) -> dict:
             "calendar": [{"account": g["account"], "calendar": g["calendar"], "name": g["name"],
                           "write": bool(g.get("write"))} for g in a["calendar"]],
             "drive": [{"account": g["account"], "reach": g["reach"]} for g in a["gdrive"]],
-            "chat": [{"account": g["account"]} for g in a["gchat"]],
+            # send: drafts it may write for the operator to send as himself, on his request (outbox.py)
+            "chat": [{"account": g["account"], "send": bool(g.get("send"))} for g in a["gchat"]],
             **({"meetings": filed} if filed else {}),
             "meetings_unfiled": {"account": None} in a["meetings"],
             "claude_notes": a["claude_notes"], "reminders": a["reminders"], "event_threads": a["event_threads"],
@@ -108,7 +109,9 @@ def _granted(a: dict) -> list[str]:
               for g in a["calendar"]]
     lines += [f"the Drive of {g['account']}: " + ("its own files and those shared with it" if g["reach"] == "all"
                                                   else "its own files") for g in a["drive"]]
-    lines += [f"the Google Chat of {g['account']}" for g in a["chat"]]
+    lines += [f"the Google Chat of {g['account']}" + (", where you may draft messages for them to send as themselves "
+                                                      "(sent only when they ask)" if g.get("send") else "")
+              for g in a["chat"]]
     for m in a["messengers"]:
         if m["all"] or m["chats"]:
             lines.append(f"their {m['name']}, read-only: " + ("every conversation" if m["all"] else

@@ -1435,7 +1435,8 @@ def cmd_gchat(target: str | None, action: str | None, alias: str | None) -> int:
 
     def show(name: str) -> None:
         grants = gchat_grants(name)
-        print(f"{name} may read: " + (", ".join(g["account"] for g in grants)
+        print(f"{name} may read: " + (", ".join(g["account"] + (" (+ drafts sent on your request)" if g.get("send")
+                                                                else "") for g in grants)
                                      if grants else "no Google Chat"))
 
     if not target:
@@ -1449,8 +1450,9 @@ def cmd_gchat(target: str | None, action: str | None, alias: str | None) -> int:
     if not action:
         show(target)
         return 0
-    if action not in ("grant", "revoke", "off") or (action != "off" and not alias):
-        print(f"usage: shaft gchat {target} grant <alias> | revoke <alias> | off", file=sys.stderr)
+    if action not in ("grant", "revoke", "grant-send", "revoke-send", "off") or (action != "off" and not alias):
+        print(f"usage: shaft gchat {target} grant <alias> | revoke <alias> | grant-send <alias> | revoke-send <alias> "
+              "| off", file=sys.stderr)
         return 2
     if action == "off" and alias is not None:
         print("gchat off takes no account; use revoke <alias>", file=sys.stderr)
@@ -1458,7 +1460,7 @@ def cmd_gchat(target: str | None, action: str | None, alias: str | None) -> int:
     if alias and not google.ALIAS_RE.fullmatch(alias):
         print(f"invalid Google account alias {alias!r}", file=sys.stderr)
         return 2
-    if action == "grant":
+    if action in ("grant", "grant-send"):
         if not google.account(alias):
             known = ", ".join(google.accounts()) or "none"
             print(f"no Google account {alias!r} (logged in: {known}); first: shaft google login {alias} <address>",
@@ -1466,17 +1468,30 @@ def cmd_gchat(target: str | None, action: str | None, alias: str | None) -> int:
             return 2
         try:
             # Every scope the broker's Chat tools require: a grant they would refuse is not saved.
-            google.Account(alias, secrets_env()).require(google.CHAT_MESSAGES).require(google.CHAT_SPACES).require(
-                google.CHAT_MEMBERS).get("https://chat.googleapis.com/v1/spaces", pageSize=1)
+            acct = google.Account(alias, secrets_env()).require(google.CHAT_MESSAGES).require(google.CHAT_SPACES)
+            acct = acct.require(google.CHAT_MEMBERS)
+            if action == "grant-send":
+                acct.require(google.CHAT_SEND)
+            acct.get("https://chat.googleapis.com/v1/spaces", pageSize=1)
         except (google.AccountError, google.ApiError) as e:
             print(f"not granted: {e}", file=sys.stderr)
             return 2
     with gchat_lock(target):
         grants = gchat_grants(target)
         rest = [g for g in grants if g["account"] != alias]
-        if action == "grant":
-            set_gchat_grants(target, rest + [{"account": alias}])
+        old = next((g for g in grants if g["account"] == alias), None)
+        if action == "grant":   # reading; a send grant it already has stays
+            set_gchat_grants(target, rest + [old or {"account": alias}])
             log(f"{target}: gchat grant {alias} added by the operator")
+        elif action == "grant-send":   # drafts the operator sends: reading comes with it
+            set_gchat_grants(target, rest + [{"account": alias, "send": True}])
+            log(f"{target}: gchat send grant {alias} added by the operator")
+        elif action == "revoke-send":   # back to reading only; its pending drafts can no longer be sent
+            if not (old and old.get("send")):
+                print(f"{target} has no gchat send grant {alias}", file=sys.stderr)
+                return 1
+            set_gchat_grants(target, rest + [{"account": alias}])
+            log(f"{target}: gchat send grant {alias} revoked by the operator (reading stays)")
         else:
             if action == "revoke" and rest == grants:
                 print(f"{target} has no gchat grant {alias}", file=sys.stderr)
@@ -2552,9 +2567,10 @@ def main(argv: list[str]) -> int:
     p.add_argument("alias", nargs="?", help="the Google account alias")
     p.add_argument("--all", dest="all_reach", action="store_true", help="include everything shared from outside")
     p = sub.add_parser("gchat", help="your Google Chat an instance may read: '<name> grant|revoke <alias>', "
+                                     "'<name> grant-send|revoke-send <alias>' (drafts it sends only when you ask), "
                                      "'<name> off'; alone lists accounts and grants")
     p.add_argument("target", nargs="?", help="an instance")
-    p.add_argument("action", nargs="?", choices=("grant", "revoke", "off"))
+    p.add_argument("action", nargs="?", choices=("grant", "revoke", "grant-send", "revoke-send", "off"))
     p.add_argument("alias", nargs="?", help="the Google account alias")
     p = sub.add_parser("messenger", help="your Signal and WhatsApp conversations an instance may read: '<name> grant "
                                          "signal|whatsapp <conversation>|--all', '<name> revoke <app> [<conversation>|"

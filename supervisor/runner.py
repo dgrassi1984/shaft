@@ -2521,6 +2521,7 @@ class Warm:
                     self._start()
                 self.broker.calls = 0               # a reply's budget is a run's (BROKER_MAX_CALLS)
                 self.broker.threads_opened = 0
+                self.broker.turn = os.urandom(8).hex()   # a new operator turn: a draft of an earlier one may be sent
                 with self._sig:
                     self.current, self.stopped_at = token, None
 

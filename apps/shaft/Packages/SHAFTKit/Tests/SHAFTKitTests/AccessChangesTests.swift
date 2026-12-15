@@ -42,6 +42,27 @@ struct AccessChangesTests {
         ])
     }
 
+    @Test func chatDraftsGrantReadingTooAndTheirRevokeKeepsIt() throws {
+        let none = try access()
+        #expect(AccessChanges.chatDrafts(alias: alias, on: true, current: none) ==
+                [.chat(alias: alias, writable: true)])
+        let reading = try access(chat: #"[{"account":"work","send":false}]"#)
+        #expect(!AccessChanges.chatDraftsOn(alias: alias, current: reading))
+        #expect(AccessChanges.chatDrafts(alias: alias, on: false, current: reading).isEmpty)
+        let drafts = try access(chat: #"[{"account":"work","send":true}]"#)
+        #expect(AccessChanges.chatDraftsOn(alias: alias, current: drafts))
+        #expect(AccessChanges.chatDrafts(alias: alias, on: true, current: drafts).isEmpty)
+        #expect(AccessChanges.chatDrafts(alias: alias, on: false, current: drafts) ==
+                [.chat(alias: alias, action: "revoke", writable: true)])
+        #expect(AccessChanges.summary(alias: alias, current: drafts) == ["Google Chat + drafts"])
+        // a server before drafts says nothing of send: reading only
+        let older = try access(chat: #"[{"account":"work"}]"#)
+        #expect(!AccessChanges.chatDraftsOn(alias: alias, current: older))
+        let body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(AccessGrant.chat(alias: alias,
+                                                                                                writable: true)))
+        #expect((body as? [String: Any])?["writable"] as? Bool == true)
+    }
+
     @Test func summaryCountsLabelsAndCalendarsOfThatAccountOnly() throws {
         let current = try access(
             mail: #"[{"account":"work","label":"Receipts","draft":false},{"account":"work","label":"Travel","draft":false},{"account":"personal","label":"Kids","draft":true}]"#,

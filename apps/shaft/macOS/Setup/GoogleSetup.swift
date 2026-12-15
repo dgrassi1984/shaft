@@ -50,6 +50,8 @@ final class GoogleSetup {
     var writableCalendars: Set<String> = []
     var driveAll = false
     var chatOn = false
+    /// Chat drafts it writes and the operator sends (`gchat grant-send`): only with chatOn.
+    var chatDraftsOn = false
     private(set) var applying: Work = .idle
     /// The change being sent now, and the one the last failure stopped at.
     private(set) var sending: AccessGrant?
@@ -93,6 +95,7 @@ final class GoogleSetup {
         (savingClient, signingIn, loadingLabels, loadingCalendars, applying) = (.idle, .idle, .idle, .idle, .idle)
         (loginURL, signedInAs, granted, missing, labels, calendars) = (nil, nil, [], [], nil, nil)
         (pickedLabels, pickedCalendars, writableCalendars, driveAll, chatOn) = ([], [], [], false, false)
+        chatDraftsOn = false
         (sending, failed) = (nil, nil)
     }
 
@@ -328,6 +331,7 @@ final class GoogleSetup {
         writableCalendars = Set(cals.filter(\.write).map(\.calendar))
         driveAll = access.drive.first { mine($0.account) }?.reach == "all"
         chatOn = access.chat.contains { mine($0.account) }
+        chatDraftsOn = access.chat.contains { mine($0.account) && $0.send == true }
     }
 
     // MARK: - Apply
@@ -346,7 +350,8 @@ final class GoogleSetup {
         let client = store.client
         let picks = GoogleGrants.Picks(labels: labels ?? [], picked: pickedLabels,
                                        calendars: (calendars ?? []).map(\.id), pickedCalendars: pickedCalendars,
-                                       writable: writableCalendars, driveAll: driveAll, chat: chatOn)
+                                       writable: writableCalendars, driveAll: driveAll, chat: chatOn,
+                                       chatDrafts: chatOn && chatDraftsOn)
         failed = nil
         applying = .running
         tasks["apply"] = Task { [weak self] in
@@ -445,6 +450,9 @@ enum GoogleScopes {
         let required: Bool
         var name: String { String(url.split(separator: "/").last ?? "") }
         var purpose: String? {
+            if name == "chat.messages.create" {
+                return "Send a Chat draft as you, only when you press Send on its card or ask for it."
+            }
             guard name == "drive.file" else { return nil }
             return String(localized: "Create presentations in your Drive. SHAFT sees only files it makes with this permission.",
                           table: "Deck")
@@ -473,7 +481,8 @@ enum GoogleScopes {
         case .chat:
             [Scope(url: "https://www.googleapis.com/auth/chat.spaces.readonly", required: true),
              Scope(url: "https://www.googleapis.com/auth/chat.messages.readonly", required: true),
-             Scope(url: "https://www.googleapis.com/auth/chat.memberships.readonly", required: true)]
+             Scope(url: "https://www.googleapis.com/auth/chat.memberships.readonly", required: true),
+             Scope(url: "https://www.googleapis.com/auth/chat.messages.create", required: false)]
         case .folder, .browser, .messengers, .web, .telegram, .reminders, .location: []
         }
     }
@@ -529,6 +538,8 @@ enum GoogleGrants {
         var writable: Set<String>
         var driveAll: Bool
         var chat: Bool
+        /// Drafts it writes and the operator sends as himself; only with chat.
+        var chatDrafts: Bool = false
     }
 
     static func plan(alias: String, chosen: Set<AccessRow>, current: AccessResponse,
@@ -564,9 +575,15 @@ enum GoogleGrants {
             if reach != (p.driveAll ? "all" : "own") { out.append(.drive(alias: alias, all: p.driveAll)) }
         }
         if chosen.contains(.chat) {
-            let held = current.chat.contains { $0.account == alias }
-            if p.chat, !held { out.append(.chat(alias: alias)) }
-            if !p.chat, held { out.append(.chat(alias: alias, action: "revoke")) }
+            let held = current.chat.first { $0.account == alias }
+            let drafts = p.chat && p.chatDrafts
+            switch (p.chat, held) {
+            case (true, nil): out.append(.chat(alias: alias, writable: drafts))
+            case (true, let g?) where (g.send == true) != drafts:
+                out.append(.chat(alias: alias, action: drafts ? "grant" : "revoke", writable: true))
+            case (false, _?): out.append(.chat(alias: alias, action: "revoke"))
+            default: break
+            }
         }
         return out
     }
