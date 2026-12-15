@@ -20,13 +20,14 @@ final class DocumentPrinter {
 
     /// The page's look on paper: light colours, no editor toolbar, the text across the page's width. Set through the
     /// CSSOM, which the page's Content-Security-Policy allows (an inline style element it would refuse).
+    /// The colours are the design system's (`Design.Paper`).
     private static let paperStyle = """
     (() => {
       const page = document.body.style;
       page.colorScheme = 'light';
-      for (const [k, v] of [['--editor-text', '#202128'], ['--editor-bg', '#fff'], ['--editor-dim', '#595e69'],
-                            ['--editor-accent', '#1656aa'], ['--editor-line', '#cdd1da']]) page.setProperty(k, v);
-      page.background = '#fff';
+      for (const [k, v] of [\(Design.Paper.editorVariables.map { "['\($0.0)', '\($0.1)']" }.joined(separator: ", "))])
+        page.setProperty(k, v);
+      page.background = '\(Design.Paper.background)';
       for (const bar of document.querySelectorAll('.shaft-editor-toolbar')) bar.style.display = 'none';
       for (const text of document.querySelectorAll('.ProseMirror')) {
         text.style.maxWidth = 'none';

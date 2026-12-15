@@ -124,6 +124,16 @@ enum ChatLink {
 enum Design {
     static let measure: CGFloat = 620
 
+    /// A printed page's colours, whatever the app's appearance: paper is white. The document editor's CSS variables,
+    /// as `DocumentPrinter` sets them on the page it prints.
+    enum Paper {
+        static let editorVariables: [(String, String)] = [
+            ("--editor-text", "#202128"), ("--editor-bg", "#fff"), ("--editor-dim", "#595e69"),
+            ("--editor-accent", "#1656aa"), ("--editor-line", "#cdd1da"),
+        ]
+        static let background = "#fff"
+    }
+
     enum Space {
         @MainActor static var gutter: CGFloat {
             #if os(iOS)
