@@ -12,6 +12,7 @@ struct MacCommands: Commands {
     /// window publishes this snapshot (`MacMenu.publish`) and the commands observe it.
     @ObservedObject var menu: MacMenu
     @ObservedObject private var artifact = ArtifactMenu.shared
+    @ObservedObject private var document = DocumentPrintMenu.shared
 
     private var screen: ChatScreenModel? { state.currentScreen }
     private var now: MacMenu.Snapshot { menu.snapshot }
@@ -33,9 +34,12 @@ struct MacCommands: Commands {
             }
         }
         CommandGroup(replacing: .printItem) {
-            Button(String(localized: "Print…", table: "Deck")) { artifact.current?.deck.print() }
-                .keyboardShortcut("p")
-                .disabled(artifact.current?.printable != true)
+            // The key window's artifact, else the document it shows (`DocumentPrintMenu`).
+            Button(String(localized: "Print…", table: "Deck")) {
+                if artifact.current?.printable == true { artifact.current?.deck.print() } else { document.current?() }
+            }
+            .keyboardShortcut("p")
+            .disabled(artifact.current?.printable != true && document.current == nil)
             Button(String(localized: "Download PDF…", table: "Deck")) {
                 if let shown = artifact.current { shown.deck.downloadPDF(shown.saver) }
             }
@@ -270,4 +274,60 @@ extension View {
         modifier(MenuArtifact(shown: .init(deck: deck, printable: printable, saver: saver, page: page,
                                            zoom: page.map(ArtifactZoom.shared.factor) ?? 1)))
     }
+}
+
+/// What File → Print… prints when the key window shows no printable artifact: the document it shows, if any. Each
+/// window says what it shows, as `ArtifactMenu`; a page leaving clears only its own entry, so the document that took
+/// its place in the same window stays.
+@MainActor
+final class DocumentPrintMenu: ObservableObject {
+    static let shared = DocumentPrintMenu()
+    @Published private(set) var current: (() -> Void)?
+    private var windows: [ObjectIdentifier: (page: UUID, action: () -> Void)] = [:]
+    private var observers: [any NSObjectProtocol] = []
+
+    private init() {
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                Task { @MainActor in DocumentPrintMenu.shared.update() }
+            })
+        }
+    }
+
+    func set(_ action: (() -> Void)?, page: UUID, in window: NSWindow) {
+        let key = ObjectIdentifier(window)
+        if let action { windows[key] = (page, action) }
+        else if windows[key]?.page == page { windows[key] = nil }
+        update()
+    }
+
+    private func update() {
+        let window = NSApp.keyWindow ?? NSApp.orderedWindows.first { $0.isVisible && $0.canBecomeMain }
+        let action = window.flatMap { windows[ObjectIdentifier($0)]?.action }
+        if action == nil, current == nil { return }
+        current = action
+        MacMenu.refreshItems()
+    }
+}
+
+/// Tells the menu bar that this window shows a document Print… can print (nil: none now).
+private struct MenuDocumentPrint: ViewModifier {
+    let action: (() -> Void)?
+    @State private var window: NSWindow?
+    @State private var page = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .background(WindowReader { found in
+                guard let found, window !== found else { return }
+                window = found
+                DocumentPrintMenu.shared.set(action, page: page, in: found)
+            })
+            .onChange(of: action != nil) { if let window { DocumentPrintMenu.shared.set(action, page: page, in: window) } }
+            .onDisappear { if let window { DocumentPrintMenu.shared.set(nil, page: page, in: window) } }
+    }
+}
+
+extension View {
+    func menuDocumentPrint(_ action: (() -> Void)?) -> some View { modifier(MenuDocumentPrint(action: action)) }
 }

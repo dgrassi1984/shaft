@@ -576,6 +576,9 @@ final class SetupSteps {
         case .browser:
             let answer = try await client.grantAccess(name, .browser)
             if current() { access = answer }
+        case .printers:
+            let answer = try await client.grantAccess(name, AccessGrant(grant: "printing", action: "grant"))
+            if current() { access = answer }
         case .messengers:
             let apps = access?.messengers ?? []
             let chosen = apps.filter { messengerChoices.contains($0.id) || ($0.all && $0.state == "ready") }
