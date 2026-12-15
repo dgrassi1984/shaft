@@ -67,7 +67,8 @@ final class MacState {
         for row in store.instances {
             rows.append(ChatSelection(row.name, store.defaultRef(row.name)))
             if SidebarDisclosure.expanded(row.name) {
-                rows += (store.threads(row.name)?.threads ?? []).map { ChatSelection(row.name, .thread($0.id)) }
+                rows += ThreadGroupFolding.visible(row.name, store.threads(row.name)?.threads ?? [])
+                    .map { ChatSelection(row.name, .thread($0.id)) }
             }
         }
         guard !rows.isEmpty else { return }
@@ -296,7 +297,13 @@ struct MacChats: View {
                           calendar: { state.show(.calendar) },
                           reminders: { state.show(.reminders) }, place: state.place,
                           recordingSince: recorder.recordingStarted,
-                          meetingsWindow: { state.openMeetingsWindow() }, openArtifact: { state.openArtifact($0, store: store) }, sidebarVisible: columns != .detailOnly)
+                          meetingsWindow: { state.openMeetingsWindow() }, openArtifact: { state.openArtifact($0, store: store) },
+                          openArchived: { route in
+                              // Over the chat on screen, whatever its instance: opening the thread's instance first
+                              // dropped the push on iPad (its chat settles a moment later and takes the stack).
+                              if state.place != .chat { state.place = .chat }
+                              state.path.append(route)
+                          }, sidebarVisible: columns != .detailOnly)
                 .scrollContentBackground(.hidden)
                 .background(Color.elevated.ignoresSafeArea())
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }

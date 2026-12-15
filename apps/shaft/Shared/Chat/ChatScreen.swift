@@ -443,7 +443,7 @@ struct ChatScreen: View {
     private var archivedBanner: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Earlier chat").font(.footnote.weight(.semibold)).foregroundStyle(Color.textPrimary)
+                Text("Archived").font(.footnote.weight(.semibold)).foregroundStyle(Color.textPrimary)
                 if let created = chat.content?.chat?.created {
                     Text(Stamp.full(created)).font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
                 }
@@ -537,7 +537,7 @@ struct ChatScreen: View {
                                     isPresented: Bindable(screen).confirmingNewChat, titleVisibility: .visible) {
                     Button("New chat") { Task { await chat.clear() } }
                 } message: {
-                    Text("An open conversation is ended first. This one stays in Earlier chats.")
+                    Text("An open conversation is ended first. This one stays in the Archive.")
                 }
         }
         Menu {
@@ -557,7 +557,7 @@ struct ChatScreen: View {
                     Label("Rename thread…", systemImage: "pencil")
                 }
             }
-            Button { screen.showEarlierChats = true } label: { Label("Earlier chats", systemImage: "clock") }
+            Button { screen.showEarlierChats = true } label: { Label("Archive", systemImage: "archivebox") }
             if !screen.archived && !chat.closedCards.isEmpty {
                 Menu("Closed cards") {
                     ForEach(chat.closedCards) { card in

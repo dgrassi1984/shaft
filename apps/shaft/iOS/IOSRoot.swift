@@ -190,6 +190,9 @@ struct ChatsLayout: View {
                     artifactAfterSwitcher = pin
                     showInstance(pin.instance)
                     switching = false
+                }, openArchived: { route in
+                    switching = false
+                    openArchived(route)
                 })
                 .listStyle(.plain)
                 .navigationBarTitleDisplayMode(.inline)
@@ -221,7 +224,7 @@ struct ChatsLayout: View {
                           openArtifact: { pin in
                               showInstance(pin.instance)
                               store.artifactRequest = pin
-                          }, sidebarVisible: columns != .detailOnly)
+                          }, openArchived: openArchived, sidebarVisible: columns != .detailOnly)
                 .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 380)
         } detail: {
             NavigationStack(path: $path) {
@@ -436,6 +439,15 @@ struct ChatsLayout: View {
         last = chosen.instance
         compactColumn = .detail
         if documentsTakeSidebar { columns = .detailOnly }       // the sidebar laid over the chat goes with the choice
+    }
+
+    /// A closed thread from the sidebar (its Archive, a search result), read-only over the chat on screen, whatever
+    /// its instance (Back returns to it). Opening its instance first dropped the push: the instance's chat settles on
+    /// its default thread a moment later and takes the stack with it (iPad, 2026-12-15).
+    private func openArchived(_ route: ArchivedRoute) {
+        if place != .chat { place = .chat }
+        compactColumn = .detail
+        path.append(route)
     }
 
     /// The instance's chat for a pinned artifact: the one on screen when it is that instance's and open, else its Main.

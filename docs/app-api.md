@@ -292,7 +292,7 @@ between polls with the same data. Clients treat a window with a reset time at or
 Returns `{"threads": [...], "from": {"line": str, "last": timestamp or null, "unread": bool, "state": str,
 "waiting": str or null, "failed": bool}}`. Main's `state` and `waiting` describe its own conversation, like a topic's (`idle` before its first message).
 The response also has `threads_rev`, the same string returned in the instance row. It changes on creation,
-rename, close, state changes including waiting, failed outcomes, pins, a thread's `updated` (so its row's time and
+rename, kind, close, state changes including waiting, failed outcomes, pins, a thread's `updated` (so its row's time and
 place) and its calendar event (when it moves, is cancelled, or ends, which moves its row). It stays stable otherwise.
 Threads are the open conversations, pinned first (the last pinned on top), then the threads of upcoming calendar
 events by start, then by `updated`, newest first, or in the operator's hand order once he moved one (§3.2). The list's
@@ -302,6 +302,7 @@ events by start, then by `updated`, newest first, or in the operator's hand orde
 |---|---|---|
 | `id` | str | The chat id used by feed and action routes |
 | `title` | str | The chosen title, or first-message title |
+| `kind` | str | `"meeting"` (a calendar event's thread, with `event`), `"reminder"` (a reminder's thread, `reminder_threads.thread_ids`), or `"topic"` (any other thread); absent from a server before thread kinds |
 | `created` | timestamp or null | When the thread opened |
 | `last` | timestamp or null | Newest instance item in this thread's feed |
 | `line` | str | First line of the newest text item, at most 80 characters |
@@ -314,6 +315,12 @@ events by start, then by `updated`, newest first, or in the operator's hand orde
 | `movable` | bool | It can be moved by hand: neither pinned nor of an upcoming event (§3.2); absent from a server before hand order |
 | `updated` | timestamp | When it last moved: its newest turn either side, message routed to it, clear or creation |
 | `event` | object or null | A calendar event's thread (event threads, [integrations](integrations.md#event-threads)): `{start, end, cancelled, link}`, timestamps, `link` the event's video link or null; null for any other thread and absent from a server before event threads. Upcoming while not cancelled and `end` is ahead |
+
+**Auto-archive.** Meeting and reminder threads end themselves once finished and quiet, moving to Earlier chats (§5) so they remain readable:
+
+- **Meeting** (`event_threads._tidy`): an untouched thread closes `SHAFT_EVENT_THREADS_KEEP_H` hours (default `12`) after the event ends. A thread the operator wrote in closes once the event is over (`_over`) and the thread has been quiet (`web_chat.updated`) for `SHAFT_EVENT_THREADS_ARCHIVE_DAYS` days (default `7`).
+- **Reminder** (`reminder_threads._tidy`): once a reminder is completed or missing, an untouched thread closes after `SHAFT_REMINDER_THREADS_KEEP_H` hours (default `12`). A thread the operator wrote in closes once both `SHAFT_REMINDER_THREADS_KEEP_H` hours since finishing and `SHAFT_REMINDER_THREADS_KEEP_H` quiet hours (`web_chat.updated`) have passed.
+- Pinned threads, threads not in `idle` state, and threads with queued messages never auto-archive. Closing uses `web_chat.end`.
 
 The `from` object represents Main and uses the same preview, unread, and failed rules. Lifecycle `state` remains unchanged. Unknown instances return `404 not_found`.
 
@@ -777,21 +784,26 @@ Use `cid: "from"` for seen and away (§7.5, §7.6).
 
 ### `GET /app/v1/chats/<n>`
 
-The instance's ended chats, newest first (the web's "Earlier chats", all of them). Open one with
-`GET /app/v1/chat/<n>/<cid>`.
+The instance's ended chats, newest first (the web's "Earlier chats", all of them, including auto-archived meeting and
+reminder threads from §3.1). Open one with `GET /app/v1/chat/<n>/<cid>`.
 
 | Field | Type | |
 |---|---|---|
-| `chats` | list | `{id, created, ended, excerpt, messages}` |
+| `chats` | list | `{id, title, kind, created, ended, updated, excerpt, messages}` |
 | `id` | str | |
+| `title` | str | the thread's title (`web_chat.title`), absent from a server before thread kinds |
+| `kind` | str | `"meeting"`, `"reminder"`, or `"topic"`, using recorded event (`event_threads.thread_ids`) and reminder (`reminder_threads.thread_ids`) threads including closed ones; absent from a server before thread kinds |
 | `created` | timestamp | |
 | `ended` | timestamp | |
+| `updated` | timestamp or null | when the thread last moved (`web_chat.updated`), stamped (§1.6); absent from a server before thread kinds |
 | `excerpt` | str | the first line of the operator's first message, at most 80 characters (and "…"); `""` when none |
 | `messages` | int | how many messages the operator sent in it |
 
 ```json
-{"chats": [{"id": "web-77ab02c4e9d15f30", "created": "2026-11-02T21:40:03+01:00", "ended": "2026-11-02T22:12:44+01:00",
-            "excerpt": "What did the October close look like?", "messages": 6}]}
+{"chats": [{"id": "web-77ab02c4e9d15f30", "title": "What did the October close look like?", "kind": "topic",
+            "created": "2026-11-02T21:40:03+01:00", "ended": "2026-11-02T22:12:44+01:00",
+            "updated": "2026-11-02T22:10:15+01:00", "excerpt": "What did the October close look like?",
+            "messages": 6}]}
 ```
 
 ## 6. Sending

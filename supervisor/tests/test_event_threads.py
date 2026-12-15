@@ -222,6 +222,95 @@ class TidyTest(Base):
         self.assertTrue(events[et.key(event())]["closed"])
         self.assertEqual(len(web_chat.chats("wisp")), 1)
 
+    def test_thread_ids_returns_open_and_closed_and_caches_unchanged_file(self):
+        self.assertEqual(et.thread_ids("wisp"), set())
+        self.assertEqual(et.thread_ids("../bad"), set())
+        ev1 = event(eid="e1", start=NOW + timedelta(hours=1))
+        ev2 = event(eid="e2", start=NOW + timedelta(hours=20))
+        self.listed = [ev1, ev2]
+        events = self.sync()
+        cid1, cid2 = events[et.key(ev1)]["cid"], events[et.key(ev2)]["cid"]
+        end1 = datetime.fromisoformat(events[et.key(ev1)]["end"])
+        self.sync(end1 + timedelta(hours=et.KEEP_H, minutes=1))
+        self.assertEqual(set(et.index("wisp")), {cid2})
+        self.assertEqual(et.thread_ids("wisp"), {cid1, cid2})
+        with mock.patch.object(et, "_read", side_effect=AssertionError("should not reparse unchanged file")):
+            self.assertEqual(et.thread_ids("wisp"), {cid1, cid2})
+
+    def test_touched_meeting_thread_closes_after_archive_days_quiet_not_at_six_nor_when_pinned(self):
+        self.assertEqual(et.ARCHIVE_DAYS, 7)
+        now_local = NOW.replace(tzinfo=None).isoformat(timespec="seconds")
+        with mock.patch.object(web_chat, "_now", return_value=now_local):
+            entry = self.open_one()
+        end = datetime.fromisoformat(entry["end"])
+        turn_at = end + timedelta(hours=1)
+        chat = web_chat.load(entry["cid"])
+        chat["turns"] = [{"role": "user", "content": "Action items",
+                          "ts": turn_at.replace(tzinfo=None).isoformat(timespec="seconds")}]
+        web_chat.save(chat)
+        self.sync(turn_at + timedelta(days=6))
+        self.assertEqual(web_chat.load(entry["cid"])["state"], "idle")
+        self.sync(turn_at + timedelta(days=7) - timedelta(seconds=1))
+        self.assertEqual(web_chat.load(entry["cid"])["state"], "idle")
+        (updated_entry,) = self.sync(turn_at + timedelta(days=7)).values()
+        self.assertEqual(web_chat.load(entry["cid"])["state"], "ended")
+        self.assertTrue(updated_entry["closed"])
+
+    def test_meeting_close_holds_the_instance_lock_from_pin_check_to_end(self):
+        """Review 2026-12-15: _tidy read the pins, then ended the thread without the instance lock, so a pin set in
+        between (set_thread_pin takes that lock) was ignored and a pinned meeting closed."""
+        entry = self.open_one()
+        held = []
+        real_end = web_chat.end
+
+        def end(cid, *a, **k):
+            held.append(web_chat._inst_lock("wisp")._is_owned())
+            return real_end(cid, *a, **k)
+
+        with mock.patch.object(web_chat, "end", side_effect=end):
+            self.sync(datetime.fromisoformat(entry["end"]) + timedelta(hours=et.KEEP_H + 1))
+        self.assertEqual(held, [True])
+        self.assertEqual(web_chat.load(entry["cid"])["state"], "ended")
+
+    def test_touched_meeting_thread_waits_for_event_end_and_respects_pin_replying_and_queued(self):
+        now_local = NOW.replace(tzinfo=None).isoformat(timespec="seconds")
+        future_ev = event(eid="future", start=NOW + timedelta(days=10))
+        pin_ev = event(eid="pinned", start=NOW + timedelta(hours=1))
+        rep_ev = event(eid="replying", start=NOW + timedelta(hours=1))
+        q_ev = event(eid="queued", start=NOW + timedelta(hours=1))
+        note_ev = event(eid="noted", start=NOW + timedelta(hours=1))
+        self.listed = [future_ev, pin_ev, rep_ev, q_ev, note_ev]
+        with mock.patch.object(web_chat, "_now", return_value=now_local):
+            events = self.sync()
+        for ev, mode in ((future_ev, "turn"), (pin_ev, "pin"), (rep_ev, "replying"), (q_ev, "queued")):
+            cid = events[et.key(ev)]["cid"]
+            chat = web_chat.load(cid)
+            chat["turns"] = [{"role": "user", "content": "notes", "ts": now_local}]
+            if mode == "replying":
+                chat["state"] = "replying"
+            elif mode == "queued":
+                chat["queued"] = [{"role": "user", "content": "queued"}]
+            web_chat.save(chat)
+            if mode == "pin":
+                order.set_thread_pin("wisp", cid, True)
+        note_cid = events[et.key(note_ev)]["cid"]
+        note_row = {"from": "operator", "to": "wisp", "via": messages.BACKGROUND,
+                    "thread": note_cid, "settled": False, "ts": now_local, "text": "follow up"}
+        with mock.patch.object(messages, "history", return_value=[note_row]):
+            # Quiet 6 days: noted thread stays open.
+            self.sync(NOW + timedelta(days=6))
+            self.assertEqual(web_chat.load(note_cid)["state"], "idle")
+            # Quiet 8 days (> 7): noted thread closes, future event has not ended so stays open, guards stay open.
+            self.sync(NOW + timedelta(days=8))
+        self.assertEqual(web_chat.load(note_cid)["state"], "ended")
+        self.assertEqual(web_chat.load(events[et.key(future_ev)]["cid"])["state"], "idle")
+        for ev in (pin_ev, rep_ev, q_ev):
+            self.assertNotEqual(web_chat.load(events[et.key(ev)]["cid"])["state"], "ended")
+        # Once the future event ends, it closes (already quiet > 7 days).
+        future_end = datetime.fromisoformat(events[et.key(future_ev)]["end"])
+        self.sync(future_end + timedelta(minutes=1))
+        self.assertEqual(web_chat.load(events[et.key(future_ev)]["cid"])["state"], "ended")
+
 
 class OrderTest(Base):
     def test_upcoming_events_follow_the_pins_by_start_and_drop_back_once_over(self):

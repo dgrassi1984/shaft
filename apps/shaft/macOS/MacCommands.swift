@@ -78,7 +78,7 @@ struct MacCommands: Commands {
             Button("Artifacts") { state.screen?.togglePanel(.artifacts) }
                 .keyboardShortcut("a", modifiers: [.command, .option])
                 .disabled(!now.chat)
-            Button("Earlier Chats…") { state.screen?.showEarlierChats = true }
+            Button("Archive…") { state.screen?.showEarlierChats = true }
                 .keyboardShortcut("y", modifiers: [.command, .shift])
                 .disabled(!now.chat)
             Divider()

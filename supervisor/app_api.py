@@ -541,12 +541,24 @@ def _feed(req: Request, n: str, cid: str | None = None) -> Response:
                  lambda model: (model.get("chat") or {}).get("id"), cid)
 
 
+def _thread_kind(cid: str, is_meeting: bool, reminder_ids: set[str]) -> str:
+    if is_meeting:
+        return "meeting"
+    if cid in reminder_ids:
+        return "reminder"
+    return "topic"
+
+
 def _threads_rev(n: str, chats: list[dict]) -> str:
-    """Refetch rows when titles, lifecycle, waiting state, pins, a thread's last update (its time and place) or its
-    calendar event (and whether it is still upcoming, which moves it) change."""
-    from . import event_threads, web_chat
-    rows = [(c["id"], web_chat.title(c), c.get("pinned", False), c.get("movable", False), c.get("updated"), c.get("event"), event_threads.upcoming(c.get("event")),
-             "waiting" if c["state"] == "replying" and (c.get("reply") or {}).get("waiting") else c["state"], web_chat.failed(c)) for c in chats]
+    """Refetch rows when titles, kinds, lifecycle, waiting state, pins, a thread's last update (its time and place) or
+    its calendar event (and whether it is still upcoming, which moves it) change."""
+    from . import event_threads, reminder_threads, web_chat
+    reminder_ids = reminder_threads.thread_ids(n)
+    rows = [(c["id"], web_chat.title(c), _thread_kind(c["id"], bool(c.get("event")), reminder_ids),
+             c.get("pinned", False), c.get("movable", False), c.get("updated"), c.get("event"),
+             event_threads.upcoming(c.get("event")),
+             "waiting" if c["state"] == "replying" and (c.get("reply") or {}).get("waiting") else c["state"],
+             web_chat.failed(c)) for c in chats]
     return hashlib.sha256(json.dumps([order.thread_pins_rev(n), order.thread_order_rev(n), rows, web_chat.failed(web_chat.from_chat(n))]).encode()).hexdigest()[:16]
 
 
@@ -598,9 +610,10 @@ def _thread_sort(req: Request, n: str) -> Response:
 
 
 def _threads(req: Request, n: str) -> Response:
-    from . import web_chat, web_seen
+    from . import reminder_threads, web_chat, web_seen
     from .web_md import first_line
     chats = web_chat.threads(n)
+    reminder_ids = reminder_threads.thread_ids(n)
     feeds = {c["id"]: web_chat.feed(n, c["id"]) for c in chats}
     feeds["from"] = web_chat.from_feed(n)
     unread = web_seen.unread_feeds(req.device, n, feeds)
@@ -613,7 +626,9 @@ def _threads(req: Request, n: str) -> Response:
 
     return _json(200, {"threads_rev": _threads_rev(n, chats), "order": "hand" if order.hand_ordered(n) else "updated",
                        "threads": [
-        {"id": c["id"], "title": web_chat.title(c), "created": stamp(c.get("created")), "pinned": c["pinned"],
+        {"id": c["id"], "title": web_chat.title(c),
+         "kind": _thread_kind(c["id"], bool(c.get("event")), reminder_ids),
+         "created": stamp(c.get("created")), "pinned": c["pinned"],
          "movable": c["movable"],
          "updated": stamp(c["updated"]),
          "state": c["state"], "waiting": (c.get("reply") or {}).get("waiting") or None,
@@ -642,12 +657,17 @@ def _from(req: Request, n: str) -> Response:
 
 
 def _chats(req: Request, n: str) -> Response:
-    from . import web_chat
+    from . import event_threads, reminder_threads, web_chat
+    meeting_ids = event_threads.thread_ids(n)
+    reminder_ids = reminder_threads.thread_ids(n)
     out = []
     for c in web_chat.chats(n):
         if c.get("state") == "ended":
             line, count = web_chat.excerpt(c)
-            out.append({"id": c["id"], "created": stamp(c.get("created")), "ended": stamp(c.get("ended")),
+            out.append({"id": c["id"], "title": web_chat.title(c),
+                        "kind": _thread_kind(c["id"], c["id"] in meeting_ids, reminder_ids),
+                        "created": stamp(c.get("created")), "ended": stamp(c.get("ended")),
+                        "updated": stamp(web_chat.updated(n, c)),
                         "excerpt": line, "messages": count})
     return _json(200, {"chats": out})
 

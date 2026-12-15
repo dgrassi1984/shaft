@@ -1852,6 +1852,8 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
                                body="The agency closes at 18:00.", by=name)
         reminders.fire_due(datetime.now().astimezone() + timedelta(minutes=2))
         print(f"reminder {row['id']} fell due")
+    elif what == "crowd":                              # many threads of every kind, as a busy instance has (groups)
+        _act_crowd(args[0] if args else "wisp", web_chat)
     elif what == "approval":
         from supervisor import channel, telegram
         name = args[0] if args else INSTANCES[0]
@@ -1861,7 +1863,55 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
         print(f"approval {row['id']} is pending")
     else:
         raise SystemExit(f"unknown act {what!r}: google, messenger, message, question, state, doc, card, long, rich, "
-                         "meeting, reminder, approval, contact, contact-ended")
+                         "meeting, reminder, approval, contact, contact-ended, crowd")
+
+
+def _act_crowd(name: str, web_chat) -> None:
+    """An instance with the thread list of a busy operator: recent topics and ones quiet for weeks, a pinned reminder,
+    past meetings (one written in, a week ago), reminders, and closed threads of every kind in the Archive."""
+    from supervisor import core, event_threads, order, reminder_threads
+    now = datetime.now().astimezone().replace(microsecond=0)
+
+    def thread(title: str, days: float, said: str | None = None, ended: bool = False) -> dict:
+        chat = web_chat.new_thread(name, ME, title)
+        at = (now - timedelta(days=days)).isoformat()
+        chat["created"] = at
+        if said:
+            chat["turns"] = [{"role": "user", "ts": at, "content": said, "shown": said, "mid": f"crowd-{chat['id']}"},
+                             {"role": "assistant", "ts": at, "content": f"Noted: {said.lower()}"}]
+        if ended:
+            chat["state"], chat["ended"] = "ended", at
+        web_chat.save(chat)
+        return chat
+
+    for title, days in (("Co-work 15 Dec", 0.1), ("The Fracture", 0.3), ("Investments", 1), ("Bilancio Familiare", 2),
+                        ("Argentina", 4), ("Derivix", 7), ("Regali", 9)):
+        thread(title, days, said=f"About {title}")
+    for title, days in (("Casa Montagna", 16), ("Airbnb", 19), ("Università", 25), ("Old fundraising notes", 40)):
+        thread(title, days, said=f"About {title}")
+    with event_threads._locked(name) as state:
+        for key, (title, days, said) in enumerate((("Giovanni & Daniele Year End Review", 0.5, None),
+                                                   ("Luigi <> Daniele", 0.2, None),
+                                                   ("Planning with the board", 6, "Send the deck"))):
+            chat = thread(title, days, said=said)
+            end = now - timedelta(days=days)
+            state["events"][f"crowd-{key}"] = {"cid": chat["id"], "title": title, "start": (end - timedelta(hours=1)).isoformat(),
+                                              "end": end.isoformat(), "cancelled": False, "link": None}
+    core.set_event_threads_enabled(name, True)
+    pinned = None
+    with reminder_threads._locked(name) as rows:
+        for key, (title, days) in enumerate((("Trasferire 700 € a Bitrex", 1), ("Chiamare l'URP", 3),
+                                             ("Acquistare DAZN", 0.5), ("Rinnovare l'assicurazione", 2))):
+            chat = thread("⏰ " + title, days)
+            rows[f"crowd-{key}"] = {"cid": chat["id"], "title": title, "opened": chat["created"], "fired": []}
+            pinned = pinned or chat["id"]
+        closed = thread("⏰ Pagare il bollo", 12, said="Paid", ended=True)
+        rows["crowd-closed"] = {"cid": closed["id"], "title": "Pagare il bollo", "opened": closed["created"],
+                                "fired": [], "closed": closed["ended"]}
+    order.set_thread_pin(name, pinned, True)
+    thread("Vacanze di Natale", 30, said="Book the flights", ended=True)
+    thread("Tax return 2025", 60, said="Collect the receipts", ended=True)
+    print(f"{name}: crowded with threads of every kind")
 
 
 def _act_contact(base: Path, name: str) -> None:

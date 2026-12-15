@@ -2,15 +2,21 @@
   "chats": [
     {
       "id": "web-3f9a1c0d7e2b4a65",
+      "title": "> Ship the ledger fix today?",
+      "kind": "topic",
       "created": "2026-11-03T13:58:40+01:00",
       "ended": "2026-11-03T14:30:00+01:00",
+      "updated": "2026-11-03T14:13:00+01:00",
       "excerpt": "> Ship the ledger fix today?",
       "messages": 2
     },
     {
       "id": "web-00000000000000e1",
+      "title": "Fees",
+      "kind": "topic",
       "created": "2026-11-03T09:00:00+01:00",
       "ended": "2026-11-03T09:30:00+01:00",
+      "updated": "2026-11-03T09:00:00+01:00",
       "excerpt": "Check the fees",
       "messages": 1
     }
