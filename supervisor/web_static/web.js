@@ -890,7 +890,7 @@
       }
       if (r.ok && form.dataset.after === "doc-restored") showDocHistory("", r.headers.get("X-Doc"));
       if (r.ok && form.dataset.after === "artifact-deleted") artifactDeleted(form);
-      if (r.ok && form.dataset.after === "comment-saved") refreshDocs();
+      if (r.ok && form.dataset.after === "comment-saved") commentSaved(r, form.closest("[data-art-comment]")?.dataset.doc);
       if (r.ok && mid && mid.value === sentMid) mid.value = "";               // sent: the next message gets an id of its own
       if (r.ok && shown) {                            // goes when the feed brings the turn as the server saved it —
         shown.dataset.done = "1";                     // now, if a refresh brought it while this was on its way
@@ -948,6 +948,19 @@
   function pageCid() {
     const field = document.querySelector("form.composer input[name=cid]");
     return field ? field.value : document.getElementById?.("docs")?.dataset?.docPopout || "";
+  }
+  // A sent artifact comment goes to the artifact's own thread (web_chat.artifact_thread): the page follows it there,
+  // with the artifact and the comment open; anything else refreshes the panel in place.
+  function commentSaved(response, doc) {
+    const artifact = /^notes\/artifacts\/([^/]+)\/$/.exec(doc || "");
+    const chat = response.headers.get("X-Chat");
+    // a pop-out window shows the artifact alone: it stays (the chat window follows the thread when next opened)
+    const popout = document.getElementById("docs")?.dataset?.docPopout;
+    if (artifact && chat && !popout && chat !== (pageCid() || "from")) {
+      const url = new URL(location.href);
+      url.search = new URLSearchParams({ id: chat, art: artifact[1], thread: response.headers.get("X-Thread") });
+      leaveDeck(() => { location.href = url.href; });
+    } else refreshDocs();
   }
   // New thread (POST /chat/<n>/new) answers a link to it: go there.
   function openThread(body) {
@@ -4576,7 +4589,7 @@
     if (panel._tick) panel._tick();
   }
   // The separate comment composer shares the page's request and feedback conventions.
-  window.shaftWeb = { csrf, toast, textOf, refreshDocs, pairAgain, cid: pageCid, goDeck, receiveDocQuote };
+  window.shaftWeb = { csrf, toast, textOf, refreshDocs, pairAgain, cid: pageCid, goDeck, receiveDocQuote, commentSaved };
 
   function docSaved(form, doc, typed, sha) {
     const panel = document.getElementById("docs");

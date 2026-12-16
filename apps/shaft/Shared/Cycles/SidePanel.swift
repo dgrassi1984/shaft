@@ -86,6 +86,14 @@ private struct SidePanelContent: View {
         }
         .onChange(of: cid) { artifacts.cid = cid }
         .onChange(of: artifacts.list) { seen.baseline(instance, artifacts.list?.artifacts ?? []) }
+        .onChange(of: artifacts.followChat) { _, follow in
+            guard let follow else { return }
+            artifacts.followChat = nil
+            let ref = follow.ref
+            ThreadArtifacts.shared.remember(instance, ref, slug: follow.slug)
+            store.adoptThread(instance, ref)
+            screen.openConversation?(ref)
+        }
     }
 
     /// An artifact changed (or appeared) since this device last showed it.

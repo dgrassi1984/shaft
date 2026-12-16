@@ -92,6 +92,13 @@ struct ChatScreen: View {
     }
     /// The instance has threads (a server with them): New thread starts one beside the others, and ends nothing.
     private var hasThreads: Bool { store.threads(chat.instance) != nil }
+    /// The artifact this thread is dedicated to, when the server names one on its thread row.
+    private var threadArtifact: String? {
+        guard case .thread(let id) = chat.ref,
+              let slug = store.threads(chat.instance)?.threads.first(where: { $0.id == id })?.artifact,
+              !slug.isEmpty else { return nil }
+        return slug
+    }
     /// Main uses the instance name; a thread uses its own title.
     private var threadTitle: String? {
         if chat.ref.isFrom { return nil }
@@ -272,6 +279,7 @@ struct ChatScreen: View {
             }
             screen.documentsCover = covers
             screen.leaveEnded = openMain
+            screen.openConversation = chat.isEarlier ? nil : openThread
             // Documents and Cycles stay open across chats. Artifacts reopen from this chat's saved selection.
             if let shell, shell.screen !== screen {
                 let open = shell.screen?.showDocuments ?? false
@@ -280,7 +288,8 @@ struct ChatScreen: View {
                 screen.sidePanel = panel
                 if open { screen.showDocuments = panel != .artifacts }
             }
-            if !screen.archived, let slug = ThreadArtifacts.shared.slug(chat.instance, chat.ref) {
+            if !screen.archived,
+               let slug = ThreadArtifacts.shared.slug(chat.instance, chat.ref) ?? threadArtifact {
                 if covers {
                     screen.shownArtifact = slug
                 } else {
@@ -298,6 +307,7 @@ struct ChatScreen: View {
         }
         .onDisappear {
             screen.leaveEnded = nil
+            screen.openConversation = nil
             screen.stopReadAloud()
             visible = false
             follow()

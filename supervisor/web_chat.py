@@ -913,6 +913,20 @@ def new_thread(name: str, login: str, title: str = "") -> dict:
     return _new_thread(name, login, title)
 
 
+def artifact_thread(name: str, login: str, slug: str) -> dict:
+    """The artifact's own thread: its open one, else a new one named after it (Refused once the artifact is gone).
+    Every sent comment on the artifact goes there (send_comment, send_comment_background)."""
+    from . import artifacts
+    summary = artifacts.summary(name, slug)
+    if summary is None:                  # deleted since the comment was kept: nothing to work on
+        raise Refused(f"the artifact {slug} is gone")
+    with _inst_lock(name):
+        for chat in _all_chats(name):
+            if chat.get("artifact") == slug and chat.get("state") != "ended":
+                return chat
+        return _new_thread(name, login, summary.get("title") or slug, extra={"artifact": slug})
+
+
 # Co-work (the Mac's always-listening mode): what the operator says to the instance by name lands in one thread a day.
 # Its answers begin with a delivery tag (template prompts.COWORK_NOTE), stripped here and kept as the turn's `delivery`.
 _cowork_lock = threading.Lock()
@@ -1270,6 +1284,10 @@ def _api_messages(chat: dict) -> list[dict]:
         prefix += [{"role": "system", "content": CLEARED_NOTE.format(at=clears[-1]["at"][:16].replace("T", " "))}]
     if opened := _opened_note(chat):
         prefix += [{"role": "system", "content": opened}]
+    if slug := chat.get("artifact"):
+        prefix += [{"role": "system", "content":
+                    f"This thread is dedicated to the artifact notes/artifacts/{slug}/ («{title(chat)}»). "
+                    "The operator's comments on it are sent here. Do the work on that artifact here."}]
     if pinned := _pinned_note(chat):
         prefix += [{"role": "system", "content": pinned}]
     if is_from(chat):
@@ -1986,12 +2004,13 @@ def _reply_comments(turns: list[dict]) -> dict:
 
 def send_comment(name: str, login: str, pid: str, cid: str = "") -> tuple[dict, str]:
     """Send a stored post once; its post id also deduplicates retries before mark_sent succeeds."""
-    from . import doc_comments
+    from . import doc_comments, messages
     with _inst_lock(name):
         try:
-            if cid:
-                thread_of(name, cid)
             post = doc_comments.get_post(name, pid)
+            artifact = doc_comments.ARTIFACT.fullmatch(post["doc"])
+            if cid and not artifact:
+                thread_of(name, cid)
             if post.get("seen"):
                 return load(post["seen"].split("#", 1)[0]) or {}, f"{name} already answered it"
             if post.get("sent") or post.get("turn"):
@@ -2004,7 +2023,13 @@ def send_comment(name: str, login: str, pid: str, cid: str = "") -> tuple[dict, 
                 if index is not None:
                     doc_comments.mark_sent(name, pid, f"{c['id']}#{index}")
                     return c, f"already sent to {name}"
+            # Delivered for its next cycle, but mark_sent failed: not a second time, and no artifact thread made for it
+            if row := messages.sent_mid(name, pid):
+                doc_comments.mark_sent(name, pid, f"inbox/{row['file']}")
+                return load(row.get("thread") or "") or {}, f"already sent to {name}"
             block = doc_comments.block(name, post["thread"], pid)
+            if artifact:
+                cid = artifact_thread(name, login, artifact[1])["id"]
             chat, said = send(name, login, "", [], mid=pid, comment_block=block,
                               comments=[{"id": post["thread"], "doc": post["doc"]}], cid=cid)
             index = next(i for i, t in enumerate(chat["turns"]) if t.get("mid") == pid)
@@ -2074,14 +2099,23 @@ def send_comment_background(name: str, login: str, pid: str, cid: str = "") -> s
     """A stored comment, sent for the instance's next cycle: its block goes to the inbox (background), the post is
     marked sent there (frozen, and a retry is refused), and the answer comes as a send_message with a "### c<n>"
     section (broker: doc_comments.parse_answer)."""
-    from . import doc_comments
+    from . import doc_comments, messages
     with _inst_lock(name):
         try:
             post = doc_comments.get_post(name, pid)
             if post.get("sent") or post.get("turn"):
                 return f"already sent to {name}"
+            # Sent now before, but mark_sent failed: the turn that carried it says it went, also in an ended chat
+            # (an artifact's thread closed since would otherwise get a replacement holding it a second time).
+            for c in chats(name):
+                index = next((i for i, t in enumerate(c["turns"]) if t.get("mid") == pid), None)
+                if index is not None:
+                    doc_comments.mark_sent(name, pid, f"{c['id']}#{index}")
+                    return f"already sent to {name}"
             block = doc_comments.block(name, post["thread"], pid, cycle=True)
-            # mid: the post id — after a mark_sent that failed, a retry finds the delivered message, not a second one
+            # A note whose mark_sent failed already has a destination; background deduplicates it by mid.
+            if (artifact := doc_comments.ARTIFACT.fullmatch(post["doc"])) and not messages.sent_mid(name, pid):
+                cid = artifact_thread(name, login, artifact[1])["id"]
             file, said = background(name, login, "", [], mid=pid, comment_block=block,
                                     comments=[{"id": post["thread"], "doc": post["doc"]}], cid=cid)
             if not file:                          # it went in the chat already (send_comment): not to the inbox too

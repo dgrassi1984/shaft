@@ -314,6 +314,7 @@ events by start, then by `updated`, newest first, or in the operator's hand orde
 | `pinned` | bool | Pinned to the top of the instance's threads, for every device (§3.2) |
 | `movable` | bool | It can be moved by hand: neither pinned nor of an upcoming event (§3.2); absent from a server before hand order |
 | `updated` | timestamp | When it last moved: its newest turn either side, message routed to it, clear or creation |
+| `artifact` | str or null | An artifact's own thread (§10.6): the artifact's slug; null for any other thread and absent from a server before artifact threads. A device that has no artifact remembered for the thread opens this one beside it |
 | `event` | object or null | A calendar event's thread (event threads, [integrations](integrations.md#event-threads)): `{start, end, cancelled, link}`, timestamps, `link` the event's video link or null; null for any other thread and absent from a server before event threads. Upcoming while not cancelled and `end` is ahead |
 
 **Auto-archive.** Meeting and reminder threads end themselves once finished and quiet, moving to Earlier chats (§5) so they remain readable:
@@ -1315,7 +1316,9 @@ A pin is hidden while its document is missing and comes back with it; deletion b
 
 ### 10.6 Comments
 
-Each answers `{"said": str, "thread": str}` (the thread id), or `409 refused` with the reason. After any of them the
+Each answers `{"said": str, "thread": str, "chat": str or null}` (the comment thread's id; `chat`: the conversation
+the post was sent to, `"from"` for Main, null when nothing was sent; absent from a server before artifact threads), or
+`409 refused` with the reason. After any of them the
 app reads the document again (§10.2).
 
 | Route | Request | |
@@ -1331,6 +1334,9 @@ app reads the document again (§10.2).
   or `"cycle"` sends it at once. A send that fails after the post is stored answers 200 with "saved, but not sent:
   …".
 - `cid` is the optional conversation ID for delivery now or for the next cycle. Omit it to send to Main.
+  A comment on an artifact (`notes/artifacts/<slug>/`) ignores `cid`: it goes to the artifact's own thread, the open
+  thread made for it (`artifact` in §3.1), made on its first sent comment and again after that thread is closed. The
+  app then opens that thread with the artifact beside it; the web page does the same (header `X-Chat`).
 - `pid` is made by the app (§1.3); posting the same `pid` again returns the thread that already holds it.
 - `text` at most 20000 characters; `anchor.exact` at most 2000, `prefix`/`suffix` at most 32, `start` ≥ 0.
 
