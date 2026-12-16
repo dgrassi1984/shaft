@@ -940,8 +940,11 @@ or take an action. SHAFT labels the content as written by the site.
   never selected, and no window is created or focused, so the browser stays behind the app in front. With no open
   window the call refuses. With several browsers linked, the one used last opens it. Only http and https addresses on
   ports 80 and 443 are accepted. Local, private and tailnet names and addresses are refused, including names that
-  resolve to them. The never list applies. The address the tab ends on after redirects is checked again. A tab that
-  lands on a refused site is closed. The extension keeps at most 10 tabs it opened and closes the oldest. A tab the
+  resolve to them, and international names must be written in their ASCII form. The never list applies. In the
+  browser, a rule on the new tab blocks loading a page or frame at a local, private or tailnet address by spelling,
+  through a redirect too. The address the tab ends on is checked again, also after the first read. A tab that lands
+  on a refused site is closed and its text is never returned. One gap remains: a public name that the browser's own
+  DNS, but not the server's, resolves to a private address. The extension keeps at most 10 tabs it opened and closes the oldest. A tab the
   operator selects becomes his, and SHAFT never closes it. `browser_tabs` marks the others as opened by SHAFT. It
   needs extension 0.2.0, shipped with the Mac app; restart the browser after updating the app.
 

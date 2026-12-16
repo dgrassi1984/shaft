@@ -11,7 +11,7 @@ test("the manifest uses the contracted identity and permissions", async () => {
   assert.equal(id, "jpofceidghbgfjeknkjklabphjpnlnhc");
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.incognito, "not_allowed");
-  assert.deepEqual(manifest.permissions, ["tabs", "scripting", "nativeMessaging", "storage"]);
+  assert.deepEqual(manifest.permissions, ["tabs", "scripting", "nativeMessaging", "storage", "declarativeNetRequest"]);
   assert.deepEqual(manifest.optional_host_permissions, ["<all_urls>"]);
   assert.equal(manifest.externally_connectable, undefined);
   assert.equal(manifest.content_scripts, undefined);

@@ -468,10 +468,37 @@ class OpenTest(BrowserCase):
             self.answer(self.work(), {"tab": 12, "window": 1, "url": landed, "title": TITLE, "loading": False})
             close = self.work()
             self.assertEqual((close["op"], close["args"]), ("close", {"tab": 12}))
-            self.answer(close, {})
+            self.answer(close, {"closed": True})
             with self.assertRaisesRegex(tabs.Refused, "tab was closed"):
                 pending.result()
+        pending = self.pool.submit(tabs.open_page, "https://news.example/a", [], 2)
+        self.answer(self.work(), {"tab": 13, "window": 1, "url": "http://10.0.0.9/", "title": TITLE, "loading": False})
+        close = self.work()
+        self.api("/answer", {"host": FIRST, "id": close["id"], "ok": False, "error": "no-access", "message": "selected"})
+        with self.assertRaisesRegex(tabs.Refused, "could not be closed"):
+            pending.result()
         self.assert_spool_empty()
+
+    def test_international_names_must_be_ascii(self):
+        """Python's IDNA maps faß to fass, the browser to xn--fa-hia: the check would cover another host."""
+        with self.assertRaisesRegex(tabs.Refused, "ASCII form"):
+            tabs.openable("https://faß.example/", [])
+
+    def test_page_moving_to_a_local_address_after_loading_is_never_shown(self):
+        self.link2()
+        core.set_browser_tabs("example", "on")
+        broker = self.start_broker()
+        broker.talk_id = "web-example"
+        opened = {"tab": 5, "url": "https://news.example/", "title": "", "handle": "abc123/5", "browser": "Example Browser"}
+        with mock.patch.object(tabs, "open_page", return_value=opened), \
+                mock.patch.object(tabs, "call", return_value=page("http://192.168.1.1/admin", "Router secrets")), \
+                mock.patch.object(tabs, "close", return_value="Its tab was closed.") as close:
+            outcome = broker.call("browser_open", {"url": "https://news.example/"})
+        self.assertFalse(outcome["ok"])
+        self.assertIn("Its tab was closed.", outcome["error"])
+        self.assertNotIn("Router secrets", json.dumps(outcome))
+        close.assert_called_once_with("abc123", 5)
+        self.assertNotIn("abc123/5", broker.browser_reads)
 
     def test_refused_before_reaching_the_browser(self):
         with self.assertRaisesRegex(tabs.Refused, "No operator browser"):
@@ -490,8 +517,8 @@ class OpenTest(BrowserCase):
         pending = self.pool.submit(tabs.open_page, "https://news.example/", [], 3)
         first, second = self.work(), self.work(SECOND)
         self.assertEqual((first["op"], second["op"]), ("tabs", "tabs"))
-        self.answer(first, {"tabs": [tab(1, last_used=100)]})
-        self.answer(second, {"tabs": [tab(2, last_used=900), tab(3, focused=False, last_used=5000)]}, SECOND)
+        self.answer(first, {"tabs": [tab(1, last_used=100), tab(5, focused=False, last_used=800)]})
+        self.answer(second, {"tabs": [tab(2, focused=False, last_used=900)]}, SECOND)
         work = self.work(SECOND)
         self.assertEqual(work["op"], "open")
         self.assertIsNone(self.work(wait=0))

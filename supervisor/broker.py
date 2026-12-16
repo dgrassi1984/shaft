@@ -4545,7 +4545,11 @@ class Broker:
                   "stayed behind.\n\n")
         try:
             text = self._browser_read(handle)
+            tabs.openable(self.browser_reads[handle]["url"], browser_tabs_settings(self.name)["never"])
         except tabs.Refused as e:
+            if handle in self.browser_reads:   # it moved on to a refused address after loading: never shown
+                del self.browser_reads[handle]
+                raise tabs.Refused(f"The page went on to another address. {tabs.close(handle[:6], row['tab'])} {e}")
             return BROWSER_MARKING + opened + f"Reading it failed: {e} Try browser_read(tab=\"{handle}\")."
         return BROWSER_MARKING + opened + text[len(BROWSER_MARKING):]
 

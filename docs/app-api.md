@@ -2965,8 +2965,9 @@ asleep, shaft}]}`. The `last_used` timestamp is Unix time in milliseconds or nul
 kinds are `page`, `gdoc`, `gsheet`, `gslides` and `pdf`. The native host sends PDF text after extraction.
 An image returns `{url, title, jpeg, frames}` with base64 JPEG data and the frame addresses. From extension 0.2.0,
 `open` takes `{url}` (http or https, already checked by the supervisor), creates a background tab that is never
-selected in the last focused normal window, waits up to 25 seconds for it to load and returns `{tab, window, url, title,
-loading}`. `close` takes `{tab}` and closes only a tab the extension opened that the operator never selected. Rows from
+selected in the last focused normal window, adds a session rule that blocks local, private and tailnet frames in that
+tab, waits up to 25 seconds for it to load and returns `{tab, window, url, title, loading}`. `close` takes `{tab}`,
+closes only a tab the extension opened that the operator is not looking at, and returns `{closed: true}`. Rows from
 `tabs` carry `shaft: true` for those tabs. Errors are `no-tab`, `no-access`, `asleep`, `not-visible`,
 `blocked-download`, `too-large`, `no-window` and `failed`.
 

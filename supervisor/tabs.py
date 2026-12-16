@@ -105,6 +105,9 @@ def openable(url: str, never: list[str]) -> str:
         raise Refused("Addresses with a user name or password cannot be opened.")
     if port not in (None, 80, 443):
         raise Refused(LOCAL)
+    if not parts.hostname.isascii():
+        # Python and the browser map some international names to different hosts: check the one the browser will use.
+        raise Refused("Write an international site name in its ASCII form (xn--…).")
     host = hostname(parts.hostname)
     if not visible(url, never):
         raise Refused(NEVER)
@@ -192,7 +195,6 @@ def open_page(url: str, never: list[str], timeout=OPEN_TIMEOUT) -> dict:
     With several browsers linked it opens in the one he used last. The address the tab ends on, after redirects, is
     checked again: a tab that lands on a blocked or local site is closed and refused. Returns the tab row with its
     handle; read it with call("read")."""
-    deadline = time.monotonic() + timeout
     url = openable(url, never)
     hosts = _SPOOL.live()
     if not hosts:
@@ -203,17 +205,18 @@ def open_page(url: str, never: list[str], timeout=OPEN_TIMEOUT) -> dict:
     host = next(iter(able))
     if len(able) > 1:
         last = {}
-        for name, row in _SPOOL.exchange(able, "tabs", {}, deadline).items():
+        for name, row in _SPOOL.exchange(able, "tabs", {}, time.monotonic() + 10).items():
             try:
                 rows = _rows(_result(row), [])
             except Refused:
                 continue
-            used = [r.get("last_used") for r in rows if r.get("focused") and type(r.get("last_used")) in (int, float)]
+            used = [r.get("last_used") for r in rows if type(r.get("last_used")) in (int, float)]
             last[name] = max(used, default=-1)
         if not last:
             raise Refused(GONE)
         host = max(last, key=last.get)
-    result = _result(_SPOOL.exchange({host: able[host]}, "open", {"url": url}, deadline)[host])
+    # Its own deadline, longer than the extension's 25-second load wait: a tab is never left without its answer.
+    result = _result(_SPOOL.exchange({host: able[host]}, "open", {"url": url}, time.monotonic() + timeout)[host])
     if type(result.get("tab")) is not int or not isinstance(result.get("url"), str):
         raise Refused("The browser returned an invalid tab.")
     try:
@@ -222,11 +225,19 @@ def open_page(url: str, never: list[str], timeout=OPEN_TIMEOUT) -> dict:
         problem = str(e)
     else:
         return {**result, "handle": f"{host[:6]}/{result['tab']}", "browser": able[host]["browser"]}
+    raise Refused(f"The page went on to another address. {close(host, result['tab'])} {problem}")
+
+
+def close(host: str, tab: int) -> str:
+    """Close a tab the extension opened, on the browser whose host ID starts so; the sentence says whether it did."""
+    hosts = {name: row for name, row in _SPOOL.live().items() if name.startswith(host)}
     try:
-        _SPOOL.exchange({host: able[host]}, "close", {"tab": result["tab"]}, time.monotonic() + 10)
+        if len(hosts) == 1 and _result(next(iter(
+                _SPOOL.exchange(hosts, "close", {"tab": tab}, time.monotonic() + 10).values()))).get("closed"):
+            return "Its tab was closed."
     except Refused:
-        pass   # the tab stays among the ones SHAFT opened: the extension closes the oldest of them
-    raise Refused(f"The page went on to another address and its tab was closed. {problem}")
+        pass
+    return "Its tab could not be closed: the operator may have it selected."
 
 
 def call(op, args, timeout=30) -> dict:
