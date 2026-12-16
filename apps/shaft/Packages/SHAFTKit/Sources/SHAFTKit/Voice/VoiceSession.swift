@@ -58,6 +58,9 @@ public final class VoiceSession {
     private var chat: String?
     private var ended = false
     private var voiceAnnouncement: String?
+    private var preparedVoiceIdentifier: String?
+    private var voiceRefresh: Task<Void, Never>?
+    private var voiceRefreshPending = false
     /// The last send or stop posted, which the next one waits for: the server sees them in the order they were
     /// decided. A stop decided while your turn's send is still on its way stops the reply that send starts (else
     /// "no reply is running", and the reply you talked over went on), and your next turn goes after the stop.
@@ -93,14 +96,10 @@ public final class VoiceSession {
         Task { [client, instance, cid] in try? await client.warmVoice(instance, cid: cid) }
         let voice = await client.voiceForSession(instance, language: language)
         graph?.speechRate = client.cachedSpeed(instance)       // the answer just fetched, else the last one saved
-        let selection = await speech.prepareVoice(identifier: voice?.identifier, name: voice?.name, language: language)
-        voiceSubstitution = selection.message
+        await prepareVoice(voice)
         let post = post
         try await transcriber.start(language: language) { post.yield(.transcript($0)) }
-        if selection.message != nil, let voice {
-            voiceAnnouncement = substitutionAnnouncement(voice: voice, standIn: selection.standInName)
-            announceVoiceSubstitutionInCar()
-        }
+        announceVoiceSubstitutionInCar()
         tasks.append(Task { [weak self] in await self?.run() })
         tasks.append(Task {
             while !Task.isCancelled {
@@ -109,6 +108,45 @@ public final class VoiceSession {
             }
         })
         post.yield(.start(at: VoiceClock.now()))
+    }
+
+    private func prepareVoice(_ voice: VoicesResponse.Voice?) async {
+        let selection = await speech.prepareVoice(identifier: voice?.identifier, name: voice?.name, language: language)
+        guard !ended else { return }
+        preparedVoiceIdentifier = voice?.identifier
+        voiceSubstitution = selection.message
+        voiceAnnouncement = nil
+        if selection.message != nil, let voice {
+            voiceAnnouncement = substitutionAnnouncement(voice: voice, standIn: selection.standInName)
+        }
+    }
+
+    nonisolated static func isSetMySettingTool(_ name: String?) -> Bool {
+        guard let name else { return false }
+        return name == "set_my_setting" || name.hasSuffix("__set_my_setting") || name.hasSuffix(".set_my_setting")
+    }
+
+    private func refreshVoiceSettings() {
+        guard !ended else { return }
+        voiceRefreshPending = true
+        guard voiceRefresh == nil else { return }
+        voiceRefresh = Task { [weak self] in
+            guard let self else { return }
+            defer { self.voiceRefresh = nil }
+            // A second change during a fetch or voice preparation requires another fetch.
+            while self.voiceRefreshPending && !self.ended {
+                self.voiceRefreshPending = false
+                let updated = await self.client.voices(self.instance, within: .seconds(3))
+                guard !self.ended else { return }
+                guard updated != nil else { continue }
+                self.graph?.speechRate = self.client.cachedSpeed(self.instance)
+                let voice = self.client.cachedVoice(self.instance, language: self.language)
+                if voice?.identifier != self.preparedVoiceIdentifier {
+                    await self.prepareVoice(voice)
+                    self.announceVoiceSubstitutionInCar()
+                }
+            }
+        }
     }
 
     private func announceVoiceSubstitutionInCar() {
@@ -171,6 +209,7 @@ public final class VoiceSession {
         apply(turn.handle(.end(at: VoiceClock.now())))
         ended = true
         follow?.cancel()
+        voiceRefresh?.cancel()
         tasks.forEach { $0.cancel() }
         post.finish()
         await transcriber.stop()
@@ -309,6 +348,9 @@ public final class VoiceSession {
                         events += 1
                         self?.held = (event.reply, event.seq)
                         post.yield(.stream(event, at: VoiceClock.now()))
+                        if event.type == .toolEnd, event.ok == true, Self.isSetMySettingTool(event.name) {
+                            self?.refreshVoiceSettings()
+                        }
                         if event.type == .end { sawEnd = true }
                     }
                 } catch {

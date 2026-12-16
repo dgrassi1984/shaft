@@ -9,6 +9,16 @@ struct VoiceSpeedTests {
     static let body = ChatStreamClientTests.voicesBody.replacingOccurrences(of: #""available""#,
                                                                             with: #""speed": 1.5, "available""#)
 
+    @Test func settingsRefreshMatchesBareAndPrefixedToolNames() {
+        #expect(VoiceSession.isSetMySettingTool("set_my_setting"))
+        #expect(VoiceSession.isSetMySettingTool("mcp__shaft__set_my_setting"))
+        #expect(VoiceSession.isSetMySettingTool("shaft.set_my_setting"))
+        #expect(!VoiceSession.isSetMySettingTool("my_settings"))
+        #expect(!VoiceSession.isSetMySettingTool("reset_my_setting"))
+        #expect(!VoiceSession.isSetMySettingTool("shaft.set_my_setting_extra"))
+        #expect(!VoiceSession.isSetMySettingTool(nil))
+    }
+
     @Test func theSpeedIsReadKeptAndSavedForTheNextLaunch() async throws {
         let server = StubServer { _ in .json(200, Self.body) }
         let client = server.client

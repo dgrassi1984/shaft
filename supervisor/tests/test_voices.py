@@ -159,13 +159,16 @@ class VoicesTest(unittest.TestCase):
         from supervisor import __main__ as cli
         with mock.patch.object(cli, "instance_root", return_value=self.root / "agent"), \
                 mock.patch.object(cli, "log"), redirect_stdout(io.StringIO()) as output:
-            for tool in ("list_voices", "propose_voice"):
+            for tool in ("list_voices", "propose_voice", "my_settings", "set_my_setting"):
                 self.assertEqual(cli.cmd_tools("example", "off", tool), 0)
         self.assertIn("list_voices", output.getvalue())
         self.assertIn("propose_voice", output.getvalue())
         b = self.broker()
+        b.run_kind = "talk"
         for tool, args in [("list_voices", {}),
-                           ("propose_voice", {"language": "it", "identifier": "first", "why": "clear"})]:
+                           ("propose_voice", {"language": "it", "identifier": "first", "why": "clear"}),
+                           ("my_settings", {}),
+                           ("set_my_setting", {"setting": "voice_speed", "value": 1.25})]:
             result = b.call(tool, args)
             self.assertFalse(result["ok"])
             self.assertIn("switched it off", result["error"])
@@ -173,7 +176,89 @@ class VoicesTest(unittest.TestCase):
         with mock.patch("supervisor.telegram.reachable", return_value=""), \
                 mock.patch.object(b, "_orders_line", return_value=""):
             offered = {s["function"]["name"] for s in b.tool_specs()}
-        self.assertFalse({"list_voices", "propose_voice"} & offered)
+        self.assertFalse({"list_voices", "propose_voice", "my_settings", "set_my_setting"} & offered)
+
+    def test_self_settings_are_offered_dispatched_and_counted(self):
+        """Guard against missing self-setting tools, uncounted calls, or unaudited speed changes."""
+        b = self.broker()
+        b.run_kind = "api"
+        with mock.patch("supervisor.telegram.reachable", return_value=""), \
+                mock.patch.object(b, "_orders_line", return_value=""):
+            offered = {s["function"]["name"] for s in b.tool_specs()}
+        self.assertTrue({"my_settings", "set_my_setting"} <= offered)
+        result = b.call("my_settings", {})
+        self.assertTrue(result["ok"], result)
+        settings = json.loads(result["result"])
+        self.assertEqual({key: row["value"] for key, row in settings.items()},
+                         {"voice_speed": 1.0, "voice_en": None, "voice_it": None})
+        self.assertTrue(all(row["allowed"] for row in settings.values()))
+        result = b.call("set_my_setting", {"setting": "voice_speed", "value": "1.256"})
+        self.assertTrue(result["ok"], result)
+        answer = json.loads(result["result"])
+        self.assertEqual((answer["setting"], answer["before"], answer["after"]), ("voice_speed", 1.0, 1.26))
+        self.assertIn("one short sentence", answer["message"])
+        self.assertEqual(voices.speed("example"), 1.26)
+        self.assertIn("example: voice_speed 1.0 -> 1.26", (self.sup / "supervisor.log").read_text())
+        self.assertEqual(b.counts, {"my_settings": 1, "set_my_setting": 1})
+        b.max_calls = 2
+        self.assertIn("call budget", b.call("my_settings", {})["error"])
+
+    def test_self_setting_refuses_autonomous_calls(self):
+        """Guard against autonomous runs changing the voice store."""
+        b = self.broker()
+        b.run_kind = "cycle"
+        path = self.sup / "voices.json"
+        before = path.read_bytes()
+        result = b.call("set_my_setting", {"setting": "voice_speed", "value": 1.25})
+        self.assertFalse(result["ok"], result)
+        self.assertIn("operator asks in a conversation", result["error"])
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_self_setting_refuses_invalid_speed_and_unlisted_settings(self):
+        """Guard against out-of-range speeds, booleans, and writes outside the allowlist."""
+        b = self.broker()
+        b.talk_id = "test"
+        voices.set_speed("example", 1.25)
+        for value in (0.25, "2.1", "nan", True):
+            with self.subTest(value=value):
+                result = b.call("set_my_setting", {"setting": "voice_speed", "value": value})
+                self.assertFalse(result["ok"], result)
+                self.assertIn("0.5..2.0. Current value: 1.25", result["error"])
+        result = b.call("set_my_setting", {"setting": "budget", "value": 2})
+        self.assertFalse(result["ok"], result)
+        self.assertEqual(voices.speed("example"), 1.25)
+
+    def test_self_setting_assigns_voice_as_instance(self):
+        """Guard against proposing instead of assigning, misattribution, and bypassed voice validation."""
+        voices.assign("other", "it", "second", "operator")
+        b = self.broker()
+        b.run_kind = "talk"
+        for value, error in (("missing", "not in any reported"), ("second", "taken by"),
+                             ("english", "speaks en-US")):
+            result = b.call("set_my_setting", {"setting": "voice_it", "value": value})
+            self.assertFalse(result["ok"], result)
+            self.assertIn(error, result["error"])
+        result = b.call("set_my_setting", {"setting": "voice_it", "value": "first"})
+        self.assertTrue(result["ok"], result)
+        assigned = {"identifier": "first", "name": "First"}
+        self.assertEqual(json.loads(result["result"])["after"], assigned)
+        self.assertEqual(voices.get("example")["it"]["by"], "instance")
+        self.assertEqual(voices.proposals("example"), [])
+        self.assertEqual(json.loads(b.call("my_settings", {})["result"])["voice_it"]["value"], assigned)
+
+    def test_replay_self_settings_simulate_without_writing(self):
+        """Guard against trial writes and differences between simulated and live validation or answers."""
+        replay, live = self.broker(replay=True), self.broker()
+        replay.run_kind = live.run_kind = "talk"
+        path = self.sup / "voices.json"
+        self.assertEqual(replay.call("my_settings", {}), live.call("my_settings", {}))
+        for setting, value in (("voice_speed", 1.25), ("voice_it", "first"), ("voice_en", "missing")):
+            before = path.read_bytes()
+            args = {"setting": setting, "value": value}
+            result = replay.call("set_my_setting", args)
+            self.assertEqual(path.read_bytes(), before)
+            self.assertEqual(replay.trace[-1]["tags"], ["simulated: not changed"] if result["ok"] else [])
+            self.assertEqual(result, live.call("set_my_setting", args))
 
     def test_replay_records_simulation_without_writing_proposal(self):
         """Guard against a trial replay creating a real voice proposal."""
