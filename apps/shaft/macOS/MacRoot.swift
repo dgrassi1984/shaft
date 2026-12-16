@@ -293,6 +293,7 @@ struct MacChats: View {
                           }), settings: { openSettings() }, meetings: { state.show(.meetings) },
                           approvals: { state.show(.approvals) },
                           waiting: { state.show(.waiting) },
+                          unread: { state.show(.unread) },
                           contacts: { state.show(.contacts) },
                           calendar: { state.show(.calendar) },
                           reminders: { state.show(.reminders) }, place: state.place,
@@ -425,6 +426,8 @@ struct MacChats: View {
             ApprovalsScreen(client: store.client).environment(store)
         case .waiting:
             WaitingScreen(client: store.client).environment(store)
+        case .unread:
+            UnreadScreen(client: store.client).environment(store)
         case .reminders:
             RemindersScreen(client: store.client, focus: model.openReminder, openThread: { state.open($0) })
                 .environment(store)

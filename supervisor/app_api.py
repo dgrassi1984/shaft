@@ -369,6 +369,69 @@ def _waiting(req: Request) -> Response:
     return _etagged(req, {"items": items, **waiting.count_items(items)})
 
 
+def _unread(req: Request) -> Response:
+    from . import reminder_threads, web_chat, web_seen
+
+    names, _ = web._instance_lists(web._names())
+    conversations = []
+    for name in names:
+        chats = {c["id"]: c for c in web_seen.conversation_chats(name)}
+        # Whole feeds only for what is unread by the sidebar's own rule (the list polls every few seconds).
+        unread = [cid for cid, on in web_seen.unread_conversations(req.device, name).items() if on]
+        feeds = {cid: (web_chat.from_feed(name, whole=True) if cid == web_chat.FROM
+                       else web_chat.feed(name, cid, whole=True)) for cid in unread}
+        feeds = {cid: model for cid, model in feeds.items() if model is not None}
+        reminder_ids = reminder_threads.thread_ids(name)
+        for cid, items in web_seen.unread_items(req.device, name, feeds).items():
+            if not items:
+                continue
+            chat = chats.get(cid)
+            conversations.append({
+                "instance": name, "cid": cid, "title": web_chat.title(chat) if chat else None,
+                "kind": _thread_kind(cid, bool(chat.get("event")), reminder_ids) if chat else "main",
+                "last": stamp(items[-1]["ts"]),
+                "replies": [{"key": i["key"], "ts": stamp(i["ts"]), "text": i.get("text", i.get("content", ""))}
+                            for i in items[-20:]],
+                "more": max(0, len(items) - 20),
+            })
+    conversations.sort(key=lambda c: c["last"] or "", reverse=True)
+    return _etagged(req, {"conversations": conversations, "count": len(conversations),
+                          "replies": sum(len(c["replies"]) + c["more"] for c in conversations)})
+
+
+def _unread_read(req: Request) -> Response:
+    from . import web_chat, web_seen
+
+    data = _body(req)
+    rows = data.get("conversations")
+    if set(data) != {"conversations"} or not isinstance(rows, list) or not all(
+        isinstance(row, dict) and set(row) == {"instance", "cid", "last"}
+        and all(isinstance(value, str) for value in row.values()) for row in rows
+    ):
+        raise Refusal(400, "bad_request", "Send a conversations list with instance, cid and last strings.")
+    names, _ = web._instance_lists(web._names())
+    skipped = []
+    marked = 0
+    for row in rows:
+        name, cid = row["instance"], row["cid"]
+        if name in names:
+            try:
+                at = datetime.fromisoformat(row["last"])
+                if at.tzinfo is not None:
+                    at = at.astimezone().replace(tzinfo=None)
+                last = at.isoformat(timespec="seconds")
+                if cid != web_chat.FROM:  # Main can hold cycle messages before it has a chat record.
+                    _chat_of(name, cid)
+            except (Refusal, ValueError, OverflowError, OSError):
+                pass
+            else:
+                if web_seen.seen_until(req.device, name, cid, last):
+                    marked += 1
+                    continue
+        skipped.append(f"{name}/{cid}")
+    return _json(200, {"marked": marked, "skipped": skipped, "badge": web_seen.badge(req.device)})
+
+
 def _waiting_ignore(req: Request) -> Response:
     from . import waiting
 
@@ -3355,6 +3418,8 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/approvals", {"GET": _approvals}),
     (r"/waiting", {"GET": _waiting}),
     (r"/waiting/ignore", {"POST": _waiting_ignore}),
+    (r"/unread", {"GET": _unread}),
+    (r"/unread/read", {"POST": _unread_read}),
     (r"/approvals/(?P<pid>[0-9a-f]{32})/(?P<act>approve|decline|overreach)", {"POST": _approval_action}),
     (r"/reminders", {"GET": _reminders, "POST": _create_reminder}),
     (rf"/reminders/{RID}/(?P<act>complete|cancel|reopen|snooze|update)", {"POST": _reminder_action}),

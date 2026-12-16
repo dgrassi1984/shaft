@@ -429,7 +429,8 @@ def _instance_stamps(chat: dict | None, sent: list[dict]) -> list[str]:
     an answer unread when the chat was cleared must not keep it unread with nothing to read)."""
     mark = _last_clear(chat)
     return ([t["ts"] for k, t in enumerate((chat or {}).get("turns") or [])
-             if t["role"] == "assistant" and not _turn_cleared(chat, k)]
+             if t["role"] == "assistant" and not t.get("hidden") and not t.get("retried")
+             and not _turn_cleared(chat, k)]
             + [m["ts"] for m in sent if m.get("to") == "operator" and (not mark or _after(m, mark))])
 
 

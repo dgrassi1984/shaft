@@ -725,6 +725,16 @@ public final class APIClient: Sendable {
         try await post("/app/v1/waiting/ignore", json: request)
     }
 
+    /// Every reply not read yet, by conversation (docs/app-api.md §24.2, "Unread replies").
+    public func unread(etag: String? = nil) async throws -> Conditional<UnreadResponse> {
+        try await conditionalGet("/app/v1/unread", etag: etag)
+    }
+
+    /// Mark conversations read up to the reply the Unread screen showed (docs/app-api.md §24.2).
+    public func markUnreadRead(_ request: UnreadReadRequest) async throws -> UnreadReadResponse {
+        try await post("/app/v1/unread/read", json: request)
+    }
+
     public func approval(_ id: String, _ decision: Approval.Decision) async throws -> Approval {
         let answer: ApprovalResponse = try await post("/app/v1/approvals/\(id)/\(decision.rawValue)", json: EmptyBody())
         return answer.approval
