@@ -447,7 +447,7 @@ struct InstancesList: View {
     var recordingSince: Date? = nil
     /// The Mac's Meetings in a window of its own, from the Meetings row's menu.
     var meetingsWindow: (() -> Void)? = nil
-    /// Show a pinned artifact in its instance's chat (§10.9); nil: no Pinned section.
+    /// Show a pinned artifact or document over the detail pane (§10.9, PinnedPage); nil: no Pinned section.
     var openArtifact: ((SidebarPin) -> Void)? = nil
     /// Open a closed thread read-only (the Archive row's sheet, archived search results); nil: no Archive row.
     var openArchived: ((ArchivedRoute) -> Void)? = nil
@@ -746,7 +746,8 @@ struct InstancesList: View {
         .accessibilityLabel("New thread with \(name)")
     }
 
-    /// A pinned artifact or document: its title and instance; a tap shows it in that instance's chat, Unpin in its menu.
+    /// A pinned artifact or document: its title and instance; a tap shows it over the detail pane, drawn selected while
+    /// it shows there, Unpin in its menu.
     private func pinRow(_ pin: SidebarPin) -> some View {
         Button { openArtifact?(pin) } label: {
             PinnedRowView(pin: pin, changed: pin.kind == .artifact
@@ -756,7 +757,8 @@ struct InstancesList: View {
         .help("\(pin.title) (\(pin.instance))")
         .listRowInsets(SidebarMetrics.rowInsets)
         .listRowSeparator(.hidden)
-        .listRowBackground(Color.clear)
+        .listRowBackground(rowFill(selected: !switcher && place.shows(pin)))
+        .accessibilityAddTraits(!switcher && place.shows(pin) ? .isSelected : [])
         .contextMenu {
             Text(pin.title)
             Button("Open") { openArtifact?(pin) }

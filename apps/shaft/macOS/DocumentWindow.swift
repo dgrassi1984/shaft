@@ -58,9 +58,9 @@ struct DocumentWindow: View {
             },
             reply: { main.replyFromDocument($0, path: ref.path, instance: ref.instance, store: store) },
             openDocument: { path in
-                // An artifact opens in the instance's chat, as a pin does; a document in a window of its own
-                if let slug = ArtifactTarget.slug(of: path) {
-                    main.openArtifact(SidebarPin(instance: ref.instance, slug: slug, title: slug, version: ""), store: store)
+                // An artifact opens over the main window's pane, as a pin does; a document in a window of its own
+                if ArtifactTarget.slug(of: path) != nil {
+                    main.openPage(SidebarPin.linked(path, instance: ref.instance))
                     return
                 }
                 let other = DocumentWindowRef(instance: ref.instance, path: path, cid: origin.cid, archived: archived)
