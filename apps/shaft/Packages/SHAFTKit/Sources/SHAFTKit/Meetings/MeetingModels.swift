@@ -15,6 +15,7 @@ public struct Meeting: Decodable, Sendable, Equatable, Identifiable {
     public let progress: Progress?
     public let error: String?
     public let size: Int?
+    public let expectedSize: Int?
     public let sha256: String?
     public let ext: String
     public let channels: MeetingJSONValue?
@@ -34,6 +35,16 @@ public struct Meeting: Decodable, Sendable, Equatable, Identifiable {
 
     /// The sidebar's "to file" count predicate. Keep in step with counts() in supervisor/meetings.py.
     public var needsAccount: Bool { state == "ready" && account == nil }
+
+    public var uploadFraction: Double? {
+        guard state == "uploading", let expectedSize, expectedSize > 0, chunkSize > 0 else { return nil }
+        let chunkCount = (expectedSize - 1) / chunkSize + 1
+        let receivedBytes = Set(chunksReceived).reduce(into: 0) { bytes, index in
+            guard index >= 0, index < chunkCount else { return }
+            bytes += min(chunkSize, expectedSize - index * chunkSize)
+        }
+        return min(1, max(0, Double(receivedBytes) / Double(expectedSize)))
+    }
 
     public struct Progress: Decodable, Sendable, Equatable {
         public let stage: String
@@ -73,6 +84,7 @@ public struct MeetingCreate: Encodable, Sendable, Equatable {
     public var ext: String
     public var sidecar: [String: MeetingJSONValue]?
     public var account: String?
+    public var expectedSize: Int?
     var clientId: UUID?
 
     public init(title: String? = nil, mode: String, started: Date, ended: Date? = nil,

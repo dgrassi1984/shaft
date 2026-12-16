@@ -460,10 +460,24 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
 
     private func meetingRow(_ meeting: Meeting) -> some View {
         let voices = voicesToName(meeting)
+        let status = MeetingStatus(meeting)
         return HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
             // Keep the text aligned even when the server does not supply enough information for an icon.
             Group {
-                if let status = MeetingStatus(meeting) {
+                if status == .sending, let fraction = meeting.uploadFraction {
+                    let color = statusColor(.sending)
+                    let label = "Sending, \(MeetingPresentation.uploadPercentText(fraction))"
+                    ZStack {
+                        Circle().stroke(color.opacity(0.25), lineWidth: 2)
+                        Circle().trim(from: 0, to: CGFloat(fraction))
+                            .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                    }
+                    .frame(width: Design.Space.s20, height: Design.Space.s20)
+                    .help(label)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(label)
+                } else if let status {
                     let label = voices.map { "\(status.label), \($0)" } ?? status.label
                     Image(systemName: status.symbol)
                         .foregroundStyle(statusColor(status))
@@ -826,6 +840,16 @@ private struct MeetingDetail: View {
             }
         } else if meeting.state == "processing" {
             MeetingProgressCard(progress: meeting.progress)
+        } else if let fraction = meeting.uploadFraction {
+            ProgressView(value: fraction) {
+                Text(meetingStateLabel(meeting)).monospacedDigit()
+            }
+            .progressViewStyle(.linear)
+            .font(.callout)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(Design.Space.s12)
+            .background(Color.textSecondary.opacity(0.10),
+                        in: RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous))
         } else if meeting.state != "ready" {
             let state = meetingStateLabel(meeting)
             MeetingNotice(icon: "hourglass", tint: .textSecondary,
@@ -1379,7 +1403,7 @@ extension Meeting {
 /// What a meeting not ready yet is doing, said the same in its row and on its page.
 func meetingStateLabel(_ meeting: Meeting) -> String {
     switch meeting.state {
-    case "uploading": "Sending…"
+    case "uploading": meeting.uploadFraction.map { "Sending… \(MeetingPresentation.uploadPercentText($0))" } ?? "Sending…"
     case "queued": "Waiting to be transcribed…"
     case "processing": MeetingPresentation.transcriptionLabel(meeting.progress)
     case "failed": "Failed"

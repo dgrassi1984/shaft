@@ -47,6 +47,26 @@ class MeetingTest(AppTest):
         if detail is not None:
             self.assertIn(detail, error["message"])
 
+    def test_create_stores_expected_size(self):
+        for expected_size in (0, 123):
+            with self.subTest(expected_size=expected_size):
+                path, folder = self.create(expected_size=expected_size)
+                self.assertEqual(json.loads((folder / "meeting.json").read_bytes())["expected_size"], expected_size)
+                row = self.get(path)
+                self.assertEqual(row["expected_size"], expected_size)
+                self.assertIsNone(row["size"])
+        path, _ = self.create()
+        self.assertIsNone(self.get(path).get("expected_size"))
+
+    def test_create_rejects_invalid_expected_size(self):
+        for expected_size in (-1, True, False, "123", None):
+            with self.subTest(expected_size=expected_size):
+                response = self.api(MEETINGS, "POST", {
+                    "mode": "online", "started": "2026-01-01T12:00:00Z", "device": "example", "ext": "caf",
+                    "expected_size": expected_size,
+                })
+                self.assert_error(response, 400, "bad_request", "expected_size must be a non-negative integer.")
+
     def test_out_of_order_resend_and_finish(self):
         sidecar = {"channels": ["microphone", "system"], "gaps": [{"start": 13.5}]}
         path, folder = self.create(sidecar=sidecar, title="Example", account="example")

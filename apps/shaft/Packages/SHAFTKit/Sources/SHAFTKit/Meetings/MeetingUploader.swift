@@ -105,6 +105,7 @@ public final class MeetingUploader {
             guard let clientId = record.clientId else { throw LocalError.invalidRecord }
             var request = create
             request.clientId = clientId
+            request.expectedSize = record.size
             if let sidecarJSON {
                 request.sidecar = try JSONDecoder().decode([String: MeetingJSONValue].self, from: sidecarJSON)
             }

@@ -4,16 +4,36 @@ import Testing
 
 struct MeetingPresentationTests {
     private static func meeting(_ id: String, _ started: String, state: String = "ready",
-                                account: String? = nil, unnamedSpeakers: Int? = nil) throws -> Meeting {
+                                account: String? = nil, unnamedSpeakers: Int? = nil,
+                                expectedSize: Int? = nil, chunks: [Int] = []) throws -> Meeting {
         let countField = unnamedSpeakers.map { ", \"unnamed_speakers\": \($0)" } ?? ""
+        let sizeField = expectedSize.map { ", \"expected_size\": \($0)" } ?? ""
         let json = """
         {"id": "\(id)", "title": "\(id)", "created": "\(started)", "started": "\(started)", "ended": null,
          "mode": "online", "device": "example", "account": \(account.map { "\"\($0)\"" } ?? "null"),
          "state": "\(state)", "error": null, "size": 10,
-         "sha256": null, "ext": "m4a", "channels": null, "chunk_size": 8388608, "chunks_received": [],
-         "processed_with": null\(countField)}
+         "sha256": null, "ext": "m4a", "channels": null, "chunk_size": 4, "chunks_received": \(chunks),
+         "processed_with": null\(countField)\(sizeField)}
         """
         return try SHAFTJSON.decoder().decode(Meeting.self, from: Data(json.utf8))
+    }
+
+    @Test func uploadFractionCountsBytesFromDistinctValidChunks() throws {
+        let started = "2026-12-01T10:00:00Z"
+        let partial = try Self.meeting("partial", started, state: "uploading",
+                                       expectedSize: 10, chunks: [2, 0, 0, -1, 3, Int.max])
+        #expect(partial.uploadFraction == 0.6)
+        let complete = try Self.meeting("complete", started, state: "uploading", expectedSize: 10, chunks: [0, 1, 2])
+        #expect(complete.uploadFraction == 1)
+        #expect(MeetingPresentation.uploadPercentText(1) == "100%")
+    }
+
+    @Test func uploadFractionRequiresAnUploadingMeetingWithAKnownPositiveSize() throws {
+        let started = "2026-12-01T10:00:00Z"
+        #expect(try Self.meeting("old", started, state: "uploading", chunks: [0]).uploadFraction == nil)
+        #expect(try Self.meeting("empty", started, state: "uploading", expectedSize: 0).uploadFraction == nil)
+        #expect(try Self.meeting("queued", started, state: "queued", expectedSize: 10).uploadFraction == nil)
+        #expect(try Self.meeting("new", started, state: "uploading", expectedSize: 10).uploadFraction == 0)
     }
 
     @Test func statusUsesTheStateBeforeFilingAndFilingBeforeUnnamedVoices() throws {

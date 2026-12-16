@@ -158,6 +158,11 @@ def create(data: dict) -> dict:
         if key not in values:
             raise Invalid(f"{key} is required.")
     metadata = _metadata(**values, sidecar=sidecar)
+    if "expected_size" in data:
+        expected_size = data["expected_size"]
+        if type(expected_size) is not int or expected_size < 0:
+            raise Invalid("expected_size must be a non-negative integer.")
+        metadata["expected_size"] = expected_size
     try:
         _json_bytes(metadata)
     except UnicodeError:
