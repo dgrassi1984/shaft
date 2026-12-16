@@ -6,7 +6,7 @@ struct ContactsTests {
     private static let example = """
         {"ready": true, "setting_up": false, "problem": null, "can_invite": true, "mailbox": "https://mailbox.example",
          "stopped": false, "contacts": [{
-           "id": "c1f0a2b3c4d5e6f7", "name": "Marco", "instance": "example", "level": "free", "never": "Private notes",
+           "id": "c1f0a2b3c4d5e6f7", "name": "Marco", "person": "Paolo", "instance": "example", "level": "free", "never": "Private notes",
            "topics": [{"id": "3f1c9a2b", "name": "Business plan", "note": "We launch in spring.", "on": true,
                        "documents": [{"path": "plans/business-plan.md", "state": "current",
                                       "shared_at": "2026-12-10T10:00:00+01:00", "follow": false}]}],
@@ -22,6 +22,7 @@ struct ContactsTests {
         #expect(response.canInvite)
         #expect(!response.stopped)
         let contact = try #require(response.contacts.first)
+        #expect(contact.person == "Paolo")
         #expect(contact.state == .compare)
         #expect(contact.state.isPairing)
         #expect(contact.code == "482913")
@@ -43,12 +44,14 @@ struct ContactsTests {
     @Test func unknownStatesAndReasonsDecodeWithOtherFieldsIntact() throws {
         let text = Self.example
             .replacingOccurrences(of: #""never": "Private notes","#, with: "")
+            .replacingOccurrences(of: #""person": "Paolo","#, with: "")
             .replacingOccurrences(of: #""state": "compare""#, with: #""state": "new-state""#)
             .replacingOccurrences(of: #""reason": null"#, with: #""reason": "new-reason""#)
             .replacingOccurrences(of: #""state": "current""#, with: #""state": "new-document-state""#)
         let response = try SHAFTJSON.decoder().decode(ContactsResponse.self, from: Data(text.utf8))
         let contact = try #require(response.contacts.first)
         #expect(contact.name == "Marco")
+        #expect(contact.person == contact.name)
         #expect(contact.state == .unknown)
         #expect(contact.never.isEmpty)
         #expect(!contact.state.isPairing)
@@ -88,6 +91,7 @@ struct ContactsTests {
         #expect(answer.messages.first { $0.state == .delivered }?.from == .them)
         #expect(answer.messages.first { $0.state == .checking }?.from == .instance)
         #expect(answer.messages.first { $0.state == .sending }?.from == .reader)
+        #expect(answer.messages.first { $0.state == .sent }?.from == .operator)
         #expect(answer.messages.first { $0.state == .unreadable }?.text == nil)
         #expect(answer.messages.first { $0.state == .answered }?.passed == true)
         #expect(answer.limits.incoming == 7)
@@ -138,23 +142,14 @@ struct ContactsTests {
         #expect(request.json?["text"] as? String == text)
     }
 
-    @Test func ownReplySendsKeyAndTargetAndDecodesCleanedText() async throws {
-        let server = StubServer { _ in
-            .json(409, #"{"error":{"code":"secret","message":"Review the cleaned text.","cleaned":"hello [secret removed]"}}"#)
-        }
-        do {
-            _ = try await server.client.sendContactMessage("c1", text: "hello fixture", replyTo: "m1", key: "attempt")
-            Issue.record("Expected a refusal")
-        } catch let error as APIError {
-            #expect(error.status == 409)
-            #expect(error.code == "secret")
-            #expect(error.cleaned == "hello [secret removed]")
-        }
-        let request = try #require(server.requests.first)
-        #expect(request.path == "/app/v1/contacts/c1/send")
-        #expect(request.method == "POST")
-        #expect(request.json?["key"] as? String == "attempt")
-        #expect(request.json?["reply_to"] as? String == "m1")
+    @Test func rejectAndDismissPostToTheMessage() async throws {
+        let data = try DecodingTests.fixture("contacts-messages")
+        let server = StubServer { _ in .json(200, String(decoding: data, as: UTF8.self)) }
+        _ = try await server.client.actOnContactMessage("c1", message: "m1", action: .reject)
+        _ = try await server.client.actOnContactMessage("c1", message: "m2", action: .dismiss)
+        #expect(server.requests.map(\.path) == ["/app/v1/contacts/c1/messages/m1/reject",
+                                                "/app/v1/contacts/c1/messages/m2/dismiss"])
+        #expect(server.requests.map(\.method) == ["POST", "POST"])
     }
 
     @Test func reinvitePostsToTheEndedContactWithOptionalIntroduction() async throws {
@@ -226,14 +221,18 @@ struct ContactsTests {
         #expect(requests.last?.json?["never"] as? String == "")
     }
 
-    @Test func invitationTopicsAreOptional() async throws {
+    @Test func contactWritesIncludePersonAndKeepTopicsOptional() async throws {
         let server = StubServer { _ in .json(200, Self.example) }
         let link = try #require(ContactInvitationLink("shaft://invite#value"))
-        _ = try await server.client.inviteContact(name: "Marco", instance: "example", from: nil)
+        _ = try await server.client.inviteContact(name: "Marco", instance: "example", from: nil, person: "Paolo")
         _ = try await server.client.acceptContact(link, name: "Marco", instance: "example",
-                                                  topics: [.init(name: "Family", note: "Dinner is on Sunday.")])
+                                                  topics: [.init(name: "Family", note: "Dinner is on Sunday.")], person: "Paolo")
+        _ = try await server.client.editContact("c1", name: "Marco", instance: "example", person: "Paolo")
+        _ = try await server.client.editContact("c1", name: "Marco", instance: "example")
         let requests = server.requests
-        #expect(requests.map(\.path) == ["/app/v1/contacts/invite", "/app/v1/contacts/accept"])
+        #expect(requests.map(\.path) == ["/app/v1/contacts/invite", "/app/v1/contacts/accept",
+                                        "/app/v1/contacts/c1/edit", "/app/v1/contacts/c1/edit"])
+        #expect(requests.map { $0.json?["person"] as? String } == ["Paolo", "Paolo", "Paolo", nil])
         #expect(requests.first?.json?["topics"] == nil)
         let topics = try #require(requests.dropFirst().first?.json?["topics"] as? [[String: Any]])
         #expect(topics.first?["name"] as? String == "Family")

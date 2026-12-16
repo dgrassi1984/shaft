@@ -51,10 +51,6 @@ struct ContactsRow: View {
     }
 }
 
-/// Contacts (docs/app-api.md §25), shown in the main window's detail pane from the sidebar's Contacts row (pushed on the
-/// phone). Laid out as Reminders: what needs the operator first, then the connections, the pairings under way and the
-/// ended ones, each a card of rows. A connection opens its conversation; a pairing or an ended contact opens its details,
-/// where the link, the code or the reason is. An ended contact can be invited again from its row.
 /// A contact's conversation, pushed over Contacts.
 struct ContactDestination: View {
     let id: String
@@ -100,15 +96,6 @@ struct ContactsScreen: View {
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
     }
-
-    /// Each contact in one section: what waits for the operator first, whatever its state.
-    private func needs(_ contact: Contact) -> Bool { (contact.waiting ?? 0) > 0 || contact.state == .compare }
-    private var needsYou: [Contact] { contacts.filter(needs) }
-    private var connected: [Contact] {
-        contacts.filter { !needs($0) && ($0.state == .active || $0.state == .blocked) }
-    }
-    private var pairing: [Contact] { contacts.filter { !needs($0) && $0.state.isPairing } }
-    private var ended: [Contact] { contacts.filter { !needs($0) && ($0.state == .ended || $0.state == .unknown) } }
 
     private var canInvite: Bool {
         store.response?.ready == true && store.response?.canInvite == true && !store.busy && !isDemo
@@ -240,10 +227,9 @@ struct ContactsScreen: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Design.Space.s24) {
                 notices
-                section("Needs You", needsYou, tint: .danger)
-                section("Contacts", connected)
-                section("Pairing", pairing)
-                section("Ended", ended, tint: .textSecondary)
+                ForEach(ContactPersonGroup.grouping(contacts)) { group in
+                    section(group.person, group.contacts)
+                }
             }
             .frame(maxWidth: 680, alignment: .leading)
             .padding(Design.Space.gutter)
@@ -254,10 +240,9 @@ struct ContactsScreen: View {
             Section { notices }
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets())
-            section("Needs You", needsYou)
-            section("Contacts", connected)
-            section("Pairing", pairing)
-            section("Ended", ended)
+            ForEach(ContactPersonGroup.grouping(contacts)) { group in
+                section(group.person, group.contacts)
+            }
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
@@ -267,12 +252,12 @@ struct ContactsScreen: View {
 
     #if os(macOS)
     @ViewBuilder
-    private func section(_ title: LocalizedStringKey, _ rows: [Contact], tint: Color = .textPrimary) -> some View {
+    private func section(_ person: String, _ rows: [Contact]) -> some View {
         if !rows.isEmpty {
             let card = RoundedRectangle(cornerRadius: Design.Radius.card)
             VStack(alignment: .leading, spacing: Design.Space.s8) {
                 HStack(spacing: Design.Space.s8) {
-                    Text(title).font(.headline).foregroundStyle(tint)
+                    Text(verbatim: person).font(.headline).foregroundStyle(Color.textPrimary)
                     Text(rows.count.formatted())
                         .font(.subheadline.monospacedDigit()).foregroundStyle(Color.textSecondary)
                 }
@@ -296,14 +281,14 @@ struct ContactsScreen: View {
     }
     #else
     @ViewBuilder
-    private func section(_ title: LocalizedStringKey, _ rows: [Contact]) -> some View {
+    private func section(_ person: String, _ rows: [Contact]) -> some View {
         if !rows.isEmpty {
             Section {
                 ForEach(rows) { contact in
                     row(contact).listRowBackground(Color.elevated)
                 }
             } header: {
-                Text(title)
+                Text(verbatim: person)
             }
         }
     }

@@ -442,6 +442,19 @@ struct FixtureTests {
         #expect(row.dueAtIsDate == (due == "2099-11-05"))
     }
 
+    @Test func contactsFixturesCarryPerson() throws {
+        let list = try #require(JSONSerialization.jsonObject(with: DecodingTests.fixture("contacts")) as? [String: Any])
+        let conversation = try #require(
+            JSONSerialization.jsonObject(with: DecodingTests.fixture("contacts-messages")) as? [String: Any])
+        let rows = try #require(list["contacts"] as? [[String: Any]])
+        let contact = try #require(conversation["contact"] as? [String: Any])
+        try #require(!rows.isEmpty)
+        for row in rows + [contact] {
+            let person = try #require(row["person"] as? String)
+            #expect(!person.isEmpty)
+        }
+    }
+
     @Test(arguments: fixtureFiles())
     func fixtureDecodes(_ url: URL) throws {
         let data = try Data(contentsOf: url)

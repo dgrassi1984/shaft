@@ -102,18 +102,24 @@ private struct PasteContactInvitation: View {
 
 struct ContactFields {
     var name = ""
+    var person = ""
     var instance = ""
 
     init() {}
 
     init(_ contact: Contact) {
         name = contact.name
+        person = contact.person
         instance = contact.instance
     }
 
     var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var trimmedPerson: String { person.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var resolvedPerson: String { trimmedPerson.isEmpty ? trimmedName : trimmedPerson }
+
     var isValid: Bool {
-        (1...60).contains(trimmedName.unicodeScalars.count) && !instance.isEmpty
+        (1...60).contains(trimmedName.unicodeScalars.count) && trimmedPerson.unicodeScalars.count <= 60
+            && !instance.isEmpty
     }
 }
 
@@ -133,6 +139,7 @@ struct ContactFieldsSection: View {
             } else {
                 TextField("Name", text: $fields.name)
             }
+            TextField("Person", text: $fields.person)
             Picker(isInvitation ? LocalizedStringKey("Your Instance") : "Instance", selection: $fields.instance) {
                 Text("Choose an Instance").tag("")
                 if !fields.instance.isEmpty, !instances.contains(fields.instance) {
@@ -143,6 +150,9 @@ struct ContactFieldsSection: View {
         } footer: {
             if fields.trimmedName.unicodeScalars.count > 60 {
                 Text("Use up to 60 characters for the name.").foregroundStyle(Color.warning)
+            }
+            if fields.trimmedPerson.unicodeScalars.count > 60 {
+                Text("Use up to 60 characters for the person’s name.").foregroundStyle(Color.warning)
             }
         }
         .listRowBackground(Color.elevated)
@@ -181,7 +191,8 @@ private struct CreateContactInvitation: View {
                         let from = introduction.trimmingCharacters(in: .whitespacesAndNewlines)
                         let answer = await store.apply {
                             try await $0.inviteContact(name: fields.trimmedName, instance: fields.instance,
-                                                       topics: firstTopic.map { [$0.input] }, from: from.isEmpty ? nil : from)
+                                                       topics: firstTopic.map { [$0.input] }, from: from.isEmpty ? nil : from,
+                                                       person: fields.resolvedPerson)
                         }
                         if let contact = answer?.contact { show(.contact(contact.id)) }
                     }
@@ -240,7 +251,7 @@ private struct AcceptContactInvitation: View {
                         Task {
                             let answer = await store.apply {
                                 try await $0.acceptContact(link, name: fields.trimmedName, instance: fields.instance,
-                                                           topics: firstTopic.map { [$0.input] })
+                                                           topics: firstTopic.map { [$0.input] }, person: fields.resolvedPerson)
                             }
                             if let contact = answer?.contact { show(.contact(contact.id)) }
                         }

@@ -70,13 +70,6 @@ extension APIClient {
         return try await conditionalGet("/app/v1/contacts/\(id)/messages", etag: etag, query: query)
     }
 
-    public func sendContactMessage(_ id: String, text: String, replyTo: String?, key: String)
-        async throws -> ContactMessagesResponse {
-        var body = ["text": text, "key": key]
-        body["reply_to"] = replyTo
-        return try await post("/app/v1/contacts/\(id)/send", json: body)
-    }
-
     public func approveContactDraft(_ id: String, message: String, text: String) async throws -> ContactMessagesResponse {
         try await post("/app/v1/contacts/\(id)/messages/\(message)/approve", json: ["text": text])
     }
