@@ -236,6 +236,7 @@ private struct ReleaseNotes: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             MarkdownText(source: release.body)
+                .environment(\.openURL, ChatLink.action(instance: nil, open: nil))
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }

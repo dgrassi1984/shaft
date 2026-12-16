@@ -1,5 +1,8 @@
 import SHAFTKit
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 /// Unread (docs/app-api.md §24.2, `GET /app/v1/unread`): every reply not read yet, from every instance's Main and
 /// threads, in one place, the newest conversation first. Each conversation shows its unread replies in full, opens in
@@ -9,6 +12,9 @@ struct UnreadScreen: View {
     let client: APIClient
     @Environment(AppModel.self) private var model
     @Environment(InstancesStore.self) private var instances
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
     @State private var store: UnreadStore?
     /// Mark All as Read asked for: the conversations on screen when it was, so a reply that arrives while the
     /// confirmation is open stays unread.
@@ -79,6 +85,7 @@ struct UnreadScreen: View {
                 ForEach(store.conversations) { conversation in
                     UnreadConversationCard(conversation: conversation,
                                            open: { open(conversation) },
+                                           openDocument: documentOpener(conversation),
                                            markRead: { markRead([conversation]) })
                 }
             }
@@ -94,6 +101,31 @@ struct UnreadScreen: View {
 
     private func open(_ conversation: UnreadConversation) {
         model.openChat = conversation.chat
+    }
+
+    /// A link to a document or an artifact in a reply: Command-click on the Mac pops it out in a window of its own,
+    /// a plain click opens its chat with it in the side panel.
+    private func documentOpener(_ conversation: UnreadConversation) -> @MainActor @Sendable (String) -> Void {
+        let model = model
+        #if os(macOS)
+        let openWindow = openWindow
+        #endif
+        return { path in
+            #if os(macOS)
+            if LinkClick.popsOut(NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags) {
+                LinkWindows.open(path, instance: conversation.instance, cid: conversation.cid, archived: false,
+                                 using: openWindow)
+                return
+            }
+            #endif
+            Self.openInChat(path, chat: conversation.chat, model: model)
+        }
+    }
+
+    /// The document opens in the side panel of the chat that linked it, once that chat is on screen.
+    static func openInChat(_ path: String, chat: ChatTarget, model: AppModel) {
+        model.openDocument = DocumentFocus(chat: chat, path: path)
+        model.openChat = chat
     }
 
     private func markRead(_ conversations: [UnreadConversation]) {
@@ -154,6 +186,7 @@ enum UnreadLabels {
 private struct UnreadConversationCard: View {
     let conversation: UnreadConversation
     let open: () -> Void
+    let openDocument: @MainActor @Sendable (String) -> Void
     let markRead: () -> Void
 
     var body: some View {
@@ -187,6 +220,7 @@ private struct UnreadConversationCard: View {
                             .foregroundStyle(Color.textSecondary)
                     }
                     MarkdownText(source: reply.text)
+                        .environment(\.openURL, ChatLink.action(instance: conversation.instance, open: openDocument))
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }

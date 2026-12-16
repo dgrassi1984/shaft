@@ -61,6 +61,7 @@ private struct MarkdownFileSheet: View {
         } else {
             ScrollView {
                 MarkdownText(source: page.text)
+                    .environment(\.openURL, ChatLink.action(instance: nil, open: nil))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .readingColumn()

@@ -25,10 +25,12 @@ import WebKit
 ///     contextmenu <text>            log the right-click menu of a message, its selection kept
 ///     rightclick <text>             right-click on <text> (the window in front): logs the menu, then closes it
 ///     linkclick <text>              click the link <text> in a message; cmdlinkclick holds Command (its own window)
+///     unreaddoc <inst> <cid> <path> what a plain click on a document link in an Unread reply does
 ///     menu <title>                  pick the menu bar item with that title
 ///     button <title>                click the button with that title (accessibility title, or a toolbar item's tooltip)
 ///     clickat <x> <y>               a click at that point of the window (points from its bottom-left), as a person makes
-///                                   it: for a SwiftUI button with no title AppKit sees (What's new at the sidebar's foot)
+///                                   it: for a SwiftUI button with no title AppKit sees (What's new at the sidebar's foot),
+///                                   or a link in SwiftUI text (Unread's replies); cmdclickat holds Command
 ///     dragat <x1> <y1> <x2> <y2>   drag between two points from the window's bottom-left
 ///     focusat <x> <y>               give the keyboard to the view at that point, logging both (a click cannot, while the
 ///                                   window is not in front)
@@ -282,6 +284,12 @@ enum MacDevDriver {
             } else {
                 view.clicked(onLink: link, at: index)
             }
+        case "unreaddoc":
+            // What a plain click on a document link in an Unread reply does (a script's click reaches no SwiftUI text
+            // in a window behind others): <instance> <cid> <path>, the chat opens with the document in its panel.
+            let parts = rest.split(separator: " ").map(String.init)
+            guard parts.count == 3 else { return log("unreaddoc needs <instance> <cid> <path>") }
+            UnreadScreen.openInChat(parts[2], chat: ChatTarget(instance: parts[0], cid: parts[1]), model: model)
         case "contextmenu":
             guard let (view, range) = find(rest) else { return log("no message shows \"\(rest)\"") }
             contextMenu(view, range)
@@ -328,11 +336,12 @@ enum MacDevDriver {
             let url = dir.appending(path: "\(rest).png")
             try? rep.representation(using: .png, properties: [:])?.write(to: url)
             log("websnap \(url.path)")
-        case "clickat":
+        case "clickat", "cmdclickat":
             let xy = rest.split(separator: " ").compactMap { Double($0) }
-            guard xy.count == 2 else { return log("clickat needs <x> <y>") }
-            mouse(.leftMouseDown, at: NSPoint(x: xy[0], y: xy[1]))
-            mouse(.leftMouseUp, at: NSPoint(x: xy[0], y: xy[1]))
+            guard xy.count == 2 else { return log("\(verb) needs <x> <y>") }
+            let flags: NSEvent.ModifierFlags = verb == "cmdclickat" ? .command : []
+            mouse(.leftMouseDown, at: NSPoint(x: xy[0], y: xy[1]), flags: flags)
+            mouse(.leftMouseUp, at: NSPoint(x: xy[0], y: xy[1]), flags: flags)
         case "focusat":
             // A click in a window that is not key reaches a button, but gives no text view the keyboard.
             let xy = rest.split(separator: " ").compactMap { Double($0) }

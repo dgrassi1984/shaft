@@ -46,6 +46,7 @@ struct DocumentHistory: View {
                             switch preview {
                             case .document:
                                 MarkdownText(source: detail.text)
+                                    .environment(\.openURL, ChatLink.action(instance: nil, open: nil))
                                     .textSelection(.enabled)
                             case .changes:
                                 if detail.changes.isEmpty {

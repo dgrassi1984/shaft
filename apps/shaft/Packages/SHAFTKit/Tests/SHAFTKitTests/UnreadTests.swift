@@ -26,6 +26,15 @@ struct UnreadTests {
             + #""unread":\#(unread),"next_cycle":"","voice_mode":"off","unread_main":\#(main),"unread_threads":\#(threads)}"#
     }
 
+    @Test func documentFocusIsHashableByChatAndPath() {
+        let main = ChatTarget(instance: "example", cid: "from")
+        let thread = ChatTarget(instance: "example", cid: "web-bbbb000000000002")
+        let focus = DocumentFocus(chat: main, path: "a.md")
+        #expect(focus == DocumentFocus(chat: main, path: "a.md"))
+        #expect(Set([focus, DocumentFocus(chat: main, path: "a.md"),
+                     DocumentFocus(chat: thread, path: "a.md"), DocumentFocus(chat: main, path: "b.md")]).count == 3)
+    }
+
     @Test func theListDecodesConversationsAndTheirRepliesNewestFirst() throws {
         let answer = try SHAFTJSON.decoder().decode(UnreadResponse.self, from: Data(Self.list.utf8))
         #expect(answer.conversations.map(\.id) == ["wisp/web-bbbb000000000002", "ada/from"])
