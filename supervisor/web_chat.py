@@ -914,14 +914,17 @@ def new_thread(name: str, login: str, title: str = "") -> dict:
 
 
 def artifact_thread(name: str, login: str, slug: str) -> dict:
-    """Find or create the artifact's open conversation."""
+    """The artifact's own thread: its open one, else a new one named after it (Refused once the artifact is gone).
+    Every sent comment on the artifact goes there (send_comment, send_comment_background)."""
     from . import artifacts
+    summary = artifacts.summary(name, slug)
+    if summary is None:                  # deleted since the comment was kept: nothing to work on
+        raise Refused(f"the artifact {slug} is gone")
     with _inst_lock(name):
         for chat in _all_chats(name):
             if chat.get("artifact") == slug and chat.get("state") != "ended":
                 return chat
-        summary = artifacts.summary(name, slug)
-        return _new_thread(name, login, (summary or {}).get("title") or slug, extra={"artifact": slug})
+        return _new_thread(name, login, summary.get("title") or slug, extra={"artifact": slug})
 
 
 # Co-work (the Mac's always-listening mode): what the operator says to the instance by name lands in one thread a day.
@@ -2001,7 +2004,7 @@ def _reply_comments(turns: list[dict]) -> dict:
 
 def send_comment(name: str, login: str, pid: str, cid: str = "") -> tuple[dict, str]:
     """Send a stored post once; its post id also deduplicates retries before mark_sent succeeds."""
-    from . import doc_comments
+    from . import doc_comments, messages
     with _inst_lock(name):
         try:
             post = doc_comments.get_post(name, pid)
@@ -2020,6 +2023,10 @@ def send_comment(name: str, login: str, pid: str, cid: str = "") -> tuple[dict, 
                 if index is not None:
                     doc_comments.mark_sent(name, pid, f"{c['id']}#{index}")
                     return c, f"already sent to {name}"
+            # Delivered for its next cycle, but mark_sent failed: not a second time, and no artifact thread made for it
+            if row := messages.sent_mid(name, pid):
+                doc_comments.mark_sent(name, pid, f"inbox/{row['file']}")
+                return load(row.get("thread") or "") or {}, f"already sent to {name}"
             block = doc_comments.block(name, post["thread"], pid)
             if artifact:
                 cid = artifact_thread(name, login, artifact[1])["id"]
@@ -2098,6 +2105,13 @@ def send_comment_background(name: str, login: str, pid: str, cid: str = "") -> s
             post = doc_comments.get_post(name, pid)
             if post.get("sent") or post.get("turn"):
                 return f"already sent to {name}"
+            # Sent now before, but mark_sent failed: the turn that carried it says it went, also in an ended chat
+            # (an artifact's thread closed since would otherwise get a replacement holding it a second time).
+            for c in chats(name):
+                index = next((i for i, t in enumerate(c["turns"]) if t.get("mid") == pid), None)
+                if index is not None:
+                    doc_comments.mark_sent(name, pid, f"{c['id']}#{index}")
+                    return f"already sent to {name}"
             block = doc_comments.block(name, post["thread"], pid, cycle=True)
             # A note whose mark_sent failed already has a destination; background deduplicates it by mid.
             if (artifact := doc_comments.ARTIFACT.fullmatch(post["doc"])) and not messages.sent_mid(name, pid):

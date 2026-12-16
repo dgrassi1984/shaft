@@ -1748,6 +1748,57 @@ class DocsTest(AppTest):
         inbox = self.inst / "wisp" / "inbox" / note["file"]
         self.assertIn(f"Conversation: {replacement} («Quarterly plan»)", inbox.read_text())
 
+    def _artifact(self, slug="plan"):
+        artifact = self.inst / "wisp" / "notes/artifacts" / slug
+        artifact.mkdir(parents=True)
+        (artifact / "index.html").write_text("<html><head><title>Quarterly plan</title></head><body>Plan</body></html>")
+        return artifact
+
+    def _artifact_threads(self):
+        return [c for c in web_chat._all_chats("wisp") if c.get("artifact")]
+
+    def test_artifact_comment_retried_after_a_lost_mark_sent_is_not_sent_twice(self):
+        """Review of artifact threads: a comment sent now whose mark_sent failed, retried for the next cycle after its
+        artifact thread was closed, must not make a replacement thread holding it a second time (and the reverse)."""
+        self._artifact()
+        self.chat([])
+        route = "/app/v1/docs/wisp/comment"
+        with mock.patch.object(doc_comments, "mark_sent", side_effect=OSError("disk full")):
+            got = self.get(route, method="POST", data={"pid": "p-00000000000000a1", "doc": "notes/artifacts/plan/",
+                                                        "text": "Clarify", "send": "now"})
+        self.assertIn("not sent", got["said"])
+        [first] = self._artifact_threads()
+        self.assertEqual(first["turns"][0]["mid"], "p-00000000000000a1")
+        web_chat.save({**web_chat.load(first["id"]), "state": "idle", "reply": None})
+        with mock.patch.object(web_chat, "_end_at_api", return_value=(202, {})):
+            web_chat.end(first["id"])
+        again = self.get(f"{route}/send", method="POST", data={"pid": "p-00000000000000a1", "when": "cycle"})
+        self.assertIn("already sent", again["said"])
+        self.assertEqual([c["id"] for c in self._artifact_threads()], [first["id"]])
+        self.assertIsNone(messages.sent_mid("wisp", "p-00000000000000a1"))
+
+        # the reverse: delivered for the next cycle, mark_sent lost, retried now
+        with mock.patch.object(doc_comments, "mark_sent", side_effect=OSError("disk full")):
+            self.get(route, method="POST", data={"pid": "p-00000000000000a2", "doc": "notes/artifacts/plan/",
+                                                  "text": "And this", "send": "cycle"})
+        threads = self._artifact_threads()
+        again = self.get(f"{route}/send", method="POST", data={"pid": "p-00000000000000a2", "when": "now"})
+        self.assertIn("already sent", again["said"])
+        self.assertEqual(len(self._artifact_threads()), len(threads))
+        self.assertTrue(all(t.get("mid") != "p-00000000000000a2" for c in self._artifact_threads() for t in c["turns"]))
+
+    def test_comment_on_a_deleted_artifact_makes_no_thread(self):
+        """Review of artifact threads: a kept comment sent after its artifact was deleted starts no work on it."""
+        artifact = self._artifact()
+        self.chat([])
+        route = "/app/v1/docs/wisp/comment"
+        self.get(route, method="POST", data={"pid": "p-00000000000000b1", "doc": "notes/artifacts/plan/",
+                                              "text": "Later", "send": ""})
+        shutil.rmtree(artifact)
+        r = self.api(f"{route}/send", method="POST", data={"pid": "p-00000000000000b1", "when": "now"})
+        self.assertEqual((r.status, json.loads(r.body)["error"]["message"]), (409, "refused: the artifact plan is gone"))
+        self.assertEqual(self._artifact_threads(), [])
+
 
 # -- push (§11) ------------------------------------------------------------------------------------------------------------
 class PushTest(AppTest):
