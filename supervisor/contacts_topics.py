@@ -268,8 +268,8 @@ def refresh(contact):
             contact["revision"] += 1
 
 
-def reader_input(contact):
-    """Only enabled topics and the text the operator shared, in reader order."""
+def check_input(contact):
+    """Only enabled topics and the text the operator shared: what the outgoing check measures a message against."""
     return [{"id": topic["id"], "name": topic["name"], "note": topic["note"],
              "documents": [doc["text"] for doc in topic["documents"]]}
             for topic in contact["topics"] if topic["on"]]

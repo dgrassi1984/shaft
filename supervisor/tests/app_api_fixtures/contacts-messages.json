@@ -1,8 +1,9 @@
 {
   "contact": {
     "level": "approve",
+    "never": "",
     "waiting": 4,
-    "last_at": "2026-12-10T10:00:12+01:00",
+    "last_at": "2026-12-10T10:00:14+01:00",
     "id": "0000000000000001",
     "name": "Example contact",
     "instance": "example",
@@ -53,7 +54,7 @@
       "from": "them",
       "text": "Example held message",
       "state": "held",
-      "why": "The reader left this message for the operator.",
+      "why": "This contact reached the incoming daily limit.",
       "reply_to": null,
       "topic": null,
       "passed": false
@@ -94,20 +95,20 @@
     {
       "id": "0000000000000007",
       "at": "2026-12-10T10:00:06+01:00",
-      "from": "reader",
-      "text": "Example waiting message",
-      "state": "waiting",
+      "from": "them",
+      "text": "Example delivered message",
+      "state": "delivered",
       "why": null,
-      "reply_to": "0000000000000002",
-      "topic": "Example topic",
-      "passed": false
+      "reply_to": null,
+      "topic": null,
+      "passed": true
     },
     {
       "id": "0000000000000008",
       "at": "2026-12-10T10:00:07+01:00",
-      "from": "operator",
-      "text": "Example sending message",
-      "state": "sending",
+      "from": "instance",
+      "text": "Example checking message",
+      "state": "checking",
       "why": null,
       "reply_to": null,
       "topic": null,
@@ -116,6 +117,28 @@
     {
       "id": "0000000000000009",
       "at": "2026-12-10T10:00:08+01:00",
+      "from": "instance",
+      "text": "Example waiting message",
+      "state": "waiting",
+      "why": "You approve every message to this contact.",
+      "reply_to": "0000000000000007",
+      "topic": null,
+      "passed": false
+    },
+    {
+      "id": "000000000000000a",
+      "at": "2026-12-10T10:00:09+01:00",
+      "from": "reader",
+      "text": "Example sending message",
+      "state": "sending",
+      "why": null,
+      "reply_to": null,
+      "topic": "Example topic",
+      "passed": false
+    },
+    {
+      "id": "000000000000000b",
+      "at": "2026-12-10T10:00:10+01:00",
       "from": "operator",
       "text": "Example sent message",
       "state": "sent",
@@ -125,9 +148,9 @@
       "passed": false
     },
     {
-      "id": "000000000000000a",
-      "at": "2026-12-10T10:00:09+01:00",
-      "from": "operator",
+      "id": "000000000000000c",
+      "at": "2026-12-10T10:00:11+01:00",
+      "from": "instance",
       "text": "Example received message",
       "state": "received",
       "why": null,
@@ -136,8 +159,8 @@
       "passed": false
     },
     {
-      "id": "000000000000000b",
-      "at": "2026-12-10T10:00:10+01:00",
+      "id": "000000000000000d",
+      "at": "2026-12-10T10:00:12+01:00",
       "from": "operator",
       "text": "Example unconfirmed message",
       "state": "unconfirmed",
@@ -147,8 +170,8 @@
       "passed": false
     },
     {
-      "id": "000000000000000c",
-      "at": "2026-12-10T10:00:11+01:00",
+      "id": "000000000000000e",
+      "at": "2026-12-10T10:00:13+01:00",
       "from": "reader",
       "text": "Example rejected message",
       "state": "rejected",
@@ -158,8 +181,8 @@
       "passed": false
     },
     {
-      "id": "000000000000000d",
-      "at": "2026-12-10T10:00:12+01:00",
+      "id": "000000000000000f",
+      "at": "2026-12-10T10:00:14+01:00",
       "from": "operator",
       "text": "Example failed message",
       "state": "failed",
@@ -172,7 +195,7 @@
   "more": false,
   "limits": {
     "day": "2026-12-10",
-    "in": 6,
+    "in": 7,
     "out": 0,
     "per_day": 20,
     "auto": 0,

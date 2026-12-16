@@ -750,7 +750,9 @@ class PairingRoutes(MailboxCase):
         document.parent.mkdir(parents=True)
         document.write_text("shared plan")
         self.request_json(f"/{ident}/topics/{tid}", {"on": False, "documents": [{"path": "plan.md"}]})
-        self.request_json(f"/{ident}/edit", {"level": "topics"})
+        self.assertEqual((invited["level"], invited["never"]), ("free", ""))   # design 2: the instance answers
+        self.request_json(f"/{ident}/edit", {"level": "approve", "never": "family matters"})
+        self.assertIn("free or approve", self.refusal(f"/{ident}/edit", {"level": "topics"}))   # the old reader level
         document.unlink()
         self.now += 86401
         ended = self.state()
@@ -758,7 +760,7 @@ class PairingRoutes(MailboxCase):
 
         row = self.request_json(f"/{ident}/reinvite", {})["contact"]
         self.assertNotEqual(row["id"], ident)
-        self.assertEqual((row["state"], row["level"]), ("invited", "approve"))
+        self.assertEqual((row["state"], row["level"], row["never"]), ("invited", "approve", "family matters"))
         self.assertEqual((row["name"], row["instance"]), (ended["name"], ended["instance"]))
         self.assertEqual(row["topics"], ended["topics"])
         self.assertEqual(self.request_json("/open", {"link": row["invite"]})["invitation"]["from"],

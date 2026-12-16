@@ -1673,7 +1673,7 @@ def _latest(req: Request) -> Response:
 
 
 # -- contacts ---------------------------------------------------------------------------------------------------------
-def _contacts_json(result=None, *, invitation=None, trial=None):
+def _contacts_json(result=None, *, invitation=None):
     from . import contacts
 
     data = contacts.listing()
@@ -1682,8 +1682,6 @@ def _contacts_json(result=None, *, invitation=None, trial=None):
         data["contact"] = _contact_row(result)
     if invitation is not None:
         data["invitation"] = invitation
-    if trial is not None:
-        data["trial"] = trial
     return data
 
 
@@ -1764,9 +1762,6 @@ def _contact_topic(req: Request, ident: str, tid: str | None = None, op: str | N
             document = contacts_topics.document(ident, tid, req.query.get("path"))
             return _json(200, {**document, "shared_at": stamp(document["shared_at"])})
         body = _body(req)
-        if op == "try":
-            trial = contacts_messages.trial(ident, body)
-            return _json(200, _contacts_json(contacts._result(ident), trial=trial))
         if op == "share":
             result = contacts_topics.share(ident, tid, body.get("path"), body.get("sha"))
         elif op == "remove":
@@ -3408,14 +3403,13 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/contacts/(?P<ident>[0-9a-f]{16})/messages", {"GET": _contact_messages}),
     (r"/contacts/(?P<ident>[0-9a-f]{16})/(?P<act>send)", {"POST": _contact_messages}),
     (r"/contacts/(?P<ident>[0-9a-f]{16})/messages/(?P<mid>[0-9a-f]{16})/"
-     r"(?P<act>approve|reject|draft|dismiss|pass)", {"POST": _contact_messages}),
+     r"(?P<act>approve|reject|dismiss)", {"POST": _contact_messages}),
     (r"/contacts/(?P<act>setup|invite|open|accept|stop)", {"POST": _contact_action}),
     (r"/contacts/(?P<ident>[0-9a-f]{16})/(?P<act>confirm|edit|block|unblock|remove|reinvite)", {"POST": _contact_action}),
     (r"/contacts/(?P<ident>[0-9a-f]{16})/topics", {"POST": _contact_topic}),
     (r"/contacts/(?P<ident>[0-9a-f]{16})/topics/(?P<tid>[0-9a-f]{8})", {"POST": _contact_topic}),
     (r"/contacts/(?P<ident>[0-9a-f]{16})/topics/(?P<tid>[0-9a-f]{8})/(?P<op>share|remove)", {"POST": _contact_topic}),
     (r"/contacts/(?P<ident>[0-9a-f]{16})/topics/(?P<tid>[0-9a-f]{8})/(?P<op>document)", {"GET": _contact_topic}),
-    (r"/contacts/(?P<ident>[0-9a-f]{16})/(?P<op>try)", {"POST": _contact_topic}),
     (r"/approvals", {"GET": _approvals}),
     (r"/waiting", {"GET": _waiting}),
     (r"/waiting/ignore", {"POST": _waiting_ignore}),

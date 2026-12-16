@@ -17,7 +17,6 @@ struct ContactConversation: View {
     @State private var sendKeys: [SendIdentity: String] = [:]
     @State private var acting = false
     @State private var actionError: String?
-    @State private var passMessage: ContactMessage?
     @State private var review: Review?
     @State private var dictation = FieldDictation()
 
@@ -84,13 +83,6 @@ struct ContactConversation: View {
                 }
             }
             .sheet(item: $review) { item in reviewSheet(item) }
-            .alert("Pass to \(current.instance)?", isPresented: Binding(get: { passMessage != nil },
-                set: { if !$0 { passMessage = nil } }), presenting: passMessage) { message in
-                Button("Cancel", role: .cancel) {}
-                Button("Pass Message") { act(message, .pass) }
-            } message: { _ in
-                Text("\(current.instance) will read a stranger’s words with all its access. The sender could try to steer it. Passing leaves the message in its inbox for later.")
-            }
             .onChange(of: actionError) { _, error in
                 if let error { Announce.say(error) }
             }
@@ -108,8 +100,8 @@ struct ContactConversation: View {
     private var transcript: some View {
         let messages = store.messages
         let incoming = Set(messages.filter { $0.from == .them }.map(\.id))
-        let replies = Dictionary(grouping: messages.filter { $0.waitingDraftParent != nil },
-                                 by: \.waitingDraftParent)
+        let replies = Dictionary(grouping: messages.filter { $0.waitingReplyParent != nil },
+                                 by: \.waitingReplyParent)
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: Design.Space.s16) {
                 if let error = store.loadError {
@@ -134,7 +126,7 @@ struct ContactConversation: View {
                                 messageRow(draft).padding(.leading, Design.Space.s16)
                             }
                         }
-                    } else if message.waitingDraftParent.map(incoming.contains) != true {
+                    } else if message.waitingReplyParent.map(incoming.contains) != true {
                         messageRow(message)
                     }
                 }
@@ -148,12 +140,10 @@ struct ContactConversation: View {
         .refreshable { await store.refresh() }
     }
 
-    /// The contact's messages on the left, the operator's on the right in the accent's tint, and a reader's draft under
-    /// the message it answers, outlined until the operator sends or discards it.
+    /// A reply waiting for approval is outlined and grouped under the message it answers.
     private func messageRow(_ message: ContactMessage) -> some View {
-        let draft = message.isDraft
-        // The operator's own, and the reader's replies once they left as the operator's (approved or automatic).
-        let mine = message.from == .operator || (message.from == .reader && !draft)
+        let waiting = message.isWaitingForApproval
+        let mine = message.from == .operator || ((message.from == .instance || message.from == .reader) && !waiting)
         let shape = RoundedRectangle(cornerRadius: Design.Radius.bubble, style: .continuous)
         return HStack(spacing: 0) {
             if mine { Spacer(minLength: Design.Space.s24 * 2) }
@@ -179,14 +169,14 @@ struct ContactConversation: View {
                 }
                 if message.from == .them {
                     incomingActions(message)
-                } else if draft, message.state == .waiting, let body = message.text {
+                } else if waiting, let body = message.text {
                     draftActions(message, text: body)
                 }
             }
             .padding(Design.Space.s12)
             .background(mine ? Color.brand.opacity(0.14) : Color.elevated, in: shape)
             .overlay {
-                if draft { shape.strokeBorder(Color.brand.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4, 3])) }
+                if waiting { shape.strokeBorder(Color.brand.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4, 3])) }
             }
             .frame(maxWidth: 560, alignment: mine ? .trailing : .leading)
             if !mine { Spacer(minLength: Design.Space.s24 * 2) }
@@ -194,27 +184,24 @@ struct ContactConversation: View {
         .frame(maxWidth: .infinity)
     }
 
-    /// Who wrote it (the contact, or the reader's draft and its topic) or, for the operator's own, where it is; then the time.
     private func header(_ message: ContactMessage) -> some View {
         var parts: [Text] = []
         switch message.from {
         case .them: parts.append(Text(verbatim: current.name).fontWeight(.semibold).foregroundStyle(Color.textPrimary))
+        case .instance: parts.append(Text(verbatim: current.instance).fontWeight(.semibold))
         case .reader:
-            parts.append(message.isDraft
-                         ? Text("Draft Reply").fontWeight(.semibold).foregroundStyle(Color.brand)
-                         : Text("Reader").fontWeight(.semibold))
+            parts.append(Text("Automatic reply (old)").fontWeight(.semibold))
             if let topic = message.topic { parts.append(Text(verbatim: topic)) }
-        case .operator: break
+        case .operator: parts.append(Text("You").fontWeight(.semibold))
         case .unknown: parts.append(Text("Unknown sender").fontWeight(.semibold))
         }
-        if !message.isDraft, let state = message.state.deliveryLabel {
+        if let state = message.state.deliveryLabel(instance: current.instance) {
             parts.append(Text(state).foregroundStyle(message.state == .failed || message.state == .rejected
                                                      ? Color.warning : Color.textSecondary))
         }
         parts.append(Text(message.at, format: .dateTime.month().day().hour().minute()))
         let line = parts.dropFirst().reduce(parts[0]) { $0 + Text(verbatim: "  ·  ") + $1 }
         return line
-            .accessibilityLabel(message.from == .operator ? Text("You") + Text(verbatim: ", ") + line : line)
             .font(.subheadline)
             .foregroundStyle(Color.textSecondary)
             .lineLimit(2)
@@ -230,20 +217,14 @@ struct ContactConversation: View {
         } else if message.state == .unreadable {
             Button("Nothing to Do") { act(message, .dismiss) }.disabled(!canAct)
         }
-        if message.passed {
+        if message.passed && message.state != .delivered {
             Text("Passed to Instance").font(.footnote).foregroundStyle(Color.textSecondary)
-        } else if message.text?.isEmpty == false {
-            Button("Pass to \(current.instance)…") { passMessage = message }
-                .buttonStyle(.borderless)
-                .font(.footnote)
-                .disabled(!canAct)
         }
     }
 
     @ViewBuilder
     private func heldButtons(_ message: ContactMessage) -> some View {
         Button("Write a Reply") { beginReply(to: message.id) }.disabled(!canSend || !canAct)
-        Button("Ask for a Draft") { act(message, .draft) }.disabled(!canSend || !canAct)
         Button("Nothing to Do") { act(message, .dismiss) }.disabled(!canAct)
     }
 
@@ -460,15 +441,12 @@ struct ContactConversation: View {
     }
 }
 
-private extension ContactMessage {
-    /// A reader's reply still waiting for the operator: outlined on the contact's side, with Send, Edit and Discard.
-    var isDraft: Bool { from == .reader && state == .waiting }
-}
-
 private extension ContactMessage.State {
-    var deliveryLabel: LocalizedStringKey? {
+    func deliveryLabel(instance: String) -> LocalizedStringKey? {
         switch self {
-        case .waiting: "Draft"
+        case .delivered: "Given to \(instance)"
+        case .checking: "Checking…"
+        case .waiting: "Waiting for Approval"
         case .sending: "Sending"
         case .sent: "In Mailbox"
         case .received: "Received"

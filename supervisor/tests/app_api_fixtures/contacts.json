@@ -8,6 +8,7 @@
   "contacts": [
     {
       "level": "approve",
+      "never": "",
       "waiting": 0,
       "last_at": null,
       "id": "0000000000000001",
@@ -59,6 +60,7 @@
     },
     {
       "level": "approve",
+      "never": "",
       "waiting": 0,
       "last_at": null,
       "id": "0000000000000002",
@@ -84,6 +86,7 @@
     },
     {
       "level": "approve",
+      "never": "",
       "waiting": 0,
       "last_at": null,
       "id": "0000000000000003",
@@ -109,6 +112,7 @@
     },
     {
       "level": "approve",
+      "never": "",
       "waiting": 0,
       "last_at": null,
       "id": "0000000000000004",
@@ -134,6 +138,7 @@
     },
     {
       "level": "approve",
+      "never": "",
       "waiting": 0,
       "last_at": null,
       "id": "0000000000000005",
@@ -159,6 +164,7 @@
     },
     {
       "level": "approve",
+      "never": "",
       "waiting": 0,
       "last_at": null,
       "id": "0000000000000006",
@@ -184,6 +190,7 @@
     },
     {
       "level": "approve",
+      "never": "",
       "waiting": 0,
       "last_at": null,
       "id": "0000000000000007",
@@ -209,6 +216,7 @@
     },
     {
       "level": "approve",
+      "never": "",
       "waiting": 0,
       "last_at": null,
       "id": "0000000000000008",
@@ -234,6 +242,7 @@
     },
     {
       "level": "approve",
+      "never": "",
       "waiting": 0,
       "last_at": null,
       "id": "0000000000000009",
@@ -259,6 +268,7 @@
     },
     {
       "level": "approve",
+      "never": "",
       "waiting": 0,
       "last_at": null,
       "id": "000000000000000a",
@@ -284,6 +294,7 @@
     },
     {
       "level": "approve",
+      "never": "",
       "waiting": 0,
       "last_at": null,
       "id": "000000000000000b",
@@ -309,6 +320,7 @@
     },
     {
       "level": "approve",
+      "never": "",
       "waiting": 0,
       "last_at": null,
       "id": "000000000000000c",
@@ -334,6 +346,7 @@
     },
     {
       "level": "approve",
+      "never": "",
       "waiting": 0,
       "last_at": null,
       "id": "000000000000000d",

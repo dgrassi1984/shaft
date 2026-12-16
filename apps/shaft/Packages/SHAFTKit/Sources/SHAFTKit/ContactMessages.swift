@@ -1,7 +1,7 @@
 import Foundation
 
 public enum ContactLevel: String, Codable, Sendable {
-    case approve, topics, unknown
+    case approve, free, unknown
 
     public init(from decoder: Decoder) throws {
         self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
@@ -32,7 +32,7 @@ public struct ContactMessageLimits: Codable, Sendable {
 
 public struct ContactMessage: Codable, Sendable, Identifiable {
     public enum Sender: String, Codable, Sendable {
-        case them, `operator`, reader, unknown
+        case them, `operator`, instance, reader, unknown
 
         public init(from decoder: Decoder) throws {
             self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
@@ -40,8 +40,8 @@ public struct ContactMessage: Codable, Sendable, Identifiable {
     }
 
     public enum State: String, Codable, Sendable {
-        case new, drafted, held, answered, dismissed, unreadable
-        case waiting, sending, sent, received, unconfirmed, rejected, failed, unknown
+        case new, drafted, held, answered, dismissed, unreadable, delivered
+        case checking, waiting, sending, sent, received, unconfirmed, rejected, failed, unknown
 
         public init(from decoder: Decoder) throws {
             self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
@@ -49,7 +49,7 @@ public struct ContactMessage: Codable, Sendable, Identifiable {
     }
 
     public enum Action: String, Sendable {
-        case reject, draft, dismiss, pass
+        case reject, dismiss
     }
 
     public let id: String

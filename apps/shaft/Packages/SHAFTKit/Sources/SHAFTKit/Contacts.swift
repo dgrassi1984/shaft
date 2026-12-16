@@ -11,7 +11,6 @@ public struct ContactsResponse: Codable, Sendable {
     public let contacts: [Contact]
     public let contact: Contact?
     public let invitation: ContactInvitationPreview?
-    public let trial: ContactTrial?
 }
 
 public struct Contact: Codable, Identifiable, Sendable {
@@ -30,6 +29,32 @@ public struct Contact: Codable, Identifiable, Sendable {
     public let level: ContactLevel?
     public let waiting: Int?
     public let lastAt: Date?
+    public let never: String
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, instance, topics, side, state, code, invite, expiresAt, mailbox, reason, createdAt
+        case level, waiting, lastAt, never
+    }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(String.self, forKey: .id)
+        name = try fields.decode(String.self, forKey: .name)
+        instance = try fields.decode(String.self, forKey: .instance)
+        topics = try fields.decode([ContactTopic].self, forKey: .topics)
+        side = try fields.decode(String.self, forKey: .side)
+        state = try fields.decode(ContactState.self, forKey: .state)
+        code = try fields.decodeIfPresent(String.self, forKey: .code)
+        invite = try fields.decodeIfPresent(String.self, forKey: .invite)
+        expiresAt = try fields.decodeIfPresent(Date.self, forKey: .expiresAt)
+        mailbox = try fields.decode(String.self, forKey: .mailbox)
+        reason = try fields.decodeIfPresent(ContactEndReason.self, forKey: .reason)
+        createdAt = try fields.decode(Date.self, forKey: .createdAt)
+        level = try fields.decodeIfPresent(ContactLevel.self, forKey: .level)
+        waiting = try fields.decodeIfPresent(Int.self, forKey: .waiting)
+        lastAt = try fields.decodeIfPresent(Date.self, forKey: .lastAt)
+        never = try fields.decodeIfPresent(String.self, forKey: .never) ?? ""
+    }
 }
 
 public enum ContactState: String, Codable, Sendable {
@@ -120,6 +145,10 @@ extension APIClient {
         try await post("/app/v1/contacts/\(id)/edit", json: ["name": name, "instance": instance])
     }
 
+    public func editContact(_ id: String, never: String) async throws -> ContactsResponse {
+        try await post("/app/v1/contacts/\(id)/edit", json: ["never": never])
+    }
+
     public func blockContact(_ id: String) async throws -> ContactsResponse {
         try await contactAction("\(id)/block")
     }
@@ -158,10 +187,6 @@ extension APIClient {
     public func contactTopicDocument(_ id: String, topic: String, path: String) async throws -> ContactTopicDocumentReview {
         try await get("/app/v1/contacts/\(id)/topics/\(topic)/document",
                       query: [URLQueryItem(name: "path", value: path)])
-    }
-
-    public func tryContactQuestion(_ id: String, text: String) async throws -> ContactsResponse {
-        try await post("/app/v1/contacts/\(id)/try", json: ["text": text])
     }
 
     private func contactAction(_ action: String) async throws -> ContactsResponse {
