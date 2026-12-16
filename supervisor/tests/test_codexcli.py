@@ -1136,6 +1136,14 @@ class ChannelTest(unittest.TestCase):
         self.channel._fail(codex.CodexFailure("late pipe error"))
         self.assertIsInstance(self.channel._fatal, codex.CodexClosed)
 
+    def test_close_continues_after_stdin_broken_pipe(self):
+        process = self.channel._process = mock.Mock()
+        process.stdin.close.side_effect = BrokenPipeError
+        with mock.patch.object(self.channel, "_kill"):
+            self.channel.close()
+        process.stdout.close.assert_called_once_with()
+        process.stderr.close.assert_called_once_with()
+
     def test_select_rechecks_close_after_each_rpc(self):
         for target in ("turn/interrupt", "thread/start", "turn/start"):
             with self.subTest(rpc=target):

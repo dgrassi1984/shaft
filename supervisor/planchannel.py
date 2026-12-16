@@ -657,7 +657,11 @@ class Channel:
             for worker in self._workers:
                 worker.join(timeout=1)
             for pipe in (self._process.stdin, self._process.stdout, self._process.stderr):
-                pipe.close()
+                try:
+                    pipe.close()
+                except OSError:
+                    # Closing stdin can flush buffered data after the child has exited.
+                    pass
         if self._folder:
             shutil.rmtree(self._folder, ignore_errors=True)
 
