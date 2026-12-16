@@ -113,6 +113,7 @@ public final class DictationAudioCapture: @unchecked Sendable {
     }
 
     public var overflowed: Bool { lock.withLock { clip.overflowed } }
+    public var duration: TimeInterval { lock.withLock { clip.duration } }
 
     /// A `@Sendable` tap closure suitable for `MicTranscriber` / `FileTranscriber`.
     public var audioTap: @Sendable (AVAudioPCMBuffer) -> Void {

@@ -39,6 +39,19 @@ struct DictationRefinementTests {
         return buffer
     }
 
+    // MARK: - Refinement budget
+
+    @Test func timeoutScalesWithAudioAndRespectsFloorAndCap() {
+        let coworkFloor: Duration = .milliseconds(2500)
+        let short = DictationRefinementBudget.timeout(floor: coworkFloor, audioSeconds: 0.2)
+        #expect(short >= coworkFloor && short < .milliseconds(2600))
+        let medium = DictationRefinementBudget.timeout(floor: coworkFloor, audioSeconds: 47)
+        #expect(medium > coworkFloor && medium >= .seconds(16))
+        #expect(DictationRefinementBudget.timeout(floor: .seconds(20), audioSeconds: 120) == .seconds(60))
+        #expect(DictationRefinementBudget.timeout(floor: .seconds(4), audioSeconds: -1) == .seconds(4))
+        #expect(DictationRefinementBudget.timeout(floor: .seconds(61), audioSeconds: 120) == .seconds(61))
+    }
+
     // MARK: - DictationClip (WAV encoding, quantization, length, cap)
 
     @Test func wavHeaderFieldsLengthAndSamplesAreValidPCM16() throws {
@@ -62,6 +75,8 @@ struct DictationRefinementTests {
         let wav = try #require(clip.wavData())
         let expectedDataBytes = count * 2
         #expect(wav.count == 44 + expectedDataBytes)
+        #expect(DictationRefinementBudget.audioSeconds(in: wav) == 0.2)
+        #expect(DictationRefinementBudget.audioSeconds(in: Data()) == 0)
 
         // RIFF header
         #expect(ascii(wav, 0..<4) == "RIFF")
@@ -123,6 +138,15 @@ struct DictationRefinementTests {
         #expect(clip.overflowed)
         #expect(clip.isEmpty)
         #expect(clip.wavData() == nil)
+    }
+
+    @Test func audioCaptureDurationTracksBufferedSamples() {
+        let capture = DictationAudioCapture()
+        #expect(capture.duration == 0)
+        capture.append(int16: [Int16](repeating: 0, count: 8_000))
+        #expect(capture.duration == 0.5)
+        #expect(capture.finish() != nil)
+        #expect(capture.duration == 0)
     }
 
     @Test func audioCaptureResamplesStereo48kHzAndHandlesFormatChange() throws {
@@ -269,8 +293,6 @@ struct DictationRefinementTests {
         #expect(request.method == "POST")
         #expect(request.path == "/app/v1/transcribe")
         #expect(request.header("Authorization") == "Bearer 8c1f4e2a9b07d3e5.s3cret")
-        #expect(request.timeout == 20)
-
         let contentType = try #require(request.header("Content-Type"))
         #expect(contentType.hasPrefix("multipart/form-data; boundary="))
         let form = try ParsedMultipart(body: request.body, contentType: contentType)
@@ -283,6 +305,21 @@ struct DictationRefinementTests {
         #expect(file.filename == "clip.wav")
         #expect(file.contentType == "audio/wav")
         #expect(file.data == wav)
+    }
+
+    @Test func transcribeTimeoutGrowsWithAudioDuration() async throws {
+        let server = StubServer { _ in .json(200, #"{"text": "Hello."}"#) }
+        for seconds in [1, 47] {
+            var clip = DictationClip()
+            clip.append(int16: [Int16](repeating: 0, count: DictationClip.sampleRate * seconds))
+            let wav = try #require(clip.wavData())
+            _ = try await server.client.transcribe(clip: wav, language: .en)
+        }
+        let requests = server.requests
+        let short = try #require(requests.first?.timeout)
+        let long = try #require(requests.dropFirst().first?.timeout)
+        #expect(abs(short - 25.35) < 0.001)
+        #expect(abs(long - 41.45) < 0.001)
     }
 
     @Test func transcribeOmitsNilInstanceAndSurfaces422And503Refusals() async throws {

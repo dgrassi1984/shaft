@@ -105,11 +105,11 @@ final class FieldDictation {
     @ObservationIgnored private var releaseTail: Task<Void, Never>?
     @ObservationIgnored private var pendingField: Binding<String>?
     @ObservationIgnored private var pendingSpan: DictationSpan?
+    @ObservationIgnored private var pendingAudioSeconds: TimeInterval = 0
     /// Bumped by every start and stop, so a late result or a start that finished after a stop does nothing.
     @ObservationIgnored private var generation = 0
 
-    /// Client cap for waiting on the server Mac's refinement.
-    private static let refinementTimeout: Duration = .seconds(20)
+    private static let refinementTimeoutFloor: Duration = .seconds(20)
     /// Keep feeding the audio tap briefly after a stop request so trailing syllables are not clipped.
     private static let stopTail: Duration = .milliseconds(300)
 
@@ -212,9 +212,9 @@ final class FieldDictation {
     }
 
     /// Stop dictating for Composer Send: when listening or already refining with refinement enabled, run or await
-    /// server refinement up to `timeout` (including any audio tail) so refined words land before sending.
-    /// Returns true if refinement finished (or was not needed), false if `timeout` elapsed and refinement was cancelled.
-    func finishForSend(timeout: Duration) async -> Bool {
+    /// server refinement within a budget based on the captured audio and `timeout` as its floor.
+    /// Returns true if refinement finished (or was not needed), false if it was cancelled.
+    func finishForSend(timeout floor: Duration) async -> Bool {
         if phase == .listening {
             if !beginRefinement() {
                 stopNow()
@@ -230,6 +230,7 @@ final class FieldDictation {
             return true
         }
         let mine = generation
+        let timeout = DictationRefinementBudget.timeout(floor: floor, audioSeconds: pendingAudioSeconds)
         let timer = Task { @MainActor [weak self] in
             do {
                 try await Task.sleep(for: timeout)
@@ -256,6 +257,7 @@ final class FieldDictation {
         letGo(tail: Self.stopTail)
         pendingField = field
         pendingSpan = span
+        pendingAudioSeconds = capture.duration
         phase = .refining
         let releasing = Self.releasing
         refineTask = Task { [weak self] in
@@ -267,8 +269,11 @@ final class FieldDictation {
                 self.finishRefining(generation: mine)
                 return
             }
+            self.pendingAudioSeconds = DictationRefinementBudget.audioSeconds(in: wav)
+            let timeout = DictationRefinementBudget.timeout(floor: Self.refinementTimeoutFloor,
+                                                             audioSeconds: self.pendingAudioSeconds)
             let refined = await Self.transcribeWithTimeout(client: client, clip: wav, language: language,
-                                                           instance: instance, timeout: Self.refinementTimeout)
+                                                           instance: instance, timeout: timeout)
             guard !Task.isCancelled, self.generation == mine, self.phase == .refining else { return }
             guard let refined, let target = self.pendingField, var tracked = self.pendingSpan else {
                 self.finishRefining(generation: mine)
@@ -314,7 +319,7 @@ final class FieldDictation {
         return current.phase == .listening || current.phase == .refining
     }
 
-    /// Stop dictating into `chat` (main field or a Reply card) for Send, waiting up to `timeout` for refinement.
+    /// Stop dictating into `chat` (main field or a Reply card) for Send, using `timeout` as the refinement budget floor.
     @discardableResult
     static func finishForSend(in chat: ChatStore, timeout: Duration) async -> Bool {
         var fields: [FieldDictation] = []
@@ -425,6 +430,7 @@ final class FieldDictation {
         refineTask = nil
         pendingField = nil
         pendingSpan = nil
+        pendingAudioSeconds = 0
     }
 
     private func finishRefining(generation mine: Int) {
@@ -433,6 +439,7 @@ final class FieldDictation {
         refineTask = nil
         pendingField = nil
         pendingSpan = nil
+        pendingAudioSeconds = 0
         if phase == .refining { phase = .idle }
     }
 

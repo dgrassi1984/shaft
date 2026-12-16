@@ -2986,7 +2986,9 @@ Listen's Whisper (`whisper-large-v3-turbo`, MLX) in a process kept loaded while 
 minutes; nothing is kept or logged. `422 refused` for a clip it cannot take, `503 refused` when Listen is not set up
 (`shaft listen on`). Body limit 5 MB. `POST /app/v1/transcribe/warm` (no body, 202) loads the model in the background: the apps call it when
 dictation begins, so the first clip does not wait the ~4 s a cold load takes. The apps show the on-device text while the operator speaks and put this one in its
-place when it comes back, unless he has edited it meanwhile.
+place when it comes back, unless he has edited it meanwhile. How long they wait for it grows with the clip: their floor
+(2.5 s for Co-work, 4 s on Send, 20 s in a field) plus 0.35 s per second of audio, at most 60 s, because a clip past
+Whisper's 30 s window takes seconds, not a fraction of one (a 110 s clip took 25-30 s on a loaded Mac).
 
 ## Appendix A. Implementation notes
 
