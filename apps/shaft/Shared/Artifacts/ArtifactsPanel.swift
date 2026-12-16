@@ -253,6 +253,29 @@ private struct ArtifactRow: View {
     }
 }
 
+/// Pin or unpin the artifact shown (§10.9), once the server says it keeps pins.
+struct ArtifactPinButton: View {
+    let slug: String
+    let title: String
+    let artifacts: ArtifactsStore
+    @Environment(InstancesStore.self) private var store
+
+    var body: some View {
+        if store.pinsSupported {
+            let pinned = store.isPinned(artifacts.instance, slug: slug)
+            Button {
+                let version = artifacts.open.flatMap { $0.slug == slug ? $0.version : nil }
+                    ?? artifacts.list?.artifacts.first { $0.slug == slug }?.version ?? ""
+                Task {
+                    await store.setPin(artifacts.instance, slug: slug, title: title, version: version, pinned: !pinned)
+                }
+            } label: { Image(systemName: pinned ? "pin.fill" : "pin") }
+                .accessibilityLabel(pinned ? "Unpin from Sidebar" : "Pin to Sidebar")
+                .help(pinned ? "Unpin from Sidebar" : "Pin to Sidebar")
+        }
+    }
+}
+
 private struct ArtifactDetail: View {
     let slug: String
     let artifacts: ArtifactsStore
@@ -279,21 +302,8 @@ private struct ArtifactDetail: View {
     @State private var presenting = false
     #endif
 
-    /// Pin or unpin the artifact shown (§10.9), once the server says it keeps pins.
-    @ViewBuilder
     private func pinControl(_ title: String) -> some View {
-        if store.pinsSupported {
-            let pinned = store.isPinned(artifacts.instance, slug: slug)
-            Button {
-                let version = artifacts.open.flatMap { $0.slug == slug ? $0.version : nil }
-                    ?? artifacts.list?.artifacts.first { $0.slug == slug }?.version ?? ""
-                Task {
-                    await store.setPin(artifacts.instance, slug: slug, title: title, version: version, pinned: !pinned)
-                }
-            } label: { Image(systemName: pinned ? "pin.fill" : "pin") }
-                .accessibilityLabel(pinned ? "Unpin from Sidebar" : "Pin to Sidebar")
-                .help(pinned ? "Unpin from Sidebar" : "Pin to Sidebar")
-        }
+        ArtifactPinButton(slug: slug, title: title, artifacts: artifacts)
     }
 
     private func actions(_ title: String) -> some View {
@@ -421,10 +431,13 @@ private struct ArtifactDetail: View {
 
 #if os(iOS)
 /// The popout and its full-screen cover share the side panel's live artifact store. Download saves the page shown.
-private struct ArtifactPopout: View {
+/// `embedded`: the same page where the chat shows (a pinned row, PinnedPage), in the detail's own stack: no stack or
+/// Done of its own, and Pin in its bar.
+struct ArtifactPopout: View {
     let slug: String
     let artifacts: ArtifactsStore
     let readOnly: Bool
+    var embedded = false
     @Environment(\.dismiss) private var dismiss
     @State private var fullScreen = false
     @State private var presenting = false
@@ -433,10 +446,41 @@ private struct ArtifactPopout: View {
     @State private var saver = DocumentSaver()
 
     var body: some View {
-        NavigationStack {
+        Group {
+            if embedded { content } else { NavigationStack { content } }
+        }
+        .confirmDeckExit(deck)
+        .artifactPrintAlert(deck)
+        .documentSaver(saver)
+        .deckPresentation(isPresented: $presenting, slug: slug, artifacts: artifacts, editor: deck)
+        .fullScreenCover(isPresented: $fullScreen) {
+            NavigationStack {
+                page(fullScreenPage, comments: false).toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button { fullScreen = false } label: {
+                            Label("Close full screen", systemImage: "arrow.down.right.and.arrow.up.left")
+                        }
+                    }
+                    ToolbarItem(placement: .primaryAction) {
+                        ArtifactPrintButton(deck: fullScreenPage, loaded: artifacts.open?.slug == slug)
+                    }
+                }
+                .artifactPrintAlert(fullScreenPage)
+            }
+        }
+    }
+
+    private var content: some View {
             page(deck, comments: true).toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { deck.leave { dismiss() } }
+                if !embedded {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Done") { deck.leave { dismiss() } }
+                    }
+                } else {
+                    ToolbarItem(placement: .primaryAction) {
+                        ArtifactPinButton(slug: slug, title: ArtifactPageView.title(of: slug, in: artifacts),
+                                          artifacts: artifacts)
+                    }
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
@@ -461,26 +505,6 @@ private struct ArtifactPopout: View {
                     }
                 }
             }
-        }
-        .confirmDeckExit(deck)
-        .artifactPrintAlert(deck)
-        .documentSaver(saver)
-        .deckPresentation(isPresented: $presenting, slug: slug, artifacts: artifacts, editor: deck)
-        .fullScreenCover(isPresented: $fullScreen) {
-            NavigationStack {
-                page(fullScreenPage, comments: false).toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button { fullScreen = false } label: {
-                            Label("Close full screen", systemImage: "arrow.down.right.and.arrow.up.left")
-                        }
-                    }
-                    ToolbarItem(placement: .primaryAction) {
-                        ArtifactPrintButton(deck: fullScreenPage, loaded: artifacts.open?.slug == slug)
-                    }
-                }
-                .artifactPrintAlert(fullScreenPage)
-            }
-        }
     }
 
     /// The page, and in the pop out (`comments`) its comment bar: a deck's objects or 💬 Comment on a page's selection.

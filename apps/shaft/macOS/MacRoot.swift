@@ -39,15 +39,9 @@ final class MacState {
         return screen
     }
 
-    /// An artifact in the instance's chat on screen when it is that instance's and open, else in its Main.
-    func openArtifact(_ pin: SidebarPin, store: InstancesStore) {
-        path.removeAll()
-        if place == .chat, let shown = selection, shown.instance == pin.instance, !store.resolve(shown).isEarlier {
-            // the chat on screen is that instance's and open: it shows the artifact
-        } else {
-            open(ChatSelection(pin.instance))
-        }
-        store.artifactRequest = pin
+    /// A pinned artifact or document over the whole detail pane, where the chat shows (PinnedPage).
+    func openPage(_ pin: SidebarPin) {
+        show(.page(pin))
     }
 
     func open(_ name: String) {
@@ -303,7 +297,7 @@ struct MacChats: View {
                           calendar: { state.show(.calendar) },
                           reminders: { state.show(.reminders) }, place: state.place,
                           recordingSince: recorder.recordingStarted,
-                          meetingsWindow: { state.openMeetingsWindow() }, openArtifact: { state.openArtifact($0, store: store) },
+                          meetingsWindow: { state.openMeetingsWindow() }, openArtifact: { state.openPage($0) },
                           openArchived: { route in
                               // Over the chat on screen, whatever its instance: opening the thread's instance first
                               // dropped the push on iPad (its chat settles a moment later and takes the stack).
@@ -443,6 +437,14 @@ struct MacChats: View {
             UnreadScreen(client: store.client).environment(store)
         case .reminders:
             RemindersScreen(client: store.client, focus: model.openReminder, openThread: { state.open($0) })
+                .environment(store)
+        case .page(let pin):
+            PinnedPage(pin: pin, reply: { text, path in
+                state.replyFromDocument(text, path: path, instance: pin.instance, store: store)
+            }, open: { state.openPage($0) }, close: {
+                // A delete that ends after another row was chosen leaves that one on screen.
+                if state.place.shows(pin) { state.place = .chat }
+            })
                 .environment(store)
         }
     }

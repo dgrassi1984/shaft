@@ -164,9 +164,12 @@ final class MacMenu: ObservableObject {
     static func snapshot(_ state: MacState, hasContacts: Bool = false) -> Snapshot {
         let screen = state.currentScreen
         let content = screen?.chat.content
+        // The thread commands act on the thread on screen: none while Meetings or a pinned page covers the chat (they
+        // moved or pinned the hidden chat's thread).
+        let shown = state.place == .chat ? state.selection : nil
         let selectedThread: String?
-        if case .thread(let id) = state.selection?.ref { selectedThread = id } else { selectedThread = nil }
-        let list = state.selection.flatMap { state.store?.threads($0.instance) }
+        if case .thread(let id) = shown?.ref { selectedThread = id } else { selectedThread = nil }
+        let list = shown.flatMap { state.store?.threads($0.instance) }
         let row = selectedThread.flatMap { id in list?.threads.first { $0.id == id } }
         let moving = state.selection.map { state.store?.moving.contains($0.instance) == true } ?? false
         return Snapshot(chat: state.screen != nil, current: screen != nil, canStop: content?.canStop == true,

@@ -22,9 +22,6 @@ public final class InstancesStore {
     public private(set) var meetings: MeetingCounts?
     /// What the instances wait on the operator for (the Waiting for you row); nil from a server before it.
     public private(set) var waiting: WaitingCounts?
-    /// An artifact or a document to show in its instance's chat (a pinned row's tap): the chat screen of that instance
-    /// takes it.
-    public var artifactRequest: SidebarPin?
     /// Instances with something this device has not seen (§12): the app badge.
     public private(set) var badge = 0
     /// The last failure to load the list; nil once it loads again.
@@ -212,7 +209,6 @@ public final class InstancesStore {
         let id = "\(instance)/\(slug)"
         deletedPins.insert(id)
         pins.removeAll { $0.id == id }
-        if artifactRequest?.id == id { artifactRequest = nil }
         if let updated { adoptPins(updated.shown, documents: updated.sidebarPins != nil) }
     }
 

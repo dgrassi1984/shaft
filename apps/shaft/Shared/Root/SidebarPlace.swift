@@ -1,4 +1,5 @@
 import Foundation
+import SHAFTKit
 
 /// What the main window's detail pane shows. A sidebar row is a destination (HIG, Sidebars and Split views): choosing a
 /// chat, Meetings or Reminders shows it in the same pane, where a sheet or a window of its own used to cover the chat.
@@ -11,6 +12,8 @@ enum SidebarPlace: Hashable {
     case waiting
     case unread
     case calendar
+    /// An artifact or a document over the whole pane, with what its pop out offers (a pinned row, a link in one).
+    case page(SidebarPin)
 }
 
 extension SidebarPlace {
@@ -20,5 +23,28 @@ extension SidebarPlace {
     /// thread or another sidebar row chosen over a contact changed nothing on screen (2026-12-16).
     func keeping(contact open: String?, chosen: Bool) -> String? {
         self == .contacts && !chosen ? open : nil
+    }
+
+    /// Whether the pane shows `pin`: its sidebar row is drawn selected. By the pin's id, as its title and version
+    /// change while it shows.
+    func shows(_ pin: SidebarPin) -> Bool {
+        if case .page(let shown) = self { return shown.id == pin.id }
+        return false
+    }
+
+    /// The artifact or document shown over the pane, if any.
+    var page: SidebarPin? {
+        if case .page(let pin) = self { return pin }
+        return nil
+    }
+}
+
+extension SidebarPin {
+    /// What a link in a shown page opens: an artifact by its comment target (`notes/artifacts/<slug>/`), else a document.
+    static func linked(_ path: String, instance: String) -> SidebarPin {
+        if let slug = ArtifactTarget.slug(of: path) {
+            return SidebarPin(instance: instance, slug: slug, title: slug, version: "")
+        }
+        return SidebarPin(instance: instance, document: path)
     }
 }

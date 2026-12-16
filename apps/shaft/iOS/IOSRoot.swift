@@ -67,8 +67,6 @@ struct ChatsLayout: View {
     /// The iPad's contact conversation pushed over Contacts: here, so leaving Contacts takes it away. Left in Contacts'
     /// own state it stayed over the next destination, Calendar chosen and Morgan still shown (2026-12-15).
     @State private var contactOpen: String?
-    /// A pinned artifact tapped in the switcher: asked for once the switcher has gone, so its sheet can show.
-    @State private var artifactAfterSwitcher: SidebarPin?
     @State private var columns = NavigationSplitViewVisibility.all
     @State private var compactColumn = NavigationSplitViewColumn.detail
     /// The documents, not the operator, put the sidebar away: closing them brings it back.
@@ -113,6 +111,7 @@ struct ChatsLayout: View {
         // one goes, and a collapsed iPad split shows the pane (review 2026-11-30).
         .onChange(of: place) { _, shown in
             contactOpen = shown.keeping(contact: contactOpen, chosen: false)
+            fitColumns()                 // the documents give the sidebar back where no chat shows them
             guard shown != .chat else { return }
             inspectorRestore?.cancel()
             path.removeAll()
@@ -154,14 +153,14 @@ struct ChatsLayout: View {
                 .navigationDestination(isPresented: shows(.contacts)) { contactsScreen() }
                 .navigationDestination(isPresented: shows(.calendar)) { calendarScreen }
                 .navigationDestination(isPresented: shows(.reminders)) { remindersScreen }
+                // A pinned artifact or document, pushed as the destinations are.
+                .navigationDestination(item: Binding(get: { place.page }, set: { if $0 == nil, place.page != nil { place = .chat } })) { pin in
+                    pinnedPage(pin)
+                }
         }
         .environment(\.openConversationSwitcher, { switching = true })
         .environment(\.openReminders, { place = .reminders })
         .sheet(isPresented: $switching, onDismiss: {
-            if let pin = artifactAfterSwitcher {
-                artifactAfterSwitcher = nil
-                store.artifactRequest = pin
-            }
             if let destination = placeAfterSwitcher {
                 placeAfterSwitcher = nil
                 place = destination
@@ -195,8 +194,7 @@ struct ChatsLayout: View {
                     placeAfterSwitcher = .reminders
                     switching = false
                 }, openArtifact: { pin in
-                    artifactAfterSwitcher = pin
-                    showInstance(pin.instance)
+                    placeAfterSwitcher = .page(pin)
                     switching = false
                 }, openArchived: { route in
                     switching = false
@@ -230,10 +228,7 @@ struct ChatsLayout: View {
                           reminders: { show(.reminders) },
                           place: place,
                           recordingSince: recorder.started,
-                          openArtifact: { pin in
-                              showInstance(pin.instance)
-                              store.artifactRequest = pin
-                          }, openArchived: openArchived, sidebarVisible: columns != .detailOnly)
+                          openArtifact: { show(.page($0)) }, openArchived: openArchived, sidebarVisible: columns != .detailOnly)
                 .navigationSplitViewColumnWidth(min: 260, ideal: 340, max: 380)   // threads' titles: 300 cut them at ~15 letters
         } detail: {
             NavigationStack(path: $path) {
@@ -303,7 +298,7 @@ struct ChatsLayout: View {
 
     /// Under 1000 pt, sidebar, chat and documents do not fit together.
     private var documentsTakeSidebar: Bool {
-        shell.screen?.showDocuments == true && shell.collapsesSidebar
+        place == .chat && shell.screen?.showDocuments == true && shell.collapsesSidebar
     }
 
     /// Open documents put the sidebar away where all three do not fit; it comes back when they close or the window has
@@ -341,7 +336,23 @@ struct ChatsLayout: View {
         case .waiting: waitingScreen
         case .unread: unreadScreen
         case .calendar: calendarScreen
+        case .page(let pin): pinnedPage(pin)
         }
+    }
+
+    /// A pinned artifact or document where the chat shows (PinnedPage). A document's Reply quotes the passage in the
+    /// instance's Main, which then shows.
+    private func pinnedPage(_ pin: SidebarPin) -> some View {
+        PinnedPage(pin: pin, reply: { text, path in
+            if let ref = store.addDocumentQuote(text, path: path, instance: pin.instance, visible: nil) {
+                open(ChatSelection(pin.instance, ref))
+            }
+        }, open: { show(.page($0)) }, close: {
+            // A delete that ends after another row was chosen leaves that one on screen.
+            if place.shows(pin) { place = .chat }
+        })
+            .environment(store)
+            .modifier(RecordingInset(recorder: recorder, place: $place))
     }
 
     private func meetingsScreen(_ layout: MeetingsLayout) -> some View {
@@ -472,18 +483,6 @@ struct ChatsLayout: View {
         if place != .chat { place = .chat }
         compactColumn = .detail
         path.append(route)
-    }
-
-    /// The instance's chat for a pinned artifact: the one on screen when it is that instance's and open, else its Main.
-    private func showInstance(_ instance: String) {
-        path.removeAll()
-        // The chat on screen when it is that instance's and still open (a thread that ended reads as earlier)
-        if let shown = selection, shown.instance == instance, !store.resolve(shown).isEarlier {
-            place = .chat                    // from Meetings or Reminders too: the artifact shows in that chat
-            compactColumn = .detail
-        } else {
-            open(ChatSelection(instance))
-        }
     }
 
     /// The chat open last time, else the first instance; a tap's chat wins.

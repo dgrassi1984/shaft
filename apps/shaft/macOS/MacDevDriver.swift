@@ -1015,6 +1015,11 @@ enum MacDevDriver {
             case "waiting": state.place = .waiting          // as the row does, without bringing the window forward
             case "unread": state.place = .unread
             case "contacts": state.place = .contacts
+            case let page where page.hasPrefix("pin:"):
+                // A pinned row's click: `pin:<n>`, the sidebar's nth pin (from 0), over the pane.
+                if let n = Int(page.dropFirst(4)), let pins = state.store?.pins, pins.indices.contains(n) {
+                    state.openPage(pins[n])
+                }
             default: if let chat = state.selection { state.open(chat) }
             }
             log("place \(state.place), contact open \(state.contactOpen ?? "none")")
