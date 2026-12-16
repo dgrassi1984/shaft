@@ -50,6 +50,8 @@ struct MessageTextView: NSViewRepresentable {
     @Environment(\.quoteSource) private var quoteSource
     @Environment(\.documentZoom) private var zoom
     @Environment(ChatScreenModel.self) private var screen: ChatScreenModel?
+    @Environment(DocumentsStore.self) private var docs: DocumentsStore?
+    @Environment(\.openWindow) private var openWindow
 
     func makeNSView(context: Context) -> MessageNSView {
         let view = MessageNSView()
@@ -60,6 +62,8 @@ struct MessageTextView: NSViewRepresentable {
 
     func updateNSView(_ view: MessageNSView, context: Context) {
         context.coordinator.screen = screen
+        context.coordinator.docs = docs
+        context.coordinator.openWindow = openWindow
         context.coordinator.menu = menu
         context.coordinator.quoteSource = quoteSource
         context.coordinator.document = document
@@ -76,12 +80,14 @@ struct MessageTextView: NSViewRepresentable {
         nsView.size(for: proposal, hugging: !markdown, limit: style.measure * zoom)
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(screen: screen) }
+    func makeCoordinator() -> Coordinator { Coordinator(screen: screen, openWindow: openWindow) }
 
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         /// The chat screen and the message's menu, as of the last update.
         var screen: ChatScreenModel?
+        var docs: DocumentsStore?
+        var openWindow: OpenWindowAction
         var menu: MessageMenuContext?
         var quoteSource = ""
         var document: MessageDocument?
@@ -89,7 +95,10 @@ struct MessageTextView: NSViewRepresentable {
         var revealed: DocumentReveal?
         private var shown: (source: String, markdown: Bool, scale: CGFloat, design: NSFontDescriptor.SystemDesign)?
 
-        init(screen: ChatScreenModel?) { self.screen = screen }
+        init(screen: ChatScreenModel?, openWindow: OpenWindowAction) {
+            self.screen = screen
+            self.openWindow = openWindow
+        }
 
         var quoteTitle: String {
             if let document { return document.actions.quoteTitle }
@@ -131,6 +140,12 @@ struct MessageTextView: NSViewRepresentable {
         }
 
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+            follow(link, flags: NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags)
+        }
+
+        /// A click on a link: a document or an artifact opens in the app, in a window of its own when Command is held
+        /// (`LinkClick`); a web link goes on to the system. False only for a link AppKit should open itself.
+        func follow(_ link: Any, flags: NSEvent.ModifierFlags) -> Bool {
             let url = (link as? URL) ?? (link as? String).flatMap { URL(string: $0) }
             guard let url else { return true }
             if let document, let threads = CommentHighlight.threads(in: url) {
@@ -139,8 +154,16 @@ struct MessageTextView: NSViewRepresentable {
             }
             if let path = ChatLink.document(url, instance: document != nil ? document?.instance : screen?.instance,
                                             from: document?.path) {
-                if let document { document.actions.openDocument(path) }
-                else { screen?.openDocument(path) }
+                if let document {
+                    if LinkClick.popsOut(flags), let instance = document.instance {
+                        LinkWindows.open(path, instance: instance, cid: docs?.cid, archived: document.actions.archived,
+                                         using: openWindow)
+                    } else {
+                        document.actions.openDocument(path)
+                    }
+                } else {
+                    screen?.openClickedTarget(path, using: openWindow, flags: flags)
+                }
                 return true
             }
             return !ChatLink.opensOutside(url)
@@ -700,6 +723,36 @@ final class MessageNSTextView: NSTextView {
         guard range.length > 0, NSMaxRange(range) <= (string as NSString).length else { return nil }
         let text = (string as NSString).substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty ? nil : text
+    }
+
+    /// Command-click on a link opens it in a window of its own: NSTextView takes a Command-click for a selection and
+    /// never asks its delegate about the link. A web link held with Command still opens in the browser.
+    override func mouseDown(with event: NSEvent) {
+        if LinkClick.popsOut(event.modifierFlags), let (link, index) = link(at: event),
+           let coordinator = message?.coordinator {
+            // Followed when the button comes up on the same link, as a plain click is: a drag off it opens nothing
+            while let next = window?.nextEvent(matching: [.leftMouseUp, .leftMouseDragged]) {
+                guard next.type == .leftMouseUp else { continue }
+                guard let (upLink, _) = self.link(at: next), (upLink as AnyObject).isEqual(link) else { return }
+                if !coordinator.follow(link, flags: event.modifierFlags) { super.clicked(onLink: link, at: index) }
+                return
+            }
+            return
+        }
+        super.mouseDown(with: event)
+    }
+
+    /// The link under the event's point, and the index of the character it is on; nil off a link or past a line's end.
+    func link(at event: NSEvent) -> (Any, Int)? {
+        guard let window, let storage = textStorage, storage.length > 0 else { return nil }
+        let screen = window.convertPoint(toScreen: event.locationInWindow)
+        let index = characterIndex(for: screen)
+        guard index != NSNotFound, index < storage.length,
+              let link = storage.attribute(.link, at: index, effectiveRange: nil) else { return nil }
+        // characterIndex(for:) gives the nearest character, also for a point beside the text: the click must be on it
+        let rect = firstRect(forCharacterRange: NSRange(location: index, length: 1), actualRange: nil)
+        guard rect.insetBy(dx: -2, dy: -2).contains(screen) else { return nil }
+        return (link, index)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {

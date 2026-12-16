@@ -290,6 +290,7 @@ targets:
     platform: macOS
     sources:
       - path: macOSTests
+      - path: macOS/LinkClick.swift
       - path: macOS/MacTextViews.swift
       - path: Shared/Platform/TextViews.swift
       - path: Shared/Attachments/ItemImport.swift

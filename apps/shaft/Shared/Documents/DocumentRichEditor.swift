@@ -66,6 +66,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     /// A link clicked in the page while it is read, not edited, with its address as written in the document (`href`,
     /// never resolved against the bundled page): another document or an artifact opens in the app (`ChatLink`).
     var onLink: ((String) -> Void)?
+    #if os(macOS)
+    var onCommandLink: ((String) -> Void)?
+    #endif
 
     fileprivate weak var webView: WKWebView?
     private var markdown: String
@@ -186,6 +189,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         let id = body["id"] as? String
         let action = body["action"] as? String
         let href = body["href"] as? String
+        #if os(macOS)
+        let command = body["command"] as? Bool == true
+        #endif
         let anchor = body["anchor"] as? [String: Any]
         let selected = anchor.flatMap { a -> (String, String, String)? in
             guard let exact = a["exact"] as? String, !exact.isEmpty else { return nil }
@@ -206,7 +212,16 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
             let end = PageSelection.end(rect, zoom: message.webView?.pageZoom ?? 1)
             switch type {
             case "ready": pageReady()
-            case "link": if let href { onLink?(href) }
+            case "link":
+                if let href {
+                    #if os(macOS)
+                    if command, let onCommandLink {
+                        onCommandLink(href)
+                        return
+                    }
+                    #endif
+                    onLink?(href)
+                }
             case "loaded":
                 loaded = true
                 lossless = flag
@@ -286,6 +301,12 @@ struct DocumentRichEditorView: PlatformViewRepresentable {
     /// (`notes/docs/a.md`, `../b.md`, `/i/<instance>/artifacts?a=…`) would resolve inside the app bundle and open
     /// nothing. Web, mail and phone links stay with the navigation guard; a link in text being edited only places the
     /// caret.
+    #if os(macOS)
+    private static let linkModifiers = ", command: event.metaKey"
+    #else
+    private static let linkModifiers = ""
+    #endif
+
     private static let links = """
     document.addEventListener('click', event => {
       const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
@@ -294,7 +315,7 @@ struct DocumentRichEditorView: PlatformViewRepresentable {
       if (/^(https?|mailto|tel):/i.test(href) || href.startsWith('#')) return;
       event.preventDefault();
       event.stopPropagation();
-      window.webkit.messageHandlers.shaftEditor.postMessage({ type: 'link', href });
+      window.webkit.messageHandlers.shaftEditor.postMessage({ type: 'link', href\(linkModifiers) });
     }, true);
     """
 
@@ -386,6 +407,9 @@ struct DocumentSurface: View {
     /// Another document or an artifact a link in the page names (`ChatLink.document`).
     var openDocument: (String) -> Void = { _ in }
     @Environment(DocumentsStore.self) private var docs
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
     @AppStorage(DocumentZoom.storageKey) private var zoom = 1.0
     @State private var sha: String
     @State private var busy = false
@@ -454,14 +478,20 @@ struct DocumentSurface: View {
                 bridge.onShortcutSave = { if mode == .edit { save(over: sha) } }
                 bridge.onThreads = opened
                 bridge.onDecide = { id, accept in decide(id, accept: accept) }
-                bridge.onLink = { [path, instance = docs.instance] href in
-                    if let url = URL(string: href)
-                        ?? href.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed).flatMap(URL.init(string:)),
-                       let target = ChatLink.document(url, instance: instance, from: path) {
-                        openDocument(target)
+                bridge.onLink = { href in
+                    if let target = linkTarget(href) { openDocument(target) }
+                }
+            }
+            #if os(macOS)
+            .onChange(of: archived, initial: true) { _, archived in
+                bridge.onCommandLink = { href in
+                    if let target = linkTarget(href) {
+                        LinkWindows.open(target, instance: docs.instance, cid: docs.cid, archived: archived,
+                                         using: openWindow)
                     }
                 }
             }
+            #endif
             .confirmationDialog("Drop your changes to \(path)?", isPresented: Binding(
                 get: { leaving != nil }, set: { if !$0 { leaving = nil } }), titleVisibility: .visible) {
                 Button("Discard changes", role: .destructive) {
@@ -480,6 +510,13 @@ struct DocumentSurface: View {
                                    }
                                })
             }
+    }
+
+    /// What a link in the page opens in the app (`ChatLink.document`), resolved against this document.
+    private func linkTarget(_ href: String) -> String? {
+        let url = URL(string: href)
+            ?? href.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed).flatMap(URL.init(string:))
+        return url.flatMap { ChatLink.document($0, instance: docs.instance, from: path) }
     }
 
     /// A comment on the text selected in the editor, anchored where it starts in the rendered text.

@@ -1,0 +1,19 @@
+# A plain click on a document link in a message opens the documents; a Command-click opens the document, and then an
+# artifact, in windows of their own (the panel stays shut). Runs behind other apps' windows. Needs, in the fixture's
+# tundra, an artifact `chart` (notes/artifacts/chart/index.html), a document summary.md, and an answer in Main linking
+# both (`act rich tundra 2`, then link `[the chart](notes/artifacts/chart/)` in its text).
+wait 5
+open tundra
+wait 4
+linkclick summary
+wait 3
+state
+docs
+wait 2
+cmdlinkclick summary
+wait 4
+cmdlinkclick the chart
+wait 5
+windows
+state
+quit
