@@ -87,9 +87,6 @@ class Messages(MailboxCase):
     def message_action(self, row, action, body=None, **options):
         return self.request_json(f"{self.route}/{row['id']}/{action}", body or {}, **options)
 
-    def send(self, text, key="key", **options):
-        return self.request_json(f"/{self.ident}/send", {"text": text, "key": key}, **options)
-
     def write(self, text, **options):
         """What the instance's contact_send does."""
         return inst.send("example", "Example contact", text, **options)
@@ -136,6 +133,9 @@ class Messages(MailboxCase):
 
     def test_instance_message_passes_the_check_and_leaves(self):
         self.connected()
+        self.assertEqual(self.state()["person"], "Example contact")          # defaults to the contact's name
+        self.request_json(f"/{self.ident}/edit", {"person": "Example person"})
+        self.assertIn("Example person's side", inst.listing("example"))
         self.request_json(f"/{self.ident}/edit", {"never": "family matters"})
         said = self.write("Could you send me the latest business plan?", talk="c-123")
         self.assertIn("on its way", said)
@@ -337,8 +337,8 @@ class Messages(MailboxCase):
         self.assertEqual(self.rows(), [])
         self.background()
         self.assertEqual([r["state"] for r in self.rows()], ["delivered"])
-        self.send("Only one", "one")
-        self.send("Only one", "one")
+        self.write("Only one")
+        self.assertEqual(self.request(f"/{self.ident}/send", {"text": "By hand", "key": "k"}, status=404).status, 404)
         queue = ContactsLink._queue_text
 
         def interrupt(link, *args, **kwargs):
@@ -370,7 +370,7 @@ class Messages(MailboxCase):
 
     def test_sealing_holds_no_operator_lock(self):
         self.connected()
-        self.send("Unit test")
+        self.write("Unit test")
         seal, seen = ContactsLink._queue_text, []
 
         def watched(link, *args, **kwargs):
@@ -388,8 +388,8 @@ class Messages(MailboxCase):
 
     def test_signed_gap_ages_to_unconfirmed_and_late_receipt_closes_it(self):
         self.connected()
-        self.send("Awaiting the other server")
-        self.send("Another text", "second")
+        self.write("Awaiting the other server")
+        self.write("Another text")
         self.background()
         self.assertEqual([r["state"] for r in self.rows()], ["sent", "sent"])
         slot = self.mailbox.channels[self.channel]["slots"]["b"]

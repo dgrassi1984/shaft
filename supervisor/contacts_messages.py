@@ -198,21 +198,6 @@ def action(ident, act, body, mid=None):
     with contacts._store() as data, _db() as db:
         contact = contacts._contact(data, ident)
         day = _day(db, now, save=True)
-        if act == "send":
-            text = contacts._text(body.get("text"), "The message", 4000, 1)
-            key = contacts._text(body.get("key"), "The send key", 64, 1)
-            target = body.get("reply_to")
-            prior = db.execute("SELECT text, reply_to FROM messages WHERE contact=? AND send_key=?",
-                               (ident, key)).fetchone()
-            if prior:
-                if (prior["text"], prior["reply_to"]) != (text, target):
-                    raise Conflict("changed", "This send key already names a different message.")
-                return
-            if target is not None and _get(db, ident, target)["sender"] != "them":
-                raise contacts.Refused("Choose an incoming message to reply to.")
-            row = _insert(db, ident, now, day, "operator", text, "waiting", reply_to=target, send_key=key)
-            _queue(db, data, contact, row, text, day)
-            return
         row = _get(db, ident, mid)
         if act == "approve":
             if row["level"] is None or row["text"] != body.get("text"):

@@ -237,7 +237,7 @@ Do not copy them into `.env` as operator settings.
 |---|---|---|
 | `SHAFT_CONTACTS_MODEL` | First model in `SHAFT_JUDGE_MODELS` | The tool-free Claude, OpenRouter or Codex model for the outgoing check. An empty value follows the judges' pool. |
 | `SHAFT_CONTACTS_PER_DAY` | 20 | Messages per contact in each direction per server-local day. Beyond the limit, the server holds incoming messages and refuses outgoing messages. |
-| `SHAFT_CONTACTS_AUTO_RUN` | 10 | Consecutive automatic sends per contact before an instance message waits for the operator. An operator send or approval resets the count. |
+| `SHAFT_CONTACTS_AUTO_RUN` | 10 | Consecutive automatic sends per contact before an instance message waits for the operator. An operator approval resets the count. |
 | `SHAFT_CONTACTS_DAILY_USD` | 1 | Daily dollar cap for outgoing checks across all contacts. The supervisor checks it before starting a check. An in-progress check can exceed it. |
 
 A zero dollar cap disables model checks and holds messages for the operator. In `approve`, instance messages wait

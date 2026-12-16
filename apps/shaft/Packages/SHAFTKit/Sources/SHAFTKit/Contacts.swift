@@ -16,6 +16,7 @@ public struct ContactsResponse: Codable, Sendable {
 public struct Contact: Codable, Identifiable, Sendable {
     public let id: String
     public let name: String
+    public let person: String
     public let instance: String
     public let topics: [ContactTopic]
     public let side: String
@@ -32,7 +33,7 @@ public struct Contact: Codable, Identifiable, Sendable {
     public let never: String
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, instance, topics, side, state, code, invite, expiresAt, mailbox, reason, createdAt
+        case id, name, person, instance, topics, side, state, code, invite, expiresAt, mailbox, reason, createdAt
         case level, waiting, lastAt, never
     }
 
@@ -40,6 +41,7 @@ public struct Contact: Codable, Identifiable, Sendable {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         id = try fields.decode(String.self, forKey: .id)
         name = try fields.decode(String.self, forKey: .name)
+        person = try fields.decodeIfPresent(String.self, forKey: .person) ?? name
         instance = try fields.decode(String.self, forKey: .instance)
         topics = try fields.decode([ContactTopic].self, forKey: .topics)
         side = try fields.decode(String.self, forKey: .side)
@@ -119,8 +121,14 @@ extension APIClient {
 
     public func inviteContact(name: String, instance: String, topics: [ContactTopicInput]? = nil, from: String?)
         async throws -> ContactsResponse {
+        try await inviteContact(name: name, instance: instance, topics: topics, from: from, person: nil)
+    }
+
+    public func inviteContact(name: String, instance: String, topics: [ContactTopicInput]? = nil, from: String?,
+                              person: String?) async throws -> ContactsResponse {
         try await post("/app/v1/contacts/invite",
-                       json: ContactInvitationBody(name: name, instance: instance, topics: topics, from: from))
+                       json: ContactInvitationBody(name: name, instance: instance, topics: topics, from: from,
+                                                   person: person))
     }
 
     public func openContactInvitation(_ link: ContactInvitationLink) async throws -> ContactsResponse {
@@ -129,8 +137,14 @@ extension APIClient {
 
     public func acceptContact(_ link: ContactInvitationLink, name: String, instance: String,
                               topics: [ContactTopicInput]? = nil) async throws -> ContactsResponse {
+        try await acceptContact(link, name: name, instance: instance, topics: topics, person: nil)
+    }
+
+    public func acceptContact(_ link: ContactInvitationLink, name: String, instance: String,
+                              topics: [ContactTopicInput]? = nil, person: String?) async throws -> ContactsResponse {
         try await post("/app/v1/contacts/accept",
-                       json: ContactInvitationBody(name: name, instance: instance, topics: topics, link: link.text))
+                       json: ContactInvitationBody(name: name, instance: instance, topics: topics, link: link.text,
+                                                   person: person))
     }
 
     public func stopContacts(_ stopped: Bool) async throws -> ContactsResponse {
@@ -142,7 +156,14 @@ extension APIClient {
     }
 
     public func editContact(_ id: String, name: String, instance: String) async throws -> ContactsResponse {
-        try await post("/app/v1/contacts/\(id)/edit", json: ["name": name, "instance": instance])
+        try await editContact(id, name: name, instance: instance, person: nil)
+    }
+
+    public func editContact(_ id: String, name: String, instance: String, person: String?)
+        async throws -> ContactsResponse {
+        var body = ["name": name, "instance": instance]
+        body["person"] = person
+        return try await post("/app/v1/contacts/\(id)/edit", json: body)
     }
 
     public func editContact(_ id: String, never: String) async throws -> ContactsResponse {
@@ -202,4 +223,5 @@ private struct ContactInvitationBody: Encodable {
     let topics: [ContactTopicInput]?
     var from: String?
     var link: String?
+    var person: String?
 }

@@ -97,14 +97,6 @@ struct ContactsSettingsPane: View {
                         Text("A contact connects your instance to another person's instance on their own Mac.")
                             .foregroundStyle(Color.textSecondary)
                     }
-                    ForEach(response.contacts) { contact in
-                        Button {
-                            show(.contact(contact.id))
-                        } label: {
-                            ContactRow(contact: contact, showsChevron: true)
-                        }
-                        .rowTextButton()
-                    }
                 } else if store.loadError == nil {
                     ProgressView("Checking server…")
                 }
@@ -119,6 +111,22 @@ struct ContactsSettingsPane: View {
                 if store.response == nil { Text("Contacts") }
             }
             .listRowBackground(Color.elevated)
+
+            ForEach(ContactPersonGroup.grouping(store.response?.contacts ?? [])) { group in
+                Section {
+                    ForEach(group.contacts) { contact in
+                        Button {
+                            show(.contact(contact.id))
+                        } label: {
+                            ContactRow(contact: contact, showsChevron: true)
+                        }
+                        .rowTextButton()
+                    }
+                } header: {
+                    Text(verbatim: group.person)
+                }
+                .listRowBackground(Color.elevated)
+            }
 
             Section {
                 Button("Invite…") { show(.invite) }

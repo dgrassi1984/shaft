@@ -565,7 +565,7 @@ private final class DemoState: @unchecked Sendable {
                 let sharedAt = DemoData.stamp(now.addingTimeInterval(-86_400))
                 let familyNote = "Dinner is on Sunday at six."
                 let business: [String: Any] = [
-                    "id": "demo-active", "name": "Morgan", "instance": "tundra",
+                    "id": "demo-active", "name": "Atlas", "person": "Morgan", "instance": "tundra",
                     "state": "active", "side": "invited", "mailbox": mailbox, "created_at": created,
                     "level": "approve", "never": "Private notes", "waiting": 1, "last_at": created,
                     "topics": [["id": "business", "name": "Business plan", "note": "", "on": true, "documents": [
@@ -573,7 +573,7 @@ private final class DemoState: @unchecked Sendable {
                     ]]],
                 ]
                 let family: [String: Any] = [
-                    "id": "demo-family", "name": "Jamie", "instance": "wisp",
+                    "id": "demo-family", "name": "Juniper", "person": "Jamie", "instance": "wisp",
                     "state": "active", "side": "accepted", "mailbox": mailbox, "created_at": created,
                     "level": "free", "never": "", "waiting": 0,
                     "topics": [["id": "family", "name": "Family", "note": familyNote, "on": true, "documents": []]],

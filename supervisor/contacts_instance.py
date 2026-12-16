@@ -82,7 +82,8 @@ def listing(name):
         if state not in ("active", "blocked"):
             continue
         waiting = summaries.get(contact["id"], {}).get("waiting", 0)
-        out.append(f"## {contact['name']} (id {contact['id']}) — {state}"
+        person = contact.get("person") or contact["name"]
+        out.append(f"## {contact['name']} (id {contact['id']}) — {person}'s side — {state}"
                    + (" — Contacts are stopped by the operator" if data.get("stopped") else "")
                    + f"\nMessages: {'each waits for the operator' if contact.get('level') == 'approve' else 'leave once the outgoing check passes'}"
                    + (f"; {waiting} waiting for the operator" if waiting else "")

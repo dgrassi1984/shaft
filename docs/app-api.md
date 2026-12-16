@@ -2807,7 +2807,7 @@ ETagged. It answers from the local store and never waits for the mailbox.
 ```json
 {"ready": true, "setting_up": false, "problem": null, "can_invite": true, "mailbox": "https://mailbox.example",
  "stopped": false, "contacts": [{
-   "id": "c1f0a2b3c4d5e6f7", "name": "Example", "instance": "example", "level": "free", "never": "", "waiting": 0, "last_at": null,
+   "id": "c1f0a2b3c4d5e6f7", "name": "Example", "instance": "example", "level": "free", "never": "", "person": "Example", "waiting": 0, "last_at": null,
    "topics": [{"id": "3f1c9a2b", "name": "Business plan", "note": "We launch in spring.", "on": true, "documents": [
      {"path": "plans/business-plan.md", "state": "current", "shared_at": "2026-12-10T10:00:00+01:00", "follow": false}]}],
    "side": "invited", "state": "compare", "code": "482913", "invite": null, "expires_at": "2026-12-11T10:00:00+01:00",
@@ -2840,12 +2840,12 @@ with a sentence to show; a mailbox that cannot be reached is `502 mailbox`.
 | Request | Body | Does |
 |---|---|---|
 | `setup` | none | installs the library in the background |
-| `invite` | `{name, instance, topics?, from?}` | makes a link valid for 23 hours and 50 minutes to allow for clock skew. `from` (at most 60 characters) is how the link introduces this operator |
+| `invite` | `{name, person?, instance, topics?, from?}` | makes a link valid for 23 hours and 50 minutes to allow for clock skew. `from` (at most 60 characters) is how the link introduces this operator |
 | `open` | `{link}` | reads a link without using it and adds `invitation: {from, mailbox}`. The server cleans `from` for display. It is an unverified name supplied by the link. |
-| `accept` | `{link, name, instance, topics?}` | uses the link |
+| `accept` | `{link, name, person?, instance, topics?}` | uses the link. `person` (at most 60 characters, default `name`) is the person behind the other side: the apps group that person's pairings under it |
 | `stop` | `{stopped}` | holds or releases every contact |
 | `<id>/confirm` | `{same}` | the operator compared the code: true confirms, false ends the contact on both sides |
-| `<id>/edit` | `{name?, instance?, level?, never?}` | changing the instance removes all documents and their shared copies and switches off each topic that had documents |
+| `<id>/edit` | `{name?, person?, instance?, level?, never?}` | changing the instance removes all documents and their shared copies and switches off each topic that had documents |
 | `<id>/block`, `<id>/unblock` | none | only an active contact can be blocked |
 | `<id>/remove` | none | ends the channel on the mailbox and forgets the contact; an unreachable mailbox is retried in the background |
 | `<id>/reinvite` | `{from?}` | invites an ended contact again with the same name, instance, level, `never` text and topics, including shared copies and topic switches. `from` is at most 60 characters and defaults to the old introduction. Returns the new contact row and removes the old contact after the invitation exists. |
@@ -2925,7 +2925,7 @@ shown as **Sending** that is already in the outbox cannot be recalled.
 
 The default daily limit is 20 messages per contact in each direction. Excess incoming messages are held. At the
 outgoing limit, the server refuses an instance send before running the check. After 10 consecutive automatic sends,
-further instance messages wait for an operator send or approval. The check has its own daily budget across contacts.
+further instance messages wait until the operator approves one. The check has its own daily budget across contacts.
 See [Contacts limits](configuration.md#contacts).
 
 The contact row includes `level`, `never`, `waiting` (messages that need the operator) and `last_at` (or null).
@@ -2950,13 +2950,12 @@ page back. A message:
 
 | Request | Body | Does |
 |---|---|---|
-| `send` | `{text, reply_to?, key}` | the operator's own text, at most 4,000 characters. `key` (up to 64 characters, chosen by the app) makes a repeat harmless |
 | `messages/<mid>/approve` | `{text}` | queues the waiting message. `text` must match the stored text exactly or the server returns `409 changed`. The daily limit still applies. |
 | `messages/<mid>/reject` | none | rejects a waiting message |
 | `messages/<mid>/dismiss` | none | nothing more to do with an incoming message |
 
-A text that holds one of the server's secrets, or something shaped like a key, is refused before it is sent: `409 secret`,
-with `cleaned`, the text without it, for the operator to look at and send.
+The operator does not write to a contact: the instances talk, and the operator asks his own instance. He reads the
+conversation and decides on the messages that wait for him.
 Answers are the `GET` object of the messages.
 
 When push notifications are available, a message flagged for the operator sends a push with the contact's name

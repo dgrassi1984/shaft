@@ -25,8 +25,19 @@ struct ContactAvatar: View {
     }
 }
 
-/// One contact in a list: initials, the name and, on a second line, the instance and what is going on, with the
-/// last message's time and the count of messages waiting for the operator on the right.
+struct ContactPersonGroup: Identifiable {
+    let person: String
+    let contacts: [Contact]
+    var id: String { person }
+
+    static func grouping(_ contacts: [Contact]) -> [Self] {
+        Dictionary(grouping: contacts, by: \.person)
+            .map { Self(person: $0.key, contacts: $0.value) }
+            .sorted { $0.person.localizedStandardCompare($1.person) == .orderedAscending }
+    }
+}
+
+/// One instance-to-instance chat with its status, last message time and waiting count.
 struct ContactRow: View {
     let contact: Contact
     var showsChevron = false
@@ -36,7 +47,7 @@ struct ContactRow: View {
             ContactAvatar(name: contact.name, state: contact.state)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
-                    Text(verbatim: contact.name)
+                    Text(verbatim: contact.conversationTitle)
                         .font(.body.weight(.semibold))
                         .foregroundStyle(contact.state == .ended ? Color.textSecondary : Color.textPrimary)
                         .lineLimit(1)
@@ -48,16 +59,10 @@ struct ContactRow: View {
                             .foregroundStyle(Color.textSecondary)
                     }
                 }
-                HStack(alignment: .firstTextBaseline, spacing: Design.Space.s4) {
-                    Text(verbatim: contact.instance)
-                    Text(verbatim: "·").accessibilityHidden(true)
-                    Text(contact.statusLine)
-                        .foregroundStyle(contact.statusTint)
-                        .lineLimit(1)
-                }
-                .font(.subheadline)
-                .foregroundStyle(Color.textSecondary)
-                .lineLimit(1)
+                Text(contact.statusLine)
+                    .font(.subheadline)
+                    .foregroundStyle(contact.statusTint)
+                    .lineLimit(1)
             }
             if let waiting = contact.waiting, waiting > 0 {
                 Text("\(waiting)")
@@ -87,7 +92,10 @@ struct ContactRow: View {
 }
 
 extension Contact {
-    /// What the row says after the instance: the topics of a connection, else where the pairing stands or why it ended.
+    var displayInstance: String { instance.prefix(1).uppercased() + instance.dropFirst() }
+    var conversationTitle: String { "\(displayInstance) ↔ \(name)" }
+
+    /// The row status shows the topics of a connection, else where the pairing stands or why it ended.
     var statusLine: LocalizedStringKey {
         switch state {
         case .active:

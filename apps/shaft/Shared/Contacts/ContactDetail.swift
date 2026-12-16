@@ -95,13 +95,14 @@ struct ContactDetail: View {
                     Task {
                         if let answer = await store.apply({
                             try await $0.editContact(contact.id, name: fields.trimmedName,
-                                                     instance: fields.instance)
+                                                     instance: fields.instance, person: fields.resolvedPerson)
                         }), let updated = answer.contact ?? answer.contacts.first(where: { $0.id == contact.id }) {
                             fields = ContactFields(updated)
                         }
                     }
                 }
-                .disabled(!fields.isValid || fields.trimmedName == contact.name && fields.instance == contact.instance)
+                .disabled(!fields.isValid || (fields.trimmedName == contact.name && fields.resolvedPerson == contact.person
+                                              && fields.instance == contact.instance))
                 if contact.state == .active {
                     Button("Block…", role: .destructive) { confirmation = .block }
                 } else if contact.state == .blocked {

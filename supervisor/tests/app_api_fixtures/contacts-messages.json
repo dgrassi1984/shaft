@@ -2,6 +2,7 @@
   "contact": {
     "level": "approve",
     "never": "",
+    "person": "Example contact",
     "waiting": 4,
     "last_at": "2026-12-10T10:00:14+01:00",
     "id": "0000000000000001",
