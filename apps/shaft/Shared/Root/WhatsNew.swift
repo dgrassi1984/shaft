@@ -112,6 +112,7 @@ struct WhatsNewSheet: View {
                     if releases.isEmpty {
                         ContentUnavailableView("No release notes yet", systemImage: "sparkles",
                                                description: Text("The server has no tagged releases to describe."))
+                            .frame(maxWidth: .infinity)
                     }
                     ForEach(Array(releases.enumerated()), id: \.element.id) { index, release in
                         if index > 0 { Divider().overlay(Color.hairline).padding(.vertical, Design.Space.s20) }

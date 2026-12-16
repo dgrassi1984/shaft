@@ -277,11 +277,13 @@ private struct CalendarAgendaScreen: View {
         }
         if listing.accounts == 0 {
             CalendarNoAccountView { access = true }
+                .frame(maxWidth: .infinity)
         }
         let days = window.days(in: listing)
         if days.isEmpty && listing.accounts > 0 {
             ContentUnavailableView("No Events", systemImage: "calendar",
                                    description: Text("This two-week window has no events."))
+                .frame(maxWidth: .infinity)
         }
         ForEach(days) { day in
             Section {

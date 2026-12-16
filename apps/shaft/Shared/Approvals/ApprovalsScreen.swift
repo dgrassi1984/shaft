@@ -52,6 +52,7 @@ struct ApprovalsScreen: View {
                     } else if store.loaded && store.approvals.isEmpty {
                         ContentUnavailableView("No Approvals", systemImage: "checkmark.seal",
                                                description: Text("Calendar changes that need your approval appear here."))
+                            .frame(maxWidth: .infinity)
                     }
                     ForEach(store.pending) { card($0, store: store) }
                     if !store.recent.isEmpty {

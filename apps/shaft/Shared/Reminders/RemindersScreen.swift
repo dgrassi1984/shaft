@@ -104,7 +104,9 @@ private struct RemindersList: View {
                             .padding(Design.Space.s12)
                             .background(Color.warning.opacity(0.10), in: RoundedRectangle(cornerRadius: Design.Radius.card))
                     }
-                    if store.loaded && store.reminders.isEmpty { emptyState }
+                    if store.loaded && store.reminders.isEmpty {
+                        emptyState.frame(maxWidth: .infinity)
+                    }
                     section("Due", store.due, tint: .danger)
                     section("Upcoming", store.upcoming, tint: .textPrimary)
                     section("No Date", store.undated, tint: .textPrimary)

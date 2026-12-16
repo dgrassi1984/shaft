@@ -113,6 +113,7 @@ struct ContactConversation: View {
                 }
                 if store.answer != nil, messages.isEmpty {
                     Text("No messages yet.").foregroundStyle(Color.textSecondary)
+                        .frame(maxWidth: .infinity)
                 }
                 if store.hasEarlier {
                     Button("Load Earlier Messages") { Task { await store.refresh(earlier: true) } }

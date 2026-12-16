@@ -79,8 +79,10 @@ struct UnreadScreen: View {
                 if !store.loaded && store.error == nil {
                     ProgressView().frame(maxWidth: .infinity)
                 } else if store.loaded && store.conversations.isEmpty {
+                    // The leading stack would otherwise place the empty state on the left.
                     ContentUnavailableView("All Caught Up", systemImage: "checkmark.circle",
                                            description: Text("Replies you have not read yet, from every instance and thread, appear here."))
+                        .frame(maxWidth: .infinity)
                 }
                 ForEach(store.conversations) { conversation in
                     UnreadConversationCard(conversation: conversation,
