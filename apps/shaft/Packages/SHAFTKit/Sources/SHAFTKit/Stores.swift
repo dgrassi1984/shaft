@@ -511,6 +511,18 @@ public final class InstancesStore {
         }
     }
 
+    /// Keep a server-created thread (e.g. a dedicated artifact thread) open until the thread list refresh includes it.
+    public func adoptThread(_ name: String, _ ref: ChatRef) {
+        guard case .thread(let id) = ref, threadsState(name) != .unsupported else { return }
+        if case .loaded(let answer) = threadsState(name), answer.threads.contains(where: { $0.id == id }) {
+            threadsMoved(name)
+            return
+        }
+        createdThreads[name, default: []].insert(id)
+        threadsGeneration[name, default: 0] += 1
+        Task { await refreshThreads(name) }
+    }
+
     /// Historical untargeted data is adopted once. New writes always have an explicit destination.
     private func migrateHistoricalCurrent(_ name: String, answer: ThreadsResponse) {
         guard !migrated.contains(name) else { return }

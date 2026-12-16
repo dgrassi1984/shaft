@@ -381,7 +381,9 @@
             result.textContent = `The earlier version was ${body.has("send") ? "sent" : "saved"}. Your later text is still here.`;
           } else close();
         }
-        api.refreshDocs();
+        // a sent artifact comment went to the artifact's own thread: the page goes there (web.js commentSaved)
+        if (api.commentSaved) api.commentSaved(r, view.dataset.doc);
+        else api.refreshDocs();
       } catch (e) {
         result.textContent = `No answer: ${e.message}. Submit again to retry safely.`;
       } finally {

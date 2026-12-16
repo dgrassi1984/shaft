@@ -257,6 +257,8 @@ public struct ThreadRow: Codable, Sendable, Equatable, Identifiable {
     public var movable: Bool? = nil
     /// `"topic"`, `"meeting"` or `"reminder"`: the group it is listed in (ThreadGroups); nil from a server before kinds.
     public var kindName: String? = nil
+    /// The artifact slug of a dedicated artifact thread; nil otherwise or from an older server.
+    public var artifact: String? = nil
 
     public init(id: String, title: String, created: Date, last: Date?, line: String, state: String, waiting: String?,
                 unread: Bool) {
@@ -290,6 +292,7 @@ public struct ThreadRow: Codable, Sendable, Equatable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, title, created, last, line, state, waiting, unread, failed, empty, pinned, updated, event, movable
         case kindName = "kind"
+        case artifact
     }
 
     /// `last` and `waiting` are null-able; a server that leaves them out means null too.
@@ -310,6 +313,7 @@ public struct ThreadRow: Codable, Sendable, Equatable, Identifiable {
         event = try container.decodeIfPresent(ThreadEvent.self, forKey: .event)
         movable = try container.decodeIfPresent(Bool.self, forKey: .movable)
         kindName = try container.decodeIfPresent(String.self, forKey: .kindName)
+        artifact = try container.decodeIfPresent(String.self, forKey: .artifact)
     }
 }
 
@@ -1515,6 +1519,9 @@ public struct DocSaveResponse: Codable, Sendable, Equatable {
 public struct CommentResponse: Codable, Sendable, Equatable {
     public var said: String
     public var thread: String
+    /// The conversation the comment was sent to (`"from"` for Main, otherwise a thread id); nil when kept unsent or
+    /// from an older server.
+    public var chat: String? = nil
 }
 
 // MARK: - Push (§11)

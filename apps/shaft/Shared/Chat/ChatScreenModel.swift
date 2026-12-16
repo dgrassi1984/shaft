@@ -162,6 +162,9 @@ final class ChatScreenModel {
     /// screen went (it holds the view's navigation, and an end that came back late must not take the operator from the
     /// chat they chose meanwhile).
     var leaveEnded: (() -> Void)?
+    /// Open another conversation of this instance (e.g. following an artifact comment to its thread). Nil once the
+    /// screen leaves so a late reply cannot move away from another chat.
+    var openConversation: ((ChatRef) -> Void)?
 
     /// Close thread, from the chat's menu or the Mac's: it asks first, unless the operator turned that off.
     func askToEnd() {

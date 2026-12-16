@@ -3,6 +3,19 @@ import Observation
 
 @MainActor @Observable
 public final class ArtifactsStore: CommentWriting {
+    /// Where the server routed a sent artifact comment when it differs from the chat the panel is in.
+    public struct FollowChat: Equatable, Sendable {
+        public let chat: String
+        public let slug: String
+
+        public var ref: ChatRef { ChatRef(cid: chat) ?? .from }
+
+        public init(chat: String, slug: String) {
+            self.chat = chat
+            self.slug = slug
+        }
+    }
+
     public private(set) var list: ArtifactsList?
     public private(set) var open: ArtifactPage?
     public private(set) var deckState: DeckState?
@@ -11,6 +24,9 @@ public final class ArtifactsStore: CommentWriting {
     /// Why what shows may be out of date: a refresh that failed, or the open artifact gone from the list. Never
     /// silent: the open page stays, with this above it.
     public private(set) var stale: String?
+    /// Set when a sent comment routed to a different conversation than `cid`, so the UI can open that thread with this
+    /// artifact beside it. Cleared by the UI once handled.
+    public var followChat: FollowChat?
 
     private let client: APIClient
     public let instance: String
@@ -315,48 +331,53 @@ public final class ArtifactsStore: CommentWriting {
     public func comment(anchor: CommentAnchor?, text: String, send: CommentDelivery,
                         pid: String = APIClient.newPid()) async -> Bool {
         guard let page = open else { return false }
-        return await write { [self] in
-            _ = try await client.comment(instance, pid: pid, doc: page.target, anchor: anchor, sha: page.version,
-                                         text: text, send: send.rawValue, cid: cid)
+        return await write(slug: page.slug) { [self] in
+            try await client.comment(instance, pid: pid, doc: page.target, anchor: anchor, sha: page.version,
+                                     text: text, send: send.rawValue, cid: cid)
         }
     }
 
     @discardableResult
     public func reply(thread: String, text: String, send: CommentDelivery,
                       pid: String = APIClient.newPid()) async -> Bool {
-        await write { [self] in
-            _ = try await client.reply(instance, pid: pid, thread: thread, text: text, send: send.rawValue, cid: cid)
+        let slug = open?.slug ?? requestedSlug
+        return await write(slug: slug) { [self] in
+            try await client.reply(instance, pid: pid, thread: thread, text: text, send: send.rawValue, cid: cid)
         }
     }
 
     @discardableResult
     public func edit(pid: String, text: String) async -> Bool {
-        await write { [self] in _ = try await client.editComment(instance, pid: pid, text: text) }
+        await write { [self] in try await client.editComment(instance, pid: pid, text: text) }
     }
 
     @discardableResult
     public func deletePost(pid: String) async -> Bool {
-        await write { [self] in _ = try await client.deleteComment(instance, pid: pid) }
+        await write { [self] in try await client.deleteComment(instance, pid: pid) }
     }
 
     @discardableResult
     public func sendPost(pid: String, when: CommentDelivery) async -> Bool {
-        await write { [self] in _ = try await client.sendComment(instance, pid: pid, when: when.rawValue, cid: cid) }
+        let slug = open?.slug ?? requestedSlug
+        return await write(slug: slug) { [self] in
+            try await client.sendComment(instance, pid: pid, when: when.rawValue, cid: cid)
+        }
     }
 
     @discardableResult
     public func setState(thread: String, resolved: Bool) async -> Bool {
         await write { [self] in
-            _ = try await client.setThreadState(instance, thread: thread, state: resolved ? "resolved" : "open")
+            try await client.setThreadState(instance, thread: thread, state: resolved ? "resolved" : "open")
         }
     }
 
     /// A comment write, then the open page (its threads) and the list (its count) read again. A failed write says
     /// why in `error` and leaves the page as it is.
-    private func write(_ action: @escaping @MainActor () async throws -> Void) async -> Bool {
+    private func write(slug: String? = nil, _ action: @escaping @MainActor () async throws -> CommentResponse) async -> Bool {
         let turn = generation
+        let response: CommentResponse
         do {
-            try await action()
+            response = try await action()
         } catch {
             if turn == generation, let apiError = APIError.from(error) { self.error = apiError }
             return false
@@ -366,6 +387,10 @@ public final class ArtifactsStore: CommentWriting {
             if open != nil { await enqueue(entry: nil, comments: true) }
         }
         try? await refreshList()
+        if turn == generation, let slug, let target = response.chat,
+           let targetRef = ChatRef(cid: target), targetRef != (ChatRef(cid: cid) ?? .from) {
+            followChat = FollowChat(chat: target, slug: slug)
+        }
         return true
     }
 

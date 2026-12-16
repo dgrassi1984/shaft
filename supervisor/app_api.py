@@ -558,7 +558,7 @@ def _threads_rev(n: str, chats: list[dict]) -> str:
              c.get("pinned", False), c.get("movable", False), c.get("updated"), c.get("event"),
              event_threads.upcoming(c.get("event")),
              "waiting" if c["state"] == "replying" and (c.get("reply") or {}).get("waiting") else c["state"],
-             web_chat.failed(c)) for c in chats]
+             web_chat.failed(c), c.get("artifact")) for c in chats]
     return hashlib.sha256(json.dumps([order.thread_pins_rev(n), order.thread_order_rev(n), rows, web_chat.failed(web_chat.from_chat(n))]).encode()).hexdigest()[:16]
 
 
@@ -628,6 +628,7 @@ def _threads(req: Request, n: str) -> Response:
                        "threads": [
         {"id": c["id"], "title": web_chat.title(c),
          "kind": _thread_kind(c["id"], bool(c.get("event")), reminder_ids),
+         "artifact": c.get("artifact"),
          "created": stamp(c.get("created")), "pinned": c["pinned"],
          "movable": c["movable"],
          "updated": stamp(c["updated"]),
@@ -1556,10 +1557,10 @@ def _comment(req: Request, n: str, act: str | None = None) -> Response:
     elif act == "send" and form["when"] not in ("now", "cycle"):
         raise Refusal(400, "bad_request", 'when is "now" or "cycle".')
     try:
-        said, tid = web.comment_action(n, _login(req), act, form)
+        said, tid, chat = web.comment_action(n, _login(req), act, form)
     except (doc_comments.Refused, web_chat.Refused) as e:
         raise Refusal(409, "refused", f"refused: {e}") from None
-    return _said(said, thread=tid)
+    return _said(said, thread=tid, chat=chat)
 
 
 # -- push (§11) -------------------------------------------------------------------------------------------------------

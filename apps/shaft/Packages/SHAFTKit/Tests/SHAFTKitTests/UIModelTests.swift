@@ -180,6 +180,115 @@ struct CommentRoutingTests {
             }
         }
     }
+
+    @Test func commentResponseAndThreadRowDecodeOptionalRoutingFields() throws {
+        let decoder = SHAFTJSON.decoder()
+        let withThread = try decoder.decode(CommentResponse.self, from: Data(#"{"said":"sent","thread":"c1","chat":"art-1"}"#.utf8))
+        #expect(withThread.chat == "art-1")
+        let withFrom = try decoder.decode(CommentResponse.self, from: Data(#"{"said":"sent","thread":"c1","chat":"from"}"#.utf8))
+        #expect(withFrom.chat == "from")
+        let withNull = try decoder.decode(CommentResponse.self, from: Data(#"{"said":"kept","thread":"c1","chat":null}"#.utf8))
+        #expect(withNull.chat == nil)
+        let withoutChat = try decoder.decode(CommentResponse.self, from: Data(#"{"said":"sent","thread":"c1"}"#.utf8))
+        #expect(withoutChat.chat == nil)
+
+        let base = #""id":"t1","title":"Board","created":"2026-11-28T18:00:00+01:00","last":null,"line":"","state":"idle","waiting":null,"unread":false"#
+        let withArtifact = try decoder.decode(ThreadRow.self, from: Data("{\(base),\"artifact\":\"ledger-board\"}".utf8))
+        #expect(withArtifact.artifact == "ledger-board")
+        let withNullArtifact = try decoder.decode(ThreadRow.self, from: Data("{\(base),\"artifact\":null}".utf8))
+        #expect(withNullArtifact.artifact == nil)
+        let withoutArtifact = try decoder.decode(ThreadRow.self, from: Data("{\(base)}".utf8))
+        #expect(withoutArtifact.artifact == nil)
+    }
+
+    @Test func artifactCommentFollowsDifferentChatAndIgnoresSameOrAbsent() async throws {
+        let nextChat = Mutex<String?>(nil)
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/artifacts/tundra/page":
+                return .json(200, fixtureText(try DecodingTests.fixture("artifact-page")))
+            case "/app/v1/artifacts/tundra":
+                return .json(200, #"{"dir":"notes/artifacts","artifacts":[]}"#)
+            case "/app/v1/docs/tundra/comment", "/app/v1/docs/tundra/comment/send":
+                if let chat = nextChat.withLock({ $0 }) {
+                    return .json(200, #"{"said":"sent","thread":"c1","chat":"\#(chat)"}"#)
+                }
+                return .json(200, #"{"said":"kept","thread":"c1","chat":null}"#)
+            default:
+                return .json(404, #"{"error":{"code":"not_found","message":"no"}}"#)
+            }
+        }
+
+        let store = ArtifactsStore(client: server.client, instance: "tundra", cid: nil)
+        await store.load("ledger-board")
+
+        // From Main (cid == nil): routed to a dedicated artifact thread -> followChat is set for comment/reply/sendPost.
+        nextChat.withLock { $0 = "art-thread" }
+        #expect(await store.comment(anchor: nil, text: "Check", send: .now, pid: "p-0000000000000011"))
+        #expect(store.followChat == ArtifactsStore.FollowChat(chat: "art-thread", slug: "ledger-board"))
+        #expect(store.followChat?.ref == .thread("art-thread"))
+        store.followChat = nil
+
+        #expect(await store.reply(thread: "c1", text: "More", send: .cycle, pid: "p-0000000000000012"))
+        #expect(store.followChat == ArtifactsStore.FollowChat(chat: "art-thread", slug: "ledger-board"))
+        store.followChat = nil
+
+        #expect(await store.sendPost(pid: "p-0000000000000013", when: .now))
+        #expect(store.followChat == ArtifactsStore.FollowChat(chat: "art-thread", slug: "ledger-board"))
+        store.followChat = nil
+
+        // From Main (cid == nil or "from") to Main ("from"): same conversation -> no follow.
+        nextChat.withLock { $0 = "from" }
+        #expect(await store.comment(anchor: nil, text: "Same", send: .now, pid: "p-0000000000000014"))
+        #expect(store.followChat == nil)
+        store.cid = ChatRef.fromID
+        #expect(await store.comment(anchor: nil, text: "Same explicit", send: .now, pid: "p-0000000000000015"))
+        #expect(store.followChat == nil)
+
+        // From another thread to Main ("from"): differs -> follow to Main.
+        store.cid = "other-thread"
+        #expect(await store.comment(anchor: nil, text: "To main", send: .now, pid: "p-0000000000000016"))
+        #expect(store.followChat == ArtifactsStore.FollowChat(chat: "from", slug: "ledger-board"))
+        #expect(store.followChat?.ref == .from)
+        store.followChat = nil
+
+        // Already in the target thread: equal -> no follow.
+        store.cid = "art-thread"
+        nextChat.withLock { $0 = "art-thread" }
+        #expect(await store.comment(anchor: nil, text: "Already here", send: .now, pid: "p-0000000000000017"))
+        #expect(store.followChat == nil)
+
+        // Kept unsent (chat: null): no follow.
+        store.cid = nil
+        nextChat.withLock { $0 = nil }
+        #expect(await store.comment(anchor: nil, text: "Kept", send: .keep, pid: "p-0000000000000018"))
+        #expect(store.followChat == nil)
+    }
+
+    @Test func adoptThreadKeepsServerCreatedThreadOpenBeforeRefreshLands() async throws {
+        let folder = try temporaryFolder("adopt-thread")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let includeNew = Atomic(false)
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/threads/tundra":
+                let threads = includeNew.load(ordering: .relaxed)
+                    ? #"[{"id":"art-new","title":"Board","created":"2026-11-28T18:00:00+01:00","last":null,"line":"","state":"idle","waiting":null,"unread":false,"artifact":"ledger-board"}]"#
+                    : "[]"
+                return .json(200, #"{"threads":\#(threads),"from":{"line":"","last":null,"unread":false}}"#)
+            default:
+                return .json(200, "{}")
+            }
+        }
+        let store = InstancesStore(client: server.client,
+                                   outbox: try Outbox(directory: folder.appending(path: "outbox")),
+                                   drafts: DraftStore(directory: folder.appending(path: "drafts")))
+        await store.refreshThreads("tundra")
+        #expect(store.resolve("tundra", .thread("art-new")) == .earlier("art-new"))
+        includeNew.store(true, ordering: .relaxed)
+        store.adoptThread("tundra", .thread("art-new"))
+        #expect(store.resolve("tundra", .thread("art-new")) == .thread("art-new"))
+    }
 }
 
 @MainActor

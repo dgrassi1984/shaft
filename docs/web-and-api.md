@@ -621,6 +621,9 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   The page cannot be read from outside its sandbox, so the supervisor's own script in it (`artifacts.SELECTION_JS`)
   reports the selection and nothing else; the instance is told it is text the page showed (its data may have put it
   there), with what was around it. The instance reads the copies in `notes/artifact-comments/<slug>.md`. A comment chip on a chat turn opens its thread in the drawer.
+  A comment on an artifact that you send (now or for its next cycle) goes to the artifact's own thread, whatever
+  conversation you are in: the open thread made for that artifact, or a new one named after it when there is none (or
+  you closed it). The page then opens that thread with the artifact beside it (a pop-out window stays where it is).
   **Send to <instance>** has three choices. **now** (the default): it gets the comment at once (a message of its own, or an interjection while it
   replies) and answers under `### c7`, which lands in the thread. **in its next cycle**: the comment goes to its
   inbox and it answers with a message to you under `### c7`, which lands in the thread too (marked **⏾ for its next

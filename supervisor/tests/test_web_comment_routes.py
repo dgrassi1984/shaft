@@ -47,6 +47,7 @@ class CommentRoutesTest(WebTest):
             r = self.add()
             self.assertEqual(r.status, 200)
             self.assertEqual(r.headers["X-Thread"], "c1")
+            self.assertNotIn("X-Chat", r.headers)
             self.assertIn(b"kept, not sent: wisp sees it in notes/comments/", r.body)
             send.assert_not_called()
         # Bug 2026-10-20: an unsent comment never reached the instance's copy, so "review my comments" found nothing.
@@ -68,6 +69,24 @@ class CommentRoutesTest(WebTest):
         self.assertIn(b"sent to wisp", r.body)
         self.assertEqual(comments.get_post("wisp", self.pid)["sent"], "web-test#0")
         self.assertEqual(comments.threads("wisp")[0]["anchor"], anchor)
+
+    def test_artifact_comment_send_returns_the_dedicated_thread_header(self):
+        from supervisor import artifacts
+
+        def send(name, login, text, files, *, cid, mid, **kwargs):
+            return {**web_chat.load(cid), "turns": [{"mid": mid}]}, f"sent to {name}"
+
+        with mock.patch.object(artifacts, "summary", return_value={"title": "Plan"}), \
+                mock.patch.object(web_chat, "SUP_DIR", self.sup), \
+                mock.patch.object(web_chat, "send", side_effect=send):
+            kept = self.add(doc="notes/artifacts/plan/")
+            self.assertNotIn("X-Chat", kept.headers)
+            response = self.post("send", pid=self.pid, cid="from")
+            self.assertEqual(response.status, 200, response.body)
+            self.assertEqual(response.headers["X-Thread"], "c1")
+            cid = response.headers["X-Chat"]
+            self.assertEqual(web_chat.load(cid)["artifact"], "plan")
+            self.assertEqual(comments.get_post("wisp", self.pid)["sent"], f"{cid}#0")
 
     def test_unsent_edit_delete_and_sent_refusals(self):
         self.add()
