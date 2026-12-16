@@ -44,7 +44,7 @@ struct ComposerView: View {
     @State private var pendingSend = PendingDictationSend()
     @FocusState private var focusedAnswer: Int?
 
-    /// Cap on waiting for server dictation refinement when the operator presses Send (includes the 300 ms audio tail).
+    /// Floor for the Send refinement budget, which includes the 300 ms audio tail.
     private static let sendRefinementTimeout: Duration = .seconds(4)
 
     /// The button's disc grows with the text, up to what the capsule can hold beside the field at the largest sizes.

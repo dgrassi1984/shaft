@@ -357,7 +357,10 @@ public final class APIClient: Sendable {
         var request = makeRequest("POST", path)
         request.setValue(form.contentType, forHTTPHeaderField: "Content-Type")
         request.httpBody = form.body()
-        request.timeoutInterval = 20
+        let budget = DictationRefinementBudget.timeout(
+            floor: .seconds(20), audioSeconds: DictationRefinementBudget.audioSeconds(in: clip)
+        )
+        request.timeoutInterval = (budget + .seconds(5)) / .seconds(1)
         let (data, _) = try await send(request, path: path)
         struct Response: Decodable { let text: String }
         let answer: Response = try Self.decode(data, path: path)

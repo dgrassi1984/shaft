@@ -221,8 +221,7 @@ final class CoworkSession {
         let transcription: Task<String?, Never>
     }
 
-    /// Cap on waiting for server Whisper refinement of a Co-work request before falling back to Apple's text.
-    private static let refinementTimeout: Duration = .milliseconds(2500)
+    private static let refinementTimeoutFloor: Duration = .milliseconds(2500)
     /// Small lead-in before `capture.startedAt` so the leading consonant of the instance name is not clipped.
     private static let preRollLeadSeconds: TimeInterval = 0.3
 
@@ -715,7 +714,7 @@ final class CoworkSession {
             let task = Task<String?, Never> {
                 await Self.transcribeWithTimeout(
                     client: client, capture: audioCapture, language: targetLanguage,
-                    instance: targetInstance, timeout: Self.refinementTimeout
+                    instance: targetInstance, timeoutFloor: Self.refinementTimeoutFloor
                 )
             }
             pendingSubmissions.append(PendingSubmission(
@@ -782,11 +781,14 @@ final class CoworkSession {
 
     private nonisolated static func transcribeWithTimeout(
         client: APIClient, capture: DictationAudioCapture, language: VoiceLanguage,
-        instance: String, timeout: Duration
+        instance: String, timeoutFloor: Duration
     ) async -> String? {
-        await withTaskGroup(of: String?.self) { group in
+        guard !Task.isCancelled, let wav = capture.finish(), !Task.isCancelled else { return nil }
+        let timeout = DictationRefinementBudget.timeout(
+            floor: timeoutFloor, audioSeconds: DictationRefinementBudget.audioSeconds(in: wav)
+        )
+        return await withTaskGroup(of: String?.self) { group in
             group.addTask {
-                guard let wav = capture.finish() else { return nil }
                 guard !Task.isCancelled else { return nil }
                 return try? await client.transcribe(clip: wav, language: language, instance: instance)
             }
