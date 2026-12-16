@@ -92,6 +92,7 @@ import WebKit
 ///     appearance light|dark         draw the app in that appearance (the system's stays as it is)
 ///     pref <key> <value>            a preference (an @AppStorage key, such as appearance.font serif) for this run only:
 ///                                   in memory, never written to the app's saved preferences
+///     contact <id>                  open Contacts in the main window with that contact's conversation pushed
 ///     contacts pane|invite|paste|accept <link>|detail [id]|topic [id]|compare [id]|share [id]
 ///                                   open Contacts and optionally a sheet, without pressing a write action
 ///     settingsshot <pane> | <name>  the Settings window on that pane (general, appearance, notifications, instances,
@@ -1015,7 +1016,12 @@ enum MacDevDriver {
             case "contacts": state.place = .contacts
             default: if let chat = state.selection { state.open(chat) }
             }
-            log("place \(state.place)")
+            log("place \(state.place), contact open \(state.contactOpen ?? "none")")
+        case "contact":
+            // A click on a contact's row in Contacts (a SwiftUI button): its conversation pushed over the list.
+            state.place = .contacts
+            state.contactOpen = rest
+            log("contact open \(rest)")
         case "tables":
             // Each list in the window: its rows and their heights, left to right.
             for table in descendants(of: window?.contentView).compactMap({ $0 as? NSTableView }) {

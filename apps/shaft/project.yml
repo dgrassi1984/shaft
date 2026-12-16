@@ -301,6 +301,7 @@ targets:
       - path: Shared/Artifacts/ArtifactZoom.swift
       - path: Shared/Documents/PrintTextSize.swift
       - path: Shared/Contacts/ContactsStore.swift
+      - path: Shared/Root/SidebarPlace.swift
       - path: Shared/Cards/CardsShown.swift
       - path: Shared/Settings/LabelChecklist.swift
       - path: Shared/Design/Design.swift

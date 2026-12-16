@@ -8,7 +8,11 @@ import SwiftUI
 @Observable
 final class MacState {
     /// What the detail pane shows: the chat chosen, Meetings or Reminders.
-    var place: SidebarPlace = .chat
+    var place: SidebarPlace = .chat {
+        didSet { contactOpen = place.keeping(contact: contactOpen, chosen: false) }
+    }
+    /// The contact whose conversation is pushed over Contacts, held by the detail's stack (`SidebarPlace.keeping`).
+    var contactOpen: String?
     /// The instance whose chat is shown, and which of its conversations (nil: its default, `InstancesStore.resolve`).
     var selection: ChatSelection?
     /// Earlier chats pushed over the current one.
@@ -153,6 +157,7 @@ final class MacState {
     /// one, the Meeting menu's Show Meetings).
     func show(_ place: SidebarPlace) {
         if place != .chat { path.removeAll() }
+        contactOpen = place.keeping(contact: contactOpen, chosen: true)
         self.place = place
         bringForward()
     }
@@ -312,6 +317,11 @@ struct MacChats: View {
         } detail: {
             NavigationStack(path: $state.path) {
                 detail
+                    // Registered here, not in Contacts: a destination left behind by a screen that went stayed on top.
+                    .navigationDestination(item: $state.contactOpen) { id in
+                        ContactDestination(id: id, instances: store, isDemo: session.isDemo)
+                            .environment(contactsStore)
+                    }
                     .navigationDestination(for: ArchivedRoute.self) { route in
                         // The stack's environment does not reach its pushed views: an earlier chat's screen needs the
                         // shell too, or the documents and the menus stay on the current chat's.
@@ -410,7 +420,8 @@ struct MacChats: View {
             MeetingsWindow(client: store.client, recorder: recorder, model: model, layout: .pane)
                 .id(ObjectIdentifier(store.client))
         case .contacts:
-            ContactsScreen(instances: store, isDemo: session.isDemo)
+            @Bindable var state = state
+            ContactsScreen(instances: store, isDemo: session.isDemo, opened: $state.contactOpen)
                 .environment(contactsStore)
                 .id(contactsVisit)
         case .calendar:
