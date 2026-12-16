@@ -345,7 +345,10 @@ def _fields(data, *, editing=False):
             raise Refused("The Contacts level must be free or approve.")
         fields["level"] = level
     if not editing or "never" in data:
+        from . import contacts_topics   # a credential typed there would reach the instance and the check model
         fields["never"] = _text(data.get("never", ""), "Never share", 2000)
+        if fields["never"]:
+            contacts_topics._check_secret(fields["never"], contacts_topics._values())
     return fields
 
 
@@ -607,7 +610,8 @@ def edit(ident, data):
     with _store() as store:
         contact = _contact(store, ident)
         instance_changed = fields.get("instance", contact["instance"]) != contact["instance"]
-        if instance_changed or fields.get("level", contact["level"]) != contact["level"]:
+        # a message checked or approved under the old terms must not leave under the new ones
+        if instance_changed or any(fields.get(key, contact.get(key)) != contact.get(key) for key in ("level", "never")):
             contact["revision"] += 1
         if instance_changed:
             contact["instance_since"] = time.time()   # the new instance reads only what came after (contact_read)

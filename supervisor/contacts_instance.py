@@ -24,6 +24,7 @@ HOLD_WHY = {
     "spend": cm.SPEND_LIMIT,
     "interrupted": "The outgoing check was interrupted. Review it before sending.",
 }
+RELINKED = "It arrived before this contact was linked to its current instance."
 STUCK = 900          # a check that has not finished in 15 minutes was cut off by a restart
 READ_LIMIT = 30
 
@@ -97,10 +98,9 @@ def _since(contact):
 
 
 def read(name, contact, before=None):
-    data = contacts._listing_data()
-    contact = _find(data, name, contact)
-    since = _since(contact)
-    with cm._db() as db:
+    with contacts._store() as data, cm._db() as db:      # a relink cannot slip between the check and the read
+        contact = _find(data, name, contact)
+        since = _since(contact)
         cursor = None
         if before:
             row = db.execute("SELECT rowid FROM messages WHERE contact=? AND id=?", (contact["id"], before)).fetchone()
@@ -188,8 +188,10 @@ def send(name, contact, text, reply_to=None, talk=None):
         contact = data["contacts"].get(ident)
         row = cm._get(db, ident, mid)
         if contact is None or contact.get("removing"):
-            db.execute("UPDATE messages SET state='rejected' WHERE id=?", (mid,))
+            db.execute("UPDATE messages SET state='rejected' WHERE id=? AND state='checking'", (mid,))
             return "Not sent: the operator removed this contact meanwhile."
+        if row["state"] != "checking":     # recovered as interrupted, then sent or rejected by the operator
+            return f"Message {mid}: the check took too long; it waits for the operator, who decides on it."
         if hold is None and contact.get("level", "free") == "approve":
             hold = "approve"
         contacts_topics.refresh(contact)
@@ -236,14 +238,17 @@ def deliver_pending(ident):
                 name = contact["instance"]
                 if name not in core.instance_names():
                     return
+                since = _since(contact)
+                db.execute("UPDATE messages SET state='held', why=?, alert=1 WHERE contact=? AND sender='them' "
+                           "AND state='new' AND at<?", (RELINKED, ident, since))
                 row = db.execute("""SELECT rowid, * FROM messages WHERE contact=? AND sender='them' AND state='new'
                                     ORDER BY rowid LIMIT 1""", (ident,)).fetchone()
                 if row is None:
                     break
                 asked = db.execute("""
                     SELECT talk FROM messages WHERE contact=? AND sender='instance' AND talk IS NOT NULL AND rowid<?
-                    AND state IN ('sending','sent','received','unconfirmed') ORDER BY rowid DESC LIMIT 1""",
-                                   (ident, row["rowid"])).fetchone()
+                    AND at>=? AND state IN ('sending','sent','received','unconfirmed') ORDER BY rowid DESC LIMIT 1""",
+                                   (ident, row["rowid"], since)).fetchone()
                 messages.deliver_contact(name, contact["name"], contact["id"], row["id"], row["text"], card(contact),
                                          asked["talk"] if asked else None)
                 db.execute("UPDATE messages SET state='delivered', passed=1, alert=0 WHERE id=?", (row["id"],))

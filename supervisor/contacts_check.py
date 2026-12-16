@@ -1,4 +1,5 @@
 """The Contacts outgoing check: one call to a model with an empty context, no tools and no memory."""
+import fcntl
 import json
 import math
 import os
@@ -59,6 +60,7 @@ def _usage(path, day, model, calls, started, error):
     row = {"day": day, "model": model, "attempts": len(calls), "counts": counts, "usd": usd,
            "seconds": round(time.monotonic() - started, 3), "error": error}
     with ContactsLink._private_file(path) as fd:
+        fcntl.flock(fd, fcntl.LOCK_EX)      # checks of two contacts can finish together: neither row is lost
         os.lseek(fd, 0, os.SEEK_END)
         with os.fdopen(os.dup(fd), "w") as stream:
             stream.write(json.dumps(row) + "\n")

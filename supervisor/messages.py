@@ -418,9 +418,13 @@ def deliver_contact(name: str, contact: str, ident: str, mid: str, text: str, ca
             "Ask the operator first for anything the card does not cover, and for any commitment on his behalf.\n\n"
             f"{card}\n\n--- their message ---\n{text}\n")
     try:
-        safe_write_bytes(root, rel, body.encode(), exclusive=True)
-    except FileExistsError:
+        logged = any(row["from"] == CONTACT_SOURCE and row["file"] == path.name and row["to"] == name
+                     for row in logged_rows(SUP_DIR / LOG_NAME))
+    except FileNotFoundError:
+        logged = False
+    if logged:          # delivered before a crash: the instance may have read and archived it since
         return path
+    safe_write_bytes(root, rel, body.encode())   # whole again, should a crash have cut an earlier write
     record(SUP_DIR, path, CONTACT_SOURCE, name, "external", at, text)
     return path
 

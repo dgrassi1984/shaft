@@ -224,6 +224,75 @@ class Messages(MailboxCase):
         self.background(seconds=inst.STUCK + 1)
         self.assertEqual((self.rows()[0]["state"], self.rows()[0]["why"]), ("waiting", inst.HOLD_WHY["interrupted"]))
 
+    def test_never_share_edited_during_the_check_holds_the_message(self):
+        # review finding: tightening Never share did not change the revision, so a checked message still left
+        self.connected()
+
+        def tighten(*args, **kwargs):
+            self.request_json(f"/{self.ident}/edit", {"never": "revenue figures"})
+            return "pass", "fine"
+
+        with patch.object(contacts_check, "check", side_effect=tighten):
+            said = self.write("Revenue was 4 million.")
+        self.assertIn("settings changed", said)
+        self.assertEqual(self.rows()[0]["state"], "waiting")
+
+    def test_a_credential_cannot_be_typed_into_never_share(self):
+        self.connected()
+        self.assertIn("credential", self.refusal(f"/{self.ident}/edit", {"never": f"never {SERVER_KEY}"}))
+
+    def test_a_late_check_never_overrides_the_operators_rejection(self):
+        # review finding: a checker resumed after recovery overwrote the operator's decision and sent the message
+        self.connected()
+
+        def late(*args, **kwargs):
+            self.background(seconds=inst.STUCK + 1)
+            [row] = self.rows()
+            self.assertEqual(row["state"], "waiting")
+            self.message_action(row, "reject")
+            return "pass", "fine"
+
+        with patch.object(contacts_check, "check", side_effect=late):
+            said = self.write("Too slow")
+        self.assertIn("took too long", said)
+        self.assertEqual(self.rows()[0]["state"], "rejected")
+        self.background()
+        self.assertEqual(self.peer.status(self.channel)["messages"], [])
+
+    def test_mail_that_arrived_before_a_relink_is_held_not_given_to_the_new_instance(self):
+        # review finding: a message stored before the relink was delivered to the replacement instance
+        self.connected()
+        self.incoming("For the first instance only")
+        with patch.object(inst, "deliver_pending"):
+            self.background()
+        self.now += 1
+        self.request_json(f"/{self.ident}/edit", {"instance": "another"})
+        self.background()
+        [row] = self.rows()
+        self.assertEqual((row["state"], row["why"]), ("held", inst.RELINKED))
+        self.assertEqual(list((self.instances / "another").glob("inbox/contact-message-*")), [])
+
+    def test_a_cut_inbox_write_is_written_again_and_a_logged_one_is_not(self):
+        # review finding: an empty file left by a crash counted as delivered
+        self.connected()
+        self.incoming("Whole text")
+        with patch.object(messages, "record", side_effect=Interrupted), self.assertRaises(Interrupted):
+            self.background()
+        row = self.rows()[0]
+        self.delivered(row).write_text("")
+        self.background()
+        self.assertTrue(self.delivered(row).read_text().endswith("Whole text\n"))
+        self.delivered(row).unlink()                  # the instance read and archived it
+        messages.deliver_contact("example", "Example contact", self.ident, row["id"], "Whole text", "", None)
+        self.assertFalse(self.delivered(row).exists())
+
+    def test_automatic_instance_sends_are_summarised_once_a_day(self):
+        self.connected()
+        self.write("Automatic")
+        self.push.reset_mock()
+        self.background()
+        self.assertTrue(any("Contacts" in repr(call) for call in self.push.call_args_list), self.push.call_args_list)
+
     def test_daily_limit_refuses_before_any_check(self):
         self.connected()
         with patch.object(store, "PER_DAY", 1):

@@ -385,7 +385,8 @@ def send_alerts():
                 notices.extend((contact["name"], row["id"]) for row in pending)
                 db.execute("UPDATE messages SET alert=0 WHERE contact=?", (ident,))
         count = db.execute("""
-            SELECT count(*) FROM messages WHERE day=? AND sender='reader' AND state IN ('sent','received','unconfirmed')
+            SELECT count(*) FROM messages WHERE day=? AND (sender='reader' OR sender='instance' AND NOT operator_ok)
+            AND state IN ('sent','received','unconfirmed')
             """, (day,)).fetchone()[0]
         if count and not db.execute("SELECT 1 FROM settings WHERE key='automatic_alert' AND value=?",
                                     (day,)).fetchone():
