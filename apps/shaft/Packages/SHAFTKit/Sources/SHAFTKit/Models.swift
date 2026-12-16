@@ -1516,6 +1516,40 @@ public struct DocSaveResponse: Codable, Sendable, Equatable {
     public var sha: String
 }
 
+/// An autosave's answer (§10.4 with `base`): the server merged the operator's text into what the document holds now.
+/// `text` is what it holds after (the operator's text with any change the instance made meanwhile); `conflicts` counts
+/// the places both changed differently, where the operator's text was kept (`dropped`: the instance's text there).
+public struct DocAutosaveResponse: Codable, Sendable, Equatable {
+    public var said: String
+    public var path: String
+    public var sha: String
+    public var text: String
+    public var conflicts: Int
+    public var dropped: [String]
+
+    public init(said: String = "saved", path: String, sha: String, text: String, conflicts: Int = 0,
+                dropped: [String] = []) {
+        self.said = said
+        self.path = path
+        self.sha = sha
+        self.text = text
+        self.conflicts = conflicts
+        self.dropped = dropped
+    }
+
+    enum CodingKeys: String, CodingKey { case said, path, sha, text, conflicts, dropped }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        said = try c.decodeIfPresent(String.self, forKey: .said) ?? "saved"
+        path = try c.decode(String.self, forKey: .path)
+        sha = try c.decode(String.self, forKey: .sha)
+        text = try c.decode(String.self, forKey: .text)
+        conflicts = try c.decodeIfPresent(Int.self, forKey: .conflicts) ?? 0
+        dropped = try c.decodeIfPresent([String].self, forKey: .dropped) ?? []
+    }
+}
+
 public struct CommentResponse: Codable, Sendable, Equatable {
     public var said: String
     public var thread: String

@@ -1532,6 +1532,47 @@ class DocsTest(AppTest):
                                   data={"path": "plan.md", "text": "two\n", "sha": err["sha"] or got["sha"]})["sha"],
                          docs.sha(b"two\n"))
 
+    def test_autosave_merges_a_concurrent_instance_write(self):
+        from supervisor import actions
+        url = "/app/v1/docs/wisp"
+        base = "first\nsecond\nthird\n"
+        initial_sha = self.doc("plan.md", "instance first\nsecond\nthird\n")
+        run = actions.run_now.side_effect
+
+        def concurrent_write(args, **kw):
+            if not self.ran:
+                self.doc("plan.md", "instance first\ninstance second\nthird\n")
+            return run(args, **kw)
+
+        with mock.patch.object(actions, "run_now", side_effect=concurrent_write):
+            got = self.get(url + "/save", method="POST",
+                           data={"path": "plan", "base": base, "text": "first\nsecond\noperator third\n", "sha": "none"})
+        expected = "instance first\ninstance second\noperator third\n"
+        self.assertEqual((got["path"], got["text"], got["sha"], got["conflicts"], got["dropped"]),
+                         ("plan.md", expected, docs.sha(expected.encode()), 0, []))
+        self.assertEqual([args[-1] for args in self.ran],
+                         [initial_sha, docs.sha(b"instance first\ninstance second\nthird\n")])
+        self.assertEqual(docs.read("wisp", "plan.md"), (expected, got["sha"]))
+
+    def test_autosave_noop_returns_the_current_document_without_notification(self):
+        sha = self.doc("plan.md", "instance update\n")
+        with mock.patch.object(web_chat, "doc_saved") as tell:
+            got = self.get("/app/v1/docs/wisp/save", method="POST",
+                           data={"path": "plan.md", "base": "old\r\n", "text": "old\r\n", "sha": "old"})
+        tell.assert_not_called()
+        self.assertEqual(self.ran, [])
+        self.assertEqual(got, {"said": "saved", "path": "plan.md", "sha": sha, "text": "instance update\n",
+                               "conflicts": 0, "dropped": []})
+
+    def test_autosave_reports_conflicts_and_refuses_to_create(self):
+        url = "/app/v1/docs/wisp/save"
+        form = {"path": "plan.md", "base": "red\n", "text": "green\n"}
+        self.error(self.api(url, "POST", form), 409, "refused")
+        self.assertEqual(self.ran, [])
+        self.doc("plan.md", "blue\n")
+        got = self.get(url, method="POST", data=form)
+        self.assertEqual((got["text"], got["conflicts"], got["dropped"]), ("green\n", 1, ["blue"]))
+
     def test_delete(self):
         sha = self.doc("plan.md", "one")
         err = self.error(self.api("/app/v1/docs/wisp/delete", "POST", {"path": "plan.md", "sha": "old"}), 409, "stale")

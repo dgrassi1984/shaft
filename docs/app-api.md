@@ -1288,6 +1288,12 @@ at once while it replies, else with the operator's next message.
   `error.sha` to replace it with the app's text knowingly, or take its version.
 - **`409 refused`**: a bad path or folder, too large, the CLI refused it.
 
+For autosave, send the editor's starting text as a string in `base`. The server merges the edit into the current
+document and ignores `sha`. Autosave requires an existing document. The response always includes the resulting
+`text`, the total number of `conflicts`, and the first 20 instance snippets discarded in `dropped`. The operator's
+text wins in conflicts. While the instance replies, autosave interjects at most once per 20 seconds per conversation
+and document.
+
 ### 10.5 `POST /app/v1/docs/<n>/delete`
 
 `{"path": str, "sha": str}` → `{"said": str}` ("deleted · …"). `409 stale` when the sha is not current; `409 refused`

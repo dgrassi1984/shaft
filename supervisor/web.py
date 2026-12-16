@@ -1293,49 +1293,94 @@ class DocRefused(Exception):
     """The CLI refused a document's deletion: its own words."""
 
 
-def save_doc(name: str, login: str, form: dict, written=None) -> tuple[str, str, str]:
-    """The operator's edit of a document (or a new one): through `shaft docs set` and its compare-and-set; then the
-    instance hears of it (web_chat.doc_saved). (what to say, its path, its new sha). docs.Refused for a bad path or
-    folder; DocStale with what the document has now that their text has not. `written`: called once the file is written,
-    before the instance hears of it."""
-    import difflib
-    import secrets as _secrets
-    from . import actions, docs, web_chat
+def _doc_save_path(form: dict) -> str:
+    from . import docs
     path = form.get("path", "").strip()
     if path and not path.endswith(".md"):
         path += ".md"
     folder = docs.folder(form.get("dir", ""))     # New document in a folder: it names the file inside that folder
     if folder and path:
         path = f"{folder}/{path}"
-    text, sha = form.get("text", "").replace("\r\n", "\n"), form.get("sha", "")
+    return path
 
-    def refused(last: str) -> DocStale:
-        now, now_sha = docs.read(name, path)
-        diff = "\n".join(difflib.unified_diff(text.splitlines(), (now or "").splitlines(), "yours", "now", lineterm="",
-                                              n=1)) if now is not None and sha != "none" else ""
-        return DocStale(last if last.startswith("refused") else f"refused: {last}", now_sha, diff, now_sha != sha)
-    old, old_sha = docs.read(name, path)
-    if old_sha != sha:          # stale already: and from here, the CLI's --expect-sha makes `old` what it replaces
-        raise refused(f"refused: notes/docs/{path} changed since you looked" if sha != "none" else
-                      f"refused: notes/docs/{path} exists already")
+
+def _doc_save_refused(name: str, path: str, text: str, sha: str, last: str) -> DocStale:
+    import difflib
+    from . import docs
+    now, now_sha = docs.read(name, path)
+    diff = "\n".join(difflib.unified_diff(text.splitlines(), now.splitlines(), "yours", "now", lineterm="",
+                                         n=1)) if now is not None and sha != "none" else ""
+    return DocStale(last if last.startswith("refused") else f"refused: {last}", now_sha, diff, now_sha != sha)
+
+
+def _set_doc(name: str, path: str, text: str, sha: str) -> tuple[bool, str]:
+    import secrets as _secrets
+    from . import actions
     tmp = SUP_DIR / "web" / f"doc-{_secrets.token_hex(6)}.md"
     tmp.parent.mkdir(parents=True, exist_ok=True)
     tmp.write_text(text, encoding="utf-8")
     try:
-        ok, last = actions.run_now(["docs", name, "set", path, "--file", str(tmp), "--expect-sha", sha], who="web")
+        return actions.run_now(["docs", name, "set", path, "--file", str(tmp), "--expect-sha", sha], who="web")
     finally:
         tmp.unlink(missing_ok=True)
-    if not ok:
-        raise refused(last)
+
+
+def _tell_doc_saved(name: str, login: str, path: str, old: str | None, text: str, form: dict, written,
+                    *, autosave: bool = False) -> tuple[str, str, str]:
+    from . import docs, web_chat
     new_sha = docs.sha(text.encode())             # what was written — never read again: the instance may write next
     rel = docs._rel(path)
     if written:
         written()
+    options = {"cid": form["cid"]} if form.get("cid") else {}
+    if autosave:
+        options["autosave"] = True
     try:
-        said = web_chat.doc_saved(name, login, rel, old, text, new_sha, **({"cid": form["cid"]} if form.get("cid") else {}))
+        said = web_chat.doc_saved(name, login, rel, old, text, new_sha, **options)
     except web_chat.Refused as e:                  # written: only telling the instance failed — say both
         said = f"saved, but {name} was not told yet: {e}"
     return said, rel, new_sha
+
+
+def save_doc(name: str, login: str, form: dict, written=None) -> tuple[str, str, str]:
+    """The operator's edit of a document (or a new one): through `shaft docs set` and its compare-and-set; then the
+    instance hears of it (web_chat.doc_saved). (what to say, its path, its new sha). docs.Refused for a bad path or
+    folder; DocStale with what the document has now that their text has not. `written`: called once the file is written,
+    before the instance hears of it."""
+    from . import docs
+    path = _doc_save_path(form)
+    text, sha = form.get("text", "").replace("\r\n", "\n"), form.get("sha", "")
+    old, old_sha = docs.read(name, path)
+    if old_sha != sha:          # stale already: and from here, the CLI's --expect-sha makes `old` what it replaces
+        last = f"notes/docs/{path} changed since you looked" if sha != "none" else f"notes/docs/{path} exists already"
+        raise _doc_save_refused(name, path, text, sha, last)
+    ok, last = _set_doc(name, path, text, sha)
+    if not ok:
+        raise _doc_save_refused(name, path, text, sha, last)
+    return _tell_doc_saved(name, login, path, old, text, form, written)
+
+
+def autosave_doc(name: str, login: str, form: dict, written=None) -> tuple[str, str, str, str, list[str]]:
+    """Merge into an existing document, retrying the compare-and-set if the instance writes first."""
+    from . import docs
+    path = docs._rel(_doc_save_path(form))
+    base = form["base"].replace("\r\n", "\n")
+    mine = form.get("text", "").replace("\r\n", "\n")
+    for attempt in range(3):
+        old, old_sha = docs.read(name, path)
+        if old is None:
+            raise _doc_save_refused(name, path, mine, old_sha, f"notes/docs/{path} is not there (any more)")
+        merged, dropped = docs.merge3(base, old.replace("\r\n", "\n"), mine)
+        merged = merged.replace("\r", "\n")     # The CLI reads its input with universal newlines.
+        if merged == old:
+            return "saved", path, old_sha, old, dropped
+        ok, last = _set_doc(name, path, merged, old_sha)
+        if ok:
+            said, rel, new_sha = _tell_doc_saved(name, login, path, old, merged, form, written, autosave=True)
+            return said, rel, new_sha, merged, dropped
+        if attempt == 2 or last != f"refused: notes/docs/{path} changed since you looked":
+            raise _doc_save_refused(name, path, mine, old_sha, last)
+    raise AssertionError("unreachable")
 
 
 def restore_doc(name: str, login: str, form: dict) -> tuple[str, str, str]:

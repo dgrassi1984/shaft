@@ -14,7 +14,7 @@ import {
 import { history, redoCommand, undoCommand } from '@milkdown/kit/plugin/history';
 import { callCommand, $prose, $remark } from '@milkdown/kit/utils';
 import { Fragment } from '@milkdown/kit/prose/model';
-import { Plugin } from '@milkdown/kit/prose/state';
+import { Plugin, TextSelection } from '@milkdown/kit/prose/state';
 import { decorations, selectionAnchor, trackedSuggestions } from './annotations.js';
 
 // A reference link ([text][ref], [text][], [ref]) becomes an ordinary link when parsed (remark-inline-links), and an
@@ -208,6 +208,109 @@ function toolbar(parent, exec) {
   return bar;
 }
 
+function sliceTail(text, limit) {
+  let start = Math.max(0, text.length - limit);
+  if (start > 0 && text.charCodeAt(start) >= 0xdc00 && text.charCodeAt(start) <= 0xdfff) start++;
+  return text.slice(start);
+}
+
+function sliceHead(text, limit) {
+  let end = Math.min(text.length, limit);
+  if (end > 0 && end < text.length && text.charCodeAt(end - 1) >= 0xd800 && text.charCodeAt(end - 1) <= 0xdbff) end--;
+  return text.slice(0, end);
+}
+
+function findContextOffset(text, context) {
+  if (!context) return 0;
+  const { before = '', after = '', offset = 0, length = 0 } = context;
+  const expected = length > 0 ? Math.round((offset / length) * text.length) : Math.min(offset, text.length);
+
+  function bestAfterBefore(needle) {
+    if (!needle) return -1;
+    let best = -1, bestScore = -1, bestDist = Infinity;
+    for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + 1)) {
+      const cand = at + needle.length;
+      let score = 0;
+      while (score < after.length && text[cand + score] === after[score]) score++;
+      const dist = Math.abs(cand - expected);
+      if (score > bestScore || (score === bestScore && dist < bestDist)) {
+        best = cand;
+        bestScore = score;
+        bestDist = dist;
+      }
+    }
+    return best;
+  }
+
+  function bestBeforeAfter(needle) {
+    if (!needle) return -1;
+    let best = -1, bestScore = -1, bestDist = Infinity;
+    for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + 1)) {
+      let score = 0;
+      while (score < before.length && score < at && text[at - 1 - score] === before[before.length - 1 - score]) score++;
+      const dist = Math.abs(at - expected);
+      if (score > bestScore || (score === bestScore && dist < bestDist)) {
+        best = at;
+        bestScore = score;
+        bestDist = dist;
+      }
+    }
+    return best;
+  }
+
+  let found = bestAfterBefore(before);
+  if (found >= 0) return found;
+  found = bestBeforeAfter(after);
+  if (found >= 0) return found;
+
+  for (let piece = before; piece.length >= 8; ) {
+    const nl = piece.indexOf('\n');
+    piece = nl >= 0 && piece.length - nl - 1 >= 4 ? piece.slice(nl + 1) : piece.slice(Math.ceil(piece.length / 2));
+    if (piece.length < 4) break;
+    found = bestAfterBefore(piece);
+    if (found >= 0) return found;
+  }
+  for (let piece = after; piece.length >= 8; ) {
+    const nl = piece.lastIndexOf('\n');
+    piece = nl >= 4 ? piece.slice(0, nl) : piece.slice(0, Math.floor(piece.length / 2));
+    if (piece.length < 4) break;
+    found = bestBeforeAfter(piece);
+    if (found >= 0) return found;
+  }
+  return Math.max(0, Math.min(text.length, expected));
+}
+
+function offsetToPos(doc, target) {
+  let offset = 0, first = true, found = null;
+  doc.descendants((node, pos) => {
+    if (found !== null) return false;
+    const leaf = !node.isText && node.isLeaf && node.type.spec.leafText
+      ? node.type.spec.leafText(node) : '';
+    if (node.isBlock && ((node.isLeaf && leaf) || node.isTextblock)) {
+      if (first) first = false;
+      else offset += 1;
+      if (node.isTextblock && target <= offset) {
+        found = pos + 1;
+        return false;
+      }
+    }
+    if (node.isText) {
+      if (target <= offset + node.text.length) {
+        found = pos + (target - offset);
+        return false;
+      }
+      offset += node.text.length;
+    } else if (leaf) {
+      if (target <= offset + leaf.length) {
+        found = pos + (target - offset > 0 ? node.nodeSize : 0);
+        return false;
+      }
+      offset += leaf.length;
+    }
+  });
+  return found ?? doc.content.size;
+}
+
 /** Where the selection ends on screen, [x, y, w, h] in the visible viewport's points; null when it cannot be told. */
 export function selectionEnd(view) {
   try {
@@ -393,10 +496,36 @@ export async function create(container, {
     view.updateState(view.state);
   }
 
+  function caret() {
+    const doc = view.state.doc;
+    const head = view.state.selection.head;
+    const beforeAll = doc.textBetween(0, head, '\n');
+    const afterAll = doc.textBetween(head, doc.content.size, '\n');
+    return {
+      before: sliceTail(beforeAll, 40),
+      after: sliceHead(afterAll, 40),
+      offset: beforeAll.length,
+      length: beforeAll.length + afterAll.length,
+    };
+  }
+
+  function placeCaret(context) {
+    if (!context) return;
+    const doc = view.state.doc;
+    const text = doc.textBetween(0, doc.content.size, '\n');
+    const offset = findContextOffset(text, context);
+    const pos = offsetToPos(doc, offset);
+    const selection = TextSelection.near(doc.resolve(Math.min(pos, doc.content.size)), -1);
+    view.dispatch(view.state.tr.setSelection(selection));
+  }
+
   notify = () => onChange?.(isDirty());
   return {
     lossless, isDirty, getMarkdown, exec,
     focus: () => view.focus(),
+    hasFocus: () => view.hasFocus(),
+    caret,
+    placeCaret,
     setMode,
     setAnnotations(next) {
       annotations = next;
@@ -439,7 +568,8 @@ function nativeBridge(container) {
     if (handler) handler.postMessage(message);
     else console.log(message);
   };
-  let editor, generation = 0, pendingMode, annotations;
+  let editor, generation = 0, pendingMode, annotations, snapshotTimer = 0;
+  const SNAPSHOT_DEBOUNCE_MS = 400;
   const decode = base64 => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
     .decode(Uint8Array.from(atob(base64), char => char.charCodeAt(0)));
   const report = error => post({ type: 'error', message: error.message || String(error) });
@@ -454,14 +584,42 @@ function nativeBridge(container) {
       post({ type: 'markdown', ...result, ...(requested ? { requested } : {}) });
     } catch (error) { report(error); }
   }
+  function cancelSnapshot() {
+    if (snapshotTimer) {
+      clearTimeout(snapshotTimer);
+      snapshotTimer = 0;
+    }
+  }
+  function snapshot() {
+    cancelSnapshot();
+    try {
+      const result = editor?.lossless ? editor.getMarkdown() : refused;
+      post({ type: 'snapshot', ...result });
+    } catch (error) { report(error); }
+  }
+  function scheduleSnapshot() {
+    cancelSnapshot();
+    snapshotTimer = setTimeout(() => {
+      snapshotTimer = 0;
+      if (editor && (pendingMode ?? 'edit') === 'edit') snapshot();
+    }, SNAPSHOT_DEBOUNCE_MS);
+  }
   window.ShaftEditorHost = {
-    async load(base64Utf8Markdown, zoom, mode) {
+    async load(base64Utf8Markdown, zoom, mode, keep) {
       const loading = ++generation;
+      cancelSnapshot();
       pendingMode = mode;
       annotations = undefined;
       const previous = editor;
       editor = undefined;
       try {
+        const scroller = document.scrollingElement ?? document.documentElement;
+        const kept = keep && previous ? {
+          docScroll: scroller ? scroller.scrollTop : 0,
+          containerScroll: container.scrollTop,
+          focused: previous.hasFocus(),
+          caret: previous.caret(),
+        } : null;
         await previous?.destroy();
         if (loading !== generation) return;
         setZoom(zoom);
@@ -469,7 +627,10 @@ function nativeBridge(container) {
         const mount = document.createElement('div');
         const next = await create(mount, {
           markdown, mode: pendingMode,
-          onChange: dirty => post({ type: 'changed', dirty }),
+          onChange: dirty => {
+            post({ type: 'changed', dirty });
+            if ((pendingMode ?? 'edit') === 'edit') scheduleSnapshot();
+          },
           onThreads: ids => post({ type: 'threads', ids }),
           onDecide: (id, action) => post({ type: 'decide', id, action }),
           onSelection: (anchor, rect) => post({ type: 'selection', anchor, rect }),
@@ -479,6 +640,12 @@ function nativeBridge(container) {
         editor = next;
         if (pendingMode) editor.setMode(pendingMode);
         if (annotations) editor.setAnnotations(annotations);
+        if (kept) {
+          editor.placeCaret(kept.caret);
+          if (kept.focused) editor.focus();
+          if (scroller) scroller.scrollTop = kept.docScroll;
+          if (container !== scroller) container.scrollTop = kept.containerScroll;
+        }
         post({ type: 'loaded', lossless: editor.lossless });
       } catch (error) {
         if (loading === generation) report(error);
@@ -486,7 +653,9 @@ function nativeBridge(container) {
     },
     setZoom,
     setMode(mode) {
+      if (!['view', 'edit', 'suggest'].includes(mode)) return;
       pendingMode = mode;
+      if (mode !== 'edit') cancelSnapshot();
       editor?.setMode(mode);
     },
     setAnnotations(base64Json) {
@@ -505,7 +674,10 @@ function nativeBridge(container) {
       try { editor?.exec(name); } catch (error) { report(error); }
     },
     save: () => save(),
+    flush: () => snapshot(),
   };
+  window.addEventListener('pagehide', cancelSnapshot);
+  window.addEventListener('unload', cancelSnapshot);
   document.addEventListener('keydown', event => {
     if (event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 's') {
       event.preventDefault();
