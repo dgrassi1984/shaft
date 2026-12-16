@@ -185,19 +185,30 @@ struct ChipRow: View {
     var comments: [CommentRef] = []
     var feedback: [String] = []
     @Environment(ChatScreenModel.self) private var screen
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
 
     var body: some View {
         if !(edits.isEmpty && deleted.isEmpty && comments.isEmpty && feedback.isEmpty) {
             FlowLayout {
                 ForEach(edits, id: \.self) { path in
-                    Button { screen.openDocument(path) } label: { Chip(symbol: "pencil", text: "edited \(path)") }
+                    Button {
+                        #if os(macOS)
+                        screen.openClickedTarget(path, using: openWindow)
+                        #else
+                        screen.openDocument(path)
+                        #endif
+                    } label: { Chip(symbol: "pencil", text: "edited \(path)") }
                         .buttonStyle(.plain)
                 }
                 ForEach(deleted, id: \.self) { path in
                     Chip(symbol: "trash", text: "deleted \(path)")
                 }
                 ForEach(comments, id: \.id) { ref in
-                    Button { screen.openDocument(ref.doc, thread: ref.id) } label: { Chip(symbol: "text.bubble", text: ref.id) }
+                    Button {
+                        screen.openDocument(ref.doc, thread: ref.id)
+                    } label: { Chip(symbol: "text.bubble", text: ref.id) }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Comment \(ref.id) on \(ref.doc)")
                 }
@@ -232,6 +243,9 @@ struct AssistantItemView: View {
     let answer: AssistantItem
     let archived: Bool
     @Environment(ChatScreenModel.self) private var screen
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
     @Environment(InstancesStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
@@ -254,13 +268,25 @@ struct AssistantItemView: View {
             }
             if let failure = answer.failure { FailureView(failure: failure) }
             ForEach(answer.docs, id: \.path) { doc in
-                Button { screen.openDocument(doc.path) } label: {
+                Button {
+                    #if os(macOS)
+                    screen.openClickedTarget(doc.path, using: openWindow)
+                    #else
+                    screen.openDocument(doc.path)
+                    #endif
+                } label: {
                     DocCard(path: doc.path, created: doc.created, archived: archived)
                 }
                 .buttonStyle(.plain)
             }
             ForEach(answer.artifacts, id: \.slug) { artifact in
-                Button { screen.openArtifact(artifact.slug) } label: {
+                Button {
+                    #if os(macOS)
+                    screen.openClickedTarget(ArtifactTarget.of(artifact.slug), using: openWindow)
+                    #else
+                    screen.openArtifact(artifact.slug)
+                    #endif
+                } label: {
                     ArtifactCard(title: artifact.title, created: artifact.created, archived: archived)
                 }
                 .buttonStyle(.plain)
@@ -269,13 +295,17 @@ struct AssistantItemView: View {
             if !answer.answered.isEmpty || !answer.opened.isEmpty {
                 FlowLayout {
                     ForEach(answer.answered, id: \.id) { ref in
-                        Button { screen.openDocument(ref.doc, thread: ref.id) } label: {
+                        Button {
+                            screen.openDocument(ref.doc, thread: ref.id)
+                        } label: {
                             Chip(symbol: "text.bubble", text: "answered \(ref.id)")
                         }
                         .buttonStyle(.plain)
                     }
                     ForEach(answer.opened, id: \.id) { ref in
-                        Button { screen.openDocument(ref.doc, thread: ref.id) } label: {
+                        Button {
+                            screen.openDocument(ref.doc, thread: ref.id)
+                        } label: {
                             Chip(symbol: "text.bubble", text: "opened \(ref.id)")
                         }
                         .buttonStyle(.plain)

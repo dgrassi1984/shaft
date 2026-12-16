@@ -75,6 +75,9 @@ private struct OpenPinnedCard: View {
     let card: PinnedCard
     let bodyLimit: CGFloat
     @Environment(ChatScreenModel.self) private var screen
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
     /// The body's own height: the card is as tall as its text, up to `bodyLimit`, and scrolls past it. A `maxHeight`
     /// alone took the whole limit for three lines.
     @State private var bodyHeight: CGFloat?
@@ -137,7 +140,13 @@ private struct OpenPinnedCard: View {
                 Button("Select text") { screen.selectPinnedCard(card) }
                 Button("Copy") { Clipboard.copy(card.body) }
                 if let target = card.openTarget {
-                    Button("Open") { screen.openDocument(target) }
+                    Button("Open") {
+                        #if os(macOS)
+                        screen.openClickedTarget(target, using: openWindow)
+                        #else
+                        screen.openDocument(target)
+                        #endif
+                    }
                 } else if !screen.archived {
                     Button("Make artifact") { Task { await screen.makePinnedCardArtifact(card) } }
                 }

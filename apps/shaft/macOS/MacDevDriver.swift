@@ -24,6 +24,7 @@ import WebKit
 ///     dragacross <a> | <b>          drag from <a> to <b>, which may be in different blocks of one message
 ///     contextmenu <text>            log the right-click menu of a message, its selection kept
 ///     rightclick <text>             right-click on <text> (the window in front): logs the menu, then closes it
+///     linkclick <text>              click the link <text> in a message; cmdlinkclick holds Command (its own window)
 ///     menu <title>                  pick the menu bar item with that title
 ///     button <title>                click the button with that title (accessibility title, or a toolbar item's tooltip)
 ///     clickat <x> <y>               a click at that point of the window (points from its bottom-left), as a person makes
@@ -260,6 +261,27 @@ enum MacDevDriver {
         case "rightclick":
             guard let (view, range) = find(rest) else { return log("no message shows \"\(rest)\"") }
             rightClick(view, range)
+        case "linkclick", "cmdlinkclick":
+            // A click on a link in a message. A window behind others takes no posted click, so the text view gets it
+            // straight: `cmdlinkclick` as a Command-click's mouse down (its own window), `linkclick` as AppKit
+            // follows a plain one.
+            guard let (view, range) = find(rest) else { return log("no message shows \"\(rest)\"") }
+            view.scrollRangeToVisible(range)
+            let index = range.location + range.length / 2
+            let at = point(view, index)
+            guard let event = NSEvent.mouseEvent(with: .leftMouseDown, location: at,
+                                                 modifierFlags: verb == "cmdlinkclick" ? .command : [],
+                                                 timestamp: ProcessInfo.processInfo.systemUptime,
+                                                 windowNumber: view.window?.windowNumber ?? 0, context: nil,
+                                                 eventNumber: 0, clickCount: 1, pressure: 1),
+                  let (link, _) = view.link(at: event) else { return log("no link at \"\(rest)\"") }
+            log("link \(link)")
+            if verb == "cmdlinkclick" {
+                mouse(.leftMouseUp, at: at, in: view.window, flags: .command)   // the release its tracking waits for
+                view.mouseDown(with: event)
+            } else {
+                view.clicked(onLink: link, at: index)
+            }
         case "contextmenu":
             guard let (view, range) = find(rest) else { return log("no message shows \"\(rest)\"") }
             contextMenu(view, range)
