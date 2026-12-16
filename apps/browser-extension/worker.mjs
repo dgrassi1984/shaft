@@ -126,7 +126,11 @@ function changeOpened(change) {
 }
 
 function forget(id) {
-  return changeOpened(opened => opened.includes(id) ? opened.filter(tab => tab !== id) : null);
+  return changeOpened(opened => {
+    if (!opened.includes(id)) return null;
+    void chrome.tabs.update(id, { autoDiscardable: true }).catch(() => {});
+    return opened.filter(tab => tab !== id);
+  });
 }
 
 // Closes a tab SHAFT opened, unless the operator has it selected: then it is his and stays.
@@ -155,12 +159,18 @@ async function openPage(url) {
     chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null),
     chrome.windows.getAll({ windowTypes: ["normal"] }),
   ]);
-  const target = last && !last.incognito ? last : windows.find(window => !window.incognito);
+  // A minimized window could be brought back on screen: prefer one that is already showing.
+  const usable = windows.filter(window => !window.incognito);
+  const target = (last && !last.incognito && last.state !== "minimized" ? last : null) ??
+    usable.find(window => window.state !== "minimized") ?? usable[0];
   if (!target) throw new TabError("no-window", "The browser has no open window.");
   const created = await chrome.tabs.create({ windowId: target.id, url: "about:blank", active: false });
   let evicted = [];
-  await changeOpened(opened => {
-    const all = [...opened.filter(tab => tab !== created.id), created.id];
+  await changeOpened(async opened => {
+    // Selected by the operator before it was recorded: it is his.
+    const now = await chrome.tabs.get(created.id).catch(() => null);
+    const mine = now && !now.active ? [created.id] : [];
+    const all = [...opened.filter(tab => tab !== created.id), ...mine];
     evicted = all.slice(0, -openedLimit);
     return all.slice(-openedLimit);
   });
@@ -175,22 +185,28 @@ async function openPage(url) {
     await closeIfUnused(created.id).catch(() => {});
     throw new TabError("failed", "The browser could not guard the new tab.");
   }
-  await chrome.tabs.update(created.id, { url });
+  // Memory savers would put it to sleep before it is read.
+  await chrome.tabs.update(created.id, { url, autoDiscardable: false });
   const tab = await loaded(created.id);
   if (!tab) throw new TabError("no-tab", "The new tab was closed before the page loaded.");
-  return { tab: tab.id, window: tab.windowId, url: tab.url || tab.pendingUrl || url, title: tab.title ?? "",
-    loading: tab.status !== "complete" };
+  const landed = tab.url && tab.url !== "about:blank" ? tab.url : "";
+  return { tab: tab.id, window: tab.windowId, url: landed || tab.pendingUrl || url, title: tab.title ?? "",
+    loading: !ready(tab) };
 }
 
 chrome.tabs.onRemoved.addListener(tabId =>
   void chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [tabId] }).catch(() => {}));
 
+function ready(tab) {
+  return tab.status === "complete" && Boolean(tab.url) && tab.url !== "about:blank" && !tab.pendingUrl;
+}
+
 function loaded(id) {
   return new Promise(resolve => {
     let finished = false;
     const timer = setTimeout(() => void finish(), loadTimeout);
-    function updated(tabId, change) {
-      if (tabId === id && change.status === "complete") void finish();
+    function updated(tabId, _change, tab) {
+      if (tabId === id && ready(tab)) void finish();
     }
     function removed(tabId) {
       if (tabId === id) void finish();
@@ -206,7 +222,7 @@ function loaded(id) {
     chrome.tabs.onUpdated.addListener(updated);
     chrome.tabs.onRemoved.addListener(removed);
     chrome.tabs.get(id).then(tab => {
-      if (tab.status === "complete" && tab.url && tab.url !== "about:blank") void finish();
+      if (ready(tab)) void finish();
     }, () => void finish());
   });
 }
