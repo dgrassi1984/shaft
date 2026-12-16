@@ -1583,6 +1583,7 @@ reaches it, so no other page can spend them.
   New seen writes affect only the requested feed and never move its timestamp or count backward.
   An unmarked feed counts from the earliest paired device's pairing time.
 - `/instances` reports `unread_main` for Main, `unread_threads` as the count of unread threads, and `unread` for any.
+- [Unread replies (§24.2)](#242-unread-replies) lists unread replies across the sidebar and marks them read in a batch.
 - An instance is unread when any open thread or From is unread. With no open threads, the shown ended chat
   still counts until cleared, preserving the older single-chat behavior.
 - The badge is the number of unread instances (`web_seen.badge(device)`), sent with `/instances`, `seen`,
@@ -2745,6 +2746,45 @@ Send a JSON object with one of two fields:
 
 Returns `200 {"ignored": int, "skipped": [str]}`. Returns `400 bad_request` when the body is not a JSON object,
 supplies neither or both fields, includes unknown fields, or has an invalid type or negative `older_than_days`.
+
+### 24.2 Unread replies
+
+#### `GET /app/v1/unread`
+
+Returns an ETagged `{conversations, count, replies}` object. It uses the listed instances and unread
+conversation counts from `/instances` (§12), including the shown ended chat when it still counts there.
+Conversations appear newest first by their newest unread reply. `count` is the number of conversations.
+The top-level `replies` is the total number of unread replies, including those omitted by the per-conversation cap.
+
+| Conversation field | Type | Meaning |
+|---|---|---|
+| `instance` | str | Instance name. |
+| `cid` | str | Thread ID or `from` for Main. |
+| `title` | str or null | Thread title, or null for Main. |
+| `kind` | str | `main`, `topic`, `meeting`, or `reminder`. |
+| `last` | timestamp | Newest unread reply's timestamp. |
+| `replies` | array | The newest 20 unread replies at most, oldest first. Empty when what made the conversation unread has no text, such as a failed answer's placeholder: the conversation is still listed, as `/instances` counts it. |
+| `more` | int | Number of older unread replies omitted from this conversation. |
+
+| Reply field | Type | Meaning |
+|---|---|---|
+| `key` | str | Feed item key. |
+| `ts` | timestamp | Reply timestamp. |
+| `text` | str | Full reply text as Markdown from the feed. |
+
+Timestamps use §1.6.
+
+#### `POST /app/v1/unread/read`
+
+Send `{"conversations": [{"instance": "<name>", "cid": "<id>", "last": "<timestamp>"}, ...]}`
+echoing each conversation's `last` from GET. Each target advances the shared read mark through its supplied
+timestamp, including older unread replies omitted from GET. Replies with later timestamps stay unread.
+Replies that arrive at the supplied timestamp before the POST are included in the read mark.
+
+Returns `200 {"marked": int, "skipped": [str], "badge": int}`. `marked` counts accepted targets.
+Targets with unlisted instances, unknown conversations, or unparseable timestamps are returned in
+`skipped` as `<instance>/<cid>`.
+`badge` is the shared unread instance count (§12). A malformed body returns `400 bad_request`.
 
 ## 25. Contacts
 

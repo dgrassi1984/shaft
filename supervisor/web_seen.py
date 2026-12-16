@@ -88,8 +88,7 @@ def _seen_until(device: str, name: str, cid: str, last: str, count: int | None) 
     model = web_chat.from_feed(name, whole=True) if cid == "from" else web_chat.feed(name, cid, whole=True)
     if model is None:
         return False
-    stamps = [i["ts"] for i in model["items"] if i["type"] in ("assistant", "sent", "retried")
-              and i.get("ts") and i["ts"] <= last]
+    stamps = [i["ts"] for i in _reply_items(name, model) if i["ts"] <= last]
     if stamps:
         at = max(stamps)
         available = model["last_count"] if at == model["last"] else stamps.count(at)
@@ -98,28 +97,68 @@ def _seen_until(device: str, name: str, cid: str, last: str, count: int | None) 
     return True
 
 
-def unread_feeds(device: str, name: str, feeds: dict[str, dict]) -> dict[str, bool]:
-    """Compare shared marks; device is unused. Unmarked feeds use earliest pairing."""
+def _beyond(ts: str, count: int, since: str, seen_count: int | None) -> bool:
+    return ts > since or (ts == since and seen_count is not None and count > seen_count)
+
+
+def _unread_feeds(device: str, name: str, feeds: dict[str, dict]):
+    """Yield unread feed keys with the boundary used to select their items."""
     from . import web
     marks = _marks(device, name)
     paired = min((d["created"] for d in web.devices().values() if d.get("created")), default="")
-    out = {}
     for cid, model in feeds.items():
         mark = marks.get(cid)
         since = (mark.get("last") or mark.get("at") or "") if mark else paired
-        out[cid] = bool(model.get("last")) and (model["last"] > since or (
-            model["last"] == since and mark is not None and "last_count" in mark
-            and model.get("last_count", 0) > mark["last_count"]))
+        seen_count = mark.get("last_count") if mark else None
+        if model and model.get("last") and _beyond(model["last"], model.get("last_count", 0), since, seen_count):
+            yield cid, since, seen_count
+
+
+def unread_feeds(device: str, name: str, feeds: dict[str, dict]) -> dict[str, bool]:
+    """Compare shared marks; device is unused. Unmarked feeds use earliest pairing."""
+    unread = {cid for cid, _, _ in _unread_feeds(device, name, feeds)}
+    return {cid: cid in unread for cid in feeds}
+
+
+def _reply_items(name: str, model: dict):
+    """Instance replies since the last clear, even when the whole feed includes older items."""
+    from . import web_chat
+    chat = model.get("chat") or {}
+    clear = web_chat._last_clear(web_chat.load(chat["id"])) if chat.get("cleared") else None
+    # "retried" (a failed answer's placeholder) counts toward the feed's read count as web_chat._instance_stamps does,
+    # so equal-stamp ties line up with the mark; it has nothing to read, so unread_items never lists it.
+    return (i for i in model["items"] if i["type"] in ("assistant", "sent", "retried") and i.get("ts")
+            and (not clear or web_chat._after(i, clear)))
+
+
+def unread_items(device: str, name: str, feeds: dict[str, dict]) -> dict[str, list[dict]]:
+    """Select unread replies from whole feeds, counting equal stamps in feed order."""
+    out = {}
+    for cid, since, seen_count in _unread_feeds(device, name, feeds):
+        replies = []
+        count = 0
+        for item in _reply_items(name, feeds[cid]):
+            ts = item["ts"]
+            if ts == since:
+                count += 1
+            if _beyond(ts, count, since, seen_count) and item["type"] != "retried":
+                replies.append(item)
+        out[cid] = sorted(replies, key=lambda item: item["ts"])
     return out
 
 
-def unread_conversations(device: str, name: str) -> dict[str, bool]:
-    """Unread per conversation, including the shown ended chat for older clients."""
+def conversation_chats(name: str) -> list[dict]:
+    """Sidebar threads, including the shown ended chat for older clients."""
     from . import web_chat
     chats = web_chat.threads(name)
     if not chats and (chat := web_chat.shown(name)) and not web_chat.is_from(chat):
-        chats = [chat]
-    feeds = {c["id"]: web_chat.feed(name, c["id"]) for c in chats}
+        return [chat]
+    return chats
+
+
+def unread_conversations(device: str, name: str) -> dict[str, bool]:
+    from . import web_chat
+    feeds = {c["id"]: web_chat.feed(name, c["id"]) for c in conversation_chats(name)}
     feeds["from"] = web_chat.from_feed(name)
     return unread_feeds(device, name, feeds)
 

@@ -10,6 +10,7 @@ enum SidebarPlace: Hashable {
     case approvals
     case contacts
     case waiting
+    case unread
     case calendar
 }
 

@@ -150,6 +150,7 @@ struct ChatsLayout: View {
                 .navigationDestination(isPresented: shows(.meetings)) { meetingsScreen(.stack) }
                 .navigationDestination(isPresented: shows(.approvals)) { approvalsScreen }
                 .navigationDestination(isPresented: shows(.waiting)) { waitingScreen }
+                .navigationDestination(isPresented: shows(.unread)) { unreadScreen }
                 .navigationDestination(isPresented: shows(.contacts)) { contactsScreen() }
                 .navigationDestination(isPresented: shows(.calendar)) { calendarScreen }
                 .navigationDestination(isPresented: shows(.reminders)) { remindersScreen }
@@ -180,6 +181,9 @@ struct ChatsLayout: View {
                     switching = false
                 }, waiting: {
                     placeAfterSwitcher = .waiting
+                    switching = false
+                }, unread: {
+                    placeAfterSwitcher = .unread
                     switching = false
                 }, contacts: {
                     placeAfterSwitcher = .contacts
@@ -220,6 +224,7 @@ struct ChatsLayout: View {
                           meetings: session.isDemo ? nil : { show(.meetings) },
                           approvals: { show(.approvals) },
                           waiting: { show(.waiting) },
+                          unread: { show(.unread) },
                           contacts: { show(.contacts) },
                           calendar: { show(.calendar) },
                           reminders: { show(.reminders) },
@@ -334,6 +339,7 @@ struct ChatsLayout: View {
         case .approvals: approvalsScreen
         case .contacts: contactsScreen(opened: $contactOpen)
         case .waiting: waitingScreen
+        case .unread: unreadScreen
         case .calendar: calendarScreen
         }
     }
@@ -385,6 +391,12 @@ struct ChatsLayout: View {
 
     private var waitingScreen: some View {
         WaitingScreen(client: store.client)
+            .environment(store)
+            .modifier(RecordingInset(recorder: recorder, place: $place))
+    }
+
+    private var unreadScreen: some View {
+        UnreadScreen(client: store.client)
             .environment(store)
             .modifier(RecordingInset(recorder: recorder, place: $place))
     }

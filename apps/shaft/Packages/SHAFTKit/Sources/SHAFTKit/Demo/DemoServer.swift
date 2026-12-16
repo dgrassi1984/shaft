@@ -342,6 +342,26 @@ private final class DemoState: @unchecked Sendable {
         cid == "from" ? "\(name)-from" : cid ?? order[name]!.first!
     }
 
+    /// Unread replies (§24.2) as the demo's coarse marks have them: an unread instance's first thread, and wisp's Main.
+    private func unreadJSON() -> [String: Any] {
+        var conversations: [[String: Any]] = []
+        for name in names where unread.contains(name) {
+            for cid in (name == "wisp" ? ["from"] : []) + [order[name]?.first].compactMap({ $0 }) {
+                let id = key(name, cid)
+                let items = feeds[id]?["items"] as? [[String: Any]] ?? []
+                guard let reply = items.last(where: { ["assistant", "sent"].contains($0["type"] as? String) }),
+                      let text = (reply["content"] ?? reply["text"]) as? String else { continue }
+                let ts = reply["ts"] as? String ?? DemoData.stamp(now)
+                conversations.append(["instance": name, "cid": cid,
+                                      "title": cid == "from" ? NSNull() : (chat(id)["title"] ?? "New thread"),
+                                      "kind": cid == "from" ? "main" : "topic", "last": ts,
+                                      "replies": [["key": reply["key"] ?? "a0", "ts": ts, "text": text]], "more": 0])
+            }
+        }
+        return ["conversations": conversations, "count": conversations.count,
+                "replies": conversations.count]
+    }
+
     private func chat(_ cid: String) -> [String: Any] { feeds[cid]?["chat"] as? [String: Any] ?? [:] }
 
     /// The threads as the server lists them (§3.1): pinned first, then the upcoming event, then by last update or in
@@ -517,6 +537,15 @@ private final class DemoState: @unchecked Sendable {
                      "threads_rev": String(revision), "next_cycle": "for \(name)'s next cycle", "voice_mode": "on"]
                 }, "paused": [], "badge": unread.count, "instances_rev": revision, "pins": pinsJSON(),
                    "sidebar_pins": sidebarPinsJSON()])
+            }
+            if parts == ["unread"], method == "GET" {
+                return .json(unreadJSON())
+            }
+            if parts == ["unread", "read"], method == "POST" {
+                let marks = json["conversations"] as? [[String: Any]] ?? []
+                let marked = Set(marks.compactMap { $0["instance"] as? String }).intersection(unread)
+                unread.subtract(marked)
+                return .json(["marked": marks.count, "skipped": [], "badge": unread.count])
             }
             if parts.first == "calendar", parts.count >= 2, names.contains(parts[1]) {
                 if parts.count == 2, method == "GET" {

@@ -1002,6 +1002,7 @@ enum MacDevDriver {
             case "reminders": state.show(.reminders)
             case "approvals": state.show(.approvals)
             case "waiting": state.place = .waiting          // as the row does, without bringing the window forward
+            case "unread": state.place = .unread
             case "contacts": state.place = .contacts
             default: if let chat = state.selection { state.open(chat) }
             }

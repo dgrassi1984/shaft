@@ -434,6 +434,8 @@ struct InstancesList: View {
     var approvals: (() -> Void)? = nil
     /// Open Waiting for you; the row shows when the server lists what the instances wait on the operator for.
     var waiting: (() -> Void)? = nil
+    /// Open Unread: every reply not read yet, across instances and threads.
+    var unread: (() -> Void)? = nil
     var contacts: (() -> Void)? = nil
     var calendar: (() -> Void)? = nil
     /// Open Reminders; the row shows only when an instance may set reminders or one is active.
@@ -564,6 +566,13 @@ struct InstancesList: View {
 
     /// The sidebar as it is browsed: destinations, pinned artifacts, then each instance with its threads in groups.
     @ViewBuilder private var browseRows: some View {
+            if let unread {
+                UnreadRow(count: store.instances.unreadConversations, open: unread)
+                    .listRowInsets(SidebarMetrics.rowInsets)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(rowFill(selected: place == .unread))
+                    .accessibilityAddTraits(place == .unread ? .isSelected : [])
+            }
             if let waiting, store.waiting != nil {
                 WaitingRow(counts: store.waiting, open: waiting)
                     .listRowInsets(SidebarMetrics.rowInsets)
