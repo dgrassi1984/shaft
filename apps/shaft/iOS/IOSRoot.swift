@@ -112,7 +112,7 @@ struct ChatsLayout: View {
         // Whatever set it (the sidebar, a notification, the recording pill): an earlier chat pushed over the last
         // one goes, and a collapsed iPad split shows the pane (review 2026-11-30).
         .onChange(of: place) { _, shown in
-            if shown != .contacts { contactOpen = nil }
+            contactOpen = shown.keeping(contact: contactOpen, chosen: false)
             guard shown != .chat else { return }
             inspectorRestore?.cancel()
             path.removeAll()
@@ -416,6 +416,7 @@ struct ChatsLayout: View {
     private func show(_ shown: SidebarPlace) {
         inspectorRestore?.cancel()
         path.removeAll()
+        contactOpen = shown.keeping(contact: contactOpen, chosen: true)
         place = shown
         compactColumn = .detail
     }
