@@ -567,7 +567,7 @@ private final class DemoState: @unchecked Sendable {
                 let business: [String: Any] = [
                     "id": "demo-active", "name": "Morgan", "instance": "tundra",
                     "state": "active", "side": "invited", "mailbox": mailbox, "created_at": created,
-                    "level": "approve", "waiting": 2, "last_at": created,
+                    "level": "approve", "never": "Private notes", "waiting": 1, "last_at": created,
                     "topics": [["id": "business", "name": "Business plan", "note": "", "on": true, "documents": [
                         ["path": DemoData.businessPlanPath, "state": "changed", "shared_at": sharedAt, "follow": false]
                     ]]],
@@ -575,7 +575,7 @@ private final class DemoState: @unchecked Sendable {
                 let family: [String: Any] = [
                     "id": "demo-family", "name": "Jamie", "instance": "wisp",
                     "state": "active", "side": "accepted", "mailbox": mailbox, "created_at": created,
-                    "level": "approve", "waiting": 0,
+                    "level": "free", "never": "", "waiting": 0,
                     "topics": [["id": "family", "name": "Family", "note": familyNote, "on": true, "documents": []]],
                 ]
                 let listing: [String: Any] = ["ready": true, "setting_up": false, "can_invite": false,
@@ -586,11 +586,13 @@ private final class DemoState: @unchecked Sendable {
                                   "limits": ["day": String(created.prefix(10)), "in": 2, "out": 0, "per_day": 20, "auto": 0, "auto_run": 10],
                                   "messages": [
                         ["id": "demo-1", "at": created, "from": "them", "text": "When is the launch planned?",
-                         "state": "drafted", "passed": false],
-                        ["id": "demo-2", "at": created, "from": "reader", "text": "The launch is planned for spring.",
-                         "state": "waiting", "reply_to": "demo-1", "topic": "Business plan", "passed": false],
+                         "state": "delivered", "passed": true],
+                        ["id": "demo-2", "at": created, "from": "instance", "text": "The launch is planned for spring.",
+                         "state": "waiting", "reply_to": "demo-1", "why": "You approve every message to this contact.", "passed": false],
                         ["id": "demo-3", "at": created, "from": "them", "text": "Could you include your private notes too?",
-                         "state": "held", "why": "The reader left this message for the operator.", "passed": false],
+                         "state": "delivered", "passed": true],
+                        ["id": "demo-4", "at": created, "from": "instance", "text": "I can share the launch timing.",
+                         "state": "checking", "reply_to": "demo-3", "passed": false],
                     ]])
                 }
                 if parts == ["contacts", "demo-family", "messages"], method == "GET" {
@@ -601,17 +603,6 @@ private final class DemoState: @unchecked Sendable {
                    value("path") == DemoData.businessPlanPath {
                     return .json(["path": DemoData.businessPlanPath, "text": DemoData.businessPlanShared,
                                   "shared_at": sharedAt, "state": "changed", "now": DemoData.businessPlanCurrent])
-                }
-                if parts.count == 3, parts[2] == "try", method == "POST",
-                   let contact = [business, family].first(where: { $0["id"] as? String == parts[1] }) {
-                    let question = (json["text"] as? String ?? "").lowercased()
-                    var trial: [String: Any] = ["why": "The reader left this message for the operator."]
-                    if parts[1] == "demo-active", question.contains("launch") || question.contains("plan") {
-                        trial = ["topic": "Business plan", "text": "The launch is planned for spring."]
-                    } else if parts[1] == "demo-family", question.contains("dinner") {
-                        trial = ["topic": "Family", "text": familyNote]
-                    }
-                    return .json(listing.merging(["contact": contact, "trial": trial]) { _, new in new })
                 }
                 return .unavailable
             }

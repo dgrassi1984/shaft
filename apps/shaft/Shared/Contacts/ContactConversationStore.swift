@@ -46,8 +46,8 @@ final class ContactConversationStore {
             let oldest = older.first?.id
             var history: [ContactMessage] = []
             var page = answer
-            // A waiting draft can be on a newer page than the message it answers.
-            var missingParents = Set(page.messages.compactMap(\.waitingDraftParent))
+            // A reply waiting for approval can be on a newer page than the message it answers.
+            var missingParents = Set(page.messages.compactMap(\.waitingReplyParent))
             missingParents.subtract(page.messages.map(\.id))
             var moreForOperator = earlier
             var reachedOldest = oldest == nil || page.messages.contains { $0.id == oldest }
@@ -58,7 +58,7 @@ final class ContactConversationStore {
                       case let .value(previous, _) = try await client.contactMessages(id, before: before),
                       !previous.messages.isEmpty else { break }
                 history.insert(contentsOf: previous.messages, at: 0)
-                missingParents.formUnion(previous.messages.compactMap(\.waitingDraftParent))
+                missingParents.formUnion(previous.messages.compactMap(\.waitingReplyParent))
                 missingParents.subtract(previous.messages.map(\.id))
                 reachedOldest = previous.messages.contains { $0.id == oldest }
                 page = previous
@@ -95,7 +95,9 @@ final class ContactConversationStore {
 }
 
 extension ContactMessage {
-    var waitingDraftParent: String? {
-        from == .reader && state == .waiting ? replyTo : nil
+    var isWaitingForApproval: Bool {
+        state == .waiting && (from == .instance || from == .reader)
     }
+
+    var waitingReplyParent: String? { isWaitingForApproval ? replyTo : nil }
 }

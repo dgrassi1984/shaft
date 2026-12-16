@@ -216,6 +216,14 @@ class Messages(MailboxCase):
             self.message_action(held, "approve", {"text": held["text"]})   # his approval ends the run
             self.assertIn("on its way", self.write("Four"))
 
+    def test_a_check_cut_off_by_a_restart_waits_for_the_operator(self):
+        self.connected()
+        with patch.object(contacts_check, "check", side_effect=Interrupted), self.assertRaises(Interrupted):
+            self.write("Cut off")
+        self.assertEqual(self.rows()[0]["state"], "checking")
+        self.background(seconds=inst.STUCK + 1)
+        self.assertEqual((self.rows()[0]["state"], self.rows()[0]["why"]), ("waiting", inst.HOLD_WHY["interrupted"]))
+
     def test_daily_limit_refuses_before_any_check(self):
         self.connected()
         with patch.object(store, "PER_DAY", 1):

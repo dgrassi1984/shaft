@@ -22,7 +22,9 @@ HOLD_WHY = {
     "check": "The outgoing check held it: {why}",
     "check_failed": "The outgoing check could not read it. Review it before sending.",
     "spend": cm.SPEND_LIMIT,
+    "interrupted": "The outgoing check was interrupted. Review it before sending.",
 }
+STUCK = 900          # a check that has not finished in 15 minutes was cut off by a restart
 READ_LIMIT = 30
 
 
@@ -222,6 +224,9 @@ def deliver_pending(ident):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
+        with cm._db() as db:
+            db.execute("UPDATE messages SET state='waiting', why=?, alert=1 WHERE contact=? AND sender='instance' "
+                       "AND state='checking' AND at<?", (HOLD_WHY["interrupted"], ident, time.time() - STUCK))
         woke = set()
         while True:
             with contacts._store() as data, cm._db() as db:

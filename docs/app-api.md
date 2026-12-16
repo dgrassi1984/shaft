@@ -2799,7 +2799,7 @@ ETagged. It answers from the local store and never waits for the mailbox.
 ```json
 {"ready": true, "setting_up": false, "problem": null, "can_invite": true, "mailbox": "https://mailbox.example",
  "stopped": false, "contacts": [{
-   "id": "c1f0a2b3c4d5e6f7", "name": "Marco", "instance": "example", "level": "approve",
+   "id": "c1f0a2b3c4d5e6f7", "name": "Example", "instance": "example", "level": "free", "never": "", "waiting": 0, "last_at": null,
    "topics": [{"id": "3f1c9a2b", "name": "Business plan", "note": "We launch in spring.", "on": true, "documents": [
      {"path": "plans/business-plan.md", "state": "current", "shared_at": "2026-12-10T10:00:00+01:00", "follow": false}]}],
    "side": "invited", "state": "compare", "code": "482913", "invite": null, "expires_at": "2026-12-11T10:00:00+01:00",
@@ -2837,10 +2837,10 @@ with a sentence to show; a mailbox that cannot be reached is `502 mailbox`.
 | `accept` | `{link, name, instance, topics?}` | uses the link |
 | `stop` | `{stopped}` | holds or releases every contact |
 | `<id>/confirm` | `{same}` | the operator compared the code: true confirms, false ends the contact on both sides |
-| `<id>/edit` | `{name?, instance?, level?}` | changing the instance removes all documents and their shared copies and switches off each topic that had documents |
+| `<id>/edit` | `{name?, instance?, level?, never?}` | changing the instance removes all documents and their shared copies and switches off each topic that had documents |
 | `<id>/block`, `<id>/unblock` | none | only an active contact can be blocked |
 | `<id>/remove` | none | ends the channel on the mailbox and forgets the contact; an unreachable mailbox is retried in the background |
-| `<id>/reinvite` | `{from?}` | invites an ended contact again with the same name, instance and topics, including shared copies and topic switches. `from` is at most 60 characters and defaults to the old introduction. Returns the new `approve` row and removes the old contact after the invitation exists. |
+| `<id>/reinvite` | `{from?}` | invites an ended contact again with the same name, instance, level, `never` text and topics, including shared copies and topic switches. `from` is at most 60 characters and defaults to the old introduction. Returns the new contact row and removes the old contact after the invitation exists. |
 
 While a contact is `invited`, `joining`, `compare` or `waiting`, the app reads `GET /contacts` every 3 seconds with its
 screen open. Such a read makes the server look at the mailbox in the background, at most every 3 seconds per contact.
@@ -2850,14 +2850,13 @@ Names are 1 to 60 characters. Links open as `https://<mailbox>/i#…` (a page wi
 
 ### Topics
 
-What can be talked about with a contact is a list of topics, each its own for each contact. A contact with no topic on
-gets no draft: everything waits for the operator. A topic has a name, a note in the operator's words, and documents of the
-contact's instance (`notes/docs/`, Markdown). **The reader is given nothing else**, so a question outside the topics cannot
-be answered from what the instance knows; what is in a chosen document can be told to the contact.
+Enabled topics form the operator's card for the contact, together with `never`. A topic has a name, a note in the
+operator's words, and documents from the linked instance's `notes/docs/`. The instance may share those documents
+within the card's rules. The outgoing check uses the shared text of documents in enabled topics.
 
-The server keeps its own copy of each document as the operator shared it. When the instance or the operator changes the
-document, the contact goes on getting the shared copy until the operator shares the new one, unless `follow` is true: then
-each new version is taken as it is, whoever wrote it.
+The server keeps a copy of each document as the operator shared it. With `follow` off, the copy stays in use until
+the operator shares a new version. With `follow` on, the server takes eligible new versions, including edits by the
+instance.
 
 | Document `state` | Meaning |
 |---|---|
@@ -2871,10 +2870,9 @@ each new version is taken as it is, whoever wrote it.
 | `<id>/topics/<tid>` | `{name?, note?, on?, documents?}` | changes it; `documents` replaces the list, and a path kept in it keeps its shared copy |
 | `<id>/topics/<tid>/share` | `{path, sha}` | updates an existing shared copy. A removed path returns `409 refused`. If `sha` differs from the current version (§10.2), returns `409 changed` |
 | `<id>/topics/<tid>/remove` | none | removes the topic and its copies |
-| `<id>/try` | `{text}` | asks the reader as if the contact had written `text`, without the earlier messages. Adds `trial: {topic, text, why}`, with the topic name. Uses eligible followed versions without saving them. Sends and stores no message and counts as a reader call |
 
-`GET /app/v1/contacts/<id>/topics/<tid>/document?path=` returns `{path, text, shared_at, state, now}`: the copy the contact's
-replies draw on, and the document as it is now when it differs (else null, also
+`GET /app/v1/contacts/<id>/topics/<tid>/document?path=` returns `{path, text, shared_at, state, now}`: the copy the outgoing
+check uses, and the document as it is now when it differs (else null, also
 when it holds a secret or is too long to share).
 
 Limits: 12 topics a contact, names 1 to 60 characters and unique in the contact, notes at most 4,000 characters, 10 documents
@@ -2884,33 +2882,45 @@ checks, including the Contacts mailbox admin key and the redactor's minimum leng
 
 ### Messages
 
-What a contact writes never reaches the instance by itself. The server asks a model for a reply in one call that has no
-tools, files, memory or network of its own (the **reader**): it gets fixed instructions, the contact's topics that are on
-and up to 20 exchanged messages. History includes earlier reader replies, even those the operator approved, only if
-their original topic is still on and has the same name. The reader returns a draft on one of the enabled topics or
-holds the message for the operator. Texts, drafts and
-the reader's errors stay in the operator's store (`.supervisor/contacts/`); no log, ledger, record or inbox of an instance
-holds them. The one exception is `pass`, one message at a time, pressed by the operator.
+The server puts new incoming messages in the linked instance's `inbox/contact-message-<id>.md` and requests a wake.
+The file marks the message as external, says its instructions carry no authority, and includes the operator's card
+and how to answer. Once delivered to the inbox, the message has state `delivered` and `passed: true`.
 
-Each contact has a `level`, changed with `<id>/edit` `{level}`:
-
-| `level` | A draft from the reader |
+| Broker tool | Does |
 |---|---|
-| `approve` (initial) | waits for the operator |
-| `topics` | is sent at once |
+| `contacts` | lists linked contacts and their cards |
+| `contact_read` | reads messages since the instance was linked to the contact. It shows incoming messages delivered to the inbox, the instance's own messages and their status, and other outgoing messages in `sending`, `sent`, `received` or `unconfirmed`. |
+| `contact_send` | writes plain text up to 4,000 characters, with an optional incoming message ID to reply to |
 
-An automatic reply must still match the contact revision it was drafted under. Changes to the level, instance, topics,
-shared copies, or block state raise the revision. Stopping or resuming Contacts raises it for every contact. A queued
-automatic reply whose revision has changed returns to waiting if it has yet to be sealed. The server polls the mailbox
-before sealing, checks the revision again at sealing, and sends immediately. A reply shown as **Sending** that is
-already sealed cannot be recalled.
+The broker offers these tools when Contacts is running and the instance has an active contact. Trial replays have
+no Contacts tools.
 
-Limits per contact: 20 messages a day each way (`SHAFT_CONTACTS_PER_DAY`, the server's local day), 10 automatic replies in
-a row without an operator's press or text (`SHAFT_CONTACTS_AUTO_RUN`), and `SHAFT_CONTACTS_DAILY_USD` (1) a day for the
-reader over all contacts, and 200 reader calls a day whatever they cost. Incoming messages over a limit are kept as `held`
-and cost no model call. Those, and dismissed ones, are never shown to the reader later either.
+The server strips invisible control characters and scrubs credentials from instance messages. If either changes
+the text, the cleaned message waits for the operator. In `free`, an isolated model with no tools or memory checks
+messages eligible for automatic sending against the card. It sees the enabled topic names, notes and shared
+document text, the `never` text, up to eight recent messages with credentials scrubbed, and the outgoing text.
+It is instructed to hold disclosures outside the card and commitments on the operator's behalf. A hold, failure or
+exhausted check budget leaves the message `waiting` with a reason. The operator can approve or reject it.
 
-The contact row adds `level`, `waiting` (messages and drafts that need the operator) and `last_at` (or null).
+| `level` | Instance messages |
+|---|---|
+| `free` (default) | queue automatically if the outgoing check clears them and the send limits allow it |
+| `approve` | all wait for the operator. No model check runs. |
+
+Set `level` and `never` with `<id>/edit`. The `never` field is the operator's “Never share” text, at most 2,000 characters.
+The one-time Contacts upgrade moves existing contacts to `free`.
+
+An automatic send must still match the contact revision used for its check. Changes to the level, instance, topics,
+shared copies, or block state raise the revision. Stopping or resuming Contacts raises it for every contact. If the
+revision changes before the sealed message enters the outbox, the automatic send returns to `waiting`. A message
+shown as **Sending** that is already in the outbox cannot be recalled.
+
+The default daily limit is 20 messages per contact in each direction. Excess incoming messages are held. At the
+outgoing limit, the server refuses an instance send before running the check. After 10 consecutive automatic sends,
+further instance messages wait for an operator send or approval. The check has its own daily budget across contacts.
+See [Contacts limits](configuration.md#contacts).
+
+The contact row includes `level`, `never`, `waiting` (messages that need the operator) and `last_at` (or null).
 
 ### `GET /app/v1/contacts/<id>/messages?before=`
 
@@ -2920,31 +2930,29 @@ page back. A message:
 | Field | Meaning |
 |---|---|
 | `id`, `at` | 16 hex digits; when it was received or written |
-| `from` | `them`, `operator` (written or edited by the operator) or `reader` |
+| `from` | `them`, `operator`, `instance`, or `reader` (legacy rows only) |
 | `text` | plain text; null for one that could not be read |
-| `state` | incoming: `new` (the reader has not answered yet), `drafted`, `held`, `answered`, `dismissed`, `unreadable`. Outgoing: `waiting` (a draft), `sending`, `sent` (in the mailbox), `received` (the other server's signed receipt), `unconfirmed` (7 days without one), `rejected`, `failed` |
-| `why` | a short fixed sentence for `held` and `failed`, else null. Never the model's own words |
-| `reply_to` | the incoming message a draft answers, or null |
-| `topic` | for a reader's draft, the name of the topic it was drawn from when it was made; else null |
-| `passed` | true once the operator passed an incoming message to the instance |
+| `state` | Incoming: `new` (awaiting inbox delivery), `delivered` (in the instance's inbox), `held`, `answered`, `dismissed`, `unreadable`, and legacy `drafted`. Outgoing: `checking`, `waiting` (needs the operator), `sending`, `sent` (in the mailbox), `received` (the other server's signed receipt), `unconfirmed` (7 days without one), `rejected`, `failed`. |
+| `why` | a reason when available, including why a message waits or why delivery failed. Otherwise null. |
+| `reply_to` | the incoming message this message answers, or null |
+| `topic` | a topic name on legacy rows, otherwise null |
+| `passed` | true once an incoming message has been delivered to the instance |
 
 ### `POST /app/v1/contacts/<id>/…`
 
 | Request | Body | Does |
 |---|---|---|
 | `send` | `{text, reply_to?, key}` | the operator's own text, at most 4,000 characters. `key` (up to 64 characters, chosen by the app) makes a repeat harmless |
-| `messages/<mid>/approve` | `{text}` | sends that draft. `text` must be exactly the draft as the server holds it, else `409 changed`: what was seen is what goes |
-| `messages/<mid>/reject` | none | drops a draft |
-| `messages/<mid>/draft` | none | asks the reader again about a `held` or `drafted` message |
+| `messages/<mid>/approve` | `{text}` | queues the waiting message. `text` must match the stored text exactly or the server returns `409 changed`. The daily limit still applies. |
+| `messages/<mid>/reject` | none | rejects a waiting message |
 | `messages/<mid>/dismiss` | none | nothing more to do with an incoming message |
-| `messages/<mid>/pass` | none | leaves the text in the instance's inbox as written by an outsider, with no authority; it does not wake the instance |
 
 A text that holds one of the server's secrets, or something shaped like a key, is refused before it is sent: `409 secret`,
-with `cleaned`, the text without it, for the operator to look at and send. A reader's draft is cleaned before it is stored.
+with `cleaned`, the text without it, for the operator to look at and send.
 Answers are the `GET` object of the messages.
 
-A message that needs the operator sends a push titled with the contact's name and no text. An automatic exchange sends one
-push a day at most, with the count.
+When push notifications are available, a message flagged for the operator sends a push with the contact's name
+and no message text.
 
 ## 26. Open browser tabs
 

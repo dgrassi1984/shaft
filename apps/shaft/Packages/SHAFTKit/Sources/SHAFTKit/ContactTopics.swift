@@ -60,9 +60,3 @@ public struct ContactTopicDocumentReview: Decodable, Sendable {
     public let state: ContactTopicDocumentState
     public let now: String?
 }
-
-public struct ContactTrial: Codable, Sendable {
-    public let topic: String?
-    public let text: String?
-    public let why: String?
-}

@@ -260,15 +260,20 @@ The paired app and the supervisor manage Contacts for the operator. The contact 
 addresses, connects to a checked address, verifies the mailbox's certificate, and refuses redirects. The operators
 compare the six-digit code before pairing becomes active.
 
-The tool-free reader gets fixed instructions, the enabled topics' notes and shared document copies, and up to 20
-exchanged messages. Earlier reader replies appear in history only while their original topic is on and has the same
-name, even when the operator approved those replies. The model provider receives that context. An automatic reply
-must match the contact revision when the server seals it after a successful mailbox poll. A reply shown as
-**Sending** that is already sealed cannot be recalled. A hostile message can draw out an entire shared
-document. Follow also shares later versions, including what the instance writes there. A draft can be deceptive.
-The operator can pass one incoming message to the
-instance's inbox. It is labelled as an outsider's text and can still try to steer the instance. Passing a message does
-not wake the instance. See [Contacts](integrations.md#contacts).
+Incoming messages go directly to the linked instance's inbox as external text. They carry no operator authority.
+They can still contain instructions that try to steer the instance. The server requests a wake subject to the
+instance's wake settings.
+
+The outgoing check model and its provider see the message, up to eight recent messages, and the operator's card.
+The card includes enabled topic notes, shared document text and the “Never share” text. The check has no tools or
+memory. A hostile contact can still draw out a shared document. Follow shares eligible later versions, including
+what the instance writes there.
+
+The server strips invisible control characters and scrubs credentials from instance messages. A change to the text
+holds the message for review. In `free`, an automatic send must clear the check and match the contact revision when
+the sealed message enters the outbox. A message already in the outbox cannot be recalled. In `approve`, all
+instance messages wait for the operator without a model check. Trial replays have no Contacts tools.
+See [Contacts](integrations.md#contacts).
 
 ## Broker
 

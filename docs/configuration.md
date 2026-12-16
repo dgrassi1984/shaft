@@ -235,16 +235,17 @@ Do not copy them into `.env` as operator settings.
 
 | Setting | Default | Effect |
 |---|---|---|
-| `SHAFT_CONTACTS_MODEL` | First model in `SHAFT_JUDGE_MODELS` | A tool-free Claude, OpenRouter or Codex model for the Contacts reader. An empty value follows the judges' pool. |
-| `SHAFT_CONTACTS_PER_DAY` | 20 | Messages per contact in each direction per server-local day. Messages beyond the incoming limit are held without calling the reader. |
-| `SHAFT_CONTACTS_AUTO_RUN` | 10 | Consecutive automatic replies per contact before an operator send or approval is needed. |
-| `SHAFT_CONTACTS_DAILY_USD` | 1 | Daily dollar cap for reader calls across all contacts. The supervisor checks it before each call. A call in progress can exceed it. |
+| `SHAFT_CONTACTS_MODEL` | First model in `SHAFT_JUDGE_MODELS` | The tool-free Claude, OpenRouter or Codex model for the outgoing check. An empty value follows the judges' pool. |
+| `SHAFT_CONTACTS_PER_DAY` | 20 | Messages per contact in each direction per server-local day. Beyond the limit, the server holds incoming messages and refuses outgoing messages. |
+| `SHAFT_CONTACTS_AUTO_RUN` | 10 | Consecutive automatic sends per contact before an instance message waits for the operator. An operator send or approval resets the count. |
+| `SHAFT_CONTACTS_DAILY_USD` | 1 | Daily dollar cap for outgoing checks across all contacts. The supervisor checks it before starting a check. An in-progress check can exceed it. |
 
-Zero disables the corresponding budget. The Contacts day does not move backwards when the server clock changes.
-The reader records usage in `.supervisor/contacts/usage.jsonl`. When a provider reports usage without a price,
-the reader stops for the day. The reader also stops at 200 calls across all contacts per day, including trials.
-Enabled topics can include whole documents. A hostile contact can draw out their contents, and follow shares later
-versions, including what the instance writes there.
+A zero dollar cap disables model checks and holds messages for the operator. In `approve`, instance messages wait
+without a model check. The Contacts day survives backward clock changes. The server discards a stored day more
+than two days ahead of the current time.
+
+The outgoing check records usage in `.supervisor/contacts/usage.jsonl`. Checks stop for the day when a record for
+that day has an unknown cost or the log reaches 200 check records for that day, even for models with zero dollar cost.
 
 ## Instance config.env
 

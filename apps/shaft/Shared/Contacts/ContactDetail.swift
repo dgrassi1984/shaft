@@ -9,6 +9,7 @@ struct ContactDetail: View {
     let show: (ContactSheetRoute?) -> Void
     @State private var topicEditor: ContactTopicEditorRoute?
     @State private var fields: ContactFields
+    @State private var never: String
     @State private var confirmation: Confirmation?
     @State private var limits: ContactMessageLimits?
     @State private var limitsError: String?
@@ -23,6 +24,7 @@ struct ContactDetail: View {
         self.show = show
         _topicEditor = State(initialValue: initialTopic.map(ContactTopicEditorRoute.edit))
         _fields = State(initialValue: ContactFields(contact))
+        _never = State(initialValue: contact.never)
     }
 
     var body: some View {
@@ -75,7 +77,7 @@ struct ContactDetail: View {
 
             topicsSection
 
-            TryContactQuestion(contact: contact, client: store.client)
+            neverShareSection
 
             if let level = contact.level {
                 replySettings(level)
@@ -135,7 +137,7 @@ struct ContactDetail: View {
         .alert(confirmation?.title ?? "", isPresented: Binding(get: { confirmation != nil },
             set: { if !$0 { confirmation = nil } }), presenting: confirmation) { action in
             Button("Cancel", role: .cancel) {}
-            Button(action.label, role: action == .unblock || action == .automatic || action == .reinvite ? nil : .destructive) {
+            Button(action.label, role: action == .unblock || action == .reinvite ? nil : .destructive) {
                 Task { await run(action) }
             }
         } message: { action in
@@ -183,25 +185,44 @@ struct ContactDetail: View {
             Text("What You Can Talk About")
         } footer: {
             if !contact.topics.contains(where: \.on) {
-                Text("Nothing yet: every message waits for you.")
+                Text("Nothing chosen: your instance keeps to questions and small talk.")
                     .foregroundStyle(Color.textSecondary)
             }
         }
         .listRowBackground(Color.elevated)
     }
 
+    private var neverShareSection: some View {
+        Section {
+            TextField("Never Share", text: $never, prompt: Text("What your instance must never share"), axis: .vertical)
+                .lineLimit(2...6)
+            if never.unicodeScalars.count > 2_000 {
+                Text("Use up to 2,000 characters.").foregroundStyle(Color.warning)
+            }
+            Button("Save Never Share") {
+                Task {
+                    if let answer = await store.apply({ try await $0.editContact(contact.id, never: never) }),
+                       let updated = answer.contact ?? answer.contacts.first(where: { $0.id == contact.id }) {
+                        never = updated.never
+                    }
+                }
+            }
+            .disabled(never == contact.never || never.unicodeScalars.count > 2_000)
+        } header: {
+            Text("Never Share")
+        }
+        .disabled(isDemo)
+        .listRowBackground(Color.elevated)
+    }
+
     private func replySettings(_ level: ContactLevel) -> some View {
         Section {
             Picker("Replies", selection: Binding(get: { level }, set: { choice in
-                switch choice {
-                case .approve:
-                    Task { await store.apply { try await $0.setContactLevel(contact.id, level: .approve) } }
-                case .topics: confirmation = .automatic
-                case .unknown: break
-                }
+                guard choice != .unknown, choice != level else { return }
+                Task { await store.apply { try await $0.setContactLevel(contact.id, level: choice) } }
             })) {
-                Text("I Approve Every Reply").tag(ContactLevel.approve)
-                Text("Automatic, Within the Topics").tag(ContactLevel.topics)
+                Text("I Approve Every Message").tag(ContactLevel.approve)
+                Text("My Instance Writes Freely (Checked)").tag(ContactLevel.free)
                 if level == .unknown { Text("Unknown Reply Setting").tag(ContactLevel.unknown) }
             }
             .pickerStyle(.menu)
@@ -209,7 +230,7 @@ struct ContactDetail: View {
             if let limits {
                 LabeledContent("Received Today", value: "\(limits.incoming) of \(limits.perDay)")
                 LabeledContent("Sent Today", value: "\(limits.outgoing) of \(limits.perDay)")
-                LabeledContent("Automatic Replies in a Row", value: "\(limits.auto) of \(limits.autoRun)")
+                LabeledContent("Automatic Messages in a Row", value: "\(limits.auto) of \(limits.autoRun)")
             } else if let limitsError {
                 Text(verbatim: limitsError).foregroundStyle(Color.warning)
             }
@@ -268,7 +289,6 @@ struct ContactDetail: View {
         let answer = await store.apply { client in
             switch action {
             case .reinvite: throw CancellationError()       // handled above, through ContactsStore.reinvite
-            case .automatic: try await client.setContactLevel(contact.id, level: .topics)
             case .different: try await client.confirmContact(contact.id, same: false)
             case .block: try await client.blockContact(contact.id)
             case .unblock: try await client.unblockContact(contact.id)
@@ -279,11 +299,10 @@ struct ContactDetail: View {
     }
 
     private enum Confirmation {
-        case different, block, unblock, remove, automatic, reinvite
+        case different, block, unblock, remove, reinvite
 
         var title: LocalizedStringKey {
             switch self {
-            case .automatic: "Allow Automatic Replies?"
             case .reinvite: "Invite Again?"
             case .different: "Do the Codes Differ?"
             case .block: "Block This Contact?"
@@ -294,7 +313,6 @@ struct ContactDetail: View {
 
         var label: LocalizedStringKey {
             switch self {
-            case .automatic: "Allow Automatic Replies"
             case .reinvite: "Invite Again"
             case .different: "End Contact"
             case .block: "Block"
@@ -305,8 +323,6 @@ struct ContactDetail: View {
 
         var message: LocalizedStringKey {
             switch self {
-            case .automatic:
-                "Replies go without your approval, drawn only from the topics that are on and this conversation. A hostile message can obtain anything in them. Daily message and reader spending limits apply, as does a limit on automatic replies in a row."
             case .different: "This ends the contact for both people. Someone may have been in the middle."
             case .reinvite:
                 "This makes a new invitation with the same name, instance and topics, and removes the ended contact with its earlier messages."
