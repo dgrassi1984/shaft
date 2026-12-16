@@ -1,14 +1,12 @@
 """Operator-only Contacts messages. The link database owns transport sequences and receipts."""
 from contextlib import closing, contextmanager
-from copy import deepcopy
 from datetime import datetime
-import fcntl
 from functools import partial
 import secrets
 import sqlite3
 import time
 
-from . import contacts, contacts_reader, contacts_topics, core, messages
+from . import contacts, contacts_topics, core
 from .contacts_link import Busy, ContactsError, ContactsLink, _number, _text as wire_text
 
 PER_DAY, _ = core.knob("SHAFT_CONTACTS_PER_DAY", "20", core.whole, "daily messages each way per contact",
@@ -22,29 +20,23 @@ CREATE TABLE IF NOT EXISTS messages (
     text TEXT, state TEXT NOT NULL, why TEXT, reply_to TEXT, passed INTEGER NOT NULL DEFAULT 0,
     day TEXT NOT NULL, seq INTEGER, peer_id TEXT, send_key TEXT, level TEXT, topic TEXT, topic_id TEXT, revision INTEGER,
     send_order INTEGER, sent_at REAL, attempts INTEGER NOT NULL DEFAULT 0, alert INTEGER NOT NULL DEFAULT 0,
+    talk TEXT, operator_ok INTEGER NOT NULL DEFAULT 0,
     UNIQUE (contact, sender, seq), UNIQUE (contact, peer_id), UNIQUE (contact, send_key)
 );
 CREATE INDEX IF NOT EXISTS contact_messages ON messages (contact);
 CREATE INDEX IF NOT EXISTS message_replies ON messages (reply_to);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
+# Design 2 (contacts_instance.py): `talk` is the operator conversation an instance's message was written in, so the
+# answer can go back there; `operator_ok` marks an instance's message the operator approved, which ends a run of
+# automatic messages as his own message does.
+ADDED = (("talk", "TEXT"), ("operator_ok", "INTEGER NOT NULL DEFAULT 0"))
 IN_LIMIT = "This contact reached the incoming daily limit."
 OUT_LIMIT = "This contact reached the outgoing daily limit."
 RUN_LIMIT = "This contact reached the automatic reply limit."
 SPEND_LIMIT = "The Contacts reader reached its daily limit."
-INTERRUPTED = "The Contacts reader was interrupted too many times."
 FAILED = "The mailbox could not take this message."
 UNAVAILABLE = "This contact cannot send messages now."
-READER_WHY = {
-    "no_topics": "No topic is on for this contact.",
-    "no_match": "The reader found no topic for this message.",
-    "secret": "A topic contains a credential and could not be read.",
-    "hold": "The reader left this message for the operator.",
-    "invalid": "The reader returned an invalid answer.",
-    "cutoff": "The reader's answer was cut off.",
-    "provider": "The reader could not answer.",
-    "model": "The configured reader model is unavailable for Contacts.",
-}
 
 
 class Conflict(contacts.Refused):
@@ -65,6 +57,10 @@ def _db():
     with closing(sqlite3.connect(path)) as db:
         db.row_factory = sqlite3.Row
         db.executescript(SCHEMA)
+        have = {row[1] for row in db.execute("PRAGMA table_info(messages)")}
+        for column, kind in ADDED:
+            if column not in have:
+                db.execute(f"ALTER TABLE messages ADD COLUMN {column} {kind}")
         db.execute("PRAGMA synchronous=FULL")
         db.execute("PRAGMA secure_delete=ON")
         with db:
@@ -89,8 +85,9 @@ def _limits(db, ident, day):
         FROM messages WHERE contact=? AND day=?
         """, (ident, day)).fetchone()
     auto = db.execute("""
-        SELECT count(*) FROM messages WHERE contact=? AND sender='reader' AND send_order IS NOT NULL
-        AND send_order > coalesce((SELECT max(send_order) FROM messages WHERE contact=? AND sender='operator'), 0)
+        SELECT count(*) FROM messages WHERE contact=? AND sender IN ('reader','instance') AND NOT operator_ok
+        AND send_order IS NOT NULL AND send_order > coalesce((SELECT max(send_order) FROM messages
+            WHERE contact=? AND (sender='operator' OR operator_ok)), 0)
         """, (ident, ident)).fetchone()[0]
     return {"day": day, "in": incoming, "out": outgoing, "per_day": PER_DAY, "auto": auto, "auto_run": AUTO_RUN}
 
@@ -182,15 +179,18 @@ def _queue(db, data, contact, row, text, day, *, automatic=False):
         raise Conflict("secret", "The message contains a credential. Review the cleaned text.", cleaned=cleaned)
     if visible != text:
         raise contacts.Refused("Remove invisible control characters before sending.")
+    instance = row["sender"] == "instance"
     db.execute("""
-        UPDATE messages SET state='sending', sender=?, day=?, alert=0,
+        UPDATE messages SET state='sending', sender=?, day=?, alert=0, operator_ok=?, why=NULL,
             send_order=(SELECT coalesce(max(send_order), 0)+1 FROM messages WHERE contact=?) WHERE id=?
-        """, ("reader" if automatic else "operator", day, contact["id"], row["id"]))
-    if row["reply_to"]:
+        """, ("instance" if instance else "reader" if automatic else "operator", day, int(instance and not automatic),
+              contact["id"], row["id"]))
+    if row["reply_to"] and not instance:
         db.execute("UPDATE messages SET state='answered', why=NULL, alert=0 WHERE id=?", (row["reply_to"],))
         db.execute("UPDATE messages SET state='rejected', alert=0 WHERE reply_to=? AND id<>? AND state='waiting'",
                    (row["reply_to"], row["id"]))
     contact["next_poll"] = 0
+    contact["recent_until"] = time.time() + contacts.RECENT_WINDOW   # an answer is looked for each minute meanwhile
 
 
 def action(ident, act, body, mid=None):
@@ -233,26 +233,8 @@ def action(ident, act, body, mid=None):
                 """, ("The operator rejected the draft.", row["reply_to"]))
         elif row["sender"] != "them":
             raise contacts.Refused("Choose an incoming message.")
-        elif act == "pass":
-            if not row["text"]:
-                raise contacts.Refused("This message has no readable text.")
-            if not row["passed"]:
-                if contact["instance"] not in core.instance_names():
-                    raise contacts.Refused("Choose an existing instance for this contact.")
-                try:
-                    messages._deliver_contact(contact["instance"], row["text"], mid)
-                except SystemExit:
-                    raise contacts.Refused("Choose an existing instance for this contact.") from None
-                db.execute("UPDATE messages SET passed=1 WHERE id=?", (mid,))
-        elif act == "draft":
-            _active(data, contact)
-            if row["state"] not in ("held", "drafted") or row["why"] == IN_LIMIT:
-                raise contacts.Refused("This message cannot be drafted again.")
-            _discard_draft(db, mid)
-            db.execute("UPDATE messages SET state='new', why=NULL, attempts=0, alert=0 WHERE id=?", (mid,))
-            contact["next_poll"] = 0
         elif act == "dismiss":
-            if row["state"] not in ("new", "held", "drafted", "unreadable", "dismissed"):
+            if row["state"] not in ("new", "held", "drafted", "unreadable", "dismissed", "delivered"):
                 raise contacts.Refused("This message is already answered.")
             _discard_draft(db, mid)
             db.execute("UPDATE messages SET state='dismissed', why=NULL, alert=0 WHERE id=?", (mid,))
@@ -297,13 +279,13 @@ def _flush(ident):
     with contacts._store() as data, _db() as db:
         channel = _active(data, contacts._contact(data, ident))
         rows = db.execute("""
-            SELECT id, text, sender FROM messages
+            SELECT id, text, sender, operator_ok FROM messages
             WHERE contact=? AND state='sending' AND seq IS NULL ORDER BY send_order
             """, (ident,)).fetchall()
     queued = False
     for row in rows:                         # sealing takes a process: no lock of the operator's is held meanwhile
         link = contacts._work_link(ident)
-        if row["sender"] == "reader":
+        if row["sender"] == "reader" or row["sender"] == "instance" and not row["operator_ok"]:
             link._queue_commit = partial(_automatic_commit, ident)
         try:
             seq, failed = link._queue_text(channel, row["text"], ident=row["id"]), False
@@ -381,137 +363,6 @@ def _copy(ident, channel, now):
 
 def _hold(db, mid, why):
     db.execute("UPDATE messages SET state='held', why=?, alert=1 WHERE id=?", (why, mid))
-
-
-def _claim(ident):
-    now = time.time()
-    with contacts._store() as data, _db() as db:
-        contact = contacts._contact(data, ident)
-        _active(data, contact)
-        day = _day(db, now, save=True)
-        level = contact.get("level", "approve")
-        usage = contacts._dir() / "usage.jsonl"
-        for row in db.execute("SELECT rowid, * FROM messages WHERE contact=? AND state='new' ORDER BY rowid",
-                              (ident,)).fetchall():
-            if not any(topic["on"] for topic in contact["topics"]):
-                _hold(db, row["id"], READER_WHY["no_topics"])
-                continue
-            why = _out_limit(_limits(db, ident, day), level == "topics")
-            if not why and contacts_reader.over_budget(usage, day):
-                why = SPEND_LIMIT
-            if row["attempts"] >= 4:
-                why = INTERRUPTED
-            if why:
-                _hold(db, row["id"], why)
-                continue
-            db.execute("UPDATE messages SET attempts=attempts+1 WHERE id=?", (row["id"],))
-            contacts_topics.refresh(contact)
-            topics = contacts_topics.reader_input(contact)
-            pairs = [(topic["id"], topic["name"]) for topic in topics]
-            placeholders = ",".join(["(?,?)"] * len(pairs))
-            history = db.execute(f"""
-                SELECT sender, text FROM messages WHERE contact=? AND rowid<=? AND text IS NOT NULL
-                AND (sender='them' AND state<>'dismissed' AND coalesce(why, '') NOT IN (?, ?, ?, ?)
-                     OR state IN ('sent','received','unconfirmed')
-                        AND (level IS NULL OR (topic_id, topic) IN (VALUES {placeholders})))
-                ORDER BY rowid DESC LIMIT 20
-                """, (ident, row["rowid"], IN_LIMIT, OUT_LIMIT, RUN_LIMIT, SPEND_LIMIT,
-                      *(value for pair in pairs for value in pair))).fetchall()
-            return row["id"], level, day, topics, contact["revision"], [
-                {"from": "them" if r["sender"] == "them" else "us", "text": r["text"]} for r in reversed(history)]
-    return None
-
-
-def _finish(ident, mid, level, revision, topics, reply, error):
-    now = time.time()
-    with contacts._store() as data, _db() as db:
-        contact = data["contacts"].get(ident)
-        if contact is None or contact.get("removing") or _get(db, ident, mid)["state"] != "new":
-            return
-        if reply is None:
-            _hold(db, mid, READER_WHY[error])
-            return
-        topic, reply = reply
-        text, removed = _redact(wire_text(reply))
-        if not text.strip() or len(text) > 4000:
-            _hold(db, mid, READER_WHY["invalid"])
-            return
-        day = _day(db, now, save=True)
-        topic_id = next(item["id"] for item in topics if item["name"] == topic)
-        draft = _insert(db, ident, now, day, "reader", text, "waiting", reply_to=mid, level=level,
-                        topic=topic, topic_id=topic_id, revision=revision, alert=1)
-        if removed or wire_text(reply) != reply:
-            _hold(db, mid, "The reader's draft was cleaned and needs review.")
-            return
-        db.execute("UPDATE messages SET state='drafted', alert=0 WHERE id=?", (mid,))
-        if level == "topics":
-            contacts_topics.refresh(contact)
-            if revision != contact["revision"]:
-                return
-            try:
-                _queue(db, data, contact, draft, text, day, automatic=True)
-            except contacts.Refused:
-                _hold(db, mid, "The draft could not be sent automatically. Review it before sending.")
-
-
-def read_pending(ident):
-    # The kernel releases this claim on process exit. The attempt count commits before asking,
-    # so the first attempt and three crash retries cannot be repeated indefinitely.
-    with ContactsLink._private_file(contacts._private_dir() / "reader.lock") as fd:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return
-        while claimed := _claim(ident):
-            mid, level, day, topics, revision, history = claimed
-            reply, error = _read(day, topics, history)
-            _finish(ident, mid, level, revision, topics, reply, error)
-
-
-def _read(day, topics, history):
-    if not topics:
-        return None, "no_topics"
-    values = contacts_topics._values()
-    try:
-        for topic in topics:
-            for text in (topic["name"], topic["note"], *topic["documents"]):
-                contacts_topics._check_secret(text, values)
-    except contacts.Refused:
-        return None, "secret"
-    for entry in history:
-        entry["text"], _ = _redact(entry["text"], values)
-    return contacts_reader.read(contacts._dir() / "usage.jsonl", day, topics, history)
-
-
-def trial(ident, body):
-    text = contacts._text(body.get("text"), "The message", 4000, 1)
-    with ContactsLink._private_file(contacts._private_dir() / "reader.lock") as fd:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise contacts.Refused("The Contacts reader is busy. Try again.") from None
-        with contacts._store() as data:
-            contact = deepcopy(contacts._contact(data, ident))
-            now = time.time()
-            day = datetime.fromtimestamp(now).date().isoformat()
-            if (contacts._dir() / "messages.db").is_file():
-                with _db() as db:
-                    day = _day(db, now)
-            if contacts_reader.over_budget(contacts._dir() / "usage.jsonl", day):
-                raise contacts.Refused(SPEND_LIMIT)
-            contacts_topics.refresh(contact)
-            topics = contacts_topics.reader_input(contact)
-        reply, error = _read(day, topics, [{"from": "them", "text": text}])
-        topic, text = reply or (None, None)
-        why = READER_WHY[error] if error else None
-        if text is not None:
-            cleaned, removed = _redact(wire_text(text))
-            if not cleaned.strip():
-                return {"topic": None, "text": None, "why": READER_WHY["invalid"]}
-            if removed or cleaned != text:
-                why = "The reader's draft was cleaned and needs review."
-            text = cleaned
-    return {"topic": topic, "text": text, "why": why}
 
 
 def send_alerts():

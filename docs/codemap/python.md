@@ -48,7 +48,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/contacts.py` | `Refused`, `MailboxError` | `ready`, `listing`, `setup`, `mailbox_set`, `mailbox_off`, `stop`, `open_invitation`, `invite`, `accept`, `confirm`, `edit`, `block`, `remove`, `busy`, `tick` |
 | `supervisor/contacts_link.py` | `ContactsError`, `InvalidCrypto`, `RelayError`, `Busy`, `NotPairing`, `UnsafeOrigin`, `ContactsLink` | `parse_invite`, `invite_url` |
 | `supervisor/contacts_messages.py` | `Conflict` | `summaries`, `listing`, `action`, `forget`, `read_pending`, `trial`, `send_alerts` |
-| `supervisor/contacts_reader.py` | — | `over_budget`, `read` |
+| `supervisor/contacts_check.py` | — | `over_budget`, `check` |
 | `supervisor/contacts_setup.py` | `SetupError` | `python`, `setup` |
 | `supervisor/contacts_topics.py` | `Changed` | `scrub`, `initial`, `add`, `change`, `share`, `remove`, `view`, `document`, `refresh`, `reader_input` |
 | `supervisor/contacts_wire.py` | — | `b64`, `unb64`, `dump`, `comparison_code`, `load`, `lp`, `side_bytes`, `sequence`, `seq_bytes` |

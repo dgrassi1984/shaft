@@ -51,6 +51,25 @@ _pass_lock = threading.Lock()
 _last_snapshot = (None, {})
 
 
+# Who answers a contact is the instance linked to it (contacts_instance.py). "free": its messages leave once the
+# outgoing check passes; "approve": every one waits for the operator.
+LEVELS = ("free", "approve")
+DESIGN = 2
+
+
+def upgrade(data):
+    """Design 2: the isolated reader is gone. Every contact moves to the instance answering, in the free level;
+    reader drafts still waiting are left for the operator to send or reject."""
+    if data.get("design", 1) >= DESIGN:
+        return False
+    for contact in data["contacts"].values():
+        contact["level"] = "free"
+        contact.setdefault("never", "")
+        contact["revision"] = contact.get("revision", 0) + 1
+    data["design"] = DESIGN
+    return True
+
+
 class Refused(ValueError):
     pass
 
@@ -95,7 +114,7 @@ def _write(path, data):
 
 
 def _data():
-    return _read(_dir() / "operator.json", {"stopped": False, "contacts": {}})
+    return _read(_dir() / "operator.json", {"stopped": False, "contacts": {}, "design": DESIGN})
 
 
 @lru_cache(maxsize=1)
@@ -170,7 +189,7 @@ def _view(contact, row, summary=None):
         state = "joining"
     else:
         state, reason = "ended", "lost"
-    return {"level": contact.get("level", "approve"), "waiting": 0, "last_at": None, **(summary or {}),
+    return {"level": contact.get("level", "free"), "never": contact.get("never", ""), "waiting": 0, "last_at": None, **(summary or {}),
             **{key: contact[key] for key in ("id", "name", "instance", "side", "mailbox", "created_at")},
             "topics": contacts_topics.view(contact),
             "state": state, "code": code, "invite": invite, "reason": reason, "expires_at": pairing.get("expires")}
@@ -321,10 +340,12 @@ def _fields(data, *, editing=False):
             raise Refused("Choose an existing instance for this contact.")
         fields["instance"] = instance
     if not editing or "level" in data:
-        level = data.get("level", "approve") if editing else "approve"
-        if level not in ("approve", "topics"):
-            raise Refused("The Contacts level must be approve or topics.")
+        level = data.get("level", "free") if editing else "free"
+        if level not in LEVELS:
+            raise Refused("The Contacts level must be free or approve.")
         fields["level"] = level
+    if not editing or "never" in data:
+        fields["never"] = _text(data.get("never", ""), "Never share", 2000)
     return fields
 
 
@@ -400,7 +421,7 @@ def invite(data):
         row = next((item for item in store["contacts"].values()
                     if item.get("creating") and item["mailbox"] == mailbox["origin"] and item["from"] == name
                     and item["topics_request"] == request_hash
-                    and all(item.get(key, "approve" if key == "level" else None) == value for key, value in fields.items())), row)
+                    and all(item.get(key, {"level": "free", "never": ""}.get(key)) == value for key, value in fields.items())), row)
         if "topics" not in row:
             row["topics"] = contacts_topics.initial(row["instance"], requested)
             row["topics_request"] = request_hash
@@ -428,8 +449,9 @@ def reinvite(ident, data):
         row = next((item for item in store["contacts"].values()
                     if item.get("creating") and item.get("replaces") == ident), None)
         if row is None:
-            row = _new_contact(_fields({"name": old["name"], "instance": old["instance"]}), "invited",
-                               mailbox["origin"])
+            row = _new_contact(_fields({"name": old["name"], "instance": old["instance"],
+                                        "level": old.get("level", "free"), "never": old.get("never", "")},
+                                       editing=True), "invited", mailbox["origin"])
             _check_work(store, row)
             row.update(topics=deepcopy(old.get("topics", [])), creating=True, replaces=ident, **{"from": name})
             store["contacts"][row["id"]] = row
@@ -588,6 +610,7 @@ def edit(ident, data):
         if instance_changed or fields.get("level", contact["level"]) != contact["level"]:
             contact["revision"] += 1
         if instance_changed:
+            contact["instance_since"] = time.time()   # the new instance reads only what came after (contact_read)
             for topic in contact["topics"]:
                 if topic["documents"]:
                     topic.update(on=False, documents=[])
@@ -670,7 +693,8 @@ def _step(contact, now, *, read_messages=False):
                 contacts_messages._copy(ident, row["channel"], now)
             activity = bool(result["received"] or result["more"])
             if read_messages:
-                contacts_messages.read_pending(ident)
+                from . import contacts_instance
+                contacts_instance.deliver_pending(ident)
         elif row and row["channel"]:
             _work_link(ident).pairing_step(row["channel"])
     except (Busy, Refused):
@@ -721,6 +745,8 @@ def _run_pass(interactive):
 
     if not interactive and (_dir() / "operator.json").is_file():
         with _store() as data:
+            if upgrade(data):
+                core.log("contacts: moved to the instances answering (design 2)")
             for contact in data["contacts"].values():
                 contacts_topics.refresh(contact)
     if _setting_up() or not ready():
