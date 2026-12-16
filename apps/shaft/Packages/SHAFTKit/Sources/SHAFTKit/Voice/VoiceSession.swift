@@ -57,6 +57,8 @@ public final class VoiceSession {
     /// The chat the last send went into (for Stop).
     private var chat: String?
     private var ended = false
+    private var flushing: Task<Void, Never>?
+    private var muteGeneration = 0
     private var voiceAnnouncement: String?
     private var preparedVoiceIdentifier: String?
     private var voiceRefresh: Task<Void, Never>?
@@ -167,10 +169,17 @@ public final class VoiceSession {
         }
     }
 
-    /// Send: what you said so far goes now, without waiting for a pause.
+    /// Send the current utterance without waiting for a pause. Wait for any mute flush to deliver its final words.
     public func submit() {
         guard !ended else { return }
-        post.yield(.submit(at: VoiceClock.now()))
+        if let flushing {
+            Task { [post] in
+                await flushing.value
+                post.yield(.submit(at: VoiceClock.now()))
+            }
+        } else {
+            post.yield(.submit(at: VoiceClock.now()))
+        }
     }
 
     /// Add: what you say next goes to the reply under way, without stopping it.
@@ -185,14 +194,26 @@ public final class VoiceSession {
         post.yield(.autoSend(on, at: VoiceClock.now()))
     }
 
-    /// Mute: the microphone is off and the instance keeps speaking. Unmute: listening again.
+    /// Mute closes the capture and flushes its remaining words while the instance keeps speaking.
+    /// Unmute opens a new capture after the flush.
     public func setMuted(_ on: Bool) async {
         guard !ended, on != muted else { return }
         muted = on
-        post.yield(.mute(on, at: VoiceClock.now()))
+        muteGeneration += 1
+        let mine = muteGeneration
         if on {
-            await transcriber.stop()
+            let flush = flushing ?? Task { [transcriber, post] in
+                await transcriber.finish()
+                post.yield(.mute(true, at: VoiceClock.now()))
+            }
+            flushing = flush
+            await flush.value
+            if flushing == flush { flushing = nil }
         } else {
+            await flushing?.value
+            guard !ended, !muted, muteGeneration == mine else { return }
+            flushing = nil
+            post.yield(.mute(false, at: VoiceClock.now()))
             let post = post
             do {
                 try await transcriber.start(language: language) { post.yield(.transcript($0)) }
@@ -211,6 +232,7 @@ public final class VoiceSession {
         follow?.cancel()
         voiceRefresh?.cancel()
         tasks.forEach { $0.cancel() }
+        // A late callback from the watchdog-bounded flush can only yield into the finished inbox.
         post.finish()
         await transcriber.stop()
         speech.stopAll()
@@ -228,7 +250,8 @@ public final class VoiceSession {
                 speaking = (t.0, t.1)
             }
             if case .speechFinished(let id, _) = input { texts[id] = nil }       // dropped before it began
-            apply(turn.handle(input))
+            // A pause during the flush must wait for the remaining transcript before sending.
+            apply(turn.handle(input, endpointing: !muted && flushing == nil))
         }
     }
 

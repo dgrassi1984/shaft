@@ -1101,13 +1101,37 @@ struct VoiceTurnTests {
                                                             .showTranscript("one more thing")])
     }
 
-    @Test func mutingWhileYouTalkDropsWhatYouWereSaying() {
+    @Test(arguments: [false, true])
+    func mutingRightAfterSpeakingStillSendsTheTurn(finalArrived: Bool) {
         var turn = makeTurn()
         _ = turn.handle(.start(at: 0))
-        #expect(turn.handle(vol("send this", 1.0)) == [.state(.userTalking), .showTranscript("send this")])
-        #expect(turn.handle(.mute(true, at: 1.2)) == [.showTranscript(""), .state(.listening)])
-        #expect(turn.run(fin("Send this now.", 1.5), tick(5.0)) == [])
-        #expect(turn.state == .listening)
+        let spoken = finalArrived ? fin("send this", 1.0) : vol("send this", 1.0)
+        #expect(turn.handle(spoken) == [.state(.userTalking), .showTranscript("send this")])
+        #expect(turn.handle(.mute(true, at: 1.2)).contains(.send(text: "send this")))
+        #expect(turn.state == .thinking)
+        #expect(!turn.run(fin("Send this now.", 1.5), tick(5.0)).contains {
+            if case .send = $0 { return true }
+            return false
+        })
+    }
+
+    @Test func mutingWithoutAutoSendKeepsTheTurnForSend() {
+        var turn = makeTurn(tuning: VoiceTuning(autoSend: false))
+        _ = turn.run(.start(at: 0), vol("send this", 1.0))
+        #expect(turn.handle(.mute(true, at: 1.2)) == [])
+        #expect(turn.state == .userTalking)
+        #expect(turn.run(fin("Ignored.", 1.5), tick(5.0)) == [])
+        #expect(turn.handle(.submit(at: 5.1)).contains(.send(text: "send this")))
+        #expect(turn.state == .thinking)
+        #expect(turn.muted)
+    }
+
+    @Test func mutingDropsABackchannelWhileTheInstanceSpeaks() {
+        var turn = thinkingTurn()
+        _ = turn.run(draft("It is sunny in Milan.", 3.0), started(1, 3.1))
+        #expect(turn.handle(vol("okay", 3.2)) == [])
+        #expect(turn.run(.mute(true, at: 3.3), .submit(at: 3.4), tick(5.0)) == [])
+        #expect(turn.state == .speaking)
     }
 
     @Test func endStopsEverythingAndNothingHappensAfterIt() {
