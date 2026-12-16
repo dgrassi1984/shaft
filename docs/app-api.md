@@ -2400,7 +2400,7 @@ See [meeting storage and CLI](meetings.md).
 
 | Method | Route under `/app/v1` | Request | Success |
 |---|---|---|---|
-| POST | `/meetings` | `{title?, mode, started, ended?, device, ext, sidecar?, account?}` | 201, `{id, chunk_size, received: []}` (§20.1) |
+| POST | `/meetings` | `{title?, mode, started, ended?, device, ext, sidecar?, account?, expected_size?}` | 201, `{id, chunk_size, received: []}` (§20.1) |
 | PUT | `/meetings/<id>/chunk/<index>` | Raw audio bytes | 200, `{received}` (§20.2) |
 | GET | `/meetings/<id>/upload` | | 200, `{received, chunk_size}` (§20.2) |
 | POST | `/meetings/<id>/finish` | `{size, sha256, chunks}` | 200, meeting metadata (§20.3) |
@@ -2429,6 +2429,9 @@ makes it automatic: the meeting is called `Meeting <date> at <time>` and `title_
 it after the overlapping calendar event (`title_from` becomes `calendar`) or the operator sets a title. `account`
 is a non-empty account alias or `null` for an unfiled meeting.
 
+`expected_size` is an optional non-negative integer byte count. The server stores it in meeting metadata so
+clients can calculate upload progress. The server records `size` when the upload finishes.
+
 `sidecar` defaults to `{}` and must be a JSON object. The server stores its fields as supplied, including nested
 objects. Its compact UTF-8 JSON representation can occupy up to 65,536 bytes. Larger sidecars return `413 too_large`.
 
@@ -2456,6 +2459,7 @@ finish response is lost, repeating the same finish request returns the current m
 Metadata contains `id`, `title`, `created`, `started`, `ended`, `mode`, `device`, `ext`, `channels`, `account`,
 `state`, `error`, `size`, `sha256`, `chunk_size`, `chunks_received`, and `processed_with`.
 Timestamps follow §1.6. `channels` comes from `sidecar.channels` when present. `size` and `sha256` start as `null`.
+Metadata carries `expected_size` when the create request supplied it.
 `error` and `processed_with` start as `null` and can be set by the processing worker.
 The state is one of `uploading`, `queued`, `processing`, `ready`, or `failed`.
 Recovered meetings also have a `worker_crashes` count. Meetings created unfiled carry `account_auto: true`.

@@ -81,6 +81,7 @@ struct MeetingUploaderTests {
         #expect(uploaded.map { $0.header("Content-Length") } == ["4", "4", "2"])
         #expect(uploaded.allSatisfy { $0.header("Content-Type") == "application/octet-stream" })
         let createRequest = try #require(server.requests.first)
+        #expect(createRequest.json?["expected_size"] as? Int == 10)
         let sidecarSent = try #require(createRequest.json?["sidecar"] as? [String: Any])
         let source = try #require(sidecarSent["audioSource"] as? [String: Any])
         #expect(source["channel_name"] as? String == "mic")

@@ -49,7 +49,7 @@ send; Send "posts" it to <dir>/chat-sent.jsonl, a text containing "fail" is refu
 rail), `doc <instance> <path> [text]` (it writes a document), `long <instance> [turns]` (a chat past the 80-turn
 window), `rich <instance> [turns]` (Main grows by turns with answers the size of real ones, for timing the chat
 screen), `meeting ready|failed [title]` (Listen finishes or fails a meeting, with its push),
-`meeting processing [title]` (a meeting held at 42%), `meeting old <months>|<days>d [title]` (a ready one that many months, or days with a
+`meeting processing [title]` (a meeting held at 42%), `meeting uploading [title]` (one still sending, at 71%), `meeting old <months>|<days>d [title]` (a ready one that many months, or days with a
 d, back), and `meeting proposal
 <instance> [name]` (that instance proposes a name for the newest ready meeting's unnamed speaker, with its push). `services busy <text>` sets the API refusal and the scheduler's waiting list (empty clears it);
 `services drain-end` finishes a pending scheduler drain and changes its fake pid. `version <api> [server]` makes
@@ -60,7 +60,6 @@ restarts fail, `server-restart missing` returns 404, and `server-restart` restor
 Approving it returns an invented calendar response.
 `contact [name]` adds a business contact with a changed shared document, a draft, a held message and delivery history,
 and a family contact with a note.
-Asking for a draft uses a scripted reader.
 `contact-ended [name]` adds an expired invitation for Robin by default, with a Business plan topic.
 Invite and Reinvite use an in-process mailbox at https://mailbox.example. They need the Contacts encryption venv.
 
@@ -71,6 +70,7 @@ Run it from the repository root with the python the supervisor uses (3.12). Neve
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import math
 import os
@@ -195,7 +195,7 @@ def setup(base: Path, port: int):
     from supervisor import setup as setup_access       # GET/POST /access answers (§18.6)
     from supervisor import calendar as calendar_mod, google as google_mod, mail as mail_mod   # never Google here
     from supervisor import telegram as telegram_mod    # the real pairing state, on this folder (SUP_DIR above)
-    from supervisor import contacts, contacts_messages, contacts_reader, redact
+    from supervisor import contacts, contacts_messages, redact
     from supervisor import shortcuts as shortcuts_mod  # never this Mac's Shortcuts (the `shortcuts` CLI)
     from supervisor import printing as printing_mod    # never this Mac's CUPS printers (`lpstat` / `lp`)
 
@@ -956,29 +956,9 @@ def setup(base: Path, port: int):
         else:
             raise AssertionError("unknown fixture commands must raise")
 
-    real_ask = contacts_reader.modelcall.ask
-
-    def ask(*args, **kwargs):
-        if kwargs.get("purpose") != "contacts reader":
-            return real_ask(*args, **kwargs)
-        payload = json.loads(args[2][0]["content"])
-        question = payload["messages"][-1]["text"].lower()
-        answer = {"action": "hold", "topic": None, "text": ""}
-        for topic in payload["topics"]:
-            if (topic["name"] == "Business plan" and topic["documents"]
-                    and any(word in question for word in ("launch", "plan"))):
-                answer = {"action": "reply", "topic": topic["id"],
-                          "text": topic["documents"][0].split("\n\n")[-1].strip()}
-                break
-            if topic["name"] == "Family" and "dinner" in question and topic["note"]:
-                answer = {"action": "reply", "topic": topic["id"], "text": topic["note"]}
-                break
-        return SimpleNamespace(text=json.dumps(answer))
-
     for p in (mock.patch.object(dashboard, "_scheduler_running", return_value=True),
               mock.patch.object(contacts, "ready", return_value=True),
               mock.patch.object(redact, "instance_values", return_value={}),
-              mock.patch.object(contacts_reader.modelcall, "ask", side_effect=ask),
               mock.patch.object(core, "secrets_env", return_value={}),
               mock.patch.object(web_settings, "secrets_env", return_value={}),
               mock.patch.object(web, "respond", respond),
@@ -1985,7 +1965,8 @@ def _act_contact_ended(name: str) -> None:
 def _act_meeting(base: Path, args: list[str]) -> None:
     """`meeting ready [title]`: a two-speaker meeting through the real worker (fake engines, no audio decoded), which
     pushes "Meeting ready"; `meeting failed [title]`: one the worker fails, pushing "Meeting failed";
-    `meeting processing [title]`: one held at 42%; `meeting old <months>|<days>d [title]`: a ready one recorded that
+    `meeting processing [title]`: one held at 42%; `meeting uploading [title]`: one still sending, 3 of 4 chunks in
+    (the last one short), so the apps show its percent; `meeting old <months>|<days>d [title]`: a ready one recorded that
     many months (or days) ago (Delete Old Meetings); `meeting proposal
     <instance> [name]`: that instance proposes a name for the newest ready meeting's first unnamed speaker."""
     from supervisor import listen_pipeline, listen_worker, meeting_proposals, meetings
@@ -2000,6 +1981,16 @@ def _act_meeting(base: Path, args: list[str]) -> None:
         kind, args = "ready", ["ready", *(args[2:] or ["Old planning"])]
     source = base / "meeting.wav"
     source.write_bytes(b"fixture placeholder")
+    if kind == "uploading":
+        chunk = meetings.CHUNK_SIZE
+        row = meetings.create({"mode": "inperson", "started": datetime.now().astimezone().isoformat(),
+                               "device": "Apple Watch", "ext": "caf", "title": " ".join(args[1:]) or "Site visit",
+                               "expected_size": 3 * chunk + chunk // 2})
+        for index in (0, 1, 3):
+            length = chunk // 2 if index == 3 else chunk
+            meetings.put_chunk(row["id"], index, io.BytesIO(bytes(length)), length)
+        print(f"meeting {row['id']}: uploading")
+        return
     if kind in ("ready", "failed", "processing"):
         titles = {"ready": "Quarterly planning", "failed": "Supplier call", "processing": "Weekly sync"}
         title = " ".join(args[1:]) or titles[kind]

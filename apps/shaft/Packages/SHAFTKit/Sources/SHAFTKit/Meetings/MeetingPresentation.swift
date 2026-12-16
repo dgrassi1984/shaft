@@ -67,7 +67,15 @@ public enum MeetingPresentation {
     }
 
     public static func transcriptionPercent(_ fraction: Double) -> Int {
-        let nearest = Int(min(99, max(0, (fraction * 100).rounded())))
+        wholePercent(fraction, maximum: 99)
+    }
+
+    public static func uploadPercentText(_ fraction: Double) -> String {
+        "\(wholePercent(fraction, maximum: 100))%"
+    }
+
+    private static func wholePercent(_ fraction: Double, maximum: Double) -> Int {
+        let nearest = Int(min(maximum, max(0, (fraction * 100).rounded())))
         // Compare in fractions so rounding error in the multiplication cannot cross a whole-percent boundary.
         return fraction < Double(nearest) / 100 ? max(0, nearest - 1) : nearest
     }
