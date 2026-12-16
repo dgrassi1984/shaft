@@ -172,6 +172,7 @@ struct DocumentDetailView: View {
                                 Button("Try again") { retries += 1 }
                             }
                         }
+                        .frame(maxWidth: .infinity)
                     } else {
                         ProgressView().frame(maxWidth: .infinity).padding(.top, Design.Space.s24)
                     }

@@ -139,7 +139,7 @@ struct WaitingScreen: View {
                 if !store.loaded && store.error == nil {
                     ProgressView().frame(maxWidth: .infinity)
                 } else if store.loaded && store.items.isEmpty {
-                    empty
+                    empty.frame(maxWidth: .infinity)     // the leading stack would put it on the left
                 }
                 ForEach(WaitingItem.Kind.allCases, id: \.self) { kind in
                     let rows = store.items(kind)
