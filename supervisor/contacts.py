@@ -189,7 +189,8 @@ def _view(contact, row, summary=None):
         state = "joining"
     else:
         state, reason = "ended", "lost"
-    return {"level": contact.get("level", "free"), "never": contact.get("never", ""), "waiting": 0, "last_at": None, **(summary or {}),
+    return {"level": contact.get("level", "free"), "never": contact.get("never", ""),
+            "person": contact.get("person") or contact["name"], "waiting": 0, "last_at": None, **(summary or {}),
             **{key: contact[key] for key in ("id", "name", "instance", "side", "mailbox", "created_at")},
             "topics": contacts_topics.view(contact),
             "state": state, "code": code, "invite": invite, "reason": reason, "expires_at": pairing.get("expires")}
@@ -334,6 +335,8 @@ def _fields(data, *, editing=False):
     fields = {}
     if not editing or "name" in data:
         fields["name"] = _text(data.get("name"), "The contact name", 60, 1)
+    if not editing or "person" in data:   # the person behind the other side: Contacts groups their pairings by it
+        fields["person"] = _text(data.get("person") or data.get("name") or "", "The person's name", 60, 1)
     if not editing or "instance" in data:
         instance = data.get("instance")
         if not isinstance(instance, str) or instance not in core.instance_names():
@@ -453,6 +456,7 @@ def reinvite(ident, data):
                     if item.get("creating") and item.get("replaces") == ident), None)
         if row is None:
             row = _new_contact(_fields({"name": old["name"], "instance": old["instance"],
+                                        "person": old.get("person") or old["name"],
                                         "level": old.get("level", "free"), "never": old.get("never", "")},
                                        editing=True), "invited", mailbox["origin"])
             _check_work(store, row)

@@ -3401,7 +3401,6 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/location", {"GET": _location, "POST": _report_location, "DELETE": _forget_location}),
     (r"/contacts", {"GET": _contacts}),
     (r"/contacts/(?P<ident>[0-9a-f]{16})/messages", {"GET": _contact_messages}),
-    (r"/contacts/(?P<ident>[0-9a-f]{16})/(?P<act>send)", {"POST": _contact_messages}),
     (r"/contacts/(?P<ident>[0-9a-f]{16})/messages/(?P<mid>[0-9a-f]{16})/"
      r"(?P<act>approve|reject|dismiss)", {"POST": _contact_messages}),
     (r"/contacts/(?P<act>setup|invite|open|accept|stop)", {"POST": _contact_action}),
