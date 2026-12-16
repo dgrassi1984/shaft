@@ -11,18 +11,31 @@ private final class PushedTranscriber: TranscriptSource, @unchecked Sendable {
     private let lock = NSLock()
     private var onResult: (@Sendable (TranscriptEvent) -> Void)?
     private let finalOnFinish: String?
+    private let finishGate: Gate?
+    private var calls: [String] = []
 
-    init(finalOnFinish: String? = nil) { self.finalOnFinish = finalOnFinish }
+    init(finalOnFinish: String? = nil, finishGate: Gate? = nil) {
+        self.finalOnFinish = finalOnFinish
+        self.finishGate = finishGate
+    }
+
+    var captureCalls: [String] { lock.withLock { calls } }
 
     func start(language: VoiceLanguage, onResult: @escaping @Sendable (TranscriptEvent) -> Void) async throws {
-        lock.withLock { self.onResult = onResult }
+        lock.withLock {
+            calls.append("start-called")
+            self.onResult = onResult
+        }
     }
 
     func stop() async { lock.withLock { onResult = nil } }
 
     func finish() async {
+        lock.withLock { calls.append("finish-began") }
+        await finishGate?.wait()
         if let finalOnFinish { say(finalOnFinish) }
         await stop()
+        lock.withLock { calls.append("finish-ended") }
     }
 
     func say(_ text: String, isFinal: Bool = true) {
@@ -72,7 +85,7 @@ private final class NoSounds: VoiceSounds, @unchecked Sendable {
     func earcon(_ state: VoiceState) {}
 }
 
-/// A flag the stub's held answer waits on.
+/// A flag that holds a stub answer or a transcriber flush until the test releases it.
 private final class Gate: @unchecked Sendable {
     private let lock = NSLock()
     private var open = false
@@ -182,6 +195,61 @@ struct VoiceSessionOrderTests {
         #expect(sends.count == 1)
         let send = try #require(sends.first)
         #expect(String(decoding: send.body, as: UTF8.self).contains("\r\n\r\nsend this now\r\n"))
+    }
+
+    @Test("Send pressed while Mute is still flushing sends the utterance once")
+    func sendDuringMuteFlush() async throws {
+        let server = StubServer { request in
+            if request.path.hasSuffix("/send") {
+                return .json(200, #"{"said":"sent","chat":"web-1","file":null}"#)
+            }
+            return .json(404, "{}")
+        }
+        let gate = Gate()
+        let transcriber = PushedTranscriber(finalOnFinish: "send this now", finishGate: gate)
+        let session = VoiceSession(client: server.client, instance: "example", instanceName: "Example", language: .en,
+                                   tuning: VoiceTuning(autoSend: false), transcriber: transcriber,
+                                   speech: LoggedSpeech(), sounds: NoSounds())
+        try await session.start()
+        defer { Task { await session.end() } }
+
+        transcriber.say("send this", isFinal: false)
+        try await waitFor("partial transcript", seconds: 1) { session.transcript == "send this" }
+        let mute = Task { await session.setMuted(true) }
+        defer { gate.release() }
+        try await waitFor("flush to begin", seconds: 1) { transcriber.captureCalls.contains("finish-began") }
+        session.submit()
+        gate.release()
+        await mute.value
+
+        try await waitFor("send after flush", seconds: 1) { server.requests.contains { $0.path.hasSuffix("/send") } }
+        let sends = server.requests.filter { $0.path.hasSuffix("/send") }
+        #expect(sends.count == 1)
+        let send = try #require(sends.first)
+        #expect(String(decoding: send.body, as: UTF8.self).contains("\r\n\r\nsend this now\r\n"))
+    }
+
+    @Test("Unmute during the flush starts the new capture only after the flush")
+    func unmuteDuringMuteFlush() async throws {
+        let server = StubServer { _ in .json(404, "{}") }
+        let gate = Gate()
+        let transcriber = PushedTranscriber(finishGate: gate)
+        let session = VoiceSession(client: server.client, instance: "example", instanceName: "Example", language: .en,
+                                   transcriber: transcriber, speech: LoggedSpeech(), sounds: NoSounds())
+        try await session.start()
+        defer { Task { await session.end() } }
+
+        let mute = Task { await session.setMuted(true) }
+        defer { gate.release() }
+        try await waitFor("flush to begin", seconds: 1) { transcriber.captureCalls.contains("finish-began") }
+        let unmute = Task { await session.setMuted(false) }
+        try await waitFor("unmute to begin", seconds: 1) { !session.muted }
+        #expect(transcriber.captureCalls == ["start-called", "finish-began"])
+        gate.release()
+        await mute.value
+        await unmute.value
+
+        #expect(transcriber.captureCalls == ["start-called", "finish-began", "finish-ended", "start-called"])
     }
 
     /// The stub: the first turn's send is held until `gate` opens (and fails when `firstFails`); the stream gives the

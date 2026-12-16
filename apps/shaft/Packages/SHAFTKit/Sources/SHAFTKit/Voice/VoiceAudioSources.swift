@@ -7,7 +7,8 @@ import Speech
 // test run hears exactly as a live one does, minus the microphone.
 
 /// One SpeechAnalyzer with a SpeechTranscriber for a language, fed PCM buffers of any format as they come. Results,
-/// volatile and final, go to `onResult` with the VoiceClock time they arrived; none after `stop` returns.
+/// volatile and final, go to `onResult` with the VoiceClock time they arrived. Delivery ends before
+/// `finish` or `stop` returns.
 final class TranscriberPipeline: @unchecked Sendable {
     let analyzerFormat: AVAudioFormat
     private let analyzer: SpeechAnalyzer
@@ -16,7 +17,6 @@ final class TranscriberPipeline: @unchecked Sendable {
     private let lock = NSLock()
     private var converter: PCMStreamConverter?
     private var resultsTask: Task<Void, Never>?
-    private let resultsEnded = AsyncStream<Void>.makeStream()
     private var finishing = false
     private var stopped = false
     /// When the first audio fed began, on VoiceClock: the zero of the results' audio ranges.
@@ -53,9 +53,7 @@ final class TranscriberPipeline: @unchecked Sendable {
                                            onAudio: onAudio)
         try await analyzer.prepareToAnalyze(in: format)
         try await analyzer.start(inputSequence: stream)
-        let finished = pipeline.resultsEnded.continuation
         pipeline.resultsTask = Task { [weak pipeline] in
-            defer { finished.finish() }
             do {
                 for try await result in transcriber.results {
                     let text = String(result.text.characters)
@@ -127,7 +125,7 @@ final class TranscriberPipeline: @unchecked Sendable {
         tap?(buffer)
     }
 
-    /// End the input and let the analyzer finish transcribing everything it received.
+    /// End the input and drain the final results. Cancel analysis and result delivery if the drain takes 3 seconds.
     func finish() async {
         let began = lock.withLock {
             guard !stopped, !finishing else { return false }
@@ -138,27 +136,14 @@ final class TranscriberPipeline: @unchecked Sendable {
         }
         guard began else { return }
 
-        do {
-            try await analyzer.finalizeAndFinishThroughEndOfInput()
-        } catch {
-            await stop()
-            return
-        }
-
-        let signal = resultsEnded.continuation
-        let timeout = Task {
+        let watchdog = Task {
             try? await Task.sleep(for: .seconds(3))
-            if !Task.isCancelled { signal.yield(()) }
+            if !Task.isCancelled { await self.stop() }
         }
-        var completion = resultsEnded.stream.makeAsyncIterator()
-        let timedOut = await completion.next() != nil
-        timeout.cancel()
-        if timedOut || Task.isCancelled {
-            await stop()
-        } else {
-            await resultsTask?.value
-            lock.withLock { stopped = true }
-        }
+        try? await analyzer.finalizeAndFinishThroughEndOfInput()
+        await resultsTask?.value
+        watchdog.cancel()
+        lock.withLock { stopped = true }
     }
 
     /// Stop hearing now: input ends, the analysis is cancelled, and no result is delivered after this returns.
