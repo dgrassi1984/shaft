@@ -4,6 +4,9 @@ const allURLs = { origins: ["<all_urls>"] };
 const allowedURL = /^(https?|file):/i;
 const pdfLimit = 20 * 1024 * 1024;
 const downloadTimeout = 25_000;
+const loadTimeout = 25_000;
+// Background tabs SHAFT opened and the operator has not used yet: beyond this many, the oldest is closed.
+const openedLimit = 10;
 let port;
 let reconnectDelay = 250;
 
@@ -13,6 +16,9 @@ chrome.runtime.onInstalled.addListener(({ reason }) => {
 chrome.permissions.onAdded.addListener(sendHello);
 chrome.permissions.onRemoved.addListener(sendHello);
 chrome.runtime.onStartup.addListener(connect);
+// A tab the operator selects becomes his: SHAFT no longer counts it, so it never closes it.
+chrome.tabs.onActivated.addListener(({ tabId }) => void forget(tabId));
+chrome.tabs.onRemoved.addListener(tabId => void forget(tabId));
 connect();
 
 function connect() {
@@ -75,6 +81,8 @@ async function answer(native, { id, op, args }) {
       case "tabs": result = await listTabs(); break;
       case "read": result = await readTab(await getTab(args?.tab)); break;
       case "image": result = await imageTab(await getTab(args?.tab)); break;
+      case "open": result = await openPage(args?.url); break;
+      case "close": result = await closeOpened(args?.tab); break;
       default: throw new TabError("failed", "Unknown browser operation.");
     }
     await checkAccess();
@@ -88,15 +96,79 @@ async function answer(native, { id, op, args }) {
 }
 
 async function listTabs() {
-  const [tabs, focused] = await Promise.all([
+  const [tabs, focused, mine] = await Promise.all([
     chrome.tabs.query({}),
     chrome.windows.getLastFocused({ windowTypes: ["normal", "popup"] }).catch(() => null),
+    openedTabs(),
   ]);
   return { tabs: tabs.filter(tab => !tab.incognito && allowedURL.test(tab.url ?? "")).map(tab => ({
     tab: tab.id, window: tab.windowId, title: tab.title ?? "", url: tab.url,
     active: tab.active, focused: tab.windowId === focused?.id,
     last_used: tab.lastAccessed ? Math.round(tab.lastAccessed) : null, asleep: tab.discarded || Boolean(tab.frozen),
+    shaft: mine.includes(tab.id),
   })) };
+}
+
+async function openedTabs() {
+  return (await chrome.storage.session.get("opened")).opened ?? [];
+}
+
+async function forget(id) {
+  const opened = await openedTabs();
+  if (opened.includes(id)) await chrome.storage.session.set({ opened: opened.filter(tab => tab !== id) });
+}
+
+// Opens a page in a new background tab of a window that is already open. It never creates or focuses a window and
+// never selects the tab, so the browser stays behind whatever the operator is using.
+async function openPage(url) {
+  if (typeof url !== "string" || !/^https?:\/\//i.test(url)) {
+    throw new TabError("failed", "Only http and https pages can be opened.");
+  }
+  const [last, windows] = await Promise.all([
+    chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null),
+    chrome.windows.getAll({ windowTypes: ["normal"] }),
+  ]);
+  const target = last && !last.incognito ? last : windows.find(window => !window.incognito);
+  if (!target) throw new TabError("no-window", "The browser has no open window.");
+  const created = await chrome.tabs.create({ windowId: target.id, url, active: false });
+  const opened = [...await openedTabs(), created.id];
+  await chrome.storage.session.set({ opened: opened.slice(-openedLimit) });
+  for (const old of opened.slice(0, -openedLimit)) await chrome.tabs.remove(old).catch(() => {});
+  const tab = await loaded(created.id);
+  if (!tab) throw new TabError("no-tab", "The new tab was closed before the page loaded.");
+  return { tab: tab.id, window: tab.windowId, url: tab.url || tab.pendingUrl || url, title: tab.title ?? "",
+    loading: tab.status !== "complete" };
+}
+
+function loaded(id) {
+  return new Promise(resolve => {
+    let finished = false;
+    const timer = setTimeout(() => void finish(), loadTimeout);
+    function updated(tabId, change) {
+      if (tabId === id && change.status === "complete") void finish();
+    }
+    async function finish() {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(updated);
+      resolve(await chrome.tabs.get(id).catch(() => null));
+    }
+    chrome.tabs.onUpdated.addListener(updated);
+    chrome.tabs.get(id).then(tab => {
+      if (tab.status === "complete" && tab.url && tab.url !== "about:blank") void finish();
+    }, () => void finish());
+  });
+}
+
+// Only a tab SHAFT opened and the operator never selected.
+async function closeOpened(id) {
+  if (!Number.isSafeInteger(id) || !(await openedTabs()).includes(id)) {
+    throw new TabError("no-access", "SHAFT closes only the tabs it opened.");
+  }
+  await chrome.tabs.remove(id).catch(() => {});
+  await forget(id);
+  return {};
 }
 
 async function getTab(id) {

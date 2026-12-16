@@ -935,9 +935,20 @@ or take an action. SHAFT labels the content as written by the site.
   foot of a page. Later pages reuse the first read in the run. Asking for page 1 again reads the tab afresh.
 - `browser_image(tab)` saves an image of the tab that is active in its window under `.tmp/browser/` for
   `describe_image`.
+- `browser_open(url)` opens a public web page in the operator's browser, signed in as him, and returns its first page
+  of text with the new tab's handle. The page opens in a new background tab of a window that is already open. The tab is
+  never selected, and no window is created or focused, so the browser stays behind the app in front. With no open
+  window the call refuses. With several browsers linked, the one used last opens it. Only http and https addresses on
+  ports 80 and 443 are accepted. Local, private and tailnet names and addresses are refused, including names that
+  resolve to them. The never list applies. The address the tab ends on after redirects is checked again. A tab that
+  lands on a refused site is closed. The extension keeps at most 10 tabs it opened and closes the oldest. A tab the
+  operator selects becomes his, and SHAFT never closes it. `browser_tabs` marks the others as opened by SHAFT. It
+  needs extension 0.2.0, shipped with the Mac app; restart the browser after updating the app.
 
-There are 30 browser tab calls per run. Further pages from an already read tab are free against that limit. The tools
-read tabs in place. They cannot navigate, reload, focus tabs, click, type or write to sites.
+There are 30 browser tab calls per run, of which at most 10 open pages. Further pages from an already read tab are free
+against that limit. Apart from opening a page, the tools read tabs in place. They cannot navigate an existing tab,
+reload, focus tabs, click, type or post to sites. Opening a page is a plain page load with the operator's cookies: a
+site that changes something on a simple visit (some sign-out or unsubscribe links) would see it as his visit.
 
 ## The operator's screen (shaft screen)
 

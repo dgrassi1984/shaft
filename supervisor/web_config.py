@@ -1122,7 +1122,8 @@ def _browser_tabs_access(n: str, grant: dict) -> Html:
         h('<p>Access is <b>{state}</b>. {linked}</p>',
           state="off" if not on else "on, including while working alone" if alone else "on, in conversations",
           linked=f"Connected browsers: {linked}." if linked else tabs.OFFLINE),
-        h('<p>This grant can expose any open tab, including banking, mail and WhatsApp Web. Page content can reach '
+        h('<p>This grant can expose any open tab, including banking, mail and WhatsApp Web, and lets it open public '
+          'pages in background tabs, signed in as you, without bringing the browser forward. Page content can reach '
           'the model provider and include instructions planted by a site.</p>'),
         button("tabs", "Turn off" if on else "Turn on", "" if on else f"Let {n} read your open browser tabs?",
                {"name": n, "op": "off" if on else "on"}, cls="small"),
