@@ -111,6 +111,7 @@ struct ChatsLayout: View {
         // one goes, and a collapsed iPad split shows the pane (review 2026-11-30).
         .onChange(of: place) { _, shown in
             contactOpen = shown.keeping(contact: contactOpen, chosen: false)
+            fitColumns()                 // the documents give the sidebar back where no chat shows them
             guard shown != .chat else { return }
             inspectorRestore?.cancel()
             path.removeAll()
@@ -297,7 +298,7 @@ struct ChatsLayout: View {
 
     /// Under 1000 pt, sidebar, chat and documents do not fit together.
     private var documentsTakeSidebar: Bool {
-        shell.screen?.showDocuments == true && shell.collapsesSidebar
+        place == .chat && shell.screen?.showDocuments == true && shell.collapsesSidebar
     }
 
     /// Open documents put the sidebar away where all three do not fit; it comes back when they close or the window has
@@ -346,7 +347,10 @@ struct ChatsLayout: View {
             if let ref = store.addDocumentQuote(text, path: path, instance: pin.instance, visible: nil) {
                 open(ChatSelection(pin.instance, ref))
             }
-        }, open: { show(.page($0)) }, close: { place = .chat })
+        }, open: { show(.page($0)) }, close: {
+            // A delete that ends after another row was chosen leaves that one on screen.
+            if place.shows(pin) { place = .chat }
+        })
             .environment(store)
             .modifier(RecordingInset(recorder: recorder, place: $place))
     }

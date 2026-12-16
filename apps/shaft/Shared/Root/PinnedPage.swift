@@ -99,7 +99,7 @@ private struct PinnedArtifact: View {
                 }
             }
         }
-        .popoutFullScreen()
+        .popoutFullScreen(present: artifacts.open?.kind == "deck" ? { presentDeck(true, false) } : nil)
         .confirmDeckExit(deck)
         .artifactPrintAlert(deck)
         .documentSaver(saver)

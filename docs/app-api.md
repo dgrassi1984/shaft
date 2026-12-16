@@ -1444,8 +1444,8 @@ web rail shows the same pins. A new pin goes to the top. Both are idempotent. Th
 "sidebar_pins": [...]}`, as `GET /app/v1/instances` lists them (§3), documents pinned (§10.5.2) included in
 `sidebar_pins`. Every client shows a pinned artifact under **Pinned**, above the chats. The apps open it over the
 whole detail pane, in place of the chat, with what its pop out offers (comments, zoom, print, PDF, download, open in
-the browser, a deck presented); the row is drawn selected while it shows, and a link in the page to another artifact
-or document opens that one there. The web opens it in its instance's chat (the chat already open when it is that
+the browser, a deck presented); the row is drawn selected while it shows. A link in a pinned document to an artifact
+or another document opens that one there. The web opens it in its instance's chat (the chat already open when it is that
 instance's), in the Artifacts panel.
 
 A pin is hidden while its artifact is missing. If the instance writes that artifact again, the pin reappears.

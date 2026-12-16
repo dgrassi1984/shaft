@@ -441,7 +441,10 @@ struct MacChats: View {
         case .page(let pin):
             PinnedPage(pin: pin, reply: { text, path in
                 state.replyFromDocument(text, path: path, instance: pin.instance, store: store)
-            }, open: { state.openPage($0) }, close: { state.place = .chat })
+            }, open: { state.openPage($0) }, close: {
+                // A delete that ends after another row was chosen leaves that one on screen.
+                if state.place.shows(pin) { state.place = .chat }
+            })
                 .environment(store)
         }
     }
