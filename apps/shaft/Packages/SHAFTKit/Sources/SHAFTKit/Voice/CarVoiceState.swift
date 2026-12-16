@@ -42,8 +42,8 @@ public enum CarVoiceState: String, CaseIterable, Sendable {
     /// Mute (or Unmute) once the session runs. End is in the navigation bar.
     public var canMute: Bool { self != .starting }
 
-    /// Send while it listens (or hears you): what you said goes now, and with sending on a pause off, only then.
-    public var canSend: Bool { self == .listening }
+    /// Send what you said now, including a manual turn kept when you muted.
+    public var canSend: Bool { self == .listening || self == .muted }
 
     /// Add while it thinks or speaks: what you say next goes to the reply, which carries on.
     public var canAdd: Bool { self == .thinking || self == .speaking }

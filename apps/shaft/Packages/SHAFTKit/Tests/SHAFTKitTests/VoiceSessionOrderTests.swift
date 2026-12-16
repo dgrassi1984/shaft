@@ -10,6 +10,9 @@ import Testing
 private final class PushedTranscriber: TranscriptSource, @unchecked Sendable {
     private let lock = NSLock()
     private var onResult: (@Sendable (TranscriptEvent) -> Void)?
+    private let finalOnFinish: String?
+
+    init(finalOnFinish: String? = nil) { self.finalOnFinish = finalOnFinish }
 
     func start(language: VoiceLanguage, onResult: @escaping @Sendable (TranscriptEvent) -> Void) async throws {
         lock.withLock { self.onResult = onResult }
@@ -17,9 +20,14 @@ private final class PushedTranscriber: TranscriptSource, @unchecked Sendable {
 
     func stop() async { lock.withLock { onResult = nil } }
 
-    func say(_ text: String) {
+    func finish() async {
+        if let finalOnFinish { say(finalOnFinish) }
+        await stop()
+    }
+
+    func say(_ text: String, isFinal: Bool = true) {
         let deliver = lock.withLock { onResult }
-        deliver?(TranscriptEvent(text: text, isFinal: true, at: VoiceClock.now()))
+        deliver?(TranscriptEvent(text: text, isFinal: isFinal, at: VoiceClock.now()))
     }
 }
 
@@ -150,6 +158,30 @@ struct VoiceSessionOrderTests {
         transcriber.say("Here is a new question.")
         try await waitFor("you talking", seconds: 1) { session.state == .userTalking }
         #expect(speech.said == (hasStandIn ? expected : []))
+    }
+
+    @Test func mutingRightAfterSpeakingSendsTheFlushedFinal() async throws {
+        let server = StubServer { request in
+            if request.path.hasSuffix("/send") {
+                return .json(200, #"{"said":"sent","chat":"web-1","file":null}"#)
+            }
+            return .json(404, "{}")
+        }
+        let transcriber = PushedTranscriber(finalOnFinish: "send this now")
+        let session = VoiceSession(client: server.client, instance: "example", instanceName: "Example", language: .en,
+                                   tuning: VoiceTuning(endpointS: 30), transcriber: transcriber,
+                                   speech: LoggedSpeech(), sounds: NoSounds())
+        try await session.start()
+        defer { Task { await session.end() } }
+
+        transcriber.say("send this", isFinal: false)
+        try await waitFor("partial transcript", seconds: 1) { session.transcript == "send this" }
+        await session.setMuted(true)
+        try await waitFor("send after mute", seconds: 1) { server.requests.contains { $0.path.hasSuffix("/send") } }
+        let sends = server.requests.filter { $0.path.hasSuffix("/send") }
+        #expect(sends.count == 1)
+        let send = try #require(sends.first)
+        #expect(String(decoding: send.body, as: UTF8.self).contains("\r\n\r\nsend this now\r\n"))
     }
 
     /// The stub: the first turn's send is held until `gate` opens (and fails when `firstFails`); the stream gives the

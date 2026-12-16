@@ -205,8 +205,14 @@ public protocol SpeechChunking: Sendable {
 public protocol TranscriptSource: AnyObject, Sendable {
     /// Start hearing in `language`. Each result goes to `onResult`, on any thread.
     func start(language: VoiceLanguage, onResult: @escaping @Sendable (TranscriptEvent) -> Void) async throws
-    /// Stop hearing (mute or end). Safe to call when not started.
+    /// Stop hearing new audio, deliver the results for audio already heard, then stop.
+    func finish() async
+    /// Stop hearing and discard pending results. Safe to call when not started.
     func stop() async
+}
+
+public extension TranscriptSource {
+    func finish() async { await stop() }
 }
 
 /// A long-lived source can report an analyzer failure that happens after start returns.

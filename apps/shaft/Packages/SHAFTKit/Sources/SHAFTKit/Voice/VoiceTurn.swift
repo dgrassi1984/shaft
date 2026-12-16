@@ -46,7 +46,7 @@ import Foundation
 ///   "thinking" as "<name> is <detail>"; a tool running longer than three `fillerS` as "<name> is using web search"
 ///   (spaces for underscores). The same line is never read twice in a row. The Italian voice reads only the tool
 ///   line, so it never reads English.
-/// - **Muting while you talk drops what you were saying**: nothing is sent.
+/// - **Muting ends your turn like a pause**: with auto-send on, your words go now. In manual mode they wait for Send.
 public struct VoiceTurn: Sendable {
     /// What the screen shows.
     public private(set) var state: VoiceState = .idle
@@ -122,6 +122,10 @@ public struct VoiceTurn: Sendable {
 
     /// One input, in order; the actions it causes, in order. After `end`, nothing.
     public mutating func handle(_ input: VoiceInput) -> [VoiceAction] {
+        handle(input, endpointing: true)
+    }
+
+    mutating func handle(_ input: VoiceInput, endpointing: Bool) -> [VoiceAction] {
         guard state != .ended else { return [] }
         out = []
         switch input {
@@ -143,7 +147,7 @@ public struct VoiceTurn: Sendable {
             setState(.ended)
         default:
             guard state != .idle else { return [] }
-            step(input)
+            step(input, endpointing: endpointing)
             // The clock turns the waiting sound on, or a wait for a cycle at once; anything may turn it off.
             if case .tick(let at) = input { syncWaiting(at: at) } else { syncWaiting(at: nil) }
         }
@@ -152,14 +156,14 @@ public struct VoiceTurn: Sendable {
 
     // MARK: - Inputs
 
-    private mutating func step(_ input: VoiceInput) {
+    private mutating func step(_ input: VoiceInput, endpointing: Bool) {
         switch input {
         case .start, .end, .announceVoiceSubstitution:
             break
         case .transcript(let event):
             hear(event)
         case .tick(let at):
-            endTurnIfDue(at: at)
+            if endpointing && !muted { endTurnIfDue(at: at) }
             syncWorking(at: at)
             fillIfQuiet(at: at)
         case .sendAnswered(let said, _):
@@ -198,12 +202,21 @@ public struct VoiceTurn: Sendable {
             queued.remove(id)
             statusIds.remove(id)
             settle()
-        case .mute(let on, _):
+        case .mute(let on, let at):
             guard on != muted else { return }
             muted = on
             if on {
-                abandonTurn()
-                forgetPromoted()       // the transcriber starts again: its late final for those words never comes
+                if state == .listening && !heard.isEmpty && !heard.visible {
+                    becomeVisible()
+                    show(heard.live)
+                }
+                if heard.visible && !heard.isEmpty {
+                    if autoSend { submit(at: at) }
+                    else if !heard.volatile.isEmpty { promoteVolatile() }
+                } else {
+                    abandonTurn()
+                }
+                forgetPromoted()       // this capture has ended, so there is no late final to match
             }
         case .submit(let at):
             submit(at: at)
@@ -371,7 +384,7 @@ public struct VoiceTurn: Sendable {
     /// Send: what you said so far is your turn now. Said while it thinks or speaks, it talks over it, whatever its
     /// length.
     private mutating func submit(at: TimeInterval) {
-        guard !muted, !heard.isEmpty else { return }
+        guard !heard.isEmpty else { return }
         if !heard.visible {
             if state == .thinking || state == .speaking { bargeIn(at: at) } else { becomeVisible() }
         }
@@ -458,7 +471,7 @@ public struct VoiceTurn: Sendable {
         lastFillerText = nil
     }
 
-    /// What you were saying is dropped (mute, or the transcriber took it all back).
+    /// Discard an empty turn or words that never became a turn.
     private mutating func abandonTurn() {
         let visible = heard.visible
         heard = Heard()

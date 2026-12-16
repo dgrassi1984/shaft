@@ -35,8 +35,8 @@ struct CarVoiceStateTests {
         }
         #expect(!CarVoiceState.starting.canMute)
         #expect(CarVoiceState.muted.canMute)
-        // Send only while it listens: it hears nothing while muted, and talking over it is the barge-in.
-        #expect(CarVoiceState.allCases.filter(\.canSend) == [.listening])
+        // A pending manual turn can still be sent while muted.
+        #expect(CarVoiceState.allCases.filter(\.canSend) == [.listening, .muted])
         // Add while thinking or speaking. Send and Add share an action slot.
         #expect(CarVoiceState.allCases.filter(\.canAdd) == [.thinking, .speaking])
     }
@@ -46,11 +46,12 @@ struct CarVoiceStateTests {
             #expect(CarVoiceState.thinking.actions(room: room) == [.mute, .add])
             #expect(CarVoiceState.speaking.actions(room: room) == [.mute, .add])
             #expect(CarVoiceState.listening.actions(room: room) == [.mute, .send])
-            #expect(CarVoiceState.muted.actions(room: room) == [.mute])
+            #expect(CarVoiceState.muted.actions(room: room) == [.mute, .send])
             #expect(CarVoiceState.starting.actions(room: room).isEmpty)
         }
         #expect(CarVoiceState.thinking.actions(room: 1) == [.add])
         #expect(CarVoiceState.listening.actions(room: 1) == [.send])
+        #expect(CarVoiceState.muted.actions(room: 1) == [.send])
         #expect(CarVoiceState.thinking.actions(room: 0).isEmpty)
         #expect(CarVoiceState.thinking.actions(room: -1).isEmpty)
         #expect(CarVoiceState.muteInBar(room: 1))

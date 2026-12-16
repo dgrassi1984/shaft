@@ -57,6 +57,7 @@ public final class VoiceSession {
     /// The chat the last send went into (for Stop).
     private var chat: String?
     private var ended = false
+    private var muteGeneration = 0
     private var voiceAnnouncement: String?
     private var preparedVoiceIdentifier: String?
     private var voiceRefresh: Task<Void, Never>?
@@ -189,10 +190,14 @@ public final class VoiceSession {
     public func setMuted(_ on: Bool) async {
         guard !ended, on != muted else { return }
         muted = on
-        post.yield(.mute(on, at: VoiceClock.now()))
+        muteGeneration += 1
+        let mine = muteGeneration
         if on {
-            await transcriber.stop()
+            await transcriber.finish()
+            guard !ended, muteGeneration == mine else { return }
+            post.yield(.mute(true, at: VoiceClock.now()))
         } else {
+            post.yield(.mute(false, at: VoiceClock.now()))
             let post = post
             do {
                 try await transcriber.start(language: language) { post.yield(.transcript($0)) }
@@ -228,7 +233,8 @@ public final class VoiceSession {
                 speaking = (t.0, t.1)
             }
             if case .speechFinished(let id, _) = input { texts[id] = nil }       // dropped before it began
-            apply(turn.handle(input))
+            // A pause during the flush must wait for the remaining transcript before sending.
+            apply(turn.handle(input, endpointing: !muted))
         }
     }
 

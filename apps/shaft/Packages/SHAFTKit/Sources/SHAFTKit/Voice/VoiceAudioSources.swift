@@ -16,6 +16,8 @@ final class TranscriberPipeline: @unchecked Sendable {
     private let lock = NSLock()
     private var converter: PCMStreamConverter?
     private var resultsTask: Task<Void, Never>?
+    private let resultsEnded = AsyncStream<Void>.makeStream()
+    private var finishing = false
     private var stopped = false
     /// When the first audio fed began, on VoiceClock: the zero of the results' audio ranges.
     private var audioStart: TimeInterval?
@@ -51,22 +53,25 @@ final class TranscriberPipeline: @unchecked Sendable {
                                            onAudio: onAudio)
         try await analyzer.prepareToAnalyze(in: format)
         try await analyzer.start(inputSequence: stream)
+        let finished = pipeline.resultsEnded.continuation
         pipeline.resultsTask = Task { [weak pipeline] in
+            defer { finished.finish() }
             do {
                 for try await result in transcriber.results {
                     let text = String(result.text.characters)
                     // An empty result says nothing was heard; passing it on would read as the operator talking.
                     if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
                     guard let pipeline, !pipeline.isStopped else { return }
-                    onResult(TranscriptEvent(text: text, isFinal: result.isFinal, at: VoiceClock.now(),
-                                             audio: pipeline.audio(of: result.range),
-                                             words: result.isFinal ? pipeline.words(of: result.text) : []))
+                    let event = TranscriptEvent(text: text, isFinal: result.isFinal, at: VoiceClock.now(),
+                                                audio: pipeline.audio(of: result.range),
+                                                words: result.isFinal ? pipeline.words(of: result.text) : [])
+                    pipeline.lock.withLock {
+                        if !pipeline.stopped { onResult(event) }
+                    }
                 }
-                guard !Task.isCancelled, let pipeline, !pipeline.isStopped else { return }
-                onFailure("Speech recognition ended.")
+                pipeline?.reportFailure("Speech recognition ended.", onFailure)
             } catch {
-                guard !Task.isCancelled, let pipeline, !pipeline.isStopped else { return }
-                onFailure(error.localizedDescription)
+                pipeline?.reportFailure(error.localizedDescription, onFailure)
             }
         }
         return pipeline
@@ -79,6 +84,12 @@ final class TranscriberPipeline: @unchecked Sendable {
     }
 
     private var isStopped: Bool { lock.withLock { stopped } }
+
+    private func reportFailure(_ message: String, _ onFailure: @Sendable (String) -> Void) {
+        lock.withLock {
+            if !Task.isCancelled && !stopped && !finishing { onFailure(message) }
+        }
+    }
 
     /// The pieces of a final result with when each was said; none unless all say it.
     private func words(of text: AttributedString) -> [TranscriptEvent.Word] {
@@ -102,18 +113,52 @@ final class TranscriberPipeline: @unchecked Sendable {
     /// 0.5 s of quiet) dropped words when you paused mid-sentence — "Wait, what about…" came back as ". what
     /// about…" (M3, the Mac app and VoiceAudioTests). A final that comes late is VoiceTurn's to handle.
     func feed(_ buffer: AVAudioPCMBuffer) {
-        let (converted, tap): (AVAudioPCMBuffer?, (@Sendable (AVAudioPCMBuffer) -> Void)?) = lock.withLock {
-            if stopped { return (nil, nil) }
+        let tap: (@Sendable (AVAudioPCMBuffer) -> Void)? = lock.withLock {
+            guard !stopped, !finishing else { return nil }
             if audioStart == nil {
                 audioStart = VoiceClock.now() - Double(buffer.frameLength) / buffer.format.sampleRate
             }
             if converter == nil || converter?.from != buffer.format {
                 converter = PCMStreamConverter(from: buffer.format, to: analyzerFormat)
             }
-            return (converter?.convert(buffer), onAudio)
+            if let converted = converter?.convert(buffer) { input.yield(AnalyzerInput(buffer: converted)) }
+            return onAudio
         }
         tap?(buffer)
-        if let converted { input.yield(AnalyzerInput(buffer: converted)) }
+    }
+
+    /// End the input and let the analyzer finish transcribing everything it received.
+    func finish() async {
+        let began = lock.withLock {
+            guard !stopped, !finishing else { return false }
+            finishing = true
+            if let tail = converter?.flush() { input.yield(AnalyzerInput(buffer: tail)) }
+            input.finish()
+            return true
+        }
+        guard began else { return }
+
+        do {
+            try await analyzer.finalizeAndFinishThroughEndOfInput()
+        } catch {
+            await stop()
+            return
+        }
+
+        let signal = resultsEnded.continuation
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { signal.yield(()) }
+        }
+        var completion = resultsEnded.stream.makeAsyncIterator()
+        let timedOut = await completion.next() != nil
+        timeout.cancel()
+        if timedOut || Task.isCancelled {
+            await stop()
+        } else {
+            await resultsTask?.value
+            lock.withLock { stopped = true }
+        }
     }
 
     /// Stop hearing now: input ends, the analysis is cancelled, and no result is delivered after this returns.
@@ -123,10 +168,10 @@ final class TranscriberPipeline: @unchecked Sendable {
             stopped = true
             return resultsTask
         }
+        guard let task else { return }
         input.finish()
+        task.cancel()
         await analyzer.cancelAndFinishNow()
-        task?.cancel()
-        await task?.value
     }
 }
 
@@ -137,8 +182,7 @@ public final class MicTranscriber: RecoverableTranscriptSource, @unchecked Senda
     private let onAudio: (@Sendable (AVAudioPCMBuffer) -> Void)?
     private let lock = NSLock()
     private var pipeline: TranscriberPipeline?
-    /// Bumped by every start and stop: a start that a stop overtook while the transcriber was being readied never
-    /// opens the microphone (a stop then found nothing running to close).
+    /// A stop or finish can invalidate a start that is still preparing the transcriber.
     private var turn = 0
 
     public convenience init(graph: VoiceAudioGraph) {
@@ -186,14 +230,20 @@ public final class MicTranscriber: RecoverableTranscriptSource, @unchecked Senda
     }
 
     public func stop() async {
-        let running: TranscriberPipeline? = lock.withLock {
+        await removeMicrophone()?.stop()
+    }
+
+    public func finish() async {
+        await removeMicrophone()?.finish()
+    }
+
+    private func removeMicrophone() -> TranscriberPipeline? {
+        lock.withLock {
             turn += 1
             defer { pipeline = nil }
+            if pipeline != nil { graph.removeMicrophoneTap() }
             return pipeline
         }
-        guard let running else { return }
-        graph.removeMicrophoneTap()
-        await running.stop()
     }
 }
 
@@ -282,16 +332,25 @@ public final class FileTranscriber: RecoverableTranscriptSource, @unchecked Send
     }
 
     public func stop() async {
-        let (running, feeding): (TranscriberPipeline?, Task<Void, Never>?) = lock.withLock {
+        let (running, feeding) = detachFeeder()
+        await feeding?.value
+        await running?.stop()
+    }
+
+    public func finish() async {
+        let (running, _) = detachFeeder()
+        await running?.finish()
+    }
+
+    private func detachFeeder() -> (TranscriberPipeline?, Task<Void, Never>?) {
+        lock.withLock {
             defer {
                 pipeline = nil
                 feeder = nil
             }
+            feeder?.cancel()
             return (pipeline, feeder)
         }
-        feeding?.cancel()
-        await feeding?.value
-        await running?.stop()
     }
 
     /// A whole audio file as mono float samples at `rate`.

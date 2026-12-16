@@ -443,6 +443,30 @@ final class VoiceAudioTests: XCTestCase {
         XCTAssertEqual(results.values.count, count, "results came after stop returned")
     }
 
+    /// Bug (2026-12-16): Mute pressed right after speaking cancelled the analyzer, so the words it had heard but not
+    /// yet finalized never came and the instance never answered. `finish` stops hearing but delivers them.
+    func testFinishRightAfterSpeakingStillDeliversTheFinalOfWhatWasHeard() async throws {
+        guard await TranscriberPipeline.isInstalled(.en) else {
+            throw XCTSkip("The English (en_US) speech model is not installed on this Mac; not downloading it.")
+        }
+        let audio = try spokenFile("Could you check the weather for tomorrow morning in Milan")
+        defer { try? FileManager.default.removeItem(at: audio) }
+        let length = try seconds(of: audio)
+        let source = FileTranscriber([(audio, at: 0.2)])
+        let results = Recorder<TranscriptEvent>()
+        try await source.start(language: .en) { results.add($0) }
+        // Muted the moment the speech has been heard, before any final for its end can have come.
+        try await Task.sleep(for: .seconds(0.2 + length + 0.15))
+        let finalsBefore = results.values.filter(\.isFinal).map(\.text).joined().lowercased()
+        await source.finish()
+        let finalText = results.values.filter(\.isFinal).map(\.text).joined().lowercased()
+        XCTAssertFalse(finalsBefore.contains("milan"), "the final came before finish: not the case under test")
+        XCTAssertTrue(finalText.contains("milan"), "finish lost the last words: \(results.values)")
+        let count = results.values.count
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual(results.values.count, count, "results came after finish returned")
+    }
+
     /// Each sentence's final is whole and comes within 1.5 s of its end. Bug (M3): finalizing early after 0.5 s of
     /// quiet lost words at a pause mid-sentence — "Wait, what about the lantern by the door" came back as ". what
     /// about the lantern by the door?", and the Mac app sent "to. Wait, …". The second sentence's final must start
