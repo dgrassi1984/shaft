@@ -580,6 +580,15 @@ public final class APIClient: Sendable {
         return try await post("/app/v1/docs/\(instance)/save", json: body)
     }
 
+    /// Autosave (§10.4 with `base`): `text` is merged into what the document holds now, `base` being the version the
+    /// operator's text was made from; never refused for being stale.
+    public func autosaveDoc(_ instance: String, path: String, text: String, base: String,
+                            cid: String?) async throws -> DocAutosaveResponse {
+        var body = ["path": path, "text": text, "base": base]
+        body["cid"] = cid
+        return try await post("/app/v1/docs/\(instance)/save", json: body)
+    }
+
     public func docVersions(_ instance: String, path: String) async throws -> DocumentVersions {
         try await get("/app/v1/docs/\(instance)/versions", query: [URLQueryItem(name: "path", value: path)])
     }

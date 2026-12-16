@@ -351,7 +351,9 @@ struct NativeChromePinTests {
 
     /// Bugs: a sheet taller than its text; the chat showing through Earlier chats; the error twice on the iPad.
     @Test func sheetsFitAndCoverAndTheErrorShowsOnce() throws {
-        #expect(try shared("Shared/Documents/DocumentDetailView.swift").contains(".presentationDetents(textHeight.map"))
+        // Editing has no Save step (autosave), so no stale-save sheet either.
+        #expect(try !shared("Shared/Documents/DocumentDetailView.swift").contains(#"Button("Save")"#))
+        #expect(try !shared("Shared/Documents/DocumentDetailView.swift").contains("StaleSaveSheet"))
         #expect(try shared("Shared/Chat/ChatSheets.swift").contains(".presentationBackground(Color.canvas)"))
         #expect(try shared("Shared/Root/SessionViews.swift").contains("if store.loaded, let error = store.error {"))
     }
@@ -372,7 +374,8 @@ struct NativeChromePinTests {
         let editor = try shared("Shared/Documents/DocumentRichEditor.swift")
         #expect(editor.contains("ToolbarItem(placement: .confirmationAction) { confirmation }"))
         let buttons = try #require(editor.range(of: "private var confirmation: some View"))
-        #expect(editor[buttons.upperBound...].contains(#"Button("Save")"#))
+        #expect(editor[buttons.upperBound...].contains(#"Button("Done Editing")"#))
+        #expect(!editor[buttons.upperBound...].contains(#"Button("Save")"#))
         #expect(editor[buttons.upperBound...].contains(#"Button("Send Suggestions")"#))
     }
 

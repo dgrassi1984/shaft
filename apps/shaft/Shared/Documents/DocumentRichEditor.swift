@@ -59,6 +59,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     private(set) var selectionEnd: CGRect?
     /// ⌘S pressed inside the page (the web view takes the key before the window's menu).
     var onShortcutSave: (() -> Void)?
+    /// The text as it reads after a change in Edit, a moment after the typing stops (the page's `snapshot`): what
+    /// autosave sends.
+    var onSnapshot: ((Answer) -> Void)?
     /// A highlighted passage clicked: its threads.
     var onThreads: (([String]) -> Void)?
     /// ✓ or ✗ on a suggestion in the text: its id (`pid:n`) and whether it is accepted.
@@ -74,6 +77,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     private var markdown: String
     private var zoom: Double
     private var mode: DocumentMode
+    /// The next load keeps the reader's scroll and caret (a newer version put in while editing).
+    private var keepPlace = false
     private var annotations: Data?
     private var pending: CheckedContinuation<Answer, Never>?
     private var pendingProposals: CheckedContinuation<Result<[Proposal], DocumentProblem>, Never>?
@@ -140,9 +145,11 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         webView?.evaluateJavaScript("ShaftEditorHost.discard()")
     }
 
-    /// The document as it now reads, after the page was reloaded with a newer version.
-    func reload(markdown: String) {
+    /// The document as it now reads, after the page was reloaded with a newer version. `keep`: the reader stays where
+    /// they were, the caret after the same words (the instance's changes merged in while editing).
+    func reload(markdown: String, keep: Bool = false) {
         self.markdown = markdown
+        keepPlace = keep
         guard loaded else { return }
         loaded = false
         // The new version's text replaces the page: a selection in the old one is not in it any more.
@@ -175,7 +182,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
 
     fileprivate func pageReady() {
         let encoded = Data(markdown.utf8).base64EncodedString()
-        webView?.evaluateJavaScript("ShaftEditorHost.load('\(encoded)', \(zoom), '\(mode.rawValue)')")
+        let keep = keepPlace
+        keepPlace = false
+        webView?.evaluateJavaScript("ShaftEditorHost.load('\(encoded)', \(zoom), '\(mode.rawValue)', \(keep))")
     }
 
     nonisolated func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -228,6 +237,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
                 dirty = false
                 sendAnnotations()
             case "changed": dirty = flag
+            case "snapshot":
+                onSnapshot?(ok && text != nil ? .markdown(text!)
+                            : .refused(error ?? String(localized: "The editor gave no text.")))
             case "markdown":
                 let answer: Answer = ok && text != nil ? .markdown(text!)
                     : .refused(error ?? String(localized: "The editor gave no text."))
@@ -394,7 +406,9 @@ private final class NavigationGuard: NSObject, WKNavigationDelegate, WKUIDelegat
 }
 
 /// The pop out's document in its mode: the editor, with the mode's own actions in the window's toolbar
-/// (Edit: Edit Markdown, Cancel, Save; Suggest: Discard, Send Suggestions; any mode: Comment on the selection).
+/// (Edit: Edit Markdown, Done Editing; Suggest: Discard, Send Suggestions; any mode: Comment on the selection).
+/// Edit has no Save step: what the operator types is saved as they go (`DocumentAutosaver`), merged into whatever the
+/// instance writes meanwhile, and the instance's changes are put into the text while they are not typing.
 struct DocumentSurface: View {
     let path: String
     let doc: DocumentDetail
@@ -412,12 +426,15 @@ struct DocumentSurface: View {
     #endif
     @AppStorage(DocumentZoom.storageKey) private var zoom = 1.0
     @State private var sha: String
+    /// The text the editor was last loaded with.
+    @State private var loadedText: String
     @State private var busy = false
     @State private var problem: String?
-    @State private var conflict: DocumentsStore.Conflict?
     @State private var leaving: DocumentMode?
-    /// The Markdown last asked of the editor for a save that met a newer version.
-    @State private var unsaved: String?
+    /// Saving what Edit types, while in Edit.
+    @State private var autosaver: DocumentAutosaver?
+    /// Why the editor's latest change cannot be saved in place (Edit Markdown can).
+    @State private var unsavable: String?
 
     init(path: String, doc: DocumentDetail, mode: Binding<DocumentMode>, archived: Bool, bridge: EditorBridge,
          editMarkdown: @escaping (String) -> Void, comment: @escaping (CommentAnchor) -> Void,
@@ -432,6 +449,7 @@ struct DocumentSurface: View {
         self.opened = opened
         self.openDocument = openDocument
         _sha = State(initialValue: doc.sha)
+        _loadedText = State(initialValue: doc.text)
     }
 
     var body: some View {
@@ -450,7 +468,11 @@ struct DocumentSurface: View {
                 }
             }
             .safeAreaBar(edge: .bottom) {
-                if let problem = problem ?? bridge.failure { DocumentStatus(text: problem, color: Color.danger) }
+                if let problem = problem ?? bridge.failure ?? (mode == .edit ? unsavable : nil) {
+                    DocumentStatus(text: problem, color: Color.danger)
+                } else if mode == .edit, let autosaver {
+                    AutosaveStatus(autosaver: autosaver)
+                }
             }
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) { actions }
@@ -461,21 +483,39 @@ struct DocumentSurface: View {
                 #endif
             }
             .onChange(of: zoom) { _, new in bridge.setZoom(DocumentZoom.stepped(new)) }
-            .onChange(of: mode) { old, new in
+            .onChange(of: mode, initial: true) { old, new in
                 bridge.setMode(new)
                 problem = nil
-                if old != .view, new != old { unsaved = nil }
+                if new == .edit, autosaver == nil { startAutosave() }
+                if old == .edit, new != .edit { stopAutosave() }
             }
             .onChange(of: doc, initial: true) { _, doc in
                 bridge.annotate(doc)
-                // A newer version arrived while only reading: show it.
-                if doc.sha != sha, mode == .view || !bridge.dirty {
-                    sha = doc.sha
-                    bridge.reload(markdown: doc.text)
+                if mode == .edit, let autosaver {
+                    // The instance wrote: shown at once when nothing is unsaved, else merged with what was typed.
+                    Task { await autosaver.remote(text: doc.text, sha: doc.sha) }
+                } else if doc.sha != sha, mode == .view || !bridge.dirty {
+                    // A newer version arrived while only reading: show it.
+                    show(doc.text, sha: doc.sha)
                 }
             }
+            .onChange(of: autosaver?.sha) { _, saved in if let saved { sha = saved } }
+            .onDisappear {
+                // Closing the window keeps what was typed: the last text goes out on its own.
+                if let autosaver { Task { await autosaver.flush() } }
+            }
             .onAppear {
-                bridge.onShortcutSave = { if mode == .edit { save(over: sha) } }
+                bridge.onShortcutSave = { if mode == .edit, let autosaver { Task { await autosaver.flush() } } }
+                bridge.onSnapshot = { answer in
+                    guard mode == .edit, let autosaver else { return }
+                    switch answer {
+                    case .markdown(let text):
+                        unsavable = nil
+                        autosaver.edited(text)
+                    case .refused(let why):
+                        unsavable = why
+                    }
+                }
                 bridge.onThreads = opened
                 bridge.onDecide = { id, accept in decide(id, accept: accept) }
                 bridge.onLink = { href in
@@ -500,16 +540,41 @@ struct DocumentSurface: View {
                     leaving = nil
                 }
             }
-            .sheet(item: $conflict) { conflict in
-                StaleSaveSheet(conflict: conflict,
-                               replace: { save(over: conflict.sha ?? "none") },
-                               takeTheirs: {
-                                   Task {
-                                       await docs.load(path)
-                                       mode = .view
-                                   }
-                               })
-            }
+    }
+
+    /// The editor shows `text`, the server's version `sha`.
+    private func show(_ text: String, sha: String, keep: Bool = false) {
+        self.sha = sha
+        loadedText = text
+        bridge.reload(markdown: text, keep: keep)
+    }
+
+    private func startAutosave() {
+        let saver = DocumentAutosaver(text: loadedText, sha: sha) { [docs, path] text, base in
+            try await docs.autosave(path: path, text: text, base: base)
+        }
+        saver.apply = { [bridge] text in
+            loadedText = text
+            bridge.reload(markdown: text, keep: true)
+        }
+        saver.current = { [bridge] in
+            if case .markdown(let text) = await bridge.save() { return text }
+            return nil
+        }
+        unsavable = nil
+        autosaver = saver
+    }
+
+    /// Out of Edit: what is still unsaved goes out, and the page follows the server again.
+    private func stopAutosave() {
+        guard let saver = autosaver else { return }
+        autosaver = nil
+        unsavable = nil
+        Task {
+            await saver.flush()
+            sha = saver.sha
+            loadedText = saver.saved
+        }
     }
 
     /// What a link in the page opens in the app (`ChatLink.document`), resolved against this document.
@@ -541,12 +606,12 @@ struct DocumentSurface: View {
         case .edit:
             Button {
                 Task {
-                    if case .markdown(let text) = await bridge.save() { editMarkdown(text) } else { editMarkdown(doc.text) }
+                    // Saved first, so the Markdown sheet starts from the document as it is now.
+                    await autosaver?.flush()
+                    editMarkdown(autosaver?.saved ?? doc.text)
                 }
             } label: { Label("Edit Markdown", systemImage: "chevron.left.forwardslash.chevron.right") }
                 .help("Edit Markdown")
-            Button("Cancel") { finish(.view) }
-                .keyboardShortcut(.cancelAction)
         case .suggest:
             Button("Discard") { finish(.view) }
                 .keyboardShortcut(.cancelAction)
@@ -563,9 +628,9 @@ struct DocumentSurface: View {
         case .view:
             EmptyView()
         case .edit:
-            Button("Save") { save(over: sha) }
-                .keyboardShortcut("s", modifiers: .command)
-                .disabled(busy || !bridge.loaded || !bridge.lossless || !bridge.dirty)
+            // Nothing to save: Done only leaves Edit, once the last change is in.
+            Button("Done Editing") { mode = .view }
+                .keyboardShortcut(.cancelAction)
                 .buttonStyle(.borderedProminent)
         case .suggest:
             Button("Send Suggestions") { sendSuggestions() }
@@ -575,7 +640,7 @@ struct DocumentSurface: View {
         }
     }
 
-    /// Leave an editing mode: with changes, after the operator says to drop them.
+    /// Leave Suggest: with changes, after the operator says to drop them.
     private func finish(_ next: DocumentMode) {
         if bridge.dirty { leaving = next } else { mode = next }
     }
@@ -613,35 +678,32 @@ struct DocumentSurface: View {
             }
         }
     }
+}
 
-    private func save(over base: String) {
-        guard !busy else { return }
-        busy = true
-        problem = nil
-        Task {
-            defer { busy = false }
-            let text: String
-            if base != sha, let unsaved {
-                text = unsaved                                  // Replace after a conflict: what was asked then
+/// Where autosave is: saving, saved (with the instance's changes, or places where both changed and the operator's
+/// text was kept), or why the last save failed (it is tried again).
+struct AutosaveStatus: View {
+    let autosaver: DocumentAutosaver
+
+    var body: some View {
+        switch autosaver.status {
+        case .idle:
+            EmptyView()
+        case .saving:
+            DocumentStatus(text: String(localized: "Saving…"), color: Color.textSecondary)
+        case .saved(let merged):
+            if autosaver.conflicts > 0 {
+                DocumentStatus(text: autosaver.conflicts == 1
+                               ? String(localized: "Saved. You and the instance changed the same words in 1 place: yours were kept (theirs are in History).")
+                               : String(localized: "Saved. You and the instance changed the same words in \(autosaver.conflicts) places: yours were kept (theirs are in History)."),
+                               color: Color.warning)
             } else {
-                switch await bridge.save() {
-                case .markdown(let markdown): text = markdown
-                case .refused(let why):
-                    problem = why
-                    return
-                }
+                DocumentStatus(text: merged ? String(localized: "Saved, with the instance's changes added.")
+                                            : String(localized: "Saved"),
+                               color: Color.textSecondary)
             }
-            unsaved = text
-            switch await docs.save(path: path, text: text, sha: base) {
-            case .saved:
-                mode = .view
-            case .stale(let stale):
-                conflict = stale
-            case .refused(let error):
-                problem = error.message
-            case .cancelled:
-                break
-            }
+        case .failed(let why):
+            DocumentStatus(text: String(localized: "Not saved yet: \(why)"), color: Color.danger)
         }
     }
 }

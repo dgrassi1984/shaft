@@ -1249,6 +1249,24 @@ class DocEditsTest(DocsChatCase):
         self.assertTrue(c["turns"][1]["interjected"])
         self.assertEqual(c["turns"][1]["shown"], "")
 
+    def test_autosave_throttles_interjections_per_chat_and_path(self):
+        chat = topic()
+        cid = chat["id"]
+        chat["state"] = "replying"
+        web_chat.save(chat)
+        with mock.patch.object(web_chat, "send", return_value=(chat, "interjected")) as send, \
+                mock.patch.object(web_chat.time, "time", side_effect=[1000, 1001, 1002, 1020]):
+            def save(path, old, new):
+                return web_chat.doc_saved("wisp", ME, path, old, new, "sha", cid=cid, autosave=True)
+
+            self.assertEqual(save("plan.md", "one", "two"), "saved · interjected")
+            self.assertEqual(save("plan.md", "two", "three"), "saved · wisp gets the change with your next message")
+            self.assertEqual(web_chat.load(cid)["pending_edits"]["plan.md"], {"old": "one", "new": "three"})
+            self.assertEqual(save("other.md", "a", "b"), "saved · interjected")
+            self.assertEqual(save("plan.md", "three", "four"), "saved · interjected")
+        self.assertEqual(send.call_args_list, [mock.call("wisp", ME, "", [], cid=cid)] * 3)
+        self.assertEqual(web_chat.load(cid)["autosave_told"], {"plan.md": 1020, "other.md": 1002})
+
     def test_an_empty_message_is_sent_only_to_carry_an_edit(self):
         with self.assertRaises(web_chat.Refused):
             say("  ", [])

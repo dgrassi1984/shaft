@@ -670,3 +670,180 @@ test('Suggest extends a duplicate insertion past the identical text already in t
     assert.equal(change.new, 'First.\n\nSecond.\n\nSecond.');
   }, { mode: 'suggest' });
 });
+
+test('bridge debounces snapshots in edit mode, flushes immediately, cancels on load, and skips view/suggest', async () => {
+  const native = new JSDOM('<main data-shaft-native-editor></main>', { runScripts: 'outside-only', pretendToBeVisual: true });
+  const messages = [];
+  const { window } = native;
+  window.TextDecoder = TextDecoder;
+  window.Range.prototype.getBoundingClientRect = () => new window.DOMRect();
+  window.Range.prototype.getClientRects = () => [];
+  window.webkit = { messageHandlers: { shaftEditor: { postMessage: m => messages.push(JSON.parse(JSON.stringify(m))) } } };
+  runInContext(bundle, native.getInternalVMContext());
+  const bridge = window.ShaftEditorHost;
+  const encode = text => Buffer.from(text).toString('base64');
+  const snapshots = () => messages.filter(m => m.type === 'snapshot');
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  try {
+    await bridge.load(encode('- [ ] First\n- [ ] Second\n'), 1, 'edit');
+    const boxes = () => [...window.document.querySelectorAll('.milkdown-task-checkbox')];
+
+    // Two changes 200 ms apart debounce into a single snapshot 400 ms after the second change.
+    boxes()[0].click();
+    assert.equal(messages.at(-1).type, 'changed');
+    assert.equal(messages.at(-1).dirty, true);
+    assert.equal(snapshots().length, 0);
+    await wait(200);
+    boxes()[1].click();
+    await wait(250);
+    assert.equal(snapshots().length, 0);
+    await wait(220);
+    assert.equal(snapshots().length, 1);
+    assert.deepEqual(snapshots().at(-1), { type: 'snapshot', ok: true, markdown: '- [x] First\n- [x] Second\n' });
+
+    // flush() posts immediately and cancels the pending debounce timer.
+    boxes()[0].click();
+    bridge.flush();
+    assert.equal(snapshots().length, 2);
+    assert.deepEqual(snapshots().at(-1), { type: 'snapshot', ok: true, markdown: '- [ ] First\n- [x] Second\n' });
+    await wait(450);
+    assert.equal(snapshots().length, 2);
+
+    // Pending snapshot is cancelled by load(), and changes in view or suggest mode post no snapshot.
+    boxes()[1].click();
+    await bridge.load(encode('- [ ] Task\n'), 1, 'view');
+    boxes()[0].click();
+    bridge.exec('hr');
+    bridge.setMode('suggest');
+    const beforeSuggest = messages.length;
+    boxes()[0].click();
+    assert.ok(messages.slice(beforeSuggest).some(m => m.type === 'changed' && m.dirty === true));
+    await wait(450);
+    assert.equal(snapshots().length, 2);
+
+    // Leaving edit mode cancels any pending snapshot timer.
+    bridge.setMode('edit');
+    boxes()[0].click();
+    bridge.setMode('view');
+    await wait(450);
+    assert.equal(snapshots().length, 2);
+  } finally { window.close(); }
+});
+
+test('caret() and placeCaret() restore caret across insertions above, after-context fallback, and block boundaries', async () => {
+  const original = 'First paragraph.\n\nSecond paragraph with _target_ words here.\n\nThird paragraph.\n';
+  let saved, startOfPara2, endOfPara1;
+  await edit(original, (editor, view) => {
+    const afterTarget = position(view, 'target') + 'target'.length;
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, afterTarget)));
+    saved = editor.caret();
+    assert.ok(saved.before.endsWith('target'));
+    assert.ok(saved.after.startsWith(' words here.'));
+
+    const p1End = position(view, 'First paragraph.') + 'First paragraph.'.length;
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, p1End)));
+    endOfPara1 = editor.caret();
+
+    const p2Start = position(view, 'Second paragraph');
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, p2Start)));
+    startOfPara2 = editor.caret();
+  });
+
+  // Text inserted ABOVE the caret: caret lands right after the same words.
+  const insertedAbove = 'New heading\n\nAdded paragraph above.\n\n' + original;
+  await edit(insertedAbove, (editor, view) => {
+    editor.placeCaret(saved);
+    const head = view.state.selection.head;
+    assert.ok(view.state.doc.textBetween(0, head, '\n').endsWith('Second paragraph with target'));
+    assert.ok(view.state.doc.textBetween(head, view.state.doc.content.size, '\n').startsWith(' words here.'));
+
+    // Paragraph boundary distinction: end of para 1 vs start of para 2.
+    editor.placeCaret(endOfPara1);
+    assert.ok(view.state.doc.textBetween(0, view.state.selection.head, '\n').endsWith('First paragraph.'));
+    assert.ok(view.state.doc.textBetween(view.state.selection.head, view.state.doc.content.size, '\n').startsWith('\nSecond paragraph'));
+
+    editor.placeCaret(startOfPara2);
+    assert.ok(view.state.doc.textBetween(0, view.state.selection.head, '\n').endsWith('First paragraph.\n'));
+    assert.ok(view.state.doc.textBetween(view.state.selection.head, view.state.doc.content.size, '\n').startsWith('Second paragraph'));
+  });
+
+  // Fallback to after-context when text before the caret changed.
+  const rewrittenBefore = 'Completely different intro.\n\nOther words here.\n\nThird paragraph.\n';
+  await edit(rewrittenBefore, (editor, view) => {
+    editor.placeCaret(saved);
+    const head = view.state.selection.head;
+    assert.ok(view.state.doc.textBetween(head, view.state.doc.content.size, '\n').startsWith(' words here.'));
+  });
+
+  // Fallback to relative offset when neither context matches.
+  const unrelated = 'One two three four five six seven eight nine ten.\n';
+  await edit(unrelated, (editor, view) => {
+    editor.placeCaret(saved);
+    const beforeLen = view.state.doc.textBetween(0, view.state.selection.head, '\n').length;
+    const expected = Math.round((saved.offset / saved.length) * (unrelated.length - 1));
+    assert.equal(beforeLen, expected);
+  });
+});
+
+test('bridge load with keep restores scroll, focus, and caret when text is inserted above', async () => {
+  const native = new JSDOM('<!doctype html><html><body><main data-shaft-native-editor></main></body></html>', {
+    runScripts: 'outside-only', pretendToBeVisual: true,
+  });
+  const messages = [];
+  const { window } = native;
+  const { document } = window;
+  Object.defineProperty(document, 'scrollingElement', { configurable: true, value: document.documentElement });
+  window.TextDecoder = TextDecoder;
+  window.Range.prototype.getBoundingClientRect = () => new window.DOMRect();
+  window.Range.prototype.getClientRects = () => [];
+  window.webkit = { messageHandlers: { shaftEditor: { postMessage: m => messages.push(JSON.parse(JSON.stringify(m))) } } };
+  runInContext(bundle, native.getInternalVMContext());
+  const bridge = window.ShaftEditorHost;
+  const encode = text => Buffer.from(text).toString('base64');
+  const mount = document.querySelector('main');
+  const body = 'Intro paragraph.\n\nKeep the caret after these words right here.\n\nClosing paragraph.\n';
+  try {
+    await bridge.load(encode(body), 1, 'edit');
+    const pm = document.querySelector('.ProseMirror');
+    pm.focus();
+    assert.equal(document.activeElement, pm);
+
+    // Place DOM caret right after "these words" and let ProseMirror sync selection.
+    const walker = document.createTreeWalker(pm, window.NodeFilter.SHOW_TEXT);
+    let targetNode;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.textContent.includes('these words')) { targetNode = node; break; }
+    }
+    assert.ok(targetNode);
+    const offset = targetNode.textContent.indexOf('these words') + 'these words'.length;
+    window.getSelection().collapse(targetNode, offset);
+    document.dispatchEvent(new window.Event('selectionchange'));
+    await new Promise(resolve => setTimeout(resolve, 30));
+
+    document.scrollingElement.scrollTop = 240;
+    mount.scrollTop = 75;
+
+    const updated = 'Inserted top paragraph.\n\nAnother added block.\n\n' + body;
+    await bridge.load(encode(updated), 1, 'edit', true);
+
+    const newPm = document.querySelector('.ProseMirror');
+    assert.notEqual(newPm, pm);
+    assert.equal(document.scrollingElement.scrollTop, 240);
+    assert.equal(mount.scrollTop, 75);
+    assert.equal(document.activeElement, newPm);
+    const sel = window.getSelection();
+    assert.ok(sel.anchorNode);
+    assert.ok(sel.anchorNode.textContent.slice(0, sel.anchorOffset).endsWith('these words'));
+    assert.ok(sel.anchorNode.textContent.slice(sel.anchorOffset).startsWith(' right here.'));
+
+    // Reloading with keep while unfocused preserves scroll without stealing focus.
+    newPm.blur();
+    assert.notEqual(document.activeElement, newPm);
+    document.scrollingElement.scrollTop = 180;
+    mount.scrollTop = 40;
+    await bridge.load(encode('Even earlier.\n\n' + updated), 1, 'edit', true);
+    assert.notEqual(document.activeElement, document.querySelector('.ProseMirror'));
+    assert.equal(document.scrollingElement.scrollTop, 180);
+    assert.equal(mount.scrollTop, 40);
+  } finally { window.close(); }
+});

@@ -1520,7 +1520,12 @@ def doc_export_route(req: Request, n: str, action: str) -> Response:
 
 def _save(req: Request, n: str) -> Response:
     data = _body(req)
-    form = {k: _str(data, k, "") for k in ("path", "text", "sha", "dir", "cid")}
+    autosave = isinstance(data.get("base"), str)
+    keys = ("path", "text", "dir", "cid") if autosave else ("path", "text", "sha", "dir", "cid")
+    form = {k: _str(data, k, "") for k in keys}
+    if autosave:
+        form["base"] = data["base"]
+        return _write_doc(form, lambda: web.autosave_doc(n, _login(req), form))
     return _write_doc(form, lambda: web.save_doc(n, _login(req), form))
 
 
@@ -1574,15 +1579,19 @@ def _write_doc(form: dict, write) -> Response:
     """A save or a restore: what it says, or why not, as §10.4."""
     from . import docs
     try:
-        said, rel, sha = write()
+        result = write()
     except docs.Refused as e:
         raise Refusal(409, "refused", f"refused: {e}") from None
     except web.DocStale as e:
         if not e.changed:
             raise Refusal(409, "refused", str(e)) from None
-        creating = form["sha"] == "none"
+        creating = "base" not in form and form["sha"] == "none"
         raise Refusal(409, "stale", str(e), sha=None if creating or e.sha == "none" else e.sha,
                       diff=None if creating else e.diff or None) from None
+    if "base" in form:
+        said, rel, sha, written, dropped = result
+        return _said(said, path=rel, sha=sha, text=written, conflicts=len(dropped), dropped=dropped[:20])
+    said, rel, sha = result
     return _said(said, path=rel, sha=sha)
 
 

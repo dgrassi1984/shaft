@@ -9,6 +9,7 @@ versions are in doc_history.
 """
 from __future__ import annotations
 
+import difflib
 import hashlib
 import os
 import re
@@ -64,6 +65,70 @@ def _kb(n: int) -> str:
 
 def sha(data: bytes | None) -> str:
     return hashlib.sha256(data).hexdigest() if data is not None else "none"
+
+
+def merge3(base: str, theirs: str, mine: str) -> tuple[str, list[str]]:
+    """Merge line edits, resolving overlaps by token and keeping mine in any remaining conflict."""
+    if base == theirs or theirs == mine:
+        return mine, []
+    if base == mine:
+        return theirs, []
+    dropped: list[str] = []
+    merged = _merge_parts(base.splitlines(keepends=True), theirs.splitlines(keepends=True),
+                          mine.splitlines(keepends=True), dropped, by_line=True)
+    return merged, dropped
+
+
+def _merge_parts(base: list[str], theirs: list[str], mine: list[str], dropped: list[str], *, by_line: bool) -> str:
+    hunks = []
+    for side, parts in enumerate((theirs, mine)):
+        for tag, start, end, lo, hi in difflib.SequenceMatcher(None, base, parts, autojunk=False).get_opcodes():
+            if tag != "equal":
+                hunks.append((start, end, side, parts[lo:hi]))
+    hunks.sort()
+
+    merged = []
+    cursor = i = 0
+    while i < len(hunks):
+        start, end, _, _ = hunks[i]
+        j = i + 1
+        while j < len(hunks):
+            lo, hi, _, _ = hunks[j]
+            prev_lo, prev_hi, _, _ = hunks[j - 1]
+            # Insertions meet edits on either boundary, and can join two adjacent edits.
+            if lo >= end and not (lo == end and (lo == hi or prev_lo == prev_hi == lo)):
+                break
+            end = max(end, hi)
+            j += 1
+
+        versions = []
+        for side in range(2):
+            parts = []
+            pos = start
+            for lo, hi, hunk_side, replacement in hunks[i:j]:
+                if hunk_side == side:
+                    parts.extend(base[pos:lo])
+                    parts.extend(replacement)
+                    pos = hi
+            parts.extend(base[pos:end])
+            versions.append(parts)
+        current, operator = versions
+        original = base[start:end]
+        merged.extend(base[cursor:start])
+        if operator == original:
+            merged.extend(current)
+        elif current == original or current == operator:
+            merged.extend(operator)
+        elif by_line:
+            tokens = [re.findall(r"\s+|\w+|[^\w\s]", "".join(parts), re.UNICODE)
+                      for parts in (original, current, operator)]
+            merged.append(_merge_parts(*tokens, dropped, by_line=False))
+        else:
+            merged.extend(operator)
+            dropped.append("".join(current))
+        cursor, i = end, j
+    merged.extend(base[cursor:])
+    return "".join(merged)
 
 
 def read(name: str, path: str) -> tuple[str | None, str]:

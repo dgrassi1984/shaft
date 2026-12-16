@@ -1871,15 +1871,18 @@ def edit_diff(path: str, old: str | None, new: str | None) -> str:
     return f"[The operator edited {rel}:]\n{f}diff\n{diff}\n{f}"
 
 
-def doc_saved(name: str, login: str, path: str, old: str | None, new: str | None, sha: str, cid: str = "") -> str:
+def doc_saved(name: str, login: str, path: str, old: str | None, new: str | None, sha: str, cid: str = "",
+              *, autosave: bool = False) -> str:
     """After the operator saved a document: the instance hears of it — at once (an interjection) while it replies, else
     with their next message; several saves before then are one diff (from what it last saw). The chat also keeps their
-    version, so the panel can say when a later write of the instance dropped lines they wrote. (what to tell them)"""
+    version, so the panel can say when a later write of the instance dropped lines they wrote. Autosaves interject
+    at most once per 20 seconds per document in this chat. (what to tell them)"""
     with _inst_lock(name):
-        return _doc_saved(name, login, path, old, new, sha, cid=cid)
+        return _doc_saved(name, login, path, old, new, sha, cid=cid, autosave=autosave)
 
 
-def _doc_saved(name: str, login: str, path: str, old: str | None, new: str | None, sha: str, cid: str = "") -> str:
+def _doc_saved(name: str, login: str, path: str, old: str | None, new: str | None, sha: str, cid: str = "",
+               *, autosave: bool = False) -> str:
     chat = target(name, cid, login)
     with _lock(chat["id"]):
         chat = load(chat["id"])
@@ -1894,10 +1897,17 @@ def _doc_saved(name: str, login: str, path: str, old: str | None, new: str | Non
         else:
             added = sorted({l.strip() for l in new.splitlines() if l.strip()} - {l.strip() for l in (old or "").splitlines()})
             chat.setdefault("saved_docs", {})[path] = {"sha": sha, "text": new, "ts": _now(), "added": added[:400]}
+        interject = chat["state"] == "replying"
+        if interject and autosave:
+            told = chat.setdefault("autosave_told", {})
+            now = time.time()
+            last = told.get(path)
+            interject = last is None or now - last >= 20
+            if interject:
+                told[path] = now
         save(chat)
-        replying_now = chat["state"] == "replying"
     verb = "deleted" if new is None else "saved"
-    if replying_now:
+    if interject:
         _, said = send(name, login, "", [], cid=chat["id"])
         return f"{verb} · {said}"
     return f"{verb} · {name} gets the change with your next message"

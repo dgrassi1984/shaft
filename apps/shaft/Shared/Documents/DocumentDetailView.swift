@@ -77,7 +77,8 @@ struct DocumentDetailView: View {
     private var canEdit: Bool { !actions.archived && doc != nil }
 
     private var polling: Bool {
-        active && !editing && mode == .view && !selecting && composing == nil && tapped == nil && !history
+        // Edit follows the instance's writes too: they are merged into what is being typed (DocumentAutosaver).
+        active && !editing && mode != .suggest && !selecting && composing == nil && tapped == nil && !history
             && !poppedOutOnPhone && !docs.loading
     }
 
@@ -273,7 +274,7 @@ struct DocumentDetailView: View {
         #endif
         .sheet(isPresented: $editing) {
             if let doc {
-                DocumentEditor(path: path, text: markdownDraft ?? doc.text, sha: doc.sha, original: doc.text)
+                DocumentEditor(path: path, text: markdownDraft ?? doc.text, sha: doc.sha, docs: docs)
                     .environment(docs)
             }
         }
@@ -376,7 +377,8 @@ struct DocumentDetailView: View {
             .labelStyle(.titleAndIcon)
             .fixedSize()
             .help("Mode: view, edit in place or suggest edits")
-            .disabled(bridge?.dirty == true)
+            // Edit saves as it goes; only suggestions not sent yet hold the mode.
+            .disabled(mode == .suggest && bridge?.dirty == true)
         } else if canEdit {
             Button {
                 markdownDraft = nil
@@ -603,26 +605,24 @@ struct OverwrittenNotice: View {
     }
 }
 
-/// Editing a document's Markdown. Save sends the sha it was read at; a stale save shows what changed meanwhile and
-/// lets the operator replace it with their text, take the newer version, or keep editing.
+/// Editing a document's Markdown, with no Save step: what is typed is saved a moment after the typing stops, merged into
+/// whatever the instance wrote meanwhile (`DocumentAutosaver`); its changes come into the text while nothing is typed.
 struct DocumentEditor: View {
     let path: String
-    let original: String
     @State private var text: String
-    @State private var sha: String
-    @Environment(DocumentsStore.self) private var docs
+    @State private var autosaver: DocumentAutosaver
+    private let docs: DocumentsStore
     @Environment(\.dismiss) private var dismiss
-    @State private var conflict: DocumentsStore.Conflict?
-    @State private var problem: String?
-    @State private var saving = false
-    @State private var leaving = false
+    @State private var closing = false
 
-    /// `original` is what the server holds, when `text` comes from elsewhere (the WYSIWYG editor's Edit Markdown).
-    init(path: String, text: String, sha: String, original: String? = nil) {
+    /// `text` is what the server holds, as of `sha` (Edit Markdown from the pop out saves its own text first).
+    init(path: String, text: String, sha: String, docs: DocumentsStore) {
         self.path = path
-        self.original = original ?? text
+        self.docs = docs
         _text = State(initialValue: text)
-        _sha = State(initialValue: sha)
+        _autosaver = State(initialValue: DocumentAutosaver(text: text, sha: sha) { text, base in
+            try await docs.autosave(path: path, text: text, base: base)
+        })
     }
 
     var body: some View {
@@ -642,131 +642,47 @@ struct DocumentEditor: View {
                 .navigationBarTitleDisplayMode(.inline)
                 #endif
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { if text == original { dismiss() } else { leaving = true } }
-                    }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Save") { save(over: sha) }
-                            .keyboardShortcut("s", modifiers: .command)
-                            .disabled(saving || text == original)
+                        Button("Done") { close() }
+                            .keyboardShortcut(.cancelAction)
+                            .disabled(closing)
                     }
                 }
-                .safeAreaBar(edge: .bottom) {
-                    if let problem { DocumentStatus(text: problem, color: Color.danger) }
+                .safeAreaBar(edge: .bottom) { AutosaveStatus(autosaver: autosaver) }
+                .task(id: text) {
+                    // A moment after the typing stops.
+                    do { try await Task.sleep(for: .milliseconds(700)) } catch { return }
+                    autosaver.edited(text)
                 }
-                .confirmationDialog("Drop your changes to \(path)?", isPresented: $leaving, titleVisibility: .visible) {
-                    Button("Discard changes", role: .destructive) { dismiss() }
+                .onChange(of: docs.open) { _, open in
+                    guard let open, open.path == path else { return }
+                    Task { await autosaver.remote(text: open.text, sha: open.sha) }
                 }
-                .sheet(item: $conflict) { conflict in
-                    StaleSaveSheet(conflict: conflict,
-                                   replace: { save(over: conflict.sha ?? "none") },
-                                   takeTheirs: {
-                                       Task {
-                                           await docs.load(path)
-                                           dismiss()
-                                       }
-                                   })
+                .task(id: path) {
+                    // The pop out may be closed: the sheet follows the instance's writes on its own.
+                    while !Task.isCancelled {
+                        do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                        await docs.followDocument(path)
+                    }
                 }
+                .onDisappear { Task { [autosaver, text] in autosaver.edited(text); await autosaver.flush() } }
         }
         .sheetFrame()
-        .interactiveDismissDisabled(text != original)
+        .onAppear { wire() }
     }
 
-    private func save(over sha: String) {
-        saving = true
+    private func wire() {
+        autosaver.apply = { merged in text = merged }
+        autosaver.current = { text }
+    }
+
+    private func close() {
+        closing = true
         Task {
-            switch await docs.save(path: path, text: text, sha: sha) {
-            case .saved:
-                dismiss()
-            case .stale(let stale):
-                conflict = stale
-            case .refused(let error):
-                problem = error.message
-            case .cancelled:
-                break
-            }
-            saving = false
+            autosaver.edited(text)
+            await autosaver.flush()
+            dismiss()
         }
-    }
-}
-
-extension DocumentsStore.Conflict: @retroactive Identifiable {
-    public var id: String { (sha ?? "new") + path }
-}
-
-/// A save refused because the document changed since it was opened: what it has now that the edit has not.
-struct StaleSaveSheet: View {
-    let conflict: DocumentsStore.Conflict
-    var replace: () -> Void
-    var takeTheirs: () -> Void
-    @Environment(\.dismiss) private var dismiss
-    /// What the sheet's text takes, with its title bar, and what its buttons take: the sheet is as tall as both.
-    @State private var textHeight: CGFloat?
-    @State private var buttonsHeight: CGFloat = 0
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Design.Space.s16) {
-                    Text(conflict.message).foregroundStyle(Color.textPrimary)
-                    if let diff = conflict.diff, !diff.isEmpty {
-                        VStack(alignment: .leading, spacing: Design.Space.s8) {
-                            Text("What it has now that your text has not:")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(Color.textSecondary)
-                            DocumentDiff(text: diff)
-                        }
-                    }
-                }
-                .readingColumn()
-                .padding(.vertical, Design.Space.s16)
-            }
-            .background(Color.canvas.ignoresSafeArea())
-            .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                geometry.contentSize.height + geometry.contentInsets.top
-            } action: { _, height in
-                textHeight = height
-            }
-            .navigationTitle("It changed meanwhile")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .safeAreaBar(edge: .bottom) {
-                VStack(spacing: Design.Space.s8) {
-                    Button {
-                        dismiss()
-                        replace()
-                    } label: {
-                        Text("Replace it with my text").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.glassProminent)
-                    .tint(Color.brand)
-                    .foregroundStyle(Color.onAccent)
-                    Button(role: .destructive) {
-                        dismiss()
-                        takeTheirs()
-                    } label: {
-                        Text("Take its version (drop my edit)").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.glass)
-                    .foregroundStyle(Color.danger)
-                    Button {
-                        dismiss()
-                    } label: {
-                        Text("Keep editing").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.glass)
-                    .foregroundStyle(Color.brand)
-                }
-                .controlSize(.large)
-                .frame(maxWidth: Design.measure)
-                .padding(Design.Space.s16)
-                .frame(maxWidth: .infinity)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { buttonsHeight = $0 }
-            }
-        }
-        .sheetFrame()
-        .presentationDetents(textHeight.map { [.height($0 + buttonsHeight)] } ?? [.medium])
     }
 }
 
