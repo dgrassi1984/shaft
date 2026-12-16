@@ -10,7 +10,9 @@ struct UnreadScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(InstancesStore.self) private var instances
     @State private var store: UnreadStore?
-    @State private var confirmingAll = false
+    /// Mark All as Read asked for: the conversations on screen when it was, so a reply that arrives while the
+    /// confirmation is open stays unread.
+    @State private var confirmingAll: [UnreadConversation]?
 
     var body: some View {
         Group {
@@ -30,14 +32,19 @@ struct UnreadScreen: View {
             if let store, !store.conversations.isEmpty {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
-                        confirmingAll = true
+                        confirmingAll = store.conversations
                     } label: {
                         Label("Mark All as Read", systemImage: "checkmark.circle")
                     }
                     .help("Mark every reply shown here as read")
-                    .confirmationDialog(UnreadLabels.markAllTitle(store.replies), isPresented: $confirmingAll,
+                    .confirmationDialog(UnreadLabels.markAllTitle((confirmingAll ?? []).reduce(0) { $0 + $1.count }),
+                                        isPresented: Binding(get: { confirmingAll != nil },
+                                                             set: { if !$0 { confirmingAll = nil } }),
                                         titleVisibility: .visible) {
-                        Button("Mark All as Read") { markRead(store.conversations) }
+                        Button("Mark All as Read") {
+                            if let shown = confirmingAll { markRead(shown) }
+                            confirmingAll = nil
+                        }
                     } message: {
                         Text("Replies that arrive after this stay unread.")
                     }
@@ -165,6 +172,12 @@ private struct UnreadConversationCard: View {
                 }
                 .buttonStyle(.plain)
                 Divider()
+            }
+            if conversation.replies.isEmpty && conversation.more == 0 {
+                Text("Nothing new to read here, such as an answer that failed. Open the chat to see it.")
+                    .font(.footnote)
+                    .foregroundStyle(Color.textSecondary)
+                    .padding(Design.Space.s12)
             }
             ForEach(conversation.replies) { reply in
                 VStack(alignment: .leading, spacing: Design.Space.s4) {

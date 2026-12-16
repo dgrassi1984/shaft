@@ -2757,7 +2757,7 @@ The top-level `replies` is the total number of unread replies, including those o
 | `title` | str or null | Thread title, or null for Main. |
 | `kind` | str | `main`, `topic`, `meeting`, or `reminder`. |
 | `last` | timestamp | Newest unread reply's timestamp. |
-| `replies` | array | The newest 20 unread replies at most, oldest first. |
+| `replies` | array | The newest 20 unread replies at most, oldest first. Empty when what made the conversation unread has no text, such as a failed answer's placeholder: the conversation is still listed, as `/instances` counts it. |
 | `more` | int | Number of older unread replies omitted from this conversation. |
 
 | Reply field | Type | Meaning |

@@ -383,13 +383,13 @@ def _unread(req: Request) -> Response:
         feeds = {cid: model for cid, model in feeds.items() if model is not None}
         reminder_ids = reminder_threads.thread_ids(name)
         for cid, items in web_seen.unread_items(req.device, name, feeds).items():
-            if not items:
-                continue
+            # Listed even with no reply to read (a failed answer's placeholder made it unread): the sidebar counts it,
+            # and opening its chat is what clears it.
             chat = chats.get(cid)
             conversations.append({
                 "instance": name, "cid": cid, "title": web_chat.title(chat) if chat else None,
                 "kind": _thread_kind(cid, bool(chat.get("event")), reminder_ids) if chat else "main",
-                "last": stamp(items[-1]["ts"]),
+                "last": stamp(items[-1]["ts"] if items else feeds[cid]["last"]),
                 "replies": [{"key": i["key"], "ts": stamp(i["ts"]), "text": i.get("text", i.get("content", ""))}
                             for i in items[-20:]],
                 "more": max(0, len(items) - 20),

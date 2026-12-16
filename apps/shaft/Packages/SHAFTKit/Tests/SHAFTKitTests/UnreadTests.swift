@@ -90,6 +90,19 @@ struct UnreadTests {
         #expect(store.error == "conversations must be a list.")
     }
 
+    @Test func aSkippedMarkIsNotASuccess() async throws {
+        let server = StubServer { request in
+            request.path == "/app/v1/unread/read"
+                ? .json(200, #"{"marked":0,"skipped":["wisp/web-bbbb000000000002"],"badge":1}"#)
+                : .json(200, Self.list)
+        }
+        let store = UnreadStore(client: server.client)
+        await store.refresh()
+        #expect(await store.markRead([store.conversations[0]]) == false)
+        #expect(store.error == "1 conversation could not be marked read.")
+        #expect(store.conversations.count == 2)     // still unread on the server: listed again
+    }
+
     @Test func theDemoListsItsUnreadRepliesAndMarksThemRead() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "shaft-demo-unread-\(UUID().uuidString)")
         let session = SHAFTSession(pairing: PairingStore(store: MemoryCredentialStore()),

@@ -41,12 +41,14 @@ class UnreadTest(AppTest):
         self.assertEqual(response.status, 200, response.body)
         result = json.loads(response.body)
         self.assertEqual(result, {"conversations": [
+            {"instance": NAME, "cid": "web-retried", "title": web_chat.title(web_chat.load("web-retried")),
+             "kind": "topic", "last": app_api.stamp(LATER), "replies": [], "more": 0},
             {"instance": NAME, "cid": "from", "title": None, "kind": "main", "last": app_api.stamp(LAST),
              "replies": [{"key": "scycle.md", "ts": app_api.stamp(LAST), "text": "Main reply"}], "more": 0},
             {"instance": NAME, "cid": CID, "title": "Plans", "kind": "topic", "last": app_api.stamp(FIRST),
              "replies": [{"key": "a1", "ts": app_api.stamp(FIRST), "text": "**Thread reply**\n\nFull text."}],
              "more": 0},
-        ], "count": 2, "replies": 2})
+        ], "count": 3, "replies": 2})
         self.assertEqual(self.api(ROUTE, headers={"if-none-match": response.headers["ETag"]}).status, 304)
         sidebar, = self.get("/app/v1/instances")["instances"]
         threads = self.get(f"/app/v1/threads/{NAME}")["threads"]

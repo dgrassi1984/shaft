@@ -126,6 +126,9 @@ public final class UnreadStore {
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored private var etag: String?
     @ObservationIgnored private var generation = 0
+    /// Conversations being marked read: a list read meanwhile (begun before the mark reached the server) does not bring
+    /// them back.
+    @ObservationIgnored private var marking: Set<String> = []
 
     public init(client: APIClient) {
         self.client = client
@@ -141,13 +144,21 @@ public final class UnreadStore {
         guard !request.conversations.isEmpty else { return true }
         let ids = Set(shown.map(\.id))
         conversations.removeAll { ids.contains($0.id) }
+        marking.formUnion(ids)
         generation += 1            // a read started before this must not bring the rows back
         etag = nil
         do {
-            _ = try await client.markUnreadRead(request)
+            let answer = try await client.markUnreadRead(request)
+            marking.subtract(ids)
             await refresh()
+            if !answer.skipped.isEmpty {
+                error = answer.skipped.count == 1 ? "1 conversation could not be marked read."
+                                                  : "\(answer.skipped.count) conversations could not be marked read."
+                return false
+            }
             return true
         } catch {
+            marking.subtract(ids)
             await refresh()
             self.error = APIError.from(error)?.message ?? "Could not mark them read: \(error.localizedDescription)"
             return false
@@ -161,8 +172,8 @@ public final class UnreadStore {
             let response = try await client.unread(etag: etag)
             guard request == generation else { return }
             if case .value(let answer, let etag) = response {
-                conversations = answer.conversations
-                self.etag = etag
+                conversations = answer.conversations.filter { !marking.contains($0.id) }
+                self.etag = marking.isEmpty ? etag : nil
             }
             loaded = true
             error = nil
