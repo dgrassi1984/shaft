@@ -120,6 +120,40 @@ enum ChatLink {
     }
 }
 
+extension ChatLink {
+    enum Route: Equatable {
+        case document(String)
+        case outside
+        case discard
+    }
+
+    /// Where a link in an instance's Markdown goes: into the app, out to the system, or nowhere.
+    static func route(_ url: URL, instance: String?, from: String?) -> Route {
+        if let path = document(url, instance: instance, from: from) { return .document(path) }
+        return opensOutside(url) ? .outside : .discard
+    }
+
+    /// The link handler for Markdown that shows an instance's text outside a chat's own text view: a document or an
+    /// artifact goes to `open` (nil: nothing opens it here), a web link to the system, anything else nowhere. Without
+    /// one, SwiftUI hands a relative link to the system, which fails with "The application can't be opened. -50".
+    @MainActor
+    static func action(instance: String?, from: String? = nil,
+                       open: (@MainActor @Sendable (String) -> Void)?) -> OpenURLAction {
+        OpenURLAction { url in
+            switch route(url, instance: instance, from: from) {
+            case .document(let path):
+                guard let open else { return .discarded }
+                open(path)
+                return .handled
+            case .outside:
+                return .systemAction
+            case .discard:
+                return .discarded
+            }
+        }
+    }
+}
+
 /// The native apps' shared type, spacing and shape.
 enum Design {
     static let measure: CGFloat = 620

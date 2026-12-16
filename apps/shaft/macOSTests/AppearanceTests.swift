@@ -249,6 +249,38 @@ struct SidebarRowPresentationTests {
 }
 
 struct ChatLinkTests {
+    @Test func unreadMarkdownRoutesDocumentLinksWithoutSendingRelativeURLsToTheSystem() throws {
+        let cases: [(String, ChatLink.Route)] = [
+            ("notes/docs/a.md", .document("a.md")),
+            ("/i/example?doc=a.md", .document("a.md")),
+            ("/i/example/artifacts?a=deck", .document("notes/artifacts/deck/")),
+            ("https://x", .outside),
+            ("file:///etc/passwd", .discard),
+            ("foo:bar", .discard),
+            ("notes/docs/../../x.md", .discard),
+        ]
+        for (link, expected) in cases {
+            let url = try #require(URL(string: link))
+            #expect(ChatLink.route(url, instance: "example", from: nil) == expected, "\(link)")
+        }
+    }
+
+    /// The Unread screen's replies had no link handler: a click on a document link went to the system, which showed
+    /// "The application can't be opened. -50". The handler opens it in the app and hands the system only web links.
+    @MainActor @Test func theUnreadLinkHandlerOpensDocumentsInTheAppNeverTheSystem() throws {
+        final class Opened: @unchecked Sendable { var paths: [String] = [] }
+        let opened = Opened()
+        let action = ChatLink.action(instance: "example") { opened.paths.append($0) }
+        action(try #require(URL(string: "notes/docs/summary.md")))
+        action(try #require(URL(string: "/i/example/artifacts?a=deck")))
+        action(try #require(URL(string: "notes/docs/../../secret.md")))     // discarded: neither opened nor the system's
+        #expect(opened.paths == ["summary.md", "notes/artifacts/deck/"])
+        // Without an opener (history, file previews, release notes) a document link opens nothing
+        let inert = ChatLink.action(instance: nil, open: nil)
+        inert(try #require(URL(string: "notes/docs/summary.md")))
+        #expect(opened.paths.count == 2)
+    }
+
     @Test func aDocumentLinkInAChatOpensTheDocumentNotTheSystem() throws {
         for (link, path) in [
             ("notes/docs/danos/streaming-confronto-2026-11-15.md", "danos/streaming-confronto-2026-11-15.md"),

@@ -266,6 +266,19 @@ struct ChatScreen: View {
             model.openQuestion = nil
             screen.jumpToQuestion = focus.key
         }
+        // A document linked in an Unread reply: once this chat is on screen, it opens in the side panel. Not before
+        // onAppear has run: it carries the side panel over from the chat shown before, which would undo the opening.
+        .task(id: model.openDocument) {
+            guard let focus = model.openDocument, focus.chat.instance == chat.instance,
+                  (focus.chat.ref ?? .from) == chat.ref else { return }
+            await Task.yield()
+            for _ in 0..<40 where !visible {
+                do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+            }
+            guard visible, model.openDocument == focus else { return }
+            model.openDocument = nil
+            screen.openDocument(focus.path)
+        }
         .task(id: screen.justClosedCard) {
             guard let id = screen.justClosedCard else { return }
             do { try await Task.sleep(for: .seconds(6)) } catch { return }

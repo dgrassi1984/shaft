@@ -204,6 +204,7 @@ struct QuotedPassage: View {
 /// One post: who, when, how it went, its Markdown.
 struct PostView: View {
     let post: CommentPost
+    @Environment(ChatScreenModel.self) private var screen: ChatScreenModel?
 
     var status: String? {
         if post.mineUnsent { return String(localized: "not sent") }
@@ -234,11 +235,20 @@ struct PostView: View {
             .foregroundStyle(post.mineUnsent ? Color.warning : Color.textSecondary)
     }
 
+    /// A link to a document or an artifact in a post opens in the chat's side panel; none opens without a chat.
+    private var opener: (@MainActor @Sendable (String) -> Void)? {
+        guard let screen else { return nil }
+        return { path in screen.openDocument(path) }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s4) {
             // One Text, so at the largest sizes it wraps as a line rather than as columns.
             Text("\(author) \(time)\(state)")
-            if !post.text.isEmpty { MarkdownText(source: post.text) }
+            if !post.text.isEmpty {
+                MarkdownText(source: post.text)
+                    .environment(\.openURL, ChatLink.action(instance: screen?.instance, open: opener))
+            }
         }
         .accessibilityElement(children: .contain)
     }

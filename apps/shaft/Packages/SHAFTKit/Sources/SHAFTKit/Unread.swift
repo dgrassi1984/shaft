@@ -71,6 +71,17 @@ public struct UnreadConversation: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// A document or artifact to open in the side panel of the chat that linked it.
+public struct DocumentFocus: Hashable, Sendable {
+    public let chat: ChatTarget
+    public let path: String
+
+    public init(chat: ChatTarget, path: String) {
+        self.chat = chat
+        self.path = path
+    }
+}
+
 public struct UnreadResponse: Codable, Sendable, Equatable {
     public let conversations: [UnreadConversation]
 }
