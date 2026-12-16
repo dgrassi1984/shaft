@@ -328,10 +328,10 @@ class DraftCardAnswerTest(AppTest):
         send.assert_not_called()
 
 
-from supervisor.tests.test_gchat import TemplatePromptTest   # noqa: E402
+from supervisor.tests import test_gchat   # noqa: E402
 
 
-class DraftPromptTest(TemplatePromptTest):
+class DraftPromptTest(test_gchat.TemplatePromptTest):
     """The instance is told how drafts go out only when the broker offers the tools (the send grant, WhatsApp)."""
 
     def test_chat_draft_line_only_with_the_tool(self):
@@ -342,4 +342,7 @@ class DraftPromptTest(TemplatePromptTest):
         self.assertNotIn("gchat_draft", self.prompt('work'))
 
     def test_prompt_line_only_when_granted(self):   # the parent's, unchanged: inherited, not run twice
+        pass
+
+    def test_template_ignores_gchat(self):   # the parent's, unchanged: inherited, not run twice
         pass
