@@ -546,6 +546,7 @@ enum MacDevDriver {
         case "archived":
             // An earlier chat of the chat shown, as Earlier chats opens it.
             guard let name = state.selection?.instance else { return }
+            if state.place != .chat { state.place = .chat }   // as the sidebar's earlier chats do
             state.path.append(ArchivedRoute(instance: name, cid: rest))
         case "menus":
             log("menus: " + (NSApp.mainMenu?.items.map(\.title) ?? []).joined(separator: " | "))

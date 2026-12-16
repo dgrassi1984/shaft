@@ -59,7 +59,7 @@ struct MacLayoutPinTests {
     @Test func recordingTimersKeepTheirWidthAtTheHour() throws {
         let pill = "Shared/Meetings/RecordingPill.swift"
         let timer = #"\bText\s*\([^,]+,\s*style:\s*\.timer\b"#
-        for path in [pill, "Shared/Root/SidebarPlace.swift", "macOS/Meetings/MeetingsWindow.swift"] {
+        for path in [pill, "Shared/Root/MeetingsRow.swift", "macOS/Meetings/MeetingsWindow.swift"] {
             var view = try source(path)
             if path == pill {
                 view = view.replacingOccurrences(of: ".accessibilityValue(Text(since, style: .timer))", with: "")

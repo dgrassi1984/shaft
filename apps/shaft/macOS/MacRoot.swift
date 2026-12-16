@@ -392,6 +392,7 @@ struct MacChats: View {
         .onDisappear {
             Task { await FieldDictation.stopAny() }          // unpaired: its chats and the capsule are gone
             if state.store === store { state.store = nil }
+            state.contactOpen = nil                          // a contact of this pairing, not of the next one
             state.menu.publish(MacMenu.Snapshot())
         }
         .onChange(of: MacMenu.snapshot(state, hasContacts: contactsStore.hasConversations), initial: true) { _, now in state.menu.publish(now) }
@@ -403,6 +404,7 @@ struct MacChats: View {
         .onChange(of: model.openContacts, initial: true) { _, requested in
             guard requested else { return }
             contactsVisit += 1
+            state.contactOpen = nil                          // the list, as the sidebar's Contacts row shows it
             state.place = .contacts
             model.openContacts = false
         }
