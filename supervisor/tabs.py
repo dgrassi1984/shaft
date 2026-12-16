@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import socket
 import time
 from urllib.parse import urlsplit
 
@@ -21,6 +22,13 @@ OFFLINE = "No operator browser is connected, and the operator can connect one wi
 NEVER = "The operator has blocked this site in the open browser tabs grant."
 GONE = "This tab's browser is no longer connected. Ask the operator to reconnect it and list the tabs again."
 UNAVAILABLE = "Open browser tabs are unavailable during trial replays and battery exams."
+LOCAL = "Only public web sites can be opened in the operator's browser, never a local, private or tailnet address."
+OLD = "The SHAFT browser extension is too old to open pages. The operator can update the SHAFT app and restart the browser."
+OPEN_VERSION = (0, 2, 0)
+OPEN_TIMEOUT = 45
+# Names that only make sense inside the operator's own network or the tailnet: never opened with his session.
+LOCAL_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".home", ".home.arpa", ".intranet", ".corp", ".ts.net",
+                  ".beta.tailscale.net")
 _ERRORS = {
     "no-tab": "This tab is no longer open. List the tabs again.",
     "no-access": "The browser extension needs permission to read this tab.",
@@ -28,6 +36,7 @@ _ERRORS = {
     "not-visible": "This tab is not active in its window. The operator can select it and try again.",
     "blocked-download": "The browser could not download the file. The operator can check access in the tab.",
     "too-large": "The browser result is too large to return.",
+    "no-window": "The browser has no open window, and SHAFT never opens one: the operator can open a window and try again.",
     "failed": "The browser could not read this tab.",
 }
 
@@ -68,6 +77,60 @@ def visible(url: str, never: list[str]) -> bool:
 def _blocked(url, never: list[str]) -> bool:
     """Whether an inner frame belongs to a blocked site; about:blank and srcdoc frames are the page's own."""
     return str(url).startswith(("http:", "https:")) and not visible(str(url), never)
+
+
+def _public_ip(value: str) -> bool:
+    try:
+        return ipaddress.ip_address(value.split("%")[0]).is_global
+    except ValueError:
+        return False
+
+
+def openable(url: str, never: list[str]) -> str:
+    """The address an instance may open in the operator's browser: a public http(s) site outside the never list.
+
+    His browser carries his sessions and sits inside his network, so a local, private or tailnet address (SHAFT itself
+    among them) is refused by name and, for a name, by every address it resolves to."""
+    if not isinstance(url, str) or not url.strip() or len(url) > 4000 or not url.strip().isprintable():
+        raise Refused("Use a full web address, such as https://example.com/page.")
+    url = url.strip()
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        raise Refused("Use a full web address, such as https://example.com/page.") from None
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+        raise Refused("Only http and https addresses can be opened.")
+    if parts.username is not None or parts.password is not None:
+        raise Refused("Addresses with a user name or password cannot be opened.")
+    if port not in (None, 80, 443):
+        raise Refused(LOCAL)
+    if not parts.hostname.isascii():
+        # Python and the browser map some international names to different hosts: check the one the browser will use.
+        raise Refused("Write an international site name in its ASCII form (xn--…).")
+    host = hostname(parts.hostname)
+    if not visible(url, never):
+        raise Refused(NEVER)
+    try:
+        ipaddress.ip_address(host)
+        literal = True
+    except ValueError:
+        literal = False
+    if literal:
+        if not _public_ip(host):
+            raise Refused(LOCAL)
+        return url
+    if "." not in host or host == "localhost" or host.endswith(LOCAL_SUFFIXES):
+        raise Refused(LOCAL)
+    try:
+        found = {row[4][0] for row in socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)}
+    except (OSError, UnicodeError):
+        found = set()
+    if not found:
+        raise Refused("This address does not lead to a public web site.")
+    if not all(_public_ip(address) for address in found):
+        raise Refused(LOCAL)
+    return url
 
 
 def unavailable(grant: dict, talk_id: str | None) -> str:
@@ -117,6 +180,64 @@ def _rows(result: dict, never: list[str]) -> list[dict]:
         raise Refused("The browser returned an invalid tab list.")
     return [row for row in rows if isinstance(row, dict) and type(row.get("tab")) is int
             and 0 <= row["tab"] < 10**16 and isinstance(row.get("url"), str) and visible(row["url"], never)]
+
+
+def _version(text) -> tuple:
+    try:
+        return tuple(int(part) for part in str(text).split(".")[:3])
+    except ValueError:
+        return ()
+
+
+def open_page(url: str, never: list[str], timeout=OPEN_TIMEOUT) -> dict:
+    """Open a public page in a background tab of the operator's browser: never focused, never in front.
+
+    With several browsers linked it opens in the one he used last. The address the tab ends on, after redirects, is
+    checked again: a tab that lands on a blocked or local site is closed and refused. Returns the tab row with its
+    handle; read it with call("read")."""
+    url = openable(url, never)
+    hosts = _SPOOL.live()
+    if not hosts:
+        raise Refused(OFFLINE)
+    able = {host: row for host, row in hosts.items() if _version(row.get("version")) >= OPEN_VERSION}
+    if not able:
+        raise Refused(OLD)
+    host = next(iter(able))
+    if len(able) > 1:
+        last = {}
+        for name, row in _SPOOL.exchange(able, "tabs", {}, time.monotonic() + 10).items():
+            try:
+                rows = _rows(_result(row), [])
+            except Refused:
+                continue
+            used = [r.get("last_used") for r in rows if type(r.get("last_used")) in (int, float)]
+            last[name] = max(used, default=-1)
+        if not last:
+            raise Refused(GONE)
+        host = max(last, key=last.get)
+    # Its own deadline, longer than the extension's 25-second load wait: a tab is never left without its answer.
+    result = _result(_SPOOL.exchange({host: able[host]}, "open", {"url": url}, time.monotonic() + timeout)[host])
+    if type(result.get("tab")) is not int or not isinstance(result.get("url"), str):
+        raise Refused("The browser returned an invalid tab.")
+    try:
+        openable(result["url"], never)
+    except Refused as e:
+        problem = str(e)
+    else:
+        return {**result, "handle": f"{host[:6]}/{result['tab']}", "browser": able[host]["browser"]}
+    raise Refused(f"The page went on to another address. {close(host, result['tab'])} {problem}")
+
+
+def close(host: str, tab: int) -> str:
+    """Close a tab the extension opened, on the browser whose host ID starts so; the sentence says whether it did."""
+    hosts = {name: row for name, row in _SPOOL.live().items() if name.startswith(host)}
+    try:
+        if len(hosts) == 1 and _result(next(iter(
+                _SPOOL.exchange(hosts, "close", {"tab": tab}, time.monotonic() + 10).values()))).get("closed"):
+            return "Its tab was closed."
+    except Refused:
+        pass
+    return "Its tab could not be closed: the operator may have it selected."
 
 
 def call(op, args, timeout=30) -> dict:

@@ -38,7 +38,7 @@ def page(url=URL, text="Private page text", selection="Selected text"):
     return {"url": url, "title": TITLE, "kind": "page", "text": text, "selection": selection, "truncated": False}
 
 
-class TabsTest(WebTest):
+class BrowserCase(WebTest):
     def setUp(self):
         super().setUp()
         self.spool = self.sup / "browser"
@@ -83,6 +83,8 @@ class TabsTest(WebTest):
     def assert_spool_empty(self):
         self.assertEqual({p.name for p in self.spool.iterdir() if not p.name.startswith("host-")}, {".lock"})
 
+
+class TabsTest(BrowserCase):
     def test_api_auth_and_hosts(self):
         for tail, data in (("", None), ("/work", None), ("/link", LINK), ("/answer", {})):
             self.assertEqual(self.api(tail, data, auth=False).status, 401, tail)
@@ -402,3 +404,182 @@ class TabsTest(WebTest):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+PUBLIC_IP = [(2, 1, 6, "", ("93.184.215.14", 0))]
+
+
+def resolver(table):
+    def lookup(host, *_args, **_kw):
+        if host not in table:
+            raise OSError("no such host")
+        return [(2, 1, 6, "", (address, 0)) for address in table[host]]
+    return lookup
+
+
+class OpenTest(BrowserCase):
+    """browser_open: a public page in a background tab of the operator's browser, never a local or blocked one."""
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch("supervisor.tabs.socket.getaddrinfo", resolver({
+            "news.example": ["93.184.215.14"], "other.example": ["93.184.215.15"],
+            "rebind.example": ["93.184.215.16", "192.168.1.1"], "router.example": ["10.0.0.1"],
+            "cgnat.example": ["100.101.102.103"]}))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def link2(self, host=FIRST, browser=LINK["browser"]):
+        response = self.api("/link", dict(LINK, host=host, browser=browser, version="0.2.0"))
+        self.assertEqual(response.status, 200, response.body)
+
+    def test_openable_refuses_local_private_tailnet_and_blocked(self):
+        self.assertEqual(tabs.openable(" https://news.example/a?b=1 ", []), "https://news.example/a?b=1")
+        self.assertEqual(tabs.openable("http://93.184.215.14/", []), "http://93.184.215.14/")
+        for url in ("http://localhost/", "http://127.0.0.1:8080/", "http://192.168.1.1/", "http://[::1]/",
+                    "http://100.100.100.100/", "https://shaft.tail1234.ts.net/", "http://printer.local/",
+                    "http://router.example/", "http://rebind.example/", "http://cgnat.example/", "http://intranet/",
+                    "https://news.example:8443/", "http://169.254.169.254/latest"):
+            with self.assertRaisesRegex(tabs.Refused, "public web sites", msg=url):
+                tabs.openable(url, [])
+        for url in ("file:///etc/passwd", "javascript:alert(1)", "chrome://settings", "ftp://news.example/",
+                    "https://user:pw@news.example/", "", "news.example", "https://news.example/\nx"):
+            with self.assertRaises(tabs.Refused, msg=url):
+                tabs.openable(url, [])
+        with self.assertRaisesRegex(tabs.Refused, "does not lead"):
+            tabs.openable("https://missing.example/", [])
+        with self.assertRaisesRegex(tabs.Refused, "blocked this site"):
+            tabs.openable("https://www.news.example/", ["news.example"])
+
+    def test_open_goes_to_the_extension_and_returns_a_handle(self):
+        self.link2()
+        pending = self.pool.submit(tabs.open_page, "https://news.example/a", [], 2)
+        work = self.work()
+        self.assertEqual((work["op"], work["args"]), ("open", {"url": "https://news.example/a"}))
+        self.answer(work, {"tab": 12, "window": 1, "url": "https://other.example/b", "title": TITLE, "loading": False})
+        self.assertEqual(pending.result(), {"tab": 12, "window": 1, "url": "https://other.example/b", "title": TITLE,
+                                            "loading": False, "handle": "abc123/12", "browser": "Example Browser"})
+        self.assert_spool_empty()
+
+    def test_landing_on_a_local_or_blocked_site_closes_the_tab(self):
+        self.link2()
+        for landed, never in (("http://192.168.1.1/", []), ("https://other.example/", ["other.example"])):
+            pending = self.pool.submit(tabs.open_page, "https://news.example/a", never, 2)
+            self.answer(self.work(), {"tab": 12, "window": 1, "url": landed, "title": TITLE, "loading": False})
+            close = self.work()
+            self.assertEqual((close["op"], close["args"]), ("close", {"tab": 12}))
+            self.answer(close, {"closed": True})
+            with self.assertRaisesRegex(tabs.Refused, "tab was closed"):
+                pending.result()
+        pending = self.pool.submit(tabs.open_page, "https://news.example/a", [], 2)
+        self.answer(self.work(), {"tab": 13, "window": 1, "url": "http://10.0.0.9/", "title": TITLE, "loading": False})
+        close = self.work()
+        self.api("/answer", {"host": FIRST, "id": close["id"], "ok": False, "error": "no-access", "message": "selected"})
+        with self.assertRaisesRegex(tabs.Refused, "could not be closed"):
+            pending.result()
+        self.assert_spool_empty()
+
+    def test_international_names_must_be_ascii(self):
+        """Python's IDNA maps faß to fass, the browser to xn--fa-hia: the check would cover another host."""
+        with self.assertRaisesRegex(tabs.Refused, "ASCII form"):
+            tabs.openable("https://faß.example/", [])
+
+    def test_page_moving_to_a_local_address_after_loading_is_never_shown(self):
+        self.link2()
+        core.set_browser_tabs("example", "on")
+        broker = self.start_broker()
+        broker.talk_id = "web-example"
+        opened = {"tab": 5, "url": "https://news.example/", "title": "", "handle": "abc123/5", "browser": "Example Browser"}
+        with mock.patch.object(tabs, "open_page", return_value=opened), \
+                mock.patch.object(tabs, "call", return_value=page("http://192.168.1.1/admin", "Router secrets")), \
+                mock.patch.object(tabs, "close", return_value="Its tab was closed.") as close:
+            outcome = broker.call("browser_open", {"url": "https://news.example/"})
+        self.assertFalse(outcome["ok"])
+        self.assertIn("Its tab was closed.", outcome["error"])
+        self.assertNotIn("Router secrets", json.dumps(outcome))
+        close.assert_called_once_with("abc123", 5)
+        self.assertNotIn("abc123/5", broker.browser_reads)
+
+    def test_refused_before_reaching_the_browser(self):
+        with self.assertRaisesRegex(tabs.Refused, "No operator browser"):
+            tabs.open_page("https://news.example/", [], 1)
+        self.link()   # extension 0.1.0 cannot open pages
+        with self.assertRaisesRegex(tabs.Refused, "too old"):
+            tabs.open_page("https://news.example/", [], 1)
+        self.link2()
+        with self.assertRaisesRegex(tabs.Refused, "public web sites"):
+            tabs.open_page("http://localhost:8000/", [], 1)
+        self.assertIsNone(self.work(wait=0))
+
+    def test_several_browsers_open_in_the_one_used_last(self):
+        self.link2()
+        self.link2(SECOND, "Other Browser")
+        pending = self.pool.submit(tabs.open_page, "https://news.example/", [], 3)
+        first, second = self.work(), self.work(SECOND)
+        self.assertEqual((first["op"], second["op"]), ("tabs", "tabs"))
+        self.answer(first, {"tabs": [tab(1, last_used=100), tab(5, focused=False, last_used=800)]})
+        self.answer(second, {"tabs": [tab(2, focused=False, last_used=900)]}, SECOND)
+        work = self.work(SECOND)
+        self.assertEqual(work["op"], "open")
+        self.assertIsNone(self.work(wait=0))
+        self.answer(work, {"tab": 4, "window": 2, "url": "https://news.example/", "title": TITLE, "loading": True}, SECOND)
+        self.assertEqual(pending.result()["handle"], "def456/4")
+
+    def test_broker_opens_reads_caps_and_never_logs_the_address(self):
+        self.link2()
+        core.set_browser_tabs("example", "on")
+        broker = self.start_broker()
+        self.assertEqual(broker.call("browser_open", {"url": "https://news.example/"})["error"], tabs.CONVERSATION)
+        broker.talk_id = "web-example"
+        self.assertIn("browser_open", self.offered(broker))
+        opened = {"tab": 12, "window": 1, "url": "https://news.example/secret-path", "title": TITLE, "loading": False,
+                  "handle": "abc123/12", "browser": "Example Browser"}
+        body = "Opened page body " + "b" * 7_000
+        with mock.patch.object(tabs, "open_page", return_value=opened) as open_page, \
+                mock.patch.object(tabs, "call", return_value=page("https://news.example/secret-path", body)) as native:
+            result = broker.call("browser_open", {"url": "https://news.example/secret-path"})["result"]
+            self.assertTrue(result.startswith(BROWSER_MARKING))
+            self.assertEqual(result.count(BROWSER_MARKING.strip()), 1)
+            self.assertIn("background tab of Example Browser (abc123/12)", result)
+            self.assertIn("Opened page body", result)
+            self.assertTrue(result.endswith('Next: browser_read(tab="abc123/12", page=2)'))
+            self.assertEqual(native.call_args.args, ("read", {"tab": "abc123/12", "never": []}))
+            self.assertTrue(broker.call("browser_read", {"tab": "abc123/12", "page": 2})["ok"])
+            self.assertEqual(native.call_count, 1)   # the next page comes from the open's own read
+            for _ in range(8):   # the refusal outside a conversation counted too
+                outcome = broker.call("browser_open", {"url": "https://news.example/secret-path"})
+                self.assertTrue(outcome["ok"], outcome)
+            self.assertIn("at most 10 pages", broker.call("browser_open", {"url": "https://news.example/x"})["error"])
+            self.assertEqual(open_page.call_count, 9)
+        lines = broker.log_path.read_text()
+        self.assertIn("browser_open", lines)
+        for private in ("secret-path", "news.example", TITLE, "Opened page body"):
+            self.assertNotIn(private, lines)
+
+    def test_read_failure_after_open_still_gives_the_handle(self):
+        self.link2()
+        core.set_browser_tabs("example", "on")
+        broker = self.start_broker()
+        broker.talk_id = "web-example"
+        opened = {"tab": 5, "url": "https://news.example/", "title": "", "handle": "abc123/5", "browser": "Example Browser"}
+        with mock.patch.object(tabs, "open_page", return_value=opened), \
+                mock.patch.object(tabs, "call", side_effect=tabs.Refused("This tab is asleep.")):
+            result = broker.call("browser_open", {"url": "https://news.example/"})["result"]
+        self.assertTrue(result.startswith(BROWSER_MARKING))
+        self.assertIn('Reading it failed: This tab is asleep. Try browser_read(tab="abc123/5")', result)
+
+    def test_listing_marks_tabs_shaft_opened(self):
+        self.link2()
+        core.set_browser_tabs("example", "on")
+        broker = self.start_broker()
+        broker.talk_id = "web-example"
+        rows = [tab(handle=HANDLE, browser="Example Browser", shaft=True),
+                tab(8, handle="abc123/8", browser="Example Browser", shaft=False)]
+        with mock.patch.object(tabs, "call", return_value={"tabs": rows}):
+            listing = broker.call("browser_tabs", {})["result"]
+        self.assertIn(f"{HANDLE} · ", listing)
+        mine, = [line for line in listing.splitlines() if line.startswith(HANDLE)]
+        theirs, = [line for line in listing.splitlines() if line.startswith("abc123/8")]
+        self.assertTrue(mine.endswith("· opened by SHAFT"))
+        self.assertNotIn("opened by SHAFT", theirs)
+

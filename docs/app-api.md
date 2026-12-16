@@ -2960,11 +2960,16 @@ instances' shared Chromium.
 | `GET /browser` | No fields. | `{browsers: [{browser, version, all_sites, seen}]}` for live hosts. `seen` is Unix time in seconds. |
 
 The operation `tabs` takes empty arguments and returns `{tabs: [{tab, window, title, url, active, focused, last_used,
-asleep}]}`. The `last_used` timestamp is Unix time in milliseconds or null. Both `read` and `image` take
+asleep, shaft}]}`. The `last_used` timestamp is Unix time in milliseconds or null. Both `read` and `image` take
 `{tab}`, the browser's integer tab ID. A read returns `{url, title, kind, text, selection, truncated}` and, for a page, `frames`: `[{url, text}]`. The read
 kinds are `page`, `gdoc`, `gsheet`, `gslides` and `pdf`. The native host sends PDF text after extraction.
-An image returns `{url, title, jpeg, frames}` with base64 JPEG data and the frame addresses. Errors are `no-tab`, `no-access`, `asleep`,
-`not-visible`, `blocked-download`, `too-large` and `failed`.
+An image returns `{url, title, jpeg, frames}` with base64 JPEG data and the frame addresses. From extension 0.2.0,
+`open` takes `{url}` (http or https, already checked by the supervisor), creates a background tab that is never
+selected in the last focused normal window, adds a session rule that blocks local, private and tailnet frames in that
+tab, waits up to 25 seconds for it to load and returns `{tab, window, url, title, loading}`. `close` takes `{tab}`,
+closes only a tab the extension opened that the operator is not looking at, and returns `{closed: true}`. Rows from
+`tabs` carry `shaft: true` for those tabs. Errors are `no-tab`, `no-access`, `asleep`, `not-visible`,
+`blocked-download`, `too-large`, `no-window` and `failed`.
 
 The supervisor uses a private file spool under `.supervisor/browser/`. It publishes files by atomic rename,
 removes request and answer files after use, and sweeps files older than 120 seconds on subsequent activity.

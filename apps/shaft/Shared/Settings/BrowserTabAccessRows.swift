@@ -24,13 +24,13 @@ struct BrowserTabAccessRows: View {
                 Label("Read my open tabs", systemImage: "macwindow")
             }
             .toggleStyle(.switch)
-            AccessNote("When you write to it, it can list and read the tabs open in your browser. It never clicks or types.")
+            AccessNote("When you write to it, it can list and read the tabs open in your browser, and open public web pages in background tabs without bringing the browser forward. It never clicks or types.")
         }
         .alert("Allow access to your open tabs?", isPresented: $confirming) {
             Button("Cancel", role: .cancel) {}
             Button("Allow") { setGrant(.browserTabs(on: true), nil) }
         } message: {
-            Text("It can read every open tab, including bank, mail and messages pages. "
+            Text("It can read every open tab, including bank, mail and messages pages, and open public pages signed in as you. "
                  + "This goes beyond the labels and conversations you chose elsewhere. "
                  + "The text it reads goes to the model's provider.")
         }
