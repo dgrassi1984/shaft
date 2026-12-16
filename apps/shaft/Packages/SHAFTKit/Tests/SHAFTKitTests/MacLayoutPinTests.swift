@@ -119,9 +119,10 @@ struct MacLayoutPinTests {
     /// Bug: Settings' Unpair and Forget were tinted pills inside a row. Paused instances' Resume is text too.
     /// Review findings on the Settings panes: Done closed Settings only from the list of panes, and iOS tables took the
     /// reading typeface that the Appearance pane says they keep out of.
+    /// The list's Done appears only in compact width, and on a wide iPad the empty detail has its own Done (2026-12-15).
     @Test func settingsClosesFromAnyPaneAndTablesKeepTheSystemType() throws {
         let settings = try source("Shared/Settings/SettingsView.swift")
-        #expect(settings.components(separatedBy: "Button(\"Done\") { dismiss() }").count == 3)
+        #expect(settings.components(separatedBy: "Button(\"Done\") { dismiss() }").count == 4)
         let markdown = try source("Shared/Markdown/MarkdownView.swift")
         let cell = try #require(markdown.range(of: ".tableCell { configuration in"))
         #expect(markdown[cell.upperBound...].prefix(400).contains("FontFamily(.system())"))
