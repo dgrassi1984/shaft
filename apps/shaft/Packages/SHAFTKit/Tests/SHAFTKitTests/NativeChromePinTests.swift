@@ -303,7 +303,7 @@ struct NativeChromePinTests {
         let card = composer[try #require(composer.range(of: "struct QuoteCard: View {")).lowerBound...]
         #expect(card.contains("answerField\n                DictateButton(dictation, text: $quote.answer,"))
         for path in ["Shared/Documents/CommentViews.swift", "Shared/Cycles/CyclesPanel.swift", "Shared/Chat/ChatSheets.swift",
-                     "Shared/Feed/QuestionCard.swift", "Shared/Contacts/ContactConversation.swift"] {
+                     "Shared/Feed/QuestionCard.swift"] {   // Contacts has no field: the operator asks his own instance
             let source = try shared(path)
             #expect(source.contains("DictateButton(dictation, text:"), "\(path) has no 🎙")
             #expect(source.contains("dictation.stopNow()"), "\(path) sends while it still writes")
