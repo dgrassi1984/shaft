@@ -1993,6 +1993,7 @@ Each instance speaks with its own voice, one per language (`"en"`, `"it"`). The 
 (`supervisor/voices.py`, `.supervisor/voices.json`), not in the instance's `config.env`, so the iPhone and the Mac use
 the same one. Two instances never hold the same voice for a language. The instance proposes its own voice with the
 broker tool `propose_voice`; the operator accepts or rejects the proposal here, or picks a voice, which overrides it.
+The instance can also change its speed or voice with `set_my_setting`. Voice mode re-reads both after that tool ends successfully.
 Voice assignments and proposals answer `409 refused` with the reason (`voices.Refused`), for example an unknown
 language, an unavailable voice, or a voice another instance holds.
 

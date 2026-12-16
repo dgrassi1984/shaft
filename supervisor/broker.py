@@ -33,7 +33,7 @@ from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import judge, redact, screen, tabs, tailnet
+from . import judge, redact, screen, tabs, tailnet, voices
 from .core import NETWORK_ERRORS, NO_FALLBACK, any_model, fallback_model, jsonl_lines, knob, whole
 
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0 Safari/537.36"
@@ -1028,6 +1028,15 @@ SPECS["propose_voice"] = _spec(
     "inbox. A new proposal replaces your open proposal for that language. A voice held by another instance "
     "for that language is refused.",
     {"language": {"type": "string", "enum": ["en", "it"]}, "identifier": S, "why": S})
+SPECS["my_settings"] = _spec(
+    "my_settings", "Read your current speaking settings and their allowed values.", {})
+SPECS["set_my_setting"] = _spec(
+    "set_my_setting",
+    "Use only when the operator asks you to change how you speak in a conversation. "
+    "Security, access, model, budget, schedule and every other setting belong to the operator "
+    "and cannot be changed this way. Use my_settings for current values and list_voices for voice identifiers.",
+    {"setting": {"type": "string", "enum": list(voices.SELF_SETTINGS)},
+     "value": {"anyOf": [{"type": "number"}, S], "description": "A speed from 0.5 to 2 or a voice identifier."}})
 
 
 # Images: a vision model looks at an image in the instance's folder and answers in text — for every
@@ -4946,6 +4955,18 @@ class Broker:
         return json.dumps({"proposal": row, "message": "The operator will confirm or reject it in Settings."},
                           ensure_ascii=False)
 
+    def _my_settings(self) -> str:
+        return json.dumps(voices.self_settings(self.name), ensure_ascii=False)
+
+    def _set_my_setting(self, setting: str, value) -> str:
+        return self._change_my_setting(setting, value, simulate=False)
+
+    def _change_my_setting(self, setting: str, value, *, simulate: bool) -> str:
+        if self.usage_source() != "conversation":
+            raise voices.Refused("Settings can only change when the operator asks in a conversation.")
+        return json.dumps(voices.change_self_setting(self.name, setting, value, simulate=simulate),
+                          ensure_ascii=False)
+
     def _calendar_create(self, calendar: str, title: str, start: str, end: str, timezone: str = "",
                          location: str | None = None, description: str | None = None, attendees=None) -> str:
         return self._calendar_write("calendar_create", calendar, title, start, end, timezone, location, description,
@@ -5475,6 +5496,14 @@ class ReplayBroker(Broker):
 
     def _list_voices(self, language: str | None = None) -> str:
         return self._shared(["list_voices", language], lambda: Broker._list_voices(self, language))
+
+    def _my_settings(self) -> str:
+        return self._shared(["my_settings"], lambda: Broker._my_settings(self))
+
+    def _set_my_setting(self, setting: str, value) -> str:
+        answer = self._change_my_setting(setting, value, simulate=True)
+        self._tag("simulated: not changed")
+        return answer
 
     def _printers(self) -> list[dict]:
         return self._shared(["printers"], lambda: Broker._printers(self))

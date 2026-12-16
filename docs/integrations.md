@@ -802,9 +802,15 @@ Two instances cannot hold the same identifier for the same language.
   the instance's open proposal for the same language. Acceptance assigns the voice; rejection keeps the previous
   assignment. Both decisions reach the instance's inbox, including the operator's rejection reason.
 
-Both tools use the normal broker call budget and tool switches. `shaft tools <name> off list_voices` and
-`shaft tools <name> off propose_voice` hide and refuse them from the next run or conversation; use `on` to restore
-one. Trial proposals are simulated and recorded without changing the store.
+- `my_settings()` reads the instance's current speaking settings and their allowed values.
+- `set_my_setting(setting, value)` applies a change directly when the operator asks in a conversation.
+  The allowed settings are `voice_speed` (0.5 to 2), `voice_en` and `voice_it` (identifiers from `list_voices`
+  for the corresponding language). A voice held by another instance for that language is refused.
+  The operator controls security, access, model, budget, schedule and all other settings.
+
+These tools use the normal broker call budget and tool switches. Use `shaft tools <name> off <tool>` to hide
+and refuse one from the next run or conversation. Use `on` to restore it. Trials record simulated proposals
+and setting changes without changing the store.
 
 ### Voices from the server
 

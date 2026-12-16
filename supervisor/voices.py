@@ -16,6 +16,11 @@ LANGUAGES = ("en", "it")
 MIN_SPEED = 0.5
 MAX_SPEED = 2.0
 DEFAULT_SPEED = 1.0
+SELF_SETTINGS = {
+    "voice_speed": f"A number from {MIN_SPEED} to {MAX_SPEED}.",
+    "voice_en": "An English voice identifier from list_voices.",
+    "voice_it": "An Italian voice identifier from list_voices.",
+}
 
 
 class Refused(ValueError):
@@ -140,21 +145,72 @@ def speed(name: str) -> float:
     return float(_read().get("speeds", {}).get(name, DEFAULT_SPEED))
 
 
-def set_speed(name: str, value) -> float:
+def _rounded_speed(value) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise Refused(f"speed must be a number between {MIN_SPEED} and {MAX_SPEED}")
     if not MIN_SPEED <= value <= MAX_SPEED:
         raise Refused(f"speed {value} is outside {MIN_SPEED}..{MAX_SPEED}")
-    rounded = round(float(value), 2)
+    return round(float(value), 2)
+
+
+def _store_speed(data, name, rounded):
+    speeds = data["speeds"]
+    if rounded == DEFAULT_SPEED:
+        speeds.pop(name, None)
+    else:
+        speeds[name] = rounded
+
+
+def set_speed(name: str, value) -> float:
+    rounded = _rounded_speed(value)
     with core.config_lock(core.SUP_DIR / "voices.json"):
         data = _read()
-        speeds = data.setdefault("speeds", {})
-        if rounded == DEFAULT_SPEED:
-            speeds.pop(name, None)
-        else:
-            speeds[name] = rounded
+        _store_speed(data, name, rounded)
         _save(data)
     return rounded
+
+
+def _setting_value(data, name, setting):
+    if setting == "voice_speed":
+        return float(data["speeds"].get(name, DEFAULT_SPEED))
+    row = data["assignments"].get(name, {}).get(setting.removeprefix("voice_"))
+    return {"identifier": row["identifier"], "name": row["name"]} if row else None
+
+
+def self_settings(name: str) -> dict:
+    data = _read()
+    return {setting: {"value": _setting_value(data, name, setting), "allowed": allowed}
+            for setting, allowed in SELF_SETTINGS.items()}
+
+
+def _change_self_setting(data, name, setting, value):
+    if not isinstance(setting, str) or setting not in SELF_SETTINGS:
+        raise Refused(f"setting must be one of {', '.join(SELF_SETTINGS)}")
+    before = _setting_value(data, name, setting)
+    if setting == "voice_speed":
+        try:
+            rounded = _rounded_speed(float(value) if isinstance(value, str) else value)
+        except (ValueError, OverflowError):
+            raise Refused(f"voice_speed must be a number in {MIN_SPEED}..{MAX_SPEED}. Current value: {before}.") from None
+        _store_speed(data, name, rounded)
+    else:
+        if not isinstance(value, str):
+            raise Refused(f"{setting} requires a voice identifier from list_voices")
+        # Use the same assignment as assign(), in this transaction with the before value.
+        _assign(data, name, setting.removeprefix("voice_"), value, by="instance")
+    return {"setting": setting, "before": before, "after": _setting_value(data, name, setting),
+            "message": "Confirm the change to the operator in one short sentence."}
+
+
+def change_self_setting(name: str, setting: str, value, *, simulate: bool = False) -> dict:
+    if simulate:
+        return _change_self_setting(_read(), name, setting, value)
+    with core.config_lock(core.SUP_DIR / "voices.json"):
+        data = _read()
+        answer = _change_self_setting(data, name, setting, value)
+        _save(data)
+        core.log(f"{name}: {setting} {answer['before']!r} -> {answer['after']!r}")
+    return answer
 
 
 def _proposal(data, name, language, identifier, why):
