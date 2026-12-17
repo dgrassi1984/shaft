@@ -207,6 +207,7 @@ private final class DemoState: @unchecked Sendable {
     /// What is pinned to the sidebar, the last pinned first: the artifact's id and documents' ("<name>/doc:<path>").
     private var pinned: [String] = []
     private var artifactDeleted = false
+    private var artifactTitle = DemoState.originalArtifactTitle
     /// There is one sample document per demo instance that has documents. Its star lasts for this demo session.
     private var starredDocuments: Set<String> = []
     /// Threads pinned to the top, per instance, the last pinned first: only on this device, gone with the demo.
@@ -865,11 +866,12 @@ private final class DemoState: @unchecked Sendable {
             case ("GET", "artifacts") where parts.count == 2:
                 var entry = Self.artifact
                 entry["html"] = nil
+                entry["title"] = artifactTitle
                 entry["mtime"] = DemoData.stamp(now)
                 entry["bytes"] = Self.artifactHTML.utf8.count
                 entry["open_comments"] = artifactThreads.count { $0["state"] as? String == "open" }
                 entry["pinned"] = artifactPinned
-                return .json(["dir": "notes/artifacts", "can_delete": true,
+                return .json(["dir": "notes/artifacts", "can_delete": true, "can_rename": true,
                               "artifacts": name == "tundra" && !artifactDeleted ? [entry] : []])
             case ("POST", "artifacts") where parts.count == 3 && action == "delete":
                 guard name == "tundra", !artifactDeleted,
@@ -881,6 +883,20 @@ private final class DemoState: @unchecked Sendable {
                 artifactThreads.removeAll()
                 return .json(["said": "kept on this device: the demo sends nothing", "pins": pinsJSON(),
                               "sidebar_pins": sidebarPinsJSON()])
+            case ("POST", "artifacts") where parts.count == 3 && action == "rename":
+                guard let slug = json["slug"] as? String, let rawTitle = json["title"] as? String else {
+                    return .error(400, code: "bad_request", message: "An artifact slug and title are required.")
+                }
+                let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard title.unicodeScalars.count <= 120, title.rangeOfCharacter(from: .newlines) == nil else {
+                    return .error(400, code: "bad_request", message: "The title must be one line of at most 120 characters.")
+                }
+                guard name == "tundra", !artifactDeleted, slug == Self.artifact["slug"] as? String else {
+                    return .error(404, code: "not_found", message: "Artifact not found.")
+                }
+                artifactTitle = title.isEmpty ? Self.originalArtifactTitle : title
+                return .json(["said": "kept on this device: the demo sends nothing", "slug": slug,
+                              "title": artifactTitle, "pins": pinsJSON(), "sidebar_pins": sidebarPinsJSON()])
             case ("POST", "artifacts") where parts.count == 3 && action == "pin":
                 guard name == "tundra", !artifactDeleted,
                       json["slug"] as? String == Self.artifact["slug"] as? String else {
@@ -893,6 +909,7 @@ private final class DemoState: @unchecked Sendable {
                     return .error(404, code: "not_found", message: "Artifact not found.")
                 }
                 var page = Self.artifact
+                page["title"] = artifactTitle
                 page["target"] = Self.artifactTarget
                 page["threads"] = artifactThreads
                 return .json(page)
@@ -960,7 +977,7 @@ private final class DemoState: @unchecked Sendable {
 
     /// The artifacts alone, as `pins` lists them for apps before document pins.
     private func pinsJSON() -> [[String: Any]] {
-        artifactPinned ? [["instance": "tundra", "slug": Self.artifact["slug"] ?? "", "title": Self.artifact["title"] ?? "",
+        artifactPinned ? [["instance": "tundra", "slug": Self.artifact["slug"] ?? "", "title": artifactTitle,
                            "version": Self.artifact["version"] ?? ""]] : []
     }
 
@@ -968,7 +985,7 @@ private final class DemoState: @unchecked Sendable {
         pinned.compactMap { id in
             if id == Self.artifactPinID {
                 return ["kind": "artifact", "instance": "tundra", "slug": Self.artifact["slug"] ?? "",
-                        "title": Self.artifact["title"] ?? "", "version": Self.artifact["version"] ?? ""]
+                        "title": artifactTitle, "version": Self.artifact["version"] ?? ""]
             }
             let (name, rest) = (String(id.prefix { $0 != "/" }), id.drop { $0 != "/" }.dropFirst())
             let path = String(rest.dropFirst("doc:".count))
@@ -977,8 +994,10 @@ private final class DemoState: @unchecked Sendable {
         }
     }
 
+    private static let originalArtifactTitle = "Build times"
+
     private static var artifact: [String: Any] {
-        ["slug": "build-times", "title": "Build times", "version": "a1b2c3d4e5f60718",
+        ["slug": "build-times", "title": originalArtifactTitle, "version": "a1b2c3d4e5f60718",
          "problems": [String](), "html": artifactHTML]
     }
 

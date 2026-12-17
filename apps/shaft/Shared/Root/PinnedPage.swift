@@ -33,7 +33,10 @@ struct PinnedPage: View {
 private struct PinnedArtifact: View {
     let slug: String
     @State private var artifacts: ArtifactsStore
+    @Environment(InstancesStore.self) private var store
     #if os(macOS)
+    @State private var renameTarget: ArtifactRenameTarget?
+    private var canRename: Bool { artifacts.list?.canRename == true }
     @Environment(\.openWindow) private var openWindow
     @State private var deck = DeckHost()
     @State private var saver = DocumentSaver()
@@ -47,6 +50,7 @@ private struct PinnedArtifact: View {
     var body: some View {
         page
             .task {
+                store.trackArtifactTitles(in: artifacts)
                 await artifacts.refresh()
                 await artifacts.load(slug)
                 while !Task.isCancelled {
@@ -87,17 +91,28 @@ private struct PinnedArtifact: View {
                     .help(Text("Print…", tableName: "Deck"))
                 ArtifactPDFButton(deck: deck, loaded: artifacts.open?.slug == slug, saver: saver)
                     .help(Text("Download PDF…", tableName: "Deck"))
-                if let zoom = artifacts.zoomPage(slug) {
+                if canRename || artifacts.zoomPage(slug) != nil {
                     Menu {
-                        ArtifactZoomButtons(page: zoom, factor: ArtifactZoom.shared.factor(zoom))
-                        Divider()
-                        PrintTextSizePicker()
+                        if canRename {
+                            ArtifactRenameButton {
+                                renameTarget = ArtifactRenameTarget(instance: artifacts.instance, slug: slug, title: title)
+                            }
+                        }
+                        if let zoom = artifacts.zoomPage(slug) {
+                            ArtifactZoomButtons(page: zoom, factor: ArtifactZoom.shared.factor(zoom))
+                            Divider()
+                            PrintTextSizePicker()
+                        }
                     } label: {
-                        Label { Text("Zoom", tableName: "Deck") } icon: { Image(systemName: "textformat.size") }
+                        if canRename { Label("Artifact actions", systemImage: "ellipsis") }
+                        else { Label { Text("Zoom", tableName: "Deck") } icon: { Image(systemName: "textformat.size") } }
                     }
-                    .help(Text("Zoom", tableName: "Deck"))
                 }
             }
+        }
+        .promptArtifactRename($renameTarget) { target, title in
+            guard canRename else { return }
+            Task { _ = await artifacts.rename(target.slug, title: title, updating: store) }
         }
         .popoutFullScreen(present: artifacts.open?.kind == "deck" ? { presentDeck(true, false) } : nil)
         .confirmDeckExit(deck)

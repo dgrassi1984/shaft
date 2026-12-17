@@ -465,6 +465,10 @@ struct InstancesList: View {
     @State private var renaming: ChatSelection?
     @State private var newTitle = ""
     @State private var hovering: String?
+    @State private var artifactRenameInstances: Set<String> = []
+    @State private var artifactRenameTarget: ArtifactRenameTarget?
+    @State private var artifactRenameError: String?
+    @Environment(ChatScreenModel.self) private var screen: ChatScreenModel?
     #if os(macOS)
     @Environment(\.serverUpdater) private var serverUpdater
     @Environment(\.serverRestartFallback) private var serverRestartFallback
@@ -488,6 +492,15 @@ struct InstancesList: View {
         .searchable(text: $query, placement: .sidebar, prompt: "Search threads")
         #endif
         .task(id: searching) { if searching { await loadArchived() } }
+        .task(id: pinnedArtifactInstances) { await loadArtifactRenameCapabilities() }
+        .promptArtifactRename($artifactRenameTarget, rename: renamePinnedArtifact)
+        .alert("Could not rename artifact", isPresented: Binding(
+            get: { artifactRenameError != nil }, set: { if !$0 { artifactRenameError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(artifactRenameError ?? "")
+        }
         .sheet(item: $archiveSheet) { sheet in
             EarlierChatsSheet(instance: sheet.instance) { cid in
                 openArchived?(ArchivedRoute(instance: sheet.instance, cid: cid))
@@ -522,6 +535,7 @@ struct InstancesList: View {
         }
         .refreshable {
             await store.refresh()
+            await loadArtifactRenameCapabilities()
             await store.refreshMovedThreads(all: true)
             await contactsStore.refresh()
         }
@@ -762,6 +776,11 @@ struct InstancesList: View {
         .contextMenu {
             Text(pin.title)
             Button("Open") { openArtifact?(pin) }
+            if pin.kind == .artifact, artifactRenameInstances.contains(pin.instance), screen?.archived != true {
+                ArtifactRenameButton {
+                    artifactRenameTarget = ArtifactRenameTarget(instance: pin.instance, slug: pin.slug, title: pin.title)
+                }
+            }
             Button("Unpin from Sidebar") { unpin(pin) }
         }
         .accessibilityAction(named: "Unpin from Sidebar") { unpin(pin) }
@@ -770,6 +789,31 @@ struct InstancesList: View {
             Button("Unpin") { unpin(pin) }.tint(Color.brand)
         }
         #endif
+    }
+
+    private var pinnedArtifactInstances: Set<String> {
+        Set(store.pins.filter { $0.kind == .artifact }.map(\.instance))
+    }
+
+    private func loadArtifactRenameCapabilities() async {
+        let names = pinnedArtifactInstances
+        artifactRenameInstances.formIntersection(names)
+        for instance in names {
+            guard let list = try? await store.client.artifacts(instance) else { continue }
+            guard !Task.isCancelled, pinnedArtifactInstances.contains(instance) else { continue }
+            if list.canRename { artifactRenameInstances.insert(instance) }
+            else { artifactRenameInstances.remove(instance) }
+        }
+    }
+
+    private func renamePinnedArtifact(_ target: ArtifactRenameTarget, _ title: String) {
+        guard screen?.archived != true, artifactRenameInstances.contains(target.instance) else { return }
+        let artifacts = ArtifactsStore(client: store.client, instance: target.instance)
+        Task {
+            if !(await artifacts.rename(target.slug, title: title, updating: store)) {
+                artifactRenameError = artifacts.error?.message
+            }
+        }
     }
 
     private func unpin(_ pin: SidebarPin) {

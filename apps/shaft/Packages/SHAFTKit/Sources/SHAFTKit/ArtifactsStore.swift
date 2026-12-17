@@ -73,6 +73,43 @@ public final class ArtifactsStore: CommentWriting {
         }
     }
 
+    public func rename(_ slug: String, title: String, updating instances: InstancesStore? = nil) async -> Bool {
+        do {
+            if let instances {
+                try await instances.withPinWrite {
+                    let answer = try await requestRename(slug, title: title)
+                    instances.adoptArtifactRename(answer, from: self)
+                }
+            } else {
+                _ = try await requestRename(slug, title: title)
+            }
+            return true
+        } catch {
+            if let failure = APIError.from(error) { self.error = failure }
+            return false
+        }
+    }
+
+    private func requestRename(_ slug: String, title: String) async throws -> ArtifactRename {
+        let answer = try await client.renameArtifact(instance, slug: slug, title: title)
+        adoptArtifactTitle(answer.title, slug: answer.slug)
+        error = nil
+        return answer
+    }
+
+    func adoptArtifactTitle(_ title: String, slug: String) {
+        listWriteRevision += 1
+        if let index = list?.artifacts.firstIndex(where: { $0.slug == slug }) {
+            list?.artifacts[index].title = title
+        }
+        updateOpenTitle(title, slug: slug)
+    }
+
+    private func updateOpenTitle(_ title: String, slug: String) {
+        if open?.slug == slug, open?.title != title { open?.title = title }
+        if deckState?.slug == slug, deckState?.title != title { deckState?.title = title }
+    }
+
     private func requestDeletion(_ slug: String) async throws -> ArtifactDeletion? {
         let answer: ArtifactDeletion?
         do {
@@ -126,13 +163,19 @@ public final class ArtifactsStore: CommentWriting {
     }
 
     private func fetch(_ slug: String, generation turn: Int, entry: ArtifactEntry?, comments: Bool) async {
+        let revision = listWriteRevision
+        defer {
+            if turn == generation, revision != listWriteRevision, pending == nil {
+                pending = (nil, true)
+            }
+        }
         do {
             let page: ArtifactPage
             var state = deckState
             if var current = open, current.kind == "deck", entry?.kind != "page" {
                 // Threads are only available on the page route. Keep the original HTML for WebKit.
                 let response = comments ? try await client.artifactPage(instance, slug: slug) : nil
-                guard turn == generation else { return }
+                guard turn == generation, revision == listWriteRevision else { return }
                 if let response, response.kind != "deck" {
                     setPage(response)
                     return
@@ -146,6 +189,8 @@ public final class ArtifactsStore: CommentWriting {
                     current.problems = updated.problems
                     state = updated
                 }
+                current.title = response?.title ?? entry?.title ?? current.title
+                state?.title = current.title
                 if let response {
                     current.threads = response.threads
                     current.commentsRev = response.commentsRev
@@ -153,17 +198,17 @@ public final class ArtifactsStore: CommentWriting {
                 page = current
             } else {
                 let response = try await client.artifactPage(instance, slug: slug)
-                guard turn == generation else { return }
+                guard turn == generation, revision == listWriteRevision else { return }
                 setPage(response)
                 return
             }
-            guard turn == generation else { return }
+            guard turn == generation, revision == listWriteRevision else { return }
             if deckState != state { deckState = state }
             if open != page { open = page }
             error = nil
             stale = nil
         } catch {
-            guard turn == generation, let apiError = APIError.from(error) else { return }
+            guard turn == generation, revision == listWriteRevision, let apiError = APIError.from(error) else { return }
             if open?.slug == slug {
                 stale = "Not refreshed: \(apiError.message)"
             } else {
@@ -179,6 +224,7 @@ public final class ArtifactsStore: CommentWriting {
            let start = page.html.range(of: #"<script type="application/json" id="shaft-deck">"#)?.upperBound,
            let end = page.html.range(of: "</script>", range: start..<page.html.endIndex)?.lowerBound {
             deckState = try? JSONDecoder().decode(DeckState.self, from: Data(page.html[start..<end].utf8))
+            deckState?.title = page.title
         }
         if open != page { open = page }
         error = nil
@@ -240,6 +286,7 @@ public final class ArtifactsStore: CommentWriting {
             // The thread's doc_changed flag is relative to the version returned by the page route.
             await enqueue(entry: entry, comments: comments || (edited && !page.threads.isEmpty))
         } else {
+            updateOpenTitle(entry.title, slug: slug)
             stale = nil
         }
     }
@@ -285,25 +332,28 @@ public final class ArtifactsStore: CommentWriting {
         generation += 1
         pending = nil
         let turn = generation
+        let revision = listWriteRevision
         defer {
             listWriteRevision += 1
             deckWriteInFlight = false
         }
         do {
             let state = try await action()
-            if turn == generation { adopt(state) }
+            if turn == generation { adopt(state, keepTitle: revision != listWriteRevision) }
             return state
         } catch {
             if turn == generation, case .server(409, let refusal)? = error as? APIError,
                refusal.code == "changed", let state = refusal.state {
-                adopt(state)
+                adopt(state, keepTitle: revision != listWriteRevision)
             }
             throw error
         }
     }
 
-    private func adopt(_ state: DeckState) {
-        guard var page = open, page.slug == state.slug else { return }
+    private func adopt(_ response: DeckState, keepTitle: Bool) {
+        guard var page = open, page.slug == response.slug else { return }
+        var state = response
+        if keepTitle { state.title = page.title }
         // Keep the loaded document and its threads. Polls now compare against the version just written.
         page.version = state.version
         page.title = state.title

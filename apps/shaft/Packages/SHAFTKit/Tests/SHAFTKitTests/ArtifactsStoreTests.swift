@@ -15,6 +15,31 @@ struct ArtifactsStoreTests {
         #expect(try decoder.decode(ArtifactsList.self, from: Data(Self.empty.utf8)).canDelete)
     }
 
+    @Test func renameCapabilityIsOptIn() throws {
+        let decoder = SHAFTJSON.decoder()
+        let enabled = #"{"dir":"notes/artifacts","can_rename":true,"artifacts":[]}"#
+        #expect(try !decoder.decode(ArtifactsList.self, from: Data(Self.list.utf8)).canRename)
+        #expect(try decoder.decode(ArtifactsList.self, from: Data(enabled.utf8)).canRename)
+    }
+
+    @Test func aMissingArtifactRenameKeepsItsTitle() async {
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/artifacts/wisp": return .json(200, Self.list)
+            case "/app/v1/artifacts/wisp/page": return .json(200, Self.page)
+            default: return .json(404, #"{"error":"not_found","message":"Artifact not found."}"#)
+            }
+        }
+        let store = ArtifactsStore(client: server.client, instance: "wisp")
+        await store.refresh()
+        await store.load("board")
+
+        #expect(!(await store.rename("board", title: "Plan")))
+        #expect(store.error?.status == 404)
+        #expect(store.list?.artifacts.first?.title == "Board")
+        #expect(store.open?.title == "Board")
+    }
+
     @Test func deletionClosesThePageAndAdoptsPinsDespiteOlderPolls() async throws {
         let folder = try temporaryFolder("artifact-deletion")
         defer { try? FileManager.default.removeItem(at: folder) }

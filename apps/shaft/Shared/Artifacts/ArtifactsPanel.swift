@@ -15,6 +15,9 @@ struct ArtifactsPanel: View {
     @State private var seen = ArtifactsSeen.shared
     @State private var deleteTarget: ArtifactDeleteTarget?
     @State private var deleting = false
+    @State private var renameTarget: ArtifactRenameTarget?
+
+    private var canRename: Bool { artifacts.list?.canRename == true && !screen.archived }
 
     private var canDelete: Bool { artifacts.list?.canDelete == true && !screen.archived }
 
@@ -29,6 +32,7 @@ struct ArtifactsPanel: View {
                 .listRowSeparatorTint(Color.hairline)
                 .contextMenu {
                     if store.pinsSupported { PinButton(instance: screen.instance, entry: entry) }
+                    if canRename { renameButton(entry) }
                     if canDelete {
                         if store.pinsSupported { Divider() }
                         Button(role: .destructive) {
@@ -42,6 +46,7 @@ struct ArtifactsPanel: View {
                     if store.pinsSupported { PinButton(instance: screen.instance, entry: entry).tint(Color.brand) }
                 }
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    if canRename { renameButton(entry).tint(Color.brand) }
                     if canDelete {
                         Button(role: .destructive) {
                             deleteTarget = ArtifactDeleteTarget(slug: entry.slug, title: entry.title)
@@ -73,6 +78,10 @@ struct ArtifactsPanel: View {
                 }
             }
             .confirmArtifactDeletion($deleteTarget, instance: screen.instance, delete: confirmDelete)
+            .promptArtifactRename($renameTarget) { target, title in
+                guard canRename else { return }
+                Task { _ = await artifacts.rename(target.slug, title: title, updating: store) }
+            }
             .refreshable { await artifacts.refresh() }
             .navigationTitle("Artifacts")
             .navigationDestination(for: String.self) { slug in
@@ -110,6 +119,12 @@ struct ArtifactsPanel: View {
         #endif
     }
 
+    private func renameButton(_ entry: ArtifactEntry) -> some View {
+        ArtifactRenameButton {
+            renameTarget = ArtifactRenameTarget(instance: artifacts.instance, slug: entry.slug, title: entry.title)
+        }
+    }
+
     private func confirmDelete(_ slug: String) {
         Task { _ = await delete(slug) }
     }
@@ -129,6 +144,57 @@ struct ArtifactsPanel: View {
         if screen.shownArtifact == slug { screen.shownArtifact = nil }
         if path.last == slug { path.removeAll() }
         return true
+    }
+}
+
+struct ArtifactRenameTarget {
+    let instance: String
+    let slug: String
+    let title: String
+    var draft: String
+
+    init(instance: String, slug: String, title: String) {
+        self.instance = instance
+        self.slug = slug
+        self.title = title
+        draft = title
+    }
+
+    var changedTitle: String? {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != title.trimmingCharacters(in: .whitespacesAndNewlines),
+              trimmed.unicodeScalars.count <= 120, trimmed.rangeOfCharacter(from: .newlines) == nil else { return nil }
+        return trimmed
+    }
+}
+
+struct ArtifactRenameButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) { Label("Rename…", systemImage: "pencil") }
+    }
+}
+
+extension View {
+    func promptArtifactRename(_ target: Binding<ArtifactRenameTarget?>,
+                              rename: @escaping (ArtifactRenameTarget, String) -> Void) -> some View {
+        alert("Rename artifact", isPresented: Binding(
+            get: { target.wrappedValue != nil }, set: { if !$0 { target.wrappedValue = nil } }
+        )) {
+            TextField("Title", text: Binding(
+                get: { target.wrappedValue?.draft ?? "" }, set: { target.wrappedValue?.draft = $0 }
+            ))
+            Button("Rename") {
+                if let artifact = target.wrappedValue, let title = artifact.changedTitle {
+                    rename(artifact, title)
+                }
+            }
+            .disabled(target.wrappedValue?.changedTitle == nil)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Leave the title blank to restore the instance’s title.")
+        }
     }
 }
 
@@ -298,6 +364,9 @@ private struct ArtifactDetail: View {
     @State private var deck = DeckHost()
     @State private var saver = DocumentSaver()
     @State private var deleteTarget: ArtifactDeleteTarget?
+    @State private var renameTarget: ArtifactRenameTarget?
+
+    private var canRename: Bool { artifacts.list?.canRename == true && !screen.archived }
     #if os(iOS)
     @State private var presenting = false
     #endif
@@ -316,8 +385,13 @@ private struct ArtifactDetail: View {
                 Divider()
                 ArtifactZoomButtons(page: page, factor: ArtifactZoom.shared.factor(page))
             }
+            if canRename || canDelete { Divider() }
+            if canRename {
+                ArtifactRenameButton {
+                    renameTarget = ArtifactRenameTarget(instance: artifacts.instance, slug: slug, title: title)
+                }
+            }
             if canDelete {
-                Divider()
                 Button(role: .destructive) {
                     deleteTarget = ArtifactDeleteTarget(slug: slug, title: title)
                 } label: { Label("Delete…", systemImage: "trash") }
@@ -348,6 +422,10 @@ private struct ArtifactDetail: View {
             .artifactPrintAlert(deck)
             .documentSaver(saver)
             .confirmArtifactDeletion($deleteTarget, instance: artifacts.instance, delete: confirmDelete)
+            .promptArtifactRename($renameTarget) { target, title in
+                guard canRename else { return }
+                Task { _ = await artifacts.rename(target.slug, title: title, updating: store) }
+            }
             .onAppear { screen.panelDeck = deck }
             .onDisappear {
                 if screen.panelDeck === deck { screen.panelDeck = nil }
@@ -439,6 +517,10 @@ struct ArtifactPopout: View {
     let readOnly: Bool
     var embedded = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(InstancesStore.self) private var store
+    @State private var renameTarget: ArtifactRenameTarget?
+
+    private var canRename: Bool { artifacts.list?.canRename == true && !readOnly }
     @State private var fullScreen = false
     @State private var presenting = false
     @State private var deck = DeckHost()
@@ -489,6 +571,12 @@ struct ArtifactPopout: View {
                         ArtifactPDFButton(deck: deck, loaded: artifacts.open?.slug == slug, saver: saver)
                         if artifacts.zoomPage(slug) != nil { PrintTextSizePicker() }
                         ArtifactDownloadButton(slug: slug, artifacts: artifacts, saver: saver)
+                        if canRename {
+                            ArtifactRenameButton {
+                                renameTarget = ArtifactRenameTarget(instance: artifacts.instance, slug: slug,
+                                                                  title: ArtifactPageView.title(of: slug, in: artifacts))
+                            }
+                        }
                         if let page = artifacts.zoomPage(slug) {
                             Divider()
                             ArtifactZoomButtons(page: page, factor: ArtifactZoom.shared.factor(page))
@@ -504,6 +592,10 @@ struct ArtifactPopout: View {
                         Label("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right")
                     }
                 }
+            }
+            .promptArtifactRename($renameTarget) { target, title in
+                guard canRename else { return }
+                Task { _ = await artifacts.rename(target.slug, title: title, updating: store) }
             }
     }
 

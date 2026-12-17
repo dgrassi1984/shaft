@@ -74,6 +74,7 @@ private struct SidePanelContent: View {
         }
         .background(Color.elevated)
         .task {
+            store.trackArtifactTitles(in: artifacts)
             await artifacts.refresh()
             while !Task.isCancelled {
                 do {
