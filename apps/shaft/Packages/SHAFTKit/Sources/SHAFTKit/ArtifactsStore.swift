@@ -21,6 +21,8 @@ public final class ArtifactsStore: CommentWriting {
     public private(set) var deckState: DeckState?
     public private(set) var deckHTMLVersion: String?
     public private(set) var error: APIError?
+    /// Comments on their way (CommentOutbox), shared with this instance's other artifacts stores.
+    public var outbox: CommentOutbox { CommentOutbox.shared("artifacts:\(instance)") }
     /// Why what shows may be out of date: a refresh that failed, or the open artifact gone from the list. Never
     /// silent: the open page stays, with this above it.
     public private(set) var stale: String?

@@ -630,6 +630,8 @@ struct ArtifactComments: View {
 
     var body: some View {
         let threads = artifacts.open.flatMap { $0.slug == slug ? $0.threads : nil } ?? []
+        let pending = artifacts.open?.slug == slug ? artifacts.outbox.newThreads(target: slug, threads: threads) : []
+        let hasComments = !threads.isEmpty || !pending.isEmpty
         let open = threads.filter { $0.state == "open" }.count
         VStack(spacing: 0) {
             Divider().overlay(Color.hairline)
@@ -640,14 +642,15 @@ struct ArtifactComments: View {
                     HStack(spacing: Design.Space.s4) {
                         Image(systemName: expanded ? "chevron.down" : "chevron.up").font(.caption)
                         Image(systemName: "text.bubble")
-                        Text(threads.isEmpty ? String(localized: "No comments")
+                        Text(!hasComments ? String(localized: "No comments")
+                             : threads.isEmpty ? String(localized: "Comments")
                              : open == 1 ? String(localized: "1 open comment")
                              : String(localized: "\(open) open comments"))
                     }
-                    .foregroundStyle(threads.isEmpty ? Color.textSecondary : Color.textPrimary)
+                    .foregroundStyle(hasComments ? Color.textPrimary : Color.textSecondary)
                 }
                 .buttonStyle(.plain)
-                .disabled(threads.isEmpty)
+                .disabled(!hasComments)
                 .accessibilityHint(expanded ? "Hides the comments" : "Shows the comments")
                 Spacer(minLength: 0)
                 if screen?.archived != true && !readOnly {
@@ -666,10 +669,11 @@ struct ArtifactComments: View {
             .font(.subheadline)
             .padding(.horizontal, Design.Space.s12)
             .padding(.vertical, Design.Space.s8)
-            if expanded && !threads.isEmpty {
+            if expanded && hasComments {
                 ScrollViewReader { reader in
                     ScrollView {
                         VStack(spacing: Design.Space.s12) {
+                            ForEach(pending) { OutgoingCommentView(item: $0, outbox: artifacts.outbox) }
                             ForEach(threads) { thread in
                                 CommentThreadView(thread: thread, rendered: "", docs: artifacts,
                                                   reply: { composing = CommentDraft(thread: thread.id) },
@@ -693,7 +697,10 @@ struct ArtifactComments: View {
         }
         .background(Color.elevated)
         .sheet(item: $composing) { draft in
-            CommentComposer(draft: draft, docs: artifacts)
+            CommentComposer(draft: draft, docs: artifacts, target: slug)
+        }
+        .onChange(of: pending.map(\.pid)) { old, new in
+            if new.contains(where: { !old.contains($0) }) { expanded = true }
         }
         .onChange(of: deck?.comment) {
             guard let deck, let anchor = deck.comment else { return }

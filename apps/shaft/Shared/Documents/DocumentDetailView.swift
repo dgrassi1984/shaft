@@ -299,7 +299,7 @@ struct DocumentDetailView: View {
             }
         }
         .sheet(item: $composing) { draft in
-            CommentComposer(draft: draft, docs: docs)
+            CommentComposer(draft: draft, docs: docs, target: path)
         }
         .sheet(item: $tapped) { tapped in
             CommentThreadsSheet(ids: tapped.ids, rendered: rendered, archived: actions.archived)
@@ -543,13 +543,15 @@ struct DocumentDetailView: View {
     private func threads(_ doc: DocumentDetail) -> some View {
         let open = doc.threads.filter { $0.state == "open" }
         let resolved = doc.threads.filter { $0.state != "open" }
-        if !open.isEmpty || !resolved.isEmpty {
+        let pending = docs.outbox.newThreads(target: doc.path, threads: doc.threads)
+        if !open.isEmpty || !resolved.isEmpty || !pending.isEmpty {
             VStack(alignment: .leading, spacing: Design.Space.s12) {
                 Rectangle().fill(Color.hairline).frame(height: 1)
                 Text("Comments")
                     .font(Design.Text.heading(2))
                     .foregroundStyle(Color.textPrimary)
                     .accessibilityAddTraits(.isHeader)
+                ForEach(pending) { OutgoingCommentView(item: $0, outbox: docs.outbox) }
                 ForEach(open) { thread in
                     CommentThreadView(thread: thread, rendered: rendered, docs: docs,
                                       reply: { composing = CommentDraft(thread: thread.id) },
