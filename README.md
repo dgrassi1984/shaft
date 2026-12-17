@@ -139,7 +139,7 @@ Settings lets you turn the check off.
    **Appearance**, and **What's new**.
 
 The server stays in `~/SHAFT`; Settings → Server → **Update server** moves it to a newer release
-([deploying a release](docs/deploy.md)). Tailscale is optional: Settings → Server → **Use SHAFT from iPhone/iPad**
+([deploying a release](docs/deploy.md)). Tailscale is optional: Settings → Server → **Use SHAFT from iPhone, iPad or Android**
 sets it up later, for the iPhone and iPad apps and the web UI. The app keeps working without it.
 
 **After setup.** **What's new** at the foot of the sidebar lists the recent releases' notes on Mac, iPhone, iPad and

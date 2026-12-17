@@ -154,7 +154,7 @@ extension MacSetupTests {
             return
         }
         #expect(runner.shaftCalls.isEmpty)
-        // Use SHAFT from iPhone/iPad: one per session, and it ends with the session (closed window, unpairing).
+        // Use SHAFT from iPhone, iPad or Android: one per session, and it ends with the session (closed window, unpairing).
         let phone = try #require(setup.phoneAccess(for: local))
         #expect(setup.phoneAccess(for: local) === phone)
         setup.update(nil)

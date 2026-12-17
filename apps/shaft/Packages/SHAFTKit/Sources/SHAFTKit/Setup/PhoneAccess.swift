@@ -2,7 +2,7 @@
 import Foundation
 import Observation
 
-/// Settings → Services → "Use SHAFT from iPhone/iPad" (Mac): adds Tailscale to a local-only install so a phone can pair
+/// Settings → Services → "Use SHAFT from iPhone, iPad or Android" (Mac): adds Tailscale to a local-only install so a phone can pair
 /// over the tailnet, and makes the link the phone pairs with. Three steps, each a local `shaft` process of the installed
 /// server run through `Installer.shaft` (never the API: the web service restarts under the second one, and a launchd
 /// job could not reach Tailscale's CLI):

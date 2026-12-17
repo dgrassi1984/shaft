@@ -1425,7 +1425,7 @@ def command(action: str, local: bool = False, as_json: bool = False, force: bool
     """`shaft api on` creates the keys (SHAFT_API_KEY, SHAFT_INBOX_KEY) if missing, adds your Tailscale login to
     SHAFT_API_LOGINS when it has no tailnet login yet, installs the service and exposes it with `tailscale serve`. `shaft api on --local` does the same
     without Tailscale: it adds LOCAL_LOGIN instead and exposes nothing (the Mac app on this Mac pairs with
-    `shaft web pair --local`). Logins are merged, never replaced. `on --json` (the Mac app's "Use SHAFT from iPhone/iPad")
+    `shaft web pair --local`). Logins are merged, never replaced. `on --json` (the Mac app's "Use SHAFT from iPhone, iPad or Android")
     answers with one JSON line instead of the prose. `shaft api restart` restarts the installed service as it is
     (restart())."""
     from . import autonomy

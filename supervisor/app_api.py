@@ -226,7 +226,7 @@ def _unpaired(req: Request) -> Refusal:
     return Refusal(401, "unpaired", "This app is no longer paired with the server on this Mac: pair it again on the "
                                     "screen SHAFT shows." if req.local else
                                     "This device is not paired: pair it again with a new link from SHAFT on your Mac "
-                                    "(Settings, Services, Use SHAFT from iPhone/iPad).")
+                                    "(Settings, Services, Use SHAFT from iPhone, iPad or Android).")
 
 
 def _login(req: Request) -> str:
@@ -268,7 +268,7 @@ def _pair(req: Request) -> Response:
     if not got:
         raise Refusal(403, "pair_expired", "This pairing link is used, unknown or older than "
                                            f"{web.PAIR_MINUTES} minutes: make a new one in SHAFT on your Mac "
-                                           "(Settings, Services, Use SHAFT from iPhone/iPad).")
+                                           "(Settings, Services, Use SHAFT from iPhone, iPad or Android).")
     dev, secret = got
     return _json(200, {"device": dev, "secret": secret, "name": web.devices()[dev]["name"], "login": _login(req)})
 
