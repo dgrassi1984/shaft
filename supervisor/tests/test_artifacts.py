@@ -640,6 +640,79 @@ async function click(href, popout = "", blocked = false) {
         self.assertNotIn(b'/artifacts/wisp/delete', body)
         self.assertNotIn(b'/artifacts/wisp/delete', self.req("/i/wisp/artifacts?a=gone", cookie=self.cookie).body)
 
+    # -- renamed by the operator (2026-12-17: from the sidebar and from the artifact itself) ------------------------------
+    def rename(self, title, slug="board"):
+        return self.api("/app/v1/artifacts/wisp/rename", "POST", {"slug": slug, "title": title})
+
+    def test_operator_renames_a_page_everywhere_and_the_name_outlives_a_rewrite(self):
+        self.assertIs(self.get("/app/v1/artifacts/wisp")["can_rename"], True)
+        self.assertEqual(self.pin().status, 200)
+        version = self.get("/app/v1/artifacts/wisp")["artifacts"][0]["version"]
+        r = self.rename("  Q4   board ")
+        self.assertEqual(r.status, 200, r.body)
+        answer = json.loads(r.body)
+        self.assertEqual((answer["said"], answer["slug"], answer["title"]), ("Renamed to Q4 board.", "board", "Q4 board"))
+        self.assertEqual([p["title"] for p in answer["sidebar_pins"]], ["Q4 board"])
+        [row] = self.get("/app/v1/artifacts/wisp")["artifacts"]
+        self.assertEqual((row["title"], row["version"]), ("Q4 board", version))    # a name is not an edit of the page
+        self.assertEqual(self.get("/app/v1/artifacts/wisp/page?slug=board")["title"], "Q4 board")
+        self.assertEqual(self.get("/app/v1/instances")["sidebar_pins"][0]["title"], "Q4 board")
+        self.assertEqual(artifacts._cache[("wisp", "board")][1]["title"], "Board")   # the cached summary is untouched
+        # the instance writes its page again with its own <title>: the operator's name still shows
+        self.put("board", "Board, rewritten")
+        self.assertEqual(self.get("/app/v1/artifacts/wisp")["artifacts"][0]["title"], "Q4 board")
+        # the instance hears of it once
+        notices, _ = deck_history.take_notices("wisp")
+        self.assertEqual(notices, ["[The operator renamed the artifact notes/artifacts/board/: \"Board\" → \"Q4 board\". Every "
+                                   "device shows it by that name now, whatever title its files carry; call it that.]"])
+        self.assertEqual(deck_history.take_notices("wisp"), ([], {}))
+        # an empty title gives back the page's own
+        self.assertEqual(json.loads(self.rename("").body)["title"], "Board, rewritten")
+        self.assertEqual(self.get("/app/v1/artifacts/wisp")["artifacts"][0]["title"], "Board, rewritten")
+        self.assertEqual(artifacts._names(), {})
+
+    def test_rename_refuses_bad_titles_and_missing_artifacts(self):
+        path = "/app/v1/artifacts/wisp/rename"
+        self.error(self.api(path, "POST", {"slug": "board", "title": "x"}, bearer=False), 401, "unpaired")
+        for title in ("two\nlines", "bell\x07", "x" * (artifacts.TITLE_MAX + 1), 3, None):
+            with self.subTest(title=title):
+                self.error(self.rename(title), 400, "bad_request")
+        for slug in ("../board", "", []):
+            self.error(self.api(path, "POST", {"slug": slug, "title": "x"}), 400, "bad_request")
+        self.error(self.rename("Ghost", slug="nope"), 404, "not_found")
+        self.assertEqual(self.get("/app/v1/artifacts/wisp")["artifacts"][0]["title"], "Board")
+        self.assertEqual(deck_history.take_notices("wisp"), ([], {}))
+
+    def test_renaming_back_and_forth_leaves_no_notice_and_delete_forgets_the_name(self):
+        self.assertEqual(self.rename("Other").status, 200)
+        self.assertEqual(self.rename("Board").status, 200)         # its own title: nothing stored, nothing to tell
+        self.assertEqual(artifacts._names(), {})
+        self.assertEqual(deck_history.take_notices("wisp")[0], [])
+        self.assertEqual(self.rename("Kept").status, 200)
+        artifacts.delete("wisp", "board")
+        self.assertEqual(artifacts._names(), {})
+        self.put("board", "Board again")                          # one made again later starts with its own title
+        self.assertEqual(self.get("/app/v1/artifacts/wisp")["artifacts"][0]["title"], "Board again")
+        notices, _ = deck_history.take_notices("wisp")
+        self.assertEqual(len(notices), 1)
+        self.assertIn("The operator deleted the artifact", notices[0])
+
+    def test_a_renamed_deck_shows_the_name_until_a_title_is_typed_in_its_editor(self):
+        d = self.inst / "wisp/notes/artifacts/show"
+        (d / "slides").mkdir(parents=True)
+        (d / "deck.json").write_text(json.dumps({"v": 1, "title": "Show", "size": "16:9", "order": ["one"]}))
+        (d / "slides" / "one.html").write_text('<section id="one"><h2>One</h2></section>')
+        self.assertEqual(self.rename("Pitch", slug="show").status, 200)
+        self.assertEqual(artifacts.summary("wisp", "show")["title"], "Pitch")
+        state = self.get("/app/v1/artifacts/wisp/deck?slug=show")
+        self.assertEqual(state["title"], "Pitch")
+        self.assertEqual(self.get("/app/v1/artifacts/wisp/page?slug=show")["title"], "Pitch")
+        edited = self.get("/app/v1/artifacts/wisp/deck", method="POST",
+                          data={"slug": "show", "base": {"deck": state["sha"]}, "title": "Typed"})
+        self.assertEqual(edited["title"], "Typed")
+        self.assertEqual(artifacts.summary("wisp", "show")["title"], "Typed")
+        self.assertEqual(artifacts._names(), {})
+
     def test_web_delete_requires_pairing_and_csrf_and_moves_to_the_remaining_artifact(self):
         self.put("other", "Other")
         self.assertEqual(self.pin().status, 200)

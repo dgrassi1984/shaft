@@ -780,7 +780,10 @@ def edit(name, slug, request):
     _validate(request)
     with deck_history.writing(name, slug):
         inventory = _inventory(name, slug)
-        return _edit(name, slug, request, _load(name, slug, inventory), inventory)
+        state = _edit(name, slug, request, _load(name, slug, inventory), inventory)
+        if "title" in request:              # the title just typed shows, not an earlier name (artifacts.rename)
+            artifacts._set_title(name, slug, "")
+        return state
 
 
 def _edit(name, slug, request, snapshot, inventory, restored=None):

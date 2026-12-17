@@ -1312,7 +1312,7 @@ def _artifacts(req: Request, n: str) -> Response:
         log(f"app api: {n}'s comments: {type(e).__name__}: {e}")
         counts, revs = {}, {}
     pins = order.pinned(n)
-    return _json(200, {"dir": artifacts.DIR, "can_delete": True, "artifacts": [
+    return _json(200, {"dir": artifacts.DIR, "can_delete": True, "can_rename": True, "artifacts": [
         {"slug": a["slug"], "title": a["title"], "mtime": stamp(a["mtime"]), "bytes": a["bytes"],
          "version": a["version"], "problems": a["problems"], "kind": a["kind"],
          "open_comments": counts.get(f"{artifacts.DIR}/{a['slug']}/", 0),
@@ -1384,6 +1384,27 @@ def _delete_artifact(req: Request, n: str) -> Response:
     return _json(200, {"said": f"{deleted['title']} deleted.", "pins": order.artifact_pins(side), "sidebar_pins": side})
 
 
+def _rename_artifact(req: Request, n: str) -> Response:
+    """§10.9.2: name an artifact as the operator wants it shown everywhere ("" gives it back its own title); the answer
+    is its title now and the sidebar's pins."""
+    from . import artifacts
+    data = _body(req)
+    slug, title = _str(data, "slug"), data.get("title")
+    if not artifacts.SLUG.fullmatch(slug):
+        raise Refusal(400, "bad_request", "Invalid artifact name: use one folder in notes/artifacts/.")
+    try:
+        done = artifacts.rename(n, slug, title)
+    except artifacts.Missing as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except artifacts.Refused as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    if done["title"] != done["old"]:
+        log(f"{_who(req)}: operator renamed {n}'s artifact {slug}")
+    side = order.sidebar(_visible_names())
+    return _json(200, {"said": f"Renamed to {done['title']}.", "slug": slug, "title": done["title"],
+                       "pins": order.artifact_pins(side), "sidebar_pins": side})
+
+
 def _artifact_page(req: Request, n: str) -> Response:
     """§10.8: one artifact as a single document, for a web view that loads it as a string (never from this address,
     never with the bearer: artifacts.py). JSON, so it is never rendered as a page of this origin."""
@@ -1419,7 +1440,7 @@ def deck_data(n: str, query: dict, *, image: bool = False) -> Response:
     if image and not deck.image_path(path):
         return error(400, "bad_request", "Name an image with path=images/<plain image filename>.")
     try:
-        return _json(200, deck.image(n, s, path) if image else deck.state(n, s))
+        return _json(200, deck.image(n, s, path) if image else deck.artifacts._named(n, deck.state(n, s)))
     except deck.Missing as e:
         return error(404, "not_found", str(e))
     except (deck.Refused, OSError) as e:
@@ -1453,7 +1474,8 @@ def deck_route(req: Request, n: str, action: str = "") -> Response:
             if (data.keys() - {"slug", "version", "slide", "live"}
                     or any(key in data and not isinstance(data[key], str) for key in ("slide", "live"))):
                 return error(400, "bad_request", "Restore needs slug, version and optionally slide and live.")
-            return _json(200, deck_history.restore(n, slug, data.get("version"), data.get("slide"), live=data.get("live")))
+            return _json(200, deck.artifacts._named(
+                n, deck_history.restore(n, slug, data.get("version"), data.get("slide"), live=data.get("live"))))
         if action == "google":
             if data.keys() != {"slug", "account", "title", "data"} or any(not isinstance(value, str) for value in data.values()):
                 return error(400, "bad_request", "Export needs slug, account, title and base64 data.")
@@ -3394,6 +3416,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/artifacts/{N}/deck/image", {"GET": lambda req, n: deck_data(n, req.query, image=True)}),
     (rf"/artifacts/{N}/pin", {"POST": _pin}),
     (rf"/artifacts/{N}/delete", {"POST": _delete_artifact}),
+    (rf"/artifacts/{N}/rename", {"POST": _rename_artifact}),
     (r"/push/register", {"POST": _register, "DELETE": _unregister}),
     (r"/push/status", {"GET": _push_status}),
     (r"/push/latest", {"GET": _latest}),

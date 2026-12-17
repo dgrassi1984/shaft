@@ -33,6 +33,7 @@ import re
 import secrets
 import shutil
 import stat as stat_mod
+import threading
 from pathlib import Path
 
 from .core import TooBig, UnsafePath, dir_beneath, instance_root, open_beneath, read_beneath
@@ -307,8 +308,14 @@ def _stamp(files: dict[str, os.stat_result]) -> tuple:
 
 
 def summary(name: str, s: str) -> dict | None:
-    """One artifact: slug, title, mtime (its newest file), bytes, version (changes whenever anything it shows does),
-    problems; None when there is no such artifact (no index.html). Assembled again only when a file changed."""
+    """One artifact: slug, title (the operator's name for it when given: `rename`), mtime (its newest file), bytes,
+    version (changes whenever anything it shows does), problems; None when there is no such artifact (no index.html)."""
+    found = _summary(name, s)
+    return _named(name, found) if found else None
+
+
+def _summary(name: str, s: str) -> dict | None:
+    """`summary` with the instance's own title. Assembled again only when a file changed."""
     from . import deck
     s = slug(s)
     try:
@@ -394,9 +401,119 @@ def delete(name: str, slug: str) -> dict:
         order.set_pin(name, slug, False)
     except (Exception, SystemExit) as e:
         deck_history.log_error(f"{name}: could not forget the pin for {target}: {e}")
+    try:
+        _set_title(name, slug, "")
+    except (Exception, SystemExit) as e:
+        deck_history.log_error(f"{name}: could not forget the name of {target}: {e}")
     _cache.pop((name, slug), None)
     deck_history.log_error(f"{name}: {target} deleted by the operator")
     return {"slug": slug, "title": title}
+
+
+# -- the operator's names for artifacts --------------------------------------------------------------------------------
+# Kept by the supervisor, apart from the artifact's files: a page the instance (or a plugin publishing it) writes again
+# keeps its <title>, and the name the operator gave still shows on every device. One file for every instance,
+# {"names": {"instance/slug": title}}; deleting the artifact forgets its name.
+_names_lock = threading.RLock()
+_names_cache: tuple[tuple, dict[str, str]] | None = None
+
+
+def _names_path() -> Path:
+    from . import core
+    return core.SUP_DIR / "web" / "artifact-names.json"
+
+
+def _names() -> dict[str, str]:
+    """Every name given, "instance/slug" -> title; read again only when the file changed. An unreadable file names
+    nothing (the instance's titles show), and says so in the log."""
+    global _names_cache
+    path = _names_path()
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return {}
+    key = (str(path), st.st_ino, st.st_mtime_ns, st.st_size)
+    if _names_cache and _names_cache[0] == key:
+        return _names_cache[1]
+    try:
+        data = json.loads(path.read_text())
+        names = data.get("names") if isinstance(data, dict) else None
+        if not isinstance(names, dict):
+            raise ValueError("no names object")
+        names = {k: v for k, v in names.items() if isinstance(k, str) and isinstance(v, str) and v}
+    except (OSError, ValueError) as e:
+        from . import core
+        core.log(f"artifact names: {path} cannot be read ({e}): the instances' own titles show")
+        return {}
+    _names_cache = (key, names)
+    return names
+
+
+def _named(name: str, art: dict) -> dict:
+    """`art` (a summary or a page) under the operator's name for it, when there is one; never changes `art` itself
+    (a summary is cached)."""
+    given = _names().get(f"{name}/{art['slug']}")
+    return {**art, "title": given} if given and given != art["title"] else art
+
+
+def _set_title(name: str, s: str, title: str) -> None:
+    """Store the operator's name for `s` ("" forgets it)."""
+    from . import core
+    global _names_cache
+    if not core.NAME_RE.fullmatch(name):
+        raise Refused("invalid instance name")
+    with _names_lock:
+        names = dict(_names())
+        key = f"{name}/{slug(s)}"
+        if title:
+            names[key] = title
+        elif names.pop(key, None) is None:
+            return
+        path = _names_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}")
+        try:
+            with open(tmp, "w", opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
+                json.dump({"names": names}, f)
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+        _names_cache = None
+
+
+def clean_title(value) -> str:
+    """A title as the operator typed it: one line of at most TITLE_MAX characters, spaces run together ("" asks for
+    the instance's own title again)."""
+    if not isinstance(value, str):
+        raise Refused("The title is text.")
+    if any(ord(c) < 32 and c not in "\t" or ord(c) == 127 for c in value):
+        raise Refused("The title is one line, without control characters.")
+    title = " ".join(value.split())
+    if len(title) > TITLE_MAX:
+        raise Refused(f"The title is at most {TITLE_MAX} characters.")
+    return title
+
+
+def rename(name: str, s: str, value: str) -> dict:
+    """Name an artifact as the operator wants it shown everywhere (list, sidebar pins, its page, pop outs); "" gives it
+    back its own title. The instance hears of it with the next message or cycle. Returns {slug, title (shown now),
+    old}."""
+    from . import deck_history
+    s = slug(s)
+    title = clean_title(value)
+    with deck_history.lock(name, s):
+        found = _summary(name, s)
+        if found is None:
+            raise Missing(f"{DIR}/{s}/ is not there (any more).")
+        old = _named(name, found)["title"]
+        _set_title(name, s, "" if title == found["title"] else title)
+        now = title or found["title"]
+        if now != old:
+            try:
+                deck_history.renamed(name, s, old, now)
+            except (Exception, SystemExit) as e:
+                deck_history.log_error(f"{name}: could not leave a rename notice for {DIR}/{s}/: {e}")
+    return {"slug": s, "title": now, "old": old}
 
 
 def listing(name: str) -> list[dict]:
@@ -441,9 +558,9 @@ def changed(before: dict[str, str], now: list[dict]) -> list[dict]:
 
 
 def page(name: str, s: str) -> dict:
-    """The artifact as one document: {slug, title, version, problems, html}. Refused when there is none or it cannot
-    be shown (too big)."""
-    return _page(name, s)
+    """The artifact as one document: {slug, title, version, problems, html}, titled as `summary` titles it. Refused
+    when there is none or it cannot be shown (too big)."""
+    return _named(name, _page(name, s))
 
 
 class KindChanged(Refused):
