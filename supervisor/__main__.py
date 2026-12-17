@@ -580,6 +580,9 @@ def cmd_status(names: list[str]) -> int:
         from .core import location_enabled
         if location_enabled(name):
             print(f"  location    sees where you are, as your iPhone and Mac share it (shaft location {name} off)")
+        from .core import remarkable_enabled
+        if remarkable_enabled(name):
+            print(f"  remarkable  sends documents to your reMarkable and reads your notes (shaft remarkable {name} off)")
         if entries:
             lines = entries[-1].splitlines()
             print("  latest:     " + lines[0].lstrip("# "))
@@ -1317,6 +1320,61 @@ def cmd_location(target: str | None, action: str | None) -> int:
         set_location_enabled(target, action == "on")
         log(f"{target}: location {action} by the operator")
     show(target)
+    return 0
+
+
+def cmd_remarkable(target: str | None, action: str | None, as_json: bool = False) -> int:
+    """The operator's reMarkable (remarkable.py): `setup`, `pair` (the code on stdin), `unpair`, `<name> on|off`;
+    alone, the pairing and every instance's switch. --json: one object (the apps' Settings → reMarkable)."""
+    from . import remarkable
+    from .core import remarkable_enabled, set_remarkable_enabled
+
+    def answer(ok: bool, said: str, **extra) -> int:
+        if as_json:
+            print(json.dumps({"ok": ok, **({"said": said} if ok else {"error": said}), **remarkable.status(), **extra}))
+        else:
+            print(said, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+
+    if target in ("setup", "pair", "unpair", None) and action:
+        return answer(False, f"shaft remarkable {target or ''} takes no other argument".replace("  ", " "))
+    if target == "setup":
+        try:
+            done = remarkable.setup()
+        except (remarkable.RemarkableError, RuntimeError) as e:
+            return answer(False, str(e))
+        log("remarkable: set up by the operator" + (f" ({'; '.join(done)})" if done else ""))
+        return answer(True, "\n".join(done) or "already set up")
+    if target == "pair":
+        if sys.stdin.isatty():
+            print(f"Make a one-time code at {remarkable.CONNECT_URL}, then type it here: ", end="", flush=True)
+        code = sys.stdin.readline().strip()
+        try:
+            done = remarkable.pair(code)
+        except (remarkable.RemarkableError, RuntimeError) as e:
+            log(f"remarkable: pairing refused ({str(e)[:160]})")
+            return answer(False, str(e))
+        log("remarkable: paired by the operator")
+        return answer(True, "\n".join(done))
+    if target == "unpair":
+        had = remarkable.unpair()
+        log("remarkable: pairing forgotten by the operator")
+        return answer(True, "pairing forgotten" if had else "nothing was paired")
+    if target:
+        instance_root(target)
+        if action:
+            set_remarkable_enabled(target, action == "on")
+            log(f"{target}: remarkable {action} by the operator")
+        return answer(True, f"{target}: remarkable " + ("on" if remarkable_enabled(target) else "off"),
+                      instance=target, on=remarkable_enabled(target))
+    st = remarkable.status()
+    if as_json:
+        return answer(True, "status", instances={n: remarkable_enabled(n) for n in instance_names()})
+    print("reMarkable: " + ("paired" if st["paired"] else "not paired (shaft remarkable pair)")
+          + ("" if st["installed"] else ", client not installed (shaft remarkable setup)")
+          + f"; client ddvk/rmapi {st['client']}")
+    for name in instance_names():
+        print(f"{name}: remarkable " + ("on" if remarkable_enabled(name) else "off"))
     return 0
 
 
@@ -2691,6 +2749,12 @@ def main(argv: list[str]) -> int:
                                         "switches and the last report")
     p.add_argument("target", nargs="?", help="an instance, or forget")
     p.add_argument("action", nargs="?", choices=("on", "off"))
+    p = sub.add_parser("remarkable", help="the operator's reMarkable through its cloud: 'setup', 'pair' (the one-time "
+                                          "code on stdin), 'unpair', '<name> on|off'; alone shows the pairing and "
+                                          "the switches")
+    p.add_argument("target", nargs="?", help="setup, pair, unpair or an instance")
+    p.add_argument("action", nargs="?", choices=("on", "off"))
+    p.add_argument("--json", action="store_true", help="one JSON object (the apps)")
     p = sub.add_parser("printing", help="which of this Mac's printers an instance may print on: "
                                         "'<name> allow|deny <printer>', '<name> on' (default printer), "
                                         "'<name> off'; alone lists the grants and this Mac's printers")
@@ -2977,6 +3041,8 @@ def _dispatch(args, parser) -> int:
         return cmd_screen(args.target, args.action, args.value)
     if args.cmd == "location":
         return cmd_location(args.target, args.action)
+    if args.cmd == "remarkable":
+        return cmd_remarkable(args.target, args.action, args.json)
     if args.cmd == "printing":
         return cmd_printing(args.target, args.action, args.printer)
     if args.cmd == "tailnet":

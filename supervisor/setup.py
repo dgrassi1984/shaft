@@ -44,6 +44,8 @@ def access(name: str) -> dict:
             "claude_notes": a["claude_notes"], "reminders": a["reminders"], "event_threads": a["event_threads"],
             "event_threads_quiet": a["event_threads_quiet"],
             "location": a["location"], "printing": a["printing"],
+            # the operator's reMarkable (remarkable.py): this instance's switch and whether the tablet is paired
+            "remarkable": a["remarkable"],
             "printers": a.get("printers", []), "printers_problem": a.get("printers_problem"),
             "browser_tabs": a["browser_tabs"],
             "screen": a["screen"],   # the operator's Mac screen (screen.py): on, alone, never apps, linked Macs
@@ -131,6 +133,9 @@ def _granted(a: dict) -> list[str]:
     if granted_printers:
         lines.append(f"the operator's printers {', '.join(granted_printers)}: you may print a file of your folder on "
                      "them with print_file when they ask you to")
+    if (a.get("remarkable") or {}).get("on") and a["remarkable"].get("paired"):
+        lines.append("their reMarkable tablet: send it a PDF with remarkable_send instead of printing when they ask, "
+                     "and read back what they wrote on it with remarkable_read")
     if a["shortcuts"]:
         lines.append("their Shortcuts " + ", ".join(g["name"] for g in a["shortcuts"]) + ", which you may run on their "
                      "Mac with shortcut_run, as them")

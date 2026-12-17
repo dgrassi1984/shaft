@@ -31,7 +31,7 @@ class ClassificationTest(unittest.TestCase):
         self.assertEqual(set(actions.OPERATOR_TOOLS),
                          set(broker.MAIL_ALL_TOOLS + broker.CALENDAR_TOOLS + broker.DRIVE_TOOLS + broker.GCHAT_TOOLS
                              + broker.MESSENGER_TOOLS + broker.BROWSER_TAB_TOOLS + broker.SCREEN_TOOLS
-                             + broker.SHORTCUT_TOOLS + broker.PRINT_TOOLS + broker.DRAFT_TOOLS))
+                             + broker.SHORTCUT_TOOLS + broker.PRINT_TOOLS + broker.REMARKABLE_TOOLS + broker.DRAFT_TOOLS))
         # a Chat draft only shows the operator a card; sending it posts as the operator to someone else
         self.assertEqual(actions.classify('gchat_draft', {}), 'reversible')
         self.assertEqual(actions.classify('whatsapp_draft', {}), 'reversible')
@@ -42,6 +42,9 @@ class ClassificationTest(unittest.TestCase):
         # printing neither sends as the operator nor deletes; prints only on granted printers, and over-reach still demotes it
         self.assertEqual(actions.classify('print_file', {}), 'reversible')
         self.assertIsNone(actions.classify('printer_list', {}))
+        # a document sent to the operator's reMarkable sits in his tablet's home, which he can delete
+        self.assertEqual(actions.classify('remarkable_send', {}), 'reversible')
+        self.assertIsNone(actions.classify('remarkable_read', {}))
         for tool in broker.MAIL_TOOLS + broker.DRIVE_TOOLS + broker.GCHAT_TOOLS + broker.MESSENGER_TOOLS + ('calendar_events', 'calendar_event'):
             self.assertIsNone(actions.classify(tool, {}))
         for tool in broker.BROWSER_TAB_TOOLS + broker.SCREEN_TOOLS:

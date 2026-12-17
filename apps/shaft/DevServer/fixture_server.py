@@ -197,6 +197,7 @@ def setup(base: Path, port: int):
     from supervisor import telegram as telegram_mod    # the real pairing state, on this folder (SUP_DIR above)
     from supervisor import contacts, contacts_messages, redact
     from supervisor import shortcuts as shortcuts_mod  # never this Mac's Shortcuts (the `shortcuts` CLI)
+    from supervisor import remarkable as remarkable_mod
     from supervisor import printing as printing_mod    # never this Mac's CUPS printers (`lpstat` / `lp`)
 
     # setup can be called again in the same test process after supervisor imports are cached: move SUP_DIR and every
@@ -525,6 +526,9 @@ def setup(base: Path, port: int):
         *routes,
     ]
 
+    remarkable_installed = base / "remarkable-installed"
+    remarkable_paired = base / "remarkable-paired"
+
     def run_json(args, timeout=60, who="top", input=None):
         # The setup verbs (docs/app-api.md §18), faked over this folder: never the real subprocess runner, which would
         # run them against this checkout's own .env and instances. An unknown verb raises.
@@ -562,6 +566,18 @@ def setup(base: Path, port: int):
             return 0, [{"ok": True, "name": args[2]}]
         if args == ["secrets", "list", "--json"]:
             return 0, [{"ok": True, "names": state.get("secrets", [])}]
+        if args == ["remarkable", "pair", "--json"]:
+            if (input or "").strip() != "abcdefgh":
+                return 1, [{"ok": False, "error": "the reMarkable cloud did not accept the code"}]
+            remarkable_installed.touch()
+            remarkable_paired.touch()
+            return 0, [{"ok": True, **remarkable_mod.status(), "said": "paired with the reMarkable cloud"}]
+        if args == ["remarkable", "unpair", "--json"]:
+            remarkable_paired.unlink(missing_ok=True)
+            return 0, [{"ok": True, **remarkable_mod.status(), "said": "pairing forgotten"}]
+        if args == ["remarkable", "--json"]:
+            return 0, [{"ok": True, **remarkable_mod.status(), "said": "status",
+                        "instances": {name: core.remarkable_enabled(name) for name in names()}}]
         if args == ["telegram", "pair", "--json"]:          # the real code on this folder; "sent" PAIR_AFTER_S later
             try:
                 code = telegram_mod.new_pairing_code()
@@ -730,6 +746,12 @@ def setup(base: Path, port: int):
                 return False, f"no instance named {args[1]!r}"
             core.set_location_enabled(args[1], args[2] == "on")
             return True, f"{args[1]}: location {args[2]}"
+        if verb == "remarkable" and len(args) == 3 and args[2] in ("on", "off"):
+            name, op = args[1], args[2]
+            if name not in names():
+                return False, f"no instance named {name!r}"
+            core.set_remarkable_enabled(name, op == "on")
+            return True, f"{name}: remarkable {op}"
         if verb == "printing" and len(args) in (3, 4):   # per-printer allow-list on this folder, never lpstat
             name, op = args[1], args[2]
             if name not in names():
@@ -974,6 +996,8 @@ def setup(base: Path, port: int):
               mock.patch.object(app_api, "ROUTES", routes),
               mock.patch.object(app_api, "_settings_listing", side_effect=supervisor_settings),
               mock.patch.object(shortcuts_mod, "available", return_value=[]),
+              mock.patch.object(remarkable_mod, "installed", side_effect=remarkable_installed.exists),
+              mock.patch.object(remarkable_mod, "paired", side_effect=remarkable_paired.exists),
               mock.patch.object(printing_mod, "printers", side_effect=lambda: [dict(p) for p in FIXTURE_PRINTERS]),
               # the pickers' lists (§18.7) and a writable calendar's id: this fixture's, never Google's
               mock.patch.object(mail_mod, "labels",

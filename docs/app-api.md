@@ -2265,6 +2265,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `printing` | bool | the instance may print on at least one of the server Mac's CUPS printers (`printer_list`, `print_file`, `shaft printing`) |
 | `printers` | [{`name`, `default`: bool, `state`: str, `description`: str or null, `granted`: bool, `present`: bool}] | this Mac's CUPS printers in `lpstat` order with `granted`, followed by any granted printer no longer on the Mac (`present`: false, `default`: false, `state`: `"gone"`); when listing failed (`printers_problem` non-null), only the granted printers appear (`present`: true, `state`: `"unknown"`) |
 | `printers_problem` | str or null | why this Mac's printers could not be listed (no CUPS on this computer, or `lpstat` failed) |
+| `remarkable` | {`on`: bool, `paired`: bool, `connect_url`: str} | the instance may send documents to the operator's reMarkable and read his annotations (`remarkable_send`, `remarkable_list`, `remarkable_read`, `shaft remarkable`); `paired`: the tablet is paired on the server; `connect_url`: where the operator makes a one-time pairing code |
 | `browser_tabs` | {`on`: bool, `alone`: bool, `never`: [host], `linked`: [browser]} | open tabs in the operator's own browser (§26). Each `linked` row has the fields returned by `GET /browser`. |
 | `screen` | {`on`: bool, `alone`: bool, `never`: [bundle id], `linked`: [mac]} | the instance may look at the operator's Mac screen when he asks (§27). Each `linked` row has the fields returned by `GET /screen`. Grants: `screen`, `screen_alone`, `screen_never` (`what`: a bundle id) |
 | `shortcuts` | [{`id`, `name`, `present`: bool or null}] | the operator's Shortcuts it may run (`shaft shortcuts`), by identifier, with their names now; `present` false: no longer on the Mac, null: the Mac's shortcuts could not be listed |
@@ -2294,6 +2295,7 @@ object:
 | `event_threads_quiet` | None | `event-threads <n> quiet on` for grant and `event-threads <n> quiet off` for revoke |
 | `location` | None | `location <n> on` for grant and `location <n> off` for revoke |
 | `printing` | None | `printing <n> on` (allows this Mac's current default printer; `409 refused` if none) for grant and `printing <n> off` (revokes every printer) for revoke |
+| `remarkable` | None | `remarkable <n> on` for grant and `remarkable <n> off` for revoke |
 | `printer` | `what` (a printer name, up to 127 characters) | `printing <n> allow <what>` for grant (must be on this Mac now, else `409 refused`) and `printing <n> deny <what>` for revoke (works even when the printer is gone) |
 | `browser_tabs` | None | `tabs <n> on\|off` |
 | `browser_tabs_alone` | None | `tabs <n> alone on\|off` |
@@ -3073,6 +3075,28 @@ dictation begins, so the first clip does not wait the ~4 s a cold load takes. Th
 place when it comes back, unless he has edited it meanwhile. How long they wait for it grows with the clip: their floor
 (2.5 s for Co-work, 4 s on Send, 20 s in a field) plus 0.35 s per second of audio, at most 60 s, because a clip past
 Whisper's 30 s window takes seconds, not a fraction of one (a 110 s clip took 25-30 s on a loaded Mac).
+
+## 29. reMarkable
+
+The operator's reMarkable tablet through reMarkable's cloud (docs/integrations.md "reMarkable"). One pairing for the
+server; each instance's switch is the `remarkable` grant of §18.6.
+
+### `GET /app/v1/remarkable`
+
+`{installed, paired, problem, connect_url, client, instances}`: whether the client is installed and the tablet paired,
+why it cannot be used yet (`problem`, a sentence, or null), where the operator makes a one-time code (`connect_url`),
+the pinned client version and each instance's switch (`instances`: {name: bool}).
+
+### `POST /app/v1/remarkable/pair`
+
+`{"code": "<8 letters>"}`, loopback only (`403 local_only` from a tailnet device): `remarkable pair --json` with the code
+on its stdin. The first pairing installs the client and the reading environment, so it can take minutes (the server
+waits up to 300 s). `200` with the status fields above and `said`; `400 bad_request` for a missing code; `409 refused`
+with the cloud's words when the code is refused (codes work once and expire).
+
+### `POST /app/v1/remarkable/unpair`
+
+Loopback only: `remarkable unpair --json`, the status fields and `said`.
 
 ## Appendix A. Implementation notes
 

@@ -56,6 +56,13 @@ struct AccessStepView: View {
                 }
             }
             group("You") {
+                if AccessRow.remarkable.isAvailable(in: steps.access), let tablet = steps.access?.remarkable {
+                    row(.remarkable, detail: String(localized: "It sends documents to your reMarkable instead of printing them, and reads back what you write on them.")) {
+                        if !tablet.paired {
+                            RemarkableCodeFields(connectUrl: tablet.connectUrl, code: $steps.remarkableCode)
+                        }
+                    }
+                }
                 row(.reminders, detail: "\(name) may set reminders that show in your Reminders, including ones that "
                     + "fire when you arrive somewhere.") { EmptyView() }
                 row(.location, detail: "Where you are, as your iPhone and this Mac share it. Turn on Settings › "
@@ -190,7 +197,9 @@ struct AccessStepView: View {
             ProgressView().controlSize(.small)
             Text(row == .browser ? "Installing the browser and turning it on: this can take a few minutes…"
                  : row == .telegram ? (steps.telegramStarting ? "Starting the Telegram service…" : "Saving the bot…")
-                 : "Granting…")
+                 : row == .remarkable && steps.access?.remarkable?.paired == false
+                    && !steps.remarkableCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? String(localized: "Pairing reMarkable…") : "Granting…")
                 .foregroundStyle(Color.textSecondary)
             if row == .browser || row == .telegram {
                 Button("Cancel") { steps.cancelAccess() }

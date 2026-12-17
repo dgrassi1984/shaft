@@ -270,13 +270,13 @@ enum CodexLogin {
 /// shows them. Continue applies the checked rows of `applied`, in that order; the Google rows are granted by the Google
 /// setup (Set up Google…), and a ticked one still off stops Continue there, saying so.
 enum AccessRow: String, CaseIterable, Identifiable, Sendable {
-    case folder, browser, messengers, reminders, location, printers, mail, calendar, drive, chat, web, telegram
+    case folder, browser, messengers, reminders, location, printers, remarkable, mail, calendar, drive, chat, web, telegram
     var id: String { rawValue }
 
     /// The rows Continue goes through, in order: the Google rows last, each already on (granted in the Google setup)
     /// or the stop that asks for it.
     static let applied: [AccessRow] = [
-        .folder, .browser, .messengers, .web, .telegram, .reminders, .location, .printers, .mail, .calendar, .drive, .chat,
+        .folder, .browser, .messengers, .web, .telegram, .reminders, .location, .printers, .remarkable, .mail, .calendar, .drive, .chat,
     ]
     static let google: [AccessRow] = [.mail, .calendar, .drive, .chat]
 
@@ -288,6 +288,7 @@ enum AccessRow: String, CaseIterable, Identifiable, Sendable {
         case .reminders: "Reminders"
         case .location: "Your location"
         case .printers: "Your printers"
+        case .remarkable: String(localized: "Your reMarkable")
         case .mail: "Mail labels"
         case .calendar: "Calendars"
         case .drive: "Drive files"
@@ -295,6 +296,10 @@ enum AccessRow: String, CaseIterable, Identifiable, Sendable {
         case .web: "Web search"
         case .telegram: "Telegram"
         }
+    }
+
+    func isAvailable(in access: AccessResponse?) -> Bool {
+        self != .remarkable || access?.remarkable != nil
     }
 
     /// The rows the chosen drive suggests: pre-checked when the step first opens.
@@ -313,6 +318,7 @@ enum AccessRow: String, CaseIterable, Identifiable, Sendable {
         if access.location == true { on.insert(.location) }
         if access.webSearch { on.insert(.web) }
         if access.printing == true { on.insert(.printers) }
+        if access.remarkable?.on == true { on.insert(.remarkable) }
         if !access.mail.isEmpty { on.insert(.mail) }
         if !access.calendar.isEmpty { on.insert(.calendar) }
         if !access.drive.isEmpty { on.insert(.drive) }

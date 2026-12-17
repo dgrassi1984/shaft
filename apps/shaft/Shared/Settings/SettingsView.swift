@@ -5,7 +5,7 @@ import SwiftUI
 /// and on a wide iPad; in compact layouts the same list pushes each pane, as the system's Settings
 /// app does. Before pairing it holds General and Appearance only.
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case general, appearance, notifications, meetings, instances, server, supervisor, serverKeys, device, location, contacts
+    case general, appearance, notifications, meetings, instances, server, supervisor, serverKeys, device, location, remarkable, contacts
 
     #if os(macOS)
     case cowork
@@ -31,6 +31,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .serverKeys: "Server keys"
         case .device: "This device"
         case .location: "Location"
+        case .remarkable: "reMarkable"
         case .contacts: "Contacts"
         }
     }
@@ -51,6 +52,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .serverKeys: String(localized: "Server keys")
         case .device: String(localized: "This device")
         case .location: String(localized: "Location")
+        case .remarkable: String(localized: "reMarkable")
         case .contacts: String(localized: "Contacts")
         }
     }
@@ -70,6 +72,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .serverKeys: "key.fill"
         case .device: "laptopcomputer.and.iphone"
         case .location: "location.fill"
+        case .remarkable: "pencil.and.scribble"
         case .contacts: "person.crop.rectangle.stack.fill"
         }
     }
@@ -90,6 +93,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .serverKeys: .yellow
         case .device: .indigo
         case .location: .blue
+        case .remarkable: .teal
         case .contacts: .indigo
         }
     }
@@ -114,6 +118,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .serverKeys: ["keys", "token", "env", "api key", "secret"]
         case .device: ["pairing", "unpair", "forget", "name", "demo", "leave"]
         case .location: ["share", "permission", "places", "gps"]
+        case .remarkable: ["tablet", "pair", "documents", "handwriting"]
         case .contacts: ["invite", "pair", "mailbox", "compare", "block"]
         }
     }
@@ -155,7 +160,7 @@ struct SettingsView: View {
                 #else
                 false
                 #endif
-            case .location: !session.isDemo
+            case .location, .remarkable: !session.isDemo
             case .serverKeys:
                 #if os(macOS)
                 serverKeys?.reach == .here
@@ -270,6 +275,10 @@ struct SettingsView: View {
                 #endif
             case .device: if let session { DevicePane(session: session) }
             case .location: if session?.isPaired == true, session?.isDemo == false { LocationSettingsPane() }
+            case .remarkable:
+                if let store = session?.store {
+                    RemarkableSettingsPane(client: store.client).id(ObjectIdentifier(store))
+                }
             case .contacts:
                 if let session, let store = session.store {
                     ContactsSettingsPane(instances: store, isDemo: session.isDemo).id(ObjectIdentifier(store))

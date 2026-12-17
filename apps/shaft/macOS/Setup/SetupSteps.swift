@@ -88,6 +88,7 @@ final class SetupSteps {
     }
     var webKey = ""
     var telegramToken = ""
+    var remarkableCode = ""
     private(set) var granting: Work = .idle
     private(set) var savingBrowserGrant: Work = .idle
     /// The row being applied now, and the row the last failure stopped at.
@@ -549,7 +550,7 @@ final class SetupSteps {
     /// wizard goes on. A key or a token is held only until its route has it.
     func applyAccess(store: InstancesStore?, setup: MacSetup) {
         guard !savingBrowserGrant.running, let name = setup.state.createdInstance, accessPrepared == name else { return }
-        let rows = AccessRow.applied.filter { accessChecked.contains($0) && !isOn($0) }
+        let rows = AccessRow.applied.filter { $0.isAvailable(in: access) && accessChecked.contains($0) && !isOn($0) }
         failedRow = nil
         perform("access", \.granting, store: store) { [weak self] client, current in
             for row in rows {
@@ -624,6 +625,25 @@ final class SetupSteps {
             if current() { access = answer }
         case .location:
             let answer = try await client.grantAccess(name, AccessGrant(grant: "location", action: "grant"))
+            if current() { access = answer }
+        case .remarkable:
+            let code = remarkableCode.trimmingCharacters(in: .whitespacesAndNewlines)
+            if access?.remarkable?.paired == false, !code.isEmpty {
+                let local: APIClient
+                if PairingLoss.isLoopback(client.credential.baseURL) {
+                    local = client
+                } else if let found = await LocalServer.loopback(credential: client.credential, client: client) {
+                    local = found
+                } else {
+                    throw FormProblem(String(localized: "Pair the tablet on the Mac that runs SHAFT."))
+                }
+                guard current() else { return }
+                let status = try await local.pairRemarkable(code: code)
+                guard current() else { return }
+                access?.remarkable?.paired = status.paired
+                remarkableCode = ""
+            }
+            let answer = try await client.grantAccess(name, AccessGrant(grant: "remarkable", action: "grant"))
             if current() { access = answer }
         case .mail, .calendar, .drive, .chat:
             // Granted in the Google setup, never from here: a ticked row still off waits for it (or an untick).

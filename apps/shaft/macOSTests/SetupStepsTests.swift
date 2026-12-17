@@ -180,7 +180,7 @@ struct SetupStepsTests {
         let opened = Opened()
 
         init(step: SetupWizardStep, runner: any ProcessRunning = NoProcesses(), opensURL: Bool = true,
-             edit: (inout SetupState) -> Void = { _ in }) throws {
+             loopback: Bool = false, edit: (inout SetupState) -> Void = { _ in }) throws {
             defaults = try #require(UserDefaults(suiteName: suite))
             let states = SetupStateStore(defaults: defaults)
             var state = SetupState()
@@ -196,7 +196,7 @@ struct SetupStepsTests {
                                  opened.add(url)
                                  return opensURL
                              }))
-            server = SetupStub()
+            server = SetupStub(loopback: loopback)
             store = InstancesStore(client: APIClient(credential: server.credential, session: server.session),
                                    outbox: try Outbox(directory: root.appending(path: "outbox")),
                                    drafts: DraftStore(directory: root.appending(path: "drafts")))
@@ -672,12 +672,15 @@ final class SetupStub: @unchecked Sendable {
 
     private static let registry = NSLock()
     nonisolated(unsafe) private static var servers: [String: SetupStub] = [:]
-    let host = "setup-\(UUID().uuidString.lowercased()).test"
+    let host: String
     private let lock = NSLock()
     private var log: [Request] = []
     private var handler: @Sendable (Request) -> Answer = { _ in Answer(404, #"{"error": {"code": "not_found", "message": "no"}}"#) }
 
-    init() { Self.registry.withLock { Self.servers[host] = self } }
+    init(loopback: Bool = false) {
+        host = loopback ? "localhost" : "setup-\(UUID().uuidString.lowercased()).test"
+        Self.registry.withLock { Self.servers[host] = self }
+    }
     deinit { Self.registry.withLock { Self.servers[host] = nil } }
 
     var credential: ServerCredential {
