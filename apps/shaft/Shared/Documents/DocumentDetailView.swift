@@ -84,7 +84,13 @@ struct DocumentDetailView: View {
             && !poppedOutOnPhone && !docs.loading
     }
 
-    private var showsSidebar: Bool { popout && sidebarChosen && outerWidth >= 700 && doc != nil }
+    private var roomy: Bool { outerWidth >= 700 }
+    private var showsSidebar: Bool { popout && sidebarChosen && roomy && doc != nil }
+
+    #if os(iOS)
+    /// Moves zoom into the menu once a narrow width is measured, keeping the toolbar stable on wide pages.
+    private var usesZoomMenu: Bool { outerWidth > 0 && !roomy }
+    #endif
 
     /// A passage clicked in the page: its card in the sidebar when it shows, else its threads in a sheet.
     private func opened(_ ids: [String]) {
@@ -361,8 +367,12 @@ struct DocumentDetailView: View {
     @ViewBuilder
     private var toolbarActions: some View {
         if popout && doc != nil {
+            #if os(iOS)
+            if !usesZoomMenu { DocumentZoomControls() }
+            #else
             DocumentZoomControls()
-            if outerWidth >= 700 {
+            #endif
+            if roomy {
                 Toggle(isOn: $sidebarChosen) {
                     Label(sidebarChosen ? "Hide Comments" : "Show Comments", systemImage: "sidebar.right")
                 }
@@ -442,6 +452,12 @@ struct DocumentDetailView: View {
                 }
                 .disabled(exporter.busy != nil)
             }
+            #if os(iOS)
+            if popout && doc != nil && usesZoomMenu {
+                Divider()
+                DocumentZoomMenuItems()
+            }
+            #endif
             if !actions.archived && doc != nil {
                 Divider()
                 Button(role: .destructive) { deleting = true } label: { Label("Delete…", systemImage: "trash") }
