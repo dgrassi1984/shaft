@@ -397,11 +397,12 @@ belief as a fact citing its id ("… (from surprise s1013-0653-1)"); close_surpr
 needs no cycle; or leave it open as a question worth a cycle, and say why in your entry. Skip none. An expired \
 one needs nothing — a fact citing it only if it taught you something.{settle}
 
-9. Close every open operator correction with close_correction(id, closed_by, evidence): fact after
+9. Close every open operator mistake with close_correction(id, closed_by, evidence): fact after
 remember/rewrite_facts citing its id; code after a commit/plugin change; test after a test; or not_accepted
 with a reason. Evidence must name the episode, commit or fact. An unclosed item stays open for the next sleep.
-A correction that reopens an earlier one is listed with it: the earlier fix did not hold. Give what_failed — what
+A mistake that reopens an earlier one is listed with it: the earlier fix did not hold. Give what_failed — what
 in that fix did not hold, and why this change will — and make the change stronger than the last one.
+Use search_corrections to find open draft revisions on a topic when you have evidence to close them.
 
 10. Review the stale context scan below. Fix, retire or keep each item with a stated reason; include \
 each finding and its disposition in your sleep journal entry. If the scan failed, say so and continue.

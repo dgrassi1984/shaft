@@ -14,6 +14,7 @@ FILE = "memory/corrections.jsonl"
 CLOSED_BY = ("fact", "code", "test", "not_accepted")
 ID = re.compile(r"k\d{4}-\d{4}-[1-9]\d*")
 FIELDS = ("what_was_wrong", "what_operator_said", "when", "conversation")
+KINDS = ("mistake", "revision")
 REOPEN_WINDOW = timedelta(days=7)
 # Cosine between embeddings of two corrections (what was wrong + what the operator said). Measured on one instance's
 # corrections of 2026-11-03..12-01: of 20 pairs it had linked by hand, 4 scored >= 0.75 and 7 >= 0.70; of 2,692 other
@@ -22,9 +23,13 @@ REOPEN_WINDOW = timedelta(days=7)
 REOPEN_LINK = 0.75
 EMBED_WAIT_S = 10   # the link is a help: a correction is never late for it
 REOPEN_HINT = 0.65
-RECORD = _spec("record_correction", "Record one fact the operator corrected or complaint about my behaviour. "
-               "For the same correction within 7 days, name its previous id in reopens.", {
-    "what_was_wrong": {"type": "string"}, "what_operator_said": {"type": "string"},
+RECORD = _spec("record_correction", "Record a mistake the operator corrected or a change they asked for on a draft. "
+               "For the same correction of the same kind within 7 days, name its previous id in reopens.", {
+    "what_was_wrong": {"type": "string", "description": "Describe the error or, for a revision, the requested edit."},
+    "what_operator_said": {"type": "string"},
+    "kind": {"type": "string", "enum": list(KINDS), "default": "mistake",
+             "description": "Use revision for an edit to a draft you are working on together, and mistake when the "
+                            "operator corrects an error or behaviour."},
     "when": {"type": "string", "description": "Timestamp of the operator's correction in the transcript."},
     "reopens": {"type": ["string", "null"], "description": "The earlier correction's id (kMMDD-HHMM-n), null to "
                 'check for a similar correction, or "none" to record without a link.'}},
@@ -32,7 +37,7 @@ RECORD = _spec("record_correction", "Record one fact the operator corrected or c
 CLOSE = _spec("close_correction", "Close an open correction with a change or an explicit reason not to accept it.", {
     "id": {"type": "string"}, "closed_by": {"type": "string", "enum": list(CLOSED_BY)},
     "evidence": {"type": "string", "description": "Name the episode, commit or fact; for not_accepted, also say why."},
-    "what_failed": {"type": "string", "description": "Required when it reopens an earlier correction: what in the "
+    "what_failed": {"type": "string", "description": "Required for a mistake that reopens an earlier one: what in the "
                     "earlier fix did not hold, and why this change will."}}, ["id", "closed_by", "evidence"])
 SEARCH = _spec("search_corrections", "Search every correction the operator made, open and closed: what was wrong, "
                "what he said, how it was closed, and what reopened it. Run it on the topic before asking him anything "
@@ -66,14 +71,16 @@ def fold(root: Path) -> dict[str, dict]:
         if not isinstance(cid, str) or not ID.fullmatch(cid):
             continue
         if rec.get("event") == "recorded":
+            kind = rec.get("kind", "mistake")
             if (cid in items or any(not isinstance(rec.get(k), str) or not rec[k].strip() for k in FIELDS)
-                    or _at(rec["when"]) is None):
+                    or _at(rec["when"]) is None or kind not in KINDS):
                 continue
             previous = rec.get("reopens")
             if previous is not None and (not isinstance(previous, str) or previous not in items
+                    or items[previous]["kind"] != kind
                     or not timedelta(0) <= _at(rec["when"]) - _at(items[previous]["when"]) <= REOPEN_WINDOW):
                 continue
-            items[cid] = {"id": cid, **{k: rec[k] for k in FIELDS}, "reopens": previous,
+            items[cid] = {"id": cid, **{k: rec[k] for k in FIELDS}, "kind": kind, "reopens": previous,
                           "status": "open", "closed_by": None, "evidence": None, "what_failed": None}
         elif rec.get("event") == "closed":
             evidence = rec.get("evidence")
@@ -101,7 +108,8 @@ def _topic(item: dict) -> str:
 def _similar_reopen(item: dict, when: datetime, items: dict[str, dict]) -> tuple[str, float] | None:
     """The earlier correction (within the reopen window) closest in meaning, with its cosine, or None when there is
     none or the embedding service is not reachable (a correction is then recorded as the instance sent it)."""
-    recent = [(cid, it) for cid, it in items.items() if timedelta(0) <= when - _at(it["when"]) <= REOPEN_WINDOW]
+    recent = [(cid, it) for cid, it in items.items() if it["kind"] == item["kind"]
+              and timedelta(0) <= when - _at(it["when"]) <= REOPEN_WINDOW]
     if not recent:
         return None
     from . import memory
@@ -135,6 +143,10 @@ def record(root: Path, args: dict, conversation: str, now: datetime) -> str:
     if recorded. The writeup logs every result (recovery.log_corrections)."""
     item = {k: args.get(k) for k in FIELDS}
     item["conversation"] = conversation
+    kind = args.get("kind", "mistake")
+    if kind not in KINDS:
+        return "ERROR: not recorded: kind must be mistake or revision"
+    item["kind"] = kind
     if isinstance(item["when"], str):   # copied from a transcript label: "[2026-10-29T14:08:39]"
         item["when"] = item["when"].strip().removeprefix("[").removesuffix("]").strip()
     missing = [k for k in FIELDS if not isinstance(item[k], str) or not item[k].strip()]
@@ -146,7 +158,7 @@ def record(root: Path, args: dict, conversation: str, now: datetime) -> str:
                 "like 2026-10-29T14:08:39")
     items = fold(root)
     for it in items.values():   # a writeup retried after interruption records the same turn only once
-        if all(it[k] == item[k] for k in ("conversation", "what_operator_said", "when", "what_was_wrong")):
+        if all(it[k] == item[k] for k in (*FIELDS, "kind")):
             return f"correction {it['id']} already recorded"
     previous = args.get("reopens")
     auto_linked = hint = None
@@ -159,11 +171,12 @@ def record(root: Path, args: dict, conversation: str, now: datetime) -> str:
             else:
                 hint = similar
     elif (not isinstance(previous, str) or previous not in items
+          or items[previous]["kind"] != kind
           or not timedelta(0) <= when - _at(items[previous]["when"]) <= REOPEN_WINDOW):
         recent = [cid for cid, it in items.items()
-                  if timedelta(0) <= when - _at(it["when"]) <= REOPEN_WINDOW]
+                  if it["kind"] == kind and timedelta(0) <= when - _at(it["when"]) <= REOPEN_WINDOW]
         return (f"ERROR: not recorded: reopens {str(previous)[:60]!r} is not a correction recorded within the 7 "
-                f"days before {item['when']} (those are: {', '.join(recent) or 'none'}). "
+                f"days before {item['when']} with kind {kind} (those are: {', '.join(recent) or 'none'}). "
                 'Leave reopens out or pass JSON null to check for a similar correction. '
                 'Pass reopens: "none" to record without a link.')
     prefix = f"k{when:%m%d-%H%M}-"
@@ -173,17 +186,19 @@ def record(root: Path, args: dict, conversation: str, now: datetime) -> str:
     cid = prefix + str(n)
     _append(root, {"event": "recorded", "id": cid, **item, "reopens": previous, "at": now.isoformat()})
     if auto_linked is not None:
+        closing = " Give what_failed when closing it." if kind == "mistake" else ""
         return (f"correction {cid} recorded as reopening {auto_linked} (closest earlier correction in meaning: "
-                f"{line(items[auto_linked])}). Give what_failed when closing it. Pass reopens: \"none\" next time when a "
+                f"{line(items[auto_linked])}).{closing} Pass reopens: \"none\" next time when a "
                 "correction is not a repeat.")
     if hint is not None:
+        closing = " and close it with what failed" if kind == "mistake" else ""
         return (f"correction {cid} recorded with no link; the closest earlier one is {hint[0]} "
-                f"({line(items[hint[0]])}). If it is the same topic, say so in your journal and close it with what failed.")
+                f"({line(items[hint[0]])}). If it is the same topic, say so in your journal{closing}.")
     return f"correction {cid} recorded"
 
 
 def close(root: Path, args: dict, now: datetime) -> str:
-    """A correction that reopens an earlier one closes only with what_failed: closing the new one alone let the same
+    """A mistake that reopens an earlier one closes only with what_failed: closing the new one alone let the same
     mistake come back (#11: 6 of 23 corrections in a week reopened an earlier one, each closed in its turn)."""
     cid, by, evidence = args.get("id"), args.get("closed_by"), args.get("evidence")
     items = fold(root)
@@ -197,7 +212,7 @@ def close(root: Path, args: dict, now: datetime) -> str:
     failed = args.get("what_failed")
     failed = failed.strip() if isinstance(failed, str) else ""
     earlier = items.get(item["reopens"]) if item["reopens"] else None
-    if earlier is not None and not failed:
+    if item["kind"] == "mistake" and earlier is not None and not failed:
         return (f"ERROR: not closed: {cid} reopens {earlier['id']}, closed by {earlier['closed_by'] or 'nothing yet'}"
                 f" ({_cut(earlier['evidence'] or '')}). Give what_failed: what in that fix did not hold, and why this "
                 "change will.")
@@ -221,8 +236,10 @@ def line(it: dict) -> str:
             state += f"; what failed before: {_cut(it['what_failed'])}"
     links = ([f"reopens {it['reopens']}"] if it["reopens"] else []) + (
         [f"reopened by {', '.join(it['reopened_by'])}"] if it.get("reopened_by") else [])
-    return (f"{it['id']} ({it['when'][:16]}, {state}){' [' + '; '.join(links) + ']' if links else ''}: "
-            f"what was wrong: {_cut(it['what_was_wrong'])}; operator said: {_cut(it['what_operator_said'])}")
+    kind = it.get("kind", "mistake")
+    label = "requested change" if kind == "revision" else "what was wrong"
+    return (f"{it['id']} ({it['when'][:16]}, {state}, {kind}){' [' + '; '.join(links) + ']' if links else ''}: "
+            f"{label}: {_cut(it['what_was_wrong'])}; operator said: {_cut(it['what_operator_said'])}")
 
 
 def doc(it: dict) -> tuple[str, str]:
@@ -269,18 +286,20 @@ def closest(root: Path, query: str, k: int = K) -> str:
 
 def block(root: Path, now: datetime) -> str:
     try:
-        items = list(fold(root).values())
-        recent = [it for it in items if timedelta(0) <= _at(now.isoformat()) - _at(it["when"]) <= timedelta(days=7)]
+        items = fold(root).values()
+        by_id = {it["id"]: it for it in items if it["kind"] == "mistake"}
+        recent = [it for it in by_id.values()
+                  if timedelta(0) <= _at(now.isoformat()) - _at(it["when"]) <= timedelta(days=7)]
         counts = f"reopened {sum(it['reopens'] is not None for it in recent)} of {len(recent)} in 7 days"
-        by_id = {it["id"]: it for it in items}
+        revisions = sum(it["kind"] == "revision" and it["status"] == "open" for it in items)
         rows = []
-        for it in items:
+        for it in by_id.values():
             if it["status"] != "open":
                 continue
             rows.append(f"- {it['id']} ({it['when']}, conversation {it['conversation']}): {it['what_was_wrong']}"
                         f"; operator said: {it['what_operator_said']}")
             if (earlier := by_id.get(it["reopens"])) is not None:   # side by side: what the earlier fix was (#11)
                 rows.append(f"  - reopens {line(earlier)}")
-        return counts + "\n" + ("\n".join(rows) or "(none open)")
+        return "\n".join([counts, f"Open revisions: {revisions}", *(rows or ["(none open)"])])
     except Exception as e:   # a broken record must not prevent live or sleep
         return f"(my corrections could not be read: {type(e).__name__}: {e})"

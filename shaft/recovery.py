@@ -153,10 +153,11 @@ def run(cfg, state: State, client: Client) -> int:
                 return f"ERROR: correction not recorded: {type(e).__name__}: {e}"
 
         controls = {"record_correction": agent.Control(corrections.RECORD, record)} if not speaker else {}
-        instruction = ("Before the journal entry, record_correction for each fact the operator corrected or complaint "
-                       "about your behaviour in this transcript page. Use its timestamp and words. For a correction "
-                       "already recorded within 7 days, pass its id in reopens. Do not accept it as a fact about "
-                       "yourself without checking the record.") if not speaker else ""
+        instruction = ("Before the journal entry, use record_correction for each fact the operator corrected or "
+                       "complaint about your behaviour (kind: mistake), and for each edit they requested on a draft "
+                       "you were working on together (kind: revision). Use the operator's timestamp and words. For "
+                       "the same correction of the same kind within 7 days, pass its id in reopens. Do not accept "
+                       "a mistake as a fact about yourself without checking the record.") if not speaker else ""
         page_prompt = prompts.TALK_SUMMARY.format(operator=who) + (prompts.TALK_ORDERS if not speaker else "")
         summaries = []
         calls: list[dict] = []
