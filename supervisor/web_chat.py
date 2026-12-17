@@ -1474,7 +1474,7 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
         return f"{text}\n{line}" if line else text
     own = []
     for k, t in enumerate(turns):
-        if t.get("retried") or not (t.get("content") or t["role"] == "user"):
+        if t.get("retried") or not (t.get("content") or t["role"] == "user" or t.get("reaction_only")):
             continue
         if mark and k < mark["turn"]:
             continue
@@ -1864,7 +1864,11 @@ def reaction_only(chat: dict, reply: dict, answer: str) -> str | None:
         return None
     reacted = reactions.by_target(chat["instance"])
     previous = max((k for k, t in enumerate(chat["turns"]) if t["role"] == "assistant"), default=-1)
-    for k in range(previous + 1, len(chat["turns"])):          # what this reply answers: the turns since the last answer
+    # what this reply answers: the turns since the last answer, and those a follow-up was started for (`asked`: an
+    # interjection sent too late for the reply before, which sits before that reply's answer)
+    answers = sorted({*range(previous + 1, len(chat["turns"])),
+                      *(k for k in reply.get("asked") or [] if isinstance(k, int) and 0 <= k < len(chat["turns"]))})
+    for k in answers:
         if chat["turns"][k]["role"] != "user":
             continue
         mine = reacted.get(reactions.key({"kind": "chat", "chat": chat["id"], "k": k}), {}).get(reactions.INSTANCE)
@@ -1972,7 +1976,8 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
                                                         **_reply_comments(late), "asked": asked,
                                                         "turn_start": len(chat["turns"])}
         _save_after_queue(chat, queued)
-    relay.close_stream(answer.strip(), note or None)   # after the save: a client that reads the feed on `end` sees it
+    # after the save: a client that reads the feed on `end` sees it. A reaction-only reply has no answer to show.
+    relay.close_stream("" if quiet else answer.strip(), note or None)
     if not note:
         from . import doc_comments
         try:

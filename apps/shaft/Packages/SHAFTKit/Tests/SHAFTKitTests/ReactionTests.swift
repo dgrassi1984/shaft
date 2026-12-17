@@ -27,8 +27,8 @@ struct ReactionTests {
         let instance = Reaction(by: "instance", emoji: "👍")
         let heart = Reaction(by: "operator", emoji: "❤️")
         let laugh = Reaction(by: "operator", emoji: "😂")
-        #expect(Reaction.applying(operatorEmoji: "❤️", to: [instance]) == [instance, heart])
-        #expect(Reaction.applying(operatorEmoji: "😂", to: [heart, instance]) == [instance, laugh])
+        #expect(Reaction.applying(operatorEmoji: "❤️", to: [instance]) == [heart, instance])
+        #expect(Reaction.applying(operatorEmoji: "😂", to: [heart, instance]) == [laugh, instance])
         #expect(Reaction.applying(operatorEmoji: "❤️", to: [heart, instance]) == [instance])
         #expect(Reaction.applying(operatorEmoji: "", to: [heart, instance]) == [instance])
     }

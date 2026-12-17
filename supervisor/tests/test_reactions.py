@@ -48,7 +48,7 @@ class ReactionsTest(unittest.TestCase):
     def test_one_emoji_only(self):
         for ok in ("👍", "❤️", "👍🏽", "🇮🇹", "1️⃣", "✅", "👩‍💻", "🙏"):
             self.assertTrue(reactions.valid_emoji(ok), ok)
-        for bad in ("", "ok", "+1", "👍 ", " 👍", "中", "👍ok", "#", "👍" * 17):
+        for bad in ("", "ok", "+1", "👍 ", " 👍", "中", "👍ok", "#", "👍" * 17, "👍👍", "…", "🇮", "1"):
             self.assertFalse(reactions.valid_emoji(bad), bad)
 
     def test_each_side_holds_one_and_can_take_it_back(self):
@@ -196,6 +196,34 @@ class ReactionsTest(unittest.TestCase):
                 self.assertIn(web_chat.REACTION_ONLY_TEXT,
                               [text for _, _, text in web_chat.dialogue(chat, [])])
                 reactions.put("example", reactions.INSTANCE, {"kind": "chat", "chat": "web-a", "k": 2}, "")
+
+    def test_a_follow_up_reply_that_only_reacts_on_the_late_interjection_is_quiet(self):
+        # review: an interjection sent too late (k=1) sits before the answer (k=2); the follow-up started for it
+        # (`asked`) reacts on it and its 👍 must not become an answer with a push
+        c = self.chat(state="replying", turns=[
+            {"role": "user", "content": "deploy it", "ts": "2026-01-01T10:00:00"},
+            {"role": "user", "content": "thanks", "ts": "2026-01-01T10:00:30", "interjected": True, "after": 2},
+            {"role": "assistant", "content": "Deployed.", "ts": "2026-01-01T10:01:00"}])
+        c["reply"] = {"started": (datetime.now() - timedelta(seconds=5)).isoformat(timespec="seconds"),
+                      "docs_before": {}, "waiting": "w", "asked": [1], "followup": 1}
+        web_chat.save(c)
+        self.patch(web_chat, "_docs_now", return_value={})
+        self.patch("supervisor.doc_comments", "parse_answer", return_value={"answered": [], "opened": []})
+        reactions.put("example", reactions.INSTANCE, {"kind": "chat", "chat": c["id"], "k": 1}, "👍")
+        relay = web_chat.Relay(c["id"])
+        closed = self.patch(relay, "close_stream")
+        web_chat._finish(relay, "👍", [], None, 0)
+        self.assertTrue(web_chat.load(c["id"])["turns"][-1].get("reaction_only"))
+        self.push.assert_not_called()
+        closed.assert_called_once_with("", None)     # the stream shows no answer either
+
+    def test_react_never_reads_another_instances_chat(self):
+        self.chat(cid="web-b")
+        other = web_chat.load("web-b")
+        other["instance"] = "other"
+        web_chat.save(other)
+        with self.assertRaisesRegex(ValueError, "not one of yours"):
+            self.broker(thread="web-b")._react("👍")
 
     def test_words_after_a_reaction_are_an_answer(self):
         chat, model = self.finish("Glad it worked — I also cleaned the old builds.")

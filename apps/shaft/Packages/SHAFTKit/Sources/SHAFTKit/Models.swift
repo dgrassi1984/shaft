@@ -575,7 +575,7 @@ public struct Reaction: Codable, Hashable, Sendable {
     public static func applying(operatorEmoji emoji: String, to reactions: [Reaction]) -> [Reaction] {
         let others = reactions.filter { $0.by != "operator" }
         guard !emoji.isEmpty, !reactions.contains(Reaction(by: "operator", emoji: emoji)) else { return others }
-        return others + [Reaction(by: "operator", emoji: emoji)]
+        return [Reaction(by: "operator", emoji: emoji)] + others
     }
 }
 

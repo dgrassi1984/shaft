@@ -30,17 +30,30 @@ def key(target: dict) -> str:
     return f"message:{target['file']}"
 
 
+ZWJ, VS16, VS15, KEYCAP = "\u200d", "\ufe0f", "\ufe0e", "\u20e3"
+
+
+def _modifier(ch: str) -> bool:
+    """What dresses an emoji without being one: variation selectors, skin tones, the keycap, a flag's tag letters."""
+    return ch in (VS16, VS15, KEYCAP) or 0x1F3FB <= ord(ch) <= 0x1F3FF or 0xE0020 <= ord(ch) <= 0xE007F
+
+
 def valid_emoji(emoji: str) -> bool:
-    """One emoji (with its modifiers, joiners and variation selectors), never text: what a reaction may be."""
-    if not isinstance(emoji, str) or not emoji or len(emoji) > EMOJI_MAX or emoji != emoji.strip():
+    """Exactly one emoji — with its modifiers, or several joined into one (👩‍💻), a flag (🇮🇹) or a keycap (1️⃣) —
+    never text, punctuation or two emoji: what a reaction may be."""
+    if not isinstance(emoji, str) or not emoji or len(emoji) > EMOJI_MAX:
         return False
-    for ch in emoji:
-        cat = unicodedata.category(ch)
-        if ch.isascii() and ch not in "#*0123456789":   # keycaps (#️⃣, 1️⃣) start with one; letters never
+    for part in emoji.split(ZWJ):                     # a joined sequence: each part one emoji
+        base = [ch for ch in part if not _modifier(ch)]
+        if KEYCAP in part:                            # 1️⃣ #️⃣ *️⃣
+            ok = len(base) == 1 and base[0] in "#*0123456789"
+        elif base and all(0x1F1E6 <= ord(ch) <= 0x1F1FF for ch in base):   # a flag: two regional indicators
+            ok = len(base) == 2
+        else:
+            ok = len(base) == 1 and unicodedata.category(base[0]) == "So"
+        if not ok:
             return False
-        if cat.startswith(("L", "Z", "C")) and ch not in "‍️︎" and not 0xE0020 <= ord(ch) <= 0xE007F:
-            return False
-    return any(not ch.isascii() for ch in emoji)
+    return True
 
 
 def _valid_target(target) -> bool:

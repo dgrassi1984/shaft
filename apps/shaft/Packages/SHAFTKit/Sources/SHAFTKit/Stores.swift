@@ -801,7 +801,8 @@ public final class ChatStore {
         for (index, item) in content.items.enumerated() {
             if let pending = pendingReactions[item.key], pending.chatID == content.chat?.id, item.reactionTarget != nil {
                 var reactions = item.reactions.filter { $0.by != "operator" }
-                if let operatorReaction = pending.operatorReaction { reactions.append(operatorReaction) }
+                // the operator's first, as the server lists them: the pills never swap when the answer lands
+                if let operatorReaction = pending.operatorReaction { reactions.insert(operatorReaction, at: 0) }
                 feed.content?.items[index].reactions = reactions
             }
         }
@@ -1186,6 +1187,8 @@ public final class ChatStore {
     public func canReact(to item: FeedItem) -> Bool {
         guard !isEarlier, let content = polledFeed?.content, !content.archived,
               let target = item.reactionTarget else { return false }
+        // an answer with no text (a failure) cannot hold a reaction: the server refuses it
+        if case .assistant(let answer) = item, answer.content.isEmpty { return false }
         return target.file != nil || content.chat?.id != nil
     }
 

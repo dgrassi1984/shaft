@@ -2520,8 +2520,12 @@ class Broker:
             raise ValueError("name the operator's message (message=<its file name>)" if not self.talk_id else
                              "this conversation is not in the SHAFT apps' chat, where reactions show: answer in words")
         chat = web_chat.load(cid)
-        k = next((k for k in range(len((chat or {}).get("turns") or []) - 1, -1, -1)
-                  if chat["turns"][k]["role"] == "user" and not chat["turns"][k].get("retried")), None)
+        if not chat or chat.get("instance") != self.name:
+            raise ValueError("this conversation is not one of yours in the SHAFT apps' chat: answer in words")
+        # their latest message this reply has: never one the API refused to pass on as an interjection
+        k = next((k for k in range(len(chat.get("turns") or []) - 1, -1, -1)
+                  if chat["turns"][k]["role"] == "user" and not chat["turns"][k].get("retried")
+                  and not chat["turns"][k].get("refused")), None)
         if k is None or chat["turns"][k].get("hidden"):
             raise ValueError("the operator has written nothing in this conversation to react to")
         if web_chat.spoken(chat):
