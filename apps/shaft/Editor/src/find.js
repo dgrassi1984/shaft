@@ -16,8 +16,14 @@
     let folded = '';
     let offset = 0;
     for (const character of text) {
-      folded += character === '\u00a0' ? ' ' : character.toLowerCase();
       offset += character.length;
+      // A run of white space reads as one space, as the page shows it (a line break in the source, NBSP).
+      if (/\s/.test(character)) {
+        if (folded.endsWith(' ')) continue;
+        folded += ' ';
+      } else {
+        folded += character.toLowerCase();
+      }
       if (offsets) offsets[folded.length] = offset;
     }
     return folded;
@@ -145,11 +151,13 @@
   function scrollCurrent() {
     const range = ranges[index];
     if (!range) return;
+    const outside = rect => rect && (rect.top < 0 || rect.bottom > window.innerHeight ||
+      rect.left < 0 || rect.right > window.innerWidth);
+    if (!outside(matchRect(range))) return;
+    range.startContainer.parentElement?.scrollIntoView?.({ block: 'center' });
+    // A block taller than the window: bring the match itself to the middle.
     const rect = matchRect(range);
-    if (rect && (rect.top < 0 || rect.bottom > window.innerHeight ||
-      rect.left < 0 || rect.right > window.innerWidth)) {
-      range.startContainer.parentElement?.scrollIntoView?.({ block: 'center' });
-    }
+    if (outside(rect)) window.scrollBy?.(0, rect.top - window.innerHeight / 2);
   }
 
   function result() {
@@ -165,7 +173,8 @@
         window.webkit?.messageHandlers?.shaftFind?.postMessage?.(state);
       }, 150);
     });
-    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true,
+      attributeFilter: ['hidden', 'aria-hidden', 'style'] });
   }
 
   function clear() {

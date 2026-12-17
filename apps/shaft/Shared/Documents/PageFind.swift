@@ -30,6 +30,8 @@ final class PageFind: NSObject, WKScriptMessageHandler {
     /// What is searched: the page of `webView`, or a native text (the Mac's document in the side panel).
     @ObservationIgnored var engine: (any FindEngine)?
     @ObservationIgnored private var searching: Task<Void, Never>?
+    /// The query the engine's matches are for (nil: none).
+    @ObservationIgnored private var searched: String?
 
     /// The engine and the keys, in a web view about to be made: one finder per web view.
     func install(in configuration: WKWebViewConfiguration) {
@@ -50,7 +52,7 @@ final class PageFind: NSObject, WKScriptMessageHandler {
       const key = (event.key || '').toLowerCase();
       let action = null;
       if (command && key === 'f' && !event.shiftKey) action = 'open';
-      else if (command && key === 'g') action = event.shiftKey ? 'previous' : 'next';
+      else if (command && key === 'g' && window.__shaftFindShown) action = event.shiftKey ? 'previous' : 'next';
       else if (key === 'escape' && !event.metaKey && window.__shaftFindShown) action = 'close';
       if (!action) return;
       event.preventDefault();
@@ -76,6 +78,7 @@ final class PageFind: NSObject, WKScriptMessageHandler {
         searching?.cancel()
         engine?.shown(false)
         engine?.clear()
+        searched = nil
         count = 0
         index = -1
         engine?.focusContent()
@@ -88,7 +91,16 @@ final class PageFind: NSObject, WKScriptMessageHandler {
         searching = Task { [weak self] in
             if !now { try? await Task.sleep(for: .milliseconds(120)) }
             guard !Task.isCancelled, let self, self.shown, let engine = self.engine else { return }
-            self.apply(query.isEmpty ? FindState(count: 0, index: -1) : await engine.search(query))
+            if query.isEmpty {
+                engine.clear()
+                self.searched = nil
+                self.apply(FindState(count: 0, index: -1), for: query)
+                return
+            }
+            let state = await engine.search(query)
+            guard !Task.isCancelled else { return }
+            self.searched = query
+            self.apply(state, for: query)
         }
     }
 
@@ -104,8 +116,16 @@ final class PageFind: NSObject, WKScriptMessageHandler {
     private func step(forward: Bool) {
         if !shown { open() }
         guard shown, !query.isEmpty, let engine else { return }
-        searching?.cancel()
-        Task { apply(await engine.step(forward: forward)) }
+        // The field changed and its search has not run yet: searching it is the first step.
+        guard searched == query else { return search(now: true) }
+        let query = query
+        Task { apply(await engine.step(forward: forward), for: query) }
+    }
+
+    /// The engine's answer for `query`, unless the field has moved on since.
+    private func apply(_ state: FindState?, for query: String) {
+        guard query == self.query else { return }
+        apply(state)
     }
 
     private func apply(_ state: FindState?) {

@@ -128,4 +128,31 @@ if (!existsSync(new URL('../node_modules/jsdom/package.json', import.meta.url)))
     assert.deepEqual({ ...find.next() }, { count: 3, index: 2 });
     assert.deepEqual(scrolled, [[2, 'center']]);
   });
+
+  // Review finding: a line break or a run of spaces in the source shows as one space, and "alpha beta" missed it.
+  test('a run of white space in the page matches one space in the query', t => {
+    const { find } = setup(t, '<p>alpha\n   beta</p><p>alpha beta</p>');
+    assert.deepEqual({ ...find.search('alpha beta') }, { count: 2, index: 0 });
+    assert.deepEqual(Array.from(find._matches()), ['alpha\n   beta', 'alpha beta']);
+  });
+
+  // Review finding: hiding a match (an attribute change) left the count stale.
+  test('a match hidden after the search drops out once the page settles', async t => {
+    const { document, find } = setup(t, '<p>word</p><p id="b">word</p>');
+    assert.deepEqual({ ...find.search('word') }, { count: 2, index: 0 });
+    document.getElementById('b').setAttribute('hidden', '');
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.deepEqual({ ...find.state() }, { query: 'word', count: 1, index: 0 });
+  });
+
+  // Review finding: a match deep in a block taller than the window stayed off screen after its block was scrolled to.
+  test('a match still outside the window after its block scrolls is brought to the middle', t => {
+    const { window, document, find } = setup(t, '<p>word</p>');
+    const scrolled = [];
+    window.Range.prototype.getBoundingClientRect = () => new window.DOMRect(0, window.innerHeight + 500, 20, 10);
+    document.querySelector('p').scrollIntoView = () => {};
+    window.scrollBy = (x, y) => scrolled.push(y);
+    find.search('word');
+    assert.deepEqual(scrolled, [500 + window.innerHeight / 2]);
+  });
 }

@@ -887,8 +887,9 @@ struct ArtifactPageView: View {
                                 find: presenting ? nil : find)
                     .id("\(page.slug)\n\(page.kind)")
                     .pageFind(presenting ? nil : find)
-                    // Another artifact is another page: its find starts closed.
+                    // Another artifact, or a new version of this one, is another page: its find starts closed.
                     .onChange(of: page.slug) { find.close() }
+                    .onChange(of: page.version) { find.close() }
                     .onChange(of: presenting) { find.close() }
                     .selectionCommentButton(at: floatsComment ? selected?.end : nil,
                                             action: { commentOnSelected(dictate: false) },
