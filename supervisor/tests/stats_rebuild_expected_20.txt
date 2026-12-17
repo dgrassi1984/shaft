@@ -66,6 +66,8 @@ Open projects: 1
 - Second-judge agreement 0/0.
 - Tool-log domains: research 20.
 
+Attention schema: no cycle declared one in the window
+
 ## Where my facts come from
 
 Sources: log 20.

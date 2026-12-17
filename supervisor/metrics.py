@@ -11,6 +11,7 @@ to be chance, exactly the changed files are restored to their earlier content.
 """
 from __future__ import annotations
 
+import ast
 import copy
 import fcntl
 import hashlib
@@ -21,6 +22,7 @@ import os
 import random
 import re
 import secrets
+import stat
 import subprocess
 import threading
 import time
@@ -29,7 +31,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import judge
-from .core import (jsonl_lines, INSTANCES, SUP_DIR, UnsafePath, _stat_stamp, config_values, dir_beneath, file_stamp,
+from .core import (jsonl_lines, INSTANCES, SUP_DIR, TEMPLATE, UnsafePath, _stat_stamp, config_values, dir_beneath, file_stamp,
                    git_wt, journal_note, knob, list_beneath, positive_int, log, safe_read, safe_write, whole)
 
 PROBATION_CYCLES, _ = knob(
@@ -40,6 +42,8 @@ STATS_EVERY_MIN, _ = knob(
     "SHAFT_STATS_EVERY_MIN", "15", whole, "minutes between post-cycle rebuilds of stats.md and the surprise ledger "
     "(0: after every cycle)", group="Runs and conversations", services=("runs",))
 STATS_FILE = "self/stats.md"
+UNUSED_DAYS = 14
+UNUSED_SHOWN = 10   # near the top of stats.md, which the prompt cuts at its head: kept short
 
 JUDGE_SYSTEM = """\
 You are the judge for SHAFT, a system of autonomous local AI agents. You grade one \
@@ -512,7 +516,6 @@ def _episode_key(root: Path) -> tuple:
     """Name and stamp of each episode log (memory/episodes/*.jsonl), stat'ed through the folder's descriptor with
     no link followed (core.dir_beneath): a link there is never stat'ed through, nor counted. () if the folder is
     missing or reached through a link."""
-    import stat
     try:
         fd = dir_beneath(root, ["memory", "episodes"])
     except (FileNotFoundError, UnsafePath):
@@ -1775,6 +1778,110 @@ def _code_section(name: str) -> list[str]:
             f"{files - delegated} by me"]
 
 
+def _code_birth(root: Path, rel: str) -> float | None:
+    parts = Path(rel).parts
+    try:
+        fd = dir_beneath(root, parts[:-1])
+        try:
+            st = os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
+        finally:
+            os.close(fd)
+    except (OSError, UnsafePath):
+        return None
+    return getattr(st, "st_birthtime", st.st_mtime) if stat.S_ISREG(st.st_mode) else None
+
+
+_RUN_MODULE = re.compile(r"(?<![\w/.-])(?:\./)?shaft(?:\.([A-Za-z_]\w*)|/([A-Za-z_]\w*)\.py)(?![\w/.-])")
+
+
+def _shaft_imports(root: Path, path: str) -> set[str]:
+    try:
+        tree = ast.parse(safe_read(root, path, "", errors="replace"))
+    except (SyntaxError, ValueError):
+        return set()
+    imports = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imports.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and not node.level:
+            if node.module == "shaft":
+                imports.update(f"shaft.{alias.name}" for alias in node.names)
+            elif node.module:
+                imports.add(node.module)
+    return {f"shaft/{module.split('.')[1]}.py" for module in imports if module.startswith("shaft.")}
+
+
+def _unused_code_section(name: str) -> list[str]:
+    from . import jobs
+
+    root = INSTANCES / name
+    plugins = {p: f"plugins/{p}/main.py" for p in list_beneath(root, "plugins")
+               if _code_birth(root, f"plugins/{p}/plugin.json") is not None}
+    modules = {f"shaft/{p}" for p in list_beneath(root, "shaft") if p.endswith(".py")}
+    template_plugins = set(list_beneath(TEMPLATE, "plugins"))
+    template_modules = set(list_beneath(TEMPLATE, "shaft"))
+    now = datetime.now()
+    cutoff = now - timedelta(days=UNUSED_DAYS)
+    old = {}
+    for plugin, path in plugins.items():
+        if plugin in template_plugins:
+            continue
+        births = (_code_birth(root, path), _code_birth(root, f"plugins/{plugin}/plugin.json"))
+        if all(birth is not None and birth < cutoff.timestamp() for birth in births):
+            old[path] = f"plugins/{plugin}/"
+    for path in modules:
+        if Path(path).name not in template_modules and (
+                birth := _code_birth(root, path)) is not None and birth < cutoff.timestamp():
+            old[path] = path
+    if not old:
+        return []
+
+    last_used: dict[str, datetime] = {}
+
+    def mark(path: str, when: datetime) -> None:
+        if path not in last_used or last_used[path] < when:
+            last_used[path] = when
+
+    days = {f"{cutoff + timedelta(days=d):%Y-%m-%d}.jsonl" for d in range(UNUSED_DAYS + 2)}
+    recent_eps = (ep for fname in sorted(days) for ep in _episode_file_records(root, fname))   # never the whole history
+    for ep in recent_eps:
+        if ep.get("kind") not in ("live", "talk") or not (when := _ts(ep.get("ts") or "")):
+            continue
+        for call in ep.get("tools") or []:
+            if not isinstance(call, dict) or not isinstance(tool := call.get("tool"), str):
+                continue
+            if ep["kind"] == "live" and tool in plugins:
+                mark(plugins[tool], when)
+            if tool == "run":
+                args = call.get("args") or ""
+                command = args.get("command", "") if isinstance(args, dict) else _arg(args, "command")
+                for dotted, filename in _RUN_MODULE.findall(str(command)):
+                    path = f"shaft/{dotted or filename}.py"
+                    if path in modules:
+                        mark(path, when)
+    for row in jobs._parsed(jsonl_lines(safe_read(SUP_DIR, f"jobs/{name}.jsonl", "", errors="replace"))):
+        if row["plugin"] in plugins and "skipped" not in row and "refused" not in row and (when := _ts(row["ts"])):
+            mark(plugins[row["plugin"]], when)
+
+    # Current source gives one import hop and one transitive hop.
+    recent = {path for path, when in last_used.items() if when >= cutoff}
+    frontier = recent.copy()
+    for _ in range(2):
+        frontier = {dependency for path in frontier for dependency in _shaft_imports(root, path)} & (modules - recent)
+        recent.update(frontier)
+
+    unused = sorted((old[path], last_used.get(path)) for path in old.keys() - recent)
+    if not unused:
+        return []
+    lines = ["", f"## Code I wrote and have not used in {UNUSED_DAYS} days",
+             "The supervisor deletes nothing here. I decide what to archive."]
+    lines += [f"- `{path}` — " + (f"last used {when:%Y-%m-%d}" if when else f"not used in {UNUSED_DAYS} days")
+              for path, when in unused[:UNUSED_SHOWN]]
+    if len(unused) > UNUSED_SHOWN:
+        lines.append(f"- +{len(unused) - UNUSED_SHOWN} more")
+    return lines
+
+
 def _traits_section(name: str) -> list[str]:
     path = SUP_DIR / "judgments" / f"{name}-traits.json"
     if not path.exists():
@@ -2059,7 +2166,8 @@ def _stats_text(name: str, surprise_snapshot=None) -> str:
     if not js:
         return "\n".join(["# My measured performance", "", "*Written by the supervisor.* No judged cycles yet.", ""]
                          + _battery_section(name) + _code_section(name) + _traits_section(name)
-                         + push_lines + project_lines + _trials_section(name)) + "\n"
+                         + push_lines + project_lines + _trials_section(name) + _sections(name, ("attention",))
+                         + _unused_code_section(name)) + "\n"
     retired = [j for j in js if not by_current_judge(j)]
     all_js, js = js, [j for j in js if by_current_judge(j)]      # success and claims: current judges only
     cal = calibration(js)
@@ -2075,6 +2183,8 @@ def _stats_text(name: str, surprise_snapshot=None) -> str:
              + " Judges, today's too, differ in how strictly they grade criteria and claims, so success and claims "
                "are given per judge, each read against that judge's own earlier figure. Value counts every cycle: the "
                "judges agree on it.*", ""]
+    if unused := _unused_code_section(name):   # near the top: the prompt reads stats.md from its head, cut
+        lines += unused[1:] + [""]
     lines += push_lines + project_lines
     lines += _part_lines(name, "idle", "stats_lines")
     lines += ["- " + line for line in self_audit_lines(all_js)] + [""]
