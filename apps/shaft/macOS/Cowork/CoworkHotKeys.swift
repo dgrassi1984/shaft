@@ -213,10 +213,11 @@ final class CoworkHotKeys {
 
     private func unregister(_ action: CoworkShortcutAction) {
         let wasDown = keysDown.remove(action) != nil
-        if let entry = registrations.removeValue(forKey: action) {
+        let entry = registrations.removeValue(forKey: action)
+        if let entry {
             UnregisterEventHotKey(entry.ref)
         }
-        if wasDown, action == .hold { session.hold(false) }
+        if action == .hold, entry != nil || wasDown { session.endTalk() }
     }
 
     private func setRegistrationError(_ message: String?, for action: CoworkShortcutAction) {

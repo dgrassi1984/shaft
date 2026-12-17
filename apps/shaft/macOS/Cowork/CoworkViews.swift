@@ -97,7 +97,7 @@ struct CoworkSettingsPane: View {
                      ? "Say \(name) and speak: the request is sent when you pause."
                      : session.mode == .manual
                      ? "Say \(name) and speak as long as you like, pauses included: the request is sent when you press \(session.shortcuts.sendDisplay) or say \"\(name), go\" (\"\(name), vai\")."
-                     : "The microphone stays off. Hold \(session.shortcuts.holdDisplay), wait for the sound, speak, and let go: what you said is sent, no name needed.")
+                     : "The microphone opens when you press \(session.shortcuts.holdDisplay). Wait for the sound, then speak. Hold it and let go to send, or tap it once to start and again to send. No name needed.")
                     .font(.footnote).foregroundStyle(Color.textSecondary)
                 Toggle("Voice Replies", isOn: $session.voiceReplies)
                 NotificationPermissionRow(model: model)
@@ -144,7 +144,7 @@ struct CoworkSettingsPane: View {
             } header: {
                 Text("Shortcuts")
             } footer: {
-                Text("Click a shortcut to change it; press Esc to cancel. Hold to Talk works in every mode and never needs the name: what you say while you hold it is sent when you let go. A short sound and a note at the top of the screen confirm when \(name) hears its name and when your request is sent.")
+                Text("Click a shortcut to change it; press Esc to cancel. The Talk shortcut works in every mode. Hold it and let go to send, or tap it once to start and again to send. No name needed. A short sound and a note at the top of the screen confirm when \(name) hears its name and when your request is sent.")
                     .font(.footnote).foregroundStyle(Color.textSecondary)
             }
         }
