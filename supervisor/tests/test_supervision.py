@@ -622,21 +622,67 @@ class ProbationTest(unittest.TestCase):
         self.assertIn("unable to write new index file", entry["restore_failed"])
         self.assertEqual((self.root / "shaft" / "prompts.py").read_text(), "GOOD = False\n")   # put back
 
-    def test_a_failed_restore_keeps_the_entry(self):
-        # Bug 2026-10-13: after the failed revert the entry was dropped from probation, silently.
+    def test_a_failed_change_rewritten_later_is_resolved_not_retried_forever(self):
+        """Review 2026-12-17: a failed change whose files were changed again stayed on probation with restore_failed,
+        retried at every check (four entries from 2026-10-21 on, never resolved). Now it is resolved: nothing is
+        restored, the instance is told, the history says so, and the entry leaves probation."""
         self.start()
         self.later_cycles(["no"] * metrics.PROBATION_CYCLES)
         self.write("plugins/weather/main.py", "def run(**a): return 'rainy'\n")   # changed again later
         self.commit("p: live later change")
-        journal = (self.root / "memory" / "journal.md").read_text()
-        self.check()
-        [entry] = self.open_entries()
-        self.assertEqual(entry["commit"], self.change)
-        self.assertIn("changed again", entry["restore_failed"])
+        with mock.patch.object(metrics, "log"):
+            self.check()
+        self.assertEqual(self.open_entries(), [], "a failed change whose files moved stays on probation forever")
         self.assertEqual((self.root / "plugins" / "weather" / "main.py").read_text(), "def run(**a): return 'rainy'\n")
-        self.assertEqual((self.root / "memory" / "journal.md").read_text(), journal)
-        self.check()   # retried, still kept
-        self.assertEqual(len(self.open_entries()), 1)
+        note = (self.root / "memory" / "journal.md").read_text().split("failed probation, not undone")[1]
+        self.assertIn(self.change[:8], note)
+        self.assertIn("plugins/weather/main.py", note)
+        rows = [json.loads(l) for l in (self.sup / "probation" / "p.jsonl").read_text().splitlines()]
+        self.assertEqual(rows[-1]["outcome"], "failed, superseded")
+
+    def test_a_later_change_on_probation_inherits_the_failed_ones_baseline(self):
+        """The cycles after a failed change are lower because of it: a later change to the same file measured
+        against them could pass by restoring part of the loss. It inherits the level before the failed change."""
+        self.start()
+        self.later_cycles(["no"] * metrics.PROBATION_CYCLES)
+        self.write("plugins/weather/main.py", "def run(**a): return 'rainy'\n")
+        self.commit("p: live later change")
+        later = self.git(self.root, "rev-parse", "HEAD").strip()
+        with self.patched(), mock.patch.object(metrics, "judgments", return_value=list(self.judged)):
+            metrics.start_probation("p", later, ["plugins/weather/main.py"])
+        with mock.patch.object(metrics, "log"):
+            self.check()
+        [entry] = self.open_entries()
+        self.assertEqual(entry["commit"], later)
+        self.assertEqual(entry["inherited"]["from"], self.change)
+        self.assertAlmostEqual(entry["inherited"]["base"], 0.6)   # yes x difficulty 3 / 5, before the failed change
+        # half recovered ("partial") is still below the inherited level: the later change fails too
+        self.later_cycles(["partial"] * metrics.PROBATION_CYCLES)
+        with mock.patch.object(metrics, "log"):
+            self.check()
+        rows = [json.loads(l)["outcome"] for l in (self.sup / "probation" / "p.jsonl").read_text().splitlines()]
+        self.assertIn("reverted", rows, rows)
+
+    def test_a_verdict_from_an_earlier_check_is_resolved_without_passing_its_baseline_on(self):
+        """The four October entries: judged then, by judges no longer in the rotation. Resolving them must not
+        impose their baseline on a change made today."""
+        self.start()
+        self.later_cycles(["no"] * metrics.PROBATION_CYCLES)
+        self.write("plugins/weather/main.py", "def run(**a): return 'rainy'\n")
+        self.commit("p: live later change")
+        p = self.sup / "probation" / "p.json"
+        with self.patched(), mock.patch.object(metrics, "judgments", return_value=list(self.judged)):
+            [entry] = json.loads(p.read_text())
+            entry["failed"] = {"keep": False, "rate": 0.0, "base": 0.6, "n_before": 3, "n_after": 6, "p": 0.01}
+            entry["restore_failed"] = "plugins/weather/main.py changed again after x; restoring would also undo it"
+            later = self.git(self.root, "rev-parse", "HEAD").strip()
+            p.write_text(json.dumps([entry]))
+            metrics.start_probation("p", later, ["plugins/weather/main.py"])
+        with mock.patch.object(metrics, "log"):
+            self.check()
+        [left] = self.open_entries()
+        self.assertEqual(left["commit"], later)
+        self.assertNotIn("inherited", left)
 
     def test_a_restore_whose_tests_fail_is_put_back_and_kept(self):
         self.start()

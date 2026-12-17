@@ -2362,7 +2362,8 @@ def _probation_history_path(name: str) -> Path:
 def _probation_event(name: str, entry: dict, outcome: str) -> None:
     """One row per probation opened or closed, kept after the window is gone: the open-windows file forgets a change
     the moment it passes, so nothing could later say whether a kept change survived, or was tested by a trial first.
-    {at, commit, since, files, outcome: started | not on probation | passed | kept, not judged | reverted, trial}."""
+    {at, commit, since, files, outcome: started | not on probation | passed | kept, not judged | reverted |
+    failed, superseded, trial}."""
     row = {"at": datetime.now().isoformat(timespec="seconds"), "commit": entry["commit"], "since": entry["since"],
            "files": entry["files"], "outcome": outcome, "trial": (entry.get("trial") or {}).get("verdict")}
     try:
@@ -2598,6 +2599,12 @@ def _verdict(name: str, entry: dict, js: list[dict], tools: dict[str, set[str]])
         log(f"{name}: probation {c}: no baseline ({len(prior)} rated cycles on {model} before it) — kept")
         return {"keep": True}
     base = sum(prior) / len(prior)
+    inherited = (entry.get("inherited") or {}).get("base")
+    if isinstance(inherited, (int, float)) and inherited > base:
+        # A change built on one that failed its probation is measured against the level before that one (see
+        # _supersede): the cycles before it were already lowered by the failed change, a baseline it could pass.
+        base = inherited
+        prior = [base] * len(prior)
     p = chance_of_drop(prior, after)
     worse = (entry.get("trial") or {}).get("verdict") == "worse"     # adopted against a trial: any drop
     keep = not (rate < base - entry.get("margin", PROBATION_MARGIN) and (worse or p < PROBATION_ALPHA))
@@ -2609,6 +2616,9 @@ def _verdict(name: str, entry: dict, js: list[dict], tools: dict[str, set[str]])
 def _blob(root: Path, rev: str, rel: str) -> bytes | None:
     r = git_wt(root, "cat-file", "blob", f"{rev}:{rel}", check=False, text=False)
     return r.stdout if r.returncode == 0 else None
+
+
+MOVED = "changed again after "   # restore_change's reason when a later change rewrote the failed change's files
 
 
 def restore_change(name: str, entry: dict) -> str | None:
@@ -2637,8 +2647,7 @@ def restore_change(name: str, entry: dict) -> str | None:
             return f"unsafe path: {e}"
     moved = [rel for rel in files if now[rel] != _blob(root, commit, rel)]
     if moved:
-        return (f"{', '.join(moved)} changed again after {commit[:8]}; restoring would also undo that later "
-                "change")
+        return f"{', '.join(moved)} {MOVED}{commit[:8]}; restoring would also undo that later change"
     before = {rel: b for rel in files if (b := _blob(root, commit + "^", rel)) is not None}
     current = {rel: b for rel, b in now.items() if b is not None}
     try:
@@ -2686,6 +2695,46 @@ def _fmt(stamp: str) -> str:
     return f"{t:%Y-%m-%d %H:%M}" if t else stamp
 
 
+def _supersede(name: str, entry: dict, v: dict, open_: list[dict], inherit: bool = True) -> None:
+    """A failed change whose files were changed again: not restored (that would undo the later change too) and not
+    retried forever. Every later change to one of its files still open on probation inherits the level before the
+    failed one as its baseline, so it must bring the cycles back up to it; the instance is told which change failed,
+    by how much, and which later commits carry it. `inherit` False: a verdict reached at an earlier check (judged then,
+    by the judges then) is resolved without passing its baseline on."""
+    c, files = entry["commit"][:8], entry["files"]
+    later = [e for e in open_ if e is not entry and e.get("since", "") > entry.get("since", "")
+             and set(e.get("files", ())) & set(files)] if inherit else []
+    for e in later:
+        prev = (e.get("inherited") or {}).get("base")
+        if not isinstance(prev, (int, float)) or v["base"] > prev:
+            e["inherited"] = {"base": v["base"], "from": entry["commit"]}
+    root = INSTANCES / name
+    log_since = []
+    try:
+        r = git_wt(root, "log", "--format=%h %ad", "--date=format:%Y-%m-%d %H:%M", f"{entry['commit']}..HEAD", "--",
+                   *files, check=False)
+        log_since = [l for l in r.stdout.splitlines() if l.strip()][:10]
+    except Exception as e:   # the note says less, the verdict stands
+        log(f"{name}: probation {c}: later commits not listed ({type(e).__name__}: {e})")
+    rate = v.get("rate")
+    numbers = (f"In the {v['n_after']} cycles since that used it, my achieved difficulty was {5 * rate:.1f} per cycle "
+               f"against {5 * v['base']:.1f} in the {v['n_before']} cycles before it. " if rate is not None else "")
+    journal_note(root, "Supervisor: self-change failed probation, not undone",
+                 f"My change of {_fmt(entry['since'])} (commit {c}) to {', '.join(files)} failed its probation. "
+                 + numbers
+                 + "It was not undone: I changed these files again afterwards"
+                 + (f" ({', '.join(log_since)})" if log_since else "")
+                 + ", and restoring them would undo that later work too. "
+                 + (f"{len(later)} later change(s) to them still on probation must now reach the level before it "
+                    f"({5 * v['base']:.1f}) to be kept." if later else
+                    "No later change to them is on probation: whether to keep, fix or remove this code is mine to "
+                    "decide.")
+                 + " Only my journal note was written: no file was touched.")
+    _probation_event(name, entry, "failed, superseded")
+    log(f"{name}: probation {c} failed but its files changed again since — not restored, resolved"
+        + (f"; {len(later)} later change(s) inherit its baseline {v['base']:.2f}" if later else ""))
+
+
 def check_probation(name: str) -> None:
     """Undo a self-change after which the achieved difficulty per cycle, on the cycles that used it, fell
     clearly below the level before it — by more than the margin, and more than chance explains. The baseline
@@ -2696,8 +2745,10 @@ def check_probation(name: str) -> None:
     if not p.exists():
         return
     js, tools, still = judgments_for_stats(name), _tools_by_cycle(name), []
-    for entry in json.loads(p.read_text()):
+    entries = json.loads(p.read_text())
+    for entry in entries:
         c = entry["commit"][:8]
+        fresh = "failed" not in entry
         v = entry.get("failed") or _verdict(name, entry, js, tools)
         if v is None:
             still.append(entry)
@@ -2707,6 +2758,11 @@ def check_probation(name: str) -> None:
             continue
         entry["failed"] = v
         why = restore_change(name, entry)
+        if why and MOVED in why:
+            # The files were rewritten after the failed change: restoring would undo later work, and retrying can
+            # never succeed (four entries sat there from October on). Resolved instead, said, and carried forward.
+            _supersede(name, entry, v, entries, inherit=fresh)
+            continue
         if why:
             if why != entry.get("restore_failed"):
                 log(f"{name}: probation {c} failed but its restore could not be done — kept on probation: {why}")
