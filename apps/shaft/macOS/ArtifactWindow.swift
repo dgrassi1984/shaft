@@ -15,6 +15,8 @@ struct ArtifactWindowRef: Codable, Hashable {
 struct ArtifactWindow: View {
     let ref: ArtifactWindowRef
     @Environment(\.openWindow) private var openWindow
+    @Environment(InstancesStore.self) private var store
+    @State private var renameTarget: ArtifactRenameTarget?
     @State private var artifacts: ArtifactsStore
     @State private var saver = DocumentSaver()
     @State private var deck = DeckHost()
@@ -38,6 +40,7 @@ struct ArtifactWindow: View {
     }
 
     private var isDeck: Bool { artifacts.open?.kind == "deck" }
+    private var canRename: Bool { artifacts.list?.canRename == true && ref.readOnly != true }
     private var presenting: Bool { deck.mode == .present || ref.notes }
 
     private var title: String {
@@ -89,16 +92,24 @@ struct ArtifactWindow: View {
                     ArtifactPDFButton(deck: deck, loaded: artifacts.open?.slug == ref.slug, saver: saver)
                         .help(Text("Download PDF…", tableName: "Deck"))
                 }
-                if let page = artifacts.zoomPage(ref.slug) {
+                if canRename || artifacts.zoomPage(ref.slug) != nil {
                     ToolbarItem(placement: .primaryAction) {
                         Menu {
-                            ArtifactZoomButtons(page: page, factor: ArtifactZoom.shared.factor(page))
-                            Divider()
-                            PrintTextSizePicker()
+                            if canRename {
+                                ArtifactRenameButton {
+                                    renameTarget = ArtifactRenameTarget(instance: ref.instance, slug: ref.slug,
+                                                                      title: ArtifactPageView.title(of: ref.slug, in: artifacts))
+                                }
+                            }
+                            if let page = artifacts.zoomPage(ref.slug) {
+                                ArtifactZoomButtons(page: page, factor: ArtifactZoom.shared.factor(page))
+                                Divider()
+                                PrintTextSizePicker()
+                            }
                         } label: {
-                            Label { Text("Zoom", tableName: "Deck") } icon: { Image(systemName: "textformat.size") }
+                            if canRename { Label("Artifact actions", systemImage: "ellipsis") }
+                            else { Label { Text("Zoom", tableName: "Deck") } icon: { Image(systemName: "textformat.size") } }
                         }
-                        .help(Text("Zoom", tableName: "Deck"))
                     }
                 }
                 ToolbarItem(placement: .primaryAction) {
@@ -149,7 +160,12 @@ struct ArtifactWindow: View {
         .confirmDeckExit(deck)
         .artifactPrintAlert(deck)
         .documentSaver(saver)
+        .promptArtifactRename($renameTarget) { target, title in
+            guard canRename else { return }
+            Task { _ = await artifacts.rename(target.slug, title: title, updating: store) }
+        }
         .task {
+            store.trackArtifactTitles(in: artifacts)
             await artifacts.refresh()
             await artifacts.load(ref.slug)
             while !Task.isCancelled {

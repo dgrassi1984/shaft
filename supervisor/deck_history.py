@@ -249,6 +249,9 @@ def operator_only(name, slug, before, now):
     return False
 
 
+RENAMED = "renamed"                         # a notice's key for a rename: never a slide path or a manifest field
+
+
 def _notice_root(name):
     folder = _root(name)
     return folder.parent.with_name("deck-notices") / folder.name
@@ -287,6 +290,22 @@ def pending(name, slug, before, after, old, new, writing):
 def deleted(name, slug, title):
     """Replace pending edits with an artifact deletion under the deck lock."""
     _write(_notice_path(name, slug), json.dumps({"deleted": [title, None]}).encode())
+
+
+def renamed(name, slug, old, new):
+    """Note under the deck lock that the operator renamed an artifact; merged with what is pending (the first old
+    name, the last new one), dropped by a deletion."""
+    path = _notice_path(name, slug)
+    pending = _json(path, {})
+    if "deleted" in pending:
+        return
+    _write(path, json.dumps(_merge(pending, {RENAMED: [old, new]})).encode())
+
+
+def _renamed_notice(slug, old, new):
+    folder = f"notes/artifacts/{slug}/"
+    return (f"[The operator renamed the artifact {folder}: {prompt_text.one_line(old)} → {prompt_text.one_line(new)}. "
+            "Every device shows it by that name now, whatever title its files carry; call it that.]")
 
 
 def _deleted_notice(name, slug, title, earlier):
@@ -350,10 +369,12 @@ def take_notices(name):
                 changes = _json(folder, {})
                 if not changes:
                     continue
-                edits = {key: pair for key, pair in changes.items() if key != "deleted"}
+                edits = {key: pair for key, pair in changes.items() if key not in ("deleted", RENAMED)}
                 rendered = []
                 if "deleted" in changes:
                     rendered.append(_deleted_notice(name, slug, changes["deleted"][0], bool(edits)))
+                elif RENAMED in changes:
+                    rendered.append(_renamed_notice(slug, *changes[RENAMED]))
                 if edits:
                     try:
                         _, files = deck._capture(name, slug)

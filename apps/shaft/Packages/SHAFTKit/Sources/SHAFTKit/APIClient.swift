@@ -438,6 +438,10 @@ public final class APIClient: Sendable {
         try await post("/app/v1/artifacts/\(instance)/delete", json: ["slug": slug])
     }
 
+    public func renameArtifact(_ instance: String, slug: String, title: String) async throws -> ArtifactRename {
+        try await post("/app/v1/artifacts/\(instance)/rename", json: ["slug": slug, "title": title])
+    }
+
     /// Pin an artifact to the sidebar, or unpin it (§10.9): one list for every device.
     public func setPin(_ instance: String, slug: String, pinned: Bool) async throws -> PinsResponse {
         try await post("/app/v1/artifacts/\(instance)/pin", json: PinRequest(slug: slug, pinned: pinned))

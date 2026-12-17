@@ -72,6 +72,32 @@ struct DemoTests {
         #expect(try await client.setDocPin("ada", path: doc.path, pinned: false).shown.map(\.id) == ["tundra/build-times"])
     }
 
+    @Test func demoRenameUpdatesTheListPageAndPin() async throws {
+        let (session, root) = try session()
+        defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
+        let instances = try #require(session.store)
+        let store = ArtifactsStore(client: instances.client, instance: "tundra")
+        let second = ArtifactsStore(client: instances.client, instance: "tundra")
+        instances.trackArtifactTitles(in: second)
+        await store.refresh()
+        let entry = try #require(store.list?.artifacts.first)
+        await store.load(entry.slug)
+        await second.load(entry.slug)
+        #expect(store.list?.canRename == true)
+        #expect(await instances.setPin("tundra", slug: entry.slug, title: entry.title, version: entry.version, pinned: true))
+
+        #expect(await store.rename(entry.slug, title: "  Build history  ", updating: instances))
+        #expect(store.list?.artifacts.first?.title == "Build history")
+        #expect(store.open?.title == "Build history")
+        #expect(second.open?.title == "Build history")
+        #expect(instances.pins.first { $0.slug == entry.slug }?.title == "Build history")
+        #expect(try await instances.client.artifacts("tundra").artifacts.first?.title == "Build history")
+
+        #expect(await store.rename(entry.slug, title: "", updating: instances))
+        #expect(store.open?.title == entry.title)
+        #expect(instances.pins.first { $0.slug == entry.slug }?.title == entry.title)
+    }
+
     @Test func demoDeletionRemovesTheArtifactAndItsPinUntilTheNextRun() async throws {
         let (session, root) = try session()
         defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }

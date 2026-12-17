@@ -45,6 +45,9 @@ public final class InstancesStore {
     @ObservationIgnored private var pinGeneration = 0
     /// A concurrent pin reply or rollback can still contain a pin that deletion removed.
     @ObservationIgnored private var deletedPins: Set<String> = []
+    /// A concurrent pin reply or rollback can still contain the title from before a rename.
+    @ObservationIgnored private var renamedPinTitles: [String: String] = [:]
+    @ObservationIgnored private let artifactStores = NSHashTable<ArtifactsStore>.weakObjects()
     @ObservationIgnored private var migrated: Set<String> = []
     /// Created ids stay open until a successful list read checks them.
     @ObservationIgnored private var createdThreads: [String: Set<String>] = [:]
@@ -179,7 +182,9 @@ public final class InstancesStore {
                 // Only this pin goes back as it was: another write meanwhile keeps its own result
                 if pinned, was == nil { pins.removeAll { $0.id == pin.id } }
                 if !pinned, let was, !deletedPins.contains(pin.id), !pins.contains(where: { $0.id == pin.id }) {
-                    pins.insert(pin, at: min(was, pins.count))
+                    var restored = pin
+                    restored.title = renamedPinTitles[pin.id] ?? pin.title
+                    pins.insert(restored, at: min(was, pins.count))
                 }
                 if let error = APIError.from(error) { report(error) }
                 return false
@@ -193,14 +198,23 @@ public final class InstancesStore {
         defer {
             pinning -= 1
             pinGeneration += 1
-            if pinning == 0 { deletedPins.removeAll() }
+            if pinning == 0 {
+                deletedPins.removeAll()
+                renamedPinTitles.removeAll()
+            }
             etag = nil
         }
         return try await write()
     }
 
     private func adoptPins(_ updated: [SidebarPin], documents: Bool) {
-        if pinning == 1 { pins = updated.filter { !deletedPins.contains($0.id) } }
+        if pinning == 1 {
+            pins = updated.filter { !deletedPins.contains($0.id) }.map { pin in
+                var pin = pin
+                pin.title = renamedPinTitles[pin.id] ?? pin.title
+                return pin
+            }
+        }
         pinsSupported = true
         docPinsSupported = documents
     }
@@ -210,6 +224,23 @@ public final class InstancesStore {
         deletedPins.insert(id)
         pins.removeAll { $0.id == id }
         if let updated { adoptPins(updated.shown, documents: updated.sidebarPins != nil) }
+    }
+
+    public func trackArtifactTitles(in artifacts: ArtifactsStore) {
+        artifactStores.add(artifacts)
+    }
+
+    func adoptArtifactRename(_ answer: ArtifactRename, from source: ArtifactsStore) {
+        let updated = PinsResponse(pins: answer.pins, sidebarPins: answer.sidebarPins)
+        let id = "\(source.instance)/\(answer.slug)"
+        renamedPinTitles[id] = answer.title
+        adoptPins(updated.shown, documents: updated.sidebarPins != nil)
+        if let index = pins.firstIndex(where: { $0.id == id }) {
+            pins[index].title = answer.title
+        }
+        for artifacts in artifactStores.allObjects where artifacts !== source && artifacts.instance == source.instance {
+            artifacts.adoptArtifactTitle(answer.title, slug: answer.slug)
+        }
     }
 
     public func isPinned(_ instance: String, slug: String) -> Bool {

@@ -1030,7 +1030,9 @@ public struct ArtifactsList: Codable, Sendable, Equatable {
     public var artifacts: [ArtifactEntry]
     public var canDelete = false
 
-    private enum CodingKeys: String, CodingKey { case dir, artifacts, canDelete }
+    public var canRename = false
+
+    private enum CodingKeys: String, CodingKey { case dir, artifacts, canDelete, canRename }
 }
 
 extension ArtifactsList {
@@ -1039,6 +1041,7 @@ extension ArtifactsList {
         dir = try c.decode(String.self, forKey: .dir)
         artifacts = try c.decode([ArtifactEntry].self, forKey: .artifacts)
         canDelete = try c.decodeIfPresent(Bool.self, forKey: .canDelete) ?? false
+        canRename = try c.decodeIfPresent(Bool.self, forKey: .canRename) ?? false
     }
 }
 
@@ -1046,6 +1049,14 @@ public struct ArtifactDeletion: Codable, Sendable, Equatable {
     public var said: String
     public var pins: [SidebarPin]
     /// Every pin, documents too; nil from a server before document pins.
+    public var sidebarPins: [SidebarPin]? = nil
+}
+
+public struct ArtifactRename: Codable, Sendable, Equatable {
+    public var said: String
+    public var slug: String
+    public var title: String
+    public var pins: [SidebarPin]
     public var sidebarPins: [SidebarPin]? = nil
 }
 

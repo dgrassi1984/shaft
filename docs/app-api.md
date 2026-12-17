@@ -1401,9 +1401,10 @@ The instance's artifacts live under `notes/artifacts/<slug>/`. Each folder conta
 |---|---|---|
 | `dir` | str | `"notes/artifacts"` |
 | `can_delete` | bool | `true` when the server supports artifact deletion (§10.9.1). Offer Delete only when this is true. |
+| `can_rename` | bool | `true` when the server supports renaming artifacts (§10.9.2). Offer Rename only when this is true. |
 | `artifacts` | list | `{slug, title, kind, mtime, bytes, version, problems, open_comments, comments_rev, pinned}` |
 | `slug` | str | its folder: lowercase letters, digits, `-`, `_` |
-| `title` | str | The page's `<title>` (an `index.md`'s first `# ` heading) or the deck's title. Falls back to the slug. |
+| `title` | str | The name the operator gave it (§10.9.2), else the page's `<title>` (an `index.md`'s first `# ` heading) or the deck's title. Falls back to the slug. |
 | `kind` | str | `page` or `deck` |
 | `mtime` | timestamp | its newest file |
 | `bytes` | int | the assembled page's size (0 when it cannot be assembled) |
@@ -1466,6 +1467,17 @@ Returns `200 {"said": "<title> deleted.", "pins": [...], "sidebar_pins": [...]}`
 An artifact listed with problems can still be deleted. The instance receives a notice with the next operator
 message or at its next cycle. `400 bad_request` for an invalid slug, `404 not_found` for a missing artifact and
 `409 refused` if deletion is refused.
+
+### 10.9.2 `POST /app/v1/artifacts/<n>/rename`
+
+Body `{"slug": str, "title": str}`. Name the artifact as the operator wants it shown: the list, the sidebar pins, its
+page (`title`), a deck's state and every pop out carry that name from then on, on every device. The supervisor keeps
+the name apart from the artifact's files, so a page the instance writes again keeps it; an empty `title` gives the
+artifact back its own title, and so does a deck title typed in the deck editor (§10.11). Deleting the artifact
+forgets the name. The title is one line of at most 120 characters (runs of spaces become one).
+Returns `200 {"said": "Renamed to <title>.", "slug": str, "title": "<title shown now>", "pins": [...],
+"sidebar_pins": [...]}`. The instance receives a notice with the next operator message or at its next cycle.
+`400 bad_request` for an invalid slug or title, `404 not_found` for a missing artifact.
 
 ### 10.10 Read a deck and its images
 
