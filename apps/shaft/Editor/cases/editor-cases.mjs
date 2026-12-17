@@ -847,3 +847,116 @@ test('bridge load with keep restores scroll, focus, and caret when text is inser
     assert.equal(mount.scrollTop, 40);
   } finally { window.close(); }
 });
+
+// Table column widths (tables.js): an HTML comment on the line before the table, read into the table and written back
+// with it; every other block stays byte-identical.
+const { dragged, parseWidths, rounded } = await import('../src/tables.js');
+const sizedTable = '<!-- columns: 30% 50% 20% -->\n| a | b | c |\n| --- | --- | --- |\n| x | y | z |\n';
+const plainTable = '| a | b | c |\n| --- | --- | --- |\n| x | y | z |\n';
+// A table the editor writes again: the GFM writer's own delimiter row and padding (as for any edited table).
+const writtenTable = '| a | b | c |\n| - | - | - |\n| x | y | z |\n';
+const tableAround = ['Intro  \nline.\n\n', '\n+   neighbour\n'];
+
+for (const [name, markdown] of Object.entries({
+  'table widths comment': sizedTable,
+  'table widths comment after a blank line': '<!-- columns: 30% 50% 20% -->\n\n' + plainTable,
+  'table widths in a list item': '- item\n\n  <!-- columns: 40% 60% -->\n  | a | b |\n  | - | - |\n  | x | y |\n',
+  'table widths comment that does not fit its table': '<!-- columns: 50% 50% -->\n' + plainTable,
+  'table widths above 100%': '<!-- columns: 60% 50% 20% -->\n' + plainTable,
+})) {
+  test('round trip ' + name, () => unchanged(tableAround[0] + markdown + tableAround[1]));
+}
+
+function tableAt(view) {
+  let found;
+  view.state.doc.descendants((node, at) => {
+    if (!found && node.type.name === 'table') found = { node, at };
+  });
+  assert.ok(found, 'a table');
+  return found;
+}
+
+test('a widths comment becomes the table’s widths, shown as its columns and not as text', () =>
+  edit(tableAround[0] + sizedTable + tableAround[1], (editor, view) => {
+    assert.deepEqual(tableAt(view).node.attrs.widths, [30, 50, 20]);
+    const table = view.dom.querySelector('table');
+    assert.equal(table.className, 'shaft-sized');
+    assert.equal(table.style.width, '100%');
+    assert.deepEqual([...table.querySelectorAll('col')].map(col => col.style.width), ['30%', '50%', '20%']);
+    assert.doesNotMatch(view.dom.textContent, /columns:/);
+    assert.equal(view.dom.querySelectorAll('.shaft-table-handle').length, 3);
+  }));
+
+test('a comment that does not fit its table stays a visible HTML block and the table keeps its natural width', () =>
+  edit('<!-- columns: 50% 50% -->\n' + plainTable, (editor, view) => {
+    assert.equal(tableAt(view).node.attrs.widths, null);
+    assert.match(view.dom.textContent, /columns: 50% 50%/);
+    assert.equal(view.dom.querySelector('table').className, '');
+  }));
+
+test('setting, changing and clearing widths rewrites only the table block', () =>
+  edit(tableAround[0] + plainTable + tableAround[1], (editor, view) => {
+    const set = widths => view.dispatch(view.state.tr.setNodeAttribute(tableAt(view).at, 'widths', widths));
+    set([25, 25, 50]);
+    assert.equal(output(editor), tableAround[0] + '<!-- columns: 25% 25% 50% -->\n' + writtenTable + tableAround[1]);
+    set([10, 40, 30]);
+    assert.equal(output(editor), tableAround[0] + '<!-- columns: 10% 40% 30% -->\n' + writtenTable + tableAround[1]);
+    set(null);
+    assert.equal(output(editor), tableAround[0] + plainTable + tableAround[1]);
+    assert.equal(editor.isDirty(), false);
+  }));
+
+test('editing a cell keeps the widths comment; a blank line after the comment is not kept once rewritten', () =>
+  edit(tableAround[0] + '<!-- columns: 30% 50% 20% -->\n\n' + plainTable + tableAround[1], (editor, view) => {
+    view.dispatch(view.state.tr.insertText('new ', position(view, 'y')));
+    assert.equal(output(editor), tableAround[0] +
+      '<!-- columns: 30% 50% 20% -->\n| a | b     | c |\n| - | ----- | - |\n| x | new y | z |\n' + tableAround[1]);
+  }));
+
+test('widths written in a list item stay inside the item', () =>
+  edit('- item\n\n  | a | b |\n  | - | - |\n  | x | y |\n', (editor, view) => {
+    view.dispatch(view.state.tr.setNodeAttribute(tableAt(view).at, 'widths', [40, 60]));
+    const saved = output(editor);
+    assert.match(saved, /\n {2}<!-- columns: 40% 60% -->\n {2}\| a/);
+    // The saved text reads back as the same widths.
+    return edit(saved, (_, again) => assert.deepEqual(tableAt(again).node.attrs.widths, [40, 60]));
+  }));
+
+test('dragging a column border in Edit mode saves its new width; View mode has no drag', () =>
+  edit(tableAround[0] + sizedTable + tableAround[1], async (editor, view) => {
+    Object.defineProperty(view.dom, 'clientWidth', { configurable: true, value: 500 });
+    const handle = view.dom.querySelectorAll('.shaft-table-handle')[0];
+    const drag = (dx) => {
+      handle.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, clientX: 100, button: 0 }));
+      handle.dispatchEvent(new window.MouseEvent('pointermove', { bubbles: true, clientX: 100 + dx }));
+      handle.dispatchEvent(new window.MouseEvent('pointerup', { bubbles: true, clientX: 100 + dx }));
+    };
+    drag(50);                                   // +10% of 500 px: the first column grows, the second gives way
+    assert.deepEqual(tableAt(view).node.attrs.widths, [40, 40, 20]);
+    assert.equal(output(editor), tableAround[0] + '<!-- columns: 40% 40% 20% -->\n' + writtenTable + tableAround[1]);
+    editor.setMode('view');
+    view.dom.querySelectorAll('.shaft-table-handle')[0].dispatchEvent(
+      new window.MouseEvent('pointerdown', { bubbles: true, clientX: 100, button: 0 }));
+    assert.deepEqual(tableAt(view).node.attrs.widths, [40, 40, 20]);
+    editor.setMode('edit');
+    view.dom.querySelectorAll('.shaft-table-handle')[0].dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }));
+    assert.equal(output(editor), tableAround[0] + writtenTable + tableAround[1]);   // natural width: no comment
+  }));
+
+test('widths: parse, drag arithmetic and rounding', () => {
+  assert.deepEqual(parseWidths('<!-- columns: 30% 50% 20% -->', 3), [30, 50, 20]);
+  assert.deepEqual(parseWidths('<!--columns:12.5% 87.5%-->', 2), [12.5, 87.5]);
+  assert.equal(parseWidths('<!-- columns: 30% 50% 20% -->', 2), null);
+  assert.equal(parseWidths('<!-- columns: 0% 100% -->', 2), null);
+  assert.equal(parseWidths('<!-- columns: 70% 50% -->', 2), null);
+  assert.equal(parseWidths('<!-- a note -->', 1), null);
+  assert.deepEqual(dragged([20, 30], 0, 10), [30, 30]);                // room left: only the column grows
+  assert.deepEqual(dragged([50, 50], 0, 20), [70, 30]);                // at 100%: the next column gives way
+  assert.deepEqual(dragged([50, 50], 0, 60), [95, 5]);                 // never below 5%
+  assert.deepEqual(dragged([50, 50], 1, 20), [50, 50]);                // the last column cannot pass 100%
+  assert.deepEqual(dragged([50, 50], 1, -30), [50, 20]);               // but it can narrow the table
+  assert.deepEqual(dragged([10, 90], 0, -50), [5, 90]);
+  assert.deepEqual(rounded([33.4, 33.4, 33.4]), [33, 33, 33]);
+  assert.deepEqual(rounded([33.6, 33.6, 33.6]), [33, 33, 34]);
+  assert.deepEqual(rounded([0.2, 99.8]), [1, 99]);
+});

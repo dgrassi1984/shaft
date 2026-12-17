@@ -76,7 +76,31 @@
 }
 .shaft-editor .ProseMirror pre { padding: .65em; overflow: auto; white-space: pre; }
 .shaft-editor .ProseMirror pre code { background: transparent; font-size: 1em; }
-.shaft-editor .ProseMirror table { border-collapse: collapse; display: block; width: max-content; max-width: 100%; overflow-x: auto; font-size: 1em; }
+/* A table scrolls sideways in its own box when wider than the text; one with set widths (tables.js) is a share of it. */
+.shaft-editor .ProseMirror .shaft-table { position: relative; max-width: 100%; overflow-x: auto; }
+.shaft-editor .ProseMirror table { border-collapse: collapse; width: max-content; font-size: 1em; }
+.shaft-editor .ProseMirror table.shaft-sized { table-layout: fixed; }
+.shaft-editor .ProseMirror table.shaft-sized :is(th, td) { min-width: 0; }
+.shaft-editor .shaft-table-handles { position: absolute; top: 0; left: 0; width: 0; height: 0; }
+.shaft-editor .shaft-table-handle {
+  position: absolute;
+  top: 0;
+  width: 10px;
+  margin-inline-start: -5px;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 1;
+}
+.shaft-editor .shaft-table-handle::after { content: ''; position: absolute; inset: 0 4px; border-radius: 1px; }
+.shaft-editor .shaft-table-active .shaft-table-handle::after { background: color-mix(in srgb, var(--shaft-editor-accent) 30%, transparent); }
+.shaft-editor .shaft-table-handle:hover::after, .shaft-editor .shaft-resizing .shaft-table-handle::after {
+  background: var(--shaft-editor-accent);
+}
+.shaft-editor:not([data-mode="edit"]) .shaft-table-handles { display: none; }
+@media (pointer: coarse) {
+  .shaft-editor .shaft-table-handle { width: 24px; margin-inline-start: -12px; }
+  .shaft-editor .shaft-table-handle::after { inset: 0 10px; }
+}
 .shaft-editor .ProseMirror th { text-align: start; }
 /* overflow-wrap: anywhere lets min-content sizing collapse a column to one letter. */
 .shaft-editor .ProseMirror :is(th, td) { border: 1px solid var(--shaft-editor-line); padding: .2em .5em; overflow-wrap: break-word; word-break: normal; min-width: 4em; }

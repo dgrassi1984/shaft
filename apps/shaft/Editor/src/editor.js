@@ -16,6 +16,7 @@ import { callCommand, $prose, $remark } from '@milkdown/kit/utils';
 import { Fragment } from '@milkdown/kit/prose/model';
 import { Plugin, TextSelection } from '@milkdown/kit/prose/state';
 import { decorations, selectionAnchor, trackedSuggestions } from './annotations.js';
+import { tableNodeView, withTableWidths } from './tables.js';
 
 // A reference link ([text][ref], [text][], [ref]) becomes an ordinary link when parsed (remark-inline-links), and an
 // edited paragraph saved it back inline: its definition then lost its only use and the save was refused. The reference
@@ -337,6 +338,7 @@ export async function create(container, {
   const body = markdown.slice(frontMatter.length);
   const root = document.createElement('div');
   root.className = 'shaft-editor';
+  root.dataset.mode = mode;
   const content = document.createElement('div');
   let notify, draw;
   const pickThreads = event => {
@@ -356,6 +358,7 @@ export async function create(container, {
           dom.title = node.attrs.src;
           return { dom };
         },
+        table: tableNodeView(() => mode === 'edit'),
       },
     },
     view: view => {
@@ -399,7 +402,7 @@ export async function create(container, {
     ctx.set(defaultValueCtx, body);
     ctx.set(preserveSourceCtx, true);
     ctx.set(editorViewOptionsCtx, { editable: () => mode !== 'view', attributes: { 'aria-label': 'Document' } });
-  }).use(documentCommonmark).use(gfm).use(history).use(taskCheckboxPlugin).use(changes);
+  }).use(documentCommonmark).use(withTableWidths(gfm)).use(history).use(taskCheckboxPlugin).use(changes);
 
   const picker = modePicker ? document.createElement('select') : null;
   if (picker) {
@@ -490,6 +493,7 @@ export async function create(container, {
   function setMode(next) {
     if (!['view', 'edit', 'suggest'].includes(next) || mode === next) return;
     mode = next;
+    root.dataset.mode = mode;
     bar.hidden = mode === 'view';
     if (picker) picker.value = mode;
     drawnDoc = undefined;
