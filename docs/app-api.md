@@ -451,7 +451,7 @@ The current chat is the one the instance's own page shows (`web_chat.shown`): Ma
 | `version` | str | 16 hex: the revision of everything but the running reply's activity and answer (§4.3) |
 | `live` | str | 16 hex, or `""` with no reply running: the revision of that activity and answer |
 | `reply` | object or null | the reply running now (§4.6); null when none |
-| `chat` † | object or null | `{id, title, state, created, ended, cleared}` below; null when no chat is shown |
+| `chat` † | object or null | `{id, title, state, created, ended, cleared, forked}` below; null when no chat is shown |
 | `archived` † | bool | a past chat (`<cid>` of an ended chat): read-only, nothing in it acts on the current chat |
 | `earlier` † | int | turns left out of a topic or items left out of Main or a cleared chat (§4.1). 0 with `all=1` or a short chat |
 | `items` † | list | the conversation in time order (§4.4) |
@@ -475,6 +475,7 @@ The current chat is the one the instance's own page shows (`web_chat.shown`): Ma
 | `created` | timestamp | |
 | `ended` | timestamp or null | |
 | `cleared` | timestamp or null | its last clear (§7.4), null when never cleared |
+| `forked` | object or null | the source message of a fork (§7.7) as `{cid, title, key, by, text}`. `cid` is the source thread id or `"from"` for Main. `title` is the source's current title, or its title at fork time if the source is gone. `by` is `"operator"` or `"instance"`. `key` and `text` are saved at fork time. |
 
 With `chat` null (no Main yet), `items` holds only what the instance sent (as the HTML's empty chat does), and the
 app shows "Chat with <n>".
@@ -604,6 +605,8 @@ turn of it (key `b<file>`).
 | `read` | bool | false: waiting in its inbox; true: no longer in its inbox (check `cancelled` before showing "read") |
 | `cancelled` | timestamp or null | the operator cancelled this note before a run read it |
 | `cancellable` | bool | not cancelled, its inbox file still exists, and it is a composer note that did nothing when sent (not an answer to a quoted question, a comment's, a rating's or the supervisor's own); a running or paused cycle, or a reply, can still refuse cancellation |
+| `editable` | bool | the same rule as `cancellable`: its words can still change (`recycle`, §7.1.1), checked again under the run lock |
+| `edited` | str or null | when the operator last edited it |
 | `attachments` | list | `{name, bytes, image, text, url}` |
 | `comments` | list | `{id, doc}`: comments it carried |
 
@@ -655,14 +658,15 @@ or `watch_mids` if it combines queued Watch messages.
 
 ### 4.7 Queued messages
 
-`queued`, in order, each shown after the running reply ("queued — sent when this reply ends") with Cancel
-(`unqueue`, §7.1) unless archived:
+`queued`, in order, each shown after the running reply ("queued — sent when this reply ends") with Edit
+(`requeue`, §7.1) and Cancel (`unqueue`, §7.1) unless archived:
 
 | Field | Type | |
 |---|---|---|
 | `key` | str | `queue-<mid>` |
 | `mid` | str | |
 | `text` | str | as `user.text` |
+| `edited` | str or null | when the operator last edited it |
 | `attachments` | list | `{name, bytes}`: not stored yet, so no URL |
 
 ### 4.8 Pending feedback
@@ -1011,7 +1015,13 @@ All take JSON and answer `{"said": str}` unless said otherwise; a refused one an
 
 ### 7.1 `POST /app/v1/chat/<n>/unqueue`
 
-`{"mid": str, "cid"?: str}`: cancel a queued message in that open thread. Without `cid`, cancels the queued message in Main. `{"said": "queued message cancelled"}` (also when it had already gone).
+`{"mid": str, "cid"?: str}`: cancel a queued message in that open thread. Without `cid`, cancels the queued message in Main. `{"said": "queued message cancelled"}`, or `{"said": "already cancelled"}`. One that already went (the reply ended and it became the next turn) is refused, `409 refused` "already sent: <n> has it now, so it can't be cancelled".
+
+`POST /app/v1/chat/<n>/requeue` `{"mid": str, "text": str, "cid"?: str}`: edit a queued message's words; its files
+stay. Under the same locks the end of the reply takes to send the queue, so the edit either lands before it is sent or
+is refused: `409 refused` "already sent: <n> has it now, so it can't be edited" (also "no longer queued (cancelled)",
+and an empty message without files: "Cancel takes it back"). `{"said": "queued message edited"}` or
+`"queued message unchanged"`.
 
 ### 7.1.1 `POST /app/v1/chat/<n>/uncycle`
 
@@ -1020,6 +1030,12 @@ When both are present, `mid` selects the note. Returns `{"said": "next-cycle not
 `{"said": "already cancelled"}`. A running cycle or reply refuses cancellation with `409 refused`.
 A note whose inbox file is gone is also refused: "already read in a cycle: it can't be cancelled".
 The operator feeds keep the cancelled note; instance dialogue excludes it. Attachments remain stored.
+
+`POST /app/v1/chat/<n>/recycle` `{"mid"?: str, "file"?: str, "text": str}`: edit a Next-cycle note's words (its files
+stay), with uncycle's checks: the instance's run lock held, no cycle alive, its inbox file still there. The inbox file is
+rewritten (its header kept) and the log gets a row update (`edited`, folded into the note's row as `cancelled` is).
+`{"said": "next-cycle note edited"}`, `"next-cycle note unchanged"`, or `409 refused` with the reason ("already read
+in a cycle: it can't be edited", a running cycle or reply, a note that did something when sent).
 
 ### 7.2 `POST /app/v1/chat/<n>/stop`
 
@@ -1071,8 +1087,16 @@ Only that feed loses its watching mark. An unknown or foreign chat returns `404 
 
 ### 7.7 `POST /app/v1/chat/<n>/new`
 
-`{"title"?: str}`: create an open thread without ending other threads. Titles are stripped, joined onto one line,
-and limited to 80 characters. An omitted or blank title uses the first message once sent, or "New thread".
+`{"title"?: str, "fork"?: {"cid": str, "key": str}}` creates an open thread and leaves other threads open.
+Titles are stripped, joined onto one line, and limited to 80 characters. An omitted or blank title uses
+the first message once sent, or "New thread".
+
+To fork, send the source thread id or `"from"` for Main in `fork.cid` and the feed item key in `fork.key`.
+A fork with no title uses a short title from the first non-empty line of the source message.
+The new thread keeps up to 4,000 characters of the message and up to six preceding messages
+(600 characters each) for the instance's reply.
+The source item must be a `user`, `assistant`, `sent`, or `later` item with text. An unknown key or an item
+that cannot be forked returns `409 refused`. An unknown or foreign source thread returns `404 not_found`.
 
 Response 200: `{"chat": {"id": str, "title": str}, "said": "thread created"}`.
 An unknown instance answers `404 not_found`.
@@ -1431,8 +1455,9 @@ with no persistent storage and a rule list that blocks every load, loads it as a
 this server's address, never with the bearer), adds one script handler, `shaftSelection`, which takes only the
 selection report of the supervisor's script in the page (`{shaft: "selection", exact, prefix, suffix, rect}`, within a
 comment anchor's limits; `rect`, where the selection ends as `[x, y, w, h]` in the visible viewport's points, is
-optional and sent again after a scroll or a zoom) for Comment on the selection: a small Comment button under the
-selection on the Mac, the first item of the selection's own menu on iPhone and iPad. The document pop out's editor
+optional and sent again after a scroll or a zoom) for Comment on the selection: a small Comment button (with 🎙 beside it, which
+opens the comment already dictating) under the selection on the Mac, the first items (Comment, Dictate Comment) of the
+selection's own menu on iPhone and iPad. The document pop out's editor
 reports its selection the same way. It opens a link the page follows in the browser only after the
 operator confirms the address (a script can make a navigation look like a tap). A comment on the artifact (§10.6,
 `doc` `notes/artifacts/<slug>/`) has `anchor` null (the whole artifact) or that selection. A refresh

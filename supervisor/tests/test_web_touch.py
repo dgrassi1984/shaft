@@ -228,7 +228,7 @@ class CommentsTouchTest(unittest.TestCase):
         self.assertIn('/static/comments.js?v=@V@', shell)
 
     def test_comment_controls_are_above_the_phone_documents(self):
-        for selector in ('#quote-reply', '#comment-sel', '#comment-box'):
+        for selector in ('#quote-reply', '#comment-sel', '#comment-dictate', '#comment-box'):
             rule = re.search(re.escape(selector) + r" \{([^}]+)\}", CSS).group(1)
             self.assertGreater(int(re.search(r'z-index: (\d+)', rule).group(1)), 55)
 
@@ -240,7 +240,7 @@ class CommentsTouchTest(unittest.TestCase):
 
     def test_comment_targets_are_finger_sized(self):
         coarse = block('(pointer: coarse)')
-        for selector in ('#quote-reply', '#comment-sel', '#comment-box button', '#comment-box .comment-send'):
+        for selector in ('#quote-reply', '#comment-sel', '#comment-dictate', '#comment-box button', '#comment-box .comment-send'):
             self.assertRegex(coarse, re.escape(selector) + r'[^{}]*\{[^}]*min-width: 44px; min-height: 44px')
         self.assertIn('#comment-box textarea { font-size: 16px; }', coarse)
         self.assertRegex(block(PhoneLayoutTest.PHONE),

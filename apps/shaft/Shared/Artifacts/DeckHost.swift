@@ -225,6 +225,7 @@ final class DeckHost {
     var position: DeckPosition?
     var jump: DeckJump?
     var comment: CommentAnchor?
+    var commentDictates = false
     var thread: String?
     private(set) var mode: DeckMode = .edit
     private(set) var modeRevision = UUID()

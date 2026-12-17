@@ -130,6 +130,13 @@ struct DocumentDetailView: View {
     }
     #endif
 
+    /// A new comment on `anchor`, dictating at once when the selection's 🎙 asked for it.
+    private func compose(on anchor: CommentAnchor, dictate: Bool) {
+        var draft = CommentDraft(anchor: anchor)
+        draft.dictates = dictate
+        composing = draft
+    }
+
     /// The pop out's page: the editor in its mode.
     private func surface(_ doc: DocumentDetail, bridge: EditorBridge) -> some View {
         DocumentSurface(path: path, doc: doc, mode: $mode, archived: actions.archived, bridge: bridge,
@@ -138,7 +145,7 @@ struct DocumentDetailView: View {
                             mode = .view
                             editing = true
                         },
-                        comment: { composing = CommentDraft(anchor: $0) },
+                        comment: { compose(on: $0, dictate: $1) },
                         opened: opened, openDocument: actions.openDocument)
     }
 
@@ -156,7 +163,7 @@ struct DocumentDetailView: View {
                         }
                         suggestionSummary(doc, proxy: proxy)
                         DocumentMarkdown(doc: doc, actions: actions,
-                                         comment: actions.archived ? nil : { composing = CommentDraft(anchor: $0) },
+                                         comment: actions.archived ? nil : { compose(on: $0, dictate: $1) },
                                          opens: opened, reveal: revealing, instance: docs.instance)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         if !showsSidebar { threads(doc) }
@@ -280,9 +287,7 @@ struct DocumentDetailView: View {
         }
         .sheet(isPresented: $selecting) {
             if doc != nil {
-                DocumentSelectSheet(text: rendered, actions: actions) { anchor in
-                    composing = CommentDraft(anchor: anchor)
-                }
+                DocumentSelectSheet(text: rendered, actions: actions) { compose(on: $0, dictate: $1) }
             }
         }
         .sheet(item: $composing) { draft in
@@ -691,7 +696,7 @@ struct DocumentEditor: View {
 struct DocumentSelectSheet: View {
     let text: String
     let actions: DocumentActions
-    var comment: (CommentAnchor) -> Void
+    var comment: (CommentAnchor, Bool) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var selection = NSRange(location: 0, length: 0)
 
@@ -737,13 +742,13 @@ struct DocumentSelectSheet: View {
         return { selected in reply(selected) }
     }
 
-    private var commentOnRange: ((String, NSRange) -> Void)? {
+    private var commentOnRange: ((String, NSRange, Bool) -> Void)? {
         guard !actions.archived else { return nil }
-        return { _, range in commentOn(range) }
+        return { _, range, dictate in commentOn(range, dictate: dictate) }
     }
 
     private var commentButton: some View {
-        Button { commentOn(selection) } label: { Image(systemName: "text.bubble") }
+        Button { commentOn(selection, dictate: false) } label: { Image(systemName: "text.bubble") }
             .disabled(selection.length == 0)
             .accessibilityLabel("Comment on the selection")
     }
@@ -758,10 +763,10 @@ struct DocumentSelectSheet: View {
         actions.reply(selected)
     }
 
-    private func commentOn(_ range: NSRange) {
+    private func commentOn(_ range: NSRange, dictate: Bool) {
         guard let anchor = Anchoring.anchor(in: text, range: range) else { return }
         dismiss()
-        comment(anchor)
+        comment(anchor, dictate)
     }
 }
 

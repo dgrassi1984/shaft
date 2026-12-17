@@ -135,12 +135,17 @@ def to_json(model: dict) -> dict:
             it["answer"]["ts"] = stamp(it["answer"]["ts"])
         if it.get("cancelled"):             # a next-cycle note taken back: a time like any other (§1.6)
             it["cancelled"] = stamp(it["cancelled"])
+        if it.get("edited"):                # a next-cycle note's last edit
+            it["edited"] = stamp(it["edited"])
         for a in it.get("attachments", []):
             a["url"] = file_url(a.pop("path"))
         if (r := it.get("rating")) and r["sent"]:
             r["sent"]["ts"] = stamp(r["sent"]["ts"])
     for p in out["pending_feedback"]:
         p["reply_ts"] = stamp(p["reply_ts"])
+    for t in out.get("queued", []):
+        if t.get("edited"):                 # a queued message's last edit
+            t["edited"] = stamp(t["edited"])
     return out
 
 
@@ -989,7 +994,17 @@ def _action(req: Request, n: str, act: str) -> Response:
     data = _body(req)
     try:
         if act == "new":
-            chat = web_chat.new_thread(n, _login(req), title=_str(data, "title", ""))
+            title = _str(data, "title", "")
+            if "fork" in data:
+                fork = data["fork"]
+                if not isinstance(fork, dict):
+                    raise Refusal(400, "bad_request", "fork must be an object with cid and key.")
+                cid, key = _str(fork, "cid"), _str(fork, "key")
+                if cid != web_chat.FROM and web_chat.is_from(_chat_of(n, cid)):
+                    cid = web_chat.FROM
+                chat = web_chat.fork_thread(n, _login(req), cid, key, title=title)
+            else:
+                chat = web_chat.new_thread(n, _login(req), title=title)
             return _said("thread created", chat={"id": chat["id"], "title": web_chat.title(chat)})
         if act == "cowork":   # the Mac's Co-work mode: today's thread, made on the day's first request
             chat = web_chat.cowork_thread(n, _login(req))
@@ -1001,6 +1016,14 @@ def _action(req: Request, n: str, act: str) -> Response:
             if cid:
                 _chat_of(n, cid)
             return _said(web_chat.unqueue(n, _str(data, "mid"), cid=cid))
+        if act == "requeue":    # edit a message queued for after the reply (docs/app-api.md)
+            cid = _str(data, "cid", "")
+            if cid:
+                _chat_of(n, cid)
+            return _said(web_chat.requeue(n, _str(data, "mid"), _str(data, "text", ""), cid=cid))
+        if act == "recycle":    # edit a next-cycle note no run has read
+            return _said(web_chat.recycle(n, _login(req), _str(data, "text", ""), mid=_str(data, "mid", ""),
+                                          file=_str(data, "file", "")))
         if act in ("seen", "away"):
             cid = _str(data, "cid", "") or None
             if cid and cid != "from":
@@ -3419,7 +3442,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/chat/{N}/stream", {"GET": _stream}),
     (rf"/chat/{N}/voice/warm", {"POST": _voice_warm}),
     (r"/speech", {"POST": _speech}),
-    (rf"/chat/{N}/(?P<act>new|cowork|rename|unqueue|uncycle|stop|end|clear|seen|away)", {"POST": _action}),
+    (rf"/chat/{N}/(?P<act>new|cowork|rename|unqueue|requeue|uncycle|recycle|stop|end|clear|seen|away)", {"POST": _action}),
     (rf"/chat/{N}/{CID}", {"GET": _feed}),
     (rf"/chats/{N}", {"GET": _chats}),
     (rf"/threads/{N}", {"GET": _threads}),

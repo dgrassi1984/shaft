@@ -246,9 +246,14 @@ public final class APIClient: Sendable {
         try await get("/app/v1/notes/\(instance)")
     }
 
-    /// A new open thread (§7.7); it ends no other. A nil or blank title takes the first message's line once sent.
-    public func newThread(_ instance: String, title: String? = nil) async throws -> NewThreadResponse {
-        try await post("/app/v1/chat/\(instance)/new", json: title.map { ["title": $0] } ?? [:])
+    /// A new open thread (§7.7), optionally starting from a feed message.
+    public func newThread(_ instance: String, title: String? = nil,
+                          fork: ThreadFork? = nil) async throws -> NewThreadResponse {
+        struct Body: Encodable {
+            let title: String?
+            let fork: ThreadFork?
+        }
+        return try await post("/app/v1/chat/\(instance)/new", json: Body(title: title, fork: fork))
     }
 
     /// Rename an open thread (§7.8).
@@ -327,12 +332,25 @@ public final class APIClient: Sendable {
         return try await post("/app/v1/chat/\(instance)/unqueue", json: body)
     }
 
+    public func requeue(_ instance: String, mid: String, text: String, cid: String? = nil) async throws -> SaidResponse {
+        var body = ["mid": mid, "text": text]
+        if let cid { body["cid"] = cid }
+        return try await post("/app/v1/chat/\(instance)/requeue", json: body)
+    }
+
     /// Cancel a next-cycle note by its message id, or its file on older notes.
     public func uncycle(_ instance: String, mid: String? = nil, file: String? = nil) async throws -> SaidResponse {
         var body: [String: String] = [:]
         if let mid { body["mid"] = mid }
         else if let file { body["file"] = file }
         return try await post("/app/v1/chat/\(instance)/uncycle", json: body)
+    }
+
+    public func recycle(_ instance: String, mid: String?, file: String, text: String) async throws -> SaidResponse {
+        var body = ["text": text]
+        if let mid { body["mid"] = mid }
+        else { body["file"] = file }
+        return try await post("/app/v1/chat/\(instance)/recycle", json: body)
     }
 
     public func stop(_ instance: String, cid: String) async throws -> SaidResponse {

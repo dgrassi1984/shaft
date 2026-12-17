@@ -148,27 +148,44 @@ struct SaidLines: View {
     }
 }
 
-/// A message queued for after the reply (§4.7), with Cancel.
+/// A message queued for after the reply (§4.7).
 struct QueuedRow: View {
     let message: QueuedMessage
     let archived: Bool
     @Environment(ChatScreenModel.self) private var screen
+    @State private var editing = false
+
+    private var showsEditor: Bool { editing && !archived }
 
     var body: some View {
         ChipColumn {
             VStack(alignment: .trailing, spacing: Design.Space.s4) {
                 VStack(alignment: .leading, spacing: Design.Space.inTurn) {
-                    if !message.text.isEmpty { OperatorTextView(text: message.text) }
+                    if showsEditor {
+                        WaitingMessageEditor(text: message.text, hasAttachments: !message.attachments.isEmpty) {
+                            await screen.chat.requeue(message.mid, $0)
+                        } dismiss: {
+                            editing = false
+                        }
+                    } else if !message.text.isEmpty {
+                        OperatorTextView(text: message.text)
+                    }
                     ForEach(Array(message.attachments.enumerated()), id: \.offset) { _, file in
                         FileChip(name: file.name, bytes: file.bytes)
                     }
                 }
                 .waitingChip()
                 HStack(spacing: Design.Space.s12) {
-                    Label("queued — sent when this reply ends", systemImage: "clock")
+                    Label(message.edited == nil ? "queued — sent when this reply ends" :
+                            "queued — sent when this reply ends · edited", systemImage: "clock")
                         .font(Design.Text.metadata)
                         .foregroundStyle(Color.textSecondary)
-                    if !archived {
+                    if !archived && !showsEditor {
+                        Button { editing = true } label: {
+                            Text("Edit").font(Design.Text.pill).foregroundStyle(Color.brand).quietHitArea()
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Edit the queued message")
                         Button { Task { await screen.chat.unqueue(message.mid) } } label: {
                             Text("Cancel").font(Design.Text.pill).foregroundStyle(Color.brand).quietHitArea()
                         }
@@ -176,6 +193,68 @@ struct QueuedRow: View {
                         .accessibilityLabel("Cancel the queued message")
                     }
                 }
+            }
+        }
+        .onChange(of: archived) { if archived { editing = false } }
+    }
+}
+
+struct WaitingMessageEditor: View {
+    let hasAttachments: Bool
+    let save: @MainActor (String) async -> Bool
+    let dismiss: @MainActor () -> Void
+    @State private var text: String
+    @State private var saving = false
+    @FocusState private var focused: Bool
+
+    init(text: String, hasAttachments: Bool, save: @escaping @MainActor (String) async -> Bool,
+         dismiss: @escaping @MainActor () -> Void) {
+        _text = State(initialValue: text)
+        self.hasAttachments = hasAttachments
+        self.save = save
+        self.dismiss = dismiss
+    }
+
+    private var canSave: Bool {
+        !saving && (hasAttachments || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: Design.Space.s4) {
+            TextField("Message text", text: $text, axis: .vertical)
+                .textFieldStyle(.plain)
+                .lineLimit(2...8)
+                .focused($focused)
+                .disabled(saving)
+            HStack(spacing: Design.Space.s12) {
+                Button(action: dismiss) { Text("Discard").quietHitArea() }
+                    .disabled(saving)
+                    #if os(macOS)
+                    .keyboardShortcut(focused ? .cancelAction : nil)
+                    #endif
+                Button(action: submit) { Text("Save").quietHitArea() }
+                    .disabled(!canSave)
+                    #if os(macOS)
+                    .keyboardShortcut(focused ? KeyboardShortcut(.return, modifiers: .command) : nil)
+                    #endif
+            }
+            .font(Design.Text.pill)
+            .foregroundStyle(Color.brand)
+            .buttonStyle(.plain)
+        }
+        .onAppear { focused = true }
+    }
+
+    private func submit() {
+        guard canSave else { return }
+        saving = true
+        let draft = text
+        Task {
+            if await save(draft) {
+                dismiss()
+            } else {
+                saving = false
+                focused = true
             }
         }
     }

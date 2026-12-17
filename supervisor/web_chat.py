@@ -687,6 +687,9 @@ def message_item(name: str, m: dict, ratings: dict, pending: set[str] = frozense
                 "cancelled": m.get("cancelled") or None,
                 # still in its inbox (history's `read`: no run has moved it out); uncycle checks again, under the run lock
                 "cancellable": not m.get("cancelled") and not m.get("read") and takes_back(m),
+                # the same rule: words a run has not read yet can still change (recycle checks again, as uncycle)
+                "editable": not m.get("cancelled") and not m.get("read") and takes_back(m),
+                "edited": m.get("edited") or None,
                 "comments": [{"id": c["id"], "doc": c["doc"]} for c in m.get("comments") or []]}
     from . import questions
     answer = questions.answers().get(m["file"], {}).get("answer")
@@ -788,6 +791,15 @@ def in_time(own: list, others: list, at) -> list:
     return out + others[j:]
 
 
+def _forked(chat: dict) -> dict | None:
+    if not (fork := chat.get("forked_from")):
+        return None
+    source = load(fork["cid"])
+    return {"cid": FROM if is_from(source) else fork["cid"],
+            "title": title(source) if source else fork["title"],
+            **{field: fork[field] for field in ("key", "by", "text")}}
+
+
 def build(name: str, chat: dict | None, sent: list[dict], archived: bool = False, whole: bool = False) -> dict:
     """What a chat shows (docs/app-api.md §4.2, before app_api.to_json stamps its times and turns each file's `path`
     into a URL): its turns, its talk messages (`sent`: sent_during), the reply running now, what is queued, the
@@ -811,9 +823,10 @@ def build(name: str, chat: dict | None, sent: list[dict], archived: bool = False
     model = {"instance": name, "partial": False, "version": "", "live": "", "reply": reply,
              "chat": {"id": chat["id"], "title": title(chat), "state": chat["state"], "created": chat.get("created", ""),
                       "ended": chat.get("ended") or None,
-                      "cleared": (chat.get("clears") or [{}])[-1].get("at")} if chat else None,
+                      "cleared": (chat.get("clears") or [{}])[-1].get("at"), "forked": _forked(chat)} if chat else None,
              "archived": archived, "earlier": 0, "items": items, "cards": pinned,
              "queued": [{"key": f"queue-{t['mid']}", "mid": t["mid"], "text": t.get("shown", ""),
+                         "edited": t.get("edited") or None,
                          **({"looking": t["looking"]} if t.get("looking") else {}),
                          "attachments": [{"name": a["name"], "bytes": a.get("bytes", 0)} for a in t.get("attachments", [])]}
                         for t in (chat or {}).get("queued", [])],
@@ -913,6 +926,54 @@ def new_thread(name: str, login: str, title: str = "") -> dict:
     return _new_thread(name, login, title)
 
 
+def _fork_message(item: dict) -> tuple[str, str] | None:
+    kind = item["type"]
+    if kind not in ("user", "assistant", "sent", "later"):
+        return None
+    text = item.get("content" if kind == "assistant" else "text")
+    if isinstance(text, str) and text.strip():
+        return ("operator" if kind in ("user", "later") else "instance", text)
+    return None
+
+
+def _fork_title(text: str) -> str:
+    line = next((line.strip() for line in text.splitlines() if line.strip()), "")
+    line = _title(re.sub(r"^(?:[>#]\s*|(?:[-*]|\d+\.)(?:\s+|$))+", "", line))
+    if len(line) > 60:
+        prefix = line[:59]
+        if line[59] != " ":
+            prefix = prefix.rpartition(" ")[0] or prefix
+        line = prefix + "…"
+    return line
+
+
+def fork_thread(name: str, login: str, source_cid: str, key: str, title: str = "") -> dict:
+    """Start an open thread with a snapshot of a feed message and the messages just before it."""
+    model = from_feed(name, whole=True) if source_cid == FROM else feed(name, source_cid, whole=True)
+    if model is None:
+        raise Refused("The source conversation could not be found.")
+    items = model["items"]
+    index = next((i for i, item in enumerate(items) if item["key"] == key), None)
+    if index is None:
+        raise Refused("The message could not be found in the source conversation.")
+    item = items[index]
+    if not (message := _fork_message(item)):
+        raise Refused("Choose a message with text to start a thread from.")
+    by, text = message
+    context = []
+    for earlier in reversed(items[:index]):
+        if previous := _fork_message(earlier):
+            context.append({"by": previous[0], "text": previous[1][:600]})
+            if len(context) == 6:
+                break
+    source = model["chat"]
+    if source is None:  # Main can already have messages from cycles before its first conversation turn.
+        source = from_chat(name, login, create=True)
+    fork = {"cid": source["id"], "title": source["title"], "key": key, "ts": item["ts"],
+            "by": by, "text": text[:4000], "context": context[::-1]}
+    return _new_thread(name, login, title.strip() or _fork_title(text), extra={"forked_from": fork})
+
+
 def artifact_thread(name: str, login: str, slug: str) -> dict:
     """The artifact's own thread: its open one, else a new one named after it (Refused once the artifact is gone).
     Every sent comment on the artifact goes there (send_comment, send_comment_background)."""
@@ -1009,6 +1070,19 @@ def _opened_note(chat: dict) -> str:
     where = "your main conversation" if is_from(source) else f"the thread «{title(source)}»"
     return (f"You opened this thread at {chat['created'][:16].replace('T', ' ')} from {where}: "
             f"read_thread(id='{source['id']}') reads what was said there.")
+
+
+def _forked_note(chat: dict) -> str:
+    if not (fork := chat.get("forked_from")):
+        return ""
+    note = (f"The operator started this thread from a message in «{fork['title']}» "
+            f"(read_thread(id='{fork['cid']}') reads the source conversation).")
+    if fork["context"]:
+        note += "\nJust before it:\n" + "\n".join(f"{m['by']}: {m['text']}" for m in fork["context"])
+    by = "you" if fork["by"] == "instance" else "him"
+    at = fork["ts"][:16].replace("T", " ")
+    return (f"{note}\nThe message he started it from, written by {by} at {at}:\n"
+            f"{fork['text']}\nPick up from that message here.")
 
 
 def _adopt_edits(name: str, chat: dict) -> None:
@@ -1130,6 +1204,10 @@ def _flush_queue(chat: dict) -> bool:
         turn["watch_mids"] = mids
     if len(queued) > 1 and (sent := [t["mid"] for t in queued if t.get("mid")]):
         turn["mids"] = sent                        # each message it combines: a client finds its own (Co-work's queue)
+    elif queued[0].get("mid") and queued[0]["mid"] not in turn.get("watch_mids", []):
+        turn["mid"] = queued[0]["mid"]             # so a late Edit or Cancel of it is told it went (_sent_in)
+    if any(t.get("edited") for t in queued):
+        turn["edited"] = max(t["edited"] for t in queued if t.get("edited"))
     if queued[-1].get("via") == "voice":           # the reply is heard as the latest message was said
         turn["via"] = "voice"
     _take_feedback(chat, turn)
@@ -1284,6 +1362,8 @@ def _api_messages(chat: dict) -> list[dict]:
         prefix += [{"role": "system", "content": CLEARED_NOTE.format(at=clears[-1]["at"][:16].replace("T", " "))}]
     if opened := _opened_note(chat):
         prefix += [{"role": "system", "content": opened}]
+    if forked := _forked_note(chat):
+        prefix += [{"role": "system", "content": forked}]
     if slug := chat.get("artifact"):
         prefix += [{"role": "system", "content":
                     f"This thread is dedicated to the artifact notes/artifacts/{slug}/ («{title(chat)}»). "
@@ -2271,13 +2351,156 @@ def uncycle(name: str, login: str, mid: str = "", file: str = "") -> str:
     return "next-cycle note cancelled"
 
 
+def _replace_inbox(root: Path, file: str, text: str, name: str) -> None:
+    """inbox/<file> replaced whole by `text`: written to a hidden sibling (not a .md the instance reads) and renamed
+    over it through the folder's descriptor, never following a link."""
+    from .core import safe_write, set_aside, unlink_beneath
+    tmp = f".{file}.edit"
+    try:
+        safe_write(root, f"inbox/{tmp}", text)
+        set_aside(root, f"inbox/{tmp}", file)
+    except (OSError, UnsafePath) as e:
+        unlink_beneath(root, f"inbox/{tmp}")
+        raise Refused(f"could not rewrite it in {name}'s inbox: {e}") from None
+
+
+def recycle(name: str, login: str, text: str, mid: str = "", file: str = "") -> str:
+    """Edit a next-cycle note no run has read: its inbox file gets the new words (its header and files kept) and its
+    logged row is updated. Under the same checks as uncycle — the instance's run lock held (no cycle or reply can read
+    its inbox meanwhile), no cycle alive (a paused one read its inbox when it started), the file still in the inbox —
+    so the instance reads either the new words or, refused, the old ones it already had; never half of each."""
+    from . import messages, runner
+    from .core import instance_root, safe_read
+    if file and (Path(file).name != file or file in (".", "..")):
+        raise Refused("invalid inbox file")
+    with _inst_lock(name):
+        try:
+            with runner.run_lock(name, wait=False):
+                row = next((m for m in messages.history() if m.get("from") == "operator" and m.get("to") == name
+                            and m.get("via") == messages.BACKGROUND
+                            and ((mid and m.get("mid") == mid) if mid else (file and m.get("file") == file))), None)
+                if not row:
+                    raise Refused("next-cycle note not found")
+                if row.get("cancelled"):
+                    raise Refused("this note was cancelled")
+                if not takes_back(row):
+                    raise Refused("this note did something when it was sent (an answer, a comment, a rating or a "
+                                  "decision): it can't be edited")
+                new = _edited_text(text, row.get("attachments"))
+                shown = row.get("shown", row["text"])
+                if _cycle_alive(name):
+                    raise Refused(f"a cycle of {name} is running (paused for a reply) and has read it: it can't be "
+                                  "edited now")
+                file = row["file"]
+                if Path(file).name != file or file in (".", ".."):
+                    raise Refused("invalid inbox file")
+                root = instance_root(name)
+                try:
+                    old = safe_read(root, f"inbox/{file}")
+                except (OSError, UnsafePath, ValueError):   # gone (read in a cycle), or not its plain file
+                    raise Refused("already read in a cycle: it can't be edited") from None
+                head, sep, body = old.partition("\n\n")
+                content = _rebody(row["text"], shown, new) if sep and body.strip() == row["text"].strip() else None
+                if content is None:
+                    raise Refused("this note can't be edited: cancel it and write it again")
+                if new == shown:                       # checked once it is known unread: never "unchanged" after
+                    return "next-cycle note unchanged"
+                # Atomic: the new file is written beside it and renamed over it, so a failed write leaves the old
+                # note whole; and the log row follows, or the old note is put back (Codex review).
+                _replace_inbox(root, file, f"{head}\n\n{content.strip()}\n", name)
+                try:
+                    messages.edit(name, file, content, new)
+                except OSError as e:
+                    _replace_inbox(root, file, old, name)
+                    raise Refused(f"could not record the edit, so the note stays as it was: {e}") from None
+        except runner.Busy:
+            raise Refused(f"a cycle or reply of {name} is running and may have read it: it can't be edited now") from None
+    log(f"web: {login or 'operator'} edited {name}'s next-cycle note ({file})")
+    return "next-cycle note edited"
+
+
+ATTACHED_MARK = "[The operator attached, saved in my folder:]"
+
+
+def _rebody(body: str, shown: str, text: str) -> str | None:
+    """`body` with the operator's own words (`shown`) replaced by `text`: what an edit of a message still waiting sends.
+    A waiting message's body is [what the operator was looking at]\\n\\n + his words + \\n\\n + the attachments' lines
+    (_send's queued turn, background()'s note); the parts around his words are kept as they are. None when the body
+    is not of that shape (an older message, or words it cannot place for sure): such a message is not edited."""
+    for k in range(len(body) - len(shown) + 1):     # the first place that fits: his words come before the files'
+        # lines, which repeat them only if he typed the lines themselves (Codex review)
+        if not body.startswith(shown, k) or (k and not body[:k].endswith("\n\n")):
+            continue
+        rest = body[k + len(shown):].lstrip("\n")
+        if rest and not rest.startswith(ATTACHED_MARK) or (not shown and not rest):
+            continue
+        return body[:k] + "\n\n".join(x for x in (text, rest) if x)
+    return None
+
+
+def _edited_text(text: str, attachments: list | None) -> str:
+    text = text.replace("\r\n", "\n").strip()
+    if not text and not attachments:
+        raise Refused("an empty message is not sent: Cancel takes it back")
+    if len(text) > MAX_TEXT:
+        raise Refused(f"a message is at most {MAX_TEXT} characters ({len(text)})")
+    return text
+
+
+def _sent_in(chat: dict, mid: str) -> bool:
+    """A queued message with this id has gone: the reply ended and it became (part of) a turn."""
+    return bool(mid) and any(mid in _turn_mids(t) or mid in (t.get("mids") or []) for t in chat.get("turns", []))
+
+
+def _queued_of(name: str, mid: str, cid: str) -> tuple[dict | None, dict | None]:
+    """(chat, its queued turn with `mid`) under the chat's lock, which the caller holds; the turn None once gone."""
+    chat = target(name, cid, writing=False)
+    if not chat:
+        return None, None
+    chat = load(chat["id"])
+    return chat, next((t for t in chat.get("queued", []) if t.get("mid") == mid), None)
+
+
+def requeue(name: str, mid: str, text: str, cid: str = "") -> str:
+    """Edit a message queued for after the reply: its words change, its files stay. Under the instance's and the chat's
+    locks, which the end of the reply (_flush_queue) takes too: either the edit lands before the queue is sent, or it is
+    refused saying the message went — never an edit the instance does not get."""
+    if not mid:
+        raise Refused("no message named")
+    with _inst_lock(name):
+        chat = target(name, cid, writing=False)
+        if not chat:
+            raise Refused("queued message not found")
+        with _lock(chat["id"]):
+            chat, turn = _queued_of(name, mid, chat["id"])
+            if turn is None:
+                if _sent_in(chat, mid):
+                    raise Refused(f"already sent: {name} has it now, so it can't be edited")
+                raise Refused("this message is no longer queued (cancelled)")
+            new = _edited_text(text, turn.get("attachments"))
+            if new == turn.get("shown", ""):
+                return "queued message unchanged"
+            content = _rebody(turn["content"], turn.get("shown", ""), new)
+            if content is None:
+                raise Refused("this queued message can't be edited: cancel it and write it again")
+            turn.update(content=content, shown=new, edited=_now())
+            save(chat)
+    log(f"web: the operator edited a message queued for {name} ({mid})")
+    return "queued message edited"
+
+
 def unqueue(name: str, mid: str, cid: str = "") -> str:
+    """Cancel a message queued for after the reply. Refused, saying so, when it has gone already (the reply ended)."""
     with _inst_lock(name):
         chat = target(name, cid, writing=False)
         if chat:
             with _lock(chat["id"]):
-                chat = load(chat["id"])
-                chat["queued"] = [t for t in chat.get("queued", []) if t.get("mid") != mid]
+                chat, turn = _queued_of(name, mid, chat["id"])
+                if turn is None:
+                    if _sent_in(chat, mid):
+                        raise Refused(f"already sent: {name} has it now, so it can't be cancelled")
+                    return "already cancelled"
+                chat["queued"] = [t for t in chat["queued"] if t.get("mid") != mid]
                 save(chat)
     return "queued message cancelled"
 

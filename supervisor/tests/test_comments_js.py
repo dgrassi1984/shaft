@@ -17,14 +17,17 @@ class CommentsJsTest(unittest.TestCase):
 const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
 const storage = new Map(), requests = [], toasts = [];
 let fail = false, message = "sent to wisp";
-function page() {
-  const handlers = {}, elements = {};
+function page(opts = {}) {
+  const handlers = {}, elements = {}, frames = [];
   let selection = { removeAllRanges() {} };
   function node() {
-    return { dataset: {}, style: {}, value: "", checked: true, textContent: "", isConnected: true,
+    return { dataset: {}, style: {}, attrs: {}, value: "", checked: true, textContent: "", isConnected: true,
+      offsetWidth: 0, offsetHeight: 0,
       handlers: {}, addEventListener(k, fn) { this.handlers[k] = fn; },
-      setAttribute() {}, focus() {}, remove() { this.isConnected = false; delete elements[this.id]; },
-      querySelector(q) { return this.children[q]; },
+      setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k]; },
+      click() { this.clicked = (this.clicked || 0) + 1; this.handlers.click?.(); },
+      focus() {}, remove() { this.isConnected = false; delete elements[this.id]; },
+      querySelector(q) { return this.children?.[q] || null; },
       set innerHTML(html) {
         this.children = {};
         for (const q of ["textarea", ".comment-quote", ".comment-result", "button[type=submit]",
@@ -47,30 +50,48 @@ function page() {
     body: { appendChild(n) { elements[n.id] = n; } }, createElement: node,
     getElementById: id => id === "docs" ? panel : elements[id],
     addEventListener(k, fn) { (handlers[k] ||= []).push(fn); } };
+  const win = { innerWidth: opts.innerWidth ?? 800, innerHeight: opts.innerHeight ?? 600,
+    addEventListener() {}, getSelection: () => selection,
+    shaftWeb: { csrf: () => "token", textOf: s => s.replace(/<[^>]*>/g, ""),
+      toast: s => toasts.push(s), refreshDocs() {},
+      refreshDictation: opts.onRefreshDictation ? () => opts.onRefreshDictation(elements["comment-box"], node) : undefined,
+      pairAgain: () => false } };
+  if (opts.speech) win[opts.speech] = class {};
   const context = { document, URL, URLSearchParams, Uint8Array, AbortController, setTimeout, clearTimeout,
     crypto: require("node:crypto").webcrypto, location: { href: "https://shaft.test/i/wisp/chat" },
     localStorage: { getItem: k => storage.get(k) || null, setItem: (k,v) => storage.set(k,v),
       removeItem: k => storage.delete(k) },
-    MutationObserver: class { observe() {} }, requestAnimationFrame() {},
-    window: { addEventListener() {}, getSelection: () => selection,
-      shaftWeb: { csrf: () => "token", textOf: s => s.replace(/<[^>]*>/g, ""),
-        toast: s => toasts.push(s), refreshDocs() {}, pairAgain: () => false } },
+    MutationObserver: class { observe() {} },
+    requestAnimationFrame(fn) { frames.push(fn); },
+    window: win,
     async fetch(url, options) {
       requests.push({ url, body: options.body });
       if (fail) throw Error("lost response");
       return { ok: true, status: 200, headers: { get: () => null }, text: async () => `<p>${message}</p>` };
     } };
   vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), context);
-  return { view, panel, comments: context.window.shaftComments,
-    select(start) {
-      const leaf = { nodeType: 3, data: "quote and quote", length: 15 };
-      const md = { nodeType: 1, tagName: "DIV", childNodes: [leaf], contains: () => true,
-        closest: () => view };
-      leaf.parentNode = md;
-      leaf.parentElement = { closest: () => md };
-      selection = { isCollapsed: false, rangeCount: 1, removeAllRanges() {},
-        getRangeAt: () => ({ startContainer: leaf, endContainer: leaf, startOffset: start, endOffset: start + 5 }) };
-      elements["comment-sel"].handlers.click();
+  function setSelection(start, rect = { left: 100, top: 200, bottom: 220 }) {
+    if (start === null) {
+      selection = { isCollapsed: true, rangeCount: 0, removeAllRanges() {} };
+      return;
+    }
+    const leaf = { nodeType: 3, data: "quote and quote", length: 15 };
+    const md = { nodeType: 1, tagName: "DIV", childNodes: [leaf], contains: () => true,
+      closest: () => view };
+    leaf.parentNode = md;
+    leaf.parentElement = { closest: () => md };
+    selection = { isCollapsed: false, rangeCount: 1,
+      removeAllRanges() { selection = { isCollapsed: true, rangeCount: 0, removeAllRanges() {} }; },
+      getRangeAt: () => ({ startContainer: leaf, endContainer: leaf, startOffset: start, endOffset: start + 5,
+        getBoundingClientRect: () => rect }) };
+  }
+  return { view, panel, elements, node, comments: context.window.shaftComments, setSelection,
+    flushFrames() { while (frames.length) frames.shift()(); },
+    fireSelectionChange() { for (const fn of handlers.selectionchange || []) fn(); },
+    select(start, id = "comment-sel", type = "click") {
+      setSelection(start);
+      const ev = { preventDefault() { this.defaultPrevented = true; } };
+      elements[id].handlers[type](ev);
       return elements["comment-box"];
     },
     open(kind = "doc", id = "c1") {
@@ -98,6 +119,88 @@ const submit = f => f.handlers.submit({ preventDefault() {} });
         result = subprocess.run([NODE, "-e", script, str(COMMENTS_JS)], text=True,
                                 capture_output=True, timeout=NODE_TIMEOUT_S)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_selection_dictate_button_presence_placement_and_activation(self):
+        """#comment-dictate appears only with SpeechRecognition, sits between #comment-sel and #quote-reply without
+        overlap, and opens a new comment box on the selection then activates its dictation mic."""
+        self.run_composer(r"""
+// Absent without SpeechRecognition.
+const plain = page();
+assert.equal(plain.elements["comment-dictate"], undefined);
+
+for (const speech of ["SpeechRecognition", "webkitSpeechRecognition"]) {
+  let refreshes = 0;
+  const p = page({ speech, innerWidth: 320, innerHeight: 500, onRefreshDictation(form, makeNode) {
+    refreshes++;
+    if (form && !form.children["button.dictate"]) {
+      const mic = makeNode();
+      mic.hidden = false;
+      form.children["button.dictate"] = mic;
+    }
+  } });
+  const sel = p.elements["comment-sel"], dic = p.elements["comment-dictate"];
+  assert.ok(dic, speech);
+  assert.equal(dic.textContent, "🎙");
+  assert.equal(dic.attrs["aria-label"], "Dictate a comment");
+  assert.equal(dic.title, "Comment on the selection by dictating");
+  assert.equal(dic.hidden, true);
+
+  // Side-by-side placement with #quote-reply and right-edge clamping (no overlap).
+  sel.offsetWidth = 90; sel.offsetHeight = 30;
+  dic.offsetWidth = 34; dic.offsetHeight = 30;
+  const reply = Object.assign(p.node(), { id: "quote-reply", hidden: false, offsetWidth: 70, offsetHeight: 30 });
+  p.elements["quote-reply"] = reply;
+  p.setSelection(0, { left: 260, top: 200, bottom: 220 });
+  p.fireSelectionChange(); p.flushFrames();
+  assert.equal(sel.hidden, false);
+  assert.equal(dic.hidden, false);
+  // Total width = 90 + 6 + 34 + 6 + 70 = 206; clamped left = 320 - 206 - 8 = 106.
+  assert.equal(sel.style.left, "106px");
+  assert.equal(dic.style.left, "202px");
+  assert.equal(reply.style.left, "242px");
+  assert.equal(sel.style.top, "226px");
+  assert.equal(dic.style.top, "226px");
+  assert.equal(reply.style.top, "226px");
+
+  // Collapsing the selection hides both buttons.
+  p.setSelection(null);
+  p.fireSelectionChange(); p.flushFrames();
+  assert.equal(sel.hidden, true);
+  assert.equal(dic.hidden, true);
+
+  // Clicking #comment-dictate (via mousedown/touchend/click) opens #comment-box and clicks its mic once.
+  for (const evType of ["mousedown", "touchend", "click"]) {
+    const f = p.select(0, "comment-dictate", evType);
+    assert.ok(f, evType);
+    assert.equal(f.querySelector(".comment-quote").textContent, "quote");
+    assert.equal(sel.hidden, true);
+    assert.equal(dic.hidden, true);
+    assert.equal(f.querySelector("button.dictate").clicked, 1, evType);
+    // Plain Comment click must NOT trigger dictation.
+    const plainBox = p.select(0, "comment-sel", "click");
+    assert.equal(plainBox.querySelector("button.dictate"), null);
+  }
+  assert.ok(refreshes >= 3);
+}
+
+// Async fallback: if button.dictate arrives before the next animation frame without refreshDictation, it still starts.
+const asyncPage = page({ speech: "SpeechRecognition" });
+const f = asyncPage.select(0, "comment-dictate", "mousedown");
+const mic = asyncPage.node(); mic.hidden = false;
+f.children["button.dictate"] = mic;
+assert.equal(mic.clicked, undefined);
+asyncPage.flushFrames();
+assert.equal(mic.clicked, 1);
+
+// If the box is closed before the frame fires, the fallback does not click the removed box's mic.
+const closedPage = page({ speech: "SpeechRecognition" });
+const f2 = closedPage.select(0, "comment-dictate", "click");
+const mic2 = closedPage.node(); mic2.hidden = false;
+f2.children["button.dictate"] = mic2;
+closedPage.escape();
+closedPage.flushFrames();
+assert.equal(mic2.clicked, undefined);
+""")
 
     def test_issue_15_archive_selection_cannot_comment(self):
         """Reverting #15 lets selecting archive document text open a live comment composer."""

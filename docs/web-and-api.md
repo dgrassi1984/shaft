@@ -615,7 +615,8 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   hears a short deletion notice with your next message, or immediately while replying. A pending edit followed by
   deletion becomes one deletion notice. Comment threads and their copies are kept; old chat links show that the
   document is gone. Its next run commits the deletion with its notes; earlier committed versions remain in git.
-- **Comments on a document**. Select text and press **💬 Comment**, or use 💬 in the title bar to comment on the
+- **Comments on a document**. Select text and press **💬 Comment** (or **🎙** beside it, which opens the comment
+  already dictating, where the browser can dictate), or use 💬 in the title bar to comment on the
   whole document. In the drawer's **Artifacts** view (and the apps' artifact page), **💬 Comment** above the preview
   comments on the whole artifact; select text in the page and **💬 Comment on the selection** comments on that text.
   The page cannot be read from outside its sandbox, so the supervisor's own script in it (`artifacts.SELECTION_JS`)

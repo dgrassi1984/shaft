@@ -515,13 +515,13 @@ public final class InstancesStore {
     /// before the list is read again: the screen shows the thread after one round trip, not two (the read stays here,
     /// awaited, and `createdThreads` keeps the thread open until it lands).
     @discardableResult
-    public func newThread(_ name: String, title: String? = nil,
+    public func newThread(_ name: String, title: String? = nil, fork: ThreadFork? = nil,
                           opened: @MainActor (ChatRef) -> Void = { _ in }) async -> ChatRef? {
         guard !creatingThread.contains(name) else { return nil }
         TransitionClock.begin("new thread")
         creatingThread.insert(name)
         do {
-            let answer = try await client.newThread(name, title: title)
+            let answer = try await client.newThread(name, title: title, fork: fork)
             creatingThread.remove(name)
             createdThreads[name, default: []].insert(answer.chat.id)
             threadsGeneration[name, default: 0] += 1
@@ -1283,9 +1283,20 @@ public final class ChatStore {
         await act { try await $0.unqueue(name, mid: mid, cid: cid) }
     }
 
+    public func requeue(_ mid: String, _ text: String) async -> Bool {
+        let name = instance
+        let cid = ref.seenID
+        return await act { try await $0.requeue(name, mid: mid, text: text, cid: cid) }
+    }
+
     public func uncycle(_ item: LaterItem) async {
         let name = instance
         await act { try await $0.uncycle(name, mid: item.mid, file: item.file) }
+    }
+
+    public func recycle(_ item: LaterItem, _ text: String) async -> Bool {
+        let name = instance
+        return await act { try await $0.recycle(name, mid: item.mid, file: item.file, text: text) }
     }
 
     public func stopReply() async {

@@ -363,10 +363,12 @@ label.pick:focus-within { outline: 2px solid var(--accent); outline-offset: 2px;
 /* reply to part of a message (select it in the feed) */
 #quote-reply { position: fixed; z-index: 60; font-size: .8rem; padding: .2rem .55rem; border-radius: 6px;
                box-shadow: 0 2px 8px rgba(0, 0, 0, .25); }
-/* comments.js: the selection button and the comment box */
+/* comments.js: the selection buttons and the comment box */
 #comment-sel { position: fixed; z-index: 60; font-size: .8rem; padding: .2rem .55rem; border-radius: 6px;
                box-shadow: 0 2px 8px rgba(0, 0, 0, .25); }
-#comment-sel[hidden], #quote-reply[hidden] { display: none; }
+#comment-dictate { position: fixed; z-index: 60; font-size: .8rem; padding: .2rem .55rem; border-radius: 6px;
+                   box-shadow: 0 2px 8px rgba(0, 0, 0, .25); }
+#comment-sel[hidden], #comment-dictate[hidden], #quote-reply[hidden] { display: none; }
 /* --vvbottom: what the on-screen keyboard covers (web.js fitViewport); the box stays above it */
 #comment-box { position: fixed; z-index: 61; right: 1rem; bottom: calc(1rem + var(--vvbottom, 0px));
                width: min(28rem, calc(100vw - 2rem));
@@ -384,7 +386,7 @@ label.pick:focus-within { outline: 2px solid var(--accent); outline-offset: 2px;
 ::highlight(comment-open) { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 ::highlight(comment-active) { background: color-mix(in srgb, var(--accent) 45%, transparent); }
 @media (pointer: coarse) {
-  #quote-reply, #comment-sel, #comment-box button, #comment-box .comment-send,
+  #quote-reply, #comment-sel, #comment-dictate, #comment-box button, #comment-box .comment-send,
   #comment-box .comment-send label { min-width: 44px; min-height: 44px; }
   #comment-box textarea { font-size: 16px; }
 }

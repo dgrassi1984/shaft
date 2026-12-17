@@ -222,22 +222,43 @@
   button.hidden = true;
   document.body.appendChild(button);
 
+  let dictateButton = null;
+  if (window.SpeechRecognition || window.webkitSpeechRecognition) {
+    dictateButton = document.createElement("button");
+    dictateButton.id = "comment-dictate";
+    dictateButton.type = "button";
+    dictateButton.textContent = "🎙";
+    dictateButton.setAttribute("aria-label", "Dictate a comment");
+    dictateButton.title = "Comment on the selection by dictating";
+    dictateButton.hidden = true;
+    document.body.appendChild(dictateButton);
+  }
+
   function place() {
     const q = selection();
     button.hidden = !q;
+    if (dictateButton) dictateButton.hidden = !q;
     if (!q) return;
     const r = q.range.getBoundingClientRect();
     const reply = document.getElementById("quote-reply");
     const other = reply && !reply.hidden ? reply : null;
-    const width = button.offsetWidth + (other ? other.offsetWidth + 6 : 0);
-    const height = Math.max(button.offsetHeight, other ? other.offsetHeight : 0);
+    const width = button.offsetWidth + (dictateButton ? dictateButton.offsetWidth + 6 : 0)
+      + (other ? other.offsetWidth + 6 : 0);
+    const height = Math.max(button.offsetHeight, dictateButton ? dictateButton.offsetHeight : 0,
+      other ? other.offsetHeight : 0);
     const below = r.bottom + 6 + height <= window.innerHeight - 8;
     const top = below ? r.bottom + 6 : Math.max(8, r.top - height - 6);
     const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
     button.style.top = `${top}px`;
     button.style.left = `${left}px`;
+    let nextLeft = left + button.offsetWidth + 6;
+    if (dictateButton) {
+      dictateButton.style.top = `${top}px`;
+      dictateButton.style.left = `${nextLeft}px`;
+      nextLeft += dictateButton.offsetWidth + 6;
+    }
     if (other) {
-      const replyTop = `${top}px`, replyLeft = `${left + button.offsetWidth + 6}px`;
+      const replyTop = `${top}px`, replyLeft = `${nextLeft}px`;
       if (other.style.top !== replyTop) other.style.top = replyTop;
       if (other.style.left !== replyLeft) other.style.left = replyLeft;
     }
@@ -396,9 +417,24 @@
     document.body.appendChild(form);
     window.getSelection().removeAllRanges();
     button.hidden = true;
+    if (dictateButton) dictateButton.hidden = true;
     textarea.focus();
+    if (value.dictate) {
+      const start = () => {
+        if (box !== form) return false;
+        const mic = form.querySelector("button.dictate");
+        if (!mic || mic.hidden) return false;
+        if (mic.getAttribute?.("aria-pressed") !== "true") mic.click();
+        return true;
+      };
+      window.shaftWeb?.refreshDictation?.();
+      if (!start()) requestAnimationFrame(() => {
+        window.shaftWeb?.refreshDictation?.();
+        start();
+      });
+    }
   }
-  function selected() {
+  function selected(dictate = false) {
     const q = selection();
     if (!q || !q.view) return;
     const { text, map } = walk(q.md);
@@ -406,11 +442,16 @@
     const end = map.offsetAt(q.range.endContainer, q.range.endOffset);
     if (start === undefined || end === undefined) return;
     const anchor = anchorOf(text, start, end);
-    if (anchor) open(q.view, "new", { anchor });
+    if (anchor) open(q.view, "new", dictate === true ? { anchor, dictate: true } : { anchor });
   }
   button.addEventListener("mousedown", ev => { ev.preventDefault(); selected(); });
   button.addEventListener("touchend", ev => { ev.preventDefault(); selected(); });
-  button.addEventListener("click", selected);
+  button.addEventListener("click", () => selected());
+  if (dictateButton) {
+    dictateButton.addEventListener("mousedown", ev => { ev.preventDefault(); selected(true); });
+    dictateButton.addEventListener("touchend", ev => { ev.preventDefault(); selected(true); });
+    dictateButton.addEventListener("click", () => selected(true));
+  }
   document.addEventListener("keydown", ev => {
     if (ev.key === "Escape" && box) { ev.preventDefault(); ev.stopImmediatePropagation(); close(); }
   }, true);
