@@ -21,6 +21,7 @@ struct ArtifactWebView {
     var onSelection: ((PageSelection?) -> Void)? = nil
     /// 💬 Comment in the selection's own menu (iOS: CommentMenuWebView); the Mac floats it beside the selection instead.
     var onComment: (() -> Void)? = nil
+    var onDictateComment: (() -> Void)? = nil
     /// The page's zoom (ArtifactZoom); a deck fits its slides to the window and ignores it.
     var zoom: CGFloat = 1
 
@@ -187,7 +188,10 @@ struct ArtifactWebView {
             let page = host.page
             onSelection = host.onSelection
             #if os(iOS)
-            (view as? CommentMenuWebView)?.comment = page.kind == "deck" ? nil : host.onComment
+            if let menu = view as? CommentMenuWebView {
+                menu.comment = page.kind == "deck" ? nil : host.onComment
+                menu.dictateComment = page.kind == "deck" ? nil : host.onDictateComment
+            }
             #endif
             onDeckMessage = host.onDeckMessage
             fetchDeckImage = host.fetchDeckImage

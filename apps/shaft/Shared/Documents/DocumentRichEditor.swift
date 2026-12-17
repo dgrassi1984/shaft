@@ -278,6 +278,7 @@ struct DocumentRichEditorView: PlatformViewRepresentable {
     let bridge: EditorBridge
     /// 💬 Comment in the selection's own menu (iOS: CommentMenuWebView); nil where it cannot be commented.
     var comment: (() -> Void)? = nil
+    var dictateComment: (() -> Void)? = nil
 
     func make() -> WKWebView {
         let configuration = WKWebViewConfiguration()
@@ -336,7 +337,12 @@ struct DocumentRichEditorView: PlatformViewRepresentable {
     func updateNSView(_ view: WKWebView, context: Context) {}
     #else
     func makeUIView(context: Context) -> WKWebView { make() }
-    func updateUIView(_ view: WKWebView, context: Context) { (view as? CommentMenuWebView)?.comment = comment }
+    func updateUIView(_ view: WKWebView, context: Context) {
+        if let menu = view as? CommentMenuWebView {
+            menu.comment = comment
+            menu.dictateComment = dictateComment
+        }
+    }
     #endif
 }
 
@@ -416,7 +422,7 @@ struct DocumentSurface: View {
     let archived: Bool
     let bridge: EditorBridge
     var editMarkdown: (String) -> Void
-    var comment: (CommentAnchor) -> Void
+    var comment: (CommentAnchor, Bool) -> Void
     var opened: ([String]) -> Void
     /// Another document or an artifact a link in the page names (`ChatLink.document`).
     var openDocument: (String) -> Void = { _ in }
@@ -437,7 +443,7 @@ struct DocumentSurface: View {
     @State private var unsavable: String?
 
     init(path: String, doc: DocumentDetail, mode: Binding<DocumentMode>, archived: Bool, bridge: EditorBridge,
-         editMarkdown: @escaping (String) -> Void, comment: @escaping (CommentAnchor) -> Void,
+         editMarkdown: @escaping (String) -> Void, comment: @escaping (CommentAnchor, Bool) -> Void,
          opened: @escaping ([String]) -> Void, openDocument: @escaping (String) -> Void = { _ in }) {
         self.path = path
         self.doc = doc
@@ -453,10 +459,11 @@ struct DocumentSurface: View {
     }
 
     var body: some View {
-        DocumentRichEditorView(bridge: bridge, comment: archived ? nil : { commentOnSelection() })
-            .selectionCommentButton(at: archived || bridge.selection == nil ? nil : bridge.selectionEnd) {
-                commentOnSelection()
-            }
+        DocumentRichEditorView(bridge: bridge, comment: archived ? nil : { commentOnSelection(dictate: false) },
+                               dictateComment: archived ? nil : { commentOnSelection(dictate: true) })
+            .selectionCommentButton(at: archived || bridge.selection == nil ? nil : bridge.selectionEnd,
+                                    action: { commentOnSelection(dictate: false) },
+                                    dictate: { commentOnSelection(dictate: true) })
             .background(Color.canvas)
             .overlay {
                 if !bridge.loaded && bridge.failure == nil { ProgressView() }
@@ -585,19 +592,19 @@ struct DocumentSurface: View {
     }
 
     /// A comment on the text selected in the editor, anchored where it starts in the rendered text.
-    private func commentOnSelection() {
+    private func commentOnSelection(dictate: Bool) {
         guard let selection = bridge.selection, !archived else { return }
         let rendered = RenderedText.plain(AgentMarkdown.documentBody(doc.text))
         var anchor = CommentAnchor(exact: selection.exact, prefix: selection.prefix, suffix: selection.suffix, start: 0)
         anchor.start = Anchoring.locate(anchor, in: rendered)?.location ?? 0
-        comment(anchor)
+        comment(anchor, dictate)
     }
 
     @ViewBuilder
     private var actions: some View {
         // Kept beside the floating one: it still comments on a selection scrolled out of sight.
         if bridge.selection != nil, !archived {
-            Button { commentOnSelection() } label: { Label("Comment", systemImage: "text.bubble") }
+            Button { commentOnSelection(dictate: false) } label: { Label("Comment", systemImage: "text.bubble") }
                 .help("Comment on the selection")
         }
         switch mode {

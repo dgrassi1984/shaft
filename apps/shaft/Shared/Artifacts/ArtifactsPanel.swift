@@ -696,10 +696,13 @@ struct ArtifactComments: View {
             CommentComposer(draft: draft, docs: artifacts)
         }
         .onChange(of: deck?.comment) {
-            guard let anchor = deck?.comment else { return }
-            deck?.comment = nil
+            guard let deck, let anchor = deck.comment else { return }
+            let dictates = deck.commentDictates
+            deck.commentDictates = false
+            deck.comment = nil
             guard screen?.archived != true, !readOnly else { return }
             var draft = CommentDraft(artifactAnchor: anchor)
+            draft.dictates = dictates
             draft.quoteHeading = quoteHeading(anchor)
             composing = draft
         }
@@ -805,17 +808,15 @@ struct ArtifactPageView: View {
         commentOnSelection && !readOnly && !presenting && deck != nil
     }
 
-    /// 💬 Comment from the selection's menu (iOS). The page reports a selection a quarter second after it settles, so a
-    /// quick tap waits briefly for it rather than doing nothing.
-    private func commentOnSelected() {
+    /// The page reports a selection a quarter second after it settles, so a quick tap waits briefly for it.
+    private func commentOnSelected(dictate: Bool) {
         Task { @MainActor in
             for _ in 0..<10 where selected == nil { try? await Task.sleep(for: .milliseconds(60)) }
-            if let anchor = selected?.anchor { deck?.comment = anchor }
+            if let deck, let anchor = selected?.anchor {
+                deck.commentDictates = dictate
+                deck.comment = anchor
+            }
         }
-    }
-
-    private var menuComment: (() -> Void)? {
-        floatsComment ? { commentOnSelected() } : nil
     }
 
     /// The page's selection reports, when anyone takes them (a web view registers its handler only then).
@@ -862,7 +863,8 @@ struct ArtifactPageView: View {
                     .padding()
             } else if let page, let rules {
                 ArtifactWebView(page: page, rules: rules, openLink: { link = $0 }, onSelection: selectionHandler,
-                                onComment: menuComment,
+                                onComment: floatsComment ? { commentOnSelected(dictate: false) } : nil,
+                                onDictateComment: floatsComment ? { commentOnSelected(dictate: true) } : nil,
                                 zoom: zoom,
                                 deckHost: deck,
                                 deckState: artifacts.deckState, deckHTMLVersion: artifacts.deckHTMLVersion,
@@ -875,7 +877,9 @@ struct ArtifactPageView: View {
                                 fetchDeckImage: { try await artifacts.deckImage(slug: slug, path: $0) },
                                 onDownload: { deckSaver.save($0, name: $1) })
                     .id("\(page.slug)\n\(page.kind)")
-                    .selectionCommentButton(at: floatsComment ? selected?.end : nil, action: commentOnSelected)
+                    .selectionCommentButton(at: floatsComment ? selected?.end : nil,
+                                            action: { commentOnSelected(dictate: false) },
+                                            dictate: { commentOnSelected(dictate: true) })
                     // A new version is a new page: the old selection's quote may not be on it any more.
                     .onChange(of: page.version) { selected = nil }
             } else if artifacts.error == nil {

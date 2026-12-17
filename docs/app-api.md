@@ -1431,8 +1431,9 @@ with no persistent storage and a rule list that blocks every load, loads it as a
 this server's address, never with the bearer), adds one script handler, `shaftSelection`, which takes only the
 selection report of the supervisor's script in the page (`{shaft: "selection", exact, prefix, suffix, rect}`, within a
 comment anchor's limits; `rect`, where the selection ends as `[x, y, w, h]` in the visible viewport's points, is
-optional and sent again after a scroll or a zoom) for Comment on the selection: a small Comment button under the
-selection on the Mac, the first item of the selection's own menu on iPhone and iPad. The document pop out's editor
+optional and sent again after a scroll or a zoom) for Comment on the selection: a small Comment button (with 🎙 beside it, which
+opens the comment already dictating) under the selection on the Mac, the first items (Comment, Dictate Comment) of the
+selection's own menu on iPhone and iPad. The document pop out's editor
 reports its selection the same way. It opens a link the page follows in the browser only after the
 operator confirms the address (a script can make a navigation look like a tap). A comment on the artifact (§10.6,
 `doc` `notes/artifacts/<slug>/`) has `anchor` null (the whole artifact) or that selection. A refresh

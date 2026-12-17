@@ -5,11 +5,11 @@ import SwiftUI
 /// A document as the chat draws Markdown, with its commented passages highlighted (`CommentHighlight`); a tap on one
 /// opens its threads. Marking waits for nothing: the page shows the plain text until the marks arrive, and the two read
 /// the same, so nothing moves. On the Mac it is drawn as a message is (MessageTextView), so its text selects in place:
-/// 💬 Comment beside a selection (`comment`, nil in an earlier chat) and ↩ Reply in its right-click menu.
+/// Comment and dictation beside a selection (`comment`, nil in an earlier chat), with ↩ Reply in its right-click menu.
 struct DocumentMarkdown: View {
     let doc: DocumentDetail
     let actions: DocumentActions
-    var comment: ((CommentAnchor) -> Void)?
+    var comment: ((CommentAnchor, Bool) -> Void)?
     var opens: ([String]) -> Void
     /// A passage to scroll to (the Mac's; on iOS the sidebar's cards open their threads instead).
     var reveal: DocumentReveal?
@@ -49,11 +49,11 @@ struct DocumentMarkdown: View {
             MessageTextView(source: source, markdown: true, document: MessageDocument(
                 actions: actions,
                 comment: comment.map { comment in
-                    { shown, range in
+                    { shown, range, dictate in
                         let rendered = RenderedText.plain(AgentMarkdown.documentBody(doc.text))
                         if let anchor = DocumentSelection.anchor(selecting: range, in: shown, rendered: rendered) {
                             problem = nil
-                            comment(anchor)
+                            comment(anchor, dictate)
                         } else {
                             problem = String(localized: "That selection runs across parts of the page that cannot be commented as one: select within a paragraph, a list item or a table cell, or use Select text.")
                         }

@@ -273,7 +273,7 @@ struct SelectableTextView: NSViewRepresentable {
     @Binding var selection: NSRange
     var quoteTitle: String
     var onQuote: ((String) -> Void)?
-    var onComment: ((String, NSRange) -> Void)?
+    var onComment: ((String, NSRange, Bool) -> Void)?
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSTextView.scrollableTextView()
@@ -332,7 +332,7 @@ struct SelectableTextView: NSViewRepresentable {
             }
             if let comment = parent.onComment {
                 mine.append(MenuAction.item(String(localized: "Comment"), symbol: "text.bubble") {
-                    comment(selected, range)
+                    comment(selected, range, false)
                 })
             }
             guard !mine.isEmpty else { return menu }

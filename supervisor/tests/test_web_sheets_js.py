@@ -124,7 +124,7 @@ await click(docbtn);
 const comment=new Element('comment',body); comment.id='comment-box';
 const input=control('commentinput',comment); input.focus();
 await event('shaft:swapped',{target:header}); assert.equal(document.activeElement,input);
-assert.equal(comment.closest('[inert]'),null); assert.equal(docs.getAttribute('aria-owns'),'comment-box comment-sel quote-reply');
+assert.equal(comment.closest('[inert]'),null); assert.equal(docs.getAttribute('aria-owns'),'comment-box comment-sel comment-dictate quote-reply');
 await key('Tab'); assert.equal(document.activeElement,docclose);
 await key('Tab',true); assert.equal(document.activeElement,input);
 await key('Escape'); clear();
@@ -139,8 +139,10 @@ await key('Escape'); clear(); assert.equal(document.activeElement,card);
         button showed on a document's selection and a tap did nothing. It is the sheet's own, as 💬 Comment is."""
         self.run_sheet(r"""
 const reply=control('reply',body); reply.id='quote-reply';
+const dictate=control('dictate',body); dictate.id='comment-dictate';
 await click(docbtn); modal(docs,'Documents and artifacts');
 assert.equal(reply.closest('[inert]'),null);
+assert.equal(dictate.closest('[inert]'),null);
 for(const el of [header,chat,nav]) assert.equal(el.hasAttribute('inert'),true,el.name);
 await key('Escape'); clear();
 """)

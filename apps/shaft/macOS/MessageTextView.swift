@@ -26,11 +26,12 @@ struct MessageOperatorText: View {
 }
 
 /// A document's text drawn as a message's (DocumentMarkdown on the Mac), so it selects in place: 💬 Comment beside the
-/// selection and first in its menu, ↩ Reply quoting it from the document; a commented passage opens its threads.
+/// selection with dictation. Its menu also offers ↩ Reply quoting the document; a commented passage opens its threads.
 struct MessageDocument {
     let actions: DocumentActions
-    /// A comment on the selection: the text view's whole text and the selected range in it. Nil in an earlier chat.
-    var comment: ((_ text: String, _ range: NSRange) -> Void)?
+    /// A comment on the selection: the text view's whole text, the selected range, and whether to start dictating.
+    /// Nil in an earlier chat.
+    var comment: ((_ text: String, _ range: NSRange, _ dictate: Bool) -> Void)?
     var opens: ([String]) -> Void
     /// A thread whose passage to scroll into view (the pop out's comments sidebar asks), with a count so the same one
     /// can be asked again.
@@ -185,10 +186,10 @@ struct MessageTextView: NSViewRepresentable {
         }
 
         /// 💬 Comment on the selection of a document's text.
-        func commentOnSelection() {
+        func commentOnSelection(dictate: Bool) {
             guard let view, let comment = document?.comment, view.selectedText != nil,
                   let range = view.selectedRange else { return }
-            comment(view.rendered.text.string, range)
+            comment(view.rendered.text.string, range, dictate)
         }
 
         func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
@@ -198,7 +199,10 @@ struct MessageTextView: NSViewRepresentable {
             if canQuote, let message = self.view, message.selectedBeforeMenu, message.selectedText != nil {
                 if document?.comment != nil {
                     top.append(MenuAction.item(String(localized: "Comment"), symbol: "text.bubble") { [weak self] in
-                        self?.commentOnSelection()
+                        self?.commentOnSelection(dictate: false)
+                    })
+                    top.append(MenuAction.item(String(localized: "Dictate Comment"), symbol: "mic") { [weak self] in
+                        self?.commentOnSelection(dictate: true)
                     })
                 }
                 top.append(MenuAction.item(quoteTitle, symbol: "arrowshape.turn.up.left") { [weak self] in
@@ -266,8 +270,9 @@ final class MessageNSView: NSView {
     private let manager = MessageLayoutManager()
     private var parts: [Part] = []
     private let replyButton = SelectionReplyButton(title: "", target: nil, action: nil)
+    private let dictateButton = SelectionReplyButton(title: "🎙", target: nil, action: nil)
     /// A document's text: links draw their own colour (a passage is a link too), and the button beside a selection
-    /// is 💬 Comment.
+    /// is Comment, with a mic beside it.
     var isDocument = false {
         didSet {
             guard isDocument != oldValue else { return }
@@ -354,7 +359,9 @@ final class MessageNSView: NSView {
         let block = kind == .prose ? nil : MessageBlockView(text: text, code: kind == .code)
         let part = Part(kind: kind, container: container, text: text, block: block)
         addSubview(part.view)
-        if replyButton.superview === self { addSubview(replyButton) }       // stays on top
+        for button in [replyButton, dictateButton] where button.superview === self {
+            addSubview(button)       // stays on top
+        }
         return part
     }
 
@@ -454,16 +461,28 @@ final class MessageNSView: NSView {
     }
 
     @objc private func commentClicked(_ sender: Any?) {
-        coordinator?.commentOnSelection()
+        coordinator?.commentOnSelection(dictate: false)
     }
 
-    /// Show ↩ Reply (or + Quote) under the selection's end while there is one, in the current chat.
+    @objc private func dictateClicked(_ sender: Any?) {
+        coordinator?.commentOnSelection(dictate: true)
+    }
+
+    /// Show Reply (or Quote) beside a chat selection, or Comment and dictation beside a document selection.
     func updateReplyButton() {
-        guard let coordinator, coordinator.canQuote, selectedText != nil, holdsKeyboard,
-              let any = parts.first?.text else {
-            replyButton.removeFromSuperview()
+        guard let coordinator, coordinator.canQuote, let range = selectedRange, selectedText != nil, holdsKeyboard
+        else {
+            hideReplyButtons()
             return
         }
+        let glyphs = manager.glyphRange(forCharacterRange: NSRange(location: max(NSMaxRange(range) - 1, range.location),
+                                                                   length: 1), actualCharacterRange: nil)
+        guard glyphs.length > 0, let container = manager.textContainer(forGlyphAt: glyphs.location, effectiveRange: nil),
+              let view = container.textView else {
+            hideReplyButtons()
+            return
+        }
+        let rect = convert(manager.boundingRect(forGlyphRange: glyphs, in: container), from: view)
         // In a document the selection is there to be commented on (↩ Reply stays in its right-click menu).
         let comments = coordinator.document?.comment != nil
         let title = comments ? String(localized: "Comment") : coordinator.quoteTitle
@@ -475,16 +494,30 @@ final class MessageNSView: NSView {
         replyButton.toolTip = comments ? String(localized: "Comment on the selection")
                                        : String(localized: "Quote the selection in your message")
         replyButton.sizeToFit()
-        let range = any.selectedRange()
-        let glyphs = manager.glyphRange(forCharacterRange: NSRange(location: max(NSMaxRange(range) - 1, range.location),
-                                                                   length: 1), actualCharacterRange: nil)
-        guard glyphs.length > 0, let container = manager.textContainer(forGlyphAt: glyphs.location, effectiveRange: nil),
-              let view = container.textView else { return }
-        let rect = convert(manager.boundingRect(forGlyphRange: glyphs, in: container), from: view)
         let size = replyButton.frame.size
-        let x = min(max(0, rect.maxX - size.width / 2), max(0, bounds.width - size.width))
-        replyButton.frame = NSRect(x: x, y: rect.maxY + 4, width: size.width, height: size.height)
+        let gap: CGFloat = 4
+        let micWidth = dictateButton.intrinsicContentSize.width
+        let width = comments ? size.width + gap + micWidth : size.width
+        let x = min(max(0, rect.maxX - width / 2), max(0, bounds.width - width))
+        let below = rect.maxY + gap
+        let y = comments && below + size.height > bounds.height ? max(0, rect.minY - gap - size.height) : below
+        replyButton.frame = NSRect(x: x, y: y, width: size.width, height: size.height)
         if replyButton.superview !== self { addSubview(replyButton) }
+        if comments {
+            dictateButton.target = self
+            dictateButton.action = #selector(dictateClicked(_:))
+            dictateButton.setAccessibilityLabel(String(localized: "Dictate a comment"))
+            dictateButton.toolTip = String(localized: "Comment on the selection by dictating")
+            dictateButton.frame = NSRect(x: x + size.width + gap, y: y, width: micWidth, height: size.height)
+            if dictateButton.superview !== self { addSubview(dictateButton) }
+        } else {
+            dictateButton.removeFromSuperview()
+        }
+    }
+
+    private func hideReplyButtons() {
+        replyButton.removeFromSuperview()
+        dictateButton.removeFromSuperview()
     }
 }
 

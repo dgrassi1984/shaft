@@ -11,6 +11,8 @@ struct CommentDraft: Identifiable, Equatable {
     /// A new thread on an artifact: on the whole of it, or on text selected in its page (`anchor`).
     var onArtifact = false
     var quoteHeading: String?
+    /// The composer starts dictating as it opens (🎙 beside Comment on a selection).
+    var dictates = false
 
     init(anchor: CommentAnchor?) { self.anchor = anchor }
     init(artifact: Void) { onArtifact = true }
@@ -465,7 +467,7 @@ struct CommentComposer: View {
             }
             HStack(alignment: .bottom, spacing: Design.Space.s4) {
                 field
-                DictateButton(dictation, text: $text, instance: instance)
+                DictateButton(dictation, text: $text, instance: instance, startsAtOnce: draft.dictates)
             }
                 .padding(Design.Space.s12)
                 .elevatedBlock()
@@ -560,7 +562,7 @@ struct CommentComposer: View {
     }
 
     private func start() {
-        text = draft.editing?.text ?? ""
+        if let editing = draft.editing { text = editing.text }
         focused = true
     }
 
