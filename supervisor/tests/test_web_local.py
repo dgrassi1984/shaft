@@ -356,7 +356,7 @@ class LocalInstallTest(LocalTest):
         self.assertTrue(web.paired_device(fields["device"], fields["secret"]))
         self.assertEqual(fields["login"], "operator@local")
 
-    # -- Tailscale added later (the Mac app's "Use SHAFT from iPhone/iPad") ------------------------------------------
+    # -- Tailscale added later (the Mac app's "Use SHAFT from iPhone, iPad or Android") ------------------------------------------
     def fake_tailscale(self, state="Running", code=0, login="me@x"):
         """api._tailscale as a Mac with Tailscale in `state` answers it; every call is recorded, none reaches the Mac."""
         self.ts_calls = []

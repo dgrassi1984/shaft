@@ -196,13 +196,13 @@ final class MacSetup {
         }
     }
 
-    /// Leaving the session (closed, unpaired, another one): what "Use SHAFT from iPhone/iPad" runs is cancelled.
+    /// Leaving the session (closed, unpaired, another one): what "Use SHAFT from iPhone, iPad or Android" runs is cancelled.
     func stopPhoneAccess() {
         sharedPhoneAccess?.access.stop()
         sharedPhoneAccess = nil
     }
 
-    /// "Use SHAFT from iPhone/iPad" for this session (Settings → Services): offered under the same conditions as the
+    /// "Use SHAFT from iPhone, iPad or Android" for this session (Settings → Services): offered under the same conditions as the
     /// updater, on this Mac's own install. Kept per session; it ends with the session (stopPhoneAccess) or when its rows go away.
     func phoneAccess(for session: SHAFTSession) -> PhoneAccess? {
         guard let configuration, let credential = session.credential, PairingLoss.isLoopback(credential.baseURL),

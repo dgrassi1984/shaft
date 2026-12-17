@@ -48,11 +48,27 @@ class WaitingTest(AppTest):
         self.assertEqual(rows[key], {
             "kind": "question", "id": key, "instance": NAME, "title": "x" * 120 + "…", "detail": None,
             "at": app_api.stamp(AT), "until": None, "cid": "from", "key": key,
+            "file": "q 1#.md", "choices": None, "text": "x" * 121 + "\nSecond line",
         })
         self.assertEqual({k: r["cid"] for k, r in rows.items()}, {
             key: "from", "sdirect.md": thread["id"], "stalk.md": thread["id"], "smain.md": "from",
             "sended.md": "from", "srerouted.md": "from", "sforeign.md": "from",
         })
+
+    def test_waiting_returns_question_card_fields(self):
+        choices = {"options": [{"label": "Now", "detail": None}, {"label": "Later", "detail": "Tomorrow"}],
+                   "multiple": False}
+        self.question("q 1#.md", "\n  When should I start?\n**Pick a time.**  \n", choices=choices)
+        long_text = "Which date?\n" + "x" * 2000
+        self.question("long.md", f"  {long_text}  ")
+
+        rows = {row["id"]: row for row in self.get(ROUTE)["items"]}
+        choice, plain = rows["sq%201%23.md"], rows["slong.md"]
+        self.assertEqual((choice["file"], choice["choices"], choice["text"]),
+                         ("q 1#.md", choices, "When should I start?\n**Pick a time.**"))
+        self.assertIsNone(plain["choices"])
+        self.assertEqual(plain["text"], long_text[:2000] + "…")
+        self.assertEqual(plain["title"], "Which date?")
 
     def test_a_legacy_question_opens_the_thread_that_shows_it_and_reads_as_plain_text(self):
         # Regression (fixture drive, 2026-12-14): a row without `talk` is shown by time span in the open threads
@@ -82,6 +98,8 @@ class WaitingTest(AppTest):
                                           by="operator")
         with mock.patch.object(reminders, "_now", return_value=now + timedelta(hours=2)):
             approval, unassigned, reminder = waiting.items([NAME])
+            for row in (approval, unassigned, reminder):
+                self.assertEqual((row["file"], row["choices"], row["text"]), (None, None, None))
             self.assertEqual((approval["kind"], approval["id"], approval["title"], approval["until"]),
                              ("approval", proposal["id"], "Create event: Review", app_api.stamp(proposal["expires_at"])))
             self.assertEqual((unassigned["id"], unassigned["instance"]), (global_due["id"], None))

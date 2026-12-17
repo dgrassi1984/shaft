@@ -56,6 +56,7 @@ KEEPALIVE_S = 2.0                   # a held stream (§6.1) writes a comment thi
 #                                     client's leaving is noticed and its watching refreshed even while the reply is quiet
 MID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 PLATFORMS = ("ios", "macos")
+PAIR_PLATFORMS = ("ios", "macos", "android")
 
 
 class Refusal(Exception):
@@ -230,7 +231,7 @@ def _unpaired(req: Request) -> Refusal:
     return Refusal(401, "unpaired", "This app is no longer paired with the server on this Mac: pair it again on the "
                                     "screen SHAFT shows." if req.local else
                                     "This device is not paired: pair it again with a new link from SHAFT on your Mac "
-                                    "(Settings, Services, Use SHAFT from iPhone/iPad).")
+                                    "(Settings, Services, Use SHAFT from iPhone, iPad or Android).")
 
 
 def _login(req: Request) -> str:
@@ -263,8 +264,8 @@ def _said(said: str, **more) -> Response:
 def _pair(req: Request) -> Response:
     data = _body(req)
     platform = data.get("platform")
-    if platform not in PLATFORMS:
-        raise Refusal(400, "bad_request", f"platform must be one of {', '.join(PLATFORMS)}.")
+    if platform not in PAIR_PLATFORMS:
+        raise Refusal(400, "bad_request", f"platform must be one of {', '.join(PAIR_PLATFORMS)}.")
     token = _str(data, "token", "") or web._token_from_link(_str(data, "link", ""))
     if not token:
         raise Refusal(400, "bad_request", "Send the pairing link (link) or its token (token).")
@@ -272,7 +273,7 @@ def _pair(req: Request) -> Response:
     if not got:
         raise Refusal(403, "pair_expired", "This pairing link is used, unknown or older than "
                                            f"{web.PAIR_MINUTES} minutes: make a new one in SHAFT on your Mac "
-                                           "(Settings, Services, Use SHAFT from iPhone/iPad).")
+                                           "(Settings, Services, Use SHAFT from iPhone, iPad or Android).")
     dev, secret = got
     return _json(200, {"device": dev, "secret": secret, "name": web.devices()[dev]["name"], "login": _login(req)})
 

@@ -814,7 +814,7 @@ Without Tailscale, only the Mac app on the same Mac: `shaft api on --local`, the
 `SHAFT_WEB_LOCAL=on`, installs the service, exposes nothing), then `shaft web pair --local --name <mac>`, which prints
 the app's base URL (`http://127.0.0.1:8785`), device id and secret once. The Mac app's installer does all three
 (`shaft install`, then the pairing). Only `/app/v1` answers there; the pages wait for a tailnet name. Adding Tailscale
-later (the Mac app's **Use SHAFT from iPhone/iPad**, or `shaft api on` and `shaft web on` in a terminal) keeps the
+later (the Mac app's **Use SHAFT from iPhone, iPad or Android**, or `shaft api on` and `shaft web on` in a terminal) keeps the
 local path. See [the app API](app-api.md#12-auth).
 
 **On your iPhone**: open the URL in Safari, then **Share**, then **Add to Home Screen**. The app keeps its own

@@ -170,7 +170,7 @@ printed `base_url`, `device` and `secret` (the bearer) in its Keychain. A loopba
   |---|---|---|
   | `link` | str | the whole pasted link; or |
   | `token` | str | the token alone (one of the two is required) |
-  | `platform` | str | `"ios"` (iPhone and iPad) or `"macos"` |
+  | `platform` | str | `"ios"` (iPhone and iPad), `"macos"`, or `"android"` (the Android desk app) |
 
 - **Response 200:**
 
@@ -2714,8 +2714,9 @@ While on, returns `200` with `{"id": str, "key": str}` and `Cache-Control: no-st
 hex digits. The key is 32 random bytes in standard Base64. While off, returns `404 off`. This route requires the
 same native bearer and leaves the stored key as it found it.
 
-All paired native apps receive the same key. While the mailbox is on, unpairing a device replaces the key.
-Paired apps can fetch the replacement using this route. The Mac courier includes `mailbox_key_id` in the
+Paired iOS and macOS apps receive the same key. Android devices and other non-Apple clients receive
+`401 unpaired`. While the mailbox is on, unpairing a device replaces the key. Paired iOS and macOS apps
+can fetch the replacement using this route. The Mac courier includes `mailbox_key_id` in the
 multipart send (§6) for the `watch-` message it opened. The server checks the key and accepts the send under
 the same lock as disabling or rotating the mailbox. A disabled mailbox or a stale key returns `409 off`.
 
@@ -2780,6 +2781,9 @@ to `count`.
 | `until` | timestamp or null | The approval expiry, if any. |
 | `cid` | str or null | The app thread ID or `from` for Main, when the item opens a chat. |
 | `key` | str or null | The feed item key for a question. |
+| `file` | str or null | The question's filename as accepted by `POST /app/v1/chat/<n>/answer` (§6). |
+| `choices` | object or null | The question's choice options, in the form `{options: [{label, detail}], multiple}`, when present. |
+| `text` | str or null | The question text with surrounding whitespace removed, up to 2000 characters plus `…` when cut. |
 
 Timestamps use §1.6.
 
