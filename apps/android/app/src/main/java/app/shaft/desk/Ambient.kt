@@ -7,7 +7,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +31,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -141,7 +141,7 @@ fun AmbientScreen(model: DeskModel, onSetup: () -> Unit, onBrightness: (Float?) 
                         })
                 }
                 instances.firstOrNull { it.name == target }?.let { InstanceDetail(it) }
-                if (talk != Talk.Idle) TalkPanel(talk, onClose = model::dismissTalk)
+                if (talk != Talk.Idle && talk != Talk.Listening) TalkPanel(talk, onClose = model::dismissTalk)
                 if (waiting.isEmpty()) {
                     Text("Nothing is waiting for you.", color = Palette.dim, modifier = Modifier.padding(top = 8.dp))
                 } else {
@@ -201,31 +201,27 @@ private fun TalkButton(model: DeskModel, target: String?, talk: Talk) {
     val context = LocalContext.current
     val mic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     val listening = talk == Talk.Listening
+    DisposableEffect(model) {
+        onDispose { model.cancelTalk() }
+    }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         Box(Modifier.size(84.dp).clip(CircleShape)
             .background(if (listening) Palette.red else Palette.brand)
-            .pointerInput(Unit) {
-                detectTapGestures(onPress = {
-                    if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                        mic.launch(Manifest.permission.RECORD_AUDIO)
-                        return@detectTapGestures
-                    }
-                    model.pressTalk()
-                    var released = false
-                    try {
-                        released = tryAwaitRelease()
-                    } finally {
-                        // a press that ends any other way (slid off, the screen went away) sends nothing
-                        if (released) model.releaseTalk() else model.cancelTalk()
-                    }
-                })
+            .clickable {
+                when {
+                    model.talk.value == Talk.Listening -> model.releaseTalk()
+                    context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED ->
+                        model.pressTalk()
+                    else -> mic.launch(Manifest.permission.RECORD_AUDIO)
+                }
             }, contentAlignment = Alignment.Center) {
             Text(if (listening) "●" else "🎙", fontSize = 30.sp, color = Color.Black)
         }
-        Column {
-            Text(if (listening) "Listening…" else "Hold to talk", color = Palette.text, fontWeight = FontWeight.Medium)
+        Column(Modifier.weight(1f, fill = false)) {
+            Text(if (listening) "Listening… tap to send" else "Tap to talk", color = Palette.text, fontWeight = FontWeight.Medium)
             Text(target?.let { "to $it" } ?: "No instance", color = Palette.dim, fontSize = 13.sp)
         }
+        if (listening) TextButton(onClick = model::cancelTalk) { Text("Cancel", color = Palette.dim) }
     }
 }
 

@@ -183,20 +183,25 @@ class DeskModel(app: Application) : AndroidViewModel(app) {
 
     fun pressTalk() {
         if (_target.value == null) return
-        turn.incrementAndGet()
+        val mine = turn.incrementAndGet()
         talking?.cancel()
         speaker.stop()
         recorder?.stop()
         recorder = PttRecorder().also { it.start() }      // a fresh buffer: a stuck old read never writes into it
         _talk.value = Talk.Listening
+        viewModelScope.launch {
+            delay(PttRecorder.MAX_S * 1_000L)
+            if (turn.get() == mine && _talk.value == Talk.Listening) releaseTalk()
+        }
         viewModelScope.launch(Dispatchers.IO) { runCatching { api().transcribeWarm() } }
     }
 
-    /** The press was cancelled (the finger slid off, the screen went away): what was heard is dropped. */
+    /** Stops listening and drops the recording. */
     fun cancelTalk() {
+        if (_talk.value != Talk.Listening) return
         turn.incrementAndGet()
         recorder?.stop(); recorder = null
-        if (_talk.value == Talk.Listening) _talk.value = Talk.Idle
+        _talk.value = Talk.Idle
     }
 
     fun releaseTalk() {
@@ -208,13 +213,13 @@ class DeskModel(app: Application) : AndroidViewModel(app) {
         val mine = turn.get()
         fun show(t: Talk) { if (turn.get() == mine) _talk.value = t }
         fun live() = turn.get() == mine
+        show(Talk.Working(null, "Transcribing…"))
         talking = viewModelScope.launch(Dispatchers.IO) {
             try {
-                show(Talk.Working(null, "Transcribing…"))
                 val language = store.language
                 val heard = api().transcribe(wav, language, instance)
                 if (!live()) return@launch                      // dismissed while it was transcribing: never sent
-                if (heard.isBlank()) { show(Talk.Failed("Nothing was heard. Hold the button and speak.")); return@launch }
+                if (heard.isBlank()) { show(Talk.Failed("Nothing was heard. Tap, speak, then tap again.")); return@launch }
                 show(Talk.Working(heard, "Sending to $instance…"))
                 api().sendVoice(instance, heard)
                 show(Talk.Working(heard, "$instance is thinking…"))
