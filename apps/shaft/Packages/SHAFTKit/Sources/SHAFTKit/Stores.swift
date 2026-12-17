@@ -515,13 +515,13 @@ public final class InstancesStore {
     /// before the list is read again: the screen shows the thread after one round trip, not two (the read stays here,
     /// awaited, and `createdThreads` keeps the thread open until it lands).
     @discardableResult
-    public func newThread(_ name: String, title: String? = nil,
+    public func newThread(_ name: String, title: String? = nil, fork: ThreadFork? = nil,
                           opened: @MainActor (ChatRef) -> Void = { _ in }) async -> ChatRef? {
         guard !creatingThread.contains(name) else { return nil }
         TransitionClock.begin("new thread")
         creatingThread.insert(name)
         do {
-            let answer = try await client.newThread(name, title: title)
+            let answer = try await client.newThread(name, title: title, fork: fork)
             creatingThread.remove(name)
             createdThreads[name, default: []].insert(answer.chat.id)
             threadsGeneration[name, default: 0] += 1

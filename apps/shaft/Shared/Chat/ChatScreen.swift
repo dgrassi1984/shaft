@@ -293,6 +293,7 @@ struct ChatScreen: View {
             screen.documentsCover = covers
             screen.leaveEnded = openMain
             screen.openConversation = chat.isEarlier ? nil : openThread
+            screen.threadStore = store
             // Documents and Cycles stay open across chats. Artifacts reopen from this chat's saved selection.
             if let shell, shell.screen !== screen {
                 let open = shell.screen?.showDocuments ?? false
@@ -318,6 +319,7 @@ struct ChatScreen: View {
         .onDisappear {
             screen.leaveEnded = nil
             screen.openConversation = nil
+            screen.threadStore = nil
             screen.stopReadAloud()
             visible = false
             follow()
@@ -345,7 +347,7 @@ struct ChatScreen: View {
     @ViewBuilder
     private var content: some View {
         if let feed = chat.feed {
-            FeedView(feed: feed, rows: FeedRows.rows(feed, unsent: chat.unsent)) { visible in
+            FeedView(feed: feed, rows: FeedRows.rows(feed, unsent: chat.unsent), openThread: openThread) { visible in
                 newestOnScreen = visible
                 if !visible { stopMarkingSeen() }
                 markSeen()

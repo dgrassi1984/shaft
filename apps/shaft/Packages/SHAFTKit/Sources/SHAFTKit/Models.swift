@@ -354,6 +354,17 @@ public struct FromRow: Codable, Sendable, Equatable {
     }
 }
 
+/// A feed message to start a thread from (§7.7).
+public struct ThreadFork: Encodable, Sendable {
+    public let cid: String
+    public let key: String
+
+    public init(cid: String, key: String) {
+        self.cid = cid
+        self.key = key
+    }
+}
+
 /// `POST /app/v1/chat/<n>/new` (§7.7): the thread made.
 public struct NewThreadResponse: Codable, Sendable, Equatable {
     public struct Chat: Codable, Sendable, Equatable {
@@ -503,6 +514,16 @@ public struct ChatInfo: Codable, Sendable, Equatable {
     public var created: Date
     public var ended: Date?
     public var cleared: Date?
+    public var forked: ForkedFrom? = nil
+}
+
+/// The source link and message snapshot of a forked thread (§4.2).
+public struct ForkedFrom: Codable, Sendable, Equatable {
+    public var cid: String
+    public var title: String
+    public var key: String
+    public var by: String
+    public var text: String
 }
 
 /// The reply running now (§4.6). `activity` and `answer` move `live`, `started` moves `version`.

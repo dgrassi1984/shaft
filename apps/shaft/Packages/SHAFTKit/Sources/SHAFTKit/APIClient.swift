@@ -246,9 +246,14 @@ public final class APIClient: Sendable {
         try await get("/app/v1/notes/\(instance)")
     }
 
-    /// A new open thread (§7.7); it ends no other. A nil or blank title takes the first message's line once sent.
-    public func newThread(_ instance: String, title: String? = nil) async throws -> NewThreadResponse {
-        try await post("/app/v1/chat/\(instance)/new", json: title.map { ["title": $0] } ?? [:])
+    /// A new open thread (§7.7), optionally starting from a feed message.
+    public func newThread(_ instance: String, title: String? = nil,
+                          fork: ThreadFork? = nil) async throws -> NewThreadResponse {
+        struct Body: Encodable {
+            let title: String?
+            let fork: ThreadFork?
+        }
+        return try await post("/app/v1/chat/\(instance)/new", json: Body(title: title, fork: fork))
     }
 
     /// Rename an open thread (§7.8).
