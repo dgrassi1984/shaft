@@ -103,6 +103,15 @@ class ModuleTest(test_app_api.AppTest):
         self.assertEqual(remarkable.config().read_bytes(), kept)
         self.assertTrue(remarkable.paired())
 
+    def test_a_client_that_cannot_start_keeps_the_pairing(self):
+        self.pair_files()
+        kept = remarkable.config().read_bytes()
+        with mock.patch.object(remarkable, "setup", return_value=[]), \
+                mock.patch.object(subprocess, "run", side_effect=OSError("exec format error")):
+            with self.assertRaises(remarkable.RemarkableError):
+                remarkable.pair("newcodes")
+        self.assertEqual(remarkable.config().read_bytes(), kept)
+
     def test_an_answer_that_is_not_a_list_is_an_error_not_an_empty_tablet(self):
         self.pair_files()
         with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, '{"error": 1}', "")):
@@ -143,17 +152,18 @@ class ModuleTest(test_app_api.AppTest):
                 mock.patch.object(remarkable, "_upload", side_effect=lambda data, suffix, name: (
                     uploads.append((data, suffix, name)), "n1")[1]):
             sent = remarkable.send(b"%PDF-1.4 body", ".pdf", "Contract")
-        self.assertEqual(sent, {"id": "n1", "name": "Contract (2)"})
+        self.assertEqual(sent, {"id": "n1", "name": "Contract (2)", "listed": True})
         self.assertEqual(uploads, [(b"%PDF-1.4 body", ".pdf", "Contract (2)")])
         for data, suffix in ((b"%PDF", ".docx"), (b"not a pdf", ".pdf"), (b"%PDF" + b"x" * remarkable.MAX_BYTES, ".pdf"),
                              (b"not a zip", ".epub")):
             with self.subTest(suffix=suffix), self.assertRaises(remarkable.RemarkableError):
                 remarkable.send(data, suffix, "x")
-        with mock.patch.object(remarkable, "_nodes", return_value=NODES), \
-                mock.patch.object(remarkable, "_upload", return_value="ghost"):
-            with self.assertRaises(remarkable.RemarkableError) as lost:   # the cloud said yes and lists nothing
-                remarkable.send(b"%PDF-1.4", ".pdf", "Brand new")
-        self.assertIn("not found in the cloud", str(lost.exception))
+        posts = []
+        with mock.patch.object(remarkable, "_nodes", return_value=NODES), mock.patch.object(remarkable.time, "sleep"), \
+                mock.patch.object(remarkable, "_upload", side_effect=lambda *a: (posts.append(a), "ghost")[1]):
+            late = remarkable.send(b"%PDF-1.4", ".pdf", "Brand new")   # accepted, not listed yet
+        self.assertEqual(late, {"id": "ghost", "name": "Brand new", "listed": False})
+        self.assertEqual(len(posts), 1)   # never posted twice: that would be a second document
 
     def test_upload_uses_the_cloud_endpoint_with_tokens_only_in_a_private_header_file(self):
         self.pair_files()
@@ -176,6 +186,14 @@ class ModuleTest(test_app_api.AppTest):
         self.assertEqual(up_args[-3], remarkable.UPLOAD_URL)
         self.assertNotIn("abc", " ".join(token_args + up_args))    # never a token on a command line
         self.assertEqual(sorted(p.name for p in remarkable.home().iterdir()), ["bin", "rmapi.conf", "venv"])
+        leaky = "Bearer " + "x" * 60
+        with mock.patch.object(subprocess, "run", side_effect=[
+                subprocess.CompletedProcess([], 0, "user-token\n200", ""),
+                subprocess.CompletedProcess([], 0, f"bad gateway {leaky}\n502", "")]):
+            with self.assertRaises(remarkable.RemarkableError) as echoed:
+                remarkable._upload(b"%PDF-1.4", ".pdf", "Contract")
+        self.assertNotIn("x" * 40, str(echoed.exception))   # a body echoing a bearer never reaches the instance
+        self.assertEqual(remarkable._curl.__code__.co_consts.count("-q"), 1)
         with mock.patch.object(subprocess, "run",
                                return_value=subprocess.CompletedProcess([], 0, "denied\n401", "")):
             with self.assertRaises(remarkable.RemarkableError) as e:

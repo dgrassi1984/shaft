@@ -4348,8 +4348,10 @@ class Broker:
                                   "not sent")
         sent = self._remarkable_upload(data, suffix, name)
         renamed = f" (as {sent['name']!r}: that name was taken)" if sent["name"] != name else ""
+        lag = ("" if sent.get("listed", True) else " The cloud accepted it and does not list it yet: it appears "
+               "shortly; do not send it again.")
         return (f"Sent {rel.name} to the operator's reMarkable{renamed}: it is in the tablet's home, document "
-                f"{sent['id']}. Read his notes on it later with remarkable_read(document=\"{sent['id']}\").")
+                f"{sent['id']}.{lag} Read his notes on it later with remarkable_read(document=\"{sent['id']}\").")
 
     def _remarkable_upload(self, data: bytes, suffix: str, name: str) -> dict:
         from . import remarkable

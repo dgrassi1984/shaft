@@ -31,6 +31,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -216,6 +217,10 @@ def pair(code: str) -> list[str]:
             put_back()   # the client asks again on a refused code: never left waiting
             raise RemarkableError(f"the code was not accepted within {PAIR_TIMEOUT_S} s: make a new one at "
                                   f"{CONNECT_URL} and try again") from None
+        except OSError as e:   # the client could not start: the pairing stays as it was
+            put_back()
+            raise RemarkableError(f"the reMarkable client could not start ({e}): run `shaft remarkable setup`") \
+                from None
     if proc.returncode != 0 or not paired():
         put_back()
         raise RemarkableError(f"the reMarkable cloud did not accept the code ({_said(proc)[-200:]}): codes work once "
@@ -287,6 +292,7 @@ def check_file(data: bytes, suffix: str) -> str:
 AUTH_HOST = "https://webapp-prod.cloud.remarkable.engineering"
 UPLOAD_URL = "https://internal.cloud.remarkable.com/doc/v2/files"
 MIME = {".pdf": "application/pdf", ".epub": "application/epub+zip"}
+LISTED_WAITS_S = (0, 2, 4)
 
 
 def _curl(url: str, headers: dict[str, str], body: Path | None = None, timeout: int = CALL_TIMEOUT_S) -> tuple[int, str]:
@@ -297,7 +303,8 @@ def _curl(url: str, headers: dict[str, str], body: Path | None = None, timeout: 
         fd = os.open(hdr, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write("".join(f"{k}: {v}\n" for k, v in headers.items()))
-        args = ["/usr/bin/curl", "-sS", "--max-time", str(timeout), "-X", "POST", "-H", f"@{hdr}",
+        # -q first: never the account's .curlrc, which could trace the headers
+        args = ["/usr/bin/curl", "-q", "-sS", "--max-time", str(timeout), "-X", "POST", "-H", f"@{hdr}",
                 *(["--data-binary", f"@{body}"] if body else ["-H", "Content-Length: 0"]), url,
                 "-w", "\n%{http_code}"]
         try:
@@ -307,8 +314,15 @@ def _curl(url: str, headers: dict[str, str], body: Path | None = None, timeout: 
             raise RemarkableError(f"the reMarkable cloud did not answer within {timeout} s") from None
     text, _, code = proc.stdout.rpartition("\n")
     if proc.returncode != 0 or not code.isdigit():
-        raise RemarkableError(f"could not reach the reMarkable cloud: {(proc.stderr or '').strip()[-200:] or proc.returncode}")
+        raise RemarkableError(f"could not reach the reMarkable cloud (curl exit {proc.returncode}: "
+                              f"{_plain(proc.stderr)})")
     return int(code), text
+
+
+def _plain(text: str | None) -> str:
+    """A cloud or curl message fit to show: one line, short, anything token-like (long runs of token characters) cut
+    out, so a body or a diagnostic that echoes a bearer never reaches an instance."""
+    return re.sub(r"[A-Za-z0-9._~+/=-]{32,}", "…", " ".join((text or "").split()))[:160]
 
 
 def _user_token() -> str:
@@ -325,7 +339,7 @@ def _user_token() -> str:
         raise RemarkableError("the reMarkable pairing is no longer accepted: pair again in the SHAFT app "
                               "(Settings → reMarkable)")
     if code != 200 or not body.strip():
-        raise RemarkableError(f"the reMarkable cloud refused a user token (HTTP {code}): {body.strip()[:200]}")
+        raise RemarkableError(f"the reMarkable cloud refused a user token (HTTP {code})")
     return body.strip()
 
 
@@ -344,7 +358,7 @@ def _upload(data: bytes, suffix: str, name: str) -> str:
     except json.JSONDecodeError:
         answer = None
     if code not in (200, 201) or not isinstance(answer, dict) or not answer.get("docID"):
-        raise RemarkableError(f"the reMarkable cloud refused the upload (HTTP {code}): {text.strip()[:200]}")
+        raise RemarkableError(f"the reMarkable cloud refused the upload (HTTP {code}): {_plain(text)}")
     return str(answer["docID"])
 
 
@@ -357,11 +371,13 @@ def send(data: bytes, suffix: str, title: str) -> dict:
     base, k = name, 2
     while name in taken:
         name, k = f"{base} ({k})", k + 1
-    doc_id = _upload(data, suffix, name)
-    hit = next((n for n in _nodes("/") if n.get("id") == doc_id and n.get("type") == "DocumentType"), None)
-    if hit is None:   # the cloud said yes and does not list it: never reported as sent
-        raise RemarkableError(f"the upload of {name!r} ({doc_id}) was not found in the cloud afterwards")
-    return {"id": doc_id, "name": hit.get("name") or name}
+    doc_id = _upload(data, suffix, name)   # never repeated: a second POST would make a second document
+    for wait in LISTED_WAITS_S:   # the listing can lag the upload by a moment
+        hit = next((n for n in _nodes("/") if n.get("id") == doc_id and n.get("type") == "DocumentType"), None)
+        if hit is not None:
+            return {"id": doc_id, "name": hit.get("name") or name, "listed": True}
+        time.sleep(wait)
+    return {"id": doc_id, "name": name, "listed": False}   # accepted by the cloud, not listed yet: said so
 
 
 def find(document: str, docs: list[dict] | None = None) -> dict:
