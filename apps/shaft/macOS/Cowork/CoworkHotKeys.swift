@@ -213,11 +213,12 @@ final class CoworkHotKeys {
 
     private func unregister(_ action: CoworkShortcutAction) {
         let wasDown = keysDown.remove(action) != nil
-        let entry = registrations.removeValue(forKey: action)
-        if let entry {
+        if let entry = registrations.removeValue(forKey: action) {
             UnregisterEventHotKey(entry.ref)
         }
-        if action == .hold, entry != nil || wasDown { session.endTalk() }
+        // A key held down as it goes is let go; a latched request stays for the next tap (recording a shortcut must
+        // not send it), and turning Co-work off ends it in the session.
+        if wasDown, action == .hold { session.hold(false) }
     }
 
     private func setRegistrationError(_ message: String?, for action: CoworkShortcutAction) {

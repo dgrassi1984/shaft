@@ -119,6 +119,8 @@ final class CoworkSession {
             holding = false
             holdPending = false
             holdKeyDown = false
+            releasing?.cancel()     // a Hold release must not send what the next mode hears
+            releasing = nil
             clear()
             tick()   // into hold mode the microphone closes; out of it, it opens
         }
@@ -346,12 +348,6 @@ final class CoworkSession {
         applyTalkAction(action)
     }
 
-    func endTalk() {
-        talkKey.reset()
-        guard holding || holdPending || holdKeyDown else { return }
-        applyTalkAction(.finish)
-    }
-
     private func applyTalkAction(_ action: CoworkTalkKey.Action) {
         guard action != .latch else { return }
         let down = action == .begin
@@ -383,7 +379,7 @@ final class CoworkSession {
     /// Hold mode opens the microphone for each request.
     private func holdKey(_ down: Bool) {
         if down {
-            guard enabled, !holding, !holdPending, releasing == nil else {
+            guard enabled, blockage == nil, !holding, !holdPending, releasing == nil else {
                 talkKey.reset()
                 return
             }
@@ -445,7 +441,7 @@ final class CoworkSession {
 
     private func expireManualDraft(at now: TimeInterval) {
         manualDraft.expire(at: now)
-        if let segmentChangedAt, now - segmentChangedAt >= 60 { clearSegment() }
+        if !holding, releasing == nil, let segmentChangedAt, now - segmentChangedAt >= 60 { clearSegment() }   // a held or latched request waits for its key
     }
 
     private var addressedSegment: String? {
@@ -667,7 +663,7 @@ final class CoworkSession {
         // While the Talk key holds (or latches) listening, silence before the first word keeps the request, its
         // "heard" cue and its audio for the refined transcript: clearing would pop the cue again at every pause.
         guard !capture.text.isEmpty else {
-            if !holding { clearSegment() }
+            if !holding, releasing == nil { clearSegment() }
             return
         }
         guard !holding else { return }
