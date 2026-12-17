@@ -1078,3 +1078,41 @@ allow-list.
   check without submitting a job to CUPS, returning a simulated job id and recording the call in the replay trace.
 - **Classes**: `print_file` is a reversible action (`supervisor/actions.py`): an instance in `SHAFT_ACTION_INSTANCES`
   prints directly until an over-reach demotes `reversible` to `staged` (refused until restored).
+
+## reMarkable (`shaft remarkable`)
+
+An instance can send a document to the operator's reMarkable tablet instead of printing it, and read back what he
+wrote and highlighted on it (`supervisor/remarkable.py`). It goes through reMarkable's own cloud, so it works wherever
+the tablet has Wi-Fi; the free cloud is enough (without a Connect subscription a document not opened for 50 days stops
+syncing). reMarkable publishes no cloud API: SHAFT runs [ddvk/rmapi](https://github.com/ddvk/rmapi), the maintained
+client, at a pinned release whose SHA-256 is checked on install, and reads the tablet's pages with rmscene and PyMuPDF
+in its own environment. All of it lives in `.supervisor/remarkable/` (the client, the environment and the pairing's
+tokens, `rmapi.conf`, mode 0600); an instance never sees any of it.
+
+```bash
+shaft remarkable                  # the pairing and every instance's switch
+shaft remarkable pair             # pair once: the 8-letter code from my.remarkable.com/device/desktop/connect, on stdin
+shaft remarkable unpair           # forget the pairing (remove "desktop" from the account's devices at my.remarkable.com)
+shaft remarkable setup            # install or update the client and the reading environment (pair does it first)
+shaft remarkable <name> on|off    # let one instance use the tablet; off by default
+```
+
+The tablet must be paired with the operator's reMarkable account (on the tablet: Settings → Account) and online. The
+SHAFT Mac app pairs from Settings → reMarkable and from the setup wizard's access step; the web Access page (**Your
+reMarkable**) and the instance's Access settings in the apps change the per-instance switch.
+
+- **Tools**, offered only while the switch is on and the tablet is paired: `remarkable_send(path, title?)` uploads a
+  PDF or EPUB of its folder into the tablet's home (My files); a name already there gets " (2)", " (3)"…, so nothing on
+  the tablet is replaced, and the upload is looked up again before it is reported as sent. `remarkable_list(limit?)`
+  lists the documents, newest first, with their ids. `remarkable_read(document)` downloads one and writes
+  `remarkable/<document>/` in the instance's folder: `notes.md` (highlighted passages and typed text, page by page),
+  `page-NNN.png` for every page with handwriting or pen marks (drawn over its PDF page, for `view_image` or
+  `describe_image` to read the handwriting) and `annotated.pdf`, the whole document with the marks drawn on it.
+- **Files**: as for printing, relative paths inside the folder only, never `secrets/`, `.git/` or `logs/`; up to
+  100 MB (the cloud's upload limit).
+- **Limits**: 5 `remarkable_send` and 5 `remarkable_read` calls per run.
+- **Trials**: in a trial replay, `remarkable_send` runs every check and uploads nothing; the list is a shared read.
+- **Classes**: `remarkable_send` is a reversible action (the operator can delete the document on the tablet);
+  `remarkable_list` and `remarkable_read` are reads.
+- **When the cloud changes**: reMarkable has broken unofficial clients a few times a year; a release that bumps
+  `RMAPI_VERSION` and its digests in `supervisor/remarkable.py` fixes it, and `shaft remarkable setup` installs it.

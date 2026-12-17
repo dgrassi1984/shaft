@@ -137,6 +137,8 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/planbridge.py` | — | `relay`, `serve`, `main` |
 | `supervisor/planchannel.py` | `ChannelFailure`, `ChannelClosed`, `ChannelSecurity`, `ProviderState`, `Step`, `Channel` | `provider`, `prefix`, `serves`, `efforts`, `models`, `channel_for`, `label`, `backend_label`, `fallback_model`, `sees_images`, `vendor`, `unprefix`, `outage`, `rate_limit`, `weekly_cap_reason`, `saved_rate`, `report_failure`, `report_success`, `save_rate` |
 | `supervisor/printing.py` | `PrintError` | `present`, `check_suffix`, `validate_copies`, `validate_pages`, `parse_default`, `parse_printers`, `parse_job_id`, `printers`, `print_file` |
+| `supervisor/remarkable.py` | `RemarkableError` | `status`, `setup`, `pair`, `unpair`, `documents`, `send`, `find`, `download`, `render`, `read`, `notes_markdown`, `clean_name` |
+| `supervisor/remarkable_worker.py` | — | `main` (run in the reMarkable environment: notes, page pictures, annotated PDF of one .rmdoc) |
 | `supervisor/privileged.py` | `Unanswered` | `mind_ablated_copy`, `rows`, `item_id`, `prediction`, `outcome`, `scores`, `comparison`, `recognition_scores`, `recognition_prompt`, `run`, `report` |
 | `supervisor/projects.py` | — | `assess`, `lines`, `section`, `panel` |
 | `supervisor/prompt_text.py` | — | `one_line`, `fenced` |
@@ -380,6 +382,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_planbridge.py` | `BridgeTest` | `require_sockets` |
 | `supervisor/tests/test_planchannel.py` | `MessageTest`, `WeeklyCapReasonTest`, `OutageTest`, `KillFallbackTest`, `BridgeChannel`, `SelectorTest` | — |
 | `supervisor/tests/test_printing.py` | `PrintingModuleTest`, `PrintingBrokerAndApiTest` | — |
+| `supervisor/tests/test_remarkable.py` | `ModuleTest`, `WorkerPagesTest`, `BrokerTest`, `PairRouteTest` | — |
 | `supervisor/tests/test_process_helpers.py` | `AssertProcessGoneTest` | — |
 | `supervisor/tests/test_profile_refusal_paths.py` | `ProfileRefusalPathsTest`, `EntryPointRefusalTest` | — |
 | `supervisor/tests/test_prompt_budget_template.py` | `Fixture`, `InboxTest`, `QueuedInboxTest`, `ContextOrderTest`, `SectionBudgetTest`, `RuntimeSummaryTest`, `GoalSlateTest`, `FirstErrorTest`, `VerdictValueTest`, `DeferredProvenanceTest` | — |
