@@ -16,8 +16,8 @@ One folder per artifact: `notes/artifacts/<name>/` (lowercase letters, digits, `
 - `*.js`, `*.css` beside them (optional): a library or my own code. `<script src="chart.min.js"></script>` and
   `<link rel="stylesheet" href="look.css">` naming a file in the same folder are put into the page.
 
-I write them with `write_file` (or in `run`). Limits: index.html and data.json 1 MB each, each .js/.css 2 MB,
-the whole page 4 MB, 16 .js/.css files.
+I write them with `write_file` (or in `run`). Limits: index.html 4 MB, data.json 1 MB, each .js/.css 8 MB,
+the whole page 32 MB, 16 .js/.css files.
 
 ## What a page can and cannot do
 
