@@ -677,7 +677,7 @@ class PairingTest(AppTest):
 
     def test_an_expired_link_and_bad_requests(self):
         link = web.new_pairing("phone")
-        self.error(self.api("/app/v1/pair", "POST", {"link": link, "platform": "android"}, bearer=False), 400,
+        self.error(self.api("/app/v1/pair", "POST", {"link": link, "platform": "watchos"}, bearer=False), 400,
                    "bad_request")
         self.error(self.api("/app/v1/pair", "POST", {"platform": "ios"}, bearer=False), 400, "bad_request")
         self.error(self.api("/app/v1/pair", "POST", body=b"{nope", bearer=False), 400, "bad_request")
@@ -1978,6 +1978,12 @@ class MailboxTest(AppTest):
     path = "/app/v1/mailbox/key"
 
     status_path = "/app/v1/mailbox"
+
+    def test_android_pairs_but_cannot_read_the_enabled_mailbox_key(self):
+        device, secret = self.pair_app("desk-app", platform="android")
+        self.assertEqual(web.devices()[device]["platform"], "android")
+        self.get(self.status_path, method="POST", data={"on": True})
+        self.error(self.api(self.path, bearer=f"Bearer {device}.{secret}"), 401, "unpaired")
 
     def test_off_by_default_and_can_switch_on_and_off(self):
         stored = self.sup / "web" / mailbox.FILENAME

@@ -11,13 +11,14 @@ from . import core, messages, web_chat
 from .app_api import stamp
 
 
-def _item(kind, ident, instance, title, *, detail=None, at=None, until=None, cid=None, key=None):
+def _item(kind, ident, instance, title, *, detail=None, at=None, until=None, cid=None, key=None,
+          file=None, choices=None, text=None):
     # one plain line: the list shows it as text, so Markdown emphasis and code marks would show as symbols
     title = re.sub(r"(\*\*|__|`)", "", " ".join(title.splitlines())).strip()
     if len(title) > 120:
         title = title[:120] + "…"
     return {"kind": kind, "id": ident, "instance": instance, "title": title, "detail": detail,
-            "at": at, "until": until, "cid": cid, "key": key}
+            "at": at, "until": until, "cid": cid, "key": key, "file": file, "choices": choices, "text": text}
 
 
 def _approvals(names):
@@ -116,7 +117,11 @@ def _questions(names, history):
             continue
         key = "s" + quote(row["file"], safe="")
         title = next((line.strip() for line in row["text"].splitlines() if line.strip()), "")
-        yield _item("question", key, name, title, at=row["ts"], cid=cid, key=key)
+        text = row["text"].strip()
+        if len(text) > 2000:
+            text = text[:2000] + "…"
+        yield _item("question", key, name, title, at=row["ts"], cid=cid, key=key,
+                    file=row["file"], choices=row.get("choices"), text=text)
 
 
 def _is_plain_name(name: str) -> bool:

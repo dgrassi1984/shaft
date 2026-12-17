@@ -193,8 +193,8 @@ def _pairing(token: str) -> dict | None:
 
 
 def _use_pairing(token: str, login: str, platform: str = "") -> tuple[str, str] | None:
-    """Spend the link: (device id, secret) for the cookie — or the native app's bearer (app_api, `platform` "ios" or
-    "macos") — or None if it is unknown, used or expired."""
+    """Spend the link: (device id, secret) for the cookie or native app bearer (`platform` "ios", "macos", or
+    "android"). Return None if the link is unknown, used or expired."""
     with _lock:
         pending = _read("pairing.json")
         p = pending.pop(_digest(token), None)
@@ -205,8 +205,8 @@ def _use_pairing(token: str, login: str, platform: str = "") -> tuple[str, str] 
 
 
 def add_device(name: str, login: str, platform: str = "") -> tuple[str, str]:
-    """Record a paired device — a browser, or a native app (`platform` "ios" or "macos") — acting as `login`:
-    (device id, secret). Only the secret's hash is kept; the secret is the cookie's or the bearer's, shown once."""
+    """Record a browser or native app (`platform` "ios", "macos", or "android") acting as `login`.
+    Return (device id, secret). Store only the hash of the cookie or bearer secret, which is shown once."""
     dev, secret = secrets.token_hex(8), secrets.token_urlsafe(32)
     now = datetime.now().isoformat(timespec="seconds")
     with mailbox.device_lock(_store("devices.json").parent):
