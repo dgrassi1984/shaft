@@ -138,21 +138,49 @@ class ModuleTest(test_app_api.AppTest):
     def test_send_never_replaces_a_document_and_checks_it_arrived(self):
         listed = [list(NODES), list(NODES) + [{"id": "n1", "name": "Contract (2)", "type": "DocumentType",
                                                "parent": ""}]]
-        puts = []
+        uploads = []
         with mock.patch.object(remarkable, "_nodes", side_effect=lambda path="/": listed.pop(0)), \
-                mock.patch.object(remarkable, "_call", side_effect=lambda args, cwd=None: puts.append(
-                    (args, sorted(p.name for p in Path(cwd).iterdir())))):
+                mock.patch.object(remarkable, "_upload", side_effect=lambda data, suffix, name: (
+                    uploads.append((data, suffix, name)), "n1")[1]):
             sent = remarkable.send(b"%PDF-1.4 body", ".pdf", "Contract")
         self.assertEqual(sent, {"id": "n1", "name": "Contract (2)"})
-        self.assertEqual(puts[0][0][0], "put")
-        self.assertEqual(puts[0][1], ["Contract (2).pdf"])
-        for data, suffix in ((b"%PDF", ".docx"), (b"not a pdf", ".pdf"), (b"%PDF" + b"x" * remarkable.MAX_BYTES, ".pdf")):
+        self.assertEqual(uploads, [(b"%PDF-1.4 body", ".pdf", "Contract (2)")])
+        for data, suffix in ((b"%PDF", ".docx"), (b"not a pdf", ".pdf"), (b"%PDF" + b"x" * remarkable.MAX_BYTES, ".pdf"),
+                             (b"not a zip", ".epub")):
             with self.subTest(suffix=suffix), self.assertRaises(remarkable.RemarkableError):
                 remarkable.send(data, suffix, "x")
-        with mock.patch.object(remarkable, "_nodes", return_value=NODES), mock.patch.object(remarkable, "_call"):
-            with self.assertRaises(remarkable.RemarkableError) as lost:   # the client said yes, the cloud lists nothing
+        with mock.patch.object(remarkable, "_nodes", return_value=NODES), \
+                mock.patch.object(remarkable, "_upload", return_value="ghost"):
+            with self.assertRaises(remarkable.RemarkableError) as lost:   # the cloud said yes and lists nothing
                 remarkable.send(b"%PDF-1.4", ".pdf", "Brand new")
         self.assertIn("not found in the cloud", str(lost.exception))
+
+    def test_upload_uses_the_cloud_endpoint_with_tokens_only_in_a_private_header_file(self):
+        self.pair_files()
+        seen = []
+
+        def fake_run(args, **kw):
+            hdr = Path(args[args.index("-H") + 1][1:])
+            seen.append((args, hdr.read_text(), oct(hdr.stat().st_mode & 0o777)))
+            if args[-3].endswith("/user/new"):
+                return subprocess.CompletedProcess(args, 0, "user-token\n200", "")
+            return subprocess.CompletedProcess(args, 0, '{"docID": "new-id", "hash": "h"}\n201', "")
+        with mock.patch.object(subprocess, "run", side_effect=fake_run):
+            self.assertEqual(remarkable._upload(b"%PDF-1.4", ".pdf", "Contract"), "new-id")
+        (token_args, token_hdr, mode), (up_args, up_hdr, _) = seen
+        self.assertIn("Authorization: Bearer abc", token_hdr)       # the device token, for a user token
+        self.assertIn("Authorization: Bearer user-token", up_hdr)
+        self.assertIn("rm-source: RoR-Browser", up_hdr)
+        self.assertIn("Content-Type: application/pdf", up_hdr)
+        self.assertEqual(mode, "0o600")
+        self.assertEqual(up_args[-3], remarkable.UPLOAD_URL)
+        self.assertNotIn("abc", " ".join(token_args + up_args))    # never a token on a command line
+        self.assertEqual(sorted(p.name for p in remarkable.home().iterdir()), ["bin", "rmapi.conf", "venv"])
+        with mock.patch.object(subprocess, "run",
+                               return_value=subprocess.CompletedProcess([], 0, "denied\n401", "")):
+            with self.assertRaises(remarkable.RemarkableError) as e:
+                remarkable._upload(b"%PDF-1.4", ".pdf", "Contract")
+        self.assertIn("pair again", str(e.exception))
 
     def test_clean_name(self):
         self.assertEqual(remarkable.clean_name("  a/b\\c\nd  "), "a-b-c d")

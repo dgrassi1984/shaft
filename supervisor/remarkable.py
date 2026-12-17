@@ -15,12 +15,14 @@ Connect a document not opened for 50 days stops syncing, which a printout never 
   status()                       {installed, paired, problem, connect_url}
   setup()                        install or update the client and the environment; lines of what was done
   pair(code) / unpair()          make or forget the pairing
-  send(path, title)              upload a PDF or EPUB into the tablet's home ("My files"); {id, name}
+  send(data, suffix, title)      upload a PDF or EPUB into the tablet's home ("My files") through the cloud's own
+                                 upload endpoint; {id, name}
   documents(limit)               the documents in the cloud, newest first
   read(document, out_dir)        download one and write notes, page pictures and annotated.pdf; the worker's answer
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -282,6 +284,70 @@ def check_file(data: bytes, suffix: str) -> str:
     return suffix
 
 
+AUTH_HOST = "https://webapp-prod.cloud.remarkable.engineering"
+UPLOAD_URL = "https://internal.cloud.remarkable.com/doc/v2/files"
+MIME = {".pdf": "application/pdf", ".epub": "application/epub+zip"}
+
+
+def _curl(url: str, headers: dict[str, str], body: Path | None = None, timeout: int = CALL_TIMEOUT_S) -> tuple[int, str]:
+    """(HTTP status, body) of one POST with curl (the system's certificates). The headers, which carry a token, go in
+    a 0600 file beside the pairing, never on a command line."""
+    with tempfile.TemporaryDirectory(dir=home(), prefix=".curl-") as tmp:
+        hdr = Path(tmp) / "headers"
+        fd = os.open(hdr, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write("".join(f"{k}: {v}\n" for k, v in headers.items()))
+        args = ["/usr/bin/curl", "-sS", "--max-time", str(timeout), "-X", "POST", "-H", f"@{hdr}",
+                *(["--data-binary", f"@{body}"] if body else ["-H", "Content-Length: 0"]), url,
+                "-w", "\n%{http_code}"]
+        try:
+            proc = subprocess.run(args, capture_output=True, text=True, timeout=timeout + 10,
+                                  env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+        except subprocess.TimeoutExpired:
+            raise RemarkableError(f"the reMarkable cloud did not answer within {timeout} s") from None
+    text, _, code = proc.stdout.rpartition("\n")
+    if proc.returncode != 0 or not code.isdigit():
+        raise RemarkableError(f"could not reach the reMarkable cloud: {(proc.stderr or '').strip()[-200:] or proc.returncode}")
+    return int(code), text
+
+
+def _user_token() -> str:
+    """A fresh user token from the pairing's device token (the cloud's short-lived bearer)."""
+    try:
+        conf = config().read_text()
+    except OSError:
+        raise RemarkableError(NOT_SET_UP) from None
+    device = re.search(r"(?im)^devicetoken:[ \t]*(\S+)", conf)
+    if not device:
+        raise RemarkableError(NOT_SET_UP)
+    code, body = _curl(f"{AUTH_HOST}/token/json/2/user/new", {"Authorization": f"Bearer {device.group(1)}"})
+    if code in (401, 403):
+        raise RemarkableError("the reMarkable pairing is no longer accepted: pair again in the SHAFT app "
+                              "(Settings → reMarkable)")
+    if code != 200 or not body.strip():
+        raise RemarkableError(f"the reMarkable cloud refused a user token (HTTP {code}): {body.strip()[:200]}")
+    return body.strip()
+
+
+def _upload(data: bytes, suffix: str, name: str) -> str:
+    """Upload through the cloud's own simple endpoint, the one reMarkable's web app and browser extension use: the
+    cloud makes the document itself (content, page data), in the format the current tablets and apps open. (The
+    client's own `put` writes an older document format the current apps fail to load.) Returns the new id."""
+    meta = base64.b64encode(json.dumps({"file_name": name}).encode("utf-8")).decode("ascii")
+    with tempfile.TemporaryDirectory(dir=home(), prefix=".upload-") as tmp:
+        body = Path(tmp) / f"document{suffix}"
+        body.write_bytes(data)
+        code, text = _curl(UPLOAD_URL, {"Authorization": f"Bearer {_user_token()}", "rm-meta": meta,
+                                        "rm-source": "RoR-Browser", "Content-Type": MIME[suffix]}, body)
+    try:
+        answer = json.loads(text)
+    except json.JSONDecodeError:
+        answer = None
+    if code not in (200, 201) or not isinstance(answer, dict) or not answer.get("docID"):
+        raise RemarkableError(f"the reMarkable cloud refused the upload (HTTP {code}): {text.strip()[:200]}")
+    return str(answer["docID"])
+
+
 def send(data: bytes, suffix: str, title: str) -> dict:
     """Upload one PDF or EPUB into the home ("My files"). A name already there gets " (2)", " (3)"…: nothing on the
     tablet is ever replaced. Returns {id, name}."""
@@ -291,15 +357,11 @@ def send(data: bytes, suffix: str, title: str) -> dict:
     base, k = name, 2
     while name in taken:
         name, k = f"{base} ({k})", k + 1
-    with tempfile.TemporaryDirectory(prefix="rmsend-") as tmp:
-        path = Path(tmp) / f"{name}{suffix}"
-        path.write_bytes(data)
-        _call(["put", str(path), "/"], cwd=tmp)
-    hit = next((n for n in _nodes("/") if n.get("name") == name and (n.get("parent") or "") == ""
-                and n.get("type") == "DocumentType"), None)
-    if hit is None:   # the client said yes and the cloud does not list it: never reported as sent
-        raise RemarkableError(f"the upload of {name!r} was not found in the cloud afterwards")
-    return {"id": hit.get("id") or "", "name": name}
+    doc_id = _upload(data, suffix, name)
+    hit = next((n for n in _nodes("/") if n.get("id") == doc_id and n.get("type") == "DocumentType"), None)
+    if hit is None:   # the cloud said yes and does not list it: never reported as sent
+        raise RemarkableError(f"the upload of {name!r} ({doc_id}) was not found in the cloud afterwards")
+    return {"id": doc_id, "name": hit.get("name") or name}
 
 
 def find(document: str, docs: list[dict] | None = None) -> dict:

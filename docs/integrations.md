@@ -1085,8 +1085,10 @@ An instance can send a document to the operator's reMarkable tablet instead of p
 wrote and highlighted on it (`supervisor/remarkable.py`). It goes through reMarkable's own cloud, so it works wherever
 the tablet has Wi-Fi; the free cloud is enough (without a Connect subscription a document not opened for 50 days stops
 syncing). reMarkable publishes no cloud API: SHAFT runs [ddvk/rmapi](https://github.com/ddvk/rmapi), the maintained
-client, at a pinned release whose SHA-256 is checked on install, and reads the tablet's pages with rmscene and PyMuPDF
-in its own environment. All of it lives in `.supervisor/remarkable/` (the client, the environment and the pairing's
+client, at a pinned release whose SHA-256 is checked on install, to pair, list and download; it uploads through the
+cloud's own simple endpoint (`/doc/v2/files`, the one reMarkable's web app and browser extension use), so the cloud
+builds the document in the format current tablets open (the client's own `put` writes an older format they fail to
+load); and it reads the tablet's pages with rmscene and PyMuPDF in its own environment. All of it lives in `.supervisor/remarkable/` (the client, the environment and the pairing's
 tokens, `rmapi.conf`, mode 0600); an instance never sees any of it.
 
 ```bash
