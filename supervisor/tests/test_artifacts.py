@@ -230,11 +230,33 @@ class ArtifactsTest(unittest.TestCase):
 
     def test_an_oversized_page_is_refused_in_words_and_listed_with_why(self):
         self.put("big", index_html="x" * (artifacts.MAX_PAGE + 1))
-        with self.assertRaisesRegex(artifacts.Refused, "at most 1024 KB"):
+        with self.assertRaisesRegex(artifacts.Refused, "at most 4096 KB"):
             artifacts.page("wisp", "big")
         a = artifacts.listing("wisp")[0]
         self.assertEqual(a["slug"], "big")
-        self.assertIn("at most 1024 KB", a["problems"][0])
+        self.assertIn("at most 4096 KB", a["problems"][0])
+
+    def test_page_over_4mb_opens_bug_biblioteca(self):
+        sizes_kib = {"library": 1946, "charts": 1100, "search": 900, "board": 662}
+        scripts = {f"{name}.js": f"window.biblioteca_{name} = true;\n/*" + "x" * (size * 1024) + "*/"
+                   for name, size in sizes_kib.items()}
+        tags = "".join(f'<script src="{file}"></script>' for file in scripts)
+        self.put("biblioteca", index_html=f"<title>Biblioteca</title>{tags}<p>" + "x" * (750 * 1024) + "</p>",
+                 data_json='{"books": 3}', **scripts)
+
+        page = artifacts.page("wisp", "biblioteca")
+        self.assertGreater(len(page["html"].encode("utf-8")), 4 * 1024 * 1024)
+        for name in sizes_kib:
+            self.assertIn(f"window.biblioteca_{name} = true;", page["html"])
+        self.assertEqual(page["problems"], [])
+
+    def test_assets_over_the_assembled_page_cap_are_refused(self):
+        script = "/*" + "x" * 600 + "*/"
+        self.put("big", index_html='<script src="a.js"></script><script src="b.js"></script>',
+                 **{"a.js": script, "b.js": script})
+        with mock.patch.object(artifacts, "MAX_TOTAL", 1024):
+            with self.assertRaisesRegex(artifacts.Refused, "makes a page of more than 1 KB with its files"):
+                artifacts.page("wisp", "big")
 
     def test_a_folder_without_index_html_is_no_artifact(self):
         self.put("draft", data_json="{}")

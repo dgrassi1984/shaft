@@ -681,8 +681,8 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   `<script src="x.js">` and `<link rel="stylesheet" href="x.css">` naming a file in the folder is inlined, and
   `data.json` becomes `window.SHAFT_DATA` (null when there is none; `window.SHAFT_ARTIFACT` holds `slug`, `version` and
   `problems`). Each named file is put in once; inlined, a script runs where its tag stands (`defer` and `async` mean
-  nothing there, and are listed as problems). Limits: `index.html` and `data.json` 1 MB each, each `.js` or `.css`
-  2 MB, the page 4 MB, 16 files; the 100 most recently changed folders are read, and any pinned one past them.
+  nothing there, and are listed as problems). Limits: `index.html` 4 MB, `data.json` 1 MB, each `.js` or `.css`
+  8 MB, the page 32 MB, 16 files; the 100 most recently changed folders are read, and any pinned one past them.
   The tab and drawer share a picker ordered by latest change. The tab opens the newest artifact by default and
   accepts `?a=<slug>`. In chat, switch between **Documents** and **Artifacts**, or open the artifact card on a
   reply that created or changed one. The chat address keeps the chosen artifact in `?art=<slug>`.
