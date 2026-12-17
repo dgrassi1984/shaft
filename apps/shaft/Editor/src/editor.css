@@ -77,6 +77,7 @@
 .shaft-editor .ProseMirror pre { padding: .65em; overflow: auto; white-space: pre; }
 .shaft-editor .ProseMirror pre code { background: transparent; font-size: 1em; }
 /* A table scrolls sideways in its own box when wider than the text; one with set widths (tables.js) is a share of it. */
+.shaft-editor .shaft-table-block { position: relative; }
 .shaft-editor .ProseMirror .shaft-table { position: relative; max-width: 100%; overflow-x: auto; }
 .shaft-editor .ProseMirror table { border-collapse: collapse; width: max-content; font-size: 1em; }
 .shaft-editor .ProseMirror table.shaft-sized { table-layout: fixed; }
@@ -97,9 +98,47 @@
   background: var(--shaft-editor-accent);
 }
 .shaft-editor:not([data-mode="edit"]) .shaft-table-handles { display: none; }
+.shaft-editor .shaft-table-tools {
+  display: none;
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  transform: translateY(-100%);
+  z-index: 2;
+}
+.shaft-editor[data-mode="edit"] .shaft-table-active > .shaft-table-tools { display: block; }
+.shaft-editor .shaft-table-tools button {
+  font: inherit;
+  font-size: .85em;
+  color: inherit;
+  background: var(--shaft-editor-bg);
+  border: 1px solid var(--shaft-editor-line);
+  border-radius: .25em;
+  padding: .15em .5em;
+  cursor: pointer;
+}
+.shaft-editor .shaft-table-menu {
+  position: absolute;
+  inset-block-start: 100%;
+  inset-inline-end: 0;
+  width: max-content;
+  padding: .2em;
+  background: var(--shaft-editor-bg);
+  border: 1px solid var(--shaft-editor-line);
+  border-radius: .35em;
+  box-shadow: 0 .2em .6em #0003;
+}
+.shaft-editor .shaft-table-menu button { display: block; width: 100%; border-color: transparent; text-align: start; }
+.shaft-editor .shaft-table-tools button:not(:disabled):is(:hover, :focus-visible) {
+  color: var(--shaft-editor-accent);
+  border-color: var(--shaft-editor-line);
+}
+.shaft-editor .shaft-table-menu button:disabled { opacity: .5; cursor: default; }
+.shaft-editor .shaft-table-menu [role="separator"] { border-block-start: 1px solid var(--shaft-editor-line); margin: .2em 0; }
 @media (pointer: coarse) {
   .shaft-editor .shaft-table-handle { width: 24px; margin-inline-start: -12px; }
   .shaft-editor .shaft-table-handle::after { inset: 0 10px; }
+  .shaft-editor .shaft-table-tools button { min-width: 32px; min-height: 32px; }
 }
 .shaft-editor .ProseMirror th { text-align: start; }
 /* overflow-wrap: anywhere lets min-content sizing collapse a column to one letter. */

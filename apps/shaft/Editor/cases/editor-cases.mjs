@@ -1009,3 +1009,134 @@ test('a copied table keeps its widths when pasted', () =>
     });
     assert.deepEqual(parsed.attrs.widths, [30, 50, 20]);
   }));
+
+function tableOptions(view, word) {
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, position(view, word))));
+  const block = view.dom.querySelector('.shaft-table-block');
+  const button = block.querySelector('[aria-haspopup="menu"]');
+  const menu = block.querySelector('[role="menu"]');
+  button.dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 1 }));
+  assert.equal(menu.hidden, false);
+  return { block, button, menu, item: label =>
+    [...menu.querySelectorAll('[role="menuitem"]')].find(item => item.textContent === label) };
+}
+
+test('the active table offers options in Edit and closes the menu on toggle, Escape, and outside pointerdown', () =>
+  edit('Intro\n\n' + plainTable, (editor, view) => {
+    const visible = () => container.querySelector('.shaft-editor[data-mode="edit"] .shaft-table-active > .shaft-table-tools');
+    assert.equal(visible(), null);
+    const { block, button, menu, item } = tableOptions(view, 'y');
+    assert.ok(visible());
+    assert.equal(button.getAttribute('aria-label'), 'Table options');
+    assert.equal(button.getAttribute('contenteditable'), 'false');
+    assert.equal(button.getAttribute('aria-expanded'), 'true');
+    assert.equal(block.querySelector('.shaft-table').contains(button), false);
+    assert.equal(menu.querySelectorAll('[role="separator"]').length, 4);
+    for (const target of [button, item('Fit to page width')]) {
+      const down = new window.MouseEvent('mousedown', { bubbles: true, cancelable: true });
+      target.dispatchEvent(down);
+      assert.equal(down.defaultPrevented, true);
+      assert.equal(view.state.selection.head, position(view, 'y'));
+    }
+    button.click();
+    assert.equal(menu.hidden, true);
+    button.click();
+    assert.equal(document.activeElement, item('Fit to page width'));
+    document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    assert.equal(document.activeElement, item('Insert row above'));
+    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }));
+    assert.equal(menu.hidden, true);
+    assert.equal(button.getAttribute('aria-expanded'), 'false');
+    button.click();
+    view.dom.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true }));
+    assert.equal(menu.hidden, true);
+    for (const mode of ['view', 'suggest']) {
+      editor.setMode(mode);
+      assert.equal(visible(), null);
+      button.click();
+      assert.equal(menu.hidden, true);
+    }
+    assert.equal(output(editor), 'Intro\n\n' + plainTable);
+  }));
+
+test('an untouched natural-width table round-trips byte for byte', () => unchanged(plainTable));
+
+const narrowComment = '<!-- columns: 30% 50% 10% -->';
+const withWidths = (comment, markdown) => comment ? comment + '\n\n' + markdown : markdown;
+
+for (const comment of ['', narrowComment]) {
+  const name = comment ? 'sized' : 'natural-width';
+  const source = withWidths(comment, plainTable);
+
+  test('fit and restore natural widths for a ' + name + ' table', () =>
+    edit(source, (editor, view) => {
+      const { item, menu } = tableOptions(view, 'y');
+      if (!comment) {
+        assert.equal(item('Natural widths').disabled, true);
+        Object.defineProperty(view.dom.querySelector('.shaft-table'), 'clientWidth', { value: 100 });
+        [...view.dom.querySelectorAll('th')].forEach((cell, i) => {
+          cell.getBoundingClientRect = () => ({ width: [30, 50, 10][i] });
+        });
+      }
+      item('Fit to page width').click();
+      assert.equal(menu.hidden, true);
+      assert.deepEqual(tableAt(view).node.attrs.widths, [33, 56, 11]);
+      assert.equal(output(editor), withWidths('<!-- columns: 33% 56% 11% -->', writtenTable));
+      tableOptions(view, 'y').item('Natural widths').click();
+      assert.equal(output(editor), comment ? writtenTable : plainTable);
+    }));
+
+  test('insert and delete body rows in a ' + name + ' table', () =>
+    edit(source, (editor, view) => {
+      const empty = '|   |   |   |\n';
+      const header = '| a | b | c |\n| - | - | - |\n';
+      const body = '| x | y | z |\n';
+      const { item } = tableOptions(view, 'a');
+      assert.equal(item('Insert row above').disabled, true);
+      assert.equal(item('Delete row').disabled, true);
+      item('Insert row below').click();
+      assert.equal(output(editor), withWidths(comment, header + empty + body));
+      tableOptions(view, 'y').item('Insert row above').click();
+      assert.equal(output(editor), withWidths(comment, header + empty + empty + body));
+      tableOptions(view, 'y').item('Delete row').click();
+      assert.equal(output(editor), withWidths(comment, header + empty + empty));
+      assert.equal(tableAt(view).node.firstChild.type.name, 'table_header_row');
+    }));
+
+  const columnEdits = [
+    ['Insert column left', '30% 25% 25% 10%', '| a |    | b | c |\n| - | :- | - | - |\n| x |    | y | z |\n'],
+    ['Insert column right', '30% 25% 25% 10%', '| a | b |    | c |\n| - | - | :- | - |\n| x | y |    | z |\n'],
+    ['Delete column', '67% 23%', '| a | c |\n| - | - |\n| x | z |\n'],
+  ];
+  for (const [label, widths, markdown] of columnEdits) {
+    test(label + ' in a ' + name + ' table and undo it', () =>
+      edit(source, (editor, view) => {
+        tableOptions(view, 'y').item(label).click();
+        assert.equal(output(editor), withWidths(comment && `<!-- columns: ${widths} -->`, markdown));
+        assert.equal(editor.exec('undo'), true);
+        assert.equal(output(editor), source);
+      }));
+  }
+
+  test('align a whole column and delete a ' + name + ' table', () =>
+    edit('Intro\n\n' + source, (editor, view) => {
+      for (const [alignment, delimiter, heading, body] of [
+        ['center', ':-:', ' b ', ' y '], ['right', '-:', ' b', ' y'], ['left', ':-', 'b ', 'y '],
+      ]) {
+        tableOptions(view, 'y').item('Align ' + alignment).click();
+        const table = tableAt(view).node;
+        table.forEach(row => assert.equal(row.child(1).attrs.alignment, alignment));
+        const markdown = `| a | ${heading} | c |\n| - | ${delimiter} | - |\n| x | ${body} | z |\n`;
+        assert.equal(output(editor), 'Intro\n\n' + withWidths(comment, markdown));
+      }
+      tableOptions(view, 'y').item('Delete table').click();
+      assert.equal(output(editor), 'Intro\n');
+    }));
+}
+
+test('the only body row and only column cannot be deleted from the table menu', () =>
+  edit('| a |\n| - |\n| x |\n', (editor, view) => {
+    const { item } = tableOptions(view, 'x');
+    assert.equal(item('Delete row').disabled, true);
+    assert.equal(item('Delete column').disabled, true);
+  }));

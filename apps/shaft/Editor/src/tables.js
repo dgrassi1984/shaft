@@ -10,7 +10,10 @@
 // of 0 or a sum above 100%) stays what it is: an HTML block shown in the document, so nothing is silently dropped.
 import { tableSchema } from '@milkdown/kit/preset/gfm';
 import { $prose, $remark } from '@milkdown/kit/utils';
-import { Plugin } from '@milkdown/kit/prose/state';
+import { Plugin, TextSelection } from '@milkdown/kit/prose/state';
+import {
+  addColumnAfter, addColumnBefore, CellSelection, deleteColumn, deleteRow, deleteTable, isInTable, selectedRect,
+} from '@milkdown/kit/prose/tables';
 import { Decoration, DecorationSet } from '@milkdown/kit/prose/view';
 
 const COMMENT = /^<!--[ \t]*columns:((?:[ \t]*\d{1,3}(?:\.\d+)?%)+)[ \t]*-->$/;
@@ -170,6 +173,32 @@ export function rounded(widths, start) {
   return whole;
 }
 
+const sumOf = widths => widths.reduce((a, b) => a + b, 0);
+
+function roundTo(widths, total) {
+  // Whole shares need at least one point per column. A table over 100 columns needs fractions.
+  if (widths.length > 100) return widths;
+  const target = Math.max(widths.length, Math.round(total));
+  const whole = rounded(widths);
+  for (let sum = sumOf(whole); sum !== target;) {
+    const step = Math.sign(target - sum);
+    const errors = whole.map((width, i) => step < 0 && width === 1 ? -Infinity : step * (widths[i] - width));
+    whole[errors.indexOf(Math.max(...errors))] += step;
+    sum += step;
+  }
+  return whole;
+}
+
+// Milkdown's body row inherits the header's alignment, including when inserted just below the header.
+function insertRow(state, rect, row) {
+  const { table, tableStart, map } = rect;
+  const cells = map.map.slice(0, map.width).map(pos =>
+    state.schema.nodes.table_cell.createAndFill({ alignment: table.nodeAt(pos).attrs.alignment }));
+  let at = tableStart;
+  for (let i = 0; i < row; i++) at += table.child(i).nodeSize;
+  return state.tr.insert(at, state.schema.nodes.table_row.create(null, cells));
+}
+
 class TableView {
   constructor(node, view, getPos, canResize) {
     this.node = node;
@@ -177,14 +206,171 @@ class TableView {
     this.getPos = getPos;
     this.canResize = canResize;
     this.dom = document.createElement('div');
-    this.dom.className = 'shaft-table';
+    this.dom.className = 'shaft-table-block';
+    this.scroll = document.createElement('div');
+    this.scroll.className = 'shaft-table';
     this.handles = document.createElement('div');
     this.handles.className = 'shaft-table-handles';
     this.handles.setAttribute('contenteditable', 'false');
     this.render();
-    this.dom.append(this.table, this.handles);
+    this.scroll.append(this.table, this.handles);
+    this.dom.append(this.scroll, this.makeTools());
     this.observer = typeof ResizeObserver === 'function' ? new ResizeObserver(() => this.place()) : null;
     this.observer?.observe(this.table);
+    this.observer?.observe(this.scroll);
+  }
+
+  makeTools() {
+    this.tools = document.createElement('div');
+    this.tools.className = 'shaft-table-tools';
+    this.tools.setAttribute('contenteditable', 'false');
+    this.options = document.createElement('button');
+    this.options.type = 'button';
+    this.options.textContent = '⋯';
+    this.options.setAttribute('contenteditable', 'false');
+    this.options.setAttribute('aria-label', 'Table options');
+    this.options.setAttribute('aria-haspopup', 'menu');
+    this.options.setAttribute('aria-expanded', 'false');
+    this.menu = document.createElement('div');
+    this.menu.className = 'shaft-table-menu';
+    this.menu.setAttribute('role', 'menu');
+    this.menu.setAttribute('aria-label', 'Table options');
+    this.menu.hidden = true;
+    this.tools.append(this.options, this.menu);
+    this.tools.addEventListener('mousedown', event => event.preventDefault());
+    this.options.addEventListener('click', event => {
+      if (this.menu.hidden) this.openMenu(event.detail === 0);
+      else this.closeMenu();
+    });
+    this.outsideMenu = event => {
+      if (!this.tools.contains(event.target)) this.closeMenu(false);
+    };
+    this.menuKeys = event => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.closeMenu();
+      } else if (this.menu.contains(event.target) && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+        event.preventDefault();
+        const items = [...this.menu.querySelectorAll('button:not(:disabled)')];
+        const index = items.indexOf(event.target);
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+          : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+        items[next]?.focus();
+      }
+    };
+    return this.tools;
+  }
+
+  menuState() {
+    const { state } = this.view;
+    const { selection } = state;
+    const cellState = selection instanceof CellSelection
+      ? state.apply(state.tr.setSelection(TextSelection.near(selection.$headCell, 1))) : state;
+    if (!this.canResize() || !isInTable(cellState)) return null;
+    const rect = selectedRect(cellState);
+    return rect.tableStart - 1 === this.getPos() ? { state: cellState, rect } : null;
+  }
+
+  openMenu(keyboard) {
+    const current = this.menuState();
+    if (!current) return;
+    this.menu.replaceChildren();
+    this.actions(current).forEach((group, i) => {
+      if (i) {
+        const separator = document.createElement('div');
+        separator.setAttribute('role', 'separator');
+        this.menu.append(separator);
+      }
+      for (const [label, , disabled] of group) {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.setAttribute('role', 'menuitem');
+        item.tabIndex = -1;
+        item.textContent = label;
+        item.disabled = !!disabled;
+        item.addEventListener('click', () => {
+          const current = this.menuState();
+          this.closeMenu();
+          const action = current && this.actions(current).flat().find(([name]) => name === label);
+          if (action && !action[2]) action[1]();
+        });
+        this.menu.append(item);
+      }
+    });
+    this.menu.hidden = false;
+    this.options.setAttribute('aria-expanded', 'true');
+    const doc = this.dom.ownerDocument;
+    doc.addEventListener('pointerdown', this.outsideMenu, true);
+    doc.addEventListener('keydown', this.menuKeys, true);
+    if (keyboard) this.menu.querySelector('button').focus();
+  }
+
+  closeMenu(restoreFocus = true) {
+    if (this.menu.hidden) return;
+    const doc = this.dom.ownerDocument;
+    if (restoreFocus && this.menu.contains(doc.activeElement)) this.options.focus();
+    this.menu.hidden = true;
+    this.options.setAttribute('aria-expanded', 'false');
+    doc.removeEventListener('pointerdown', this.outsideMenu, true);
+    doc.removeEventListener('keydown', this.menuKeys, true);
+  }
+
+  actions({ state, rect }) {
+    const { left, top, bottom, map, table } = rect;
+    const widths = table.attrs.widths;
+    const dispatch = tr => this.view.dispatch(tr);
+    return [
+      [['Fit to page width', () => this.fit(widths)], ['Natural widths', () => this.save(null), !widths]],
+      [
+        ['Insert row above', () => dispatch(insertRow(state, rect, top)), top === 0],
+        ['Insert row below', () => dispatch(insertRow(state, rect, bottom))],
+        ['Delete row', () => deleteRow(state, dispatch), top === 0 || map.height <= 2],
+      ],
+      [
+        ['Insert column left', () => this.changeColumn(state, rect, addColumnBefore)],
+        ['Insert column right', () => this.changeColumn(state, rect, addColumnAfter)],
+        ['Delete column', () => this.changeColumn(state, rect, deleteColumn), map.width <= 1],
+      ],
+      ['left', 'center', 'right'].map(alignment => [
+        'Align ' + alignment, () => {
+          const tr = state.tr;
+          for (const pos of map.cellsInRect({ left, right: left + 1, top: 0, bottom: map.height })) {
+            tr.setNodeAttribute(rect.tableStart + pos, 'alignment', alignment);
+          }
+          dispatch(tr);
+        },
+      ]),
+      [['Delete table', () => deleteTable(state, dispatch)]],
+    ];
+  }
+
+  fit(widths) {
+    const basis = this.column();
+    const shares = widths ?? [...this.table.rows[0].cells].map(cell => cell.getBoundingClientRect().width / basis);
+    const sum = sumOf(shares);
+    if (sum > 0 && Number.isFinite(sum)) this.save(roundTo(shares.map(width => width * 100 / sum), 100));
+  }
+
+  changeColumn(state, { left, right, tableStart, table }, command) {
+    command(state, tr => {
+      const widths = table.attrs.widths;
+      if (widths) {
+        const total = sumOf(widths);
+        const next = [...widths];
+        if (command === deleteColumn) {
+          next.splice(left, right - left);
+          const remaining = sumOf(next);
+          next.forEach((width, i) => { next[i] = width * total / remaining; });
+        } else {
+          const index = command === addColumnBefore ? left : right - 1;
+          next[index] /= 2;
+          next.splice(index, 0, next[index]);
+        }
+        tr.setNodeAttribute(tableStart - 1, 'widths', roundTo(next, total));
+      }
+      this.view.dispatch(tr);
+    });
   }
 
   render() {
@@ -236,7 +422,7 @@ class TableView {
     cancelAnimationFrame(this.frame);
     this.frame = requestAnimationFrame(() => {
       const cells = [...(this.table.rows?.[0]?.cells ?? [])];
-      const left = this.dom.getBoundingClientRect().left - this.dom.scrollLeft;
+      const left = this.scroll.getBoundingClientRect().left - this.scroll.scrollLeft;
       cells.forEach((cell, index) => {
         const handle = this.handles.children[index];
         if (!handle) return;
@@ -248,7 +434,7 @@ class TableView {
 
   // What the shares are of: the table's own box, as wide as the text column it stands in (narrower in a list).
   column() {
-    return this.dom.clientWidth;
+    return this.scroll.clientWidth;
   }
 
   start(event, index) {
@@ -312,37 +498,40 @@ class TableView {
     const before = this.node.attrs.widths;
     this.node = node;
     if (this.drag && (node.firstChild?.childCount !== this.handles.childElementCount || !this.canResize())) this.drag.cancel();
+    if (!this.menu.hidden && !this.menuState()) this.closeMenu(false);
     if (before !== node.attrs.widths) this.paint(node.attrs.widths);
     else this.place();
     return true;
   }
 
   ignoreMutation(mutation) {
-    return mutation.type !== 'selection' && (this.handles.contains(mutation.target) ||
-      this.colgroup.contains(mutation.target) || mutation.target === this.table || mutation.target === this.dom);
+    return mutation.type !== 'selection' && (this.handles.contains(mutation.target) || this.tools.contains(mutation.target) ||
+      this.colgroup.contains(mutation.target) || [this.table, this.scroll, this.dom].includes(mutation.target));
   }
 
   stopEvent(event) {
-    return this.handles.contains(event.target);
+    return this.handles.contains(event.target) || this.tools.contains(event.target);
   }
 
   destroy() {
+    this.closeMenu(false);
     this.drag?.cancel();
     cancelAnimationFrame(this.frame);
     this.observer?.disconnect();
   }
 }
 
-// The table the selection is in shows its handles (a touch screen has no hover to show them).
+// The table the selection is in shows its controls (a touch screen has no hover).
 const activeTable = $prose(() => new Plugin({
   props: {
     decorations(state) {
-      const { $from } = state.selection;
-      for (let depth = $from.depth; depth > 0; depth--) {
-        if ($from.node(depth).type.name === 'table') {
-          const from = $from.before(depth);
+      const { $headCell, $head } = state.selection;
+      const at = $headCell ?? $head;
+      for (let depth = at.depth; depth > 0; depth--) {
+        if (at.node(depth).type.name === 'table') {
+          const from = at.before(depth);
           return DecorationSet.create(state.doc, [
-            Decoration.node(from, from + $from.node(depth).nodeSize, { class: 'shaft-table-active' }),
+            Decoration.node(from, from + at.node(depth).nodeSize, { class: 'shaft-table-active' }),
           ]);
         }
       }
