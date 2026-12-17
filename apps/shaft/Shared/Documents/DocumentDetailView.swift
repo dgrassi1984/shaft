@@ -23,6 +23,8 @@ struct DocumentDetailView: View {
     /// A pinned page over the main window's pane can still open in its own Mac window or in an iPhone or iPad presentation.
     var popsOut = false
     var active = true
+    /// The page opens with its find bar (iPad: ⌘F in the side panel pops the document out to search it).
+    var startsFind = false
     var onDelete: (() -> Void)?
     @Environment(DocumentsStore.self) private var docs
     @Environment(DocumentSaver.self) private var saver
@@ -49,6 +51,8 @@ struct DocumentDetailView: View {
     @State private var focusedThread: String?
     @State private var revealing: DocumentReveal?
     @State private var exporter = DocumentExporter()
+    /// ⌘F in the document as the side panel draws it (the Mac's text; the pop out's editor has its own).
+    @State private var find = PageFind()
     private let printer = DocumentPrinter.shared
     /// The pop out's mode (`DocumentSurface`: the document in the editor, read, edited or suggested on); the Markdown
     /// its Edit Markdown hands to the Markdown editor.
@@ -60,6 +64,7 @@ struct DocumentDetailView: View {
     @Environment(\.openWindow) private var openWindow
     #else
     @State private var poppedOut = false
+    @State private var popoutFinds = false
     @State private var popoutReply: String?
     @State private var popoutDeleted = false
     @State private var popoutOpen: String?
@@ -115,7 +120,7 @@ struct DocumentDetailView: View {
     private var popoutOnPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
 
     private var popoutPage: some View {
-        DocumentPopout(path: path, docs: docs, archived: actions.archived,
+        DocumentPopout(path: path, docs: docs, archived: actions.archived, startsFind: popoutFinds,
                        hasQuotes: actions.hasQuotes, reply: { popoutReply = $0 }, deleted: {
             docs.close()
             popoutDeleted = true
@@ -123,6 +128,7 @@ struct DocumentDetailView: View {
     }
 
     private func popoutDismissed() {
+        popoutFinds = false
         if let open = popoutOpen {
             popoutOpen = nil
             actions.openDocument(open)
@@ -172,7 +178,7 @@ struct DocumentDetailView: View {
                         suggestionSummary(doc, proxy: proxy)
                         DocumentMarkdown(doc: doc, actions: actions,
                                          comment: actions.archived ? nil : { compose(on: $0, dictate: $1) },
-                                         opens: opened, reveal: revealing, instance: docs.instance)
+                                         opens: opened, reveal: revealing, instance: docs.instance, find: find)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         if !showsSidebar { threads(doc) }
                     } else if let error = docs.error {
@@ -198,6 +204,23 @@ struct DocumentDetailView: View {
             }
             .readingTextSize()
             .modifier(DocumentZoomed(on: popout))
+            #if os(macOS)
+            .pageFind(doc == nil ? nil : find)
+            #else
+            .background {
+                // The side panel draws the document as SwiftUI text, which cannot mark matches: ⌘F searches it
+                // in the pop out's editor instead, with its find bar open.
+                if doc != nil {
+                    Button("") {
+                        popoutFinds = true
+                        poppedOut = true
+                    }
+                    .keyboardShortcut("f")
+                    .opacity(0)
+                    .accessibilityHidden(true)
+                }
+            }
+            #endif
             #if os(macOS)
             .background(Color.canvas.ignoresSafeArea())          // under the toolbar too: no seam at its foot
             #else
@@ -270,8 +293,15 @@ struct DocumentDetailView: View {
         .task(id: retries) { if retries > 0 { await docs.load(path) } }
         .onChange(of: doc != nil, initial: true) { _, here in
             guard popout, here, bridge == nil, let doc else { return }
-            bridge = EditorBridge(markdown: doc.text, zoom: DocumentZoom.stepped(
+            let made = EditorBridge(markdown: doc.text, zoom: DocumentZoom.stepped(
                 UserDefaults.standard.object(forKey: DocumentZoom.storageKey) as? Double ?? 1), mode: mode)
+            bridge = made
+            if startsFind {
+                Task {
+                    for _ in 0..<100 where !made.loaded { try? await Task.sleep(for: .milliseconds(50)) }
+                    made.find.open()
+                }
+            }
         }
         .onChange(of: doc?.text, initial: true) { _, text in
             rendered = RenderedText.plain(AgentMarkdown.documentBody(text ?? ""))

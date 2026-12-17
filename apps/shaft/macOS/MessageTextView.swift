@@ -40,6 +40,8 @@ struct MessageDocument {
     var path: String? = nil
     /// The instance whose document it is.
     var instance: String? = nil
+    /// ⌘F in the document (`PageFind`): this text is what its bar searches.
+    var find: PageFind? = nil
 }
 
 struct MessageTextView: NSViewRepresentable {
@@ -68,6 +70,10 @@ struct MessageTextView: NSViewRepresentable {
         context.coordinator.menu = menu
         context.coordinator.quoteSource = quoteSource
         context.coordinator.document = document
+        if let find = document?.find {
+            view.finder = find
+            if find.engine !== view { find.engine = view }
+        }
         context.coordinator.show(source, markdown: markdown, scale: style.size.scale * zoom,
                                  design: style.font.design.systemDesign)
         if let reveal = document?.reveal, reveal != context.coordinator.revealed {
@@ -286,6 +292,11 @@ struct MessageTextView: NSViewRepresentable {
 /// layout do, so a selection still runs from a paragraph through a code block into the next.
 final class MessageNSView: NSView {
     weak var coordinator: MessageTextView.Coordinator?
+    /// The find bar searching this text, told when the text changes under it.
+    weak var finder: PageFind?
+    /// Find's matches in `storage`, and the current one.
+    private var findMatches: [NSRange] = []
+    private var findIndex = -1
     private(set) var rendered = MarkdownAttributed.Rendered.empty
     private var measure = MarkdownAttributed.Measure(.empty)
     private let storage = NSTextStorage()
@@ -348,6 +359,11 @@ final class MessageNSView: NSView {
         storage.setAttributedString(rendered.text)
         needsLayout = true
         updateReplyButton()
+        if !findMatches.isEmpty || finder?.shown == true {
+            findMatches = []
+            findIndex = -1
+            finder?.contentChanged()
+        }
     }
 
     /// The views for these segments. A streaming reply only grows at its end: the views it has stay, so a selection
@@ -544,6 +560,87 @@ final class MessageNSView: NSView {
 }
 
 /// The layout of a message: an inline code's background is a pill, a Markdown rule a hairline across the column.
+/// Find in a document drawn here (the Mac's side panel): every match tinted, the current one stronger, scrolled to and
+/// bounced as Find does. The tints are the layout manager's temporary attributes: the text itself is not touched.
+extension MessageNSView: FindEngine {
+    var available: Bool { true }
+
+    func search(_ query: String) async -> FindState? {
+        let text = storage.string as NSString
+        var matches: [NSRange] = []
+        var from = 0
+        while from < text.length {
+            let found = text.range(of: query, options: [.caseInsensitive], range: NSRange(location: from, length: text.length - from))
+            guard found.location != NSNotFound, found.length > 0 else { break }
+            matches.append(found)
+            from = NSMaxRange(found)
+        }
+        findMatches = matches
+        // The first match from the top of what shows, as Find starts where the reader is.
+        let top = visibleRect.minY
+        findIndex = matches.isEmpty ? -1 : (matches.firstIndex { (findRect($0)?.minY ?? 0) >= top } ?? 0)
+        paintFind()
+        scrollToFound()
+        return FindState(count: matches.count, index: findIndex)
+    }
+
+    func step(forward: Bool) async -> FindState? {
+        guard !findMatches.isEmpty else { return FindState(count: 0, index: -1) }
+        findIndex = (findIndex + (forward ? 1 : -1) + findMatches.count) % findMatches.count
+        paintFind()
+        scrollToFound()
+        return FindState(count: findMatches.count, index: findIndex)
+    }
+
+    func clear() {
+        findMatches = []
+        findIndex = -1
+        paintFind()
+    }
+
+    func shown(_ shown: Bool) {}
+
+    func focusContent() {}
+
+    private func paintFind() {
+        let all = NSRange(location: 0, length: storage.length)
+        manager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: all)
+        manager.removeTemporaryAttribute(.foregroundColor, forCharacterRange: all)
+        for (index, range) in findMatches.enumerated() where NSMaxRange(range) <= storage.length {
+            // The current match as Find marks it, dark text on yellow in either appearance; the others tinted.
+            manager.addTemporaryAttributes(index == findIndex
+                                           ? [.backgroundColor: NSColor.findHighlightColor, .foregroundColor: NSColor.black]
+                                           : [.backgroundColor: NSColor.systemYellow.withAlphaComponent(0.35)],
+                                           forCharacterRange: range)
+        }
+        for part in parts { part.text.needsDisplay = true }
+    }
+
+    /// Where `range` is drawn, in this view, and the text view that draws its start.
+    private func findRect(_ range: NSRange) -> NSRect? {
+        layoutSubtreeIfNeeded()
+        let glyphs = manager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        var rect = NSRect.null
+        for part in parts {
+            let shared = NSIntersectionRange(glyphs, manager.glyphRange(for: part.container))
+            guard shared.length > 0 else { continue }
+            rect = rect.union(convert(manager.boundingRect(forGlyphRange: shared, in: part.container), from: part.text))
+        }
+        return rect.isNull ? nil : rect
+    }
+
+    private func scrollToFound() {
+        guard findMatches.indices.contains(findIndex), let rect = findRect(findMatches[findIndex]) else { return }
+        if !visibleRect.contains(rect) { scrollToVisible(rect.insetBy(dx: 0, dy: -80)) }
+        let range = findMatches[findIndex]
+        let glyphs = manager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        guard let part = parts.first(where: { NSIntersectionRange(glyphs, manager.glyphRange(for: $0.container)).length > 0 })
+        else { return }
+        // After the scroll has settled, or the indicator is drawn where the text was.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { part.text.showFindIndicator(for: range) }
+    }
+}
+
 final class MessageLayoutManager: NSLayoutManager {
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)

@@ -40,6 +40,8 @@ struct ArtifactWebView {
     /// A file the page hands over itself (`<a download href="data:…">`, a blob: link): its bytes and the name it
     /// suggests, for the operator to save. Nothing comes from the network: the rule list still blocks every load.
     var onDownload: ((Data, String) -> Void)? = nil
+    /// ⌘F in the page (`PageFind`); nil: none, as a deck being presented.
+    var find: PageFind? = nil
 
     static func compileRules() async throws -> WKContentRuleList? {
         try await WKContentRuleListStore.default().compileContentRuleList(
@@ -82,6 +84,8 @@ struct ArtifactWebView {
         configuration.preferences.shouldPrintBackgrounds = true
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.userContentController.add(rules)
+        // The deck's slide snapshots (no keys of their own) are not what the find bar searches.
+        if captureKeys { find?.install(in: configuration) }
         if page.kind == "deck" {
             configuration.userContentController.add(WeakHandler(coordinator), name: Self.deckHandler)
         } else if onSelection != nil {
@@ -99,6 +103,7 @@ struct ArtifactWebView {
         view.uiDelegate = coordinator
         view.allowsLinkPreview = false
         view.underPageBackgroundColor = .clear
+        if captureKeys { find?.webView = view }
         #if os(iOS)
         view.isOpaque = false
         view.backgroundColor = .clear

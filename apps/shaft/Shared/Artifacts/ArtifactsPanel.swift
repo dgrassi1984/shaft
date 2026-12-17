@@ -797,6 +797,7 @@ struct ArtifactPageView: View {
     @State private var rulesFailed = false
     @State private var link: URL?
     @State private var selected: PageSelection?
+    @State private var find = PageFind()
     private var style = ReadingStyle()
     #if os(iOS)
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -882,8 +883,13 @@ struct ArtifactPageView: View {
                                 saveDeckEdit: { try await artifacts.editDeck(slug: slug, edit: $0) },
                                 deckFile: saveDeckFile, deckFailure: { deckSaver.problem = $0 },
                                 fetchDeckImage: { try await artifacts.deckImage(slug: slug, path: $0) },
-                                onDownload: { deckSaver.save($0, name: $1) })
+                                onDownload: { deckSaver.save($0, name: $1) },
+                                find: presenting ? nil : find)
                     .id("\(page.slug)\n\(page.kind)")
+                    .pageFind(presenting ? nil : find)
+                    // Another artifact is another page: its find starts closed.
+                    .onChange(of: page.slug) { find.close() }
+                    .onChange(of: presenting) { find.close() }
                     .selectionCommentButton(at: floatsComment ? selected?.end : nil,
                                             action: { commentOnSelected(dictate: false) },
                                             dictate: { commentOnSelected(dictate: true) })
