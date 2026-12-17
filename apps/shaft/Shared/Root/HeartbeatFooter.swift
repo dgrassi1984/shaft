@@ -36,7 +36,12 @@ struct HeartbeatFooter: View {
                 HeartbeatRow(sample: row.sample, running: row.running)
             }
         }
+        #if os(iOS)
+        // As the list's cells and their selection fill: the ring in the rows' state column, the name in their name column.
+        .padding(.horizontal, SidebarMetrics.listMargin + SidebarMetrics.fillInset)
+        #else
         .padding(.horizontal, Design.Space.s12)
+        #endif
     }
 }
 
@@ -76,7 +81,11 @@ private struct HeartbeatRow: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(height: 30)
+                #if os(iOS)
+                .padding(.horizontal, SidebarMetrics.rowInsets.leading - SidebarMetrics.fillInset)
+                #else
                 .padding(.horizontal, Design.Space.s4)
+                #endif
                 .background(showing ? Color.rowSelected : Color.clear,
                             in: RoundedRectangle(cornerRadius: Design.Radius.pill))
                 .frame(height: Self.height)
@@ -104,6 +113,10 @@ private struct HeartbeatRow: View {
     private func line(now: Date, showHistogram: Bool) -> some View {
         HStack(spacing: Design.Space.s4) {
             ring(now: now)
+                #if os(iOS)
+                .frame(width: SidebarMetrics.state)
+                .padding(.trailing, SidebarMetrics.stateGap - Design.Space.s4)
+                #endif
             Text(verbatim: sample.name)
                 .font(Design.Text.table.weight(.semibold))
                 .fixedSize(horizontal: showHistogram, vertical: false)
