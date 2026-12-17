@@ -194,6 +194,9 @@ again. Reprocessing keeps the last good transcript available in the app and to g
 attempt fails. A successful attempt replaces `transcript.json` atomically. Segment and word times are seconds from
 the start of the recording. To mark an interruption, the recorder can add a `gaps` array to `sidecar.json` with
 `start`, `end`, and `reason` for each gap. The Markdown transcript shows these gaps in time order.
+The [app API](app-api.md#204-metadata-and-deletion) serves the full published transcript at
+`GET /meetings/<id>/transcript.md` as Markdown and at `GET /meetings/<id>/transcript.txt` as UTF-8 plain text.
+The plain-text export lists each turn and gap on its own line in time order.
 On success, Listen saves a `warnings` list in `transcript.json` and `meeting.json`. The list contains the recorder's
 `problems` and adds a positive `seconds_lost` count if the recorder has not already reported it.
 Listen marks a meeting `failed` if decoding fails or it detects no speech or transcribes no words. With at

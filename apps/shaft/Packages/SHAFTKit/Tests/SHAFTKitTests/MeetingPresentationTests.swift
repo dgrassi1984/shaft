@@ -195,4 +195,26 @@ struct MeetingPresentationTests {
         #expect(MeetingPresentation.clock(12 * 60 + 34) == "12:34")
         #expect(MeetingPresentation.clock(3735) == "1:02:15")
     }
+
+    @Test func transcriptFilenameUsesTitleDateAndSanitisesSeparators() throws {
+        let started = try #require(SHAFTJSON.parseStamp("2026-12-01T23:30:00Z"))
+        let utc = try #require(TimeZone(secondsFromGMT: 0))
+        let rome = try #require(TimeZone(identifier: "Europe/Rome"))
+        #expect(MeetingPresentation.transcriptFilename(title: "Weekly sync", started: started, timeZone: utc)
+                == "Weekly sync 2026-12-01.txt")
+        #expect(MeetingPresentation.transcriptFilename(title: "Weekly sync", started: started, timeZone: rome)
+                == "Weekly sync 2026-12-02.txt")
+        #expect(MeetingPresentation.transcriptFilename(title: "Q1/Q2: Review", started: started, timeZone: utc)
+                == "Q1-Q2- Review 2026-12-01.txt")
+        #expect(MeetingPresentation.transcriptFilename(title: "", started: started, timeZone: utc)
+                == "Untitled meeting 2026-12-01.txt")
+        #expect(MeetingPresentation.transcriptFilename(title: "   ", started: started, timeZone: utc)
+                == "Untitled meeting 2026-12-01.txt")
+        // Review finding: a leading dot made a hidden file, a long title a name the volume refuses.
+        #expect(MeetingPresentation.transcriptFilename(title: "..Planning\nQ4", started: started, timeZone: utc)
+                == "Planning Q4 2026-12-01.txt")
+        let long = MeetingPresentation.transcriptFilename(title: String(repeating: "a", count: 250), started: started,
+                                                          timeZone: utc)
+        #expect(long == String(repeating: "a", count: 200) + " 2026-12-01.txt")
+    }
 }

@@ -40,6 +40,7 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
     /// The list's filter matches the title, account and status.
     @State private var filter = ""
     @State private var showingIconLegend = false
+    @State private var saver = DocumentSaver()
     #if os(iOS)
     @State private var editMode: EditMode = .inactive
     #endif
@@ -73,6 +74,9 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
         content
             .background(Color.canvas)
             .tint(Color.brand)
+            // One saver for the list's menu and the open meeting, held here: a download still on its way when the
+            // operator opens another meeting (or goes back on a phone) still reaches the save panel.
+            .documentSaver(saver)
             .sheet(isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
                 if let deleting {
                     MeetingsDeleteSheet(meetings: store.meetings.filter { deleting.contains($0.id) }, store: store,
@@ -234,6 +238,9 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
                 CopyMeetingReference(meeting: meeting)
                 CopyMeetingTranscript(id: id, available: meeting.state == "ready" && meeting.hasTranscript == true,
                                       store: store)
+                DownloadMeetingTranscript(meeting: meeting,
+                                          available: meeting.state == "ready" && meeting.hasTranscript == true,
+                                          store: store, saver: saver)
             }
             if !ids.isEmpty {
                 Button(ids.count == 1 ? "Delete…" : "Delete \(ids.count) Meetings…", role: .destructive) {
@@ -379,7 +386,7 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
     }
 
     private func detail(_ id: String) -> some View {
-        MeetingDetailLookup(id: id, store: store, aliases: aliases, accountError: accountError,
+        MeetingDetailLookup(id: id, store: store, saver: saver, aliases: aliases, accountError: accountError,
                             clipPlaybackAllowed: clipPlaybackAllowed, delete: { askDelete([id]) })
     }
 
@@ -581,6 +588,7 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
 private struct MeetingDetailLookup: View {
     let id: String
     let store: MeetingsStore
+    let saver: DocumentSaver
     let aliases: [String]?
     let accountError: String?
     let clipPlaybackAllowed: Bool
@@ -588,7 +596,7 @@ private struct MeetingDetailLookup: View {
 
     var body: some View {
         if let meeting = store.meetings.first(where: { $0.id == id }) {
-            MeetingDetail(meeting: meeting, store: store, aliases: aliases, accountError: accountError,
+            MeetingDetail(meeting: meeting, store: store, saver: saver, aliases: aliases, accountError: accountError,
                           clipPlaybackAllowed: clipPlaybackAllowed, delete: delete)
                 .id(meeting.id)
         } else {
@@ -602,6 +610,8 @@ private struct MeetingDetailLookup: View {
 private struct MeetingDetail: View {
     let meeting: Meeting
     let store: MeetingsStore
+    /// The browser's: it outlives this page, so a download finishing after the operator moved on is still saved.
+    let saver: DocumentSaver
     let aliases: [String]?
     let accountError: String?
     let clipPlaybackAllowed: Bool
@@ -670,8 +680,19 @@ private struct MeetingDetail: View {
         ToolbarItem(placement: .primaryAction) {
             CopyMeetingTranscript(id: meeting.id, available: meeting.state == "ready" && transcript != nil, store: store)
         }
+        #if os(macOS)
+        ToolbarItem(placement: .primaryAction) {
+            DownloadMeetingTranscript(meeting: meeting, available: meeting.state == "ready" && transcript != nil,
+                                      store: store, saver: saver)
+        }
+        #endif
         ToolbarItem(placement: .primaryAction) {
             Menu {
+                #if !os(macOS)
+                DownloadMeetingTranscript(meeting: meeting, available: meeting.state == "ready" && transcript != nil,
+                                          store: store, saver: saver)
+                Divider()
+                #endif
                 Button("Reprocess", systemImage: "arrow.trianglehead.2.clockwise") {
                     Task { await store.reprocess(meeting.id) }
                 }
@@ -1393,6 +1414,27 @@ private struct CopyMeetingTranscript: View {
         }
         .disabled(!available || store.copyingTranscript)
         .help("Copy the full transcript as Markdown.")
+    }
+}
+
+private struct DownloadMeetingTranscript: View {
+    let meeting: Meeting
+    let available: Bool
+    let store: MeetingsStore
+    let saver: DocumentSaver
+
+    var body: some View {
+        Button("Download Transcript…", systemImage: "arrow.down.doc") {
+            let id = meeting.id
+            let filename = MeetingPresentation.transcriptFilename(title: meeting.title, started: meeting.started)
+            Task {
+                if let text = await store.transcriptText(id) {
+                    saver.save(Data(text.utf8), name: filename)
+                }
+            }
+        }
+        .disabled(!available || store.downloadingTranscript)
+        .help("Save the transcript as a text file.")
     }
 }
 

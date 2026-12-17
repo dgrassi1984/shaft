@@ -510,6 +510,36 @@ struct MeetingsStoreTests {
         #expect(!store.copyingTranscript)
     }
 
+    @Test func transcriptTextReturnsThePlainTextAndSurfacesFailure() async {
+        let text = "[00:00:00] Ada: Caffè\n"
+        let server = StubServer { request in
+            guard request.method == "GET", request.header("Accept") == "text/plain" else {
+                return Self.unexpected
+            }
+            switch request.path {
+            case "\(Self.detail)/transcript.txt":
+                return .init(status: 200, headers: ["Content-Type": "text/plain; charset=utf-8"],
+                             body: Data(text.utf8))
+            case "\(Self.base)/\(Self.secondID)/transcript.txt":
+                return .json(404, #"{"error":{"code":"not_found","message":"No published transcript for this meeting."}}"#)
+            case "\(Self.base)/bad-utf8/transcript.txt":
+                return .init(status: 200, headers: ["Content-Type": "text/plain; charset=utf-8"],
+                             body: Data([0xFF, 0xFE]))
+            default:
+                return Self.unexpected
+            }
+        }
+        let store = MeetingsStore(client: server.client)
+        #expect(await store.transcriptText(Self.id) == text)
+        #expect(store.actionError == nil)
+        #expect(await store.transcriptText(Self.secondID) == nil)
+        #expect(store.actionError == "No published transcript for this meeting.")
+        #expect(!store.downloadingTranscript)
+        #expect(await store.transcriptText("bad-utf8") == nil)
+        #expect(store.actionError == "Could not read the answer to /app/v1/meetings/bad-utf8/transcript.txt: Expected UTF-8 text.")
+        #expect(!store.downloadingTranscript)
+    }
+
     @Test func mergesLabelsAndDownloadsTheClipAsBytes() async throws {
         let audio = Data([0x52, 0x49, 0x46, 0x46])
         let server = StubServer { request in

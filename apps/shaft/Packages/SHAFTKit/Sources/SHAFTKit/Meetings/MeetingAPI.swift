@@ -143,6 +143,17 @@ public extension APIClient {
         return markdown
     }
 
+    func meetingText(_ id: String) async throws -> String {
+        let path = "/app/v1/meetings/\(id)/transcript.txt"
+        var request = makeRequest("GET", path)
+        request.setValue("text/plain", forHTTPHeaderField: "Accept")
+        let (data, _) = try await send(request, path: path)
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw APIError.decoding(path: path, message: "Expected UTF-8 text.")
+        }
+        return text
+    }
+
     func meetingClip(_ id: String, speaker: String, n: Int = 0) async throws -> Data {
         let path = "/app/v1/meetings/\(id)/clip"
         let query = [URLQueryItem(name: "speaker", value: speaker), URLQueryItem(name: "n", value: String(n))]

@@ -3360,13 +3360,21 @@ def _meeting_clip(req: Request, meeting_id: str) -> Response:
     return Response(200, audio, {"Content-Type": "audio/wav", "Cache-Control": "no-store"})
 
 
-def _meeting_transcript_markdown(req: Request, meeting_id: str) -> Response:
+def _meeting_transcript_response(operation, meeting_id: str, media_type: str) -> Response:
     try:
-        markdown = _meeting_call(meetings.markdown_document, meeting_id)
+        document = _meeting_call(operation, meeting_id)
     except OSError:
         raise Refusal(500, "internal", "Could not read the meeting transcript.") from None
-    return Response(200, markdown.encode("utf-8"),
-                    {"Content-Type": "text/markdown; charset=utf-8", "Cache-Control": "no-store"})
+    return Response(200, document.encode("utf-8"),
+                    {"Content-Type": f"{media_type}; charset=utf-8", "Cache-Control": "no-store"})
+
+
+def _meeting_transcript_markdown(req: Request, meeting_id: str) -> Response:
+    return _meeting_transcript_response(meetings.markdown_document, meeting_id, "text/markdown")
+
+
+def _meeting_transcript_text(req: Request, meeting_id: str) -> Response:
+    return _meeting_transcript_response(meetings.text_document, meeting_id, "text/plain")
 
 
 def _meeting_speaker(req: Request, meeting_id: str) -> Response:
@@ -3408,6 +3416,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/meetings/{MEETING_ID}/reprocess", {"POST": _reprocess_meeting}),
     (rf"/meetings/{MEETING_ID}/clip", {"GET": _meeting_clip}),
     (rf"/meetings/{MEETING_ID}/transcript\.md", {"GET": _meeting_transcript_markdown}),
+    (rf"/meetings/{MEETING_ID}/transcript\.txt", {"GET": _meeting_transcript_text}),
     (rf"/meetings/{MEETING_ID}/speakers", {"POST": _meeting_speaker}),
     (r"/speakers", {"GET": _list_speakers}),
     (rf"/speakers/(?P<pid>{speakers.ID})/rename", {"POST": _rename_speaker}),
