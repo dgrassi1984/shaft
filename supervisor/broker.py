@@ -2170,7 +2170,7 @@ class Broker:
             raise ValueError("give conversation (a thread that exists) or new_thread (a title), not both")
         if not text.strip():
             raise ValueError("empty message")
-        if self.counts["send_message"] > 10:
+        if self.counts.get("send_message", 0) > 10:
             raise RuntimeError("at most 10 messages per run")
         text = text[:MAX_MESSAGE_CHARS]
         stamp = self._message_stamp()   # names the file the result cites (message_file): a replay's is on its clock
