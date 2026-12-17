@@ -199,3 +199,100 @@ class CancelReviewTest(unittest.TestCase):
         [item] = app_api.to_json(web_chat.from_feed("demo"))["items"]
         self.assertEqual(item["cancelled"], app_api.stamp(messages.history()[0]["cancelled"]))
         self.assertRegex(item["cancelled"], r"[+-]\d\d:\d\d$|Z$")
+
+
+class EditNoteTest(unittest.TestCase):
+    """A next-cycle note no run has read can be edited (recycle) under uncycle's checks (2026-12-17)."""
+    setUp = CancelNoteTest.setUp
+    note = CancelNoteTest.note
+
+    def test_edit_rewrites_the_inbox_file_and_the_log_row(self):
+        file = self.note()
+        head = (self.f.root / "inbox" / file).read_text().split("\n\n", 1)[0]
+        [item] = web_chat.from_feed("demo")["items"]
+        self.assertTrue(item["editable"])
+        self.assertEqual(web_chat.recycle("demo", web_tests.ME, "do that instead", mid="note-1"), "next-cycle note edited")
+        self.assertEqual((self.f.root / "inbox" / file).read_text(), head + "\n\ndo that instead\n")
+        [row] = messages.history()
+        self.assertEqual((row["text"], row["shown"]), ("do that instead", "do that instead"))
+        self.assertTrue(row["edited"])
+        [item] = web_chat.from_feed("demo")["items"]
+        self.assertEqual(item["text"], "do that instead")
+        self.assertTrue(item["edited"])
+        html = str(web_views._message_item("demo", item, False))
+        self.assertIn("next cycle · waiting · edited", html)
+        self.assertIn('/chat/demo/recycle', html)
+        self.assertNotIn('/recycle', str(web_views._message_item("demo", item, True)))
+        self.assertEqual(web_chat.recycle("demo", web_tests.ME, "do that instead", file=file), "next-cycle note unchanged")
+        # then cancelled: the cancellation keeps the edited words, and Edit goes
+        web_chat.uncycle("demo", web_tests.ME, mid="note-1")
+        [row] = messages.history()
+        self.assertEqual((row["shown"], bool(row["cancelled"])), ("do that instead", True))
+        with self.assertRaisesRegex(web_chat.Refused, "was cancelled"):
+            web_chat.recycle("demo", web_tests.ME, "again", mid="note-1")
+        self.assertFalse(web_chat.from_feed("demo")["items"][0]["editable"])
+
+    def test_edit_keeps_the_files_lines(self):
+        file, _ = web_chat.background("demo", web_tests.ME, "look", [("example.txt", b"keep")], mid="att")
+        before = (self.f.root / "inbox" / file).read_text()
+        web_chat.recycle("demo", web_tests.ME, "look closely", mid="att")
+        after = (self.f.root / "inbox" / file).read_text()
+        self.assertEqual(after, before.replace("\n\nlook\n\n", "\n\nlook closely\n\n", 1))
+        self.assertIn(web_chat.ATTACHED_MARK, after)
+
+    def test_a_run_or_a_read_refuses_the_edit_and_the_old_words_stay(self):
+        import os
+        file = self.note()
+        with runner.run_lock("demo", wait=False):
+            with self.assertRaisesRegex(web_chat.Refused, "a cycle or reply of demo is running"):
+                web_chat.recycle("demo", web_tests.ME, "new", file=file)
+        (self.f.root / ".tmp").mkdir(exist_ok=True)
+        (self.f.root / ".tmp" / f"pausable-{os.getpid()}").write_text(str(os.getpid()))
+        with self.assertRaisesRegex(web_chat.Refused, "a cycle of demo is running"):
+            web_chat.recycle("demo", web_tests.ME, "new", file=file)
+        (self.f.root / ".tmp" / f"pausable-{os.getpid()}").unlink()
+        self.f.cycle_reads_inbox()
+        with self.assertRaisesRegex(web_chat.Refused, "already read in a cycle"):
+            web_chat.recycle("demo", web_tests.ME, "new", file=file)
+        self.assertFalse((self.f.root / "inbox" / file).exists())        # never written back once read
+        self.assertIn("do this later", (self.f.root / "memory/messages" / file).read_text())
+        self.assertNotIn("edited", messages.history()[0])
+
+    def test_unchanged_after_a_cycle_read_it_is_refused_not_ok(self):
+        """Codex review: Save with the words unchanged answered "unchanged" after the cycle had taken the note."""
+        file = self.note()
+        self.f.cycle_reads_inbox()
+        with self.assertRaisesRegex(web_chat.Refused, "already read in a cycle"):
+            web_chat.recycle("demo", web_tests.ME, "do this later", file=file)
+
+    def test_a_failed_rewrite_or_log_leaves_the_old_note_whole(self):
+        """Codex review: the inbox file was truncated, then written; a failure could leave half a note."""
+        file = self.note()
+        path = self.f.root / "inbox" / file
+        before = path.read_text()
+        with mock.patch("supervisor.core.set_aside", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(web_chat.Refused, "could not rewrite it"):
+                web_chat.recycle("demo", web_tests.ME, "new words", file=file)
+        self.assertEqual(path.read_text(), before)
+        self.assertEqual(sorted(p.name for p in path.parent.iterdir()), [file])
+        with mock.patch.object(messages, "edit", side_effect=OSError("log full")):
+            with self.assertRaisesRegex(web_chat.Refused, "stays as it was"):
+                web_chat.recycle("demo", web_tests.ME, "new words", file=file)
+        self.assertEqual(path.read_text(), before)
+        self.assertNotIn("edited", messages.history()[0])
+
+    def test_settled_notes_are_not_editable(self):
+        decided = messages.deliver_background("demo", "Calendar proposal p1 approved", shown="calendar approval",
+                                              settled=True)
+        row = next(r for r in messages.history() if r["file"] == decided.name)
+        self.assertFalse(web_chat.message_item("demo", row, {})["editable"])
+        with self.assertRaisesRegex(web_chat.Refused, "can't be edited"):
+            web_chat.recycle("demo", web_tests.ME, "x", file=decided.name)
+
+    def test_the_app_route_and_stamp(self):
+        from supervisor import app_api
+        file = self.note()
+        web_chat.recycle("demo", web_tests.ME, "new words", file=file)
+        [item] = app_api.to_json(web_chat.from_feed("demo"))["items"]
+        self.assertEqual(item["edited"], app_api.stamp(messages.history()[0]["edited"]))
+        self.assertTrue(item["editable"])

@@ -1,7 +1,7 @@
 {
   "instance": "wisp",
   "partial": false,
-  "version": "d0f2bfc857238318",
+  "version": "762e59e957a241f8",
   "live": "c3898113b3279ad1",
   "reply": {
     "started": "2026-11-03T14:07:02+01:00",
@@ -111,6 +111,8 @@
       "attachments": [],
       "cancelled": null,
       "cancellable": true,
+      "editable": true,
+      "edited": null,
       "comments": []
     },
     {

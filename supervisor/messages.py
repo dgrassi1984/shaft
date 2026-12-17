@@ -148,7 +148,7 @@ _cache_lock = threading.Lock()
 
 
 def logged_rows(path: Path) -> list[dict]:
-    """Fold cancellation updates without rewriting the log's forwarder byte offsets."""
+    """Fold cancellation and edit updates without rewriting the log's forwarder byte offsets."""
     rows, by_file = [], {}
     for line in jsonl_lines(path.read_text(errors="replace")):
         try:
@@ -160,6 +160,8 @@ def logged_rows(path: Path) -> list[dict]:
         key = (row.get("from"), row.get("to"), row.get("file"))
         if row.get("cancelled") and key in by_file:
             rows[by_file[key]]["cancelled"] = row["cancelled"]
+        elif row.get("edited") and key in by_file:   # an edit of a note still waiting: its words, as last written
+            rows[by_file[key]].update({k: row[k] for k in ("edited", "text", "shown") if k in row})
         else:
             by_file[key] = len(rows)
             rows.append(row)
@@ -178,6 +180,20 @@ def cancel(name: str, file: str) -> None:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
             f.flush()
             os.fsync(f.fileno())
+
+
+def edit(name: str, file: str, text: str, shown: str) -> None:
+    """A next-cycle note's new words (web_chat.recycle, which rewrote its inbox file): a row update appended under the
+    delivery lock, which readers fold into its original row, as cancel's."""
+    path = SUP_DIR / LOG_NAME
+    with path.open("a+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        row = next(m for m in logged_rows(path) if m.get("from") == "operator" and m.get("to") == name
+                   and m.get("via") == BACKGROUND and m.get("file") == file)
+        row.update(text=text.strip(), shown=shown, edited=datetime.now().isoformat(timespec="seconds"))
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
 
 
 def blank(match, text: str) -> int:

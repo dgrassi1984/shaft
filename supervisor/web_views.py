@@ -2072,10 +2072,23 @@ def _later_card(m: dict) -> Html:
     return _later_item(web_chat.message_item(m.get("to", ""), m, {}))
 
 
+def _edit_form(route: str, key: str, text: str, fields: dict, attrs: Html) -> Html:
+    """Edit for a message still waiting (queued for after the reply, or left for the next cycle): its words in a box,
+    Save posts them; the server refuses, saying why, once it has gone (web_chat.requeue / recycle)."""
+    return h('<details class="act editwait" data-key="{key}"><summary class="act small">Edit</summary>'
+             '<form class="act" data-post="{route}"{a}>{hidden}'
+             '<textarea name="text" rows="3" maxlength="20000" aria-label="Edit the message">{text}</textarea>'
+             '<button type="submit" class="act small">Save</button></form></details>',
+             key=key, route=route, a=attrs, text=text,
+             hidden=join(h('<input type="hidden" name="{k}" value="{v}">', k=k, v=v) for k, v in fields.items()))
+
+
 def _later_item(it: dict, cancel: Html = Html("")) -> Html:
     atts = join(h('<a href="{u}" target="_blank">📎 {n}</a>', u=file_url(a["path"]), n=a["name"])
                 for a in it["attachments"])
     state = "cancelled" if it.get("cancelled") else "read" if it["read"] else "waiting"
+    if it.get("edited") and not it.get("cancelled"):
+        state += " · edited"
     return h('<div class="turn me later" data-k="{key}" data-raw="{raw}"{mid}><div class="who">you <span class="dim">{ts}</span> '
              '<a href="/messages/{f}" class="laterchip {state}" title="Not answered now: it reads this in its next '
              'cycle">⏾ next cycle · {state}</a>{chips}<button type="button" class="copy small icon" data-copy '
@@ -2170,6 +2183,10 @@ def _message_item(name: str, it: dict, archived: bool, key: str | None = None) -
             '<input type="hidden" name="file" value="{file}">'
             '<button type="submit" class="act small">Cancel</button></form>',
             n=q(name), file=it["file"], a=post_attrs("the note (has a cycle already read it?)"))
+        if not archived and it.get("editable"):
+            cancel = join([_edit_form(f"/chat/{q(name)}/recycle", f"edit-{it['key']}", it["text"],
+                                      {"file": it["file"]}, post_attrs("the note (has a cycle already read it?)")),
+                           cancel])
         return _later_item(it, cancel)
     # Files open in a sheet of their own: in an app, a link replaced its only view. A text file previews in the
     # documents panel (/fragment/docs/<name>?att=<file>/<j>); the link still downloads.
@@ -2455,13 +2472,16 @@ def feed_html(model: dict, from_feed: bool = False) -> Html:
                                   "stop this reply? Only the reply stops. The conversation stays open.",
                                   {"cid": chat["id"]}, cls="small")))
     for t in model["queued"]:
-        cancel = Html("") if archived else h(
-            '<form class="act" data-post="/chat/{n}/unqueue"{a}><input type="hidden" name="mid" value="{mid}">'
-            '<input type="hidden" name="cid" value="{cid}">'
-            '<button type="submit" class="act small">Cancel</button></form>', n=q(name), mid=t["mid"], cid=chat["id"],
-            a=post_attrs("the chat (is it still queued?)"))
+        cancel = Html("") if archived else join([
+            _edit_form(f"/chat/{q(name)}/requeue", f"edit-{t['key']}", t["text"], {"mid": t["mid"], "cid": chat["id"]},
+                       post_attrs("the chat (is it still queued?)")),
+            h('<form class="act" data-post="/chat/{n}/unqueue"{a}><input type="hidden" name="mid" value="{mid}">'
+              '<input type="hidden" name="cid" value="{cid}">'
+              '<button type="submit" class="act small">Cancel</button></form>', n=q(name), mid=t["mid"], cid=chat["id"],
+              a=post_attrs("the chat (is it still queued?)"))])
         feed.append(h('<div class="turn me" data-k="{key}"{dm}><div class="who">you '
-                      '<span class="dim">queued — sent when this reply ends</span>{looking}</div>{text}{atts}{cancel}</div>',
+                      '<span class="dim">queued — sent when this reply ends{edited}</span>{looking}</div>{text}{atts}'
+                      '{cancel}</div>', edited=" · edited" if t.get("edited") else "",
                       key=t["key"], dm=_mid_attr(t["mid"]), text=_my_text(t["text"]), cancel=cancel,
                       looking=_looking_chips(name, t.get("looking")),
                       atts=join(h('<p class="dim">📎 {n}</p>', n=a["name"]) for a in t["attachments"])))

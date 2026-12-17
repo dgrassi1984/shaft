@@ -1283,9 +1283,20 @@ public final class ChatStore {
         await act { try await $0.unqueue(name, mid: mid, cid: cid) }
     }
 
+    public func requeue(_ mid: String, _ text: String) async -> Bool {
+        let name = instance
+        let cid = ref.seenID
+        return await act { try await $0.requeue(name, mid: mid, text: text, cid: cid) }
+    }
+
     public func uncycle(_ item: LaterItem) async {
         let name = instance
         await act { try await $0.uncycle(name, mid: item.mid, file: item.file) }
+    }
+
+    public func recycle(_ item: LaterItem, _ text: String) async -> Bool {
+        let name = instance
+        return await act { try await $0.recycle(name, mid: item.mid, file: item.file, text: text) }
     }
 
     public func stopReply() async {
