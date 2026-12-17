@@ -34,25 +34,33 @@ struct MessageMenu: ViewModifier {
     var file: String?
     var rateable = false
     var cancel: (() -> Void)? = nil
+    var key: String? = nil
     @Environment(ChatScreenModel.self) private var screen
 
     func body(content: Content) -> some View {
         content
             // The Mac's text view draws its own right-click menu from this (it selects in place: no Select text).
             .environment(\.messageMenu, MessageMenuContext(source: source, rating: rating, k: k, file: file,
-                                                           rateable: rateable, cancel: cancel))
+                                                           rateable: rateable, cancel: cancel, key: key))
             .contextMenu {
                 if !source.isEmpty {
                     Button { Clipboard.copy(source) } label: { Label("Copy", systemImage: "doc.on.doc") }
                     if !screen.archived {
                         Button { screen.reply(with: source, file: file) } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
                     }
-                    #if os(iOS)
+                }
+                if let key, !screen.archived {
+                    Button { screen.fork(key: key) } label: {
+                        Label("New Thread From Here", systemImage: "arrow.triangle.branch")
+                    }
+                }
+                #if os(iOS)
+                if !source.isEmpty {
                     Button { screen.select(RenderedText.plain(source)) } label: {
                         Label("Select text", systemImage: "selection.pin.in.out")
                     }
-                    #endif
                 }
+                #endif
                 if let cancel {
                     Button("Cancel", action: cancel)
                 }
@@ -88,8 +96,8 @@ extension View {
     }
 
     func messageMenu(_ source: String, rating: Rating? = nil, k: Int? = nil, file: String? = nil,
-                     rateable: Bool = false, cancel: (() -> Void)? = nil) -> some View {
-        modifier(MessageMenu(source: source, rating: rating, k: k, file: file, rateable: rateable, cancel: cancel))
+                     rateable: Bool = false, cancel: (() -> Void)? = nil, key: String? = nil) -> some View {
+        modifier(MessageMenu(source: source, rating: rating, k: k, file: file, rateable: rateable, cancel: cancel, key: key))
     }
 }
 
@@ -116,7 +124,7 @@ struct UserItemView: View {
                     ChipRow(edits: turn.edits, deleted: turn.deleted, comments: turn.comments, feedback: turn.feedback)
                 }
                 .operatorChip()
-                .messageMenu(turn.text)
+                .messageMenu(turn.text, key: turn.key)
                 HStack(spacing: Design.Space.s4) {
                     #if os(macOS)
                     if !turn.text.isEmpty { HoverActions(source: turn.text, shown: hovering).padding(.trailing, 6) }
@@ -259,7 +267,8 @@ struct AssistantItemView: View {
                 MessageMarkdown(source: answer.incomplete || answer.failure != nil
                                 ? PartialMarkdown.closed(answer.content) : answer.content)
                     .liftsOnCanvas()
-                    .messageMenu(answer.content, rating: answer.rating, k: answer.k, rateable: answer.failure == nil)
+                    .messageMenu(answer.content, rating: answer.rating, k: answer.k,
+                                 rateable: answer.failure == nil, key: answer.key)
             } else if answer.failure == nil {
                 Text("(no answer)").foregroundStyle(Color.textSecondary).italic()
             }
@@ -827,7 +836,7 @@ struct SentItemView: View {
             if !message.text.isEmpty {
                 MessageMarkdown(source: message.text)
                     .liftsOnCanvas(tint: Color.brand.opacity(0.06))
-                    .messageMenu(message.text, rating: message.rating, file: message.file, rateable: true)
+                    .messageMenu(message.text, rating: message.rating, file: message.file, rateable: true, key: message.key)
             }
             if let choices = message.choices {
                 QuestionCard(message: message, choices: choices)
@@ -914,7 +923,7 @@ struct LaterItemView: View {
                             .strokeBorder(Color.textTertiary, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                     }
                 }
-                .messageMenu(message.text, cancel: cancelAction)
+                .messageMenu(message.text, cancel: cancelAction, key: message.key)
                 footer
             }
         }

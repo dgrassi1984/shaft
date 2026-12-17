@@ -451,7 +451,7 @@ The current chat is the one the instance's own page shows (`web_chat.shown`): Ma
 | `version` | str | 16 hex: the revision of everything but the running reply's activity and answer (§4.3) |
 | `live` | str | 16 hex, or `""` with no reply running: the revision of that activity and answer |
 | `reply` | object or null | the reply running now (§4.6); null when none |
-| `chat` † | object or null | `{id, title, state, created, ended, cleared}` below; null when no chat is shown |
+| `chat` † | object or null | `{id, title, state, created, ended, cleared, forked}` below; null when no chat is shown |
 | `archived` † | bool | a past chat (`<cid>` of an ended chat): read-only, nothing in it acts on the current chat |
 | `earlier` † | int | turns left out of a topic or items left out of Main or a cleared chat (§4.1). 0 with `all=1` or a short chat |
 | `items` † | list | the conversation in time order (§4.4) |
@@ -475,6 +475,7 @@ The current chat is the one the instance's own page shows (`web_chat.shown`): Ma
 | `created` | timestamp | |
 | `ended` | timestamp or null | |
 | `cleared` | timestamp or null | its last clear (§7.4), null when never cleared |
+| `forked` | object or null | the source message of a fork (§7.7) as `{cid, title, key, by, text}`. `cid` is the source thread id or `"from"` for Main. `title` is the source's current title, or its title at fork time if the source is gone. `by` is `"operator"` or `"instance"`. `key` and `text` are saved at fork time. |
 
 With `chat` null (no Main yet), `items` holds only what the instance sent (as the HTML's empty chat does), and the
 app shows "Chat with <n>".
@@ -1071,8 +1072,16 @@ Only that feed loses its watching mark. An unknown or foreign chat returns `404 
 
 ### 7.7 `POST /app/v1/chat/<n>/new`
 
-`{"title"?: str}`: create an open thread without ending other threads. Titles are stripped, joined onto one line,
-and limited to 80 characters. An omitted or blank title uses the first message once sent, or "New thread".
+`{"title"?: str, "fork"?: {"cid": str, "key": str}}` creates an open thread and leaves other threads open.
+Titles are stripped, joined onto one line, and limited to 80 characters. An omitted or blank title uses
+the first message once sent, or "New thread".
+
+To fork, send the source thread id or `"from"` for Main in `fork.cid` and the feed item key in `fork.key`.
+A fork with no title uses a short title from the first non-empty line of the source message.
+The new thread keeps up to 4,000 characters of the message and up to six preceding messages
+(600 characters each) for the instance's reply.
+The source item must be a `user`, `assistant`, `sent`, or `later` item with text. An unknown key or an item
+that cannot be forked returns `409 refused`. An unknown or foreign source thread returns `404 not_found`.
 
 Response 200: `{"chat": {"id": str, "title": str}, "said": "thread created"}`.
 An unknown instance answers `404 not_found`.

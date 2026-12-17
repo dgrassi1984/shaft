@@ -988,7 +988,17 @@ def _action(req: Request, n: str, act: str) -> Response:
     data = _body(req)
     try:
         if act == "new":
-            chat = web_chat.new_thread(n, _login(req), title=_str(data, "title", ""))
+            title = _str(data, "title", "")
+            if "fork" in data:
+                fork = data["fork"]
+                if not isinstance(fork, dict):
+                    raise Refusal(400, "bad_request", "fork must be an object with cid and key.")
+                cid, key = _str(fork, "cid"), _str(fork, "key")
+                if cid != web_chat.FROM and web_chat.is_from(_chat_of(n, cid)):
+                    cid = web_chat.FROM
+                chat = web_chat.fork_thread(n, _login(req), cid, key, title=title)
+            else:
+                chat = web_chat.new_thread(n, _login(req), title=title)
             return _said("thread created", chat={"id": chat["id"], "title": web_chat.title(chat)})
         if act == "cowork":   # the Mac's Co-work mode: today's thread, made on the day's first request
             chat = web_chat.cowork_thread(n, _login(req))

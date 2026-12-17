@@ -20,6 +20,19 @@ struct DemoTests {
         return feed
     }
 
+    @Test func demoForksFromMain() async throws {
+        let (session, root) = try session()
+        defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
+        let client = try #require(session.store?.client)
+        let main = try await feed(client, "wisp", cid: "from")
+        let item = try #require(main.content?.items.first)
+        guard case .sent(let message) = item else { Issue.record("Expected a message from a cycle"); return }
+        let made = try await client.newThread("wisp", fork: ThreadFork(cid: "from", key: message.key))
+        let created = try await feed(client, "wisp", cid: made.chat.id)
+        #expect(created.content?.chat?.forked == ForkedFrom(cid: "from", title: "wisp", key: message.key,
+                                                             by: "instance", text: message.text))
+    }
+
     @Test func demoCalendarKeepsThreadMuteAndProposalDecisions() async throws {
         let (session, root) = try session()
         defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }

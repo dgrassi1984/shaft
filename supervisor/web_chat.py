@@ -788,6 +788,15 @@ def in_time(own: list, others: list, at) -> list:
     return out + others[j:]
 
 
+def _forked(chat: dict) -> dict | None:
+    if not (fork := chat.get("forked_from")):
+        return None
+    source = load(fork["cid"])
+    return {"cid": FROM if is_from(source) else fork["cid"],
+            "title": title(source) if source else fork["title"],
+            **{field: fork[field] for field in ("key", "by", "text")}}
+
+
 def build(name: str, chat: dict | None, sent: list[dict], archived: bool = False, whole: bool = False) -> dict:
     """What a chat shows (docs/app-api.md §4.2, before app_api.to_json stamps its times and turns each file's `path`
     into a URL): its turns, its talk messages (`sent`: sent_during), the reply running now, what is queued, the
@@ -811,7 +820,7 @@ def build(name: str, chat: dict | None, sent: list[dict], archived: bool = False
     model = {"instance": name, "partial": False, "version": "", "live": "", "reply": reply,
              "chat": {"id": chat["id"], "title": title(chat), "state": chat["state"], "created": chat.get("created", ""),
                       "ended": chat.get("ended") or None,
-                      "cleared": (chat.get("clears") or [{}])[-1].get("at")} if chat else None,
+                      "cleared": (chat.get("clears") or [{}])[-1].get("at"), "forked": _forked(chat)} if chat else None,
              "archived": archived, "earlier": 0, "items": items, "cards": pinned,
              "queued": [{"key": f"queue-{t['mid']}", "mid": t["mid"], "text": t.get("shown", ""),
                          **({"looking": t["looking"]} if t.get("looking") else {}),
@@ -913,6 +922,54 @@ def new_thread(name: str, login: str, title: str = "") -> dict:
     return _new_thread(name, login, title)
 
 
+def _fork_message(item: dict) -> tuple[str, str] | None:
+    kind = item["type"]
+    if kind not in ("user", "assistant", "sent", "later"):
+        return None
+    text = item.get("content" if kind == "assistant" else "text")
+    if isinstance(text, str) and text.strip():
+        return ("operator" if kind in ("user", "later") else "instance", text)
+    return None
+
+
+def _fork_title(text: str) -> str:
+    line = next((line.strip() for line in text.splitlines() if line.strip()), "")
+    line = _title(re.sub(r"^(?:[>#]\s*|(?:[-*]|\d+\.)(?:\s+|$))+", "", line))
+    if len(line) > 60:
+        prefix = line[:59]
+        if line[59] != " ":
+            prefix = prefix.rpartition(" ")[0] or prefix
+        line = prefix + "…"
+    return line
+
+
+def fork_thread(name: str, login: str, source_cid: str, key: str, title: str = "") -> dict:
+    """Start an open thread with a snapshot of a feed message and the messages just before it."""
+    model = from_feed(name, whole=True) if source_cid == FROM else feed(name, source_cid, whole=True)
+    if model is None:
+        raise Refused("The source conversation could not be found.")
+    items = model["items"]
+    index = next((i for i, item in enumerate(items) if item["key"] == key), None)
+    if index is None:
+        raise Refused("The message could not be found in the source conversation.")
+    item = items[index]
+    if not (message := _fork_message(item)):
+        raise Refused("Choose a message with text to start a thread from.")
+    by, text = message
+    context = []
+    for earlier in reversed(items[:index]):
+        if previous := _fork_message(earlier):
+            context.append({"by": previous[0], "text": previous[1][:600]})
+            if len(context) == 6:
+                break
+    source = model["chat"]
+    if source is None:  # Main can already have messages from cycles before its first conversation turn.
+        source = from_chat(name, login, create=True)
+    fork = {"cid": source["id"], "title": source["title"], "key": key, "ts": item["ts"],
+            "by": by, "text": text[:4000], "context": context[::-1]}
+    return _new_thread(name, login, title.strip() or _fork_title(text), extra={"forked_from": fork})
+
+
 def artifact_thread(name: str, login: str, slug: str) -> dict:
     """The artifact's own thread: its open one, else a new one named after it (Refused once the artifact is gone).
     Every sent comment on the artifact goes there (send_comment, send_comment_background)."""
@@ -1009,6 +1066,19 @@ def _opened_note(chat: dict) -> str:
     where = "your main conversation" if is_from(source) else f"the thread «{title(source)}»"
     return (f"You opened this thread at {chat['created'][:16].replace('T', ' ')} from {where}: "
             f"read_thread(id='{source['id']}') reads what was said there.")
+
+
+def _forked_note(chat: dict) -> str:
+    if not (fork := chat.get("forked_from")):
+        return ""
+    note = (f"The operator started this thread from a message in «{fork['title']}» "
+            f"(read_thread(id='{fork['cid']}') reads the source conversation).")
+    if fork["context"]:
+        note += "\nJust before it:\n" + "\n".join(f"{m['by']}: {m['text']}" for m in fork["context"])
+    by = "you" if fork["by"] == "instance" else "him"
+    at = fork["ts"][:16].replace("T", " ")
+    return (f"{note}\nThe message he started it from, written by {by} at {at}:\n"
+            f"{fork['text']}\nPick up from that message here.")
 
 
 def _adopt_edits(name: str, chat: dict) -> None:
@@ -1284,6 +1354,8 @@ def _api_messages(chat: dict) -> list[dict]:
         prefix += [{"role": "system", "content": CLEARED_NOTE.format(at=clears[-1]["at"][:16].replace("T", " "))}]
     if opened := _opened_note(chat):
         prefix += [{"role": "system", "content": opened}]
+    if forked := _forked_note(chat):
+        prefix += [{"role": "system", "content": forked}]
     if slug := chat.get("artifact"):
         prefix += [{"role": "system", "content":
                     f"This thread is dedicated to the artifact notes/artifacts/{slug}/ («{title(chat)}»). "
