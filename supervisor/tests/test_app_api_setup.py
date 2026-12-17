@@ -653,6 +653,8 @@ class AccessTest(SetupTest):
                                "event_threads": False, "event_threads_quiet": False, "location": False,
                                "printing": False, "printers": [],
                                "printers_problem": "CUPS printing (lpstat/lp) is not on this computer",
+                               "remarkable": {"on": False, "paired": False,
+                                              "connect_url": "https://my.remarkable.com/device/desktop/connect"},
                                "browser_tabs": {"on": False, "alone": False, "never": [], "linked": []},
                                "screen": {"on": False, "alone": False, "never": [], "linked": []},
                                "messengers": [

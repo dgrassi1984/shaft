@@ -83,7 +83,7 @@ def paired() -> bool:
         text = config().read_text()
     except OSError:
         return False
-    return bool(re.search(r"(?im)^devicetoken:\s*\S", text))
+    return bool(re.search(r"(?im)^devicetoken:[ \t]*\S", text))
 
 
 def status() -> dict:

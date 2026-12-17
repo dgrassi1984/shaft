@@ -44,6 +44,11 @@
   "event_threads_quiet": false,
   "location": false,
   "printing": false,
+  "remarkable": {
+    "on": false,
+    "paired": false,
+    "connect_url": "https://my.remarkable.com/device/desktop/connect"
+  },
   "printers": [],
   "printers_problem": null,
   "browser_tabs": {
