@@ -58,6 +58,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        if (model.talk.value == Talk.Listening) model.cancelTalk()
         model.stopPolling()
     }
 

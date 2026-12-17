@@ -12,7 +12,7 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
-/** Push-to-talk capture: 16 kHz mono 16-bit, as long as the button is held (at most 120 s, §28's limit). */
+/** Push-to-talk capture: 16 kHz mono 16-bit, for at most 120 s (§28's limit). */
 class PttRecorder {
     private val running = AtomicBoolean(false)
     private var worker: Thread? = null
