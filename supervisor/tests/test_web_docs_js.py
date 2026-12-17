@@ -22,9 +22,10 @@ class DocumentEditorCssTest(unittest.TestCase):
                 self.assertIsNotNone(re.search(r"\.shaft-editor \.ProseMirror :is\(th,\s*td\)\s*\{[^{}]*"
                                                r"\boverflow-wrap\s*:\s*break-word\s*[;}]", css),
                                      "Expected overflow-wrap: break-word on editor table cells")
-                self.assertIsNotNone(re.search(r"\.shaft-editor \.ProseMirror table\s*\{[^{}]*"
+                # A table scrolls sideways in its own box (tables.js wraps it, the resize handles scroll with it).
+                self.assertIsNotNone(re.search(r"\.shaft-editor \.ProseMirror \.shaft-table\s*\{[^{}]*"
                                                r"\boverflow-x\s*:\s*auto\s*[;}]", css),
-                                     "Expected overflow-x: auto on editor tables")
+                                     "Expected overflow-x: auto on the editor's table box")
 
 
 @requires_node

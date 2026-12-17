@@ -214,6 +214,41 @@ class BlocksTest(unittest.TestCase):
         self.assertIn('<td data-label="Note" class="al-c"><i>x</i></td>', out)
         self.assertIn('<td data-label="Qty" class="al-r"></td>', out)              # a short row is filled
 
+    def test_table_width_comment_sets_table_and_column_widths(self):
+        table = "| a | b | c |\n|---|---|---|\n| x | y | z |"
+        for gap in ("\n", "\n\n"):
+            with self.subTest(gap=gap):
+                out = md("Lead\n<!-- columns: 20% 30% 20% -->" + gap + table)
+                self.assertNotIn("columns:", out)
+                # The shares as written, no style attribute (the CSP refuses them): web.js sizes the columns.
+                self.assertIn('<p>Lead</p><div class="tablewrap"><table class="md">'
+                              '<colgroup data-widths="20 30 20"><col><col><col></colgroup><thead>', out)
+                self.assertNotIn("style=", out)
+
+    def test_unfitting_table_width_comments_stay_visible(self):
+        table = "| a | b |\n|---|---|"
+        for shares in ("100%", "60% 41%", "0% 50%", "30%50%", "50.25% 50.25%"):
+            with self.subTest(shares=shares):
+                source = f"<!-- columns: {shares} -->\n{table}"
+                self.assertEqual(md(source), f"<p>&lt;!-- columns: {shares} --&gt;</p>" + md(table))
+                self.assertEqual(web_md.first_line(source), f"<!-- columns: {shares} -->")
+
+    def test_anchor_text_skips_width_metadata_only_where_rendered(self):
+        from supervisor.doc_comments import _start_in
+
+        comment = "<!-- columns: 30% 50% -->"
+        table = "| a | b |\n|---|---|"
+        source = f"Lead\n{comment}\n\n{table}"
+        self.assertEqual(_start_in(source, "a\tb", "Lead\n"), len("Lead\n"))
+        self.assertEqual(web_md.first_line(f"{comment}\n{table}"), "a\tb")
+        for source in (f"> {comment}\n> " + table.replace("\n", "\n> "),
+                       f"- {comment}\n  " + table.replace("\n", "\n  ")):
+            self.assertIn('<colgroup data-widths="30 50">', md(source))
+            self.assertEqual(web_md.plain_lines(source)[0], "a\tb")
+        source = f"```\n{comment}\n{table}\n```"
+        self.assertIn("&lt;!-- columns:", md(source))
+        self.assertIn(comment, web_md.plain_lines(source))
+
     def test_issue_35_table_labels_are_visible_heading_text(self):
         """Reverting #35 exposes Markdown delimiters and link destinations in phone labels."""
         headings = '**Name** | *Kind* | `**literal**` | [the **docs**](https://ex.example) | __Bold__ _em_ ~~old~~'

@@ -17,6 +17,9 @@ from __future__ import annotations
 
 import html
 import re
+from collections.abc import Callable, Iterator
+from functools import reduce
+from operator import add
 
 from .web_pages import Html, clean
 
@@ -30,6 +33,7 @@ _QUOTE = re.compile(r"^ {0,3}> ?")
 _ITEM = re.compile(r"^( *)([-*+•]|\d{1,9}[.)])([ \t]+|$)(.*)$")
 _TASK = re.compile(r"^\[([ xX])\][ \t]+")
 _TABLE_SEP = re.compile(r"^ *\|? *:?-+:? *(\| *:?-+:? *)*\|? *$")
+_TABLE_WIDTHS = re.compile(r"^<!--[ \t]*columns:((?:[ \t]*\d{1,3}(?:\.\d+)?%)+)[ \t]*-->$", re.ASCII)
 _FRONT_MATTER = re.compile(r"\A---[ \t]*\n(?![ \t]*\n)(?:[^\n]*\n)*?---[ \t]*(?:\n|\Z)")
 
 
@@ -39,11 +43,14 @@ def esc(s: str) -> str:
 
 def render(text: str) -> Html:
     """The whole text, as the page shows it."""
-    src = clean(str(text)).replace(OPEN, "").replace(CLOSE, "").replace("\r\n", "\n").replace("\r", "\n")
-    src = _FRONT_MATTER.sub("", src, count=1)
+    src = _FRONT_MATTER.sub("", _source(str(text)), count=1)
     references: dict[str, str] = {}
     lines = _numbered_sections(src.split("\n"), references)
     return Html(f'<div class="md">{_blocks(lines, references)}</div>')
+
+
+def _source(text: str) -> str:
+    return clean(text).replace(OPEN, "").replace(CLOSE, "").replace("\r\n", "\n").replace("\r", "\n")
 
 
 # -- inline ----------------------------------------------------------------------------------------------------------
@@ -219,7 +226,7 @@ def first_line(text: str, quotes: bool = True) -> str:
     """The first line of a text as the page shows it (plain): a line of a list, a rail entry, a push. A fence's
     marker, a rule and a table's separator row are not text; `quotes=False` skips quoted lines too (the operator's
     quote of what they answer is not their message)."""
-    for line in str(text).splitlines():
+    for line in _text_lines(str(text).splitlines()):
         if not line.strip() or _FENCE.match(line) or _HR.match(line) or _TABLE_SEP.match(line) and "-" in line:
             continue
         if not quotes and _QUOTE.match(line):
@@ -227,6 +234,25 @@ def first_line(text: str, quotes: bool = True) -> str:
         if shown := plain(line).strip():
             return shown
     return ""
+
+
+def plain_lines(text: str) -> list[str]:
+    """Source lines as read by the document anchor walker."""
+    return [plain(line, page=True) for line in _text_lines(_source(str(text)).split("\n"))]
+
+
+def _text_lines(lines: list[str]) -> Iterator[str]:
+    # Keep code literal. Use the same block walk to find which comments were actually consumed.
+    hidden: set[int] = set()
+    if any("columns:" in line for line in lines):
+        references: dict[str, str] = {}
+        origins: list[int] = []
+        source = _source("\n".join(lines))
+        front = _FRONT_MATTER.match(source)
+        start = source.count("\n", 0, front.end()) if front else 0
+        parsed = _numbered_sections(source.split("\n")[start:], references, origins)
+        _blocks(parsed, references, hide=lambda index: hidden.add(origins[index] + start))
+    return (line for i, line in enumerate(lines) if i not in hidden)
 
 
 def _code_text(s: str) -> str:
@@ -262,7 +288,8 @@ def _fence_close(fence: str) -> re.Pattern:
     return re.compile(r"^ {0,3}" + re.escape(fence[0]) + "{" + str(len(fence)) + r",}\s*$")
 
 
-def _numbered_sections(lines: list[str], references: dict[str, str] | None = None) -> list[str]:
+def _numbered_sections(lines: list[str], references: dict[str, str] | None = None,
+                       origins: list[int] | None = None) -> list[str]:
     """Separate sequential numbered sections and optionally collect reference definitions outside code."""
     out = []
     close = None
@@ -273,6 +300,12 @@ def _numbered_sections(lines: list[str], references: dict[str, str] | None = Non
     list_indent = None
     separated = True
     in_table = False
+
+    def keep(line: str, index: int) -> None:
+        out.append(line)
+        if origins is not None:
+            origins.append(index)
+
     for index, line in enumerate(lines):
         if close is not None:
             content, depth = line, 0
@@ -285,7 +318,7 @@ def _numbered_sections(lines: list[str], references: dict[str, str] | None = Non
                 relative = content[fence_base:] if content.startswith(" " * fence_base) else content
                 if close.match(relative):
                     close = None
-                out.append(line)
+                keep(line, index)
                 previous_plain = False
                 continue
             close = None
@@ -302,11 +335,11 @@ def _numbered_sections(lines: list[str], references: dict[str, str] | None = Non
         if m := _FENCE.match(relative):
             close = _fence_close(m[2])
             fence_depth, fence_base = quote.count(">"), prefix
-            out.append(line)
+            keep(line, index)
             previous_plain = False
             continue
         if not body.strip():
-            out.append(line)
+            keep(line, index)
             previous_plain, separated, in_table = False, True, False
             continue
         next_body = lines[index + 1] if index + 1 < len(lines) else ""
@@ -315,7 +348,7 @@ def _numbered_sections(lines: list[str], references: dict[str, str] | None = Non
         in_table = "|" in body and (in_table or bool(_TABLE_SEP.match(next_body)) and "-" in next_body)
         indent = len(body) - len(body.lstrip(" "))
         if indent >= base + 4 or in_table:
-            out.append(line)
+            keep(line, index)
             previous_plain = False
             continue
         if references is not None and (definition := _DEFINITION.match(line)):
@@ -330,7 +363,7 @@ def _numbered_sections(lines: list[str], references: dict[str, str] | None = Non
         is_item = item and item[4].strip() and (number is None or not previous_plain or interrupts)
         if number is not None and is_item:
             if previous_plain and interrupts and number != 1:
-                out.append(quote)
+                keep(quote, -index - 1)                    # synthetic blank, with no source line to hide
             last = number
         if is_item:
             list_indent = item.start(4)
@@ -341,7 +374,7 @@ def _numbered_sections(lines: list[str], references: dict[str, str] | None = Non
             list_indent = None
         previous_plain = not is_item and not _starts_block(body) and list_indent is None
         separated = False
-        out.append(line)
+        keep(line, index)
     return out
 
 
@@ -365,7 +398,8 @@ def fenced(lines: list[str], i: int) -> tuple[int, str] | None:
 MAX_DEPTH = 16                     # quotes and lists nested deeper show as text: they never break the page
 
 
-def _blocks(lines: list[str], references: dict[str, str], tight: bool = False, depth: int = 0) -> str:
+def _blocks(lines: list[str], references: dict[str, str], tight: bool = False, depth: int = 0,
+            hide: Callable[[int], None] | None = None) -> str:
     if depth >= MAX_DEPTH:
         return f"<p>{esc(' '.join(l.strip() for l in lines if l.strip()))}</p>"
     out: list[str] = []
@@ -389,29 +423,38 @@ def _blocks(lines: list[str], references: dict[str, str], tight: bool = False, d
             i += 1
             continue
         if _QUOTE.match(line):
+            start = i
             body = []
             while i < len(lines) and _QUOTE.match(lines[i]):
                 body.append(_QUOTE.sub("", lines[i], count=1))
                 i += 1
-            out.append(f"<blockquote>{_blocks(body, references, depth=depth + 1)}</blockquote>")
+            quote_hide = None if hide is None else lambda index: hide(start + index)
+            out.append(f"<blockquote>{_blocks(body, references, depth=depth + 1, hide=quote_hide)}</blockquote>")
             continue
-        if "|" in line and i + 1 < len(lines) and _TABLE_SEP.match(lines[i + 1]) and "-" in lines[i + 1]:
+        widths = None
+        if sized := _table_widths(lines, i):
+            if hide is not None:
+                for index in range(i, sized[0]):
+                    hide(index)
+            i, widths = sized
+            line = lines[i]
+        if _is_table(lines, i):
             rows = [line]
             seps = lines[i + 1]
             i += 2
             while i < len(lines) and "|" in lines[i] and lines[i].strip():
                 rows.append(lines[i])
                 i += 1
-            out.append(_table(rows, seps, references))
+            out.append(_table(rows, seps, references, widths))
             continue
         if (m := _ITEM.match(line)) and m[4].strip():
-            i, rendered = _list(lines, i, depth, references)
+            i, rendered = _list(lines, i, depth, references, hide)
             out.append(rendered)
             continue
         para = [line]
         i += 1
         while i < len(lines) and lines[i].strip() and not _starts_block(lines[i]) and not (
-                "|" in lines[i] and i + 1 < len(lines) and _TABLE_SEP.match(lines[i + 1])):
+                "|" in lines[i] and i + 1 < len(lines) and _TABLE_SEP.match(lines[i + 1])) and not _table_widths(lines, i):
             para.append(lines[i])
             i += 1
         if dotted := _points(" ".join(l.strip() for l in para), references):
@@ -434,7 +477,32 @@ def _cells(row: str) -> list[str]:
     return [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", row)]
 
 
-def _table(rows: list[str], seps: str, references: dict[str, str]) -> str:
+def _is_table(lines: list[str], i: int) -> bool:
+    return i + 1 < len(lines) and "|" in lines[i] and bool(_TABLE_SEP.match(lines[i + 1])) and "-" in lines[i + 1]
+
+
+def _table_widths(lines: list[str], i: int) -> tuple[int, list[float]] | None:
+    if not (match := _TABLE_WIDTHS.fullmatch(lines[i].strip())):
+        return None
+    j = i + 1
+    if j < len(lines) and not lines[j].strip():
+        j += 1
+    if not _is_table(lines, j):
+        return None
+    try:
+        widths = [float(part[:-1]) for part in match[1].split()]
+    except ValueError:                                      # adjacent percentages lack the editor's required space
+        return None
+    if len(widths) == len(_cells(lines[j])) and all(w > 0 for w in widths) and _width_total(widths) <= 100 + 1e-9:
+        return j, widths
+    return None
+
+
+def _width_total(widths: list[float]) -> float:
+    return reduce(add, widths, 0.0)                         # match the editor's left-to-right addition
+
+
+def _table(rows: list[str], seps: str, references: dict[str, str], widths: list[float] | None = None) -> str:
     align = []
     for c in _cells(seps):
         align.append("c" if c.startswith(":") and c.endswith(":") else "r" if c.endswith(":") else
@@ -450,11 +518,17 @@ def _table(rows: list[str], seps: str, references: dict[str, str]) -> str:
         trs.append("<tr>" + "".join(
             f'<td data-label="{esc(labels[k]) if k < len(head) else ""}"{cls(k)}>{_inline(v, references=references)}</td>'
             for k, v in enumerate(cells[:max(len(head), 1)])) + "</tr>")
-    return (f'<div class="tablewrap"><table class="md"><thead><tr>{ths}</tr></thead><tbody>{"".join(trs)}</tbody>'
+    cols = ""
+    if widths:
+        # The shares as written: web.js sizes the columns from them (the CSP refuses style attributes) and the Word
+        # export reads them exactly.
+        cols = f'<colgroup data-widths="{" ".join(f"{w:g}" for w in widths)}">' + "<col>" * len(widths) + "</colgroup>"
+    return (f'<div class="tablewrap"><table class="md">{cols}<thead><tr>{ths}</tr></thead><tbody>{"".join(trs)}</tbody>'
             "</table></div>")
 
 
-def _list(lines: list[str], i: int, depth: int, references: dict[str, str]) -> tuple[int, str]:
+def _list(lines: list[str], i: int, depth: int, references: dict[str, str],
+          hide: Callable[[int], None] | None = None) -> tuple[int, str]:
     """One list from lines[i]: its items (each rendered as blocks of its own lines), until a line that is neither an
     item of the same kind at this indentation nor indented under one. (next line, html)"""
     first = _ITEM.match(lines[i])
@@ -462,6 +536,7 @@ def _list(lines: list[str], i: int, depth: int, references: dict[str, str]) -> t
     ordered = first[2][0].isdigit()
     start = int(first[2][:-1]) if ordered else 1
     items: list[list[str]] = []
+    positions: list[list[int]] = []
     loose = False
     blank_before = False
     while i < len(lines):
@@ -472,6 +547,7 @@ def _list(lines: list[str], i: int, depth: int, references: dict[str, str]) -> t
                 loose = True
             pad = len(m[1]) + len(m[2]) + (len(m[3]) if m[4] else 1)
             items.append([" " * pad + m[4]] if m[4] else [])
+            positions.append([i] if m[4] else [])
             items[-1].insert(0, f"\0{pad}")                 # where this item's content starts
             blank_before = False
             i += 1
@@ -489,12 +565,14 @@ def _list(lines: list[str], i: int, depth: int, references: dict[str, str]) -> t
                 break
             if inside and items:
                 items[-1].append("")
+                positions[-1].append(i)
             blank_before = True
             i += 1
             continue
         indent = len(line) - len(line.lstrip())
         if items and (indent > base or (not blank_before and not _starts_block(line) and not m)):
             items[-1].append(line)                           # indented under the item, or a lazy continuation
+            positions[-1].append(i)
             if blank_before and indent > base:
                 loose = True
             blank_before = False
@@ -504,7 +582,7 @@ def _list(lines: list[str], i: int, depth: int, references: dict[str, str]) -> t
     tag = "ol" if ordered else "ul"
     attr = f' start="{start}"' if ordered and start != 1 else ""
     lis = []
-    for item in items:
+    for item, indices in zip(items, positions):
         pad = int(item[0][1:])
         body = [l[pad:] if l[:pad].strip() == "" else l.lstrip() for l in item[1:]]
         box = ""
@@ -515,6 +593,7 @@ def _list(lines: list[str], i: int, depth: int, references: dict[str, str]) -> t
             body[0] = body[0][t.end():]
         elif references and body and body[0].rstrip() in ("[ ]", "[x]", "[X]"):
             body[0] = "\\" + body[0]
-        content = _blocks(body, references, tight=not loose, depth=depth + 1)
+        item_hide = None if hide is None else lambda index: hide(indices[index])
+        content = _blocks(body, references, tight=not loose, depth=depth + 1, hide=item_hide)
         lis.append(f'<li{" class=" + chr(34) + "task-item" + chr(34) if box else ""}>{box}{content}</li>')
     return i, f"<{tag}{attr}>{''.join(lis)}</{tag}>"
