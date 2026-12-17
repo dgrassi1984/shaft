@@ -231,7 +231,7 @@ def section(name: str) -> list[str]:
     cfg = config_values(safe_read(metrics.INSTANCES / name, "config.env", "", errors="replace"))
     if cfg.get("ATTENTION_SCHEMA") == "off":
         last = max((when for when, _ in declarations), default=None)
-        return [f"Attention schema: off since {last:%Y-%m-%d}" if last
+        return [f"Attention schema: off; last declared on {last:%Y-%m-%d}" if last
                 else "Attention schema: off (no cycle declared one)"]
     cutoff = datetime.now() - timedelta(days=metrics.TREND_DAYS)
     scored = [score(ep) for when, ep in declarations if when >= cutoff]

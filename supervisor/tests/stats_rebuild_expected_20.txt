@@ -62,7 +62,7 @@ Open projects: 1
 - Mean confidence 50.0%; bias +0.00; SD 30.0 points.
 - Brier 0.040; reliability 0.040 is calibration error; resolution 0.250 separates outcomes; uncertainty 0.250.
 - Meta-I 0.964 bits; outcome entropy share 0.96.
-- After-action claim AUROC 0.50 [0.50, 0.50]; the judge sees my claim, so this may be judge-anchored.
+- After-action claim AUROC 0.50 [0.50, 0.50]; judges saw my claim until 2026-12-17 (claim_shown), so older verdicts may be judge-anchored.
 - Second-judge agreement 0/0.
 - Tool-log domains: research 20.
 

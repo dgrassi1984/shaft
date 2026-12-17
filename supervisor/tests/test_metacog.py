@@ -209,7 +209,7 @@ class MetacogTest(unittest.TestCase):
             text = metacog.report(['synthetic'])
         self.assertTrue(lines[0].startswith('## '))
         self.assertLessEqual(len(lines), 11)   # #245 added the weekly line
-        self.assertIn('judge sees my claim', '\n'.join(lines))
+        self.assertIn('judges saw my claim until 2026-12-17', '\n'.join(lines))
         self.assertIn('Paired v3: non-inferior', text)
         self.assertIn('H1: above chance', text)
         self.assertIn('none: n 40', text)

@@ -1803,6 +1803,12 @@ def _shaft_imports(root: Path, path: str) -> set[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             imports.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level and path.startswith("shaft/"):
+            # `from . import x` / `from .x import y` inside shaft/
+            if node.module:
+                imports.add(f"shaft.{node.module.split('.')[0]}")
+            else:
+                imports.update(f"shaft.{alias.name}" for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and not node.level:
             if node.module == "shaft":
                 imports.update(f"shaft.{alias.name}" for alias in node.names)
@@ -1850,11 +1856,12 @@ def _unused_code_section(name: str) -> list[str]:
         for call in ep.get("tools") or []:
             if not isinstance(call, dict) or not isinstance(tool := call.get("tool"), str):
                 continue
-            if ep["kind"] == "live" and tool in plugins:
+            if tool in plugins:   # conversations call plugins too
                 mark(plugins[tool], when)
             if tool == "run":
                 args = call.get("args") or ""
-                command = args.get("command", "") if isinstance(args, dict) else _arg(args, "command")
+                command = (args.get("command", "") if isinstance(args, dict)
+                           else _arg(args, "command") if isinstance(args, str) else "")
                 for dotted, filename in _RUN_MODULE.findall(str(command)):
                     path = f"shaft/{dotted or filename}.py"
                     if path in modules:
@@ -2750,12 +2757,6 @@ def _verdict(name: str, entry: dict, js: list[dict], tools: dict[str, set[str]])
         log(f"{name}: probation {c}: no baseline ({len(prior)} rated cycles on {model} before it) — kept")
         return {"keep": True}
     base = sum(prior) / len(prior)
-    inherited = (entry.get("inherited") or {}).get("base")
-    if isinstance(inherited, (int, float)) and inherited > base:
-        # A change built on one that failed its probation is measured against the level before that one (see
-        # _supersede): the cycles before it were already lowered by the failed change, a baseline it could pass.
-        base = inherited
-        prior = [base] * len(prior)
     p = chance_of_drop(prior, after)
     worse = (entry.get("trial") or {}).get("verdict") == "worse"     # adopted against a trial: any drop
     keep = not (rate < base - entry.get("margin", PROBATION_MARGIN) and (worse or p < PROBATION_ALPHA))
@@ -2846,19 +2847,12 @@ def _fmt(stamp: str) -> str:
     return f"{t:%Y-%m-%d %H:%M}" if t else stamp
 
 
-def _supersede(name: str, entry: dict, v: dict, open_: list[dict], inherit: bool = True) -> None:
+def _supersede(name: str, entry: dict, v: dict, open_: list[dict]) -> None:
     """A failed change whose files were changed again: not restored (that would undo the later change too) and not
-    retried forever. Every later change to one of its files still open on probation inherits the level before the
-    failed one as its baseline, so it must bring the cycles back up to it; the instance is told which change failed,
-    by how much, and which later commits carry it. `inherit` False: a verdict reached at an earlier check (judged then,
-    by the judges then) is resolved without passing its baseline on."""
+    retried forever. The instance is told which change failed, by how much, and which later commits carry it; a later
+    change to the same files still on probation is judged on its own window, as every change is."""
     c, files = entry["commit"][:8], entry["files"]
-    later = [e for e in open_ if e is not entry and e.get("since", "") > entry.get("since", "")
-             and set(e.get("files", ())) & set(files)] if inherit else []
-    for e in later:
-        prev = (e.get("inherited") or {}).get("base")
-        if not isinstance(prev, (int, float)) or v["base"] > prev:
-            e["inherited"] = {"base": v["base"], "from": entry["commit"]}
+    later = [e for e in open_[open_.index(entry) + 1:] if set(e.get("files", ())) & set(files)]
     root = INSTANCES / name
     log_since = []
     try:
@@ -2876,14 +2870,12 @@ def _supersede(name: str, entry: dict, v: dict, open_: list[dict], inherit: bool
                  + "It was not undone: I changed these files again afterwards"
                  + (f" ({', '.join(log_since)})" if log_since else "")
                  + ", and restoring them would undo that later work too. "
-                 + (f"{len(later)} later change(s) to them still on probation must now reach the level before it "
-                    f"({5 * v['base']:.1f}) to be kept." if later else
-                    "No later change to them is on probation: whether to keep, fix or remove this code is mine to "
-                    "decide.")
-                 + " Only my journal note was written: no file was touched.")
+                 + (f"{len(later)} later change(s) to them are still on probation and are judged on their own. "
+                    if later else "")
+                 + "Whether to keep, fix or remove this code is mine to decide. Only my journal note was written: "
+                   "no file was touched.")
     _probation_event(name, entry, "failed, superseded")
-    log(f"{name}: probation {c} failed but its files changed again since — not restored, resolved"
-        + (f"; {len(later)} later change(s) inherit its baseline {v['base']:.2f}" if later else ""))
+    log(f"{name}: probation {c} failed but its files changed again since — not restored, resolved")
 
 
 def check_probation(name: str) -> None:
@@ -2899,7 +2891,6 @@ def check_probation(name: str) -> None:
     entries = json.loads(p.read_text())
     for entry in entries:
         c = entry["commit"][:8]
-        fresh = "failed" not in entry
         v = entry.get("failed") or _verdict(name, entry, js, tools)
         if v is None:
             still.append(entry)
@@ -2912,7 +2903,7 @@ def check_probation(name: str) -> None:
         if why and MOVED in why:
             # The files were rewritten after the failed change: restoring would undo later work, and retrying can
             # never succeed (four entries sat there from October on). Resolved instead, said, and carried forward.
-            _supersede(name, entry, v, entries, inherit=fresh)
+            _supersede(name, entry, v, entries)
             continue
         if why:
             if why != entry.get("restore_failed"):

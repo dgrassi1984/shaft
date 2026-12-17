@@ -41,7 +41,9 @@ def _fold(text: str) -> dict[str, dict]:
                     or _at(rec["when"]) is None):
                 continue
             previous = rec.get("reopens")
-            kind = rec.get("kind") if rec.get("kind") in KINDS else "mistake"   # rows before kinds are mistakes
+            kind = rec.get("kind", "mistake")   # rows before kinds are mistakes
+            if kind not in KINDS:   # as the template reads it: a row it cannot close raises nothing here
+                continue
             if previous is not None and (not isinstance(previous, str) or previous not in items
                     or items[previous]["kind"] != kind
                     or not timedelta(0) <= _at(rec["when"]) - _at(items[previous]["when"]) <= timedelta(days=7)):

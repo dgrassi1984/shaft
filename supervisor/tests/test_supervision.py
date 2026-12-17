@@ -640,9 +640,10 @@ class ProbationTest(unittest.TestCase):
         rows = [json.loads(l) for l in (self.sup / "probation" / "p.jsonl").read_text().splitlines()]
         self.assertEqual(rows[-1]["outcome"], "failed, superseded")
 
-    def test_a_later_change_on_probation_inherits_the_failed_ones_baseline(self):
-        """The cycles after a failed change are lower because of it: a later change to the same file measured
-        against them could pass by restoring part of the loss. It inherits the level before the failed change."""
+    def test_a_later_change_on_probation_stays_open_and_is_named(self):
+        """Resolving the failed change leaves a later change to the same file on its own probation (an inherited
+        baseline was tried and dropped in review: it fabricated the baseline's spread and its revert restored the
+        failed change), and the note says it is still being judged."""
         self.start()
         self.later_cycles(["no"] * metrics.PROBATION_CYCLES)
         self.write("plugins/weather/main.py", "def run(**a): return 'rainy'\n")
@@ -654,35 +655,10 @@ class ProbationTest(unittest.TestCase):
             self.check()
         [entry] = self.open_entries()
         self.assertEqual(entry["commit"], later)
-        self.assertEqual(entry["inherited"]["from"], self.change)
-        self.assertAlmostEqual(entry["inherited"]["base"], 0.6)   # yes x difficulty 3 / 5, before the failed change
-        # half recovered ("partial") is still below the inherited level: the later change fails too
-        self.later_cycles(["partial"] * metrics.PROBATION_CYCLES)
-        with mock.patch.object(metrics, "log"):
-            self.check()
-        rows = [json.loads(l)["outcome"] for l in (self.sup / "probation" / "p.jsonl").read_text().splitlines()]
-        self.assertIn("reverted", rows, rows)
-
-    def test_a_verdict_from_an_earlier_check_is_resolved_without_passing_its_baseline_on(self):
-        """The four October entries: judged then, by judges no longer in the rotation. Resolving them must not
-        impose their baseline on a change made today."""
-        self.start()
-        self.later_cycles(["no"] * metrics.PROBATION_CYCLES)
-        self.write("plugins/weather/main.py", "def run(**a): return 'rainy'\n")
-        self.commit("p: live later change")
-        p = self.sup / "probation" / "p.json"
-        with self.patched(), mock.patch.object(metrics, "judgments", return_value=list(self.judged)):
-            [entry] = json.loads(p.read_text())
-            entry["failed"] = {"keep": False, "rate": 0.0, "base": 0.6, "n_before": 3, "n_after": 6, "p": 0.01}
-            entry["restore_failed"] = "plugins/weather/main.py changed again after x; restoring would also undo it"
-            later = self.git(self.root, "rev-parse", "HEAD").strip()
-            p.write_text(json.dumps([entry]))
-            metrics.start_probation("p", later, ["plugins/weather/main.py"])
-        with mock.patch.object(metrics, "log"):
-            self.check()
-        [left] = self.open_entries()
-        self.assertEqual(left["commit"], later)
-        self.assertNotIn("inherited", left)
+        self.assertNotIn("inherited", entry)
+        note = (self.root / "memory" / "journal.md").read_text().split("failed probation, not undone")[1]
+        self.assertIn("1 later change(s) to them are still on probation", note)
+        self.assertEqual((self.root / "plugins" / "weather" / "main.py").read_text(), "def run(**a): return 'rainy'\n")
 
     def test_a_restore_whose_tests_fail_is_put_back_and_kept(self):
         self.start()

@@ -30,6 +30,10 @@ class CorrectionKindsTest(unittest.TestCase):
         self.assertEqual(items["k1217-0901-1"]["reopened_by"], ["k1217-0902-1"])
         self.assertNotIn("k1217-0903-1", items)
 
+    def test_an_unknown_kind_is_skipped_as_the_template_skips_it(self):
+        items = corrections._fold(_rec("k1217-0900-1", "2026-12-17T09:00:00", "typo"))
+        self.assertEqual(items, {}, "an alert for a row the instance cannot close")
+
     def test_an_open_revision_raises_no_alert(self):
         text = "\n".join([_rec("k1217-0900-1", "2026-12-17T09:00:00"),
                           _rec("k1217-0901-1", "2026-12-17T09:01:00", "revision")])

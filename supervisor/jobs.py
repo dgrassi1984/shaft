@@ -94,7 +94,6 @@ FAIL_REPORT = 3
 INTERMITTENT_WINDOW = 10
 INTERMITTENT_REPORT = 3
 INTERMITTENT_COOLDOWN = 24 * 60 * 60
-INTERMITTENT_SCAN = 2000   # log rows read back (every job's; ample for one job's last 10)
 BACKOFF_CAP = timedelta(days=1)
 OFF_IN_JOBS = {"delegate_coding": "in a scheduled job (it is a script; your next cycle can delegate)",
                "doc_suggestion": "in a scheduled job (your next cycle can decide it)",
@@ -474,7 +473,7 @@ def _run(name: str, root: Path, job: dict) -> int:
             _deliver(name, "scheduler", f"My scheduled job {plugin} failed {fails} times in a row; it now runs every "
                                         f"{int(nxt.total_seconds() // 60)} minutes until it succeeds or I change "
                                         f"its schedule. Last error:\n\n```\n{error[-1500:]}\n```")
-        else:
+        elif fails < FAIL_REPORT:   # from 3 in a row on, the in-a-row message (and its backoff) speaks for it
             check_intermittent = True
     row["done"] = datetime.now().isoformat(timespec="seconds")   # its delivery and state are written: now it is known
     _log_row(name, row)
@@ -873,7 +872,7 @@ def _report_intermittent(name: str, row: dict, timeout: int) -> None:
     last_report = entry(name, plugin).get("last_intermittent_report")
     if last_report is not None and now - last_report < INTERMITTENT_COOLDOWN:
         return
-    recent = [r for r in _rows(name, INTERMITTENT_SCAN)
+    recent = [r for r in _rows(name, None)
               if r.get("plugin") == plugin and r.get("hash") == row["hash"]
               and not (r.get("resuming") or r.get("skipped") or r.get("refused"))
               and (r.get("timed_out") or r.get("exit") is not None)][-INTERMITTENT_WINDOW:]

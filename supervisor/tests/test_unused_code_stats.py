@@ -71,6 +71,19 @@ class CodeAndAttentionStatsTest(unittest.TestCase):
         self.assertEqual([line for line in self.unused(later).splitlines() if line.startswith("- ")],
                          [f"- `shaft/unused.py` — not used in {metrics.UNUSED_DAYS} days"])
 
+    def test_conversation_calls_relative_imports_and_odd_args_count_or_are_skipped(self):
+        """Review: a plugin called only in conversations, and a module imported as `from . import x`, were listed as
+        unused; a non-string `run` args aborted the whole section."""
+        self.plugin("chatty")
+        self.write("shaft/main_mod.py", "from . import rel\nfrom .other import thing\n")
+        for name in ("rel", "other"):
+            self.write(f"shaft/{name}.py", "")
+        later = self.now + timedelta(days=metrics.UNUSED_DAYS + 2)
+        self.episodes({"kind": "talk", "ts": later.isoformat(), "tools": [
+            {"tool": "chatty"}, {"tool": "run", "args": [1]},
+            {"tool": "run", "args": json.dumps({"command": "python -m shaft.main_mod"})}]})
+        self.assertEqual(self.unused(later), "")
+
     def test_young_code_does_not_count_as_unused(self):
         self.plugin("new")
         self.write("shaft/new.py", "")
@@ -80,4 +93,4 @@ class CodeAndAttentionStatsTest(unittest.TestCase):
         self.write("config.env", 'ATTENTION_SCHEMA="off" # instance switch\n')
         self.episodes({"kind": "live", "ts": self.now.isoformat(),
                        "intent": {"attention": [{"source": "notes"}]}})
-        self.assertEqual(attention.section("example"), [f"Attention schema: off since {self.now:%Y-%m-%d}"])
+        self.assertEqual(attention.section("example"), [f"Attention schema: off; last declared on {self.now:%Y-%m-%d}"])

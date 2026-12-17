@@ -281,7 +281,7 @@ class RunTest(JobCase):
         self.assertIn("failed 3 times in a row", report)
         self.assertIn("upstream down", report)
         self.assertEqual(jobs.run("wisp", "flaky"), 1)
-        self.assertEqual(sum("times in a row" in m for m in self.inbox()), 1)
+        self.assertEqual(len(self.inbox()), 1, "a 4th failure in a row also sent the intermittent report (review)")
         job = jobs.declared("wisp")[0][0]
         e = jobs.entry("wisp", "flaky")
         self.assertEqual(e["fails"], jobs.FAIL_REPORT + 1)
