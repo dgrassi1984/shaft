@@ -23,7 +23,7 @@ from .web_pages import Html, h, join
 
 WHO = "web"
 VERBS = ("config-set", "config-unset", "drive-set", "drive-remove", "limit", "jobs", "share", "mail", "calendar", "gdrive", "gchat", "messenger",
-         "meetings", "shortcuts", "claude-notes", "reminders", "event-threads", "event-threads-quiet", "location", "printing", "tabs", "screen",
+         "meetings", "shortcuts", "claude-notes", "reminders", "event-threads", "event-threads-quiet", "location", "printing", "remarkable", "tabs", "screen",
          "tailnet", "battery-switch", "channel", "orders-add", "orders-drop")
 DRIVE_MAX = 20000
 
@@ -154,6 +154,10 @@ def run(verb: str, name: str, form: dict) -> tuple[int, str]:
         if form.get("op") not in ("on", "off"):
             raise Refused("location on or off?")
         return _ran(["location", name, form["op"]])
+    if verb == "remarkable":
+        if form.get("op") not in ("on", "off"):
+            raise Refused("reMarkable on or off?")
+        return _ran(["remarkable", name, form["op"]])
     if verb == "printing":
         op, what = form.get("op", ""), form.get("what", "").strip()
         if op in ("on", "off"):
@@ -991,6 +995,18 @@ def access_page(name: str, a: dict, row: str = "", alias: str | None = None) -> 
         button("location", "Turn off" if location_on else "Turn on",
                f"{'Stop' if location_on else 'Let'} {n} {'seeing' if location_on else 'see'} where you are?",
                {"name": n, "op": "off" if location_on else "on"}, cls="small")])
+    rm = a.get("remarkable") or {}
+    rm_on = bool(rm.get("on"))
+    remarkable_access = join([
+        h('<p>Your reMarkable: <b>{s}</b>. When on, {n} sends documents to your tablet\'s home instead of printing them '
+          '(<code>remarkable_send</code>) and reads back what you wrote and highlighted on them '
+          '(<code>remarkable_read</code>), through reMarkable\'s cloud.</p>', s="on" if rm_on else "off", n=n),
+        h('<p class="warn">The tablet is not paired with SHAFT: pair it in the SHAFT app on this Mac (Settings → '
+          'reMarkable) or run <code>shaft remarkable pair</code> here, with a one-time code from {u}.</p>',
+          u=rm.get("connect_url") or "my.remarkable.com") if not rm.get("paired") else Html(""),
+        button("remarkable", "Turn off" if rm_on else "Turn on",
+               f"{'Stop' if rm_on else 'Let'} {n} {'using' if rm_on else 'use'} your reMarkable?",
+               {"name": n, "op": "off" if rm_on else "on"}, cls="small")])
     printers_list = a.get("printers") or []
     printers_problem = a.get("printers_problem")
     granted_printers = [p for p in printers_list if p.get("granted")]
@@ -1061,6 +1077,7 @@ def access_page(name: str, a: dict, row: str = "", alias: str | None = None) -> 
         "event-threads": ("Event threads", event_access),
         "location": ("Your location", location_access),
         "printing": ("Your printers", printing_access),
+        "remarkable": ("Your reMarkable", remarkable_access),
         "tabs": ("Your open browser tabs (shaft tabs)", _browser_tabs_access(n, a.get("browser_tabs", {}))),
         "screen": ("Your Mac's screen (shaft screen)", _screen_access(n, a.get("screen", {}))),
         "meetings": ("Meetings without an account", unfiled),
@@ -1260,6 +1277,14 @@ def _printers(name: str) -> dict:
     return {"printing": bool(grants), "printers": out, "printers_problem": problem}
 
 
+def _remarkable(name: str) -> dict:
+    """The instance's reMarkable switch and the tablet's pairing (remarkable.py): {on, paired, connect_url}."""
+    from . import remarkable
+    from .core import remarkable_enabled
+    st = remarkable.status()
+    return {"on": remarkable_enabled(name), "paired": st["paired"], "connect_url": st["connect_url"]}
+
+
 def access(name: str) -> dict:
     """What the Access page shows, from the readers the CLI verbs use."""
     from . import battery, cloudllm, google, jobs
@@ -1279,7 +1304,7 @@ def access(name: str) -> dict:
             "meetings": meetings_grants(name), "claude_notes": claude_notes(name),
             "reminders": reminders_enabled(name), "event_threads": event_threads_enabled(name),
             "event_threads_quiet": event_threads_quiet(name),
-            "location": location_enabled(name), **_printers(name), "browser_tabs": tabs.access(name), "screen": screen.access(name), **_shortcuts(name), "messengers": _messengers(name),
+            "location": location_enabled(name), "remarkable": _remarkable(name), **_printers(name), "browser_tabs": tabs.access(name), "screen": screen.access(name), **_shortcuts(name), "messengers": _messengers(name),
             "tailnet": tailnet.access(name),
             "google_accounts": {alias: {k: data.get(k) for k in ("address", "client", "scope", "created")}
                                 for alias, data in accounts.items()},

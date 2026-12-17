@@ -1295,6 +1295,16 @@ def set_location_enabled(name: str, on: bool) -> None:
     _update_tool_settings(name, location=True if on else None)
 
 
+def remarkable_enabled(name: str) -> bool:
+    """Whether the operator lets this instance send documents to his reMarkable and read his annotations back
+    (remarkable.py, `shaft remarkable <n> on`); off by default."""
+    return _tool_settings(name).get("remarkable") is True
+
+
+def set_remarkable_enabled(name: str, on: bool) -> None:
+    _update_tool_settings(name, remarkable=True if on else None)
+
+
 def _valid_printer_name(value) -> bool:
     return (isinstance(value, str) and 1 <= len(value) <= 127 and not value.startswith("-")
             and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value))

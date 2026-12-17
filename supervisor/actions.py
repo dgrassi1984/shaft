@@ -61,6 +61,7 @@ OPERATOR_TOOLS = {
     # neither sends as the operator nor deletes; prints only on printers the operator granted, when asked;
     # an over-reach still demotes reversible to staged (refused until restored)
     'printer_list': 'read', 'print_file': 'reversible',
+    'remarkable_list': 'read', 'remarkable_read': 'read', 'remarkable_send': 'reversible',
 }
 
 

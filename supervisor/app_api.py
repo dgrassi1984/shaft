@@ -1815,6 +1815,43 @@ def _location(req: Request) -> Response:
     return _json(200, location.state(web._names()))
 
 
+def _remarkable(req: Request) -> Response:
+    """The operator's reMarkable (remarkable.py): {installed, paired, problem, connect_url, client, instances: {name:
+    on}} — Settings → reMarkable and the setup wizard's step."""
+    from . import remarkable
+    from .core import remarkable_enabled
+    return _json(200, {**remarkable.status(), "instances": {n: remarkable_enabled(n) for n in web._names()}})
+
+
+REMARKABLE_PAIR_S = 300   # a first pairing installs the client and the reading environment first
+
+
+def _remarkable_pair(req: Request) -> Response:
+    """`remarkable pair --json`, the one-time code on its stdin (never on a command line, which is logged). Loopback
+    only: the pairing holds the tokens of the operator's reMarkable account. 409 with the cloud's words on a refused
+    code."""
+    from . import actions
+    _local_only(req)
+    data = _body(req)
+    code = data.get("code")
+    if set(data) != {"code"} or not isinstance(code, str) or not code.strip() or "\n" in code or "\r" in code:
+        raise Refusal(400, "bad_request", "code is the one-time code, 8 letters.")
+    rc, rows = actions.run_json(["remarkable", "pair", "--json"], timeout=REMARKABLE_PAIR_S, who=_who(req),
+                                input=code.strip() + "\n")
+    if rc != 0 or not rows[-1].get("ok"):
+        raise Refusal(409, "refused", _verb_said(rows))
+    return _json(200, {k: v for k, v in rows[-1].items() if k != "ok"})
+
+
+def _remarkable_unpair(req: Request) -> Response:
+    from . import actions
+    _local_only(req)
+    rc, rows = actions.run_json(["remarkable", "unpair", "--json"], who=_who(req))
+    if rc != 0 or not rows[-1].get("ok"):
+        raise Refusal(409, "refused", _verb_said(rows))
+    return _json(200, {k: v for k, v in rows[-1].items() if k != "ok"})
+
+
 def _report_location(req: Request) -> Response:
     """One report from the iPhone or Mac app: a place arrived at or left, or a larger move, reverse-geocoded on the
     device."""
@@ -2889,7 +2926,7 @@ GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", 
                 "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "chat": {"alias", "writable"},
                 "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
                 "messenger": {"app", "what", "all"}, "reminders": set(), "event_threads": set(),
-                "event_threads_quiet": set(), "location": set(), "printing": set(), "printer": {"what"}, "browser_tabs": set(), "browser_tabs_alone": set(),
+                "event_threads_quiet": set(), "location": set(), "printing": set(), "printer": {"what"}, "remarkable": set(), "browser_tabs": set(), "browser_tabs_alone": set(),
                 "browser_never": {"what"}, "screen": set(), "screen_alone": set(), "screen_never": {"what"}, "tailnet": {"what"}}
 GRANT_VERBS = {"mail": "mail", "mail_watch": "mail", "calendar": "calendar", "drive": "gdrive", "chat": "gchat", "meetings": "meetings"}
 
@@ -2946,6 +2983,8 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
         return [["location", n, "on" if action == "grant" else "off"]]
     if grant == "printing":
         return [["printing", n, "on" if action == "grant" else "off"]]
+    if grant == "remarkable":
+        return [["remarkable", n, "on" if action == "grant" else "off"]]
     if grant == "printer":
         return [["printing", n, "allow" if action == "grant" else "deny", _text(data, "what", 127)]]
     if grant == "shortcut":
@@ -3431,6 +3470,9 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/transcribe", {"POST": _transcribe}),
     (r"/transcribe/warm", {"POST": _transcribe_warm}),
     (r"/location", {"GET": _location, "POST": _report_location, "DELETE": _forget_location}),
+    (r"/remarkable", {"GET": _remarkable}),
+    (r"/remarkable/pair", {"POST": _remarkable_pair}),
+    (r"/remarkable/unpair", {"POST": _remarkable_unpair}),
     (r"/contacts", {"GET": _contacts}),
     (r"/contacts/(?P<ident>[0-9a-f]{16})/messages", {"GET": _contact_messages}),
     (r"/contacts/(?P<ident>[0-9a-f]{16})/messages/(?P<mid>[0-9a-f]{16})/"
