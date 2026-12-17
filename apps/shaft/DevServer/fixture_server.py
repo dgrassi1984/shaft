@@ -1818,6 +1818,10 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
                  for k in range(int(text or 160))]
         chat = web_chat.from_chat(name, ME, create=True)     # Main, which the chat list opens first
         web_chat.save({**chat, "turns": chat["turns"] + turns})
+    elif what == "docpin":                             # a document pinned to the sidebar, as its Pin does (§10.5.2)
+        from supervisor import order
+        order.set_doc_pin(name, text or "ledger.md", True)
+        print(f"{text or 'ledger.md'} is pinned to the sidebar for {name}")
     elif what == "card":                               # pinned or replaced in Main, as the instance's card_pin does
         from supervisor import pinned_cards
         chat = web_chat.from_chat(name, ME, create=True)

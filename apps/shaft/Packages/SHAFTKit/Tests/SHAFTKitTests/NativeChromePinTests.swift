@@ -363,6 +363,13 @@ struct NativeChromePinTests {
         #expect(try !shared("iOS/IOSRoot.swift").contains(".toolbar(removing:"))
     }
 
+    @Test func aPinnedDocumentOffersPopout() throws {
+        let pinned = try shared("Shared/Root/PinnedPage.swift")
+        #expect(pinned.contains("), popout: true, popsOut: true, onDelete: close)"))
+        let detail = try shared("Shared/Documents/DocumentDetailView.swift")
+        #expect(detail.contains("if !popout || popsOut {"))
+    }
+
     @Test func thePadDocumentPopoutIsFullScreenAndIOSKeepsConfirmationOutOfOverflow() throws {
         let detail = try shared("Shared/Documents/DocumentDetailView.swift")
         #expect(detail.contains("UIDevice.current.userInterfaceIdiom == .pad"))

@@ -20,6 +20,8 @@ struct DocumentDetailView: View {
     let path: String
     let actions: DocumentActions
     var popout = false
+    /// A pinned page over the main window's pane can still open in its own Mac window or in an iPhone or iPad presentation.
+    var popsOut = false
     var active = true
     var onDelete: (() -> Void)?
     @Environment(DocumentsStore.self) private var docs
@@ -125,7 +127,7 @@ struct DocumentDetailView: View {
         }
         if popoutDeleted {
             popoutDeleted = false
-            dismiss()
+            if popsOut, let onDelete { onDelete() } else { dismiss() }
         }
     }
     #endif
@@ -398,7 +400,7 @@ struct DocumentDetailView: View {
                 .labelStyle(.iconOnly)
                 .help("History")
         }
-        if !popout {
+        if !popout || popsOut {
             #if os(macOS)
             Button {
                 let ref = DocumentWindowRef(instance: docs.instance, path: path, cid: docs.cid, archived: actions.archived)

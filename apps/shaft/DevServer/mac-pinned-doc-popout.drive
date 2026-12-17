@@ -1,0 +1,16 @@
+# A document pinned to the sidebar, over the main window's pane, offers Open in New Window as every other document
+# view does (it showed none: the pane reused the pop out's page). Runs behind other apps' windows. Needs the
+# fixture's tundra with ledger.md pinned: `fixture_server.py act ... docpin tundra ledger.md`.
+wait 5
+open tundra
+wait 3
+place pin:0
+wait 4
+tooltips
+shot pinned-doc
+button Open in New Window
+wait 4
+windows
+in ledger.md
+shot pinned-doc-window
+quit
