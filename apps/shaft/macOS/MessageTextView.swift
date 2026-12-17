@@ -241,6 +241,23 @@ struct MessageTextView: NSViewRepresentable {
             if let cancel = self.menu?.cancel {
                 bottom.append(MenuAction.item(String(localized: "Cancel"), symbol: "xmark", cancel))
             }
+            if let item = self.menu?.reactionItem, screen?.chat.canReact(to: item) == true {
+                let current = item.reactions.first(where: { $0.by == "operator" })?.emoji
+                let submenu = NSMenu()
+                for emoji in ReactionMenu.emojis {
+                    let choice = MenuAction.item(emoji) { [weak self] in self?.screen?.react(item, emoji: emoji) }
+                    choice.state = emoji == current ? .on : .off
+                    submenu.addItem(choice)
+                }
+                let react = NSMenuItem(title: String(localized: "React"), action: nil, keyEquivalent: "")
+                react.submenu = submenu
+                bottom.append(react)
+                if current != nil {
+                    bottom.append(MenuAction.item(String(localized: "Remove Reaction")) { [weak self] in
+                        self?.screen?.react(item, emoji: "")
+                    })
+                }
+            }
             if let context = self.menu, context.rateable {
                 let rating = context.rating
                 bottom.append(.separator())

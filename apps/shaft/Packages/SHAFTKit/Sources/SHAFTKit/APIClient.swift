@@ -404,6 +404,25 @@ public final class APIClient: Sendable {
         try await post("/app/v1/chat/\(instance)/clear", json: ["cid": cid])
     }
 
+    public func react(instance: String, cid: String? = nil, k: Int? = nil, file: String? = nil,
+                      emoji: String) async throws -> [Reaction] {
+        struct Body: Encodable {
+            let cid: String?
+            let k: Int?
+            let file: String?
+            let emoji: String
+        }
+        struct Response: Decodable {
+            let reactions: [Reaction]
+        }
+        let path = "/app/v1/chat/\(instance)/react"
+        guard (file != nil && cid == nil && k == nil) || (file == nil && cid != nil && k != nil) else {
+            throw APIError.decoding(path: path, message: "A reaction needs a file or a chat ID and turn number.")
+        }
+        let response: Response = try await post(path, json: Body(cid: cid, k: k, file: file, emoji: emoji))
+        return response.reactions
+    }
+
     /// Mark the chat seen up to `version` (§7.5). `409 stale_version` means the feed moved since it was drawn. `cid`:
     /// the thread shown, or `"from"`; nil for the shown chat (a server before threads).
     public func seen(_ instance: String, version: String, cid: String? = nil) async throws -> SeenResponse {

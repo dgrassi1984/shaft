@@ -639,6 +639,15 @@ the last one (what came before is `earlier`).
 | `sent` | object or null | delivered: `{ts, via, message}` (`via` `"chat"` or `"inbox"`; shows "sent HH:MM"). Null: kept, not sent (offer Send…) |
 | `pending` | bool | waiting for the next message in this chat (§4.8) |
 
+### 4.5a Reactions
+
+`reactions` on `user`, `assistant`, `sent` and `later` items: `[{"by": "operator" | "instance", "emoji": str}]`, the
+operator's first, at most one each (a new one replaces it). Always present on those items, possibly empty; a server
+before reactions omits it (decode as empty). A reaction is never a message: it is not delivered, notifies no one and
+does not make a chat unread. The operator sets theirs with §7.10; the instance with its `react` tool. A reply whose
+only answer was its reaction (it reacted on the operator's message and its final words were that emoji) is left out
+of `items`, and its reaction shows on the operator's message.
+
 ### 4.6 The running reply
 
 `reply` (null when none):
@@ -1129,6 +1138,17 @@ becomes one line that says so and `open` names the artifact. Offer it only when 
 An invalid body returns `400 bad_request`. An unknown chat or card returns `404 not_found`.
 An ended chat, a reopen when four cards are already active, or `artifact` on a closed card or one whose `open` is set
 returns `409 refused`. A server older than this operation answers `400 bad_request`.
+
+### 7.10 `POST /app/v1/chat/<n>/react`
+
+`{"cid": str, "k": int, "emoji": str}` for a `user` or `assistant` item (the feed's `chat.id` and the item's `k`), or
+`{"file": str, "emoji": str}` for a `sent` or `later` item: the operator's reaction on it (§4.5a). `emoji` is one emoji;
+`""` takes the operator's reaction back.
+
+- **Response 200:** `{"ok": true, "reactions": [...]}`, the item's reactions now. Held feeds are woken at once.
+- **`400 bad_request`** without `emoji`, or without `cid` and `k` or `file`; **`409 refused`** for a message not in
+  this instance's chat, one that cannot hold a reaction (the hidden opening, a retried try), or an `emoji` that is not
+  one emoji.
 
 ## 8. Files
 

@@ -26,7 +26,11 @@ struct FeedItemView: View {
     }
 }
 
-/// The long-press menu of a message with text: Copy, Reply, Select text, and the thumbs where they apply.
+enum ReactionMenu {
+    static let emojis = ["👍", "❤️", "😂", "😮", "🙏", "👎"]
+}
+
+/// The long-press menu of a message, with reactions and the actions available for its text.
 struct MessageMenu: ViewModifier {
     let source: String
     var rating: Rating?
@@ -35,13 +39,15 @@ struct MessageMenu: ViewModifier {
     var rateable = false
     var cancel: (() -> Void)? = nil
     var key: String? = nil
+    var reactionItem: FeedItem? = nil
     @Environment(ChatScreenModel.self) private var screen
 
     func body(content: Content) -> some View {
         content
             // The Mac's text view draws its own right-click menu from this (it selects in place: no Select text).
             .environment(\.messageMenu, MessageMenuContext(source: source, rating: rating, k: k, file: file,
-                                                           rateable: rateable, cancel: cancel, key: key))
+                                                           rateable: rateable, cancel: cancel, key: key,
+                                                           reactionItem: reactionItem))
             .contextMenu {
                 if !source.isEmpty {
                     Button { Clipboard.copy(source) } label: { Label("Copy", systemImage: "doc.on.doc") }
@@ -63,6 +69,23 @@ struct MessageMenu: ViewModifier {
                 #endif
                 if let cancel {
                     Button("Cancel", action: cancel)
+                }
+                if let item = reactionItem, screen.chat.canReact(to: item) {
+                    let current = item.reactions.first(where: { $0.by == "operator" })?.emoji
+                    Menu("React", systemImage: "face.smiling") {
+                        ForEach(ReactionMenu.emojis, id: \.self) { emoji in
+                            Button { screen.react(item, emoji: emoji) } label: {
+                                if emoji == current {
+                                    Label(emoji, systemImage: "checkmark")
+                                } else {
+                                    Text(emoji)
+                                }
+                            }
+                        }
+                    }
+                    if current != nil {
+                        Button("Remove Reaction") { screen.react(item, emoji: "") }
+                    }
                 }
                 if rateable {
                     Divider()
@@ -96,8 +119,40 @@ extension View {
     }
 
     func messageMenu(_ source: String, rating: Rating? = nil, k: Int? = nil, file: String? = nil,
-                     rateable: Bool = false, cancel: (() -> Void)? = nil, key: String? = nil) -> some View {
-        modifier(MessageMenu(source: source, rating: rating, k: k, file: file, rateable: rateable, cancel: cancel, key: key))
+                     rateable: Bool = false, cancel: (() -> Void)? = nil, key: String? = nil,
+                     reactionItem: FeedItem? = nil) -> some View {
+        modifier(MessageMenu(source: source, rating: rating, k: k, file: file, rateable: rateable,
+                             cancel: cancel, key: key, reactionItem: reactionItem))
+    }
+}
+
+private struct ReactionPills: View {
+    let item: FeedItem
+    @Environment(ChatScreenModel.self) private var screen
+
+    var body: some View {
+        if !item.reactions.isEmpty {
+            HStack(spacing: Design.Space.s4) {
+                ForEach(item.reactions, id: \.by) { reaction in
+                    let own = reaction.by == "operator"
+                    let label = own ? String(localized: "You reacted \(reaction.emoji)") :
+                        String(localized: "\(screen.instance) reacted \(reaction.emoji)")
+                    let pill = Text(reaction.emoji)
+                        .font(Design.Text.pill)
+                        .padding(.horizontal, Design.Space.s8)
+                        .padding(.vertical, Design.Space.s4)
+                        .background(own ? Color.brand.opacity(0.18) : Color.primary.opacity(0.07), in: Capsule())
+                    if own && screen.chat.canReact(to: item) {
+                        Button { screen.react(item, emoji: "") } label: { pill }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(label)
+                            .accessibilityHint("Removes your reaction")
+                    } else {
+                        pill.accessibilityLabel(label)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -124,7 +179,8 @@ struct UserItemView: View {
                     ChipRow(edits: turn.edits, deleted: turn.deleted, comments: turn.comments, feedback: turn.feedback)
                 }
                 .operatorChip()
-                .messageMenu(turn.text, key: turn.key)
+                .messageMenu(turn.text, key: turn.key, reactionItem: .user(turn))
+                ReactionPills(item: .user(turn))
                 HStack(spacing: Design.Space.s4) {
                     #if os(macOS)
                     if !turn.text.isEmpty { HoverActions(source: turn.text, shown: hovering).padding(.trailing, 6) }
@@ -268,14 +324,18 @@ struct AssistantItemView: View {
                                 ? PartialMarkdown.closed(answer.content) : answer.content)
                     .liftsOnCanvas()
                     .messageMenu(answer.content, rating: answer.rating, k: answer.k,
-                                 rateable: answer.failure == nil, key: answer.key)
+                                 rateable: answer.failure == nil, key: answer.key, reactionItem: .assistant(answer))
             } else if answer.failure == nil {
                 Text("(no answer)").foregroundStyle(Color.textSecondary).italic()
+                    .messageMenu("", reactionItem: .assistant(answer))
             }
             if answer.incomplete {
                 Label("incomplete", systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(Color.warning)
             }
-            if let failure = answer.failure { FailureView(failure: failure) }
+            if let failure = answer.failure {
+                FailureView(failure: failure)
+                    .messageMenu("", reactionItem: answer.content.isEmpty ? .assistant(answer) : nil)
+            }
             ForEach(answer.docs, id: \.path) { doc in
                 Button {
                     #if os(macOS)
@@ -325,7 +385,7 @@ struct AssistantItemView: View {
                          rating: answer.rating, k: answer.k, file: nil,
                          keepActions: answer.last, hovering: hovering, steps: answer.activity.count, stepsOpen: $steps,
                          timing: answer.timing, timingOpen: $timed,
-                         rateable: !answer.content.isEmpty && answer.failure == nil)
+                         rateable: !answer.content.isEmpty && answer.failure == nil, reactionItem: .assistant(answer))
             if timed, let timing = answer.timing, !timing.lines.isEmpty {
                 ActivityList(activity: timing.lines).transition(.opacity)
             }
@@ -350,7 +410,7 @@ struct AssistantItemView: View {
     }
 }
 
-/// A message's footer, one 28 pt row: its time, "⚙ 4 steps", then the thumbs on every message with something to rate.
+/// Reactions sit above the 28 pt action row with the time, steps and thumbs.
 /// Read aloud is available on every nonempty instance message. On iOS Copy and Reply stand before the thumbs on the
 /// last answer, kept in view. On the Mac they follow the thumbs on
 /// every message, the last one too, while the pointer is over it, as the web does on a computer. It wraps rather than
@@ -375,9 +435,17 @@ struct AnswerFooter: View {
     var asksReply = false
     /// A turn with no answer text, a failure and nothing else, has nothing to rate.
     var rateable = true
+    var reactionItem: FeedItem? = nil
     @Environment(ChatScreenModel.self) private var screen
 
     var body: some View {
+        VStack(alignment: .leading, spacing: Design.Space.s4) {
+            if let reactionItem { ReactionPills(item: reactionItem) }
+            actionRow
+        }
+    }
+
+    private var actionRow: some View {
         HStack(spacing: Design.Space.s8) {
             FlowLayout(spacing: 0) {
                 Text(Stamp.time(ts))
@@ -832,11 +900,14 @@ struct SentItemView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.inTurn) {
-            header
-            if !message.text.isEmpty {
+            if message.text.isEmpty {
+                header.messageMenu("", reactionItem: .sent(message))
+            } else {
+                header
                 MessageMarkdown(source: message.text)
                     .liftsOnCanvas(tint: Color.brand.opacity(0.06))
-                    .messageMenu(message.text, rating: message.rating, file: message.file, rateable: true, key: message.key)
+                    .messageMenu(message.text, rating: message.rating, file: message.file, rateable: true,
+                                 key: message.key, reactionItem: .sent(message))
             }
             if let choices = message.choices {
                 QuestionCard(message: message, choices: choices)
@@ -844,7 +915,7 @@ struct SentItemView: View {
             AttachmentsView(attachments: message.attachments)
             AnswerFooter(id: screen.readAloudID(message.key), ts: message.ts, source: message.text,
                          rating: message.rating, k: nil, file: message.file,
-                         keepActions: asking, hovering: hovering, asksReply: !screen.archived)
+                         keepActions: asking, hovering: hovering, asksReply: !screen.archived, reactionItem: .sent(message))
                 .padding(.bottom, -Design.Footer.slack)     // keep the footer target within the card padding
         }
         .padding(Design.Space.s12)
@@ -946,7 +1017,9 @@ struct LaterItemView: View {
                             .strokeBorder(Color.textTertiary, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                     }
                 }
-                .messageMenu(showsEditor ? "" : message.text, cancel: cancelAction, key: message.key)
+                .messageMenu(showsEditor ? "" : message.text, cancel: cancelAction, key: message.key,
+                             reactionItem: showsEditor ? nil : .later(message))
+                ReactionPills(item: .later(message))
                 footer
             }
         }

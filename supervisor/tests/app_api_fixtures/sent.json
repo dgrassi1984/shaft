@@ -1,7 +1,7 @@
 {
   "instance": "wisp",
   "partial": false,
-  "version": "6f126be4f027b1ac",
+  "version": "b9d73a9482c18c65",
   "live": "",
   "reply": null,
   "chat": {
@@ -29,7 +29,8 @@
       "edits": [],
       "deleted": [],
       "comments": [],
-      "feedback": []
+      "feedback": [],
+      "reactions": []
     },
     {
       "key": "s20261103-140230-118204-from-wisp.md",
@@ -45,7 +46,8 @@
       "open": true,
       "from_cycle": false,
       "re": null,
-      "rating": null
+      "rating": null,
+      "reactions": []
     },
     {
       "key": "b20261103-140301-552019-from-operator.md",
@@ -60,7 +62,8 @@
       "cancellable": true,
       "editable": true,
       "edited": null,
-      "comments": []
+      "comments": [],
+      "reactions": []
     },
     {
       "key": "s20261103-141100-000001-from-wisp.md",
@@ -98,7 +101,8 @@
       "open": false,
       "from_cycle": false,
       "re": null,
-      "rating": null
+      "rating": null,
+      "reactions": []
     },
     {
       "key": "s20261103-141200-000001-from-wisp.md",
@@ -114,7 +118,8 @@
       "open": false,
       "from_cycle": false,
       "re": null,
-      "rating": null
+      "rating": null,
+      "reactions": []
     },
     {
       "key": "s20261103-141300-000001-from-wisp.md",
@@ -130,7 +135,8 @@
       "open": false,
       "from_cycle": true,
       "re": null,
-      "rating": null
+      "rating": null,
+      "reactions": []
     }
   ],
   "cards": [],

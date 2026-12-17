@@ -1,7 +1,7 @@
 {
   "instance": "wisp",
   "partial": false,
-  "version": "310721a4a923ea55",
+  "version": "b702605ff9c4cb4e",
   "live": "",
   "reply": null,
   "chat": {
@@ -30,7 +30,8 @@
       "open": true,
       "from_cycle": false,
       "re": null,
-      "rating": null
+      "rating": null,
+      "reactions": []
     },
     {
       "key": "b20261103-140301-552019-from-operator.md",
@@ -45,7 +46,8 @@
       "cancellable": true,
       "editable": true,
       "edited": null,
-      "comments": []
+      "comments": [],
+      "reactions": []
     },
     {
       "key": "u0",
@@ -60,7 +62,8 @@
       "edits": [],
       "deleted": [],
       "comments": [],
-      "feedback": []
+      "feedback": [],
+      "reactions": []
     }
   ],
   "cards": [],

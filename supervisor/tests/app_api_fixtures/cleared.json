@@ -1,7 +1,7 @@
 {
   "instance": "wisp",
   "partial": false,
-  "version": "f0561970c4facffc",
+  "version": "b86b1ec047dc5271",
   "live": "",
   "reply": null,
   "chat": {
@@ -57,7 +57,8 @@
       "open": false,
       "from_cycle": false,
       "re": null,
-      "rating": null
+      "rating": null,
+      "reactions": []
     },
     {
       "key": "s20261103-141200-000001-from-wisp.md",
@@ -73,7 +74,8 @@
       "open": false,
       "from_cycle": false,
       "re": null,
-      "rating": null
+      "rating": null,
+      "reactions": []
     },
     {
       "key": "s20261103-141300-000001-from-wisp.md",
@@ -89,7 +91,8 @@
       "open": false,
       "from_cycle": true,
       "re": null,
-      "rating": null
+      "rating": null,
+      "reactions": []
     },
     {
       "key": "u4",
@@ -104,7 +107,8 @@
       "edits": [],
       "deleted": [],
       "comments": [],
-      "feedback": []
+      "feedback": [],
+      "reactions": []
     },
     {
       "key": "a5",
@@ -120,6 +124,7 @@
       "answered": [],
       "opened": [],
       "rating": null,
+      "reactions": [],
       "last": true
     }
   ],

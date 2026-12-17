@@ -1,7 +1,7 @@
 {
   "instance": "wisp",
   "partial": false,
-  "version": "99f1321e769595b4",
+  "version": "80635544f0774175",
   "live": "",
   "reply": null,
   "chat": {
@@ -37,7 +37,8 @@
       "edits": [],
       "deleted": [],
       "comments": [],
-      "feedback": []
+      "feedback": [],
+      "reactions": []
     },
     {
       "key": "a1",
@@ -72,6 +73,7 @@
         "sent": null,
         "pending": false
       },
+      "reactions": [],
       "last": false
     },
     {
@@ -88,7 +90,8 @@
       "open": true,
       "from_cycle": false,
       "re": null,
-      "rating": null
+      "rating": null,
+      "reactions": []
     },
     {
       "key": "b20261103-140301-552019-from-operator.md",
@@ -103,7 +106,8 @@
       "cancellable": true,
       "editable": true,
       "edited": null,
-      "comments": []
+      "comments": [],
+      "reactions": []
     },
     {
       "key": "u2",
@@ -118,7 +122,8 @@
       "edits": [],
       "deleted": [],
       "comments": [],
-      "feedback": []
+      "feedback": [],
+      "reactions": []
     },
     {
       "key": "a3",
@@ -145,6 +150,7 @@
       "answered": [],
       "opened": [],
       "rating": null,
+      "reactions": [],
       "last": false
     },
     {
@@ -160,7 +166,8 @@
       "edits": [],
       "deleted": [],
       "comments": [],
-      "feedback": []
+      "feedback": [],
+      "reactions": []
     },
     {
       "key": "a5",
@@ -196,6 +203,7 @@
       "answered": [],
       "opened": [],
       "rating": null,
+      "reactions": [],
       "last": false
     },
     {
@@ -211,7 +219,8 @@
       "edits": [],
       "deleted": [],
       "comments": [],
-      "feedback": []
+      "feedback": [],
+      "reactions": []
     },
     {
       "key": "a7",
@@ -234,6 +243,7 @@
       "answered": [],
       "opened": [],
       "rating": null,
+      "reactions": [],
       "last": true
     }
   ],

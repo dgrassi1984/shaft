@@ -1,7 +1,7 @@
 {
   "instance": "wisp",
   "partial": false,
-  "version": "b236d784ae59448f",
+  "version": "2bd52af6af6c55f5",
   "live": "",
   "reply": null,
   "chat": null,
@@ -25,7 +25,8 @@
         "cid": "web-00000000000000e1",
         "title": "Fees"
       },
-      "rating": null
+      "rating": null,
+      "reactions": []
     }
   ],
   "cards": [],

@@ -429,7 +429,7 @@ def _instance_stamps(chat: dict | None, sent: list[dict]) -> list[str]:
     an answer unread when the chat was cleared must not keep it unread with nothing to read)."""
     mark = _last_clear(chat)
     return ([t["ts"] for k, t in enumerate((chat or {}).get("turns") or [])
-             if t["role"] == "assistant" and not _turn_cleared(chat, k)]
+             if t["role"] == "assistant" and not t.get("reaction_only") and not _turn_cleared(chat, k)]
             + [m["ts"] for m in sent if m.get("to") == "operator" and (not mark or _after(m, mark))])
 
 
@@ -674,12 +674,16 @@ def _rating(item: dict | None, pending: set[str]) -> dict | None:
             "pending": item["id"] in pending}
 
 
-def message_item(name: str, m: dict, ratings: dict, pending: set[str] = frozenset()) -> dict:
+def message_item(name: str, m: dict, ratings: dict, pending: set[str] = frozenset(),
+                 reacted: dict | None = None) -> dict:
     """A logged message in the chat: one the instance sent the operator (`sent`), or one the operator left for its next
-    cycle (`later`, messages.BACKGROUND). `ratings`: feedback.by_target(name)."""
+    cycle (`later`, messages.BACKGROUND). `ratings`: feedback.by_target(name); `reacted`: reactions.by_target(name),
+    looked up when not given."""
     from urllib.parse import quote
-    from . import feedback
+    from . import feedback, reactions
     f = quote(m["file"], safe="")
+    held = (reactions.by_target(name) if reacted is None else reacted).get(
+        reactions.key({"kind": "message", "file": m["file"]}))
     atts = _attachments(m.get("attachments"), f"message/{m['file']}")
     if m.get("from") == "operator":
         return {"key": f"b{f}", "type": "later", "file": m["file"], "ts": m["ts"], "text": m.get("shown", m["text"]),
@@ -690,7 +694,8 @@ def message_item(name: str, m: dict, ratings: dict, pending: set[str] = frozense
                 # the same rule: words a run has not read yet can still change (recycle checks again, as uncycle)
                 "editable": not m.get("cancelled") and not m.get("read") and takes_back(m),
                 "edited": m.get("edited") or None,
-                "comments": [{"id": c["id"], "doc": c["doc"]} for c in m.get("comments") or []]}
+                "comments": [{"id": c["id"], "doc": c["doc"]} for c in m.get("comments") or []],
+                "reactions": reactions.listed(held)}
     from . import questions
     answer = questions.answers().get(m["file"], {}).get("answer")
     re_chat = load(m["re"]) if m.get("re") else None
@@ -702,16 +707,25 @@ def message_item(name: str, m: dict, ratings: dict, pending: set[str] = frozense
             # an answer from a cycle to work queued in this thread; in From, the ended thread it was for
             "from_cycle": bool(m.get("thread")) and not m.get("talk"),
             "re": {"cid": re_chat["id"], "title": title(re_chat)} if re_chat and re_chat.get("instance") == name else None,
-            "rating": _rating(ratings.get(feedback.key({"kind": "message", "file": m["file"]})), pending)}
+            "rating": _rating(ratings.get(feedback.key({"kind": "message", "file": m["file"]})), pending),
+            "reactions": reactions.listed(held)}
 
 
-def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: set[str]) -> list[dict]:
-    from . import feedback
+def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: set[str],
+                reacted: dict | None = None) -> list[dict]:
+    from . import feedback, reactions
+    reacted = reactions.by_target(name) if reacted is None else reacted
+
+    def held(k: int) -> list[dict]:
+        return reactions.listed(reacted.get(reactions.key({"kind": "chat", "chat": chat["id"], "k": k})))
     turns = chat["turns"]
-    last_answer = max((k for k, t in enumerate(turns) if t["role"] != "user" and not t.get("retried")), default=-1)
+    last_answer = max((k for k, t in enumerate(turns) if t["role"] != "user" and not t.get("retried")
+                       and not t.get("reaction_only")), default=-1)
     items = []
     for k, t in enumerate(turns):
         if t.get("hidden"):                      # the opening (opening): the instance read it, the operator never wrote it
+            continue
+        if t.get("reaction_only"):               # its answer was a reaction on the operator's message: shown there only
             continue
         if t.get("retried"):                     # a try that failed and was sent again (Retry): one quiet line
             if t["role"] != "user":
@@ -729,7 +743,7 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
                           "attachments": _attachments(t.get("attachments"), f"chat/{chat['id']}/{k}"),
                           "edits": list(t.get("edits") or []), "deleted": list(t.get("deleted") or []),
                           "comments": [{"id": c["id"], "doc": c["doc"]} for c in t.get("comments") or []],
-                          "feedback": list(t.get("feedback") or [])})
+                          "feedback": list(t.get("feedback") or []), "reactions": held(k)})
             continue
         items.append({"key": f"a{k}", "type": "assistant", "k": k, "ts": t["ts"], "content": t.get("content") or "",
                       **({"watch_mids": t["watch_mids"]} if "watch_mids" in t else {}),
@@ -746,7 +760,7 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
                       "answered": [{"id": c["id"], "doc": c["doc"]} for c in t.get("answered") or []],
                       "opened": [{"id": c["id"], "doc": c["doc"]} for c in t.get("opened") or []],
                       "rating": _rating(ratings.get(feedback.key({"kind": "chat", "chat": chat["id"], "k": k})), pending),
-                      "last": k == last_answer})
+                      "reactions": held(k), "last": k == last_answer})
     return items
 
 
@@ -805,20 +819,21 @@ def build(name: str, chat: dict | None, sent: list[dict], archived: bool = False
     into a URL): its turns, its talk messages (`sent`: sent_during), the reply running now, what is queued, the
     thumbs down waiting for the next message. `archived`: a past chat's page, where nothing acts on the current chat.
     The last CHAT_WINDOW turns unless `whole`; `version` and `live` are computed over every turn, before the window."""
-    from . import feedback
+    from . import feedback, reactions
     ratings = feedback.by_target(name)
+    reacted = reactions.by_target(name)
     current = {r["id"]: r for r in ratings.values() if not r["sent"]}
     pending = [] if archived or not chat else [
         {"key": f"queue-feedback-{p['id']}", "id": p["id"], "reply_ts": current[p["id"]]["reply_ts"]}
         for p in chat.get("pending_feedback", []) if p["id"] in current]
     ids = {p["id"] for p in pending}
-    items = [message_item(name, m, ratings, ids) for m in sent]
+    items = [message_item(name, m, ratings, ids, reacted) for m in sent]
     reply = reply_of(chat)
     pinned = _pinned(chat)
     if chat:
         if chat["state"] == "ended":         # in time order: what it sent you after the chat ended shows below the line
             items.append({"key": "ended", "type": "ended", "ts": chat.get("ended", "")})
-        turns = _turn_items(name, chat, archived, ratings, ids)
+        turns = _turn_items(name, chat, archived, ratings, ids, reacted)
         items = in_time(turns, items, lambda i: i["ts"])
     model = {"instance": name, "partial": False, "version": "", "live": "", "reply": reply,
              "chat": {"id": chat["id"], "title": title(chat), "state": chat["state"], "created": chat.get("created", ""),
@@ -1416,6 +1431,10 @@ def routed(name: str, cid: str | None, history: list[dict] | None = None) -> lis
     return [m for m in rows if not m.get("cancelled")]     # a note taken back before any run read it was never said
 
 
+# How a reply that was only a reaction (_finish: reaction_only) reads in the conversation the instance is shown: its
+# reaction reads under the operator's message it was on.
+REACTION_ONLY_TEXT = "[I answered with a reaction on your message, no words]"
+
 # Who wrote an item of a conversation (dialogue's senders): its kind — never its name, which an instance chooses (one
 # may be called "setup") — and the name it goes by.
 OPERATOR, SETUP, INSTANCE = "operator", "setup", "instance"   # SETUP: the hidden opening, on the operator's behalf
@@ -1444,12 +1463,18 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
               fresh: bool = False) -> list[tuple[str, str, str, bool, str]]:
     """dialogue(), each item also saying whether it was routed in (True) or is a turn of the thread (False), and who
     wrote it. `fresh`: only what came after the chat's last clear (clear) — what a reply's request carries."""
+    from . import reactions
     name = chat["instance"]
     turns = chat.get("turns") or []
     mark = (chat.get("clears") or [None])[-1] if fresh else None
+    reacted = reactions.by_target(name)
+
+    def said(text: str, target: dict) -> str:       # a reaction on it, by either side, reads under it (reactions.note)
+        line = reactions.note(reacted.get(reactions.key(target)), name)
+        return f"{text}\n{line}" if line else text
     own = []
     for k, t in enumerate(turns):
-        if t.get("retried") or not (t.get("content") or t["role"] == "user"):
+        if t.get("retried") or not (t.get("content") or t["role"] == "user" or t.get("reaction_only")):
             continue
         if mark and k < mark["turn"]:
             continue
@@ -1459,7 +1484,9 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
         after = t.get("after")
         at, pos = ((turns[after].get("ts", ""), after + .5) if isinstance(after, int) and k < after < len(turns)
                    else (t.get("ts", ""), k))
-        own.append((at, pos, t.get("ts", ""), t["role"], t["content"], False, _turn_sender(name, t)))
+        text = REACTION_ONLY_TEXT if t.get("reaction_only") else t["content"]
+        own.append((at, pos, t.get("ts", ""), t["role"], said(text, {"kind": "chat", "chat": chat["id"], "k": k}),
+                    False, _turn_sender(name, t)))
     own.sort(key=lambda x: x[1])                       # in the order written, never the clock's (in_time, #16)
     items = []
     for m in routed(name, chat["id"], history):
@@ -1476,7 +1503,7 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
         else:
             role, who = "user", _sender(OPERATOR)
             text = f"[left for my next cycle at {m['ts'][11:16]}, not answered then]\n{m['text']}"
-        items.append((m["ts"], 0, m["ts"], role, text, True, who))
+        items.append((m["ts"], 0, m["ts"], role, said(text, {"kind": "message", "file": m["file"]}), True, who))
     return [tuple(it[2:]) for it in in_time(own, items, lambda x: x[0])]
 
 
@@ -1797,6 +1824,60 @@ def _spent(timing: dict | None, started: str | None) -> dict | None:
     return {**timing, **({"web_s": round(max(0.0, web), 1)} if web is not None else {})}
 
 
+REACTED_WORDS = re.compile(r"\[?\s*reacted\s*\]?\.?", re.I)
+
+
+def operator_react(name: str, login: str, emoji: str, *, cid: str = "", k: int | None = None,
+                   file: str = "") -> list[dict]:
+    """The operator's reaction (`emoji`; "" takes it back) on a message the chat shows: a turn of chat `cid` (`k`), or
+    a logged message (`file`) the instance sent them or they left for its next cycle. The message's reactions after it;
+    ValueError, in words, when refused. Nothing is delivered: the instance reads it under that message the next time
+    it reads the conversation (_dialogue), and no one is woken or notified (reactions)."""
+    from . import messages, reactions
+    if file:
+        row = next((m for m in messages.history() if m.get("file") == file and (
+            (m.get("from") == name and m.get("to") == "operator")
+            or (m.get("from") == "operator" and m.get("to") == name and m.get("via") == messages.BACKGROUND))), None)
+        if not row:
+            raise ValueError("That message is not in this instance's chat.")
+        target = {"kind": "message", "file": file}
+    else:
+        chat = load(cid) if cid else None
+        if not chat or chat.get("instance") != name or type(k) is not int or not 0 <= k < len(chat.get("turns") or []):
+            raise ValueError("That message is not in this instance's chat.")
+        t = chat["turns"][k]
+        if t.get("hidden") or t.get("retried") or t.get("reaction_only") or not (t.get("content") or t["role"] == "user"):
+            raise ValueError("That message cannot hold a reaction.")
+        target = {"kind": "chat", "chat": chat["id"], "k": k}
+    if emoji and not reactions.valid_emoji(emoji):
+        raise ValueError("A reaction is one emoji.")
+    return reactions.put(name, reactions.OPERATOR, target, emoji, login)
+
+
+def reaction_only(chat: dict, reply: dict, answer: str) -> str | None:
+    """The emoji, when this reply's answer is only the reaction it put on an operator message of the reply (the react
+    tool): its final words are that emoji, "[reacted]" or nothing. Such a reply shows as the reaction alone — no answer
+    in the feed, no notification, no unread mark."""
+    from . import reactions
+    words = answer.strip()
+    if len(words) > reactions.EMOJI_MAX and not REACTED_WORDS.fullmatch(words):
+        return None
+    reacted = reactions.by_target(chat["instance"])
+    previous = max((k for k, t in enumerate(chat["turns"]) if t["role"] == "assistant"), default=-1)
+    # what this reply answers: the turns since the last answer, and those a follow-up was started for (`asked`: an
+    # interjection sent too late for the reply before, which sits before that reply's answer)
+    answers = sorted({*range(previous + 1, len(chat["turns"])),
+                      *(k for k in reply.get("asked") or [] if isinstance(k, int) and 0 <= k < len(chat["turns"]))})
+    for k in answers:
+        if chat["turns"][k]["role"] != "user":
+            continue
+        mine = reacted.get(reactions.key({"kind": "chat", "chat": chat["id"], "k": k}), {}).get(reactions.INSTANCE)
+        if mine and mine["ts"] >= (reply.get("started") or "") and (
+                not words or words == mine["emoji"] or REACTED_WORDS.fullmatch(words)):
+            return mine["emoji"]
+    return None
+
+
 def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard: int | None, *,
             status: int | None = None, posted: bool = True, exc: BaseException | None = None,
             tools: bool | None = None, timing: dict | None = None) -> list[str]:
@@ -1846,7 +1927,9 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
         how = None
         if chat.get("cowork") and spoken(chat) and not note:   # a typed message there gets an ordinary answer
             how, answer = delivery(answer)
+        quiet = not note and reaction_only(chat, reply, answer)
         chat["turns"].append({"role": "assistant", "content": answer.strip(), "ts": _now(), **({"delivery": how} if how else {}),
+                              **({"reaction_only": True} if quiet else {}),
                               "activity": activity[-200:], "note": note, **cause,
                               **({"timing": spent} if spent else {}),
                               **({"docs": made} if made else {}), **({"artifacts": built} if built else {}),
@@ -1893,7 +1976,8 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
                                                         **_reply_comments(late), "asked": asked,
                                                         "turn_start": len(chat["turns"])}
         _save_after_queue(chat, queued)
-    relay.close_stream(answer.strip(), note or None)   # after the save: a client that reads the feed on `end` sees it
+    # after the save: a client that reads the feed on `end` sees it. A reaction-only reply has no answer to show.
+    relay.close_stream("" if quiet else answer.strip(), note or None)
     if not note:
         from . import doc_comments
         try:
@@ -1910,7 +1994,7 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
             log(f"web: could not attach {cid}'s comments: {type(e).__name__}: {e}")
     if _relays.get(cid) is relay:                  # never a newer relay of the same chat
         del _relays[cid]
-    if not unheard and not queued and not relay.stopped:
+    if not unheard and not queued and not relay.stopped and not quiet:   # a reaction is never notified (reactions)
         from . import webpush                       # each device not looking is told
         webpush.notify(reply_event(chat), skip=watchers(chat["instance"], chat["id"]))
     log(f"web: chat {cid} with {chat['instance']}: reply {'stopped' if relay.stopped else 'failed' if error else 'done'}"

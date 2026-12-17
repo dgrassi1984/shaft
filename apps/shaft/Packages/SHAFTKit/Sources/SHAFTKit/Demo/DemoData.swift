@@ -89,16 +89,18 @@ enum DemoData {
         return ["instances": instances]
     }
 
-    static func user(_ text: String, k: Int, mid: String, at: Date, voice: Bool = false) -> [String: Any] {
+    static func user(_ text: String, k: Int, mid: String, at: Date, voice: Bool = false,
+                     reactions: [[String: String]] = []) -> [String: Any] {
         ["key": "u\(k)", "type": "user", "k": k, "ts": stamp(at), "text": text, "mid": mid,
          "interjected": false, "via": voice ? "voice" as Any : NSNull(), "attachments": [],
-         "edits": [], "deleted": [], "comments": [], "feedback": []]
+         "edits": [], "deleted": [], "comments": [], "feedback": [], "reactions": reactions]
     }
 
-    static func assistant(_ text: String, k: Int, at: Date, artifacts: [[String: Any]] = []) -> [String: Any] {
+    static func assistant(_ text: String, k: Int, at: Date, artifacts: [[String: Any]] = [],
+                          reactions: [[String: String]] = []) -> [String: Any] {
         ["key": "a\(k)", "type": "assistant", "k": k, "ts": stamp(at), "content": text,
          "activity": [], "incomplete": false, "failure": NSNull(), "docs": [], "artifacts": artifacts, "answered": [],
-         "opened": [], "rating": NSNull(), "last": true]
+         "opened": [], "rating": NSNull(), "last": true, "reactions": reactions]
     }
 
     static func question(at: Date) -> [String: Any] {
@@ -146,8 +148,10 @@ enum DemoData {
         } else if name == "tundra" {
             items = [user("How did the build-time experiments go?", k: 0, mid: "demo-0", at: at.addingTimeInterval(-900)),
                      assistant(markdown, k: 1, at: at.addingTimeInterval(-840),
-                               artifacts: [["slug": "build-times", "title": "Build times", "created": true]]),
-                     user("Great. Draft the cache change for me.", k: 2, mid: "demo-2", at: at.addingTimeInterval(-600)),
+                               artifacts: [["slug": "build-times", "title": "Build times", "created": true]],
+                               reactions: [["by": "operator", "emoji": "❤️"]]),
+                     user("Great. Draft the cache change for me.", k: 2, mid: "demo-2", at: at.addingTimeInterval(-600),
+                          reactions: [["by": "instance", "emoji": "👍"]]),
                      assistant("Done: **build-cache.md** is in Documents, with the config change and how to roll it back. I'll measure again after tonight's builds.",
                                k: 3, at: at.addingTimeInterval(-540))]
         } else {

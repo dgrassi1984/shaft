@@ -519,6 +519,19 @@ SPECS["read_thread"] = _spec(
     "read_thread", "List your web threads, or read one thread's turns. Includes ended threads.",
     {"id": {"type": "string", "description": "Thread id (web-…) or a conversation id (api-…) of one; omit to list "
                                              "threads"}}, [])
+SPECS["react"] = _spec(
+    "react", "Put an emoji reaction (👍 ❤️ 😂 😮 🙏 ✅ …) on the operator's message in the SHAFT apps' chat: a quiet "
+    "acknowledgement that notifies no one and is not a message. Prefer it to a message or an answer that would only say "
+    "ok, thanks, got it, noted or done. In a conversation: react to what they just wrote, then end your reply with just "
+    "that emoji and nothing else — no answer shows, nothing is notified. From a cycle: react to their note in your "
+    "inbox instead of sending a bare acknowledgement. Anything with content (an answer, a result, a question, a "
+    "commitment with a time) is still a message. One reaction per message: a new one replaces yours, emoji \"\" takes "
+    "it back. Their reactions on your messages read under them, as [the operator reacted 👍].",
+    {"emoji": {"type": "string", "description": "one emoji, or \"\" to take yours back"},
+     "message": {"type": "string", "description": "from a cycle: the operator's note, by its file name "
+                                                  "(…-from-operator.md, as in your inbox or memory/messages/). Leave it "
+                                                  "out in a conversation: their latest message there"}},
+    ["emoji"])
 
 # The operator's mail: offered only to an instance they granted a label to, and only threads under it.
 SPECS["mail_search"] = _spec(
@@ -2482,6 +2495,55 @@ class Broker:
                 + "; then write as the next turn of that conversation as it stands now (or send nothing if it "
                   "was settled there)")
         return cid, None, f" as part of the thread {named}"
+
+    def _react_target(self, message: str) -> tuple[dict, str]:
+        """(the target of react, how to name it): the operator's note left in the apps' chat (`message`, its file name),
+        or their latest message in the conversation this run replies in. A message the apps never show — sent from
+        Telegram or the terminal, the hidden opening, a spoken one — cannot hold a reaction: refused, so the instance
+        answers in words."""
+        from . import messages, web_chat
+        if message:
+            file = Path(message.strip()).name
+            row = next((m for m in messages.history() if m.get("file") == file and m.get("from") == "operator"
+                        and m.get("to") == self.name), None)
+            if row is None:
+                raise ValueError(f"no message from the operator named {file!r}: give the file name of one in your "
+                                 "inbox or memory/messages/")
+            if row.get("via") != messages.BACKGROUND:
+                raise ValueError("that message was not written in the SHAFT apps' chat, where reactions show: answer "
+                                 "in words if it needs an answer")
+            if row.get("cancelled"):
+                raise ValueError("the operator took that message back")
+            return {"kind": "message", "file": file}, f"their note {file}"
+        cid = self._own_thread() if self.talk_id else None
+        if not cid:
+            raise ValueError("name the operator's message (message=<its file name>)" if not self.talk_id else
+                             "this conversation is not in the SHAFT apps' chat, where reactions show: answer in words")
+        chat = web_chat.load(cid)
+        if not chat or chat.get("instance") != self.name:
+            raise ValueError("this conversation is not one of yours in the SHAFT apps' chat: answer in words")
+        # their latest message this reply has: never one the API refused to pass on as an interjection
+        k = next((k for k in range(len(chat.get("turns") or []) - 1, -1, -1)
+                  if chat["turns"][k]["role"] == "user" and not chat["turns"][k].get("retried")
+                  and not chat["turns"][k].get("refused")), None)
+        if k is None or chat["turns"][k].get("hidden"):
+            raise ValueError("the operator has written nothing in this conversation to react to")
+        if web_chat.spoken(chat):
+            raise ValueError("they spoke to you: answer aloud, a reaction is not heard")
+        return {"kind": "chat", "chat": cid, "k": k}, "their latest message"
+
+    def _react(self, emoji: str, message: str = "") -> str:
+        from . import reactions
+        emoji = (emoji or "").strip()
+        if emoji and not reactions.valid_emoji(emoji):
+            raise ValueError(f"{emoji!r} is not one emoji")
+        target, named = self._react_target(message or "")
+        reactions.put(self.name, reactions.INSTANCE, target, emoji)
+        if not emoji:
+            return f"Took back your reaction on {named}."
+        return (f"Reacted {emoji} on {named}. Nobody is notified."
+                + (f" If that is all you have to say, end your reply with just {emoji} and nothing else."
+                   if target["kind"] == "chat" else ""))
 
     def _own_thread(self) -> str | None:
         """The web thread this run replies in; None in a cycle and in a conversation outside the web chat."""
@@ -5501,6 +5563,18 @@ class ReplayBroker(Broker):
         self._tag("simulated: not opened")
         self.threads_opened += 1
         return f"web-{secrets.token_hex(8)}"
+
+    def _react(self, emoji: str, message: str = "") -> str:
+        """Checked as a real call would be, never saved: a replay's conversations are not today's."""
+        from . import reactions
+        emoji = (emoji or "").strip()
+        if emoji and not reactions.valid_emoji(emoji):
+            raise ValueError(f"{emoji!r} is not one emoji")
+        if not message and not self.talk_id:
+            raise ValueError("name the operator's message (message=<its file name>)")
+        self._tag("simulated: not saved")
+        named = f"their note {Path(message.strip()).name}" if message else "their latest message"
+        return f"Took back your reaction on {named}." if not emoji else f"Reacted {emoji} on {named}. Nobody is notified."
 
     def _card_pin(self, id, title, body, open="", conversation="", reopen=False) -> str:
         from . import pinned_cards

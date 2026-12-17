@@ -16,6 +16,7 @@ struct MessageMenuContext {
     var rateable: Bool
     var cancel: (() -> Void)? = nil
     var key: String? = nil
+    var reactionItem: FeedItem? = nil
 }
 
 extension EnvironmentValues {

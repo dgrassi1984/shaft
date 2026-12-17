@@ -335,6 +335,10 @@ final class ChatScreenModel {
 
     // MARK: Ratings (§9)
 
+    func react(_ item: FeedItem, emoji: String) {
+        Task { await chat.react(item, emoji: emoji) }
+    }
+
     func thumb(_ thumb: String, k: Int? = nil, file: String? = nil, current: Rating?) {
         if let target = ratingActions(k: k, file: file).tap(thumb, current: current) { rating = target }
     }
