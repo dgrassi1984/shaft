@@ -22,7 +22,7 @@ export function parseWidths(value, columns) {
   if (!found) return null;
   const widths = found[1].trim().split(/[ \t]+/).map(part => Number(part.slice(0, -1)));
   const sum = widths.reduce((a, b) => a + b, 0);
-  return widths.length === columns && widths.every(width => width > 0) && sum <= 100.5 ? widths : null;
+  return widths.length === columns && widths.every(width => width > 0) && sum <= 100 + 1e-9 ? widths : null;
 }
 
 export const widthsComment = widths => `<!-- columns: ${widths.map(width => `${width}%`).join(' ')} -->`;
@@ -40,12 +40,17 @@ const remarkWidths = $remark('shaftTableWidths', () => function () {
       table(node, parent, state, info) {
         const table = previousHandler(data.toMarkdownExtensions, mine)(node, parent, state, info);
         const widths = node.data?.shaftWidths;
-        return widths ? widthsComment(widths) + '\n' + table : table;
+        // A blank line between them: Obsidian and pandoc's own Markdown read a table only after one.
+        return widths ? widthsComment(widths) + '\n\n' + table : table;
       },
     },
   };
   (data.toMarkdownExtensions ??= []).push(mine);
-  return tree => {
+  return (tree, file) => {
+    const source = String(file?.value ?? '');
+    // Only blank space (and the quote or list margin) between comment and table, at most one blank line: a reference
+    // definition there is gone from the tree already, and taking it into the table's block would drop it on a save.
+    const adjacent = (from, to) => /^[ \t>]*\r?\n(?:[ \t>]*\r?\n)?[ \t>]*$/.test(source.slice(from, to));
     (function absorb(node) {
       const children = node.children;
       if (!children) return;
@@ -53,7 +58,8 @@ const remarkWidths = $remark('shaftTableWidths', () => function () {
         const [block, table] = [children[i], children[i + 1]];
         // Milkdown keeps HTML inline: by now a block of HTML is a paragraph holding it.
         const comment = block.type === 'paragraph' && block.children?.length === 1 ? block.children[0] : block;
-        if (comment.type === 'html' && table?.type === 'table' && block.position && table.position) {
+        if (comment.type === 'html' && table?.type === 'table' && block.position && table.position &&
+            adjacent(block.position.end.offset, table.position.start.offset)) {
           const widths = parseWidths(comment.value, columnsOf(table));
           if (widths) {
             table.data = { ...table.data, shaftWidths: widths };
@@ -88,11 +94,20 @@ const widthsTable = tableSchema.extendSchema(previous => ctx => {
   return {
     ...spec,
     attrs: { ...spec.attrs, widths: { default: null } },
+    // A table copied and pasted keeps its widths (data-widths, from toDOM).
+    parseDOM: [{
+      tag: 'table',
+      getAttrs: dom => {
+        const columns = dom.querySelector?.('tr')?.children.length ?? 0;
+        const listed = dom.getAttribute?.('data-widths');
+        return { widths: listed ? parseWidths(widthsComment(listed.split(' ').map(Number)), columns) : null };
+      },
+    }],
     toDOM: node => {
       const widths = node.attrs.widths;
       if (!widths) return ['table', ['tbody', 0]];
       const sum = widths.reduce((a, b) => a + b, 0);
-      return ['table', { class: 'shaft-sized', style: `width: ${sum}%` },
+      return ['table', { class: 'shaft-sized', 'data-widths': widths.join(' '), style: `width: ${sum}%` },
         ['colgroup', ...widths.map(width => ['col', { style: `width: ${(width / sum) * 100}%` }])],
         ['tbody', 0]];
     },
@@ -128,21 +143,30 @@ const widthsTable = tableSchema.extendSchema(previous => ctx => {
 export function dragged(start, index, delta) {
   const widths = [...start];
   const others = widths.reduce((a, b) => a + b, 0) - widths[index];
-  let width = Math.max(MIN, widths[index] + delta);
+  // A column already narrower than MIN keeps its width as its floor: a drag never makes it grow against the pointer.
+  const floor = i => Math.min(MIN, start[i]);
+  let width = Math.max(floor(index), widths[index] + delta);
   if (others + width > 100 && index + 1 < widths.length) {
-    const room = Math.max(0, widths[index + 1] - MIN);
+    const room = Math.max(0, widths[index + 1] - floor(index + 1));
     const over = Math.min(others + width - 100, room);
     widths[index + 1] -= over;
     width = Math.min(width, 100 - (others - over));
   }
-  widths[index] = Math.max(MIN, Math.min(width, 100 - (widths.reduce((a, b) => a + b, 0) - widths[index])));
+  widths[index] = Math.max(floor(index), Math.min(width, 100 - (widths.reduce((a, b) => a + b, 0) - widths[index])));
   return widths;
 }
 
-/** Whole numbers for the Markdown, never above 100% in all. */
-export function rounded(widths) {
-  const whole = widths.map(width => Math.max(1, Math.round(width)));
-  while (whole.reduce((a, b) => a + b, 0) > 100) whole[whole.indexOf(Math.max(...whole))]--;
+/** Whole numbers for the Markdown, never above 100% in all; a column the drag did not change keeps its width as
+ * written (`start`, when given). */
+export function rounded(widths, start) {
+  const moved = widths.map((width, i) => !start || width !== start[i]);
+  const whole = widths.map((width, i) => moved[i] ? Math.max(1, Math.round(width)) : width);
+  for (let guard = 0; whole.reduce((a, b) => a + b, 0) > 100 + 1e-9 && guard < 1000; guard++) {
+    const candidates = whole.map((width, i) => moved[i] && width > 1 ? width : -Infinity);
+    const at = candidates.indexOf(Math.max(...candidates));
+    if (at < 0 || candidates[at] === -Infinity) break;
+    whole[at]--;
+  }
   return whole;
 }
 
@@ -222,14 +246,13 @@ class TableView {
     });
   }
 
-  // The text column the shares are of: the editor's content box.
+  // What the shares are of: the table's own box, as wide as the text column it stands in (narrower in a list).
   column() {
-    const style = getComputedStyle(this.view.dom);
-    return this.view.dom.clientWidth - parseFloat(style.paddingLeft || 0) - parseFloat(style.paddingRight || 0);
+    return this.dom.clientWidth;
   }
 
   start(event, index) {
-    if (!this.canResize() || event.button > 0) return;
+    if (!this.canResize() || event.button > 0 || this.drag) return;
     event.preventDefault();
     const total = this.column();
     if (!(total > 0)) return;
@@ -239,29 +262,38 @@ class TableView {
       : cells.map(cell => (cell.getBoundingClientRect().width / total) * 100);
     const scale = Math.min(1, 100 / first.reduce((a, b) => a + b, 0));
     const begin = first.map(width => width * scale);
-    const x = event.clientX;
-    let widths = begin;
-    const handle = event.currentTarget;
-    handle.setPointerCapture?.(event.pointerId);
-    this.dom.classList.add('shaft-resizing');
+    const handle = event.currentTarget, pointer = event.pointerId, x = event.clientX, node = this.node;
+    let widths = null;
+    const mine = other => other.pointerId === pointer;
     const move = moving => {
+      if (!mine(moving)) return;
       widths = dragged(begin, index, ((moving.clientX - x) / total) * 100);
       this.paint(widths);
     };
-    const end = () => {
+    // Up saves what was dragged; a cancel, a lost capture, a changed table or mode puts the widths back.
+    const finish = keep => {
       handle.removeEventListener('pointermove', move);
-      handle.removeEventListener('pointerup', end);
-      handle.removeEventListener('pointercancel', end);
+      handle.removeEventListener('pointerup', up);
+      handle.removeEventListener('pointercancel', cancel);
+      handle.removeEventListener('lostpointercapture', cancel);
+      this.drag = null;
       this.dom.classList.remove('shaft-resizing');
-      const next = rounded(widths);
+      const shape = this.node.firstChild?.childCount === begin.length && this.node.attrs.widths === node.attrs.widths;
+      if (!keep || !widths || !shape || !this.canResize()) return this.paint(this.node.attrs.widths);
+      const next = rounded(widths, fits ? begin : null);
       const now = this.node.attrs.widths;
-      if (now && now.length === next.length && now.every((width, i) => width === next[i])) return this.paint(now);
-      if (!now && widths === begin) return this.paint(now);
+      if (now && now.every((width, i) => width === next[i])) return this.paint(now);
       this.save(next);
     };
+    const up = ending => { if (mine(ending)) finish(true); };
+    const cancel = ending => { if (mine(ending)) finish(false); };
+    this.drag = { cancel: () => finish(false) };
+    handle.setPointerCapture?.(pointer);
+    this.dom.classList.add('shaft-resizing');
     handle.addEventListener('pointermove', move);
-    handle.addEventListener('pointerup', end);
-    handle.addEventListener('pointercancel', end);
+    handle.addEventListener('pointerup', up);
+    handle.addEventListener('pointercancel', cancel);
+    handle.addEventListener('lostpointercapture', cancel);
   }
 
   reset(event) {
@@ -279,6 +311,7 @@ class TableView {
     if (node.type !== this.node.type) return false;
     const before = this.node.attrs.widths;
     this.node = node;
+    if (this.drag && (node.firstChild?.childCount !== this.handles.childElementCount || !this.canResize())) this.drag.cancel();
     if (before !== node.attrs.widths) this.paint(node.attrs.widths);
     else this.place();
     return true;
@@ -294,6 +327,7 @@ class TableView {
   }
 
   destroy() {
+    this.drag?.cancel();
     cancelAnimationFrame(this.frame);
     this.observer?.disconnect();
   }

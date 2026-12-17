@@ -898,33 +898,33 @@ test('setting, changing and clearing widths rewrites only the table block', () =
   edit(tableAround[0] + plainTable + tableAround[1], (editor, view) => {
     const set = widths => view.dispatch(view.state.tr.setNodeAttribute(tableAt(view).at, 'widths', widths));
     set([25, 25, 50]);
-    assert.equal(output(editor), tableAround[0] + '<!-- columns: 25% 25% 50% -->\n' + writtenTable + tableAround[1]);
+    assert.equal(output(editor), tableAround[0] + '<!-- columns: 25% 25% 50% -->\n\n' + writtenTable + tableAround[1]);
     set([10, 40, 30]);
-    assert.equal(output(editor), tableAround[0] + '<!-- columns: 10% 40% 30% -->\n' + writtenTable + tableAround[1]);
+    assert.equal(output(editor), tableAround[0] + '<!-- columns: 10% 40% 30% -->\n\n' + writtenTable + tableAround[1]);
     set(null);
     assert.equal(output(editor), tableAround[0] + plainTable + tableAround[1]);
     assert.equal(editor.isDirty(), false);
   }));
 
-test('editing a cell keeps the widths comment; a blank line after the comment is not kept once rewritten', () =>
-  edit(tableAround[0] + '<!-- columns: 30% 50% 20% -->\n\n' + plainTable + tableAround[1], (editor, view) => {
+test('editing a cell keeps the widths comment, written with a blank line before the table', () =>
+  edit(tableAround[0] + sizedTable + tableAround[1], (editor, view) => {
     view.dispatch(view.state.tr.insertText('new ', position(view, 'y')));
     assert.equal(output(editor), tableAround[0] +
-      '<!-- columns: 30% 50% 20% -->\n| a | b     | c |\n| - | ----- | - |\n| x | new y | z |\n' + tableAround[1]);
+      '<!-- columns: 30% 50% 20% -->\n\n| a | b     | c |\n| - | ----- | - |\n| x | new y | z |\n' + tableAround[1]);
   }));
 
 test('widths written in a list item stay inside the item', () =>
   edit('- item\n\n  | a | b |\n  | - | - |\n  | x | y |\n', (editor, view) => {
     view.dispatch(view.state.tr.setNodeAttribute(tableAt(view).at, 'widths', [40, 60]));
     const saved = output(editor);
-    assert.match(saved, /\n {2}<!-- columns: 40% 60% -->\n {2}\| a/);
+    assert.match(saved, /\n {2}<!-- columns: 40% 60% -->\n\n {2}\| a/);
     // The saved text reads back as the same widths.
     return edit(saved, (_, again) => assert.deepEqual(tableAt(again).node.attrs.widths, [40, 60]));
   }));
 
 test('dragging a column border in Edit mode saves its new width; View mode has no drag', () =>
   edit(tableAround[0] + sizedTable + tableAround[1], async (editor, view) => {
-    Object.defineProperty(view.dom, 'clientWidth', { configurable: true, value: 500 });
+    Object.defineProperty(view.dom.querySelector('.shaft-table'), 'clientWidth', { configurable: true, value: 500 });
     const handle = view.dom.querySelectorAll('.shaft-table-handle')[0];
     const drag = (dx) => {
       handle.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, clientX: 100, button: 0 }));
@@ -933,7 +933,7 @@ test('dragging a column border in Edit mode saves its new width; View mode has n
     };
     drag(50);                                   // +10% of 500 px: the first column grows, the second gives way
     assert.deepEqual(tableAt(view).node.attrs.widths, [40, 40, 20]);
-    assert.equal(output(editor), tableAround[0] + '<!-- columns: 40% 40% 20% -->\n' + writtenTable + tableAround[1]);
+    assert.equal(output(editor), tableAround[0] + '<!-- columns: 40% 40% 20% -->\n\n' + writtenTable + tableAround[1]);
     editor.setMode('view');
     view.dom.querySelectorAll('.shaft-table-handle')[0].dispatchEvent(
       new window.MouseEvent('pointerdown', { bubbles: true, clientX: 100, button: 0 }));
@@ -949,6 +949,7 @@ test('widths: parse, drag arithmetic and rounding', () => {
   assert.equal(parseWidths('<!-- columns: 30% 50% 20% -->', 2), null);
   assert.equal(parseWidths('<!-- columns: 0% 100% -->', 2), null);
   assert.equal(parseWidths('<!-- columns: 70% 50% -->', 2), null);
+  assert.equal(parseWidths('<!-- columns: 50.25% 50.25% -->', 2), null);      // no slack above 100%
   assert.equal(parseWidths('<!-- a note -->', 1), null);
   assert.deepEqual(dragged([20, 30], 0, 10), [30, 30]);                // room left: only the column grows
   assert.deepEqual(dragged([50, 50], 0, 20), [70, 30]);                // at 100%: the next column gives way
@@ -956,7 +957,55 @@ test('widths: parse, drag arithmetic and rounding', () => {
   assert.deepEqual(dragged([50, 50], 1, 20), [50, 50]);                // the last column cannot pass 100%
   assert.deepEqual(dragged([50, 50], 1, -30), [50, 20]);               // but it can narrow the table
   assert.deepEqual(dragged([10, 90], 0, -50), [5, 90]);
+  assert.deepEqual(dragged([1, 1, 98], 0, -1), [1, 1, 98]);           // a column under 5% never grows against the drag
+  assert.deepEqual(rounded([20.4, 29.6, 50], [12.5, 37.5, 50]), [20, 30, 50]);
+  assert.deepEqual(rounded([13.3, 37.5], [12.5, 37.5]), [13, 37.5]);     // only what the drag changed is rounded
   assert.deepEqual(rounded([33.4, 33.4, 33.4]), [33, 33, 33]);
   assert.deepEqual(rounded([33.6, 33.6, 33.6]), [33, 33, 34]);
   assert.deepEqual(rounded([0.2, 99.8]), [1, 99]);
 });
+
+test('a reference definition between a widths comment and its table is never taken into the table (resize kept it)', () =>
+  edit('[use][ref]\n\n<!-- columns: 40% 60% -->\n[ref]: /path\n\n| a | b |\n| --- | --- |\n| c | d |\n\nEnd\n', (editor, view) => {
+    assert.equal(tableAt(view).node.attrs.widths, null);
+    view.dispatch(view.state.tr.setNodeAttribute(tableAt(view).at, 'widths', [50, 50]));
+    assert.match(output(editor), /\[ref\]: \/path/);
+  }));
+
+test('a press without a move, a cancelled drag or a drag ended in View mode saves nothing', () =>
+  edit('<!-- columns: 12.5% 87.5% -->\n| a | b |\n| --- | --- |\n| c | d |\n', (editor, view) => {
+    const tableBox = view.dom.querySelector('.shaft-table');
+    Object.defineProperty(tableBox, 'clientWidth', { configurable: true, value: 500 });
+    const handle = () => view.dom.querySelectorAll('.shaft-table-handle')[0];
+    const send = (type, x, pointerId = 1) => {
+      const event = new window.MouseEvent(type, { bubbles: true, clientX: x, button: 0 });
+      Object.defineProperty(event, 'pointerId', { value: pointerId });
+      handle().dispatchEvent(event);
+    };
+    send('pointerdown', 100); send('pointerup', 100);
+    assert.equal(editor.isDirty(), false);
+    send('pointerdown', 100); send('pointermove', 150); send('pointercancel', 150);
+    assert.equal(editor.isDirty(), false);
+    send('pointerdown', 100); send('pointermove', 150); send('pointerup', 150, 2);   // another pointer's up
+    editor.setMode('view'); send('pointerup', 150);
+    assert.equal(editor.isDirty(), false);
+    assert.deepEqual([...view.dom.querySelectorAll('col')].map(col => col.style.width), ['12.5%', '87.5%']);
+    editor.setMode('edit');
+    send('pointerdown', 100); send('pointermove', 150); send('pointerup', 150);
+    assert.deepEqual(tableAt(view).node.attrs.widths, [23, 77]);
+  }));
+
+test('a copied table keeps its widths when pasted', () =>
+  edit(sizedTable, async (editor, view) => {
+    const { DOMSerializer, DOMParser: Parser } = await import('@milkdown/kit/prose/model');
+    const node = tableAt(view).node;
+    const dom = DOMSerializer.fromSchema(view.state.schema).serializeNode(node);
+    assert.equal(dom.getAttribute('data-widths'), '30 50 20');
+    const wrapper = document.createElement('div');
+    wrapper.append(dom);
+    let parsed;
+    Parser.fromSchema(view.state.schema).parse(wrapper).descendants(child => {
+      if (!parsed && child.type.name === 'table') parsed = child;
+    });
+    assert.deepEqual(parsed.attrs.widths, [30, 50, 20]);
+  }));

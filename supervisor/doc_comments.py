@@ -85,7 +85,7 @@ def _start_in(text: str, exact: str, prefix: str) -> int:
     """Where `exact` starts in the document's rendered text: after `prefix` when that reads there, else its first
     occurrence, else 0 (the start only orders equal matches)."""
     from . import web_md
-    rendered = "\n".join(web_md.plain(line, page=True) for line in text.split("\n"))   # near enough: it orders
+    rendered = "\n".join(web_md.plain_lines(text))        # near enough: it orders equal matches
     at = rendered.find(prefix + exact) if prefix else -1
     if at >= 0:
         return at + len(prefix)

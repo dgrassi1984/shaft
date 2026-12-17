@@ -5141,3 +5141,21 @@
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
   else start();
 })();
+
+// A document table with set column widths (web_md: `<!-- columns: … -->` before it) carries them as data-widths, shares
+// of the text width: they become its colgroup's widths here, since the CSP refuses the style attributes that would say so.
+(() => {
+  const size = () => document.querySelectorAll("table.md > colgroup[data-widths]:not([data-sized])").forEach(group => {
+    const widths = group.dataset.widths.split(" ").map(Number);
+    const total = widths.reduce((a, b) => a + b, 0);
+    group.dataset.sized = "";
+    group.parentElement.style.width = `${total}%`;
+    [...group.children].forEach((col, i) => { col.style.width = `${(widths[i] / total) * 100}%`; });
+  });
+  const start = () => {
+    size();
+    new MutationObserver(size).observe(document.body, { childList: true, subtree: true });
+  };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
+  else start();
+})();

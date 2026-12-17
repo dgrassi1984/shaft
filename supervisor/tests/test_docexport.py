@@ -177,6 +177,18 @@ class DocxTest(unittest.TestCase):
         cells = table.findall("w:tr/w:tc", NS)
         self.assertEqual([int(c.find("w:tcPr/w:tcW", NS).get(W + "w")) for c in cells[:3]], widths)
 
+    def test_table_width_comment_sets_word_grid_and_preferred_width(self):
+        for shares, expected, percent in (("33.34% 50% 16.66%", [3121, 4680, 1559], "5000"),
+                                          ("10.39% 20.39% 29.39%", [973, 1909, 2750], "3008")):
+            with self.subTest(shares=shares):
+                source = f"<!-- columns: {shares} -->\n\n| a | b | c |\n|---|---|---|"
+                widths, table = self._tables(source)[0]
+                self.assertEqual(widths, expected)
+                preferred = table.find("w:tblPr/w:tblW", NS)
+                self.assertEqual((preferred.get(W + "w"), preferred.get(W + "type")), (percent, "pct"))
+                document, _ = self._document(source)
+                self.assertEqual("".join(document.itertext()), "abc")
+
     def test_header_row_is_shaded_bold_and_repeated(self):
         _, table = self._tables("| A | B |\n|---|---|\n| x | y |\n")[0]
         header, row = table.findall("w:tr", NS)

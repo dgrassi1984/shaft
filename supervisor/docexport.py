@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from xml.sax.saxutils import escape
 
-from .web_md import SCHEMES, _LINK
+from .web_md import SCHEMES, _LINK, _width_total
 from .web_views import markdown
 
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -328,11 +328,19 @@ class _Word:
         numeric = [bool(column) and all(_NUMBER.fullmatch(text) and not _DATE.fullmatch(text) for text in column)
                    for column in values]
         size, margin, widths = _layout(texts, headers, columns)
+        percent = 5000
+        if shares := next((part.attrs.get("data-widths") for part in node.children
+                           if isinstance(part, _Element) and part.tag == "colgroup"), None):
+            shares = [float(share) for share in shares.split()]
+            total = _width_total(shares)
+            percent = round(total * 50)
+            widths = [round(share / 100 * _TEXT_WIDTH) for share in shares]
+            widths[-1] += round(total / 100 * _TEXT_WIDTH) - sum(widths)
         borders = "".join(f"<w:{side} {_TABLE_BORDER}/>" for side in
                           ("top", "left", "bottom", "right", "insideH", "insideV"))
         cell_margins = "".join(f'<w:{side} w:w="{w}" w:type="dxa"/>' for side, w in
                                (("top", _CELL_PAD_V), ("left", margin), ("bottom", _CELL_PAD_V), ("right", margin)))
-        out = ['<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/>'
+        out = [f'<w:tbl><w:tblPr><w:tblW w:w="{percent}" w:type="pct"/>'
                f'<w:tblBorders>{borders}</w:tblBorders><w:tblLayout w:type="fixed"/>'
                f'<w:tblCellMar>{cell_margins}</w:tblCellMar></w:tblPr>'
                '<w:tblGrid>' + "".join(f'<w:gridCol w:w="{w}"/>' for w in widths) + '</w:tblGrid>']
