@@ -483,7 +483,7 @@ enum GoogleScopes {
              Scope(url: "https://www.googleapis.com/auth/chat.messages.readonly", required: true),
              Scope(url: "https://www.googleapis.com/auth/chat.memberships.readonly", required: true),
              Scope(url: "https://www.googleapis.com/auth/chat.messages.create", required: false)]
-        case .folder, .browser, .messengers, .web, .telegram, .reminders, .location, .printers: []
+        case .folder, .browser, .messengers, .web, .telegram, .reminders, .location, .printers, .remarkable: []
         }
     }
 
@@ -493,7 +493,7 @@ enum GoogleScopes {
         case .calendar: API(title: "Google Calendar API", id: "calendar-json.googleapis.com")
         case .drive: API(title: "Google Drive API", id: "drive.googleapis.com")
         case .chat: API(title: "Google Chat API", id: "chat.googleapis.com")
-        case .folder, .browser, .messengers, .web, .telegram, .reminders, .location, .printers: nil
+        case .folder, .browser, .messengers, .web, .telegram, .reminders, .location, .printers, .remarkable: nil
         }
     }
 

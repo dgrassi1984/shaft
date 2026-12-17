@@ -192,22 +192,30 @@ def _call(args: list[str], cwd: str | None = None, timeout: int = CALL_TIMEOUT_S
 
 def pair(code: str) -> list[str]:
     """Pair with an 8-letter one-time code from CONNECT_URL (installing first when needed); the code reaches the
-    client on its stdin, never on a command line. A refused code leaves nothing paired."""
+    client on its stdin, never on a command line. A refused code leaves the pairing as it was (a working one stays)."""
     code = (code or "").strip().lower()
     if not CODE_RE.fullmatch(code):
         raise RemarkableError(f"the code is the 8 letters shown at {CONNECT_URL}")
     done = setup()
+    kept = config().read_bytes() if paired() else None   # a working pairing outlives a refused code
+
+    def put_back() -> None:
+        if kept is None:
+            config().unlink(missing_ok=True)
+        else:
+            config().write_bytes(kept)
+            config().chmod(0o600)
     config().unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix="rmapi-") as scratch:
         try:   # ls: register the device with the code, take a user token, then list the root
             proc = subprocess.run([str(rmapi()), "ls"], cwd=scratch, env=_env(scratch), input=code + "\n",
                                   capture_output=True, text=True, timeout=PAIR_TIMEOUT_S)
         except subprocess.TimeoutExpired:
-            config().unlink(missing_ok=True)   # the client asks again on a refused code: never left waiting
+            put_back()   # the client asks again on a refused code: never left waiting
             raise RemarkableError(f"the code was not accepted within {PAIR_TIMEOUT_S} s: make a new one at "
                                   f"{CONNECT_URL} and try again") from None
     if proc.returncode != 0 or not paired():
-        config().unlink(missing_ok=True)
+        put_back()
         raise RemarkableError(f"the reMarkable cloud did not accept the code ({_said(proc)[-200:]}): codes work once "
                               f"and expire; make a new one at {CONNECT_URL}")
     config().chmod(0o600)
@@ -223,12 +231,14 @@ def unpair() -> bool:
 
 
 def _nodes(path: str = "/") -> list[dict]:
-    out = _call(["find", "--json", path])
+    out = _call(["-json", "find", path])   # -json is the client's own flag, before the command
     try:
         rows = json.loads(out)
     except json.JSONDecodeError:
         raise RemarkableError(f"the client answered something other than JSON: {out[:200]!r}") from None
-    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+    if not isinstance(rows, list):   # never read as "no documents"
+        raise RemarkableError(f"the client answered {type(rows).__name__}, not a list of documents: {out[:200]!r}")
+    return [r for r in rows if isinstance(r, dict)]
 
 
 def documents(limit: int = 50) -> list[dict]:
@@ -258,9 +268,8 @@ def clean_name(title: str) -> str:
     return name
 
 
-def send(data: bytes, suffix: str, title: str) -> dict:
-    """Upload one PDF or EPUB into the home ("My files"). A name already there gets " (2)", " (3)"…: nothing on the
-    tablet is ever replaced. Returns {id, name}."""
+def check_file(data: bytes, suffix: str) -> str:
+    """The lowercased suffix of a file the tablet takes, or RemarkableError saying why not."""
     suffix = suffix.lower()
     if suffix not in SUFFIXES:
         raise RemarkableError(f"the reMarkable takes PDF and EPUB: make a PDF first (not {suffix or 'this file'})")
@@ -268,6 +277,15 @@ def send(data: bytes, suffix: str, title: str) -> dict:
         raise RemarkableError(f"the file is over {MAX_BYTES // 1_000_000} MB, the cloud's upload limit")
     if suffix == ".pdf" and not data.startswith(b"%PDF"):
         raise RemarkableError("the file is not a PDF (it does not start with %PDF)")
+    if suffix == ".epub" and not data.startswith(b"PK"):
+        raise RemarkableError("the file is not an EPUB (not a zip archive)")
+    return suffix
+
+
+def send(data: bytes, suffix: str, title: str) -> dict:
+    """Upload one PDF or EPUB into the home ("My files"). A name already there gets " (2)", " (3)"…: nothing on the
+    tablet is ever replaced. Returns {id, name}."""
+    suffix = check_file(data, suffix)
     name = clean_name(title)
     taken = {n.get("name") for n in _nodes("/") if (n.get("parent") or "") == ""}
     base, k = name, 2
@@ -284,12 +302,13 @@ def send(data: bytes, suffix: str, title: str) -> dict:
     return {"id": hit.get("id") or "", "name": name}
 
 
-def find(document: str) -> dict:
-    """One document by its id, or by its name (exact first, then the only one whose name contains it)."""
+def find(document: str, docs: list[dict] | None = None) -> dict:
+    """One document by its id, or by its name (exact first, then the only one whose name contains it), among docs
+    (documents(), newest first) or the cloud's now."""
     wanted = (document or "").strip()
     if not wanted:
         raise RemarkableError("document is required: an id or a name from remarkable_list")
-    docs = documents(limit=10_000)
+    docs = documents(limit=10_000) if docs is None else docs
     for d in docs:
         if d["id"] == wanted:
             return d
@@ -335,12 +354,18 @@ def render(archive: Path, out_dir: Path) -> dict:
     return answer
 
 
-def read(document: str, out_dir: Path) -> tuple[dict, dict]:
-    """(the document, the worker's answer) with notes, pictures and annotated.pdf written into out_dir."""
-    doc = find(document)
+def archive_bytes(doc_id: str) -> bytes:
+    """The document's archive (.rmdoc) as bytes."""
     with tempfile.TemporaryDirectory(prefix="rmread-") as tmp:
-        archive = download(doc["id"], Path(tmp))
-        return doc, render(archive, out_dir)
+        return download(doc_id, Path(tmp)).read_bytes()
+
+
+def render_bytes(data: bytes, out_dir: Path) -> dict:
+    """render() for an archive held as bytes."""
+    with tempfile.TemporaryDirectory(prefix="rmread-") as tmp:
+        archive = Path(tmp) / "document.rmdoc"
+        archive.write_bytes(data)
+        return render(archive, out_dir)
 
 
 def notes_markdown(doc: dict, answer: dict, folder: str) -> str:

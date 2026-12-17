@@ -4340,7 +4340,8 @@ class Broker:
         if suffix not in remarkable.SUFFIXES:
             raise ValueError(f"the reMarkable takes PDF and EPUB: make a PDF of {rel.name} first")
         name = remarkable.clean_name((title or "").strip() or rel.stem)
-        data = core.read_beneath(self._root(), rel.parts, remarkable.MAX_BYTES)
+        data = core.read_beneath(self._root(), rel.parts, remarkable.MAX_BYTES + 1)
+        remarkable.check_file(data, suffix)   # here too, so a replay refuses what a real cycle would
         action = self._action_route("remarkable_send", {})
         if action is not None and action["mode"] != "direct":
             raise PermissionError(f"sending to the reMarkable is {action['mode']} for you (conservative actions): "
@@ -4356,7 +4357,7 @@ class Broker:
 
     def _remarkable_documents(self) -> list[dict]:
         from . import remarkable
-        return remarkable.documents(limit=200)
+        return remarkable.documents(limit=10_000)
 
     def _remarkable_list(self, limit: int = 30) -> str:
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
@@ -4368,22 +4369,32 @@ class Broker:
                  + (f", in {d['folder']}" if d["folder"] else "") + ")" for d in docs]
         return "Documents on the operator's reMarkable, newest first:\n" + "\n".join(lines)
 
-    def _remarkable_fetch(self, document: str, out_dir: Path) -> tuple[dict, dict]:
+    def _remarkable_archive(self, doc_id: str) -> bytes:
         from . import remarkable
-        return remarkable.read(document, out_dir)
+        return remarkable.archive_bytes(doc_id)
+
+    def _remarkable_render(self, data: bytes, out_dir: Path) -> dict:
+        from . import remarkable
+        return remarkable.render_bytes(data, out_dir)
 
     def _remarkable_read(self, document: str) -> str:
         import tempfile
         from . import core, remarkable
         if not isinstance(document, str) or not document.strip():
             raise ValueError("document is required: an id or a name from remarkable_list")
+        doc = remarkable.find(document.strip(), self._remarkable_documents())
+        data = self._remarkable_archive(doc["id"])
+        # one folder per document (two of the same name never mix), its earlier pictures replaced by this reading's
+        slug = re.sub(r"[^A-Za-z0-9._ -]+", "-", doc["name"]).strip(" .-")[:60] or "document"
+        folder = f"remarkable/{slug} {re.sub(r'[^A-Za-z0-9-]', '', doc['id'])[:8]}".rstrip()
         with tempfile.TemporaryDirectory(prefix="rmout-") as tmp:
-            doc, answer = self._remarkable_fetch(document.strip(), Path(tmp))
-            slug = re.sub(r"[^A-Za-z0-9._ -]+", "-", doc["name"]).strip(" .-")[:80] or doc["id"][:8]
-            folder = f"remarkable/{slug}"
-            for item in sorted(Path(tmp).iterdir()):   # written beneath the folder, never through a link
-                if item.is_file():
-                    core.safe_write_bytes(self._root(), f"{folder}/{item.name}", item.read_bytes())
+            answer = self._remarkable_render(data, Path(tmp))
+            made = {item.name for item in Path(tmp).iterdir() if item.is_file()}
+            for name in core.list_beneath(self._root(), folder):   # beneath the folder, never through a link
+                if re.fullmatch(r"page-\d+\.png|annotated\.pdf", name) and name not in made:
+                    core.unlink_beneath(self._root(), f"{folder}/{name}")
+            for name in sorted(made):
+                core.safe_write_bytes(self._root(), f"{folder}/{name}", (Path(tmp) / name).read_bytes())
             notes = remarkable.notes_markdown(doc, answer, folder)
             core.safe_write_bytes(self._root(), f"{folder}/notes.md", notes.encode("utf-8"))
         images = [f"{folder}/{r['image']}" for r in answer.get("annotated", []) if r.get("image")]
@@ -5714,6 +5725,9 @@ class ReplayBroker(Broker):
 
     def _remarkable_documents(self) -> list[dict]:
         return self._shared(["remarkable_documents"], lambda: Broker._remarkable_documents(self))
+
+    def _remarkable_archive(self, doc_id: str) -> bytes:   # both runs read the same annotations
+        return self._shared(["remarkable_archive", doc_id], lambda: Broker._remarkable_archive(self, doc_id))
 
     def _print_submit(self, data: bytes, suffix: str, printer: str, copies: int, pages: str | None,
                       two_sided: bool, title: str) -> str:

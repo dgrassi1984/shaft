@@ -1105,9 +1105,10 @@ reMarkable**) and the instance's Access settings in the apps change the per-inst
   PDF or EPUB of its folder into the tablet's home (My files); a name already there gets " (2)", " (3)"…, so nothing on
   the tablet is replaced, and the upload is looked up again before it is reported as sent. `remarkable_list(limit?)`
   lists the documents, newest first, with their ids. `remarkable_read(document)` downloads one and writes
-  `remarkable/<document>/` in the instance's folder: `notes.md` (highlighted passages and typed text, page by page),
-  `page-NNN.png` for every page with handwriting or pen marks (drawn over its PDF page, for `view_image` or
-  `describe_image` to read the handwriting) and `annotated.pdf`, the whole document with the marks drawn on it.
+  `remarkable/<name> <id prefix>/` in the instance's folder: `notes.md` (highlighted passages and typed text, page by
+  page), `page-NNN.png` for every page with handwriting or pen marks (drawn over its PDF page, for `view_image` or
+  `describe_image` to read the handwriting) and `annotated.pdf`, the whole document with the pen marks and highlights
+  drawn on it (typed text is in `notes.md`). A later reading of the same document replaces its pictures.
 - **Files**: as for printing, relative paths inside the folder only, never `secrets/`, `.git/` or `logs/`; up to
   100 MB (the cloud's upload limit).
 - **Limits**: 5 `remarkable_send` and 5 `remarkable_read` calls per run.

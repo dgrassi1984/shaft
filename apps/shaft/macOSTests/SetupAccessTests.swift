@@ -241,6 +241,78 @@ struct SetupAccessTests {
         #expect(!kept.contains("never-kept"))
     }
 
+    nonisolated static func remarkableAccess(on: Bool = false, paired: Bool = false) -> String {
+        nothingGranted.replacingOccurrences(of: #""telegram":false"#, with:
+            #""telegram":false,"remarkable":{"on":\#(on),"paired":\#(paired),"connect_url":"https://example.test/connect"}"#)
+    }
+
+    @Test func remarkableRowCanGrantBeforePairing() async throws {
+        let f = try Fixture(step: .access) { $0.createdInstance = "ledger" }
+        f.server.answer { request in
+            if let read = Self.read(request, access: Self.remarkableAccess()) { return read }
+            if request.path == "/app/v1/access/ledger" { return .init(200, Self.remarkableAccess(on: true)) }
+            return Self.notFound
+        }
+        await prepared(f)
+        let steps = f.setup.steps
+        #expect(AccessRow.remarkable.isAvailable(in: steps.access))
+        #expect(!steps.isOn(.remarkable))
+        steps.accessChecked = [.remarkable]
+        steps.applyAccess(store: f.store, setup: f.setup)
+        await f.settle()
+        #expect(posts(f) == ["remarkable"])
+        let sent = f.server.requests.first { $0.method == "POST" }
+        #expect(sent?.path == "/app/v1/access/ledger")
+        #expect(sent?.json as? [String: String] == ["grant": "remarkable", "action": "grant"])
+        #expect(steps.isOn(.remarkable))
+    }
+
+    @Test func remarkableRowPairsBeforeGrantAndStaysOnRefusal() async throws {
+        let f = try Fixture(step: .access, loopback: true) { $0.createdInstance = "ledger" }
+        f.server.answer { request in
+            if let read = Self.read(request, access: Self.remarkableAccess()) { return read }
+            switch request.path {
+            case "/app/v1/remarkable/pair":
+                if request.json as? [String: String] == ["code": "abcdefgh"] {
+                    return .init(200, #"{"installed":true,"paired":true,"problem":null,"connect_url":"https://example.test/connect","client":"fixture","said":"paired"}"#)
+                }
+                return .init(409, #"{"error":{"code":"refused","message":"the cloud refused the code"}}"#)
+            case "/app/v1/access/ledger": return .init(200, Self.remarkableAccess(on: true, paired: true))
+            default: return Self.notFound
+            }
+        }
+        await prepared(f)
+        let steps = f.setup.steps
+        steps.accessChecked = [.remarkable]
+        steps.remarkableCode = "badcodes"
+        steps.applyAccess(store: f.store, setup: f.setup)
+        await f.settle()
+        #expect(posts(f) == ["/app/v1/remarkable/pair"])
+        #expect(steps.failedRow == .remarkable)
+        #expect(steps.granting == .failed("the cloud refused the code"))
+        #expect(f.setup.state.step == .access)
+
+        steps.remarkableCode = " ABCDEFGH "
+        steps.applyAccess(store: f.store, setup: f.setup)
+        await f.settle()
+        #expect(posts(f) == ["/app/v1/remarkable/pair", "/app/v1/remarkable/pair", "remarkable"])
+        #expect(steps.remarkableCode.isEmpty)
+        #expect(f.setup.state.step == .voiceAndScreen)
+    }
+
+    @Test func remarkableRowIsUnavailableOnOlderServers() async throws {
+        let f = try Fixture(step: .access) { $0.createdInstance = "ledger" }
+        f.server.answer { Self.read($0) ?? Self.notFound }
+        await prepared(f)
+        let steps = f.setup.steps
+        #expect(!AccessRow.remarkable.isAvailable(in: steps.access))
+        steps.accessChecked = [.remarkable]
+        steps.applyAccess(store: f.store, setup: f.setup)
+        await f.settle()
+        #expect(posts(f).isEmpty)
+        #expect(f.setup.state.step == .voiceAndScreen)
+    }
+
     /// "Your printers": ticked, Continue sends the `printing` grant (after the folder, in `AccessRow.applied`'s order);
     /// a server that says it is on shows the row on and sends nothing again.
     @Test func printersRowGrantsPrintingAndAServerThatHasItShowsItOn() async throws {

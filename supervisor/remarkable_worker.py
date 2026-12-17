@@ -104,12 +104,18 @@ def _color(line) -> tuple[tuple[float, float, float], float]:
 
 
 def _draw(page, strokes) -> None:
-    """Draw strokes on a PyMuPDF page: tablet units → the tablet's page in points → this page, fitted by width."""
-    rect = page.rect
+    """Draw strokes on a PyMuPDF page: tablet units → the tablet's page in points → this page as shown, fitted by
+    width. A page stored rotated (/Rotate) is shown turned, while PyMuPDF draws in the unrotated page's coordinates:
+    every point goes through the page's derotation matrix."""
+    import pymupdf
+    rect = page.rect                                   # the page as shown (rotation applied)
     fit = rect.width / RM_PAGE_W_PT
+    unturn = page.derotation_matrix
 
     def at(x: float, y: float) -> tuple[float, float]:
-        return (x * UNIT_PT + RM_PAGE_W_PT / 2) * fit + rect.x0, y * UNIT_PT * fit + rect.y0
+        shown = pymupdf.Point((x * UNIT_PT + RM_PAGE_W_PT / 2) * fit + rect.x0, y * UNIT_PT * fit + rect.y0)
+        stored = shown * unturn
+        return stored.x, stored.y
 
     for line in strokes:
         if not hasattr(line, "points"):   # a highlighted passage (GlyphRange): its rectangles, see-through
@@ -118,7 +124,7 @@ def _draw(page, strokes) -> None:
                 shape = page.new_shape()
                 x0, y0 = at(r.x, r.y)
                 x1, y1 = at(r.x + r.w, r.y + r.h)
-                shape.draw_rect((x0, y0, x1, y1))
+                shape.draw_rect(pymupdf.Rect(x0, y0, x1, y1).normalize())
                 shape.finish(color=None, fill=color, fill_opacity=0.35)
                 shape.commit(overlay=True)
             continue

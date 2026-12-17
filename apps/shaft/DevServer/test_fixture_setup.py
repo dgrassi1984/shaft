@@ -348,6 +348,50 @@ class FixtureSetupTest(unittest.TestCase):
                     os.environ["SHAFT_SUPERVISOR_DIR"] = previous
 
 
+    def test_remarkable_pairing_and_access_use_fixture_state(self):
+        with tempfile.TemporaryDirectory(prefix="shaft-fixture-test-") as directory, mock.patch.dict(os.environ):
+            self.addCleanup(mock.patch.stopall)
+            web, *_ = fixture.setup(Path(directory), 8899)
+            device, secret = web.add_device("mac-app", "operator@local", "macos")
+            headers = {"host": "127.0.0.1:8899", "authorization": f"Bearer {device}.{secret}",
+                       "content-type": "application/json"}
+
+            def api(path, method="GET", data=None, expected=200, remote=False):
+                request_headers = {**headers, "tailscale-user-login": fixture.ME} if remote else headers
+                response = web.respond(web.Request(method, f"/app/v1/{path}", request_headers,
+                                                   json.dumps(data).encode() if data is not None else b""))
+                self.assertEqual(response.status, expected, response.body)
+                return json.loads(response.body)
+
+            def grant(action):
+                return api("access/tundra", "POST", {"grant": "remarkable", "action": action})["remarkable"]
+
+            status = api("remarkable")
+            self.assertFalse(status["installed"])
+            self.assertFalse(status["instances"]["tundra"])
+            off = {"on": False, "paired": False, "connect_url": status["connect_url"]}
+            self.assertEqual(api("access/tundra")["remarkable"], off)
+            self.assertEqual(grant("grant"), {**off, "on": True})
+            refused = api("remarkable/pair", "POST", {"code": "badcodes"}, expected=409)
+            self.assertEqual(refused["error"]["message"], "the reMarkable cloud did not accept the code")
+            self.assertFalse(api("remarkable")["paired"])
+            remote = api("remarkable/pair", "POST", {"code": "abcdefgh"}, expected=403, remote=True)
+            self.assertEqual(remote["error"]["code"], "local_only")
+
+            paired = api("remarkable/pair", "POST", {"code": "abcdefgh"})
+            self.assertTrue(paired["installed"])
+            self.assertTrue(paired["paired"])
+            self.assertIsNone(paired["problem"])
+            self.assertEqual(api("access/tundra")["remarkable"], {**off, "on": True, "paired": True})
+            self.assertTrue(api("remarkable", remote=True)["instances"]["tundra"])
+
+            remote = api("remarkable/unpair", "POST", expected=403, remote=True)
+            self.assertEqual(remote["error"]["code"], "local_only")
+            self.assertFalse(api("remarkable/unpair", "POST")["paired"])
+            self.assertEqual(api("access/tundra")["remarkable"], {**off, "on": True})
+            self.assertEqual(grant("revoke"), off)
+            self.assertFalse(api("remarkable")["instances"]["tundra"])
+
     def test_printers_access_uses_fixture_printers(self):
         with tempfile.TemporaryDirectory(prefix="shaft-fixture-test-") as directory, mock.patch.dict(os.environ):
             self.addCleanup(mock.patch.stopall)

@@ -652,6 +652,12 @@ private struct InstanceAccessSection: View {
                 grantToggle("Your printers", symbol: "printer", grant: "printing", isOn: access.printing == true,
                             note: "It may print a file of its folder on the server Mac's printers when you ask it to.")
             }
+            if let remarkable = access.remarkable {
+                grantToggle("Your reMarkable", symbol: "pencil.and.scribble", grant: "remarkable",
+                            isOn: remarkable.on, note: remarkable.paired
+                            ? "It sends documents to your reMarkable instead of printing them, and reads back what you write on them."
+                            : "It sends documents to your reMarkable instead of printing them, and reads back what you write on them. Pair the tablet first in Settings → reMarkable on the Mac that runs SHAFT.")
+            }
             VStack(alignment: .leading, spacing: Design.Space.s4) {
                 Toggle(isOn: Binding(
                     get: { self.access?.meetingsUnfiled == true },

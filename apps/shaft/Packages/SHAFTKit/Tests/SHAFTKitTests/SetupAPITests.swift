@@ -156,6 +156,41 @@ struct SetupAPITests {
         #expect(oldAccess.folder == "/Users/ada/Notes")
     }
 
+    @Test func remarkableDecodesOptionalAccessAndBothStatusShapes() async throws {
+        let status = #""installed":true,"paired":true,"problem":null,"connect_url":"https://example.test/connect","client":"fixture""#
+        let access = """
+            {"instance":"example","browser":{"run":false},"web_search":false,"telegram":false,
+             "mail":[],"calendar":[],"drive":[],"chat":[],"google_accounts":[]}
+            """
+        let current = access.dropLast() + #","remarkable":{"on":true,"paired":true,"connect_url":"https://example.test/connect"}}"#
+        let decoder = SHAFTJSON.decoder()
+        let tablet = try #require(decoder.decode(AccessResponse.self, from: Data(current.utf8)).remarkable)
+        #expect(tablet.on && tablet.paired)
+        #expect(tablet.connectUrl == "https://example.test/connect")
+        #expect(try decoder.decode(AccessResponse.self, from: Data(access.utf8)).remarkable == nil)
+
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/remarkable": .json(200, "{" + status + #","instances":{"example":true}}"#)
+            case "/app/v1/remarkable/pair": .json(200, "{" + status + #","said":"paired"}"#)
+            default: .json(200, "{" + status.replacingOccurrences(of: #""paired":true"#, with: #""paired":false"#) + "}")
+            }
+        }
+        let read = try await server.client.remarkableStatus()
+        let paired = try await server.client.pairRemarkable(code: " ABCDEFGH ")
+        let unpaired = try await server.client.unpairRemarkable()
+        #expect(read.instances == ["example": true])
+        #expect(read.connectUrl == tablet.connectUrl)
+        #expect(paired.paired && paired.said == "paired" && paired.instances == nil)
+        #expect(!unpaired.paired)
+        #expect(server.requests.map { "\($0.method) \($0.path)" } == [
+            "GET /app/v1/remarkable", "POST /app/v1/remarkable/pair", "POST /app/v1/remarkable/unpair",
+        ])
+        let pair = try #require(server.requests.dropFirst().first)
+        #expect(pair.json as? [String: String] == ["code": "abcdefgh"])
+        #expect(pair.timeout > 300)
+    }
+
     @Test func messengerRoutesDecodeAndSendOnlyTheirFields() async throws {
         let server = StubServer { request in
             switch request.path {

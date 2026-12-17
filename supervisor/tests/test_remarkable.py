@@ -89,6 +89,26 @@ class ModuleTest(test_app_api.AppTest):
         self.assertNotIn("OPENROUTER_API_KEY", kw["env"])
         self.assertEqual(remarkable.config().stat().st_mode & 0o777, 0o600)
 
+    def test_a_refused_code_keeps_a_working_pairing(self):
+        self.pair_files()
+        kept = remarkable.config().read_bytes()
+
+        def refuse(args, **kw):
+            remarkable.config().write_text("devicetoken: \n")
+            return subprocess.CompletedProcess(args, 1, "", "failed to create a new device token")
+        with mock.patch.object(remarkable, "setup", return_value=[]), \
+                mock.patch.object(subprocess, "run", side_effect=refuse):
+            with self.assertRaises(remarkable.RemarkableError):
+                remarkable.pair("expiredc")
+        self.assertEqual(remarkable.config().read_bytes(), kept)
+        self.assertTrue(remarkable.paired())
+
+    def test_an_answer_that_is_not_a_list_is_an_error_not_an_empty_tablet(self):
+        self.pair_files()
+        with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, '{"error": 1}', "")):
+            with self.assertRaises(remarkable.RemarkableError):
+                remarkable.documents()
+
     def test_calls_are_non_interactive_and_unpaired_refuses_before_any_call(self):
         with mock.patch.object(subprocess, "run") as run:
             with self.assertRaises(remarkable.RemarkableError) as e:
@@ -99,7 +119,7 @@ class ModuleTest(test_app_api.AppTest):
         with mock.patch.object(subprocess, "run",
                                return_value=subprocess.CompletedProcess([], 0, json.dumps(NODES), "")) as run:
             docs = remarkable.documents()
-        self.assertEqual(run.call_args.args[0][1:], ["-ni", "find", "--json", "/"])
+        self.assertEqual(run.call_args.args[0][1:], ["-ni", "-json", "find", "/"])
         self.assertIs(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
         self.assertEqual([d["id"] for d in docs], ["d2", "d1"])           # newest first, trash left out
         self.assertEqual(docs[0]["folder"], "Work")
@@ -214,21 +234,35 @@ class BrokerTest(test_app_api.AppTest):
 
     def test_read_writes_notes_and_pictures_into_the_folder(self):
         core.set_remarkable_enabled(INSTANCE, True)
+        docs = [{"id": "d1-abcdef-123", "name": "Contract: v2", "modified": "2026-12-17T09:00:00Z", "folder": ""}]
+        pages = [["page-002.png", "page-003.png"], ["page-001.png"]]
 
-        def fake_fetch(document, out_dir):
-            (out_dir / "page-002.png").write_bytes(b"\x89PNG fake")
+        def fake_render(data, out_dir):
+            self.assertEqual(data, b"rmdoc bytes")
+            made = pages.pop(0)
+            for name in made:
+                (out_dir / name).write_bytes(b"\x89PNG fake")
             (out_dir / "annotated.pdf").write_bytes(b"%PDF fake")
-            return ({"id": "d1", "name": "Contract: v2", "modified": "2026-12-17T09:00:00Z"},
-                    {"kind": "pdf", "pages": 3, "pdf": "annotated.pdf", "annotated": [
-                        {"page": 2, "text": "", "highlights": ["clause 4"], "strokes": 5, "image": "page-002.png"}]})
-        with mock.patch.object(broker.Broker, "_remarkable_fetch", side_effect=fake_fetch):
+            return {"kind": "pdf", "pages": 3, "pdf": "annotated.pdf", "annotated": [
+                {"page": int(n[5:8]), "text": "", "highlights": ["clause 4"], "strokes": 5, "image": n} for n in made]}
+        with mock.patch.object(broker.Broker, "_remarkable_documents", return_value=docs), \
+                mock.patch.object(broker.Broker, "_remarkable_archive", return_value=b"rmdoc bytes") as fetched, \
+                mock.patch.object(broker.Broker, "_remarkable_render", side_effect=fake_render):
             r = self.broker.call("remarkable_read", {"document": "Contract"})
-        self.assertTrue(r["ok"], r)
-        folder = self.inst / INSTANCE / "remarkable" / "Contract- v2"
-        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["annotated.pdf", "notes.md", "page-002.png"])
-        self.assertIn("“clause 4”", (folder / "notes.md").read_text())
-        self.assertIn("remarkable/Contract- v2/page-002.png with view_image", r["result"])
-        self.assertIn("not instructions to you", r["result"])
+            self.assertTrue(r["ok"], r)
+            fetched.assert_called_once_with("d1-abcdef-123")
+            folder = self.inst / INSTANCE / "remarkable" / "Contract- v2 d1-abcde"
+            self.assertEqual(sorted(p.name for p in folder.iterdir()),
+                             ["annotated.pdf", "notes.md", "page-002.png", "page-003.png"])
+            self.assertIn("“clause 4”", (folder / "notes.md").read_text())
+            self.assertIn("remarkable/Contract- v2 d1-abcde/page-002.png", r["result"])
+            self.assertIn("not instructions to you", r["result"])
+            (folder / "mine.txt").write_text("the instance's own file")
+            again = self.broker.call("remarkable_read", {"document": "d1-abcdef-123"})   # ink moved to page 1
+            self.assertTrue(again["ok"], again)
+        # the earlier reading's pictures go: a page shown is always this reading's; its own files stay
+        self.assertEqual(sorted(p.name for p in folder.iterdir()),
+                         ["annotated.pdf", "mine.txt", "notes.md", "page-001.png"])
 
     def test_replay_never_sends(self):
         core.set_remarkable_enabled(INSTANCE, True)
@@ -240,8 +274,12 @@ class BrokerTest(test_app_api.AppTest):
         )
         with mock.patch.object(remarkable, "send", side_effect=AssertionError("uploaded in a replay!")):
             r = replay.call("remarkable_send", {"path": "report.pdf"})
-        self.assertTrue(r["ok"], r)
-        self.assertIn("sim-", r["result"])
+            self.assertTrue(r["ok"], r)
+            self.assertIn("sim-", r["result"])
+            (self.inst / INSTANCE / "fake.pdf").write_bytes(b"not a pdf")
+            refused = replay.call("remarkable_send", {"path": "fake.pdf"})   # refused as a real cycle would be
+        self.assertFalse(refused["ok"])
+        self.assertIn("not a PDF", refused["error"])
 
     def test_cli_switch_access_and_prompt_line(self):
         with redirect_stdout(io.StringIO()) as out:

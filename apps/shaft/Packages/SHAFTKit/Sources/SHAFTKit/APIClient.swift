@@ -877,6 +877,20 @@ public final class APIClient: Sendable {
         try await post("/app/v1/location", json: report)
     }
 
+    public func remarkableStatus() async throws -> RemarkableStatus {
+        try await get("/app/v1/remarkable")
+    }
+
+    public func pairRemarkable(code: String) async throws -> RemarkableStatus {
+        let code = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // The server allows 300 seconds for the initial client install and pairing.
+        return try await post("/app/v1/remarkable/pair", json: ["code": code], timeout: 330)
+    }
+
+    public func unpairRemarkable() async throws -> RemarkableStatus {
+        try await post("/app/v1/remarkable/unpair", json: EmptyBody())
+    }
+
     public func location() async throws -> LocationState {
         try await get("/app/v1/location")
     }

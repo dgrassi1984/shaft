@@ -101,6 +101,23 @@ public struct SetupAutonomyResponse: Codable, Sendable, Equatable {
     public var then: String
 }
 
+public struct RemarkableAccess: Codable, Sendable, Equatable {
+    public var on: Bool
+    public var paired: Bool
+    public var connectUrl: String
+}
+
+public struct RemarkableStatus: Decodable, Sendable {
+    public var installed: Bool
+    public var paired: Bool
+    public var problem: String?
+    public var connectUrl: String
+    public var client: String
+    /// The status GET includes the instance switches. Pair and unpair return only the tablet's status.
+    public var instances: [String: Bool]?
+    public var said: String?
+}
+
 /// `GET|POST /access/<n>`: what the operator has granted an instance. Keys are said set or not, never their values.
 public struct AccessResponse: Codable, Sendable, Equatable {
     public var instance: String
@@ -136,6 +153,8 @@ public struct AccessResponse: Codable, Sendable, Equatable {
     public var eventThreadsQuiet: Bool?
     /// Whether it may see the operator's shared location, nil on older servers.
     public var location: Bool?
+    /// The instance's reMarkable grant and the tablet's pairing, nil on older servers.
+    public var remarkable: RemarkableAccess?
     /// Whether it may print files of its folder on the server Mac's printers, nil on older servers.
     public var printing: Bool?
     /// The server Mac's printers, each with whether it may print there, then any granted one no longer on the Mac;
