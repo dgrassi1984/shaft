@@ -13,6 +13,7 @@ struct MacCommands: Commands {
     @ObservedObject var menu: MacMenu
     @ObservedObject private var artifact = ArtifactMenu.shared
     @ObservedObject private var document = DocumentPrintMenu.shared
+    private var finder: FindMenu { FindMenu.shared }
 
     private var screen: ChatScreenModel? { state.currentScreen }
     private var now: MacMenu.Snapshot { menu.snapshot }
@@ -45,6 +46,19 @@ struct MacCommands: Commands {
             }
             .disabled(artifact.current?.printable != true)
             PrintTextSizePicker()
+        }
+        // Edit → Find, for the document or artifact in the key window (`FindMenu`, `PageFind`). Never off: SwiftUI
+        // left these items off after a page came while the menu was closed, so ⌘F did nothing; with no page they do
+        // nothing.
+        CommandGroup(after: .textEditing) {
+            Menu(String(localized: "Find")) {
+                Button(String(localized: "Find…")) { finder.current?.open() }
+                    .keyboardShortcut("f")
+                Button(String(localized: "Find Next")) { finder.current?.next() }
+                    .keyboardShortcut("g")
+                Button(String(localized: "Find Previous")) { finder.current?.previous() }
+                    .keyboardShortcut("g", modifiers: [.command, .shift])
+            }
         }
         CommandMenu("Chat") {
             Button("Stop the Reply") { if let chat = screen?.chat { Task { await chat.stopReply() } } }

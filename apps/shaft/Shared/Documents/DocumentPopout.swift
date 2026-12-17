@@ -48,6 +48,8 @@ struct ArtifactBrowserButton: View {
 struct DocumentPopout: View {
     let path: String
     let archived: Bool
+    /// Opens with the find bar (⌘F in the side panel).
+    var startsFind = false
     var hasQuotes: () -> Bool
     var reply: (String) -> Void
     var deleted: () -> Void
@@ -59,11 +61,12 @@ struct DocumentPopout: View {
     @State private var store: DocumentsStore
     @State private var saver = DocumentSaver()
 
-    init(path: String, docs: DocumentsStore, archived: Bool, hasQuotes: @escaping () -> Bool,
+    init(path: String, docs: DocumentsStore, archived: Bool, startsFind: Bool = false, hasQuotes: @escaping () -> Bool,
          reply: @escaping (String) -> Void, deleted: @escaping () -> Void,
          openDocument: @escaping (String) -> Void = { _ in }) {
         self.path = path
         self.archived = archived
+        self.startsFind = startsFind
         self.hasQuotes = hasQuotes
         self.reply = reply
         self.deleted = deleted
@@ -106,7 +109,7 @@ struct DocumentPopout: View {
         }, openDocument: {
             openDocument($0)
             close()
-        }), popout: true, active: active, onDelete: {
+        }), popout: true, active: active, startsFind: startsFind, onDelete: {
             deleted()
             close()
         })

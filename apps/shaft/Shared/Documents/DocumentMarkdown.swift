@@ -15,6 +15,8 @@ struct DocumentMarkdown: View {
     var reveal: DocumentReveal?
     /// The instance whose document this is: a link to another instance's web page is not opened as this one's.
     var instance: String? = nil
+    /// ⌘F in the document: the Mac searches this text (its MessageTextView).
+    var find: PageFind? = nil
     @State private var marked: (sha: String, source: String)?
     #if os(macOS)
     @State private var problem: String?
@@ -59,7 +61,7 @@ struct DocumentMarkdown: View {
                         }
                     }
                 },
-                opens: opens, reveal: reveal, path: doc.path, instance: instance))
+                opens: opens, reveal: reveal, path: doc.path, instance: instance, find: find))
             if let problem {
                 Text(problem).font(.footnote).foregroundStyle(Color.warning)
             }

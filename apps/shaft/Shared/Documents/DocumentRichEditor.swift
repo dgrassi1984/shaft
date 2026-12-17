@@ -73,6 +73,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     var onCommandLink: ((String) -> Void)?
     #endif
 
+    /// ⌘F in the page (`PageFind`).
+    let find = PageFind()
+
     fileprivate weak var webView: WKWebView?
     private var markdown: String
     private var zoom: Double
@@ -286,6 +289,7 @@ struct DocumentRichEditorView: PlatformViewRepresentable {
         configuration.userContentController.addUserScript(WKUserScript(source: Self.links, injectionTime: .atDocumentStart,
                                                                        forMainFrameOnly: true))
         configuration.websiteDataStore = .nonPersistent()
+        bridge.find.install(in: configuration)
         #if os(iOS)
         let view: WKWebView = CommentMenuWebView(frame: .zero, configuration: configuration)
         #else
@@ -304,6 +308,7 @@ struct DocumentRichEditorView: PlatformViewRepresentable {
         view.isInspectable = true
         #endif
         bridge.webView = view
+        bridge.find.webView = view
         if let page = Bundle.main.url(forResource: "editor", withExtension: "html", subdirectory: "editor") {
             view.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
         }
@@ -468,6 +473,7 @@ struct DocumentSurface: View {
             .overlay {
                 if !bridge.loaded && bridge.failure == nil { ProgressView() }
             }
+            .pageFind(bridge.find)
             .safeAreaBar(edge: .top) {
                 if bridge.loaded && !bridge.lossless && mode != .view {
                     DocumentStatus(text: String(localized: "This document has parts the editor cannot keep exactly as they are: use Edit Markdown to change it."),
@@ -621,13 +627,17 @@ struct DocumentSurface: View {
                 .help("Edit Markdown")
         case .suggest:
             Button("Discard") { finish(.view) }
-                .keyboardShortcut(.cancelAction)
+                .keyboardShortcut(escapeShortcut)
                 .disabled(!bridge.dirty)
         }
         #if os(macOS)
         confirmation
         #endif
     }
+
+    /// Esc leaves the mode, except while the find bar shows: there it closes the bar (a button's key equivalent
+    /// would take it before the bar's field).
+    private var escapeShortcut: KeyboardShortcut? { bridge.find.shown ? nil : .cancelAction }
 
     @ViewBuilder
     private var confirmation: some View {
@@ -637,7 +647,7 @@ struct DocumentSurface: View {
         case .edit:
             // Nothing to save: Done only leaves Edit, once the last change is in.
             Button("Done Editing") { mode = .view }
-                .keyboardShortcut(.cancelAction)
+                .keyboardShortcut(escapeShortcut)
                 .buttonStyle(.borderedProminent)
         case .suggest:
             Button("Send Suggestions") { sendSuggestions() }

@@ -22,3 +22,4 @@ for (const file of outputFiles) {
   await writeFile(file.path, file.text.replace(' (see https://prosemirror.net/docs/guide/#generatable)', ''));
 }
 await copyFile(new URL('./src/editor.html', import.meta.url), new URL('editor.html', out));
+await copyFile(new URL('./src/find.js', import.meta.url), new URL('doc-find.js', out));
