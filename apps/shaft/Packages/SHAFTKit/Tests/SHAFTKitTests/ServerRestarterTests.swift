@@ -99,7 +99,7 @@ struct ServerRestarterTests {
         restarter.start(localFallback: fallbackOffered ? fallback : nil)
         await restarter.finished()
         let message = "This server is too old to restart from here. On its Mac, run shaft web restart, "
-            + "or update it in Settings → Services."
+            + "or update it in Settings → Server."
         #expect(restarter.phase == .failed(message))
         #expect(await restarter.status() == nil)
     }
@@ -171,7 +171,7 @@ struct ServerRestarterTests {
         restarter.start(localFallback: { true }, force: true)
         await restarter.finished()
         #expect(restarter.phase == .failed("This server is too old to restart from here. On its Mac, run shaft web restart, "
-                                           + "or update it in Settings → Services."))
+                                           + "or update it in Settings → Server."))
     }
 
     @Test func openWorkReadsTheCountsOrSaysWhyNot() async {

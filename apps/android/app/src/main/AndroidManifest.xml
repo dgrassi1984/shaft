@@ -30,6 +30,11 @@
             </intent-filter>
         </activity>
 
+        <!-- Play services downloads the code scanner's module ahead, so "Scan the code" works on the first tap -->
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="barcode_ui" />
+
         <service
             android:name=".MeetingService"
             android:exported="false"

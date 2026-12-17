@@ -82,7 +82,7 @@ public final class ServerRestarter {
                     complete()
                 } else {
                     phase = .failed("This server is too old to restart from here. On its Mac, run shaft web restart, "
-                                    + "or update it in Settings → Services.")
+                                    + "or update it in Settings → Server.")
                 }
                 return
             }
