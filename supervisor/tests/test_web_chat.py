@@ -453,7 +453,7 @@ class RelayTest(ChatTest):
                           "ts": "2026-11-25T10:00:00" if k < 2 else "2026-11-25T09:00:00"} for k in range(n)]
         web_chat.save(chat)
         sent = [{"file": "m1", "ts": "2026-11-25T09:30:00", "from": "wisp", "to": "operator", "text": "from a cycle"}]
-        with mock.patch.object(web_chat, "message_item", lambda name, m, r, p=frozenset(): {
+        with mock.patch.object(web_chat, "message_item", lambda name, m, r, p=frozenset(), reacted=None: {
                 "key": m["file"], "type": "sent", "ts": m["ts"]}):
             whole = web_chat.build("wisp", chat, sent, whole=True)["items"]
             window = web_chat.build("wisp", chat, sent)["items"]

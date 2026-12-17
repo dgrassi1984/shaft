@@ -1,7 +1,7 @@
 {
   "instance": "wisp",
   "partial": false,
-  "version": "4b1488e8fd498ea4",
+  "version": "51048bf742d35d07",
   "live": "fe19bf40797a0031",
   "reply": {
     "started": "2026-11-03T14:07:02+01:00",
@@ -48,7 +48,8 @@
       "edits": [],
       "deleted": [],
       "comments": [],
-      "feedback": []
+      "feedback": [],
+      "reactions": []
     },
     {
       "key": "a1",
@@ -83,6 +84,7 @@
         "sent": null,
         "pending": false
       },
+      "reactions": [],
       "last": true
     },
     {
@@ -99,7 +101,8 @@
       "open": true,
       "from_cycle": false,
       "re": null,
-      "rating": null
+      "rating": null,
+      "reactions": []
     },
     {
       "key": "b20261103-140301-552019-from-operator.md",
@@ -114,7 +117,8 @@
       "cancellable": true,
       "editable": true,
       "edited": null,
-      "comments": []
+      "comments": [],
+      "reactions": []
     },
     {
       "key": "u2",
@@ -129,7 +133,8 @@
       "edits": [],
       "deleted": [],
       "comments": [],
-      "feedback": []
+      "feedback": [],
+      "reactions": []
     }
   ],
   "cards": [],

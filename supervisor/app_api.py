@@ -1201,6 +1201,22 @@ def _feedback(req: Request, n: str) -> Response:
     return _said(said, **out)
 
 
+def _react(req: Request, n: str) -> Response:
+    """The operator's emoji reaction on a message of a chat (docs/app-api.md §7.10): {cid, k} for a turn, {file} for a
+    logged message; emoji "" takes it back. Never notified, never delivered (reactions)."""
+    from . import web_chat
+    data = _body(req)
+    emoji, cid, k, file = data.get("emoji"), data.get("cid"), data.get("k"), data.get("file")
+    if not isinstance(emoji, str) or not (isinstance(file, str) and file or isinstance(cid, str) and type(k) is int):
+        raise Refusal(400, "bad_request", "Send emoji with cid and k, or with file.")
+    try:
+        held = web_chat.operator_react(n, _login(req), emoji.strip(), cid=cid or "", k=k,
+                                       file=file if isinstance(file, str) else "")
+    except ValueError as e:
+        raise Refusal(409, "refused", str(e)) from None
+    return _json(200, {"ok": True, "reactions": held})
+
+
 # -- documents and comments (§10) -------------------------------------------------------------------------------------
 def _doc_chat(req: Request, n: str) -> dict | None:
     from . import web_chat
@@ -3454,6 +3470,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/file/chat/{CID}/(?P<k>\d+)/(?P<j>\d+)", {"GET": _chat_file}),
     (r"/file/message/(?P<file>[^/]+)/(?P<j>\d+)", {"GET": _message_file}),
     (rf"/feedback/{N}", {"POST": _feedback}),
+    (rf"/chat/{N}/react", {"POST": _react}),
     (rf"/docs/{N}", {"GET": _docs}),
     (rf"/docs/{N}/doc", {"GET": _doc}),
     (rf"/docs/{N}/overwritten", {"POST": _ignore_overwritten}),

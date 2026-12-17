@@ -562,6 +562,23 @@ public struct PendingFeedback: Codable, Sendable, Equatable, Identifiable {
 
 // MARK: Items (§4.4)
 
+public struct Reaction: Codable, Hashable, Sendable {
+    public let by: String
+    public let emoji: String
+
+    public init(by: String, emoji: String) {
+        self.by = by
+        self.emoji = emoji
+    }
+
+    /// Picking the current emoji toggles it off. An empty emoji always clears it.
+    public static func applying(operatorEmoji emoji: String, to reactions: [Reaction]) -> [Reaction] {
+        let others = reactions.filter { $0.by != "operator" }
+        guard !emoji.isEmpty, !reactions.contains(Reaction(by: "operator", emoji: emoji)) else { return others }
+        return others + [Reaction(by: "operator", emoji: emoji)]
+    }
+}
+
 /// One item of the conversation, by its `type`. A type this build does not know decodes as `.unknown`, so a newer
 /// server never breaks the whole feed; the fixture tests refuse it.
 public enum FeedItem: Codable, Sendable, Equatable, Identifiable {
@@ -584,6 +601,45 @@ public enum FeedItem: Codable, Sendable, Equatable, Identifiable {
         case .ended(let item): item.key
         case .cleared(let item): item.key
         case .unknown(let key, _): key
+        }
+    }
+
+    public internal(set) var reactions: [Reaction] {
+        get {
+            switch self {
+            case .user(let item): item.reactions
+            case .assistant(let item): item.reactions
+            case .sent(let item): item.reactions
+            case .later(let item): item.reactions
+            default: []
+            }
+        }
+        set {
+            switch self {
+            case .user(var item):
+                item.reactions = newValue
+                self = .user(item)
+            case .assistant(var item):
+                item.reactions = newValue
+                self = .assistant(item)
+            case .sent(var item):
+                item.reactions = newValue
+                self = .sent(item)
+            case .later(var item):
+                item.reactions = newValue
+                self = .later(item)
+            default: break
+            }
+        }
+    }
+
+    var reactionTarget: (k: Int?, file: String?)? {
+        switch self {
+        case .user(let item): (item.k, nil)
+        case .assistant(let item): (item.k, nil)
+        case .sent(let item): item.file.flatMap { $0.isEmpty ? nil : (nil, $0) }
+        case .later(let item): item.file.isEmpty ? nil : (nil, item.file)
+        default: nil
         }
     }
 
@@ -669,6 +725,28 @@ public struct UserItem: Codable, Sendable, Equatable {
     public var deleted: [String]
     public var comments: [CommentRef]
     public var feedback: [String]
+    public var reactions: [Reaction]
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = try c.decode(String.self, forKey: .key)
+        k = try c.decode(Int.self, forKey: .k)
+        ts = try c.decode(Date.self, forKey: .ts)
+        text = try c.decode(String.self, forKey: .text)
+        mid = try c.decodeIfPresent(String.self, forKey: .mid)
+        interjected = try c.decode(Bool.self, forKey: .interjected)
+        after = try c.decodeIfPresent(Int.self, forKey: .after)
+        watchMids = try c.decodeIfPresent([String].self, forKey: .watchMids)
+        mids = try c.decodeIfPresent([String].self, forKey: .mids)
+        via = try c.decodeIfPresent(String.self, forKey: .via)
+        looking = try c.decodeIfPresent(TurnLooking.self, forKey: .looking)
+        attachments = try c.decode([Attachment].self, forKey: .attachments)
+        edits = try c.decode([String].self, forKey: .edits)
+        deleted = try c.decode([String].self, forKey: .deleted)
+        comments = try c.decode([CommentRef].self, forKey: .comments)
+        feedback = try c.decode([String].self, forKey: .feedback)
+        reactions = try c.decodeIfPresent([Reaction].self, forKey: .reactions) ?? []
+    }
 }
 
 /// The instance's answer (key `a<k>`). `content` is GFM Markdown.
@@ -694,10 +772,11 @@ public struct AssistantItem: Codable, Sendable, Equatable {
     public var last: Bool
     /// Where the reply's time went (§4.6), shown under "⏱ <whole>" (none before 0.158, nor on older answers).
     public var timing: ReplyTiming?
+    public var reactions: [Reaction]
 
     private enum CodingKeys: String, CodingKey {
         case key, k, ts, content, activity, incomplete, failure, docs, artifacts, attachments, answered, opened, rating,
-             last, watchMids, timing, delivery
+             last, watchMids, timing, delivery, reactions
     }
 
     public init(from decoder: any Decoder) throws {
@@ -719,6 +798,7 @@ public struct AssistantItem: Codable, Sendable, Equatable {
         rating = try c.decodeIfPresent(Rating.self, forKey: .rating)
         last = try c.decode(Bool.self, forKey: .last)
         timing = try? c.decodeIfPresent(ReplyTiming.self, forKey: .timing)
+        reactions = try c.decodeIfPresent([Reaction].self, forKey: .reactions) ?? []
     }
 }
 
@@ -755,9 +835,10 @@ public struct SentItem: Codable, Sendable, Equatable {
     public var choices: Choices?
     public var answer: ChoiceAnswer?
     public var open: Bool
+    public var reactions: [Reaction]
 
     private enum CodingKeys: String, CodingKey {
-        case key, file, ts, kind, fromCycle, re, read, text, attachments, rating, choices, answer, open
+        case key, file, ts, kind, fromCycle, re, read, text, attachments, rating, choices, answer, open, reactions
     }
 
     /// Older servers omit thread links and structured questions. Missing `open` means false.
@@ -776,6 +857,7 @@ public struct SentItem: Codable, Sendable, Equatable {
         choices = try container.decodeIfPresent(Choices.self, forKey: .choices)
         answer = try container.decodeIfPresent(ChoiceAnswer.self, forKey: .answer)
         open = try container.decodeIfPresent(Bool.self, forKey: .open) ?? false
+        reactions = try container.decodeIfPresent([Reaction].self, forKey: .reactions) ?? []
     }
 }
 
@@ -799,6 +881,24 @@ public struct LaterItem: Codable, Sendable, Equatable {
     public var read: Bool
     public var attachments: [Attachment]
     public var comments: [CommentRef]
+    public var reactions: [Reaction]
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = try c.decode(String.self, forKey: .key)
+        file = try c.decode(String.self, forKey: .file)
+        ts = try c.decode(Date.self, forKey: .ts)
+        text = try c.decode(String.self, forKey: .text)
+        mid = try c.decodeIfPresent(String.self, forKey: .mid)
+        cancellable = try c.decodeIfPresent(Bool.self, forKey: .cancellable)
+        cancelled = try c.decodeIfPresent(Date.self, forKey: .cancelled)
+        editable = try c.decodeIfPresent(Bool.self, forKey: .editable)
+        edited = try c.decodeIfPresent(Date.self, forKey: .edited)
+        read = try c.decode(Bool.self, forKey: .read)
+        attachments = try c.decode([Attachment].self, forKey: .attachments)
+        comments = try c.decode([CommentRef].self, forKey: .comments)
+        reactions = try c.decodeIfPresent([Reaction].self, forKey: .reactions) ?? []
+    }
 }
 
 /// The chat ended (key `ended`).

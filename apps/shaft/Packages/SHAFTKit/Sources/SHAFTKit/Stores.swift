@@ -796,7 +796,20 @@ public final class ChatStore {
     /// The conversation: the current chat, an open thread, the From feed, or an earlier chat (read-only).
     public let ref: ChatRef
     /// The feed on screen: always full (a partial answer is laid over it).
-    public private(set) var feed: Feed?
+    public var feed: Feed? {
+        guard !pendingReactions.isEmpty, var feed = polledFeed, let content = feed.content else { return polledFeed }
+        for (index, item) in content.items.enumerated() {
+            if let pending = pendingReactions[item.key], pending.chatID == content.chat?.id, item.reactionTarget != nil {
+                var reactions = item.reactions.filter { $0.by != "operator" }
+                if let operatorReaction = pending.operatorReaction { reactions.append(operatorReaction) }
+                feed.content?.items[index].reactions = reactions
+            }
+        }
+        return feed
+    }
+
+    private var polledFeed: Feed?
+    private var pendingReactions: [String: (chatID: String?, operatorReaction: Reaction?)] = [:]
     public private(set) var connection: Connection = .idle
     /// Every turn instead of the last 80 (§4.1): set by `showEarlier()`.
     public private(set) var showingAll = false
@@ -925,12 +938,12 @@ public final class ChatStore {
         pollTask = Task { [weak self] in
             do {
                 for try await event in poll {
-                    guard let self else { return }
+                    guard !Task.isCancelled, let self else { return }
                     self.apply(event)
                 }
             } catch {
                 guard let error = APIError.from(error) else { return }
-                self?.halt(error)
+                if !Task.isCancelled { self?.halt(error) }
             }
         }
     }
@@ -955,8 +968,8 @@ public final class ChatStore {
     func apply(_ event: FeedEvent) {
         switch event {
         case .feed(let feed):
-            let moved = self.feed != nil && self.feed?.version != feed.version
-            self.feed = feed
+            let moved = polledFeed != nil && polledFeed?.version != feed.version
+            polledFeed = feed
             // The poll can deliver a snapshot taken before the POST completed.
             if let cards = feed.content?.cards, !confirmedCards.isEmpty {
                 confirmedCards = confirmedCards.filter { id, confirmed in
@@ -1168,6 +1181,41 @@ public final class ChatStore {
     public func removeQuote(at index: Int) {
         guard draft.quotes.indices.contains(index) else { return }
         draft.quotes.remove(at: index)
+    }
+
+    public func canReact(to item: FeedItem) -> Bool {
+        guard !isEarlier, let content = polledFeed?.content, !content.archived,
+              let target = item.reactionTarget else { return false }
+        return target.file != nil || content.chat?.id != nil
+    }
+
+    public func react(_ item: FeedItem, emoji: String) async {
+        guard let client, pendingReactions[item.key] == nil,
+              let current = polledFeed?.content?.items.first(where: { $0.key == item.key }),
+              canReact(to: current), let target = current.reactionTarget else { return }
+        let chatID = polledFeed?.content?.chat?.id
+        let updated = Reaction.applying(operatorEmoji: emoji, to: current.reactions)
+        let operatorReaction = updated.first(where: { $0.by == "operator" })
+        pendingReactions[item.key] = (chatID, operatorReaction)
+        defer { pendingReactions[item.key] = nil }
+        do {
+            let reactions = try await client.react(instance: instance, cid: target.k == nil ? nil : chatID,
+                                                   k: target.k, file: target.file, emoji: operatorReaction?.emoji ?? "")
+            if polledFeed?.content?.chat?.id == chatID,
+               let index = polledFeed?.content?.items.firstIndex(where: { $0.key == item.key }) {
+                polledFeed?.content?.items[index].reactions = reactions
+            }
+            actionError = nil
+            // A poll that started before the POST may still hold the old reactions.
+            if isPolling {
+                stop()
+                start()
+            }
+        } catch {
+            guard let error = APIError.from(error) else { return }
+            actionError = error
+            owner?.report(error)
+        }
     }
 
     // MARK: Feedback (§9)

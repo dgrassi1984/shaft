@@ -703,6 +703,25 @@ private final class DemoState: @unchecked Sendable {
             case ("POST", "chat"):
                 guard feeds[cid]?["instance"] as? String == name else { return .unavailable }
                 switch action {
+                case "react":
+                    // The operator's reaction (§7.10): a turn of this feed by k, or a message by its file in any feed.
+                    guard let emoji = json["emoji"] as? String else { return .unavailable }
+                    let file = json["file"] as? String, k = json["k"] as? Int
+                    let targets = file == nil ? [cid] : feeds.keys.filter { feeds[$0]?["instance"] as? String == name }
+                    for target in targets {
+                        guard var items = feeds[target]?["items"] as? [[String: Any]],
+                              let index = items.firstIndex(where: { file != nil ? $0["file"] as? String == file
+                                                                               : $0["k"] as? Int == k && $0["type"] as? String != "retried" })
+                        else { continue }
+                        var reactions = (items[index]["reactions"] as? [[String: String]] ?? []).filter { $0["by"] != "operator" }
+                        if !emoji.isEmpty { reactions.insert(["by": "operator", "emoji": emoji], at: 0) }
+                        items[index]["reactions"] = reactions
+                        feeds[target]?["items"] = items
+                        revision += 1
+                        feeds[target]?["version"] = String(revision)
+                        return .json(["ok": true, "reactions": reactions])
+                    }
+                    return .error(409, code: "refused", message: "That message is not in this instance's chat.")
                 case "card":
                     guard let id = json["id"] as? String, let op = json["op"] as? String,
                           var cards = feeds[cid]?["cards"] as? [[String: Any]],
