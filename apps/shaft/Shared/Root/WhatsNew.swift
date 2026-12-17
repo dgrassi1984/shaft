@@ -18,11 +18,15 @@ struct WhatsNewFooter: View {
         VStack(spacing: 0) {
             Divider().overlay(Color.hairline)
             Button(action: open) {
-                Label("What's new", systemImage: "sparkles")
+                label
                     .font(.callout)
                     .foregroundStyle(Color.textSecondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    #if os(iOS)
+                    .padding(.horizontal, SidebarMetrics.contentLeading)
+                    #else
                     .padding(.horizontal, Design.Space.s16)
+                    #endif
                     .padding(.vertical, Self.vertical)
                     .contentShape(Rectangle())
             }
@@ -30,6 +34,19 @@ struct WhatsNewFooter: View {
             .accessibilityHint("Opens the release notes")
         }
         .background(Color.elevated)
+    }
+
+    /// On iOS its mark in the rows' state column and its words in their name column, as the rows above it.
+    @ViewBuilder private var label: some View {
+        #if os(iOS)
+        HStack(spacing: SidebarMetrics.stateGap) {
+            Image(systemName: "sparkles").frame(width: SidebarMetrics.state).accessibilityHidden(true)
+            Text("What's new")
+        }
+        .accessibilityElement(children: .combine)
+        #else
+        Label("What's new", systemImage: "sparkles")
+        #endif
     }
 }
 

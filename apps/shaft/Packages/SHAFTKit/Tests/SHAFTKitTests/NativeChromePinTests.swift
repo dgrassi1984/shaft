@@ -132,6 +132,25 @@ struct NativeChromePinTests {
         #expect(row[..<rowEnd.lowerBound].contains(".listRowInsets(SidebarMetrics.threadInsets)"))
     }
 
+    /// Bug (iPad, 2026-12-17): the heartbeat footer's rings sat 16 pt left of the rows' marks (the list's own margin
+    /// went uncounted), the dots and the thread-count badge pushed times and pinned rows' instance names out of their
+    /// column, a group header's chevron sat right of its instance's, the chat composer's keyboard lifted the footer over
+    /// the rows, and the translucent thread rail darkened at every row joint.
+    @Test func theIPadSidebarKeepsItsColumns() throws {
+        let source = try shared("Shared/Root/SessionViews.swift")
+        #expect(source.contains(".contentMargins(.horizontal, SidebarMetrics.listMargin, for: .scrollContent)"))
+        #expect(source.contains("static let contentLeading: CGFloat = listMargin + rowInsets.leading"))
+        #expect(source.components(separatedBy: "UnreadDotSlot(unread:").count - 1 == 3)
+        #expect(source.contains(".ignoresSafeArea(.keyboard, edges: searchFocused ? [] : .bottom)"))
+        #expect(source.contains(".frame(width: SidebarMetrics.chevron)\n                #endif"))
+        #expect(source.contains("Color.elevated.mix(with: Color.textTertiary, by: 0.5)"))
+        let footer = try shared("Shared/Root/HeartbeatFooter.swift")
+        #expect(footer.contains(".padding(.horizontal, SidebarMetrics.listMargin + SidebarMetrics.fillInset)"))
+        #expect(footer.contains(".frame(width: SidebarMetrics.state)"))
+        let whatsNew = try shared("Shared/Root/WhatsNew.swift")
+        #expect(whatsNew.contains(".padding(.horizontal, SidebarMetrics.contentLeading)"))
+    }
+
     @Test func theSidePanelUsesASystemSegmentedControl() throws {
         #expect(try shared("Shared/Cycles/SidePanel.swift").contains(".pickerStyle(.segmented)"))
     }

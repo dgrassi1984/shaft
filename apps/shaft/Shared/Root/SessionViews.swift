@@ -241,7 +241,7 @@ private struct InstanceStateMark: View {
     }
 }
 
-private enum SidebarMetrics {
+enum SidebarMetrics {
     static let stateGap: CGFloat = 6
     static let nameIndent: CGFloat = state + stateGap
     #if os(macOS)
@@ -265,9 +265,17 @@ private enum SidebarMetrics {
     /// An iOS sidebar list keeps 8 pt between rows whatever the insets: a thread's rail reaches half of it each way.
     static let railBleed: CGFloat = 4
     static let pinTrailing: CGFloat = 8
+    /// The list's own margin around its cells, set on it (InstancesList) rather than left to the system, so the footer
+    /// under the list (HeartbeatFooter, WhatsNewFooter) lines its marks and names up with the rows' columns. iOS 26
+    /// kept 16 pt there, which the footer did not count: its rings sat 16 pt left of every other mark (2026-12-17).
+    static let listMargin: CGFloat = 16
+    /// Where a row's content starts: the state column's leading edge, in the sidebar's coordinates.
+    static let contentLeading: CGFloat = listMargin + rowInsets.leading
+    /// A row's selection fill is inset this much inside its cell (rowFill).
+    static let fillInset: CGFloat = 8
     #endif
     static let threadInsets = EdgeInsets(top: 0, leading: rowInsets.leading, bottom: 0, trailing: rowInsets.trailing)
-    /// A thread's time sits at the row's end on every platform. Reserving the instance buttons cost the title
+    /// A thread's time sits at the row's end on every platform (on iOS before its unread dot's slot). Reserving the instance buttons cost the title
     /// 34 pt on Mac and once left four letters on iPad (2026-11-15).
     static let threadTrailing: CGFloat = 8
 }
@@ -293,17 +301,25 @@ struct InstanceRowView: View {
                     .layoutPriority(1)
                 Spacer(minLength: 4)
                 #if os(iOS)
+                // The badge before the time and the dot in a slot of its own after it: every instance's time in one
+                // column, wherever a dot or a badge shows (2026-12-17).
+                if collapsed, let count = row.unreadThreads, count > 0 {
+                    Text("\(count)").font(.caption).padding(.horizontal, 6)
+                        .background(Color.rowSelected, in: Capsule())
+                }
                 if let last = main?.last ?? row.last {
                     // Never squeezed: the title's layout priority would wrap it one character per line.
                     Text(SidebarStamp.text(last)).font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
                         .fixedSize()
                 }
-                #endif
+                UnreadDotSlot(unread: unread)
+                #else
                 if unread { Circle().fill(Color.brand).frame(width: 6, height: 6) }
                 if collapsed, let count = row.unreadThreads, count > 0 {
                     Text("\(count)").font(.caption).padding(.horizontal, 6)
                         .background(Color.rowSelected, in: Capsule())
                 }
+                #endif
                 #if os(macOS)
                 if let last = main?.last ?? row.last {
                     Text(SidebarStamp.text(last)).font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
@@ -476,6 +492,8 @@ struct InstancesList: View {
     /// What's new (the server's release notes) is open in its sheet.
     @State private var whatsNew = false
     @FocusState private var composeFocus: String?
+    /// The sidebar's own search field holds the keyboard: only then does the list make room for it.
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         List(selection: $selection) {
@@ -488,6 +506,7 @@ struct InstancesList: View {
         .tint(Color.brand)
         #if os(iOS)
         .searchable(text: $query, prompt: "Search threads")
+        .searchFocused($searchFocused)
         #else
         .searchable(text: $query, placement: .sidebar, prompt: "Search threads")
         #endif
@@ -508,6 +527,7 @@ struct InstancesList: View {
         }
         #if os(iOS)
         .scrollContentBackground(.hidden)
+        .contentMargins(.horizontal, SidebarMetrics.listMargin, for: .scrollContent)
         .listSectionSpacing(0)
         .environment(\.defaultMinListRowHeight, 44)
         .background(Color.elevated)
@@ -526,6 +546,12 @@ struct InstancesList: View {
                 WhatsNewFooter { whatsNew = true }
             }
         }
+        #if os(iOS)
+        // The keyboard of the chat's composer (or a hardware keyboard's bar) lifted the footer over the rows, which
+        // showed under it (iPad, 2026-12-17). Only the sidebar's own search field, focused, makes room for it: by focus,
+        // not by the query, so the list does not jump at the first letter typed.
+        .ignoresSafeArea(.keyboard, edges: searchFocused ? [] : .bottom)
+        #endif
         .sheet(isPresented: $whatsNew) {
             WhatsNewSheet(store: store)
                 #if os(macOS)
@@ -1111,9 +1137,15 @@ struct PinnedRowView: View {
             Text(pin.title).font(.subheadline).fontWeight(changed ? .bold : .medium).lineLimit(1)
                 .layoutPriority(1)
             Spacer(minLength: 4)
+            #if os(iOS)
+            Text(pin.instance).font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
+                .lineLimit(1)
+            UnreadDotSlot(unread: changed)          // as a thread's: the instance names in one column, dot or not
+            #else
             if changed { Circle().fill(Color.brand).frame(width: 6, height: 6) }
             Text(pin.instance).font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
                 .lineLimit(1)
+            #endif
         }
         .foregroundStyle(Color.textPrimary)
         .padding(.trailing, SidebarMetrics.pinTrailing)
@@ -1127,6 +1159,14 @@ struct PinnedRowView: View {
         .accessibilityLabel(changed ? "\(pin.title), \(kind) of \(pin.instance), changed since you looked"
                                     : "\(pin.title), \(kind) of \(pin.instance)")
         .accessibilityAddTraits(.isButton)
+    }
+}
+
+/// An unread (or changed) dot in a slot that stays when there is none, so what sits before it keeps its column.
+struct UnreadDotSlot: View {
+    let unread: Bool
+    var body: some View {
+        Circle().fill(unread ? Color.brand : Color.clear).frame(width: 6, height: 6).accessibilityHidden(true)
     }
 }
 
@@ -1167,7 +1207,7 @@ struct ThreadRowView: View {
                     .fixedSize()
             }
             #if os(iOS)
-            if thread.unread { Circle().fill(Color.brand).frame(width: 6, height: 6) }
+            UnreadDotSlot(unread: thread.unread)    // kept when read: the times in one column (2026-12-17)
             #endif
         }
         .foregroundStyle(Color.textPrimary)
@@ -1212,8 +1252,14 @@ struct ThreadGroupHeaderView: View {
                 .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(Color.textTertiary)
                 .rotationEffect(.degrees(folded ? 0 : 90))
+                #if os(iOS)
+                // Centred where the instance's own chevron is, in a slot as wide: it sat 15 pt right of it (2026-12-17).
+                .frame(width: SidebarMetrics.chevron)
+                #endif
         }
+        #if os(macOS)
         .padding(.trailing, SidebarMetrics.threadTrailing)
+        #endif
         #if os(macOS)
         .frame(minHeight: 22)
         #else
@@ -1278,9 +1324,17 @@ private struct ThreadRail: View {
         }
     }
 
+    /// Opaque on iOS: consecutive rows' rails overlap by their bleed, and a translucent grey darkened each joint into a
+    /// dash (iPad, 2026-12-17). Half the tertiary grey over the sidebar's own fill looks as it did.
+    #if os(iOS)
+    private static let grey = Color.elevated.mix(with: Color.textTertiary, by: 0.5)
+    #else
+    private static let grey = Color.textTertiary.opacity(0.5)      // over the Mac sidebar's material
+    #endif
+
     private var segment: some View {
         Capsule()
-            .fill(selected ? Color.brand : Color.textTertiary.opacity(0.5))
+            .fill(selected ? Color.brand : Self.grey)
             .frame(width: selected ? 2 : 1.5)
     }
 }
