@@ -134,7 +134,9 @@ def _draw(page, strokes) -> None:
         color, alpha = _color(line)
         highlighter = int(line.tool) in HIGHLIGHTERS
         widths = [p.width for p in line.points if p.width]
-        width = (sum(widths) / len(widths) / 4 if widths else 2) * UNIT_PT * fit * float(line.thickness_scale or 1)
+        # a point's width already carries the pen's size (thickness_scale): measured on a real rM2, fineliner
+        # 2.0 → 16, 2.75 → 22; a fifth of it, in screen units, draws the line as thin as the tablet shows it
+        width = (sum(widths) / len(widths) / 5 if widths else 2) * UNIT_PT * fit
         if highlighter:
             width, alpha = max(width, 10 * fit), min(alpha, 0.35)
         shape = page.new_shape()
