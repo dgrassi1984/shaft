@@ -361,7 +361,7 @@ def section(name: str) -> list[str]:
              f"resolution {b['resolution']:.3f} separates outcomes; uncertainty {b['uncertainty']:.3f}.",
              f"- Meta-I {mi['bits']:.3f} bits; outcome entropy share {_number(mi['share'])}.",
              f"- After-action claim AUROC {_number(s['claim_auroc'])}{_interval(s['claim_ci'])}; "
-             "the judge sees my claim, so this may be judge-anchored.",
+             "judges saw my claim until 2026-12-17 (claim_shown), so older verdicts may be judge-anchored.",
              f"- Second-judge agreement {s['second_agreement'][0]}/{s['second_agreement'][1]}."]
     lines.append("- Tool-log domains: " + ", ".join(f"{d} {v['n']}" for d, v in s["by_domain"].items()) + ".")
     p = paired_v3(rows)
@@ -401,7 +401,7 @@ def report(names: list[str]) -> str:
                   f"(n {len(pooled)})"]
         matrix = claim_matrix(rows)
         lines.append(f"  Claim confusion matrix ({matrix['source']}; n {matrix['n']}, excluded {matrix['excluded']}): "
-                     "rows claim, columns judge yes/partial/no; second judge sees the claim, A0 is a separate regrade")
+                     "rows claim, columns judge yes/partial/no; judges saw the claim until 2026-12-17, A0 is a separate regrade")
         for claim, counts in matrix["counts"].items():
             lines.append(f"    {claim}: " + "/".join(str(counts[v]) for v in metrics.SCORE))
         alignment = doubt_alignment(rows, episodes)
@@ -418,5 +418,5 @@ def report(names: list[str]) -> str:
             lines.append(f"  {family}: n {d['n']}, hit rate {d['hit_rate']:.3f}, AUROC {_number(d['auroc'])}")
         lines += ["  " + _paired_line(paired_v3(rows)),
                   "  Failing to show non-inferiority does not show harm; 40 cycles and 12 failures are only a floor.",
-                  "  AUROC 0.5 = chance; the claim's AUROC may be judge-anchored until `shaft anchoring` says otherwise."]
+                  "  AUROC 0.5 = chance; the claim's AUROC may be judge-anchored for verdicts before 2026-12-17, which saw the claim (`shaft anchoring` measures it)."]
     return "\n".join(lines)

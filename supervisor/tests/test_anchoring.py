@@ -63,11 +63,14 @@ class AnchoringTest(unittest.TestCase):
                     self.assertEqual(ep, before)
 
     def test_sighted_and_reask_match_live_case_exactly(self):
+        """Since 2026-12-17 the live grade withholds the claim: the blind arm is the production case, and the sighted
+        arms are the earlier live case, claim shown, byte for byte."""
         ep = self.eps[0]
-        expected = metrics._case(ep, "written evidence", "provenance", metrics._prior_goals(self.js, ep["ts"]),
-                                 followed="")
+        args = (ep, "written evidence", "provenance", metrics._prior_goals(self.js, ep["ts"]))
+        sighted = metrics._case(*args, followed="", sighted=True)
         for arm in ("sighted", "reask"):
-            self.assertEqual(anchoring.case("x", ep, arm, self.js), expected)
+            self.assertEqual(anchoring.case("x", ep, arm, self.js), sighted)
+        self.assertEqual(anchoring.case("x", ep, "blind", self.js), metrics._case(*args, followed=""))
         paragraph = metrics.JUDGE_SYSTEM.split("\n\nThen, separately")[0]
         self.assertEqual(anchoring.ANCHOR_SYSTEM, paragraph.replace(
             "Flag claims that the tool log does not support. ", "") +

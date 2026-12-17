@@ -517,7 +517,8 @@ class JudgesBlindToTheBaseRateTest(unittest.TestCase):
                    {"ts": "t", "intent": None, "finish": None, "ended_by": "steps", "steps": 3, "tools": []},
                    {"tools": [{"tool": "read_file", "args": "{}", "result": "x" * metrics.LEGACY_LOG_CAP}]}):
             for extra in (("", "", ""), ("files", "provenance", "prior")):
-                self.assertEqual(metrics._case(ep, *extra), case_before_f1(ep, *extra))
+                # sighted: the base-rate blinding is what is pinned here; the claim is withheld since 2026-12-17
+                self.assertEqual(metrics._case(ep, *extra, sighted=True), case_before_f1(ep, *extra))
 
 
 class ConfidenceShownTest(unittest.TestCase):

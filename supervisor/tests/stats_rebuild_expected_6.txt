@@ -55,6 +55,8 @@ Open projects: 1
 - My own claim matched the judge: 3/6
 - Criteria the judge found vague or unverifiable: 0/6
 
+Attention schema: no cycle declared one in the window
+
 ## Where my facts come from
 
 Sources: log 6.

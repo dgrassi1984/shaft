@@ -24,6 +24,9 @@ def _at(value) -> datetime | None:
     return at.astimezone().replace(tzinfo=None) if at.tzinfo else at
 
 
+KINDS = ("mistake", "revision")   # the template's corrections.KINDS
+
+
 def _fold(text: str) -> dict[str, dict]:
     items = {}
     for line in jsonl_lines(text):
@@ -38,10 +41,14 @@ def _fold(text: str) -> dict[str, dict]:
                     or _at(rec["when"]) is None):
                 continue
             previous = rec.get("reopens")
+            kind = rec.get("kind", "mistake")   # rows before kinds are mistakes
+            if kind not in KINDS:   # as the template reads it: a row it cannot close raises nothing here
+                continue
             if previous is not None and (not isinstance(previous, str) or previous not in items
+                    or items[previous]["kind"] != kind
                     or not timedelta(0) <= _at(rec["when"]) - _at(items[previous]["when"]) <= timedelta(days=7)):
                 continue
-            items[cid] = {"id": cid, **{k: rec[k] for k in FIELDS}, "reopens": previous,
+            items[cid] = {"id": cid, **{k: rec[k] for k in FIELDS}, "reopens": previous, "kind": kind,
                           "status": "open", "closed_by": None, "evidence": None, "what_failed": None}
         elif rec.get("event") == "closed":
             evidence = rec.get("evidence")
@@ -60,7 +67,8 @@ def alerts(name: str, cycles: int, now: datetime) -> list[dict]:
         return []
     try:
         items = _fold(core.safe_read(core.INSTANCES / name, FILE, ""))
-        opened = [it for it in items.values() if it["status"] == "open"]
+        # a revision asked on a draft is not something the instance did wrong: it raises no alert
+        opened = [it for it in items.values() if it["status"] == "open" and it["kind"] == "mistake"]
         if not opened:
             return []
         ends = [at for ep in metrics.live_episodes(name) if (at := _at(ep.get("ts"))) is not None

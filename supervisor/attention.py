@@ -19,9 +19,11 @@ import functools
 import json
 import posixpath
 import re
+from datetime import datetime, timedelta
 from urllib.parse import urlsplit
 
 from . import metrics
+from .core import config_values, safe_read
 
 CONTROLS = ("declare_intent", "confirm_confidence", "settle_commitment", "finish_cycle")
 MEMORY_TOOLS = ("search_memory", "search_corrections", "remember", "rewrite_facts", "write_digest",
@@ -223,9 +225,18 @@ def score(ep: dict) -> dict | None:
 
 def section(name: str) -> list[str]:
     """stats.md: how well where I said I would look matched where I looked."""
-    scored = [s for s in (score(ep) for ep in metrics.live_episodes(name)) if s]
+    declarations = [(when, ep) for ep in metrics.live_episodes(name)
+                    if (when := metrics._ts(ep.get("ts") or ""))
+                    and isinstance(sources := (ep.get("intent") or {}).get("attention"), list) and sources]
+    cfg = config_values(safe_read(metrics.INSTANCES / name, "config.env", "", errors="replace"))
+    if cfg.get("ATTENTION_SCHEMA") == "off":
+        last = max((when for when, _ in declarations), default=None)
+        return [f"Attention schema: off; last declared on {last:%Y-%m-%d}" if last
+                else "Attention schema: off (no cycle declared one)"]
+    cutoff = datetime.now() - timedelta(days=metrics.TREND_DAYS)
+    scored = [score(ep) for when, ep in declarations if when >= cutoff]
     if not scored:
-        return []
+        return ["Attention schema: no cycle declared one in the window"]
     shares = [s["share"] for s in scored if s["share"] is not None]
     named = sum(len(s["declared"]) for s in scored)
     untouched = sum(len(s["untouched"]) for s in scored)

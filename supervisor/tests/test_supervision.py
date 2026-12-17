@@ -622,21 +622,43 @@ class ProbationTest(unittest.TestCase):
         self.assertIn("unable to write new index file", entry["restore_failed"])
         self.assertEqual((self.root / "shaft" / "prompts.py").read_text(), "GOOD = False\n")   # put back
 
-    def test_a_failed_restore_keeps_the_entry(self):
-        # Bug 2026-10-13: after the failed revert the entry was dropped from probation, silently.
+    def test_a_failed_change_rewritten_later_is_resolved_not_retried_forever(self):
+        """Review 2026-12-17: a failed change whose files were changed again stayed on probation with restore_failed,
+        retried at every check (four entries from 2026-10-21 on, never resolved). Now it is resolved: nothing is
+        restored, the instance is told, the history says so, and the entry leaves probation."""
         self.start()
         self.later_cycles(["no"] * metrics.PROBATION_CYCLES)
         self.write("plugins/weather/main.py", "def run(**a): return 'rainy'\n")   # changed again later
         self.commit("p: live later change")
-        journal = (self.root / "memory" / "journal.md").read_text()
-        self.check()
-        [entry] = self.open_entries()
-        self.assertEqual(entry["commit"], self.change)
-        self.assertIn("changed again", entry["restore_failed"])
+        with mock.patch.object(metrics, "log"):
+            self.check()
+        self.assertEqual(self.open_entries(), [], "a failed change whose files moved stays on probation forever")
         self.assertEqual((self.root / "plugins" / "weather" / "main.py").read_text(), "def run(**a): return 'rainy'\n")
-        self.assertEqual((self.root / "memory" / "journal.md").read_text(), journal)
-        self.check()   # retried, still kept
-        self.assertEqual(len(self.open_entries()), 1)
+        note = (self.root / "memory" / "journal.md").read_text().split("failed probation, not undone")[1]
+        self.assertIn(self.change[:8], note)
+        self.assertIn("plugins/weather/main.py", note)
+        rows = [json.loads(l) for l in (self.sup / "probation" / "p.jsonl").read_text().splitlines()]
+        self.assertEqual(rows[-1]["outcome"], "failed, superseded")
+
+    def test_a_later_change_on_probation_stays_open_and_is_named(self):
+        """Resolving the failed change leaves a later change to the same file on its own probation (an inherited
+        baseline was tried and dropped in review: it fabricated the baseline's spread and its revert restored the
+        failed change), and the note says it is still being judged."""
+        self.start()
+        self.later_cycles(["no"] * metrics.PROBATION_CYCLES)
+        self.write("plugins/weather/main.py", "def run(**a): return 'rainy'\n")
+        self.commit("p: live later change")
+        later = self.git(self.root, "rev-parse", "HEAD").strip()
+        with self.patched(), mock.patch.object(metrics, "judgments", return_value=list(self.judged)):
+            metrics.start_probation("p", later, ["plugins/weather/main.py"])
+        with mock.patch.object(metrics, "log"):
+            self.check()
+        [entry] = self.open_entries()
+        self.assertEqual(entry["commit"], later)
+        self.assertNotIn("inherited", entry)
+        note = (self.root / "memory" / "journal.md").read_text().split("failed probation, not undone")[1]
+        self.assertIn("1 later change(s) to them are still on probation", note)
+        self.assertEqual((self.root / "plugins" / "weather" / "main.py").read_text(), "def run(**a): return 'rainy'\n")
 
     def test_a_restore_whose_tests_fail_is_put_back_and_kept(self):
         self.start()

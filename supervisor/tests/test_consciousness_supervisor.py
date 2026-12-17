@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import sys
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -181,14 +182,15 @@ class AttentionMissedTouchesTest(unittest.TestCase):
 
 
     def test_section(self):
-        e = ep("2026-10-26T10:00:00", [call("read_file", {"path": "notes/a.md"}), call("web_search", {"query": "q"})],
+        e = ep(datetime.now().isoformat(), [call("read_file", {"path": "notes/a.md"}), call("web_search", {"query": "q"})],
                intent={"goal": "g", "attention": [{"source": "notes"}, {"source": "record"}]})
-        with mock.patch.object(metrics, "live_episodes", return_value=[e]):
+        with mock.patch.object(metrics, "live_episodes", return_value=[e]), \
+                mock.patch.object(attention, "safe_read", return_value=""):
             lines = attention.section("x")
-        self.assertIn("calls on a source I named: 50% on average", lines[2])
-        self.assertIn("Named sources I never touched: 1 of 2", lines[3])
-        with mock.patch.object(metrics, "live_episodes", return_value=[ep("t", [])]):
-            self.assertEqual(attention.section("x"), [])
+            self.assertIn("calls on a source I named: 50% on average", lines[2])
+            self.assertIn("Named sources I never touched: 1 of 2", lines[3])
+            e["ts"] = (datetime.now() - timedelta(days=metrics.TREND_DAYS + 1)).isoformat()
+            self.assertEqual(attention.section("x"), ["Attention schema: no cycle declared one in the window"])
 
 
 class TargetsTest(unittest.TestCase):

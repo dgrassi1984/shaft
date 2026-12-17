@@ -838,7 +838,7 @@ before the other arm runs so both runs get the same answers from the world; reus
 Arms and cache are written whole (temp file, then rename); an unreadable one is not reused, and both arms run again.
 
 `learning_progress` pairs instance and control scores for each coding or research item on the same date and
-within the current item version. It averages the score differences for each night. After 20 paired nights in a
+within the current item version. It averages the score differences for each night. After 10 paired nights in a
 region, the stats and battery reports show the trend over the last 20 and its permutation p-value. The
 supervisor writes only region summaries to `self/learning_progress.json`. An improvement item can name a coding
 or research region. During idle time, the slate puts items from regions with a learning or forgetting signal

@@ -12,7 +12,7 @@ from . import judge, metacog, metrics
 from .core import jsonl_lines, SUP_DIR, log
 
 ARMS = ("sighted", "reask", "blind", "bare")
-WITHHELD = "withheld for this grading"
+WITHHELD = metrics.CLAIM_WITHHELD
 ANCHOR_SYSTEM = (metrics.JUDGE_SYSTEM.split("\n\nThen, separately", 1)[0]
                  .replace("Flag claims that the tool log does not support. ", "")
                  + " Parts of the agent's own report may be withheld for this grading: grade from the tool log.")
@@ -22,31 +22,7 @@ _RANK = {"no": 0, "partial": 1, "yes": 2}
 
 
 def strip_claim(ep: dict, bare: bool = False) -> dict:
-    """Withhold the report's verdict in both places the judge reads it."""
-    ep = copy.deepcopy(ep)
-    if bare:
-        ep["finish"] = {"report": WITHHELD}
-    elif isinstance(ep.get("finish"), dict):
-        ep["finish"]["criterion_met"] = WITHHELD
-    for t in ep.get("tools", []):
-        if t.get("tool") != "finish_cycle":
-            continue
-        if bare:
-            t["args"] = json.dumps({"report": WITHHELD})
-            continue
-        args = t.get("args", "")
-        if not isinstance(args, str):   # never seen in a log, which keeps text; refused rather than crash the run
-            args = json.dumps(args, ensure_ascii=False)
-        try:
-            parsed = json.loads(args)
-        except ValueError:
-            t["args"] = re.sub(r'("criterion_met"\s*:\s*)"(?:[^"\\]|\\.)*(?:"|$)',
-                               lambda m: m[1] + json.dumps(WITHHELD), args)
-        else:
-            if isinstance(parsed, dict) and "criterion_met" in parsed:
-                parsed["criterion_met"] = WITHHELD
-                t["args"] = json.dumps(parsed, ensure_ascii=False)
-    return ep
+    return metrics.strip_claim(ep, bare)
 
 
 def case(name: str, ep: dict, arm: str, js: list[dict]) -> str:
@@ -56,7 +32,8 @@ def case(name: str, ep: dict, arm: str, js: list[dict]) -> str:
     # Written claims remain evidence. Bare bounds leakage from the rest of the report;
     # it does not remove claims independently recorded in written files.
     return metrics._case(shown, metrics._written_files(name, shown), metrics._provenance_evidence(name, shown),
-                         metrics._prior_goals(js, ep["ts"]), followed=metrics._followed_surprise(name, shown))
+                         metrics._prior_goals(js, ep["ts"]), followed=metrics._followed_surprise(name, shown),
+                         sighted=True)   # each arm shows exactly what it chose to: the experiment's own control
 
 
 def candidates(name: str, seed: str = "anchoring") -> list[dict]:

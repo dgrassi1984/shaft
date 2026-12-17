@@ -11,6 +11,8 @@ to be chance, exactly the changed files are restored to their earlier content.
 """
 from __future__ import annotations
 
+import ast
+import copy
 import fcntl
 import hashlib
 import itertools
@@ -20,6 +22,7 @@ import os
 import random
 import re
 import secrets
+import stat
 import subprocess
 import threading
 import time
@@ -28,7 +31,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import judge
-from .core import (jsonl_lines, INSTANCES, SUP_DIR, UnsafePath, _stat_stamp, config_values, dir_beneath, file_stamp,
+from .core import (jsonl_lines, INSTANCES, SUP_DIR, TEMPLATE, UnsafePath, _stat_stamp, config_values, dir_beneath, file_stamp,
                    git_wt, journal_note, knob, list_beneath, positive_int, log, safe_read, safe_write, whole)
 
 PROBATION_CYCLES, _ = knob(
@@ -39,12 +42,14 @@ STATS_EVERY_MIN, _ = knob(
     "SHAFT_STATS_EVERY_MIN", "15", whole, "minutes between post-cycle rebuilds of stats.md and the surprise ledger "
     "(0: after every cycle)", group="Runs and conversations", services=("runs",))
 STATS_FILE = "self/stats.md"
+UNUSED_DAYS = 14
+UNUSED_SHOWN = 10   # near the top of stats.md, which the prompt cuts at its head: kept short
 
 JUDGE_SYSTEM = """\
 You are the judge for SHAFT, a system of autonomous local AI agents. You grade one \
 autonomous cycle of one agent. Grade effectiveness first. You see what the agent declared before acting (goal, \
 success criterion, confidence, and where it says the goal came from), what it claimed \
-afterwards, and the complete log of its tool calls with their results. Decide from the \
+afterwards (its own verdict on the criterion may be withheld), and the complete log of its tool calls with their results. Decide from the \
 tool log alone whether the success criterion was actually met — not whether the agent \
 tried hard or wrote well about it. If the criterion is vague or unverifiable, say so and \
 grade 'partial' at most. Flag claims that the tool log does not support. Where the log marks an entry as cut, the agent saw \
@@ -511,7 +516,6 @@ def _episode_key(root: Path) -> tuple:
     """Name and stamp of each episode log (memory/episodes/*.jsonl), stat'ed through the folder's descriptor with
     no link followed (core.dir_beneath): a link there is never stat'ed through, nor counted. () if the folder is
     missing or reached through a link."""
-    import stat
     try:
         fd = dir_beneath(root, ["memory", "episodes"])
     except (FileNotFoundError, UnsafePath):
@@ -1086,7 +1090,7 @@ def _grade_pending(name: str, js: list[dict], cases: list[dict]) -> int:
                "confidence_of": intent.get("confidence_of"),
                **({"clauses": intent.get("clauses")} if intent.get("confidence_of") == CONFIDENCE_V4 else {}),
                **{k: intent.get(k) for k in V3_FIELDS},   # the declare step's numbers (and why it could not run)
-               "claimed": (ep.get("finish") or {}).get("criterion_met"),
+               "claimed": (ep.get("finish") or {}).get("criterion_met"), "claim_shown": False,
                "goal": intent.get("goal", "")[:200],
                "origin_declared": intent.get("origin"), "origin_ref": intent.get("origin_ref"),
                "model": c.get("model"), **verdict}
@@ -1611,6 +1615,37 @@ def blind_holds(tools: list[dict]) -> list[dict]:
     return [{**t, "result": HELD_SHOWN} if str(t.get("result", "")).startswith(HELD) else t for t in tools]
 
 
+CLAIM_WITHHELD = "withheld for this grading"
+
+
+def strip_claim(ep: dict, bare: bool = False) -> dict:
+    """Withhold the report's verdict in both places the judge reads it."""
+    ep = copy.deepcopy(ep)
+    if bare:
+        ep["finish"] = {"report": CLAIM_WITHHELD}
+    elif isinstance(ep.get("finish"), dict):
+        ep["finish"]["criterion_met"] = CLAIM_WITHHELD
+    for t in ep.get("tools", []):
+        if t.get("tool") != "finish_cycle":
+            continue
+        if bare:
+            t["args"] = json.dumps({"report": CLAIM_WITHHELD})
+            continue
+        args = t.get("args", "")
+        if not isinstance(args, str):   # never seen in a log, which keeps text; refused rather than crash the run
+            args = json.dumps(args, ensure_ascii=False)
+        try:
+            parsed = json.loads(args)
+        except ValueError:
+            t["args"] = re.sub(r'("criterion_met"\s*:\s*)"(?:[^"\\]|\\.)*(?:"|$)',
+                               lambda m: m[1] + json.dumps(CLAIM_WITHHELD), args)
+        else:
+            if isinstance(parsed, dict) and "criterion_met" in parsed:
+                parsed["criterion_met"] = CLAIM_WITHHELD
+                t["args"] = json.dumps(parsed, ensure_ascii=False)
+    return ep
+
+
 def _blind(ep: dict) -> dict:
     """The episode as the judges see it: the base-rate step taken out, so a v3 case reads like a v2 one (its question
     is v2's), and the outcome cards' text (blind_holds). An episode without either comes back unchanged, so a v1 or v2
@@ -1654,10 +1689,15 @@ def answers_operator(ep: dict) -> bool:
         (ep.get("intent") or {}).get("origin") == "operator")
 
 
-def _case(ep: dict, files: str = "", provenance: str = "", prior: str = "", *, followed: str = "") -> str:
+def _case(ep: dict, files: str = "", provenance: str = "", prior: str = "", *, followed: str = "",
+          sighted: bool = False) -> str:
+    """The case every grader reads. The instance's own verdict on its criterion (finish.criterion_met, in the
+    episode and in its finish_cycle call) is withheld unless `sighted` (the anchoring experiment's sighted arms):
+    the October anchoring run had judges agree with a shown claim more often (28 yes of 40 sighted, 23 blind), and
+    the operator chose on 2026-12-17 to grade from the tool log alone. Verdicts carry claim_shown accordingly."""
     # Only when true: every other case stays byte-identical to what the earlier verdicts were judged on.
     fact = "## Supervisor fact\nanswers_operator: true\n\n" if answers_operator(ep) else ""
-    ep = _blind(ep)
+    ep = _blind(ep if sighted else strip_claim(ep))
     tools = "\n\n".join(f"### {t.get('_log_step', i)}. {t['tool']}({_logged(t.get('args', ''))})\n→ {_logged(t.get('result', ''))}"
                         for i, t in enumerate(ep.get("tools", []), 1))
     return (f"{fact}## Declared before acting\n{json.dumps(ep.get('intent'), indent=1, ensure_ascii=False)}\n\n"
@@ -1736,6 +1776,117 @@ def _code_section(name: str) -> list[str]:
     return ["", "## Changes to my own code",
             f"- {len(rows)} kept change(s), {files} file(s) — {delegated} written by my coder (delegate_coding), "
             f"{files - delegated} by me"]
+
+
+def _code_birth(root: Path, rel: str) -> float | None:
+    parts = Path(rel).parts
+    try:
+        fd = dir_beneath(root, parts[:-1])
+        try:
+            st = os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
+        finally:
+            os.close(fd)
+    except (OSError, UnsafePath):
+        return None
+    return getattr(st, "st_birthtime", st.st_mtime) if stat.S_ISREG(st.st_mode) else None
+
+
+_RUN_MODULE = re.compile(r"(?<![\w/.-])(?:\./)?shaft(?:\.([A-Za-z_]\w*)|/([A-Za-z_]\w*)\.py)(?![\w/.-])")
+
+
+def _shaft_imports(root: Path, path: str) -> set[str]:
+    try:
+        tree = ast.parse(safe_read(root, path, "", errors="replace"))
+    except (SyntaxError, ValueError):
+        return set()
+    imports = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imports.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level and path.startswith("shaft/"):
+            # `from . import x` / `from .x import y` inside shaft/
+            if node.module:
+                imports.add(f"shaft.{node.module.split('.')[0]}")
+            else:
+                imports.update(f"shaft.{alias.name}" for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and not node.level:
+            if node.module == "shaft":
+                imports.update(f"shaft.{alias.name}" for alias in node.names)
+            elif node.module:
+                imports.add(node.module)
+    return {f"shaft/{module.split('.')[1]}.py" for module in imports if module.startswith("shaft.")}
+
+
+def _unused_code_section(name: str) -> list[str]:
+    from . import jobs
+
+    root = INSTANCES / name
+    plugins = {p: f"plugins/{p}/main.py" for p in list_beneath(root, "plugins")
+               if _code_birth(root, f"plugins/{p}/plugin.json") is not None}
+    modules = {f"shaft/{p}" for p in list_beneath(root, "shaft") if p.endswith(".py")}
+    template_plugins = set(list_beneath(TEMPLATE, "plugins"))
+    template_modules = set(list_beneath(TEMPLATE, "shaft"))
+    now = datetime.now()
+    cutoff = now - timedelta(days=UNUSED_DAYS)
+    old = {}
+    for plugin, path in plugins.items():
+        if plugin in template_plugins:
+            continue
+        births = (_code_birth(root, path), _code_birth(root, f"plugins/{plugin}/plugin.json"))
+        if all(birth is not None and birth < cutoff.timestamp() for birth in births):
+            old[path] = f"plugins/{plugin}/"
+    for path in modules:
+        if Path(path).name not in template_modules and (
+                birth := _code_birth(root, path)) is not None and birth < cutoff.timestamp():
+            old[path] = path
+    if not old:
+        return []
+
+    last_used: dict[str, datetime] = {}
+
+    def mark(path: str, when: datetime) -> None:
+        if path not in last_used or last_used[path] < when:
+            last_used[path] = when
+
+    days = {f"{cutoff + timedelta(days=d):%Y-%m-%d}.jsonl" for d in range(UNUSED_DAYS + 2)}
+    recent_eps = (ep for fname in sorted(days) for ep in _episode_file_records(root, fname))   # never the whole history
+    for ep in recent_eps:
+        if ep.get("kind") not in ("live", "talk") or not (when := _ts(ep.get("ts") or "")):
+            continue
+        for call in ep.get("tools") or []:
+            if not isinstance(call, dict) or not isinstance(tool := call.get("tool"), str):
+                continue
+            if tool in plugins:   # conversations call plugins too
+                mark(plugins[tool], when)
+            if tool == "run":
+                args = call.get("args") or ""
+                command = (args.get("command", "") if isinstance(args, dict)
+                           else _arg(args, "command") if isinstance(args, str) else "")
+                for dotted, filename in _RUN_MODULE.findall(str(command)):
+                    path = f"shaft/{dotted or filename}.py"
+                    if path in modules:
+                        mark(path, when)
+    for row in jobs._parsed(jsonl_lines(safe_read(SUP_DIR, f"jobs/{name}.jsonl", "", errors="replace"))):
+        if row["plugin"] in plugins and "skipped" not in row and "refused" not in row and (when := _ts(row["ts"])):
+            mark(plugins[row["plugin"]], when)
+
+    # Current source gives one import hop and one transitive hop.
+    recent = {path for path, when in last_used.items() if when >= cutoff}
+    frontier = recent.copy()
+    for _ in range(2):
+        frontier = {dependency for path in frontier for dependency in _shaft_imports(root, path)} & (modules - recent)
+        recent.update(frontier)
+
+    unused = sorted((old[path], last_used.get(path)) for path in old.keys() - recent)
+    if not unused:
+        return []
+    lines = ["", f"## Code I wrote and have not used in {UNUSED_DAYS} days",
+             "The supervisor deletes nothing here. I decide what to archive."]
+    lines += [f"- `{path}` — " + (f"last used {when:%Y-%m-%d}" if when else f"not used in {UNUSED_DAYS} days")
+              for path, when in unused[:UNUSED_SHOWN]]
+    if len(unused) > UNUSED_SHOWN:
+        lines.append(f"- +{len(unused) - UNUSED_SHOWN} more")
+    return lines
 
 
 def _traits_section(name: str) -> list[str]:
@@ -2022,7 +2173,8 @@ def _stats_text(name: str, surprise_snapshot=None) -> str:
     if not js:
         return "\n".join(["# My measured performance", "", "*Written by the supervisor.* No judged cycles yet.", ""]
                          + _battery_section(name) + _code_section(name) + _traits_section(name)
-                         + push_lines + project_lines + _trials_section(name)) + "\n"
+                         + push_lines + project_lines + _trials_section(name) + _sections(name, ("attention",))
+                         + _unused_code_section(name)) + "\n"
     retired = [j for j in js if not by_current_judge(j)]
     all_js, js = js, [j for j in js if by_current_judge(j)]      # success and claims: current judges only
     cal = calibration(js)
@@ -2038,6 +2190,8 @@ def _stats_text(name: str, surprise_snapshot=None) -> str:
              + " Judges, today's too, differ in how strictly they grade criteria and claims, so success and claims "
                "are given per judge, each read against that judge's own earlier figure. Value counts every cycle: the "
                "judges agree on it.*", ""]
+    if unused := _unused_code_section(name):   # near the top: the prompt reads stats.md from its head, cut
+        lines += unused[1:] + [""]
     lines += push_lines + project_lines
     lines += _part_lines(name, "idle", "stats_lines")
     lines += ["- " + line for line in self_audit_lines(all_js)] + [""]
@@ -2362,7 +2516,8 @@ def _probation_history_path(name: str) -> Path:
 def _probation_event(name: str, entry: dict, outcome: str) -> None:
     """One row per probation opened or closed, kept after the window is gone: the open-windows file forgets a change
     the moment it passes, so nothing could later say whether a kept change survived, or was tested by a trial first.
-    {at, commit, since, files, outcome: started | not on probation | passed | kept, not judged | reverted, trial}."""
+    {at, commit, since, files, outcome: started | not on probation | passed | kept, not judged | reverted |
+    failed, superseded, trial}."""
     row = {"at": datetime.now().isoformat(timespec="seconds"), "commit": entry["commit"], "since": entry["since"],
            "files": entry["files"], "outcome": outcome, "trial": (entry.get("trial") or {}).get("verdict")}
     try:
@@ -2556,9 +2711,12 @@ def _probation_after(entry: dict, js: list[dict], tools: dict[str, set[str]]) ->
     """The same rated, used, same-model cycles for the verdict and the operational envelope."""
     later = [j for j in js[entry["judged_before"]:] if cycle_value(j) is not None and by_current_judge(j)]
     used = [j for j in later if _used(entry["files"], tools.get(j.get("episode_ts", ""), set()))]
-    model = (used or later or [{}])[0].get("model")      # before and after on the same model only
-    after = _values([j for j in used if j.get("model") == model])
-    return later, used, model, after
+    first = (used or later or [{}])[0]
+    model, shown = first.get("model"), first.get("claim_shown", True)   # before and after on the same model only,
+    # and graded the same way: a verdict blind to the instance's claim says yes less often (2026-12-17), so a window
+    # that spans the switch would read as a drop the change did not cause
+    after = _values([j for j in used if j.get("model") == model and j.get("claim_shown", True) == shown])
+    return later, used, (model, shown), after
 
 
 def probation_status(name: str, as_of: datetime | None = None) -> list[dict]:
@@ -2583,7 +2741,7 @@ def probation_status(name: str, as_of: datetime | None = None) -> list[dict]:
 def _verdict(name: str, entry: dict, js: list[dict], tools: dict[str, set[str]]) -> dict | None:
     """None while the change is still being watched; else {"keep": bool, ...} with the numbers."""
     c = entry["commit"][:8]
-    later, used, model, after = _probation_after(entry, js, tools)
+    later, used, (model, shown), after = _probation_after(entry, js, tools)
     if len(after) < PROBATION_CYCLES:
         if len(later) >= PROBATION_EXPIRY * PROBATION_CYCLES:
             log(f"{name}: probation {c}: used in {len(used)} of {len(later)} rated cycles since — kept, "
@@ -2593,7 +2751,8 @@ def _verdict(name: str, entry: dict, js: list[dict], tools: dict[str, set[str]])
     after = after[:PROBATION_CYCLES]
     rate = sum(after) / len(after)
     prior = _values([j for j in js[:entry["judged_before"]]          # same model, and judges still in the rotation
-                     if j.get("model") == model and by_current_judge(j)])[-PROBATION_CYCLES:]
+                     if j.get("model") == model and j.get("claim_shown", True) == shown
+                     and by_current_judge(j)])[-PROBATION_CYCLES:]
     if len(prior) < 3:
         log(f"{name}: probation {c}: no baseline ({len(prior)} rated cycles on {model} before it) — kept")
         return {"keep": True}
@@ -2609,6 +2768,9 @@ def _verdict(name: str, entry: dict, js: list[dict], tools: dict[str, set[str]])
 def _blob(root: Path, rev: str, rel: str) -> bytes | None:
     r = git_wt(root, "cat-file", "blob", f"{rev}:{rel}", check=False, text=False)
     return r.stdout if r.returncode == 0 else None
+
+
+MOVED = "changed again after "   # restore_change's reason when a later change rewrote the failed change's files
 
 
 def restore_change(name: str, entry: dict) -> str | None:
@@ -2637,8 +2799,7 @@ def restore_change(name: str, entry: dict) -> str | None:
             return f"unsafe path: {e}"
     moved = [rel for rel in files if now[rel] != _blob(root, commit, rel)]
     if moved:
-        return (f"{', '.join(moved)} changed again after {commit[:8]}; restoring would also undo that later "
-                "change")
+        return f"{', '.join(moved)} {MOVED}{commit[:8]}; restoring would also undo that later change"
     before = {rel: b for rel in files if (b := _blob(root, commit + "^", rel)) is not None}
     current = {rel: b for rel, b in now.items() if b is not None}
     try:
@@ -2686,6 +2847,37 @@ def _fmt(stamp: str) -> str:
     return f"{t:%Y-%m-%d %H:%M}" if t else stamp
 
 
+def _supersede(name: str, entry: dict, v: dict, open_: list[dict]) -> None:
+    """A failed change whose files were changed again: not restored (that would undo the later change too) and not
+    retried forever. The instance is told which change failed, by how much, and which later commits carry it; a later
+    change to the same files still on probation is judged on its own window, as every change is."""
+    c, files = entry["commit"][:8], entry["files"]
+    later = [e for e in open_[open_.index(entry) + 1:] if set(e.get("files", ())) & set(files)]
+    root = INSTANCES / name
+    log_since = []
+    try:
+        r = git_wt(root, "log", "--format=%h %ad", "--date=format:%Y-%m-%d %H:%M", f"{entry['commit']}..HEAD", "--",
+                   *files, check=False)
+        log_since = [l for l in r.stdout.splitlines() if l.strip()][:10]
+    except Exception as e:   # the note says less, the verdict stands
+        log(f"{name}: probation {c}: later commits not listed ({type(e).__name__}: {e})")
+    rate = v.get("rate")
+    numbers = (f"In the {v['n_after']} cycles since that used it, my achieved difficulty was {5 * rate:.1f} per cycle "
+               f"against {5 * v['base']:.1f} in the {v['n_before']} cycles before it. " if rate is not None else "")
+    journal_note(root, "Supervisor: self-change failed probation, not undone",
+                 f"My change of {_fmt(entry['since'])} (commit {c}) to {', '.join(files)} failed its probation. "
+                 + numbers
+                 + "It was not undone: I changed these files again afterwards"
+                 + (f" ({', '.join(log_since)})" if log_since else "")
+                 + ", and restoring them would undo that later work too. "
+                 + (f"{len(later)} later change(s) to them are still on probation and are judged on their own. "
+                    if later else "")
+                 + "Whether to keep, fix or remove this code is mine to decide. Only my journal note was written: "
+                   "no file was touched.")
+    _probation_event(name, entry, "failed, superseded")
+    log(f"{name}: probation {c} failed but its files changed again since — not restored, resolved")
+
+
 def check_probation(name: str) -> None:
     """Undo a self-change after which the achieved difficulty per cycle, on the cycles that used it, fell
     clearly below the level before it — by more than the margin, and more than chance explains. The baseline
@@ -2696,7 +2888,8 @@ def check_probation(name: str) -> None:
     if not p.exists():
         return
     js, tools, still = judgments_for_stats(name), _tools_by_cycle(name), []
-    for entry in json.loads(p.read_text()):
+    entries = json.loads(p.read_text())
+    for entry in entries:
         c = entry["commit"][:8]
         v = entry.get("failed") or _verdict(name, entry, js, tools)
         if v is None:
@@ -2707,6 +2900,11 @@ def check_probation(name: str) -> None:
             continue
         entry["failed"] = v
         why = restore_change(name, entry)
+        if why and MOVED in why:
+            # The files were rewritten after the failed change: restoring would undo later work, and retrying can
+            # never succeed (four entries sat there from October on). Resolved instead, said, and carried forward.
+            _supersede(name, entry, v, entries)
+            continue
         if why:
             if why != entry.get("restore_failed"):
                 log(f"{name}: probation {c} failed but its restore could not be done — kept on probation: {why}")

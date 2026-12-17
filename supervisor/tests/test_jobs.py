@@ -36,7 +36,8 @@ class JobCase(unittest.TestCase):
             (self.root / d).mkdir()
         (self.root / "config.env").write_text('OPERATOR_NAME="the operator"\n')
         for p in (mock.patch.object(core, "SUP_DIR", self.sup), mock.patch.object(jobs, "SUP_DIR", self.sup),
-                  mock.patch.object(core, "INSTANCES", self.project / "instances")):
+                  mock.patch.object(core, "INSTANCES", self.project / "instances"),
+                  mock.patch.object(core, "secrets_env", return_value={})):
             p.start()
             self.addCleanup(p.stop)
 
@@ -272,13 +273,15 @@ class RunTest(JobCase):
         self.assertIn("work/AssistantAccess", report)                         # granted: the job sees its grant …
         self.assertNotIn("no mail granted to you", report)                 # … and the tool is offered to it
 
-    def test_failures_back_off_and_are_reported_once(self):
+    def test_three_consecutive_failures_send_only_the_backoff_report(self):
         self.plugin("flaky", "def run(): raise RuntimeError('upstream down')", {"every_minutes": 10})
-        for _ in range(jobs.FAIL_REPORT + 1):
+        for _ in range(jobs.FAIL_REPORT):
             self.assertEqual(jobs.run("wisp", "flaky"), 1)
-        reports = [m for m in self.inbox() if "failed" in m]
-        self.assertEqual(len(reports), 1)
-        self.assertIn("upstream down", reports[0])
+        report, = self.inbox()
+        self.assertIn("failed 3 times in a row", report)
+        self.assertIn("upstream down", report)
+        self.assertEqual(jobs.run("wisp", "flaky"), 1)
+        self.assertEqual(len(self.inbox()), 1, "a 4th failure in a row also sent the intermittent report (review)")
         job = jobs.declared("wisp")[0][0]
         e = jobs.entry("wisp", "flaky")
         self.assertEqual(e["fails"], jobs.FAIL_REPORT + 1)
@@ -286,6 +289,43 @@ class RunTest(JobCase):
         self.plugin("flaky", "def run(): return ''", {"every_minutes": 10})   # fixed, and committed
         self.assertEqual(jobs.run("wisp", "flaky"), 0)
         self.assertEqual(jobs.entry("wisp", "flaky")["fails"], 0)
+
+    def log_flaky_history(self, rows, *, long=False):
+        self.plugin("flaky", "def run(): raise RuntimeError('upstream down')", {"every_minutes": 10, "long": long})
+        job = jobs.declared("wisp")[0][0]
+        start = datetime.now() - timedelta(hours=5)
+        for i, row in enumerate(rows):
+            jobs._log_row("wisp", {"ts": (start + timedelta(minutes=i)).isoformat(timespec="seconds"),
+                                   "plugin": "flaky", "hash": job["hash"], **row})
+
+    def test_three_failures_in_ten_runs_send_an_intermittent_report(self):
+        self.log_flaky_history([
+            {"exit": 1}, {"exit": None, "timed_out": True},
+            *[{"exit": 0}] * 4, {"exit": 1}, *[{"exit": 0}] * 3,
+            {"exit": 1, "hash": "old"}, {"exit": 1, "plugin": "other"},
+            {"skipped": "busy"}, {"refused": "sandbox unavailable"},
+        ])
+        self.assertEqual(jobs.run("wisp", "flaky"), 1)
+        report, = self.inbox()
+        self.assertIn("scheduled job flaky failed 3 out of its last 10 runs", report)
+        self.assertIn("1 timed out, 2 exited non-zero", report)
+        self.assertIn(f"Timeout in use is {jobs.TIMEOUT_S} s", report)
+        self.assertIn("upstream down", report)
+
+    def test_another_intermittent_failure_within_a_day_does_not_repeat_the_report(self):
+        self.log_flaky_history([{"exit": 1}, {"exit": 0}, {"exit": 1}, {"exit": 0}])
+        self.assertEqual(jobs.run("wisp", "flaky"), 1)
+        report, = self.inbox()
+        last_report = jobs.entry("wisp", "flaky")["last_intermittent_report"]
+        self.assertEqual(jobs.run("wisp", "flaky"), 1)
+        self.assertEqual(self.inbox(), [report])
+        self.assertEqual(jobs.entry("wisp", "flaky")["last_intermittent_report"], last_report)
+
+    def test_a_long_job_resuming_from_checkpoint_does_not_count_as_a_failure(self):
+        self.log_flaky_history([{"exit": 1}, {"exit": 0}, {"exit": None, "timed_out": True, "resuming": True}],
+                               long=True)
+        self.assertEqual(jobs.run("wisp", "flaky"), 1)
+        self.assertEqual(self.inbox(), [])
 
     def test_a_job_that_overruns_is_killed(self):
         self.plugin("slow", "import time\ndef run():\n    time.sleep(5)\n    return 'late'", {"every_minutes": 10})

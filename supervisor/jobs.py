@@ -91,6 +91,9 @@ RUN_CONFINED, _ = knob(
     "instance's scheduled plugins publish through `publishes`", group="Inbox and benchmarks",
     services=("runs", "api", "scheduler"))
 FAIL_REPORT = 3
+INTERMITTENT_WINDOW = 10
+INTERMITTENT_REPORT = 3
+INTERMITTENT_COOLDOWN = 24 * 60 * 60
 BACKOFF_CAP = timedelta(days=1)
 OFF_IN_JOBS = {"delegate_coding": "in a scheduled job (it is a script; your next cycle can delegate)",
                "doc_suggestion": "in a scheduled job (your next cycle can decide it)",
@@ -432,6 +435,7 @@ def _run(name: str, root: Path, job: dict) -> int:
            "exit": None if timed_out else code, "timed_out": timed_out, "calls": broker.calls, "hash": job["hash"]}
     if long:
         row["resumed"] = resumed
+    check_intermittent = False
     if ok:
         message, wake, note, files = _outcome(out, job)
         published = _publish(name, root, job)
@@ -469,8 +473,12 @@ def _run(name: str, root: Path, job: dict) -> int:
             _deliver(name, "scheduler", f"My scheduled job {plugin} failed {fails} times in a row; it now runs every "
                                         f"{int(nxt.total_seconds() // 60)} minutes until it succeeds or I change "
                                         f"its schedule. Last error:\n\n```\n{error[-1500:]}\n```")
+        elif fails < FAIL_REPORT:   # from 3 in a row on, the in-a-row message (and its backoff) speaks for it
+            check_intermittent = True
     row["done"] = datetime.now().isoformat(timespec="seconds")   # its delivery and state are written: now it is known
     _log_row(name, row)
+    if check_intermittent:
+        _report_intermittent(name, row, timeout)
     log(f"{name}: job {plugin} {'ok' if ok else 'resuming' if row.get('resuming') else 'FAILED'} in {seconds}s"
         + (f" (resume {resumed})" if resumed else "")
         + (f", delivered {row.get('out_chars', 0)} chars" if row.get("delivered") else
@@ -846,14 +854,36 @@ def _known(row: dict) -> str:
         return row["ts"]
 
 
-def _rows(name: str, limit: int, before: datetime | None = None) -> list[dict]:
-    """The job run log, oldest first: its last `limit` rows, or (`before`) every run whose outcome was known by then."""
+def _rows(name: str, limit: int | None, before: datetime | None = None) -> list[dict]:
+    """The job run log, oldest first. Limit the tail if requested, or read all outcomes known before a replay."""
     path = _dir() / f"{name}.jsonl"
     lines = jsonl_lines(path.read_text()) if path.is_file() else []
     if before is None:
-        return _parsed(lines[-limit:])
+        return _parsed(lines if limit is None else lines[-limit:])
     cut = before.isoformat(timespec="seconds")
     return [r for r in _parsed(lines) if _known(r) < cut]
+
+
+def _report_intermittent(name: str, row: dict, timeout: int) -> None:
+    """Tell the instance about a job that fails now and then: one that timed out 37 of 238 runs, never 3 in a row,
+    was never reported by the in-a-row message (review 2026-12-17). At most once a day per job."""
+    plugin = row["plugin"]
+    now = time.time()
+    last_report = entry(name, plugin).get("last_intermittent_report")
+    if last_report is not None and now - last_report < INTERMITTENT_COOLDOWN:
+        return
+    recent = [r for r in _rows(name, None)
+              if r.get("plugin") == plugin and r.get("hash") == row["hash"]
+              and not (r.get("resuming") or r.get("skipped") or r.get("refused"))
+              and (r.get("timed_out") or r.get("exit") is not None)][-INTERMITTENT_WINDOW:]
+    timeouts = sum(bool(r.get("timed_out")) for r in recent)
+    exits = sum(not r.get("timed_out") and r["exit"] != 0 for r in recent)
+    failures = timeouts + exits
+    if failures >= INTERMITTENT_REPORT:
+        _deliver(name, "scheduler", f"My scheduled job {plugin} failed {failures} out of its last {len(recent)} runs "
+                                    f"({timeouts} timed out, {exits} exited non-zero). Timeout in use is {timeout} s. "
+                                    f"Last error:\n\n```\n{row['error'][-1500:]}\n```")
+        _update(name, plugin, last_intermittent_report=now)
 
 
 def _entry_then(rows: list[dict], plugin: str, job_hash: str) -> dict:
