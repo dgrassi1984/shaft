@@ -63,12 +63,40 @@ class CodecsTest {
 
     @Test
     fun pairLinkBaseAndRefusals() {
-        assertEquals("https://mac.tail1234.ts.net:8444",
-            PairLink.parse("  https://mac.tail1234.ts.net:8444/pair?t=Zq3abc \n"))
+        val ok = PairLink.parse("  https://mac.tail1234.ts.net:8444/pair?t=Zq3abc-_9 \n")!!
+        assertEquals("https://mac.tail1234.ts.net:8444", ok.base)
+        assertEquals("https://mac.tail1234.ts.net:8444/pair?t=Zq3abc-_9", ok.link)
         assertNull(PairLink.parse("http://mac.tail1234.ts.net:8444/pair?t=x"))     // never in clear text
         assertNull(PairLink.parse("https://example.com/other"))
+        assertNull(PairLink.parse("https://example.com/x/pair?t=abc"))             // the path is /pair, nothing else
+        assertNull(PairLink.parse("https://example.com/pair?t="))
+        // review 2026-12-17: a prefix check let user info point the link elsewhere
+        assertNull(PairLink.parse("https://mac.ts.net@evil.example/pair?t=abc"))
+        assertNull(PairLink.parse("http://127.0.0.1:8899@evil.example/pair?t=x", allowLoopbackHttp = true))
         assertNull(PairLink.parse("http://10.0.0.5:8899/pair?t=x", allowLoopbackHttp = true))  // loopback only
-        assertEquals("http://127.0.0.1:8899", PairLink.parse("http://127.0.0.1:8899/pair?t=x", allowLoopbackHttp = true))
+        assertEquals("http://127.0.0.1:8899", PairLink.parse("http://127.0.0.1:8899/pair?t=x", allowLoopbackHttp = true)!!.base)
+    }
+
+    @Test
+    fun replyTextDropsNarrationAndKeepsTheAnswer() {
+        fun ev(type: String, text: String? = null, answer: Boolean? = null) = StreamEvent(1, type, "r", text, null, answer)
+        val r = ReplyText()
+        r.take(ev("draft", "Let me ")); r.take(ev("draft", "look."))
+        assertEquals("Let me look.", r.shown)                  // pieces add up, not replace each other
+        r.take(ev("step_end", answer = false))
+        r.take(ev("draft", "It is sunny."))
+        assertEquals("It is sunny.", r.shown)                  // the narration step is gone
+        r.take(ev("answer", "It is sunny in Milan."))
+        assertEquals("It is sunny in Milan.", r.answer)
+    }
+
+    @Test
+    fun longAnswersAreSpokenInPiecesAtSentenceEnds() {
+        val text = (1..300).joinToString(" ") { "Sentence number $it." }
+        val pieces = Spoken.pieces(text, 2000)
+        assertEquals(text, pieces.joinToString(" "))
+        pieces.forEach { assert(it.length <= 2000) { it.length } ; assert(it.endsWith(".")) }
+        assertEquals(listOf("short"), Spoken.pieces("short", 2000))
     }
 
     @Test
@@ -107,6 +135,9 @@ class CodecsTest {
         assertEquals(Pair("1.1.0", "https://dgrassi1984.github.io/shaft-app/SHAFT-Desk-1.1.0.apk"), Releases.newer(feed, 119))
         assertNull(Releases.newer(feed, 120))
         assertNull(Releases.newer(feed.replace("https://", "http://"), 1))
+        // review 2026-12-17: the feed may only point at an APK beside itself
+        assertNull(Releases.newer(feed.replace("dgrassi1984.github.io/shaft-app", "evil.example"), 1))
+        assertNull(Releases.newer(feed.replace("SHAFT-Desk-1.1.0.apk", "../x.apk"), 1))
         assertNull(Releases.newer("not json", 1))
     }
 }

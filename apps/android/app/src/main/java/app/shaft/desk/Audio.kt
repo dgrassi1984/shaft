@@ -46,8 +46,10 @@ class PttRecorder {
     /** Stops and returns the clip as WAV, or null when it is under 0.2 s (§28 refuses those). */
     fun stop(): ByteArray? {
         running.set(false)
-        worker?.join(2000)
+        val w = worker ?: return null
         worker = null
+        w.join(2000)
+        if (w.isAlive) return null          // a read still blocked: its samples may still change, so none are sent
         if (Wav.seconds(count) < 0.3) return null
         return Wav.encode(samples, count, RATE)
     }
@@ -64,10 +66,15 @@ class Speaker(context: Context) {
     private val tts = TextToSpeech(context.applicationContext) { ready = it == TextToSpeech.SUCCESS }
     @Volatile private var track: AudioTrack? = null
 
+    @Volatile private var stopped = false
+
+    /** Plays the server's speech as it streams; `stop()` ends it, closing the request too. */
     fun speakPcm(api: Api, voice: String, text: String, speed: Double) {
+        stopped = false
         var t: AudioTrack? = null
         try {
             api.speech(voice, text) { rate, chunk, n ->
+                if (stopped) throw java.io.InterruptedIOException("stopped")      // closes the response
                 val tr = t ?: AudioTrack.Builder()
                     .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
@@ -83,9 +90,11 @@ class Speaker(context: Context) {
             }
             t?.let { tr ->
                 // let what is buffered play out before releasing
-                Thread.sleep(600)
+                if (!stopped) Thread.sleep(600)
                 tr.stop()
             }
+        } catch (e: java.io.InterruptedIOException) {
+            if (!stopped) throw e
         } finally {
             t?.release()
             track = null
@@ -100,6 +109,7 @@ class Speaker(context: Context) {
     }
 
     fun stop() {
+        stopped = true          // the writer sees it at its next piece and releases the track itself
         tts.stop()
         track?.let { runCatching { it.pause(); it.flush() } }
     }

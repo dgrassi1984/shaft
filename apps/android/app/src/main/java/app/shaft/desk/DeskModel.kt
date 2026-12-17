@@ -8,6 +8,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -47,7 +49,6 @@ class DeskModel(app: Application) : AndroidViewModel(app) {
     private val _update = MutableStateFlow<Pair<String, String>?>(null)
     val update: StateFlow<Pair<String, String>?> = _update
 
-    private val recorder = PttRecorder()
     private val speaker = Speaker(app)
     private var polling: Job? = null
     private var talking: Job? = null
@@ -58,26 +59,37 @@ class DeskModel(app: Application) : AndroidViewModel(app) {
 
     // -- pairing ----------------------------------------------------------------------------------------------------
     suspend fun pair(link: String): String? = withContext(Dispatchers.IO) {
-        val base = PairLink.parse(link, allowLoopbackHttp = BuildConfig.FIXTURE_HTTP) ?: return@withContext "That is not a SHAFT pairing link. " +
-            "It starts with https:// and has /pair?t= in it."
+        val parsed = PairLink.parse(link, allowLoopbackHttp = BuildConfig.FIXTURE_HTTP)
+            ?: return@withContext "That is not a SHAFT pairing link: it is https://<your Mac>…/pair?t=…, " +
+                "as SHAFT on the Mac shows it."
         try {
-            val p = Api(null, base).pair(link.trim())
+            val p = Api(null, parsed.base).pair(parsed.link)
             store.pairing = p
             _pairing.value = p
             null
         } catch (e: ApiError) {
             e.message
         } catch (e: Exception) {
-            "The Mac did not answer at $base (${e.message}). Is Tailscale on and signed in on this phone?"
+            "The Mac did not answer at ${parsed.base} (${e.message}). Is Tailscale on and signed in on this phone?"
         }
     }
 
     fun unpair() {
         val p = _pairing.value
         viewModelScope.launch(Dispatchers.IO) { runCatching { Api(p).unpair() } }
-        store.pairing = null
-        _pairing.value = null
+        forget(p)
+    }
+
+    /** Drops `p` if it is still the pairing in use: a late answer for an older pairing never touches a newer one. */
+    private fun forget(p: Pairing?) {
+        synchronized(this) {
+            if (_pairing.value != p) return
+            store.pairing = null
+            _pairing.value = null
+        }
         polling?.cancel()
+        _instances.value = emptyList(); _waiting.value = emptyList(); _upcoming.value = emptyList()
+        etagInstances = null; etagWaiting = null
     }
 
     // -- polling ----------------------------------------------------------------------------------------------------
@@ -98,25 +110,27 @@ class DeskModel(app: Application) : AndroidViewModel(app) {
     fun stopPolling() { polling?.cancel(); polling = null }
 
     private fun refresh(upcoming: Boolean, waitingToo: Boolean) {
+        val p = _pairing.value ?: return
+        val current = { _pairing.value == p }           // what a late answer may still publish
         try {
-            val api = api()
+            val api = Api(p)
             val (body, tag) = api.conditional("/instances", etagInstances)
-            if (body != null) { _instances.value = Parse.instances(body); etagInstances = tag }
+            if (body != null && current()) { _instances.value = Parse.instances(body); etagInstances = tag }
             if (waitingToo) {
                 val (w, wtag) = api.conditional("/waiting", etagWaiting)
-                if (w != null) { _waiting.value = Parse.waiting(w); etagWaiting = wtag }
+                if (w != null && current()) { _waiting.value = Parse.waiting(w); etagWaiting = wtag }
             }
-            if (upcoming) _upcoming.value = Parse.upcoming(api.get("/meetings/upcoming"))
+            if (upcoming) Parse.upcoming(api.get("/meetings/upcoming")).let { if (current()) _upcoming.value = it }
+            if (!current()) return
             _offline.value = null
             val names = _instances.value.map { it.name }
             if (_target.value !in names && names.isNotEmpty()) choose(names.first())
         } catch (e: ApiError) {
-            if (e.code == "unpaired") {
-                store.pairing = null; _pairing.value = null; polling?.cancel()
-            }
+            if (!current()) return
+            if (e.code == "unpaired") forget(p)
             _offline.value = e.message
         } catch (e: Exception) {
-            _offline.value = "Cannot reach SHAFT on the Mac: ${e.message ?: e.javaClass.simpleName}"
+            if (current()) _offline.value = "Cannot reach SHAFT on the Mac: ${e.message ?: e.javaClass.simpleName}"
         }
     }
 
@@ -135,94 +149,163 @@ class DeskModel(app: Application) : AndroidViewModel(app) {
     // -- waiting: answers and approvals ------------------------------------------------------------------------------
     fun answer(item: Waiting, picked: List<Int>) = act(item.id) {
         api().answer(item.instance!!, item.cid ?: "from", item.file!!, picked, null)
+        null
     }
 
-    fun approval(item: Waiting, action: String) = act(item.id) { api().approval(item.id, action) }
+    /** The server answers 200 with state "failed" when Google refused the change (§24): that is said, not hidden. */
+    fun approval(item: Waiting, action: String) = act(item.id) {
+        val row = org.json.JSONObject(api().approval(item.id, action)).optJSONObject("approval")
+        if (row?.optString("state") == "failed") "Calendar change failed: ${row.optString("result")}" else null
+    }
 
-    private fun act(id: String, block: () -> Unit) {
-        if (id in _busy.value) return
-        _busy.value = _busy.value + id
+    private fun act(id: String, block: () -> String?) {
+        var taken = false
+        _busy.update { if (id in it) it else { taken = true; it + id } }
+        if (!taken) return
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                block()
-                _waiting.value = _waiting.value.filterNot { it.id == id }
+                val problem = block()
+                _waiting.update { rows -> rows.filterNot { it.id == id } }
                 etagWaiting = null
+                problem?.let { _offline.value = it }
             } catch (e: Exception) {
                 _offline.value = e.message
             } finally {
-                _busy.value = _busy.value - id
+                _busy.update { it - id }
             }
         }
     }
 
     // -- push-to-talk ----------------------------------------------------------------------------------------------
+    /** Each press is a turn of its own: a late step of an older turn (dismissed, or replaced) changes nothing. */
+    private val turn = AtomicInteger(0)
+    private var recorder: PttRecorder? = null
+
     fun pressTalk() {
         if (_target.value == null) return
+        turn.incrementAndGet()
         talking?.cancel()
         speaker.stop()
-        recorder.start()
+        recorder?.stop()
+        recorder = PttRecorder().also { it.start() }      // a fresh buffer: a stuck old read never writes into it
         _talk.value = Talk.Listening
         viewModelScope.launch(Dispatchers.IO) { runCatching { api().transcribeWarm() } }
+    }
+
+    /** The press was cancelled (the finger slid off, the screen went away): what was heard is dropped. */
+    fun cancelTalk() {
+        turn.incrementAndGet()
+        recorder?.stop(); recorder = null
+        if (_talk.value == Talk.Listening) _talk.value = Talk.Idle
     }
 
     fun releaseTalk() {
         if (_talk.value != Talk.Listening) return
         val instance = _target.value ?: return
-        val wav = recorder.stop()
+        val wav = recorder?.stop()
+        recorder = null
         if (wav == null) { _talk.value = Talk.Idle; return }
+        val mine = turn.get()
+        fun show(t: Talk) { if (turn.get() == mine) _talk.value = t }
+        fun live() = turn.get() == mine
         talking = viewModelScope.launch(Dispatchers.IO) {
             try {
-                _talk.value = Talk.Working(null, "Transcribing…")
+                show(Talk.Working(null, "Transcribing…"))
                 val language = store.language
                 val heard = api().transcribe(wav, language, instance)
-                if (heard.isBlank()) { _talk.value = Talk.Failed("Nothing was heard. Hold the button and speak."); return@launch }
-                _talk.value = Talk.Working(heard, "Sending to $instance…")
+                if (!live()) return@launch                      // dismissed while it was transcribing: never sent
+                if (heard.isBlank()) { show(Talk.Failed("Nothing was heard. Hold the button and speak.")); return@launch }
+                show(Talk.Working(heard, "Sending to $instance…"))
                 api().sendVoice(instance, heard)
-                _talk.value = Talk.Working(heard, "$instance is thinking…")
-                var answer = ""
+                show(Talk.Working(heard, "$instance is thinking…"))
+                val reply = ReplyText()
+                var ended = false
                 var failure: String? = null
-                api().stream(instance) { e ->
-                    when (e.type) {
-                        "draft" -> _talk.value = Talk.Reply(heard, (e.text ?: ""), false)
-                        "status" -> if (_talk.value !is Talk.Reply) _talk.value = Talk.Working(heard, "$instance is working…")
-                        "answer" -> answer = e.text ?: ""
-                        "end" -> failure = e.failure
+                try {
+                    api().stream(instance) { e ->
+                        reply.take(e)
+                        when (e.type) {
+                            "draft" -> show(Talk.Reply(heard, reply.shown, false))
+                            "status" -> if (reply.shown.isEmpty()) show(Talk.Working(heard, "$instance is working…"))
+                            "end" -> { ended = true; failure = e.failure }
+                        }
+                        live()
                     }
-                    isActive
+                } catch (e: ApiError) {
+                    if (e.code != "not_replying") throw e        // the reply ended before the stream opened (§6.1)
+                    show(Talk.Reply(heard, "$instance answered already: the answer is in the chat.", true))
+                    return@launch
                 }
-                if (failure != null && answer.isBlank()) { _talk.value = Talk.Failed("$instance: $failure"); return@launch }
-                _talk.value = Talk.Reply(heard, answer, true)
-                if (answer.isNotBlank()) speak(instance, answer, language)
+                if (!live()) return@launch
+                val answer = reply.answer
+                when {
+                    !ended && answer.isBlank() ->
+                        show(Talk.Failed("The connection dropped while $instance answered: the answer is in the chat."))
+                    failure != null && answer.isBlank() -> show(Talk.Failed("$instance: $failure"))
+                    else -> {
+                        show(Talk.Reply(heard, answer, true))
+                        if (answer.isNotBlank()) speak(instance, answer, language) { live() }
+                    }
+                }
             } catch (e: ApiError) {
-                _talk.value = Talk.Failed(e.message)
+                show(Talk.Failed(e.message))
             } catch (e: Exception) {
-                if (isActive) _talk.value = Talk.Failed("Push-to-talk failed: ${e.message ?: e.javaClass.simpleName}")
+                if (isActive) show(Talk.Failed("Push-to-talk failed: ${e.message ?: e.javaClass.simpleName}"))
             }
         }
     }
 
-    private fun speak(instance: String, text: String, language: String) {
+    private fun speak(instance: String, text: String, language: String, live: () -> Boolean) {
         val (voice, speed) = runCatching { Parse.voice(api().voices(instance), language) }.getOrDefault(Pair(null, 1.0))
         val plain = Spoken.plain(text)
         if (voice != null && voice.startsWith("server:")) {
-            try { speaker.speakPcm(api(), voice, plain.take(2000), speed); return } catch (_: Exception) { /* below */ }
+            try {
+                // §6.3 takes 2000 characters a request: a longer answer goes in pieces, at sentence ends
+                for (piece in Spoken.pieces(plain, 2000)) {
+                    if (!live()) return
+                    speaker.speakPcm(api(), voice, piece, speed)
+                }
+                return
+            } catch (_: Exception) { if (!live()) return }
         }
-        speaker.speakLocal(plain, language, speed)
+        if (live()) speaker.speakLocal(plain, language, speed)
     }
 
-    fun dismissTalk() { talking?.cancel(); speaker.stop(); _talk.value = Talk.Idle }
+    fun dismissTalk() {
+        turn.incrementAndGet()
+        talking?.cancel(); speaker.stop(); _talk.value = Talk.Idle
+    }
 
-    override fun onCleared() { speaker.shutdown() }
+    override fun onCleared() { recorder?.stop(); speaker.shutdown() }
 }
 
-const val UPDATE_FEED = "https://dgrassi1984.github.io/shaft-app/android.json"
+/** The reply's text from its stream events (§6.1): drafts add up within a step; a step that went on to tools was
+ * narration and is dropped; `answer` is the reply as the chat keeps it. */
+class ReplyText {
+    private val step = StringBuilder()
+    var shown = ""; private set
+    var answer = ""; private set
+
+    fun take(e: StreamEvent) {
+        when (e.type) {
+            "draft" -> { step.append(e.text ?: ""); shown = step.toString() }
+            "step_end" -> if (e.answer == false) step.setLength(0)
+            "answer" -> { answer = e.text ?: ""; shown = answer }
+        }
+    }
+}
+
+const val UPDATE_BASE = "https://dgrassi1984.github.io/shaft-app/"
+const val UPDATE_FEED = UPDATE_BASE + "android.json"
 
 /** The release feed (apps/android/release.sh writes it): a newer build's (version, https APK address), or null. */
 object Releases {
     fun newer(body: String, current: Int): Pair<String, String>? = try {
         val r = org.json.JSONObject(body)
         val url = r.getString("url")
-        if (r.getInt("build") > current && url.startsWith("https://")) Pair(r.getString("version"), url) else null
+        // only an APK beside the feed itself: a feed that names another address is not followed
+        if (r.getInt("build") > current && url.startsWith(UPDATE_BASE) && url.endsWith(".apk") && !url.contains(".."))
+            Pair(r.getString("version"), url) else null
     } catch (_: Exception) { null }
 }
 
@@ -234,4 +317,20 @@ object Spoken {
         .replace(Regex("[*_`#>]+"), "")
         .replace(Regex("[ \\t]+"), " ")
         .trim()
+
+    /** Text cut into pieces of at most `max` characters, at a sentence end where there is one. */
+    fun pieces(text: String, max: Int): List<String> {
+        val out = mutableListOf<String>()
+        var rest = text.trim()
+        while (rest.length > max) {
+            val window = rest.substring(0, max)
+            val cut = maxOf(window.lastIndexOf(". "), window.lastIndexOf("? "), window.lastIndexOf("! "),
+                window.lastIndexOf('\n')).let { if (it < max / 2) window.lastIndexOf(' ') else it + 1 }
+                .let { if (it <= 0) max else it }
+            out += rest.substring(0, cut).trim()
+            rest = rest.substring(cut).trim()
+        }
+        if (rest.isNotEmpty()) out += rest
+        return out
+    }
 }

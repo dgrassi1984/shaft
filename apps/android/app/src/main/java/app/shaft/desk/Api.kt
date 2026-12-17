@@ -18,17 +18,27 @@ class ApiError(val status: Int, val code: String, override val message: String) 
 
 /** The link `shaft web pair` prints: `https://<mac>.<tailnet>.ts.net:8444/pair?t=<token>` (§2). */
 object PairLink {
+    /** A pairing link taken apart: the server's base URL (everything before `/pair`) and the link rebuilt from it. */
+    data class Parsed(val base: String, val link: String)
+
     /**
-     * The base URL (everything before `/pair`), or null when it is not a pairing link. Only https: the tailnet serves
-     * TLS. `http` is for debug builds against the DevServer fixture on loopback alone.
+     * The link, read strictly: https, a host and no user name or password in it, the path `/pair` and a `t` token.
+     * Anything else is refused rather than guessed at. `http` only with `allowLoopbackHttp`, and then only to this
+     * device's own loopback (the DevServer fixture through `adb reverse`), never another host.
      */
-    fun parse(text: String, allowLoopbackHttp: Boolean = false): String? {
-        val link = text.trim()
-        val at = link.indexOf("/pair?")
-        val secure = link.startsWith("https://") ||
-            (allowLoopbackHttp && (link.startsWith("http://127.0.0.1:") || link.startsWith("http://localhost:")))
-        if (!secure || at < 0 || !link.contains("t=")) return null
-        return link.substring(0, at)
+    fun parse(text: String, allowLoopbackHttp: Boolean = false): Parsed? {
+        val uri = try { java.net.URI(text.trim()) } catch (_: Exception) { return null }
+        val host = uri.host ?: return null
+        if (uri.rawUserInfo != null || uri.path != "/pair" || uri.rawFragment != null) return null
+        val token = uri.rawQuery?.split('&')?.firstOrNull { it.startsWith("t=") }?.removePrefix("t=") ?: return null
+        if (token.isEmpty() || !token.all { it.isLetterOrDigit() || it == '-' || it == '_' }) return null
+        when (uri.scheme) {
+            "https" -> {}
+            "http" -> if (!allowLoopbackHttp || host !in setOf("127.0.0.1", "localhost")) return null
+            else -> return null
+        }
+        val base = "${uri.scheme}://$host" + (if (uri.port > 0) ":${uri.port}" else "")
+        return Parsed(base, "$base/pair?t=$token")
     }
 }
 
@@ -83,7 +93,7 @@ class Api(private val pairing: Pairing?, private val base: String = pairing?.bas
         post("/chat/${instance}/answer", body)
     }
 
-    fun approval(id: String, action: String) { post("/approvals/$id/$action", JSONObject()) }
+    fun approval(id: String, action: String): String = post("/approvals/$id/$action", JSONObject())
 
     // -- push-to-talk (§28, §6, §6.1, §6.3) ---------------------------------------------------------------------
     fun transcribeWarm() { call(request("/transcribe/warm").post(ByteArray(0).toRequestBody()).build()) }

@@ -204,15 +204,20 @@ private fun TalkButton(model: DeskModel, target: String?, talk: Talk) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         Box(Modifier.size(84.dp).clip(CircleShape)
             .background(if (listening) Palette.red else Palette.brand)
-            .pointerInput(target) {
+            .pointerInput(Unit) {
                 detectTapGestures(onPress = {
                     if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                         mic.launch(Manifest.permission.RECORD_AUDIO)
                         return@detectTapGestures
                     }
                     model.pressTalk()
-                    tryAwaitRelease()
-                    model.releaseTalk()
+                    var released = false
+                    try {
+                        released = tryAwaitRelease()
+                    } finally {
+                        // a press that ends any other way (slid off, the screen went away) sends nothing
+                        if (released) model.releaseTalk() else model.cancelTalk()
+                    }
                 })
             }, contentAlignment = Alignment.Center) {
             Text(if (listening) "●" else "🎙", fontSize = 30.sp, color = Color.Black)
