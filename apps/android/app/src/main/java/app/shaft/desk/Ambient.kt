@@ -1,0 +1,324 @@
+package app.shaft.desk
+
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlinx.coroutines.delay
+
+private val CLOCK = DateTimeFormatter.ofPattern("HH:mm")
+private val DATE = DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.ITALIAN)
+
+private fun localTime(iso: String): String = try {
+    OffsetDateTime.parse(iso).atZoneSameInstant(ZoneId.systemDefault()).format(CLOCK)
+} catch (_: Exception) { "" }
+
+/** Idle this long, the screen dims; any touch brings it back. */
+private const val DIM_AFTER_MS = 5 * 60_000L
+
+@Composable
+fun AmbientScreen(model: DeskModel, onSetup: () -> Unit, onBrightness: (Float?) -> Unit) {
+    val instances by model.instances.collectAsState()
+    val waiting by model.waiting.collectAsState()
+    val upcoming by model.upcoming.collectAsState()
+    val offline by model.offline.collectAsState()
+    val target by model.target.collectAsState()
+    val talk by model.talk.collectAsState()
+    val busy by model.busy.collectAsState()
+    val recording by MeetingService.state.collectAsState()
+    val pending by Uploads.pending.collectAsState()
+    val uploadError by Uploads.error.collectAsState()
+    val update by model.update.collectAsState()
+
+    var now by remember { mutableStateOf(LocalDateTime.now()) }
+    var lastTouch by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var dimmed by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = LocalDateTime.now()
+            val idle = System.currentTimeMillis() - lastTouch > DIM_AFTER_MS
+            val night = now.hour >= 21 || now.hour < 7
+            // a meeting recording keeps the screen readable; a question waiting keeps it a little brighter
+            val level = when {
+                !idle || recording is MeetingService.Recording.On -> null
+                night -> 0.01f
+                waiting.isNotEmpty() -> 0.15f
+                else -> 0.05f
+            }
+            dimmed = level != null
+            onBrightness(level)
+            delay(1_000)
+        }
+    }
+    // slow drift, so a static layout does not mark an OLED panel
+    val shift = ((now.minute / 3) % 4).let { listOf(0, 3, 6, 3)[it] }.dp
+
+    Box(Modifier.fillMaxSize().pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) { awaitPointerEvent(PointerEventPass.Initial); lastTouch = System.currentTimeMillis() }
+        }
+    }) {
+        Row(Modifier.fillMaxSize().padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 12.dp)
+            .offset(x = shift, y = shift / 2), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            // -- left: time, meeting, push-to-talk
+            Column(Modifier.weight(0.36f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(now.format(CLOCK), fontSize = 64.sp, fontWeight = FontWeight.Light, color = Palette.text,
+                    lineHeight = 64.sp)
+                Text(now.format(DATE).replaceFirstChar { it.uppercase() }, color = Palette.dim)
+                MeetingCard(recording, upcoming.firstOrNull(), pending, uploadError)
+                Spacer(Modifier.weight(1f))
+                TalkButton(model, target, talk)
+            }
+            // -- right: instances and what waits for him
+            Column(Modifier.weight(0.64f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        instances.forEach { InstanceChip(it, it.name == target) { model.choose(it.name) } }
+                    }
+                    Text("⚙", fontSize = 22.sp, color = Palette.dim,
+                        modifier = Modifier.clickable { menu = true }.padding(8.dp))
+                }
+                offline?.let { Text(it, color = Palette.red, fontSize = 13.sp, maxLines = 2) }
+                update?.let { (version, url) ->
+                    val context = LocalContext.current
+                    Text("SHAFT Desk $version is available: tap to download and install it.", color = Palette.brand,
+                        fontSize = 13.sp, modifier = Modifier.clickable {
+                            context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
+                                android.net.Uri.parse(url)))
+                        })
+                }
+                instances.firstOrNull { it.name == target }?.let { InstanceDetail(it) }
+                if (talk != Talk.Idle) TalkPanel(talk, onClose = model::dismissTalk)
+                if (waiting.isEmpty()) {
+                    Text("Nothing is waiting for you.", color = Palette.dim, modifier = Modifier.padding(top = 8.dp))
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(waiting, key = { it.kind + it.id }) { w -> WaitingCard(w, w.id in busy, model) }
+                    }
+                }
+            }
+        }
+        if (dimmed) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
+    }
+
+    if (menu) DeskMenu(model, onDismiss = { menu = false }, onSetup = { menu = false; onSetup() })
+}
+
+@Composable
+private fun MeetingCard(recording: MeetingService.Recording, next: Upcoming?, pending: Int, uploadError: String?) {
+    val context = LocalContext.current
+    val mic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) MeetingService.start(context)
+    }
+    Column(Modifier.fillMaxWidth().background(Palette.panel, RoundedCornerShape(12.dp)).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        when (recording) {
+            is MeetingService.Recording.On -> {
+                var elapsed by remember { mutableLongStateOf(0L) }
+                LaunchedEffect(recording) {
+                    while (true) { elapsed = (System.currentTimeMillis() - recording.sinceMs) / 1000; delay(1000) }
+                }
+                Text("● Recording  %d:%02d:%02d".format(elapsed / 3600, elapsed / 60 % 60, elapsed % 60),
+                    color = Palette.red, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                Pill("Stop and send to the Mac", Palette.red, { MeetingService.stop(context) })
+            }
+            else -> {
+                if (next != null) {
+                    Text("${localTime(next.start)}  ${next.title}", color = Palette.text, maxLines = 2,
+                        overflow = TextOverflow.Ellipsis)
+                } else {
+                    Text("No meeting in the next 30 minutes", color = Palette.dim, fontSize = 13.sp)
+                }
+                Pill("Record a meeting here", Palette.brand, {
+                    if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        MeetingService.start(context)
+                    } else mic.launch(Manifest.permission.RECORD_AUDIO)
+                })
+                (recording as? MeetingService.Recording.Failed)?.let { Text(it.message, color = Palette.red, fontSize = 12.sp) }
+            }
+        }
+        if (pending > 0) Text("$pending recording${if (pending > 1) "s" else ""} uploading to the Mac",
+            color = Palette.dim, fontSize = 12.sp)
+        uploadError?.let { Text(it, color = Palette.red, fontSize = 12.sp, maxLines = 2) }
+    }
+}
+
+@Composable
+private fun TalkButton(model: DeskModel, target: String?, talk: Talk) {
+    val context = LocalContext.current
+    val mic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    val listening = talk == Talk.Listening
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Box(Modifier.size(84.dp).clip(CircleShape)
+            .background(if (listening) Palette.red else Palette.brand)
+            .pointerInput(target) {
+                detectTapGestures(onPress = {
+                    if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                        mic.launch(Manifest.permission.RECORD_AUDIO)
+                        return@detectTapGestures
+                    }
+                    model.pressTalk()
+                    tryAwaitRelease()
+                    model.releaseTalk()
+                })
+            }, contentAlignment = Alignment.Center) {
+            Text(if (listening) "●" else "🎙", fontSize = 30.sp, color = Color.Black)
+        }
+        Column {
+            Text(if (listening) "Listening…" else "Hold to talk", color = Palette.text, fontWeight = FontWeight.Medium)
+            Text(target?.let { "to $it" } ?: "No instance", color = Palette.dim, fontSize = 13.sp)
+        }
+    }
+}
+
+@Composable
+private fun TalkPanel(talk: Talk, onClose: () -> Unit) {
+    Column(Modifier.fillMaxWidth().heightIn(max = 140.dp).background(Palette.panel, RoundedCornerShape(12.dp))
+        .clickable(onClick = onClose).padding(12.dp).verticalScroll(rememberScrollState())) {
+        when (talk) {
+            Talk.Idle, Talk.Listening -> {}
+            is Talk.Working -> {
+                talk.heard?.let { Text("You: $it", color = Palette.dim, fontSize = 13.sp) }
+                Text(talk.what, color = Palette.text)
+            }
+            is Talk.Reply -> {
+                Text("You: ${talk.heard}", color = Palette.dim, fontSize = 13.sp)
+                Text(talk.text, color = Palette.text)
+            }
+            is Talk.Failed -> Text(talk.message, color = Palette.red)
+        }
+    }
+}
+
+@Composable
+private fun InstanceChip(i: Instance, selected: Boolean, onClick: () -> Unit) {
+    val active = i.replying || i.state == "in a cycle" || i.state == "in conversation"
+    Row(Modifier.clip(RoundedCornerShape(20.dp))
+        .background(if (selected) Palette.panel else Color.Transparent)
+        .border(1.dp, if (selected) Palette.brand else Palette.panel, RoundedCornerShape(20.dp))
+        .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.size(8.dp).clip(CircleShape).background(if (active) Palette.green else Palette.dim))
+        Text(i.name, color = Palette.text, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+        if (i.unread) Box(Modifier.size(6.dp).clip(CircleShape).background(Palette.brand))
+    }
+}
+
+@Composable
+private fun InstanceDetail(i: Instance) {
+    Column(Modifier.fillMaxWidth()) {
+        Text("${i.state}${if (i.since.isNotBlank()) " · ${i.since}" else ""}", color = Palette.dim, fontSize = 13.sp)
+        val line = i.now?.let { "Now: $it" } ?: i.next?.let { "Next: $it" } ?: i.line
+        if (line.isNotBlank()) Text(line, color = Palette.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun WaitingCard(w: Waiting, busy: Boolean, model: DeskModel) {
+    var picked by remember(w.id) { mutableStateOf(setOf<Int>()) }
+    Column(Modifier.fillMaxWidth().background(Palette.panel, RoundedCornerShape(12.dp)).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        val who = w.instance?.let { "$it · " } ?: ""
+        val kind = when (w.kind) { "approval" -> "approval"; "question" -> "question"; "reminder" -> "reminder"
+            else -> "message" }
+        Text(who + kind, color = Palette.brand, fontSize = 12.sp)
+        Text(w.text ?: w.title, color = Palette.text, maxLines = 6, overflow = TextOverflow.Ellipsis)
+        w.detail?.let { Text(it, color = Palette.dim, fontSize = 13.sp) }
+        when {
+            w.kind == "approval" -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Pill("Approve", Palette.green, { model.approval(w, "approve") }, enabled = !busy)
+                Pill("Decline", Palette.dim, { model.approval(w, "decline") }, enabled = !busy)
+            }
+            w.kind == "question" && w.choices.isNotEmpty() && w.file != null && w.instance != null -> {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    w.choices.forEachIndexed { i, c ->
+                        val on = i in picked
+                        Pill(c.label, if (on) Palette.brand else Color(0xFF2A2D35), {
+                            picked = if (w.multiple) (if (on) picked - i else picked + i) else setOf(i)
+                        }, enabled = !busy)
+                    }
+                }
+                if (picked.isNotEmpty()) Pill(if (busy) "Sending…" else "Send answer", Palette.green,
+                    { model.answer(w, picked.sorted()) }, enabled = !busy)
+            }
+            w.kind == "question" -> Text("Answer with push-to-talk, or on the Mac or iPhone.", color = Palette.dim,
+                fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+private fun DeskMenu(model: DeskModel, onDismiss: () -> Unit, onSetup: () -> Unit) {
+    var language by remember { mutableStateOf(model.store.language) }
+    var confirmUnpair by remember { mutableStateOf(false) }
+    AlertDialog(onDismissRequest = onDismiss, confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        title = { Text("SHAFT Desk ${BuildConfig.VERSION_NAME}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Push-to-talk language", color = Palette.dim)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("it" to "Italiano", "en" to "English").forEach { (code, label) ->
+                        Pill(label, if (language == code) Palette.brand else Color(0xFF2A2D35), {
+                            language = code; model.store.language = code
+                        })
+                    }
+                }
+                TextButton(onClick = onSetup) { Text("Phone settings…") }
+                if (!confirmUnpair) TextButton(onClick = { confirmUnpair = true }) { Text("Unpair this phone", color = Palette.red) }
+                else Pill("Unpair now: pairing again needs a new code", Palette.red, { model.unpair(); onDismiss() })
+            }
+        })
+}

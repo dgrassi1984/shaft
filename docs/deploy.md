@@ -86,6 +86,11 @@ SHAFT-<app version>.dmg --title vX.Y.Z --notes "$(git tag -l --format='%(content
 with no app change attaches the current app's DMG and says which app version it is, so the latest release always has
 one (until 2026-11-25 tags were pushed without release pages, and the page showed a weeks-old v0.63.1 as latest).
 
+A release that changes `apps/android/` also ships SHAFT Desk, the Android desk app: from a worktree at the tag,
+`apps/android/release.sh` builds `SHAFT-Desk-<version>.apk` and `android.json` (apps/android/README.md). Copy both into
+`shaft-app/` of the Pages site checkout beside the Mac DMG and appcast, push, and read both back with curl: the app checks
+`android.json` every hour and offers the newer APK.
+
 The template commit is the template that passed the gate with that release (`bin/shaft gate budget` tests committed
 supervisor and template code together). Start it from `origin/template`, never from the local `template` branch: the
 primary checkout's template worktree moves only at a deploy, so it can lag a release behind, and a tag cut there ships
