@@ -6,6 +6,7 @@ import tempfile
 import shutil
 import unittest
 import urllib.parse
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -115,16 +116,19 @@ class DraftBrokerTest(MailCase):
         self.fake.page_size = 100
         self.fake.spaces = [{'name': 'spaces/room', 'spaceType': 'SPACE', 'displayName': 'Project room'}]
         self.cards = []
+        for p in (mock.patch.object(core, 'INSTANCES', self.root.parent),
+                  mock.patch.object(google.Account, 'token', return_value='token')):
+            p.start()
+            self.addCleanup(p.stop)
 
+    def capture_cards(self):
         def card(b, to, text, kind="note", attachments=None, urgent=False, conversation="", choices=None, **kw):
             self.cards.append({"to": to, "text": text, "kind": kind, "choices": choices, "conversation": conversation,
                                **kw})
             return f"delivered to the operator ({kind}); message_file {CARD_FILE}"
-        for p in (mock.patch.object(core, 'INSTANCES', self.root.parent),
-                  mock.patch.object(google.Account, 'token', return_value='token'),
-                  mock.patch.object(broker.Broker, '_send_message', card)):
-            p.start()
-            self.addCleanup(p.stop)
+        p = mock.patch.object(self.broker_module.Broker, '_send_message', card)
+        p.start()
+        self.addCleanup(p.stop)
 
     def names(self, b):
         return {s['function']['name'] for s in b.tool_specs()}
@@ -139,6 +143,7 @@ class DraftBrokerTest(MailCase):
         self.assertTrue({'gchat_draft', 'gchat_send'} <= self.names(b))
 
     def test_draft_shows_a_card_and_sends_nothing(self):
+        self.capture_cards()
         b = self.broker()
         out = self.ok(b, 'gchat_draft', {'conversation': 'work/room', 'text': 'SECRET-DRAFT ci vediamo alle 10'})
         self.assertEqual(self.fake.posted, [], "a draft is never sent by itself")
@@ -152,7 +157,39 @@ class DraftBrokerTest(MailCase):
         self.assertIn(d["id"], out)
         self.assertNotIn("SECRET-DRAFT", (self.sup / "broker.log").read_text(), "the log keeps sizes, never the text")
 
+    def assert_draft_card_without_prior_send_message(self, tool, conversation, state):
+        b = self.broker()
+        self.assertNotIn("send_message", b.counts)
+        with mock.patch.multiple(
+            b,
+            _message_stamp=mock.Mock(return_value=datetime(2026, 12, 15, 9)),
+            _operator_sent_today=mock.Mock(return_value=0),
+            _conversation_target=mock.Mock(return_value=(None, None, "")),
+            _check_orders=mock.Mock(return_value=(None, "")),
+            _deliver=mock.Mock(return_value=None),
+            _push_usage=mock.Mock(return_value=None),
+            _waited_share=mock.Mock(return_value=None),
+        ):
+            self.ok(b, tool, {'conversation': conversation, 'text': 'A domani'})
+            b._deliver.assert_called_once()
+        [draft] = json.loads((self.sup / "drafts" / "wisp.json").read_text())
+        self.assertEqual((draft["state"], draft["card"]), (state, CARD_FILE))
+
+    def test_gchat_draft_card_without_prior_send_message_20261217(self):
+        self.assert_draft_card_without_prior_send_message('gchat_draft', 'work/room', 'pending')
+
+    def test_whatsapp_draft_card_without_prior_send_message_20261217(self):
+        from supervisor import messengers
+        convo = messengers.Conversation("0123456789abcdef", "393331234567@s.whatsapp.net", "Anna", "dm", None)
+        store = mock.Mock(app="whatsapp")
+        store.conversations.return_value = [convo]
+        store.number.return_value = "393331234567"
+        core.set_messenger_grants('wisp', [{'app': 'whatsapp', 'chat': messengers.ALL}])
+        with mock.patch.object(messengers, 'store', return_value=store):
+            self.assert_draft_card_without_prior_send_message('whatsapp_draft', f'whatsapp/{convo.id}', 'shown')
+
     def test_send_only_on_a_later_turn_of_a_conversation(self):
+        self.capture_cards()
         b = self.broker()
         b.talk_id = "api-1"
         self.ok(b, 'gchat_draft', {'conversation': 'work/room', 'text': 'ok, confermo'})
@@ -171,6 +208,7 @@ class DraftBrokerTest(MailCase):
         self.assertEqual(len(self.fake.posted), 1)
 
     def test_revoked_send_grant_or_missing_scope_sends_nothing(self):
+        self.capture_cards()
         b = self.broker()
         b.talk_id = "api-1"
         did = outbox.new("wisp", "gchat", conversation="work/room", label="Project room", text="x", account="work",
@@ -186,6 +224,7 @@ class DraftBrokerTest(MailCase):
         self.assertEqual((self.fake.posted, self.cards), ([], []), "no card the operator could not use")
 
     def test_whatsapp_draft_links_the_person_and_hides_the_number(self):
+        self.capture_cards()
         from supervisor import messengers
         convo = messengers.Conversation("0123456789abcdef", "393331234567@s.whatsapp.net", "Anna", "dm", None)
         group = messengers.Conversation("fedcba9876543210", "120363000@g.us", "Famiglia", "group", None)
@@ -213,6 +252,7 @@ class DraftBrokerTest(MailCase):
         self.assertEqual(self.fake.posted, [])
 
     def test_a_replay_keeps_its_drafts_to_itself(self):
+        self.capture_cards()
         import threading
         from datetime import datetime, timezone
         b = self.broker_module.ReplayBroker(
