@@ -141,7 +141,7 @@ struct NativeChromePinTests {
         #expect(source.contains(".contentMargins(.horizontal, SidebarMetrics.listMargin, for: .scrollContent)"))
         #expect(source.contains("static let contentLeading: CGFloat = listMargin + rowInsets.leading"))
         #expect(source.components(separatedBy: "UnreadDotSlot(unread:").count - 1 == 3)
-        #expect(source.contains(".ignoresSafeArea(.keyboard, edges: searching ? [] : .bottom)"))
+        #expect(source.contains(".ignoresSafeArea(.keyboard, edges: searchFocused ? [] : .bottom)"))
         #expect(source.contains(".frame(width: SidebarMetrics.chevron)\n                #endif"))
         #expect(source.contains("Color.elevated.mix(with: Color.textTertiary, by: 0.5)"))
         let footer = try shared("Shared/Root/HeartbeatFooter.swift")

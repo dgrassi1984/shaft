@@ -40,7 +40,7 @@ struct WhatsNewFooter: View {
     @ViewBuilder private var label: some View {
         #if os(iOS)
         HStack(spacing: SidebarMetrics.stateGap) {
-            Image(systemName: "sparkles").frame(width: SidebarMetrics.state)
+            Image(systemName: "sparkles").frame(width: SidebarMetrics.state).accessibilityHidden(true)
             Text("What's new")
         }
         .accessibilityElement(children: .combine)

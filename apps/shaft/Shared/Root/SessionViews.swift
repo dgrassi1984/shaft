@@ -275,7 +275,7 @@ enum SidebarMetrics {
     static let fillInset: CGFloat = 8
     #endif
     static let threadInsets = EdgeInsets(top: 0, leading: rowInsets.leading, bottom: 0, trailing: rowInsets.trailing)
-    /// A thread's time sits at the row's end on every platform. Reserving the instance buttons cost the title
+    /// A thread's time sits at the row's end on every platform (on iOS before its unread dot's slot). Reserving the instance buttons cost the title
     /// 34 pt on Mac and once left four letters on iPad (2026-11-15).
     static let threadTrailing: CGFloat = 8
 }
@@ -492,6 +492,8 @@ struct InstancesList: View {
     /// What's new (the server's release notes) is open in its sheet.
     @State private var whatsNew = false
     @FocusState private var composeFocus: String?
+    /// The sidebar's own search field holds the keyboard: only then does the list make room for it.
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         List(selection: $selection) {
@@ -504,6 +506,7 @@ struct InstancesList: View {
         .tint(Color.brand)
         #if os(iOS)
         .searchable(text: $query, prompt: "Search threads")
+        .searchFocused($searchFocused)
         #else
         .searchable(text: $query, placement: .sidebar, prompt: "Search threads")
         #endif
@@ -545,8 +548,9 @@ struct InstancesList: View {
         }
         #if os(iOS)
         // The keyboard of the chat's composer (or a hardware keyboard's bar) lifted the footer over the rows, which
-        // showed under it (iPad, 2026-12-17). Only a search, typed in the sidebar itself, makes room for it.
-        .ignoresSafeArea(.keyboard, edges: searching ? [] : .bottom)
+        // showed under it (iPad, 2026-12-17). Only the sidebar's own search field, focused, makes room for it: by focus,
+        // not by the query, so the list does not jump at the first letter typed.
+        .ignoresSafeArea(.keyboard, edges: searchFocused ? [] : .bottom)
         #endif
         .sheet(isPresented: $whatsNew) {
             WhatsNewSheet(store: store)
