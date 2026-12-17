@@ -35,7 +35,7 @@ fakes is what lies outside the web service, as supervisor/tests/test_app_api.py 
   and their revokes run the real grant setters here, refusing a label or calendar the account does not have, and a
   label whose name contains "Refused" (to drive the wizard's first-failure stop).
 
-    python3 apps/shaft/DevServer/fixture_server.py serve --dir /tmp/shaft-fixture --port 8899 [--simctl <udid>] [--slow-seen 5]
+    python3 apps/shaft/DevServer/fixture_server.py serve --dir /tmp/shaft-fixture --port 8899 [--simctl <udid>] [--slow-seen 5] [--slow-comment 6]
     python3 apps/shaft/DevServer/fixture_server.py pair  --dir /tmp/shaft-fixture --port 8899 [--name iphone-app]
     python3 apps/shaft/DevServer/fixture_server.py act   --dir /tmp/shaft-fixture --port 8899 <what> [text]
 
@@ -64,6 +64,7 @@ and a family contact with a note.
 Invite and Reinvite use an in-process mailbox at https://mailbox.example. They need the Contacts encryption venv.
 
 `--slow-seen SECONDS` holds every "mark seen" answer that long, so leaving a chat at once cancels the request in flight.
+`--slow-comment SECONDS` holds every comment write that long, as a busy instance's lock does: the composer must close at once.
 
 Run it from the repository root with the python the supervisor uses (3.12). Never point --dir at the real data.
 """
@@ -2077,6 +2078,7 @@ def main() -> int:
     p.add_argument("--simctl", action="append", default=[], help="a simulator UDID to hand each push to")
     p.add_argument("--slow-seen", type=float, default=0, help="seconds to hold each mark-seen answer")
     p.add_argument("--slow-end", type=float, default=0, help="seconds to hold each conversation end")
+    p.add_argument("--slow-comment", type=float, default=0, help="seconds to hold each comment write")
     a = p.parse_args()
     if a.port in (8444, 8785, 8781):
         raise SystemExit(f"port {a.port} belongs to a running SHAFT service: choose another")
@@ -2104,6 +2106,13 @@ def main() -> int:
             time.sleep(a.slow_end)
             return real_end(*args, **kwargs)
         web_chat.end = slow_end
+    if a.slow_comment > 0:                # a comment sent now waits on the instance's lock on a real server
+        real_comment = web.comment_action
+
+        def slow_comment(*args, **kwargs):
+            time.sleep(a.slow_comment)
+            return real_comment(*args, **kwargs)
+        web.comment_action = slow_comment
     from supervisor.version import record_service
     record_service("web", {"port": a.port})             # as web.serve does: the version the app's Settings shows
     server = ThreadingHTTPServer(("127.0.0.1", a.port), web.Handler)

@@ -13,6 +13,7 @@ public enum CommentDelivery: String, Sendable, CaseIterable {
 @MainActor
 public protocol CommentWriting: AnyObject {
     var error: APIError? { get }
+    var outbox: CommentOutbox { get }
     /// A new thread on what is open (`anchor` nil: on the whole of it; on an artifact, text its page showed).
     func comment(anchor: CommentAnchor?, text: String, send: CommentDelivery, pid: String) async -> Bool
     func reply(thread: String, text: String, send: CommentDelivery, pid: String) async -> Bool

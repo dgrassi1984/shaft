@@ -34,6 +34,8 @@ public final class DocumentsStore: CommentWriting {
     public private(set) var said: String?
     /// The last failure: a refusal's message, the network's.
     public private(set) var error: APIError?
+    /// Comments on their way (CommentOutbox), shared with this instance's other documents stores.
+    public var outbox: CommentOutbox { CommentOutbox.shared("documents:\(instance)") }
 
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored private var pendingFavorites: [String: Bool] = [:]
@@ -297,13 +299,16 @@ public final class DocumentsStore: CommentWriting {
 
     private func write(_ action: @escaping @MainActor () async throws -> String) async -> Bool {
         let ok = await run { [self] in said = try await action() }
-        if let path = open?.path { await reload(path) }
+        if let path = open?.path { await reload(path, onlyWhileOpen: true) }
         await refreshList()
         return ok
     }
 
-    private func reload(_ path: String) async {
-        if let detail = try? await client.doc(instance, path: path, cid: cid), detail != open { open = detail }
+    private func reload(_ path: String, onlyWhileOpen: Bool = false) async {
+        if let detail = try? await client.doc(instance, path: path, cid: cid),
+           !onlyWhileOpen || open?.path == path, detail != open {
+            open = detail
+        }
     }
 
     public func refreshList() async {

@@ -102,12 +102,28 @@ struct CommentThreadView: View {
                 Text("answered in the chat, without a section").font(.caption).foregroundStyle(Color.textSecondary)
             }
             if !archived { actions }
+            ForEach(docs.outbox.items.filter(belongsToThread)) { item in
+                OutgoingCommentView(item: item, outbox: docs.outbox)
+            }
         }
         .padding(Design.Space.s12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .elevatedBlock()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Comment thread \(thread.id)")
+    }
+
+    private func belongsToThread(_ item: OutgoingComment) -> Bool {
+        switch item.kind {
+        case .newThread:
+            return false
+        case .reply(let id):
+            // Once the server's copy is read back it shows instead, even after a failed answer (written, then lost)
+            return id == thread.id && !thread.posts.contains { $0.pid == item.pid }
+        case .edit(let pid):
+            guard case .failed = item.state else { return false }
+            return thread.posts.contains { $0.pid == pid }
+        }
     }
 
     private var actions: some View {
@@ -180,6 +196,51 @@ struct CommentThreadView: View {
 
 extension CommentPost {
     fileprivate var mineUnsent: Bool { unsent && by == "operator" }
+}
+
+extension CommentOutbox {
+    /// New threads for this target not read back from the server yet: once its copy is there (also after a failed
+    /// answer, the write done and the answer lost), that copy shows instead, never both.
+    func newThreads(target: String, threads: [CommentThread]) -> [OutgoingComment] {
+        items.filter { item in
+            guard case .newThread(_, let itemTarget) = item.kind, itemTarget == target else { return false }
+            return !threads.contains { thread in thread.posts.contains { $0.pid == item.pid } }
+        }
+    }
+}
+
+/// A comment on its way: shown at once when the composer closes, with "Sending…" until the server's copy replaces it,
+/// or why it failed, its text kept, with Retry (the same post id: the server writes it once) and Discard.
+struct OutgoingCommentView: View {
+    let item: OutgoingComment
+    let outbox: CommentOutbox
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Design.Space.s8) {
+            if case .newThread(let anchor?, _) = item.kind {
+                QuotedPassage(text: anchor.exact)
+            }
+            Text(item.text).foregroundStyle(Color.textPrimary)
+            switch item.state {
+            case .sending:
+                HStack(spacing: Design.Space.s8) {
+                    ProgressView().controlSize(.small)
+                    Text("Sending…").font(.footnote).foregroundStyle(Color.textSecondary)
+                }
+            case .failed(let message):
+                Text(message).font(.footnote).foregroundStyle(Color.danger)
+                HStack(spacing: Design.Space.s12) {
+                    Button("Retry") { outbox.retry(item.pid) }.compactPrimary()
+                    Button("Discard", role: .destructive) { outbox.discard(item.pid) }
+                        .buttonStyle(.plain).font(.subheadline).foregroundStyle(Color.danger)
+                }
+            }
+        }
+        .padding(Design.Space.s12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .elevatedBlock()
+        .accessibilityElement(children: .contain)
+    }
 }
 
 /// The text a comment is on: a quiet quote with the same accent the page's highlight has.
@@ -367,7 +428,7 @@ struct CommentThreadsSheet: View {
         .sheetFrame()
         .presentationDetents([.medium, .large])
         .sheet(item: $composing) { draft in
-            CommentComposer(draft: draft, docs: docs)
+            CommentComposer(draft: draft, docs: docs, target: docs.open?.path)
         }
     }
 }
@@ -378,13 +439,14 @@ struct CommentComposer: View {
     let draft: CommentDraft
     /// Where it writes: the document's store, or the artifact's.
     let docs: any CommentWriting
+    let target: String?
     @Environment(ChatScreenModel.self) private var screen: ChatScreenModel?
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var sending = CommentDelivery.now
-    @State private var busy = false
-    @State private var problem: String?
+    /// Sent once: a second tap or ⌘↩ before the sheet is gone would post it twice (each with its own post id).
+    @State private var submitted = false
     @State private var dictation = FieldDictation()
     @FocusState private var focused: Bool
 
@@ -457,7 +519,7 @@ struct CommentComposer: View {
         #endif
     }
 
-    /// The passage, the field, where it goes and any problem: the same on every platform.
+    /// The passage, the field and where it goes: the same on every platform.
     private var fields: some View {
         VStack(alignment: .leading, spacing: Design.Space.s16) {
             if let anchor = draft.anchor { QuotedPassage(text: anchor.exact, heading: draft.quoteHeading) }
@@ -494,7 +556,6 @@ struct CommentComposer: View {
                 }
                 #endif
             }
-            if let problem { Text(problem).font(.footnote).foregroundStyle(Color.danger) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -547,14 +608,14 @@ struct CommentComposer: View {
     /// Sends (or saves) the comment.
     private var sendButton: some View {
         Button(action) { submit() }
-            .disabled(busy || empty)
+            .disabled(empty)
             .help(String(localized: "\(action) (⌘↩)"))
     }
 
     /// ⌘↩, on the Mac and with a keyboard on iPad: sends as the button does, and takes the key even while there is
     /// nothing to send. A disabled button lets it through to the menu bar, where Chat → Send sent the chat's own draft.
     private var sendShortcut: some View {
-        Button("") { if !busy && !empty { submit() } }
+        Button("") { if !empty { submit() } }
             .keyboardShortcut(.return, modifiers: .command)
             .opacity(0)
             .frame(width: 0, height: 0)
@@ -582,20 +643,38 @@ struct CommentComposer: View {
         }
     }
 
+    /// Hand off the draft before dismissing. The outbox keeps the same post ID on retry.
     private func submit() {
         dictation.stopNow()                                      // what is sent is what the field shows
-        busy = true
-        Task {
-            let ok: Bool
-            if let post = draft.editing {
-                ok = await docs.edit(pid: post.pid, text: text)
-            } else if let thread = draft.thread {
-                ok = await docs.reply(thread: thread, text: text, send: sending)
-            } else {
-                ok = await docs.comment(anchor: draft.anchor, text: text, send: sending)
-            }
-            busy = false
-            if ok { dismiss() } else { problem = docs.error?.message }
+        guard !empty, !submitted else { return }
+        submitted = true
+        let kind: OutgoingComment.Kind
+        if let post = draft.editing {
+            kind = .edit(pid: post.pid)
+        } else if let thread = draft.thread {
+            kind = .reply(thread: thread)
+        } else {
+            kind = .newThread(anchor: draft.anchor, target: target)
         }
+        let item = OutgoingComment(pid: APIClient.newPid(), kind: kind, text: text,
+                                   send: draft.editing == nil ? sending : .keep)
+        // The store is held until the write ends: a pop out's own store may close meanwhile.
+        docs.outbox.submit(item) { [docs] in
+            let ok: Bool
+            switch item.kind {
+            case .edit(let pid):
+                ok = await docs.edit(pid: pid, text: item.text)
+            case .reply(let thread):
+                ok = await docs.reply(thread: thread, text: item.text, send: item.send, pid: item.pid)
+            case .newThread(let anchor, let target):
+                let openTarget = (docs as? DocumentsStore)?.open?.path ?? (docs as? ArtifactsStore)?.open?.slug
+                guard let target, openTarget == target else {
+                    return (false, String(localized: "Not sent: open it again to retry."))
+                }
+                ok = await docs.comment(anchor: anchor, text: item.text, send: item.send, pid: item.pid)
+            }
+            return (ok, docs.error?.message)          // a failed write always says why in `error`
+        }
+        dismiss()
     }
 }

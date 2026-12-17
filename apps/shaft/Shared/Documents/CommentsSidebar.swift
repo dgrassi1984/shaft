@@ -42,6 +42,7 @@ struct CommentsSidebar: View {
     private var resolved: [CommentThread] { doc.threads.filter { $0.state != "open" } }
 
     var body: some View {
+        let pending = docs.outbox.newThreads(target: doc.path, threads: doc.threads)
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: Design.Space.s12) {
@@ -58,11 +59,12 @@ struct CommentsSidebar: View {
                                 .help("Comment on the whole document")
                         }
                     }
-                    if open.isEmpty && resolved.isEmpty {
+                    if open.isEmpty && resolved.isEmpty && pending.isEmpty {
                         Text(archived ? "No comments." : "No comments yet. Select text in the document to comment on it.")
                             .font(.subheadline)
                             .foregroundStyle(Color.textSecondary)
                     }
+                    ForEach(pending) { OutgoingCommentView(item: $0, outbox: docs.outbox) }
                     ForEach(open) { thread in card(thread).id(thread.id) }
                     if !resolved.isEmpty {
                         DisclosureGroup(isExpanded: $showResolved) {
