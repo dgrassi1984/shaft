@@ -5,6 +5,7 @@ import json
 import tempfile
 import shutil
 import unittest
+import urllib.error
 import urllib.parse
 from datetime import datetime
 from pathlib import Path
@@ -16,6 +17,8 @@ from supervisor.tests.test_mail import MailCase
 
 SEND_SCOPES = ' '.join((google.CHAT_SPACES, google.CHAT_MESSAGES, google.CHAT_MEMBERS, google.CHAT_SEND))
 CARD_FILE = "20261215-090000-000000-from-wisp.md"
+CHAT_APP_NOT_FOUND = ("Google Chat app not found. To create a Chat app, you must turn on the Chat API "
+                      "and configure the app in the Google Cloud console.")
 
 
 class SendingChat(FakeChat):
@@ -24,11 +27,16 @@ class SendingChat(FakeChat):
     def __init__(self):
         super().__init__()
         self.posted = []
+        self.post_error = None
 
     def __call__(self, req, timeout=30):
         url = urllib.parse.urlsplit(req.full_url)
         path = urllib.parse.unquote(url.path.removeprefix('/v1/'))
         if req.get_method() == 'POST' and path.endswith('/messages'):
+            if self.post_error:
+                status, detail = self.post_error
+                raise urllib.error.HTTPError(req.full_url, status, 'missing', {},
+                                             answer({'error': {'message': detail}}))
             self.posted.append((path, dict(urllib.parse.parse_qsl(url.query)), json.loads(req.data)))
             return answer({'name': f'{path}/sent1', 'text': json.loads(req.data)['text']})
         return super().__call__(req, timeout)
@@ -207,6 +215,15 @@ class DraftBrokerTest(MailCase):
         self.assertIn("already", self.refused(b, 'gchat_send', {'id': did}))
         self.assertEqual(len(self.fake.posted), 1)
 
+    def test_send_404_reaches_the_instance_20261217(self):
+        b = self.broker()
+        b.talk_id = "api-1"
+        draft = outbox.new("wisp", "gchat", conversation="work/room", label="Project room", text="A domani",
+                           account="work", space="room", talk=b.talk_id, turn="old")
+        self.fake.post_error = (404, CHAT_APP_NOT_FOUND)
+        error = self.refused(b, 'gchat_send', {'id': draft["id"]})
+        self.assertEqual(error, f"ApiError: Google answered HTTP 404: {CHAT_APP_NOT_FOUND}")
+
     def test_revoked_send_grant_or_missing_scope_sends_nothing(self):
         self.capture_cards()
         b = self.broker()
@@ -329,6 +346,16 @@ class DraftCardAnswerTest(AppTest):
         with mock.patch.object(self.gchat, "send", return_value={"name": "spaces/room/messages/m9"}):
             self.assertEqual(self.press([0], mid="answer-2").status, 200)
         self.assertEqual(outbox.get("wisp", self.draft["id"])["state"], "sent")
+
+    def test_send_404_shows_google_detail_and_keeps_draft_pending_20261217(self):
+        fake = SendingChat()
+        fake.post_error = (404, CHAT_APP_NOT_FOUND)
+        with mock.patch.object(google, "urlopen", fake), \
+                mock.patch.object(google.Account, "token", return_value="token"), \
+                mock.patch.object(core, "secrets_env", return_value={}):
+            error = self.error(self.press([0]), 502, "not_sent")
+        self.assertEqual(outbox.get("wisp", self.draft["id"])["state"], "pending")
+        self.assertEqual(error["message"], f"Not sent: ApiError: Google answered HTTP 404: {CHAT_APP_NOT_FOUND}")
 
     def test_dont_send_after_a_words_send_says_sent_never_discarded_20261215(self):
         """Review 2026-12-15: Don't send read `pending`, then a words-send posted, then the discard overwrote `sent`:

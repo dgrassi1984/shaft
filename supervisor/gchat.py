@@ -311,18 +311,14 @@ SEND_MAX = 4_000   # what one draft may hold: Chat's own limit is 32,000 bytes; 
 
 def send(acct: google.Account, space_id: str, text: str, request_id: str) -> dict:
     """Post `text` as the operator in a conversation: the one write SHAFT makes in Chat. `request_id` makes a retry of
-    the same draft return the message already sent instead of a second one (Chat's requestId)."""
+    the same draft return the message already sent instead of a second one (Chat's requestId).
+    Google's HTTP errors propagate as ApiError with the original detail."""
     text = text.strip()
     if not text or len(text) > SEND_MAX:
         raise ValueError(f'a Chat message is 1 to {SEND_MAX:,} characters')
     if not re.fullmatch(r'[A-Za-z0-9-]{1,64}', request_id):
         raise ValueError('bad request id')
-    try:
-        return acct.post(f'{API}/spaces/{_id(space_id)}/messages', {'text': text}, requestId=request_id)
-    except google.ApiError as e:
-        if e.status == 404:
-            raise NotVisible('conversation is not visible to you') from None
-        raise
+    return acct.post(f'{API}/spaces/{_id(space_id)}/messages', {'text': text}, requestId=request_id)
 
 
 _RFC3339 = re.compile(r'(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?(Z|[+-]\d\d:\d\d)')
