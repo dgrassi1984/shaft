@@ -1,7 +1,7 @@
 {
   "instance": "wisp",
   "partial": false,
-  "version": "9a4084a1af5404ec",
+  "version": "ccce3ad5d1becab3",
   "live": "",
   "reply": null,
   "chat": {
@@ -42,6 +42,8 @@
       "attachments": [],
       "cancelled": null,
       "cancellable": true,
+      "editable": true,
+      "edited": null,
       "comments": []
     },
     {

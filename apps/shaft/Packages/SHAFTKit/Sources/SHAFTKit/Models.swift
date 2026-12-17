@@ -522,6 +522,7 @@ public struct QueuedMessage: Codable, Sendable, Equatable, Identifiable {
     public var mid: String
     public var text: String
     public var attachments: [QueuedAttachment]
+    public var edited: Date? = nil
 
     public var id: String { key }
 }
@@ -772,6 +773,8 @@ public struct LaterItem: Codable, Sendable, Equatable {
     public var mid: String?
     public var cancellable: Bool?
     public var cancelled: Date?
+    public var editable: Bool? = nil
+    public var edited: Date? = nil
     public var read: Bool
     public var attachments: [Attachment]
     public var comments: [CommentRef]

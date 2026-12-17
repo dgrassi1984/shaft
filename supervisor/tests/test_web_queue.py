@@ -141,3 +141,102 @@ class QueueTest(unittest.TestCase):
             web_chat._finish(self.started[-1], "", [], None, 0)
             self.assertEqual(len(self.started), before)
             self.assertEqual(web_chat.load(c["id"])["turns"], c["turns"])
+
+
+class EditQueuedTest(QueueTest):
+    """A message queued for after the reply can be edited (requeue) or cancelled (unqueue) until the reply ends, and
+    neither is ever claimed once the queue has gone (2026-12-17: unqueue said "cancelled" for a message already sent)."""
+
+    def running(self):
+        chat = web_chat.new_thread("wisp", "")
+        web_chat.send("wisp", "", "start", [], cid=chat["id"])
+        return chat["id"], self.started[-1]
+
+    def test_edit_before_the_reply_ends_is_what_the_instance_gets(self):
+        cid, relay = self.running()
+        self.queue("frist draft", "q1", cid)
+        self.assertEqual(web_chat.requeue("wisp", "q1", "first draft\r\n", cid=cid), "queued message edited")
+        c = web_chat.load(cid)
+        self.assertEqual(c["queued"][0]["shown"], "first draft")
+        self.assertEqual(c["queued"][0]["content"], "first draft")
+        self.assertTrue(c["queued"][0]["edited"])
+        [q] = web_chat.feed("wisp", cid)["queued"]
+        self.assertEqual((q["text"], bool(q["edited"])), ("first draft", True))
+        self.assertIn("queued — sent when this reply ends · edited", str(web_views.chat_feed("wisp", c, [])))
+        self.assertEqual(web_chat.requeue("wisp", "q1", "first draft", cid=cid), "queued message unchanged")
+        with web_chat._inst_lock("wisp"):
+            web_chat._finish(relay, "answer", [], None, 0)
+        last = web_chat.load(cid)["turns"][-1]
+        self.assertEqual((last["shown"], last["content"], last["mid"]), ("first draft", "first draft", "q1"))
+
+    def test_after_the_reply_ended_edit_and_cancel_are_refused_not_claimed(self):
+        cid, relay = self.running()
+        self.queue("go", "q1", cid)
+        with web_chat._inst_lock("wisp"):
+            web_chat._finish(relay, "answer", [], None, 0)
+        with self.assertRaisesRegex(web_chat.Refused, "already sent: wisp has it now, so it can't be edited"):
+            web_chat.requeue("wisp", "q1", "changed", cid=cid)
+        with self.assertRaisesRegex(web_chat.Refused, "already sent: wisp has it now, so it can't be cancelled"):
+            web_chat.unqueue("wisp", "q1", cid=cid)
+        self.assertEqual(web_chat.load(cid)["turns"][-1]["shown"], "go")
+        # two queued messages become one turn: each is still known as sent
+        cid, relay = self.running()
+        self.queue("a", "m1", cid)
+        self.queue("b", "m2", cid)
+        with web_chat._inst_lock("wisp"):
+            web_chat._finish(relay, "answer", [], None, 0)
+        for mid in ("m1", "m2"):
+            with self.assertRaisesRegex(web_chat.Refused, "already sent"):
+                web_chat.requeue("wisp", mid, "x", cid=cid)
+
+    def test_cancelled_then_edited_or_cancelled_again(self):
+        cid, _ = self.running()
+        self.queue("go", "q1", cid)
+        self.assertEqual(web_chat.unqueue("wisp", "q1", cid=cid), "queued message cancelled")
+        self.assertEqual(web_chat.unqueue("wisp", "q1", cid=cid), "already cancelled")
+        with self.assertRaisesRegex(web_chat.Refused, "no longer queued"):
+            web_chat.requeue("wisp", "q1", "x", cid=cid)
+
+    def test_edit_keeps_files_and_what_he_was_looking_at(self):
+        cid, relay = self.running()
+        attachment = {"name": "a.txt", "path": "attachments/a.txt", "bytes": 1}
+        lines = "\n\n[The operator attached, saved in my folder:]\n- attachments/a.txt (1 B)"
+        with mock.patch("supervisor.messages.from_operator", return_value=([attachment], lines)), \
+                mock.patch("supervisor.deck.looking", return_value=({"deck": "d"}, "[looking at slide 2]")):
+            web_chat.queue("wisp", "", "old words", [("a.txt", b"a")], mid="f1", cid=cid)
+            web_chat.queue("wisp", "", "", [("a.txt", b"a")], mid="f2", cid=cid)
+        web_chat.requeue("wisp", "f1", "new words", cid=cid)
+        web_chat.requeue("wisp", "f2", "now with words", cid=cid)
+        f1, f2 = web_chat.load(cid)["queued"]
+        self.assertEqual(f1["content"], "[looking at slide 2]\n\nnew words" + lines)
+        self.assertEqual(f2["content"], "[looking at slide 2]\n\nnow with words" + lines)
+        self.assertEqual(f1["attachments"], [attachment])
+        web_chat.requeue("wisp", "f1", "", cid=cid)              # files alone may still go
+        self.assertEqual(web_chat.load(cid)["queued"][0]["content"], "[looking at slide 2]\n\n" + lines.strip())
+        self.queue("plain", "p1", cid)
+        with self.assertRaisesRegex(web_chat.Refused, "Cancel takes it back"):
+            web_chat.requeue("wisp", "p1", "  ", cid=cid)
+
+    def test_web_and_app_routes(self):
+        cid, _ = self.running()
+        self.queue("draft", "q1", cid)
+        feed = str(web_views.chat_feed("wisp", web_chat.load(cid), []))
+        self.assertIn('data-post="/chat/wisp/requeue"', feed)
+        response = web._post(web.Request("POST", "/chat/wisp/requeue", {},
+                                         f"mid=q1&cid={cid}&text=final".encode()), "device")
+        self.assertEqual(response.status, 200)
+        self.assertEqual(web_chat.load(cid)["queued"][0]["shown"], "final")
+        response = web._post(web.Request("POST", "/chat/wisp/requeue", {},
+                                         f"mid=gone&cid={cid}&text=x".encode()), "device")
+        self.assertEqual(response.status, 409)
+
+
+class RebodyTest(unittest.TestCase):
+    def test_shapes(self):
+        mark = "\n\n" + web_chat.ATTACHED_MARK + "\n- f"
+        self.assertEqual(web_chat._rebody("a", "a", "b"), "b")
+        self.assertEqual(web_chat._rebody("ctx a\n\na" + mark, "a", "b"), "ctx a\n\nb" + mark)
+        self.assertEqual(web_chat._rebody(mark.strip(), "", "b"), "b" + mark)
+        self.assertEqual(web_chat._rebody("ctx\n\n" + mark.strip(), "", "b"), "ctx\n\nb" + mark)
+        self.assertIsNone(web_chat._rebody("a\n\nsomething else", "a", "b"))   # a shape it cannot place for sure
+        self.assertIsNone(web_chat._rebody("xa", "a", "b"))

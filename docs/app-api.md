@@ -604,6 +604,8 @@ turn of it (key `b<file>`).
 | `read` | bool | false: waiting in its inbox; true: no longer in its inbox (check `cancelled` before showing "read") |
 | `cancelled` | timestamp or null | the operator cancelled this note before a run read it |
 | `cancellable` | bool | not cancelled, its inbox file still exists, and it is a composer note that did nothing when sent (not an answer to a quoted question, a comment's, a rating's or the supervisor's own); a running or paused cycle, or a reply, can still refuse cancellation |
+| `editable` | bool | the same rule as `cancellable`: its words can still change (`recycle`, §7.1.1), checked again under the run lock |
+| `edited` | str or null | when the operator last edited it |
 | `attachments` | list | `{name, bytes, image, text, url}` |
 | `comments` | list | `{id, doc}`: comments it carried |
 
@@ -655,14 +657,15 @@ or `watch_mids` if it combines queued Watch messages.
 
 ### 4.7 Queued messages
 
-`queued`, in order, each shown after the running reply ("queued — sent when this reply ends") with Cancel
-(`unqueue`, §7.1) unless archived:
+`queued`, in order, each shown after the running reply ("queued — sent when this reply ends") with Edit
+(`requeue`, §7.1) and Cancel (`unqueue`, §7.1) unless archived:
 
 | Field | Type | |
 |---|---|---|
 | `key` | str | `queue-<mid>` |
 | `mid` | str | |
 | `text` | str | as `user.text` |
+| `edited` | str or null | when the operator last edited it |
 | `attachments` | list | `{name, bytes}`: not stored yet, so no URL |
 
 ### 4.8 Pending feedback
@@ -1011,7 +1014,13 @@ All take JSON and answer `{"said": str}` unless said otherwise; a refused one an
 
 ### 7.1 `POST /app/v1/chat/<n>/unqueue`
 
-`{"mid": str, "cid"?: str}`: cancel a queued message in that open thread. Without `cid`, cancels the queued message in Main. `{"said": "queued message cancelled"}` (also when it had already gone).
+`{"mid": str, "cid"?: str}`: cancel a queued message in that open thread. Without `cid`, cancels the queued message in Main. `{"said": "queued message cancelled"}`, or `{"said": "already cancelled"}`. One that already went (the reply ended and it became the next turn) is refused, `409 refused` "already sent: <n> has it now, so it can't be cancelled".
+
+`POST /app/v1/chat/<n>/requeue` `{"mid": str, "text": str, "cid"?: str}`: edit a queued message's words; its files
+stay. Under the same locks the end of the reply takes to send the queue, so the edit either lands before it is sent or
+is refused: `409 refused` "already sent: <n> has it now, so it can't be edited" (also "no longer queued (cancelled)",
+and an empty message without files: "Cancel takes it back"). `{"said": "queued message edited"}` or
+`"queued message unchanged"`.
 
 ### 7.1.1 `POST /app/v1/chat/<n>/uncycle`
 
@@ -1020,6 +1029,12 @@ When both are present, `mid` selects the note. Returns `{"said": "next-cycle not
 `{"said": "already cancelled"}`. A running cycle or reply refuses cancellation with `409 refused`.
 A note whose inbox file is gone is also refused: "already read in a cycle: it can't be cancelled".
 The operator feeds keep the cancelled note; instance dialogue excludes it. Attachments remain stored.
+
+`POST /app/v1/chat/<n>/recycle` `{"mid"?: str, "file"?: str, "text": str}`: edit a Next-cycle note's words (its files
+stay), with uncycle's checks: the instance's run lock held, no cycle alive, its inbox file still there. The inbox file is
+rewritten (its header kept) and the log gets a row update (`edited`, folded into the note's row as `cancelled` is).
+`{"said": "next-cycle note edited"}`, `"next-cycle note unchanged"`, or `409 refused` with the reason ("already read
+in a cycle: it can't be edited", a running cycle or reply, a note that did something when sent).
 
 ### 7.2 `POST /app/v1/chat/<n>/stop`
 

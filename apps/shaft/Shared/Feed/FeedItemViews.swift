@@ -851,10 +851,17 @@ struct SentItemView: View {
 struct LaterItemView: View {
     let message: LaterItem
     @Environment(ChatScreenModel.self) private var screen
+    @State private var editing = false
 
     private var canCancel: Bool {
         message.cancellable == true && message.cancelled == nil && !screen.archived
     }
+
+    private var canEdit: Bool {
+        message.editable == true && message.cancelled == nil && !screen.archived
+    }
+
+    private var showsEditor: Bool { editing && canEdit }
 
     private func cancel() {
         Task { await screen.chat.uncycle(message) }
@@ -868,7 +875,7 @@ struct LaterItemView: View {
 
     /// Cancel's action while the note can still be taken back; none once it cannot.
     private var cancelAction: (() -> Void)? {
-        guard canCancel else { return nil }
+        guard canCancel && !showsEditor else { return nil }
         return { cancel() }
     }
 
@@ -884,11 +891,19 @@ struct LaterItemView: View {
 
     private var footer: some View {
         HStack(spacing: Design.Space.s12) {
-            Label("next cycle · \(status) · \(Stamp.time(message.ts))", systemImage: "moon")
+            Label(message.edited == nil ? "next cycle · \(status) · \(Stamp.time(message.ts))" :
+                    "next cycle · \(status) · \(Stamp.time(message.ts)) · edited", systemImage: "moon")
                 .font(Design.Text.metadata)
                 .foregroundStyle(Color.textSecondary)
-            if canCancel {
-                Button { cancel() } label: {
+            if canEdit && !showsEditor {
+                Button { editing = true } label: {
+                    Text("Edit").font(Design.Text.pill).foregroundStyle(Color.brand).quietHitArea()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Edit the next-cycle note")
+            }
+            if let cancelAction {
+                Button(action: cancelAction) {
                     Text("Cancel").font(Design.Text.pill).foregroundStyle(Color.brand).quietHitArea()
                 }
                 .buttonStyle(.plain)
@@ -901,7 +916,15 @@ struct LaterItemView: View {
         ChipColumn {
             VStack(alignment: .trailing, spacing: Design.Space.s4) {
                 VStack(alignment: .leading, spacing: Design.Space.inTurn) {
-                    noteText
+                    if showsEditor {
+                        WaitingMessageEditor(text: message.text, hasAttachments: !message.attachments.isEmpty) {
+                            await screen.chat.recycle(message, $0)
+                        } dismiss: {
+                            editing = false
+                        }
+                    } else {
+                        noteText
+                    }
                     AttachmentsView(attachments: message.attachments)
                     ChipRow(comments: message.comments)
                 }
@@ -914,10 +937,11 @@ struct LaterItemView: View {
                             .strokeBorder(Color.textTertiary, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                     }
                 }
-                .messageMenu(message.text, cancel: cancelAction)
+                .messageMenu(showsEditor ? "" : message.text, cancel: cancelAction)
                 footer
             }
         }
+        .onChange(of: canEdit) { if !canEdit { editing = false } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("You, for its next cycle")
     }

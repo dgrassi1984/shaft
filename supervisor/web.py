@@ -805,14 +805,17 @@ def _post(req: Request, dev: str) -> Response:
         except web_chat.Refused as e:
             return _html(409, web_pages.h("<p>{t}</p>", t=str(e)))
         return _html(200, web_pages.h("<p>{t}</p>", t=said))
-    if m := re.fullmatch(r"/chat/([A-Za-z0-9_-]+)/uncycle", req.path):
+    if m := re.fullmatch(r"/chat/([A-Za-z0-9_-]+)/(uncycle|recycle)", req.path):
         from . import web_chat
         if m[1] not in _names():
             return _not_found(req.path)
         form = req.form()
+        login = (req.headers.get("tailscale-user-login") or "").lower()
         try:
-            said = web_chat.uncycle(m[1], (req.headers.get("tailscale-user-login") or "").lower(),
-                                    mid=form.get("mid", ""), file=form.get("file", ""))
+            said = (web_chat.uncycle(m[1], login, mid=form.get("mid", ""), file=form.get("file", ""))
+                    if m[2] == "uncycle" else
+                    web_chat.recycle(m[1], login, form.get("text", ""), mid=form.get("mid", ""),
+                                     file=form.get("file", "")))
         except web_chat.Refused as e:
             return _html(409, web_pages.h("<p>{t}</p>", t=str(e)))
         return _html(200, web_pages.h("<p>{t}</p>", t=said))
@@ -881,13 +884,14 @@ def _post(req: Request, dev: str) -> Response:
             return _html(409, web_pages.h("<p>{t}</p>", t=str(e)))
         return _html(200, web_pages.h('<p data-rev="{rev}" data-ids="{ids}">Order saved.</p>',
                                       rev=moved["rev"], ids=json.dumps(moved["ids"])))
-    if m := re.fullmatch(r"/chat/([A-Za-z0-9_-]+)/unqueue", req.path):
+    if m := re.fullmatch(r"/chat/([A-Za-z0-9_-]+)/(unqueue|requeue)", req.path):
         from . import web_chat
         if m[1] not in _names():
             return _not_found(req.path)
         form = req.form()
         try:
-            said = web_chat.unqueue(m[1], form.get("mid", ""), cid=form.get("cid", ""))
+            said = (web_chat.unqueue(m[1], form.get("mid", ""), cid=form.get("cid", "")) if m[2] == "unqueue" else
+                    web_chat.requeue(m[1], form.get("mid", ""), form.get("text", ""), cid=form.get("cid", "")))
         except web_chat.Refused as e:
             return _html(409, web_pages.h("<p>{t}</p>", t=str(e)))
         return _html(200, web_pages.h("<p>{t}</p>", t=said))

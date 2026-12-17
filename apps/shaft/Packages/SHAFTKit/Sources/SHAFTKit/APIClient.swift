@@ -327,12 +327,25 @@ public final class APIClient: Sendable {
         return try await post("/app/v1/chat/\(instance)/unqueue", json: body)
     }
 
+    public func requeue(_ instance: String, mid: String, text: String, cid: String? = nil) async throws -> SaidResponse {
+        var body = ["mid": mid, "text": text]
+        if let cid { body["cid"] = cid }
+        return try await post("/app/v1/chat/\(instance)/requeue", json: body)
+    }
+
     /// Cancel a next-cycle note by its message id, or its file on older notes.
     public func uncycle(_ instance: String, mid: String? = nil, file: String? = nil) async throws -> SaidResponse {
         var body: [String: String] = [:]
         if let mid { body["mid"] = mid }
         else if let file { body["file"] = file }
         return try await post("/app/v1/chat/\(instance)/uncycle", json: body)
+    }
+
+    public func recycle(_ instance: String, mid: String?, file: String, text: String) async throws -> SaidResponse {
+        var body = ["text": text]
+        if let mid { body["mid"] = mid }
+        else { body["file"] = file }
+        return try await post("/app/v1/chat/\(instance)/recycle", json: body)
     }
 
     public func stop(_ instance: String, cid: String) async throws -> SaidResponse {
