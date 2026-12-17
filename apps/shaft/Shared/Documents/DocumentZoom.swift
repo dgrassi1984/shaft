@@ -55,6 +55,21 @@ struct DocumentZoomControls: View {
     }
 }
 
+#if os(iOS)
+/// Zoom actions in the document menu when its toolbar is narrow.
+struct DocumentZoomMenuItems: View {
+    @AppStorage(DocumentZoom.storageKey) private var zoom = 1.0
+
+    var body: some View {
+        Button { zoom = DocumentZoom.smaller(zoom) } label: { Label("Smaller Text", systemImage: "textformat.size.smaller") }
+            .disabled(DocumentZoom.stepped(zoom) <= DocumentZoom.steps.first!)
+        Button("Actual Size (\(DocumentZoom.percent(zoom)))") { zoom = 1 }
+        Button { zoom = DocumentZoom.larger(zoom) } label: { Label("Larger Text", systemImage: "textformat.size.larger") }
+            .disabled(DocumentZoom.stepped(zoom) >= DocumentZoom.steps.last!)
+    }
+}
+#endif
+
 /// The pop out's zoom, read by its page: the environment the text views below draw at, and a pinch on iPhone and iPad.
 struct DocumentZoomed: ViewModifier {
     let on: Bool

@@ -386,6 +386,33 @@ struct NativeChromePinTests {
         #expect(editor[buttons.upperBound...].contains(#"Button("Send Suggestions")"#))
     }
 
+    /// Bug: zoom controls crowded the document actions menu off a narrow iOS toolbar.
+    @Test func aNarrowDocumentKeepsItsMenuReachable() throws {
+        let detail = try shared("Shared/Documents/DocumentDetailView.swift")
+        #expect(detail.contains("private var roomy: Bool { outerWidth >= 700 }"))
+        #expect(detail.contains("private var usesZoomMenu: Bool { outerWidth > 0 && !roomy }"))
+        #expect(detail.contains([
+            "if popout && doc != nil {",
+            "#if os(iOS)",
+            "if !usesZoomMenu { DocumentZoomControls() }",
+            "#else",
+            "DocumentZoomControls()",
+            "#endif",
+        ].joined(separator: "\n            ")))
+
+        let menu = try #require(detail.range(of: "\n        Menu {"))
+        let menuBody = detail[menu.upperBound...]
+        let label = try #require(menuBody.range(of: "\n        } label: {"))
+        #expect(menuBody[..<label.lowerBound].contains([
+            "#if os(iOS)",
+            "if popout && doc != nil && usesZoomMenu {",
+            "    Divider()",
+            "    DocumentZoomMenuItems()",
+            "}",
+            "#endif",
+        ].joined(separator: "\n            ")))
+    }
+
     /// Bug: the selected row was the system's accent, with its grey text unreadable on it.
     @Test func aSelectedRowIsNotTheSystemsAccent() throws {
         let source = try shared("Shared/Root/SessionViews.swift")
