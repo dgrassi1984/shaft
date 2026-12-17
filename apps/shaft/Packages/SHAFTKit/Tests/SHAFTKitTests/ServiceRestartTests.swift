@@ -66,7 +66,7 @@ struct ServiceRestartTests {
             #expect(requests == initialRequests + ["GET /app/v1/version"])
         } else {
             let message = "This server is too old to restart from here. On its Mac, run shaft web restart, "
-                + "or update it in Settings → Services."
+                + "or update it in Settings → Server."
             #expect(restarter.phase == .failed(message))
             #expect(runner.calls.isEmpty)
             #expect(requests == initialRequests)

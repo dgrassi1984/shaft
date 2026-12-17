@@ -134,7 +134,7 @@ final class MacSetup {
         return installer
     }
 
-    /// Update server for this session (Settings → Services, and the "needs a newer server" screen): only when the
+    /// Update server for this session (Settings → Server, and the "needs a newer server" screen): only when the
     /// session is paired with this Mac's own install (a loopback pairing, and `~/SHAFT` is there). A server on another
     /// Mac is updated there; one on this Mac that says it runs from another checkout too (ServerUpdater's check). Kept per session, like the Installer: closing Settings never cuts a deploy halfway.
     func updater(for session: SHAFTSession) -> ServerUpdater? {
@@ -202,7 +202,7 @@ final class MacSetup {
         sharedPhoneAccess = nil
     }
 
-    /// "Use SHAFT from iPhone, iPad or Android" for this session (Settings → Services): offered under the same conditions as the
+    /// "Use SHAFT from iPhone, iPad or Android" for this session (Settings → Server): offered under the same conditions as the
     /// updater, on this Mac's own install. Kept per session; it ends with the session (stopPhoneAccess) or when its rows go away.
     func phoneAccess(for session: SHAFTSession) -> PhoneAccess? {
         guard let configuration, let credential = session.credential, PairingLoss.isLoopback(credential.baseURL),

@@ -17,7 +17,8 @@ Watch mailbox key (§23), which stays Apple-only.
 | Update offer | `https://dgrassi1984.github.io/shaft-app/android.json`, hourly |
 
 - **Meetings** record in a foreground service of type microphone (Android shows its notification and the green dot), as
-  AAC in `.m4a`, `inperson`, unfiled, `device` the pairing's name. A finished recording waits in the app's files with
+  AAC in `.m4a`, `inperson`, unfiled. The `device` defaults to `Android desk` and uses `Android desk (<name>)` when
+  the pairing name is non-blank and differs from `iphone` ignoring case. A finished recording waits in the app's files with
   its meeting id and is resumed chunk by chunk after a dropped connection or a restart, then deleted once `finish`
   accepted it. Listen transcribes it as any other meeting.
 - **Push-to-talk** needs Listen on the Mac (`shaft listen on`); without it the screen shows the server's refusal.
@@ -27,7 +28,7 @@ Watch mailbox key (§23), which stays Apple-only.
 ## Pairing and the phone's settings
 
 1. Install Tailscale on the phone, signed in to the same tailnet as the Mac.
-2. On the Mac: SHAFT → Settings → Services → **Use SHAFT from iPhone, iPad or Android** → Set up. It shows the link and
+2. On the Mac: SHAFT → Settings → Server → **Use SHAFT from iPhone, iPad or Android** → Set up. It shows the link and
    its QR code (one use, 10 minutes). `shaft web pair --name desk-phone` prints the same link in a terminal.
 3. In SHAFT Desk: **Scan the code** (Google Play services' scanner: the app itself needs no camera permission), or paste
    the link.

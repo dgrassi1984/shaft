@@ -6,7 +6,7 @@ import AppKit
 import CoreImage
 import CoreImage.CIFilterBuiltins
 
-/// Settings → Services → "Use SHAFT from iPhone, iPad or Android" (Mac, an install on this Mac): adds Tailscale later,
+/// Settings → Server → "Use SHAFT from iPhone, iPad or Android" (Mac, an install on this Mac): adds Tailscale later,
 /// then shows the pairing link and its QR code. Every state says what to do next, with the server's own words when it refused.
 struct PhoneAccessRows: View {
     let access: PhoneAccess

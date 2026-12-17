@@ -3,7 +3,7 @@ import Foundation
 import Testing
 @testable import SHAFTKit
 
-// "Use SHAFT from iPhone, iPad or Android" (Settings → Services): the row's state machine against scripted `shaft` answers. No
+// "Use SHAFT from iPhone, iPad or Android" (Settings → Server): the row's state machine against scripted `shaft` answers. No
 // Tailscale, no real `shaft`, nothing on the network.
 
 @MainActor

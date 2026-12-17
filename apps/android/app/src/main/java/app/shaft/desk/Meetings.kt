@@ -191,7 +191,12 @@ object Uploads {
 
     private fun sendAll(context: Context) {
         val pairing = Store(context).pairing
-        val device = pairing?.name?.ifBlank { null } ?: "android desk"
+        val name = pairing?.name
+        val device = if (!name.isNullOrBlank() && !name.equals("iphone", ignoreCase = true)) {
+            "Android desk ($name)"
+        } else {
+            "Android desk"
+        }
         var elsewhere = 0
         var problem: String? = null
         for (meta in dir(context).listFiles { f -> f.name.endsWith(".json") }.orEmpty().sortedBy { it.name }) {

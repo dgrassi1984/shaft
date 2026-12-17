@@ -97,17 +97,25 @@ fun PairScreen(model: DeskModel) {
             Text("A desk display and microphone for your SHAFT instances.", color = Palette.dim)
             Spacer(Modifier.height(8.dp))
             Text("1. Install Tailscale on this phone and sign in with the same account as your Mac.", color = Palette.text)
-            Text("2. On the Mac, open SHAFT → Settings → Services → Use SHAFT from iPhone, iPad or Android, " +
+            Text("2. On the Mac, open SHAFT → Settings → Server → Use SHAFT from iPhone, iPad or Android, " +
                 "and choose Set up. It shows a code.", color = Palette.text)
             Text("3. Scan that code here, or paste the link it shows.", color = Palette.text)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(enabled = !working, modifier = Modifier.fillMaxWidth(), onClick = {
-                val scanner = GmsBarcodeScanning.getClient(context,
-                    GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build())
-                scanner.startScan()
-                    .addOnSuccessListener { code -> code.rawValue?.let { link = it; submit(it) } }
-                    .addOnFailureListener { error = "The scanner did not start: ${it.message}" }
+                // a scanner that cannot start (no Play services module yet, a broken build) is said, never a crash:
+                // pasting the link stays the way in
+                try {
+                    val scanner = GmsBarcodeScanning.getClient(context,
+                        GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build())
+                    scanner.startScan()
+                        .addOnSuccessListener { code -> code.rawValue?.let { link = it; submit(it) } }
+                        .addOnFailureListener { error = "The scanner did not start (${it.message}): scan the code with " +
+                            "the camera app, copy the link, then Paste here." }
+                } catch (e: Exception) {
+                    error = "The scanner did not start (${e.message}): scan the code with the camera app, copy the " +
+                        "link, then Paste here."
+                }
             }) { Text("Scan the code") }
             OutlinedTextField(value = link, onValueChange = { link = it }, label = { Text("Or paste the link") },
                 singleLine = true, modifier = Modifier.fillMaxWidth())

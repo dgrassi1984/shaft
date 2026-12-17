@@ -15,7 +15,7 @@ extension EnvironmentValues {
     @Entry var addInstance: (() -> Void)? = nil
 }
 
-/// Settings → Services → Update server (docs/app-api.md §19): the newer release, its page, then each step of
+/// Settings → Server → Update server (docs/app-api.md §19): the newer release, its page, then each step of
 /// `shaft deploy` as it runs, "Reconnecting…" while the web service restarts under the app, and a Retry for a services
 /// step that waited for a conversation.
 struct UpdateServerRows: View {
@@ -187,6 +187,6 @@ struct NeedsNewerServer: View {
         #if os(macOS)
         if updater != nil { return runs + "update it below, then this window opens as usual." }
         #endif
-        return runs + "update it on its Mac: the Mac app's Settings → Services → Update server, or docs/deploy.md."
+        return runs + "update it on its Mac: the Mac app's Settings → Server → Update server, or docs/deploy.md."
     }
 }
