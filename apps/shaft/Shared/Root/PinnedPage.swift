@@ -137,7 +137,8 @@ private struct PinnedArtifact: View {
 }
 
 /// A document over the pane, as its pop out shows it (`popout: true`): the editor and its modes, comments beside it
-/// when there is room. Its comments go to the instance's Main, as nothing else names a conversation.
+/// when there is room. It can still pop out (`popsOut: true`). Its comments go to the instance's Main, as nothing else
+/// names a conversation.
 private struct PinnedDocument: View {
     let path: String
     let reply: (String, String) -> Void
@@ -163,7 +164,7 @@ private struct PinnedDocument: View {
             hasQuotes: { [store] in !store.chat(instance, store.defaultRef(instance)).draft.quotes.isEmpty },
             reply: { reply($0, path) },
             openDocument: { open(SidebarPin.linked($0, instance: instance)) }
-        ), popout: true, onDelete: close)
+        ), popout: true, popsOut: true, onDelete: close)
             .environment(docs)
             .environment(saver)
             .documentSaver(saver)
