@@ -115,8 +115,12 @@ final class CoworkSession {
         didSet {
             guard oldValue != mode else { return }
             defaults.set(mode.rawValue, forKey: "cowork.mode")
-            holdPending = false     // a hold's key state does not carry into another mode, nor back
+            talkKey.reset()
+            holding = false
+            holdPending = false
             holdKeyDown = false
+            releasing?.cancel()     // a Hold release must not send what the next mode hears
+            releasing = nil
             clear()
             tick()   // into hold mode the microphone closes; out of it, it opens
         }
@@ -158,6 +162,8 @@ final class CoworkSession {
     var status: String {
         switch state {
         case .off: "Off"
+        case .listening where talkKey.latched && holding:
+            "Listening — press \(shortcuts.holdDisplay) again to send"
         case .listening:
             mode == .hold && !holding ? (holdPending ? "Starting microphone…"
                                          : "Hold \(shortcuts.holdDisplay) to talk to \(spokenName)")
@@ -231,12 +237,11 @@ final class CoworkSession {
     private var manualDraft = CoworkManualDraft()
     private var lastHeard: TimeInterval = 0
     private var spokenDelivery: (instance: String, at: TimeInterval)?
+    private var talkKey = CoworkTalkKey()
     private var holding = false
-    /// Hold mode: the key is down but the microphone is still starting; listening begins (and is confirmed) when it
-    /// is ready. The microphone is off the rest of the time.
+    /// Hold mode: a request is waiting for the microphone to start.
     private var holdPending = false
-    /// Hold mode: the key itself is down. Stopping the microphone (another app takes it, a failure) ends the hold but
-    /// not the key, and a reply is not said over someone who is still holding it to talk.
+    /// Hold mode: the key is down or listening is latched.
     private var holdKeyDown = false
     /// Hold mode: the key was let go; the last words are still coming before the request is taken.
     private var releasing: Task<Void, Never>?
@@ -303,7 +308,13 @@ final class CoworkSession {
     func setEnabled(_ on: Bool) {
         enabled = on
         if !devOverride { defaults.set(on, forKey: "cowork.enabled") }
-        if on { pauseUntil = nil }
+        if on {
+            pauseUntil = nil
+        } else {
+            talkKey.reset()
+            holdPending = false
+            holdKeyDown = false
+        }
         resetRetry()
         tick()
     }
@@ -332,12 +343,23 @@ final class CoworkSession {
     }
 
     func hold(_ down: Bool) {
+        let now = VoiceClock.now()
+        guard let action = down ? talkKey.press(at: now) : talkKey.release(at: now) else { return }
+        applyTalkAction(action)
+    }
+
+    private func applyTalkAction(_ action: CoworkTalkKey.Action) {
+        guard action != .latch else { return }
+        let down = action == .begin
         if mode == .hold {
             holdKey(down)
             return
         }
         if down {
-            guard canCapture, !holding else { return }
+            guard canCapture, !holding else {
+                talkKey.reset()
+                return
+            }
             if speechInterruption != nil { interruptDelivery() }
             let now = VoiceClock.now()
             clear()
@@ -354,23 +376,30 @@ final class CoworkSession {
         }
     }
 
-    /// Hold mode: the microphone opens when the key goes down and closes after it is let go.
+    /// Hold mode opens the microphone for each request.
     private func holdKey(_ down: Bool) {
-        holdKeyDown = down
-        if !down { lastHeard = VoiceClock.now() }   // a reply is said two seconds after the key is let go
         if down {
-            guard enabled, !holding, !holdPending, releasing == nil else { return }
+            guard enabled, blockage == nil, !holding, !holdPending, releasing == nil else {
+                talkKey.reset()
+                return
+            }
+            holdKeyDown = true
             if speechInterruption != nil { interruptDelivery() }
             holdPending = true
             tick()
             beginHoldIfReady()
-        } else if holdPending {
+            return
+        }
+        holdKeyDown = false
+        lastHeard = VoiceClock.now()
+        if holdPending {
             holdPending = false              // let go before the microphone was ready: nothing was heard
             tick()
         } else if holding {
             holding = false
             releasing = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(700))   // the transcriber's last words
+                do { try await Task.sleep(for: .milliseconds(700)) } catch { return }   // the transcriber's last words
+                guard !Task.isCancelled else { return }
                 guard let self else { return }
                 self.releasing = nil
                 self.lastHeard = VoiceClock.now()   // the key was let go: a reply is said two seconds on
@@ -412,7 +441,7 @@ final class CoworkSession {
 
     private func expireManualDraft(at now: TimeInterval) {
         manualDraft.expire(at: now)
-        if let segmentChangedAt, now - segmentChangedAt >= 60 { clearSegment() }
+        if !holding, releasing == nil, let segmentChangedAt, now - segmentChangedAt >= 60 { clearSegment() }   // a held or latched request waits for its key
     }
 
     private var addressedSegment: String? {
@@ -579,8 +608,10 @@ final class CoworkSession {
         captureID += 1
         spokenDelivery = nil
         readySince = nil
+        talkKey.reset()
         holding = false
         holdPending = false
+        holdKeyDown = false
         releasing?.cancel()
         releasing = nil
         clear()
@@ -629,7 +660,12 @@ final class CoworkSession {
             heardCued = true
             cue(.heard, text: holding ? "" : (addressedSegment ?? ""))
         }
-        guard !capture.text.isEmpty else { clearSegment(); return }
+        // While the Talk key holds (or latches) listening, silence before the first word keeps the request, its
+        // "heard" cue and its audio for the refined transcript: clearing would pop the cue again at every pause.
+        guard !capture.text.isEmpty else {
+            if !holding, releasing == nil { clearSegment() }
+            return
+        }
         guard !holding else { return }
         if mode == .manual, event.isFinal {
             finishSegment()

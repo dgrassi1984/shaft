@@ -216,6 +216,8 @@ final class CoworkHotKeys {
         if let entry = registrations.removeValue(forKey: action) {
             UnregisterEventHotKey(entry.ref)
         }
+        // A key held down as it goes is let go; a latched request stays for the next tap (recording a shortcut must
+        // not send it), and turning Co-work off ends it in the session.
         if wasDown, action == .hold { session.hold(false) }
     }
 

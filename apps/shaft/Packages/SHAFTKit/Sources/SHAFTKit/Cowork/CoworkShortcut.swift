@@ -173,7 +173,7 @@ public enum CoworkShortcutAction: String, CaseIterable, Codable, Hashable, Senda
     public var title: String {
         switch self {
         case .toggle: "Toggle Co-work"
-        case .hold: "Hold to Talk"
+        case .hold: "Talk (hold, or tap twice)"
         case .send: "Send Now in Manual Mode"
         }
     }

@@ -88,7 +88,7 @@ import WebKit
 ///     nofocus                       take the keyboard from whatever has it
 ///     capture <name>                the window as the screen shows it (with a terminal that answers, see the step)
 ///     capturewindow <title> | <name>  the same for another window (Settings)
-///     cowork on|off|state          toggle Co-work or log its state, addressed queue and recent deliveries
+///     cowork on|off|state|tap      toggle Co-work, log its state (queue, recent deliveries), or tap the Talk key
 ///     appearance light|dark         draw the app in that appearance (the system's stays as it is)
 ///     pref <key> <value>            a preference (an @AppStorage key, such as appearance.font serif) for this run only:
 ///                                   in memory, never written to the app's saved preferences
@@ -896,9 +896,12 @@ enum MacDevDriver {
             case "on": cowork.setDevEnabled(true)
             case "off": cowork.setDevEnabled(false)
             case "state": break
-            case "hold on": cowork.hold(true)     // what the Hold to Talk key does, pressed and let go
+            case "hold on": cowork.hold(true)
             case "hold off": cowork.hold(false)
-            default: return log("cowork: expected on, off, state, hold on or hold off")
+            case "tap":
+                cowork.hold(true)
+                cowork.hold(false)
+            default: return log("cowork: expected on, off, state, hold on, hold off or tap")
             }
             log("cowork: \(cowork.debugStatus) mode=\(cowork.mode.rawValue) cues=\(delegate.coworkSystem?.cues.map { "\($0)" }.joined(separator: ",") ?? "-") spoken=\(delegate.coworkSystem?.spoken.count ?? 0) audio=\(String(describing: IOSAudioUse.shared.owner)) reading=\(IOSAudioUse.shared.isReadingAloud)")
             for request in cowork.queue.active + cowork.queue.finished {
