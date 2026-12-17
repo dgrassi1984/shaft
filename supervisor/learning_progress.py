@@ -11,7 +11,7 @@ from . import battery, metrics
 
 FILE = "self/learning_progress.json"
 QUESTION = "paired-advantage-v1"
-MIN_NIGHTS = 20
+MIN_NIGHTS = 10   # operator 2026-12-17: a first signal in mid-January rather than March, noisier
 PERMUTATIONS = 999
 ALPHA = 0.05
 

@@ -54,12 +54,12 @@ class LearningProgressTest(unittest.TestCase):
             "research": [(START.date(), -2), ((START + timedelta(days=2)).date(), 6)],
         })
 
-    def test_ready_uses_the_last_twenty_nights_and_actual_day_gaps(self):
+    def test_ready_uses_the_last_min_nights_and_actual_day_gaps(self):
         self.pair(0, 10)
         for n in range(20):
             self.pair(2 * n + 2, n / 2, region="research", model=f"model-{n}")
         result = learning_progress.progress(NAME)["regions"]["research"]
-        self.assertEqual(result["nights"], 20)
+        self.assertEqual(result["nights"], learning_progress.MIN_NIGHTS)
         self.assertTrue(result["ready"])
         self.assertEqual(result["slope_per_week"], 1.75)
         self.assertEqual(result["signal"], "learning")
@@ -78,23 +78,24 @@ class LearningProgressTest(unittest.TestCase):
         self.assertGreater(rows["research"]["p"], 0.05)
 
     def test_file_schema_and_stats_lines_below_the_gate(self):
-        self.assertIn("research: 0 of 20 paired nights", battery.report(NAME))
-        for n in range(19):
+        m = learning_progress.MIN_NIGHTS
+        self.assertIn(f"research: 0 of {m} paired nights", battery.report(NAME))
+        for n in range(m - 1):
             self.pair(n, 6, 4)
         not_ready = {"ready": False, "slope_per_week": None, "p": None, "signal": "none"}
         self.assertTrue(learning_progress.write_file(NAME))
         content = (self.root / learning_progress.FILE).read_text()
-        self.assertEqual(json.loads(content), {"question": "paired-advantage-v1", "min_nights": 20, "version": "v1",
+        self.assertEqual(json.loads(content), {"question": "paired-advantage-v1", "min_nights": m, "version": "v1",
                                               "regions": {"coding": {"nights": 0, **not_ready},
-                                                          "research": {"nights": 19, **not_ready}}})
-        self.assertIn("- research: 19 of 20 paired nights — not ranked yet", learning_progress.stats_lines(NAME))
+                                                          "research": {"nights": m - 1, **not_ready}}})
+        self.assertIn(f"- research: {m - 1} of {m} paired nights — not ranked yet", learning_progress.stats_lines(NAME))
 
     def test_reports_show_the_same_learning_progress_lines(self):
         for n in range(20):
             self.pair(n, n / 2)
         with mock.patch.object(battery, "stats_lines", return_value=["## Capability battery", ""]):
             lines = learning_progress.stats_lines(NAME)
-            self.assertRegex(lines[2], r"research: \+3\.50 points/week over the last 20 nights .*p = .*: learning")
+            self.assertRegex(lines[2], rf"research: \+3\.50 points/week over the last {learning_progress.MIN_NIGHTS} nights .*p = .*: learning")
             self.assertEqual(metrics._battery_section(NAME), ["## Capability battery", ""] + lines)
             self.assertIn("\n".join(lines), battery.report(NAME))
 

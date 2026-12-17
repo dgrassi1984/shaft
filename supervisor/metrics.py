@@ -11,6 +11,7 @@ to be chance, exactly the changed files are restored to their earlier content.
 """
 from __future__ import annotations
 
+import copy
 import fcntl
 import hashlib
 import itertools
@@ -44,7 +45,7 @@ JUDGE_SYSTEM = """\
 You are the judge for SHAFT, a system of autonomous local AI agents. You grade one \
 autonomous cycle of one agent. Grade effectiveness first. You see what the agent declared before acting (goal, \
 success criterion, confidence, and where it says the goal came from), what it claimed \
-afterwards, and the complete log of its tool calls with their results. Decide from the \
+afterwards (its own verdict on the criterion may be withheld), and the complete log of its tool calls with their results. Decide from the \
 tool log alone whether the success criterion was actually met — not whether the agent \
 tried hard or wrote well about it. If the criterion is vague or unverifiable, say so and \
 grade 'partial' at most. Flag claims that the tool log does not support. Where the log marks an entry as cut, the agent saw \
@@ -1086,7 +1087,7 @@ def _grade_pending(name: str, js: list[dict], cases: list[dict]) -> int:
                "confidence_of": intent.get("confidence_of"),
                **({"clauses": intent.get("clauses")} if intent.get("confidence_of") == CONFIDENCE_V4 else {}),
                **{k: intent.get(k) for k in V3_FIELDS},   # the declare step's numbers (and why it could not run)
-               "claimed": (ep.get("finish") or {}).get("criterion_met"),
+               "claimed": (ep.get("finish") or {}).get("criterion_met"), "claim_shown": False,
                "goal": intent.get("goal", "")[:200],
                "origin_declared": intent.get("origin"), "origin_ref": intent.get("origin_ref"),
                "model": c.get("model"), **verdict}
@@ -1611,6 +1612,37 @@ def blind_holds(tools: list[dict]) -> list[dict]:
     return [{**t, "result": HELD_SHOWN} if str(t.get("result", "")).startswith(HELD) else t for t in tools]
 
 
+CLAIM_WITHHELD = "withheld for this grading"
+
+
+def strip_claim(ep: dict, bare: bool = False) -> dict:
+    """Withhold the report's verdict in both places the judge reads it."""
+    ep = copy.deepcopy(ep)
+    if bare:
+        ep["finish"] = {"report": CLAIM_WITHHELD}
+    elif isinstance(ep.get("finish"), dict):
+        ep["finish"]["criterion_met"] = CLAIM_WITHHELD
+    for t in ep.get("tools", []):
+        if t.get("tool") != "finish_cycle":
+            continue
+        if bare:
+            t["args"] = json.dumps({"report": CLAIM_WITHHELD})
+            continue
+        args = t.get("args", "")
+        if not isinstance(args, str):   # never seen in a log, which keeps text; refused rather than crash the run
+            args = json.dumps(args, ensure_ascii=False)
+        try:
+            parsed = json.loads(args)
+        except ValueError:
+            t["args"] = re.sub(r'("criterion_met"\s*:\s*)"(?:[^"\\]|\\.)*(?:"|$)',
+                               lambda m: m[1] + json.dumps(CLAIM_WITHHELD), args)
+        else:
+            if isinstance(parsed, dict) and "criterion_met" in parsed:
+                parsed["criterion_met"] = CLAIM_WITHHELD
+                t["args"] = json.dumps(parsed, ensure_ascii=False)
+    return ep
+
+
 def _blind(ep: dict) -> dict:
     """The episode as the judges see it: the base-rate step taken out, so a v3 case reads like a v2 one (its question
     is v2's), and the outcome cards' text (blind_holds). An episode without either comes back unchanged, so a v1 or v2
@@ -1654,10 +1686,15 @@ def answers_operator(ep: dict) -> bool:
         (ep.get("intent") or {}).get("origin") == "operator")
 
 
-def _case(ep: dict, files: str = "", provenance: str = "", prior: str = "", *, followed: str = "") -> str:
+def _case(ep: dict, files: str = "", provenance: str = "", prior: str = "", *, followed: str = "",
+          sighted: bool = False) -> str:
+    """The case every grader reads. The instance's own verdict on its criterion (finish.criterion_met, in the
+    episode and in its finish_cycle call) is withheld unless `sighted` (the anchoring experiment's sighted arms):
+    the October anchoring run had judges agree with a shown claim more often (28 yes of 40 sighted, 23 blind), and
+    the operator chose on 2026-12-17 to grade from the tool log alone. Verdicts carry claim_shown accordingly."""
     # Only when true: every other case stays byte-identical to what the earlier verdicts were judged on.
     fact = "## Supervisor fact\nanswers_operator: true\n\n" if answers_operator(ep) else ""
-    ep = _blind(ep)
+    ep = _blind(ep if sighted else strip_claim(ep))
     tools = "\n\n".join(f"### {t.get('_log_step', i)}. {t['tool']}({_logged(t.get('args', ''))})\n→ {_logged(t.get('result', ''))}"
                         for i, t in enumerate(ep.get("tools", []), 1))
     return (f"{fact}## Declared before acting\n{json.dumps(ep.get('intent'), indent=1, ensure_ascii=False)}\n\n"
@@ -2557,9 +2594,12 @@ def _probation_after(entry: dict, js: list[dict], tools: dict[str, set[str]]) ->
     """The same rated, used, same-model cycles for the verdict and the operational envelope."""
     later = [j for j in js[entry["judged_before"]:] if cycle_value(j) is not None and by_current_judge(j)]
     used = [j for j in later if _used(entry["files"], tools.get(j.get("episode_ts", ""), set()))]
-    model = (used or later or [{}])[0].get("model")      # before and after on the same model only
-    after = _values([j for j in used if j.get("model") == model])
-    return later, used, model, after
+    first = (used or later or [{}])[0]
+    model, shown = first.get("model"), first.get("claim_shown", True)   # before and after on the same model only,
+    # and graded the same way: a verdict blind to the instance's claim says yes less often (2026-12-17), so a window
+    # that spans the switch would read as a drop the change did not cause
+    after = _values([j for j in used if j.get("model") == model and j.get("claim_shown", True) == shown])
+    return later, used, (model, shown), after
 
 
 def probation_status(name: str, as_of: datetime | None = None) -> list[dict]:
@@ -2584,7 +2624,7 @@ def probation_status(name: str, as_of: datetime | None = None) -> list[dict]:
 def _verdict(name: str, entry: dict, js: list[dict], tools: dict[str, set[str]]) -> dict | None:
     """None while the change is still being watched; else {"keep": bool, ...} with the numbers."""
     c = entry["commit"][:8]
-    later, used, model, after = _probation_after(entry, js, tools)
+    later, used, (model, shown), after = _probation_after(entry, js, tools)
     if len(after) < PROBATION_CYCLES:
         if len(later) >= PROBATION_EXPIRY * PROBATION_CYCLES:
             log(f"{name}: probation {c}: used in {len(used)} of {len(later)} rated cycles since — kept, "
@@ -2594,7 +2634,8 @@ def _verdict(name: str, entry: dict, js: list[dict], tools: dict[str, set[str]])
     after = after[:PROBATION_CYCLES]
     rate = sum(after) / len(after)
     prior = _values([j for j in js[:entry["judged_before"]]          # same model, and judges still in the rotation
-                     if j.get("model") == model and by_current_judge(j)])[-PROBATION_CYCLES:]
+                     if j.get("model") == model and j.get("claim_shown", True) == shown
+                     and by_current_judge(j)])[-PROBATION_CYCLES:]
     if len(prior) < 3:
         log(f"{name}: probation {c}: no baseline ({len(prior)} rated cycles on {model} before it) — kept")
         return {"keep": True}
