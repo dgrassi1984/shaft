@@ -8,6 +8,8 @@ struct DictateButton: View {
     let dictation: FieldDictation
     @Binding var text: String
     private let instance: String
+    private let startsAtOnce: Bool
+    @State private var appeared = false
     /// The side of its square: the composer's own, else a finger's target on iOS and a compact control on the Mac.
     var side: CGFloat
     @AppStorage private var language: VoiceLanguage
@@ -25,11 +27,13 @@ struct DictateButton: View {
     #endif
 
     /// `instance`: whose language it uses.
-    init(_ dictation: FieldDictation, text: Binding<String>, instance: String, side: CGFloat = Self.compactSide) {
+    init(_ dictation: FieldDictation, text: Binding<String>, instance: String, side: CGFloat = Self.compactSide,
+         startsAtOnce: Bool = false) {
         self.dictation = dictation
         _text = text
         self.instance = instance
         self.side = side
+        self.startsAtOnce = startsAtOnce
         _language = AppStorage(wrappedValue: .en, VoicePreferences.languageKey(instance))
     }
 
@@ -62,7 +66,12 @@ struct DictateButton: View {
             if phase == .background { dictation.stopNow() }
         }
         #endif
-        .onAppear { dictation.shown() }
+        .onAppear {
+            dictation.shown()
+            guard !appeared else { return }
+            appeared = true
+            if startsAtOnce, dictation.phase == .idle { toggle() }
+        }
         .onDisappear { dictation.gone() }
         .alert("Dictation", isPresented: problemShown, presenting: dictation.problem) { problem in
             switch problem.fix {

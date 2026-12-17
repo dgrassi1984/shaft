@@ -233,7 +233,7 @@ struct SelectableTextView: UIViewRepresentable {
     @Binding var selection: NSRange
     var quoteTitle: String
     var onQuote: ((String) -> Void)?
-    var onComment: ((String, NSRange) -> Void)?
+    var onComment: ((String, NSRange, Bool) -> Void)?
 
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView()
@@ -280,7 +280,10 @@ struct SelectableTextView: UIViewRepresentable {
             }
             if let comment = parent.onComment {
                 mine.append(UIAction(title: String(localized: "Comment"), image: UIImage(systemName: "text.bubble")) { _ in
-                    comment(selected, range)
+                    comment(selected, range, false)
+                })
+                mine.append(UIAction(title: String(localized: "Dictate Comment"), image: UIImage(systemName: "mic")) { _ in
+                    comment(selected, range, true)
                 })
             }
             return UIMenu(children: mine + suggestedActions)

@@ -1179,6 +1179,8 @@
   const dictationFields = "textarea, input[type=text]";
   const composerMic = ".composer .cbox > button.dictate";
   let dictationLang, dictation, dictationInput;
+  let refreshDictationFn = () => {};
+  function refreshDictation() { refreshDictationFn(); }
 
   function showDictation(button, listening = false) {
     const [language, other] = dictationLang === "it-IT" ? ["Italiano", "English"] : ["English", "Italiano"];
@@ -1312,6 +1314,7 @@
         });
       });
     };
+    refreshDictationFn = refresh;
     refresh();
     new MutationObserver(refresh).observe(document.body, { childList: true, subtree: true });
     document.addEventListener("visibilitychange", () => { if (document.hidden) stopDictation(); });
@@ -4589,7 +4592,7 @@
     if (panel._tick) panel._tick();
   }
   // The separate comment composer shares the page's request and feedback conventions.
-  window.shaftWeb = { csrf, toast, textOf, refreshDocs, pairAgain, cid: pageCid, goDeck, receiveDocQuote, commentSaved };
+  window.shaftWeb = { csrf, toast, textOf, refreshDocs, refreshDictation, pairAgain, cid: pageCid, goDeck, receiveDocQuote, commentSaved };
 
   function docSaved(form, doc, typed, sha) {
     const panel = document.getElementById("docs");
@@ -4645,7 +4648,7 @@
   }
   function sheetRoots() {
     // The comment composer and selection buttons live outside the drawer's polling element.
-    const extra = sheet.kind === "docs" ? ["comment-box", "comment-sel", "quote-reply"] : [];
+    const extra = sheet.kind === "docs" ? ["comment-box", "comment-sel", "comment-dictate", "quote-reply"] : [];
     return [sheet.panel, ...extra.map(id => document.getElementById(id)).filter(Boolean)];
   }
   function focusSheet() {
@@ -4681,13 +4684,13 @@
       panel.setAttribute("aria-modal", "true");
       panel.setAttribute("aria-label", kind === "nav" ? "Chats and pages" : "Documents and artifacts");
       panel.setAttribute("tabindex", "-1");
-      if (kind === "docs") panel.setAttribute("aria-owns", "comment-box comment-sel quote-reply");
+      if (kind === "docs") panel.setAttribute("aria-owns", "comment-box comment-sel comment-dictate quote-reply");
       // Isolate siblings at each level, never an ancestor of the dialog. Leave live regions on body audible. A
       // document's selection buttons are the sheet's own: ↩ Reply made inert did nothing at all (W2).
       for (let branch = panel; branch !== document.body && branch.parentElement; branch = branch.parentElement) {
         for (const sibling of branch.parentElement.children) {
           const live = ["toast", "netnote", "announce"].includes(sibling.id);
-          const comment = kind === "docs" && ["comment-box", "comment-sel", "quote-reply"].includes(sibling.id);
+          const comment = kind === "docs" && ["comment-box", "comment-sel", "comment-dictate", "quote-reply"].includes(sibling.id);
           if (sibling !== branch && !live && !comment && !sibling.hasAttribute("inert")) {
             sibling.setAttribute("inert", "");
             sheet.inert.push(sibling);

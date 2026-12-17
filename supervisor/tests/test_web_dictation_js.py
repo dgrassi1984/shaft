@@ -6,6 +6,7 @@ import unittest
 from supervisor.tests.node_helpers import NODE, requires_node
 
 JS = Path(__file__).resolve().parents[1] / "web_static" / "web.js"
+COMMENTS_JS = Path(__file__).resolve().parents[1] / "web_static" / "comments.js"
 
 PAGE = r"""
 const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
@@ -371,6 +372,172 @@ assert.equal(storage.get(langKey), "en-US");
 q.runs[1].result(["hello", true]);
 assert.equal(q.box.value, "ciao hello");
 """)
+
+    def test_selection_dictate_button_opens_comment_box_and_starts_dictation(self):
+        """End-to-end with web.js + comments.js: #comment-dictate opens #comment-box on the selection, reuses
+        web.js's dictation without duplicating mics, and is absent without SpeechRecognition."""
+        script = r"""
+const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
+function run(api) {
+  const storage = new Map(), docHandlers = {}, docCapture = {}, winHandlers = {}, elements = {}, runs = [];
+  let observer, selection = { isCollapsed: true, rangeCount: 0, removeAllRanges() {} };
+  function emit(map, type, ev) {
+    for (const fn of map[type] || []) { fn(ev); if (ev.stopped) break; }
+  }
+  function makeEvent(target, extra) {
+    return { target, preventDefault() { this.defaultPrevented = true; },
+      stopImmediatePropagation() { this.stopped = true; }, ...extra };
+  }
+  function makeMic() {
+    const attrs = {}, classes = new Set(), handlers = {};
+    return { _isMic: true, hidden: true, attrs, classes,
+      matches: () => false,
+      classList: { toggle: (k, on) => on ? classes.add(k) : classes.delete(k) },
+      setAttribute(k, v) { attrs[k] = v; }, getAttribute(k) { return attrs[k]; },
+      addEventListener(k, fn) { (handlers[k] ||= []).push(fn); },
+      click() { emit(handlers, "click", makeEvent(this)); } };
+  }
+  function makeNode(tag) {
+    const attrs = {}, handlers = {};
+    const n = { tagName: (tag || "DIV").toUpperCase(), dataset: {}, style: {}, attrs, value: "",
+      checked: true, textContent: "", isConnected: true, maxLength: 20000, selectionStart: 0, selectionEnd: 0,
+      handlers,
+      setAttribute(k, v) { attrs[k] = v; }, getAttribute(k) { return attrs[k]; },
+      addEventListener(k, fn) { (handlers[k] ||= []).push(fn); },
+      focus() {},
+      remove() { this.isConnected = false; delete elements[this.id]; },
+      matches(q) { return this.tagName === "TEXTAREA" && q === "textarea, input[type=text]"; },
+      closest(q) { return this.id === "comment-box" && q === "dialog, [role=dialog]" ? this : null; },
+      setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; },
+      dispatchEvent(ev) {
+        const e = Object.assign(ev, { target: this });
+        emit(docCapture, ev.type, e);
+        if (!e.stopped) emit(handlers, ev.type, e);
+        if (!e.stopped) emit(docHandlers, ev.type, e);
+      },
+      querySelector(q) {
+        if (q === "button.dictate") return this._dictField?.children.find(c => c._isMic) || null;
+        return this.children?.[q] || null;
+      },
+      set innerHTML(html) {
+        this.children = {};
+        const textarea = makeNode("textarea");
+        this.children.textarea = textarea;
+        const owner = this;
+        this._dictField = { children: [textarea],
+          get lastElementChild() { return this.children.at(-1); },
+          append(child) {
+            child.form = owner;
+            child.previousElementSibling = this.children.at(-1);
+            this.children.push(child);
+          } };
+        for (const q of [".comment-quote", ".comment-result", "button[type=submit]",
+                         "[data-comment-cancel]", "[data-comment-discard]"]) this.children[q] = makeNode();
+        this.children["button[type=submit]"].textContent = html.match(/type="submit">([^<]*)/)[1];
+        this.children[".comment-send"] = makeNode();
+        this.children[".comment-send"].children = { legend: makeNode() };
+        const radios = ["now", "cycle", "keep"].map(v => Object.assign(makeNode("input"), { value: v, checked: v === "now" }));
+        this.children[".comment-send"].querySelectorAll = () => radios;
+      } };
+    return n;
+  }
+  const panel = { dataset: { poll: "/fragment/docs/wisp?doc=plan.md" } };
+  const view = { dataset: { doc: "plan.md", sha: "sha" }, querySelectorAll: () => [] };
+  const template = { content: { firstElementChild: { cloneNode: () => makeMic() } } };
+  const document = { readyState: "loading", visibilityState: "visible", hidden: false, activeElement: null,
+    body: { appendChild(el) { elements[el.id] = el; } },
+    createElement: tag => makeNode(tag),
+    getElementById: id => id === "docs" ? panel : id === "dictate-template" ? template : elements[id] || null,
+    querySelector: () => null,
+    querySelectorAll(q) {
+      const form = elements["comment-box"];
+      if (!form || !form.isConnected) return [];
+      if (q === ".dictation-field") return [form._dictField];
+      if (q === "button.dictate") return form._dictField.children.filter(c => c._isMic);
+      return [];
+    },
+    addEventListener(k, fn, useCapture) { ((useCapture ? docCapture : docHandlers)[k] ||= []).push(fn); } };
+  class Recognition {
+    start() { runs.push(this); }
+    abort() { this.aborted = true; }
+    result(...parts) {
+      this.onresult({ results: parts.map(([transcript, isFinal]) => Object.assign([{ transcript }], { isFinal })) });
+    }
+    end() { this.onend(); }
+  }
+  const win = { innerWidth: 800, innerHeight: 900,
+    [api]: api ? Recognition : undefined,
+    matchMedia: () => ({ matches: false }),
+    getSelection: () => selection,
+    addEventListener(k, fn) { (winHandlers[k] ||= []).push(fn); } };
+  const ctx = { document, window: win, navigator: { language: "en-US" }, URL, URLSearchParams, Uint8Array,
+    AbortController, Date: { now: () => 0 }, Event: class { constructor(type) { this.type = type; } },
+    localStorage: { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v),
+      removeItem: k => storage.delete(k) },
+    MutationObserver: class { constructor(fn) { if (!observer) observer = fn; } observe() {} },
+    crypto: require("node:crypto").webcrypto,
+    location: { href: "https://shaft.test/i/wisp/chat" },
+    requestAnimationFrame() {}, setTimeout() {}, clearTimeout() {}, setInterval() {} };
+  vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
+  emit(docHandlers, "DOMContentLoaded", makeEvent(document));
+  vm.runInNewContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
+  function selectText() {
+    const leaf = { nodeType: 3, data: "quote and quote", length: 15 };
+    const md = { nodeType: 1, tagName: "DIV", childNodes: [leaf], contains: () => true, closest: () => view };
+    leaf.parentNode = md;
+    leaf.parentElement = { closest: () => md };
+    selection = { isCollapsed: false, rangeCount: 1,
+      removeAllRanges() { selection = { isCollapsed: true, rangeCount: 0, removeAllRanges() {} }; },
+      getRangeAt: () => ({ startContainer: leaf, endContainer: leaf, startOffset: 0, endOffset: 5 }) };
+  }
+  return { elements, runs, storage, observer: () => observer?.(), selectText,
+    escape(target) {
+      const ev = makeEvent(target, { key: "Escape" });
+      emit(docCapture, "keydown", ev);
+      if (!ev.stopped) emit(docHandlers, "keydown", ev);
+      return ev;
+    } };
+}
+
+// Absent without SpeechRecognition.
+assert.equal(run(null).elements["comment-dictate"], undefined);
+
+// With SpeechRecognition (and webkitSpeechRecognition): opens #comment-box, appends one mic, starts dictation.
+for (const api of ["SpeechRecognition", "webkitSpeechRecognition"]) {
+  const p = run(api);
+  const dic = p.elements["comment-dictate"];
+  assert.ok(dic, api);
+  p.selectText();
+  const ev = { preventDefault() { this.defaultPrevented = true; } };
+  for (const fn of dic.handlers.mousedown) fn(ev);
+  assert.equal(ev.defaultPrevented, true);
+  const form = p.elements["comment-box"];
+  assert.ok(form, api);
+  assert.equal(form.querySelector(".comment-quote").textContent, "quote");
+  assert.equal(p.elements["comment-sel"].hidden, true);
+  assert.equal(dic.hidden, true);
+  assert.equal(form._dictField.children.filter(c => c._isMic).length, 1);
+  // A subsequent MutationObserver tick must neither duplicate the mic nor stop the active run.
+  p.observer();
+  assert.equal(form._dictField.children.filter(c => c._isMic).length, 1);
+  assert.equal(p.runs.length, 1);
+  assert.equal(p.runs[0].aborted, undefined);
+  const mic = form.querySelector("button.dictate");
+  assert.equal(mic.attrs["aria-pressed"], "true");
+  assert.ok(mic.classes.has("listening"));
+  p.runs[0].result(["needs a citation", true]);
+  assert.equal(form.querySelector("textarea").value, "needs a citation");
+  // First Escape stops dictation without closing the comment box; second Escape closes it.
+  p.escape(form.querySelector("textarea"));
+  assert.equal(p.runs[0].aborted, true);
+  assert.equal(form.isConnected, true);
+  p.escape(form.querySelector("textarea"));
+  assert.equal(form.isConnected, false);
+}
+"""
+        result = subprocess.run([NODE, "-e", script, str(JS), str(COMMENTS_JS)], text=True,
+                                capture_output=True, timeout=9)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_feed_swaps_keep_listening_and_leaving_or_replacing_stops(self):
         self.run_page(r"""
