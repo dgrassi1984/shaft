@@ -245,4 +245,19 @@ public enum MeetingPresentation {
         if value >= 3600 { return String(format: "%ld:%02ld:%02ld", value / 3600, value / 60 % 60, value % 60) }
         return String(format: "%ld:%02ld", value / 60, value % 60)
     }
+
+    /// Plain filename for a downloaded transcript: `"<title> <yyyy-MM-dd>.txt"`, with `/` and `:` replaced, no
+    /// leading dot (a hidden file) and the title cut to 200 characters (a volume takes 255 bytes at most).
+    public static func transcriptFilename(title: String, started: Date, timeZone: TimeZone = .current) -> String {
+        let cleaned = String(title.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+            .split(whereSeparator: \.isNewline).joined(separator: " ")
+            .trimmingCharacters(in: .whitespaces).drop(while: { $0 == "." }).prefix(200))
+            .trimmingCharacters(in: .whitespaces)
+        let base = cleaned.isEmpty ? "Untitled meeting" : cleaned
+        let date = DateFormatter()
+        date.locale = Locale(identifier: "en_US_POSIX")
+        date.timeZone = timeZone
+        date.dateFormat = "yyyy-MM-dd"
+        return "\(base) \(date.string(from: started)).txt"
+    }
 }

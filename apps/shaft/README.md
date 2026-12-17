@@ -102,7 +102,7 @@ or choose one for the Action button on supported iPhones. Starting on iOS opens 
 The Live Activity shows elapsed time and **Stop** on the Lock Screen and in the expanded Dynamic Island.
 The Mac Meetings window shows the microphone level while recording, plus a computer audio meter in Online mode.
 Open a meeting while it is transcribing to see progress, including the stage and a time estimate when available.
-When ready, **Copy Transcript** copies the full Markdown transcript. See [Meetings](../../docs/meetings.md).
+When ready, **Copy Transcript** copies the full Markdown transcript and **Download Transcript…** saves a plain-text transcript (`.txt`). See [Meetings](../../docs/meetings.md).
 
 ## Artifacts
 

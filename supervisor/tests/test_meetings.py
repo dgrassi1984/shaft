@@ -375,6 +375,40 @@ class MeetingTest(AppTest):
         self.assertEqual(turn, f"**00:00:00 {name}:** "
                          r"The value was \*unset\*. L'été, use \_résumé\_ \`as is\` \[text\] \<tag\> \\ path.")
 
+    def test_text_export_returns_the_published_transcript_as_plain_text(self):
+        path, folder = self.create(title="Planning\n# Q4", mode="inperson", account="example",
+                                   started="2026-12-02T10:29:00", ended="2026-12-02T11:34:00")
+        export = path + "/transcript.txt"
+        self.assertEqual(self.finish(path, b"", 0).status, 200)
+        meetings.set_state(folder.name, "processing")
+        unpublished = self.api(export)
+        self.assert_error(unpublished, 404, "not_found")
+        self.assertEqual(unpublished, self.api(path + "/transcript.md"))
+
+        transcript = {
+            "meeting": folder.name,
+            "segments": [
+                {"start": 660, "end": 661, "speaker": "S2", "text": "1. Next"},
+                {"start": 5, "end": 9, "speaker": "S1", "text": "# Buongiorno\nLéa"},
+            ],
+            "speakers": {"S1": {"name": "Léa *QA* _team_"}, "S2": {}},
+            "gaps": [{"start": 600, "end": 660, "reason": "audio stalled"}],
+            "processed_with": {"engine": "example"},
+        }
+        meetings.complete_processing(folder.name, transcript, "Stored transcript")
+
+        response = self.api(export)
+        self.assertEqual(response.status, 200, response.body)
+        self.assertEqual(response.headers["Content-Type"], "text/plain; charset=utf-8")
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(response.body.decode("utf-8"),
+                         "Planning # Q4\n"
+                         "2 Dec 2026, 10:29–11:34 · 1 h 05 m · In person · example\n\n"
+                         "Speakers: Léa *QA* _team_, Speaker S2\n\n"
+                         "[00:00:05] Léa *QA* _team_: # Buongiorno Léa\n"
+                         "[gap 00:10:00–00:11:00: audio stalled]\n"
+                         "[00:11:00] Speaker S2: 1. Next\n")
+
     def test_delete_audio_keeps_the_transcript_summary_and_metadata_and_is_idempotent(self):
         path, folder = self.create()
         self.assertEqual(self.finish(path, b"", 0).status, 200)

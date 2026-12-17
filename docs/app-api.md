@@ -2464,6 +2464,7 @@ See [meeting storage and CLI](meetings.md).
 | DELETE | `/meetings/<id>/audio` | | 200, updated meeting metadata (§20.4) |
 | GET | `/meetings/<id>/clip` | `?speaker=<label>&n=0` | 200, `audio/wav` (§20.5) |
 | GET | `/meetings/<id>/transcript.md` | | 200, `text/markdown`, the whole transcript (§20.4) |
+| GET | `/meetings/<id>/transcript.txt` | | 200, `text/plain`, the whole transcript (§20.4) |
 | POST | `/meetings/<id>/speakers` | `{label, name}` or `{label, merge_into}` | 200, speaker entry with `label` (§20.5) |
 | GET | `/speakers` | | 200, `{people: [{id, name, created, count}]}` (§20.5) |
 | POST | `/speakers/<pid>/rename` | `{name}` | 200, `{id, name, created}` (§20.5) |
@@ -2524,8 +2525,9 @@ timestamp and can include fractional seconds. `progress` is absent in every othe
 missing, unreadable, or has invalid speaker data.
 
 `GET /meetings/<id>/transcript.md` returns the whole saved transcript as one Markdown document (title, date,
-duration, mode, account, speakers, then one paragraph per turn with its time and speaker name, and any gaps). It
-returns `404 not_found` before the transcript is published.
+duration, mode, account, speakers, then one paragraph per turn with its time and speaker name, and any gaps).
+`GET /meetings/<id>/transcript.txt` returns the same content as UTF-8 plain text, with one line per turn or gap.
+Both routes send `Cache-Control: no-store` and return `404 not_found` if there is no saved, published transcript.
 After a successful transcription, the metadata includes `published: true` and `warnings`, a list of recording
 problem strings. `warnings` can be empty. Older `ready` meetings count as published even if they lack the flag.
 

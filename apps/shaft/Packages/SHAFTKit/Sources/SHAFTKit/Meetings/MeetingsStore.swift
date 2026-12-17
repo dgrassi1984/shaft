@@ -14,6 +14,7 @@ public final class MeetingsStore {
     public private(set) var loadingDetail = false
     public private(set) var mutating = false
     public private(set) var copyingTranscript = false
+    public private(set) var downloadingTranscript = false
     public private(set) var listError: String?
     public private(set) var detailError: String?
     public private(set) var peopleError: String?
@@ -331,6 +332,19 @@ public final class MeetingsStore {
         defer { copyingTranscript = false }
         do {
             return try await client.meetingMarkdown(id)
+        } catch {
+            actionError = APIError.from(error)?.message
+            return nil
+        }
+    }
+
+    public func transcriptText(_ id: String) async -> String? {
+        guard !downloadingTranscript else { return nil }
+        downloadingTranscript = true
+        actionError = nil
+        defer { downloadingTranscript = false }
+        do {
+            return try await client.meetingText(id)
         } catch {
             actionError = APIError.from(error)?.message
             return nil

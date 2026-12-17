@@ -816,7 +816,7 @@ def _escape_markdown_inline(text: str) -> str:
     return re.sub(r"([\\*_`\[\]<>])", r"\\\1", text)
 
 
-def markdown_document(meeting_id: str) -> str:
+def _transcript_document(meeting_id: str) -> tuple[str, str, list[str], list[tuple[str, str | None, str]]]:
     from .listen_pipeline import _clock
 
     with _locked(meeting_id) as (folder, metadata):
@@ -828,7 +828,6 @@ def markdown_document(meeting_id: str) -> str:
             raise Missing("No published transcript for this meeting.") from None
 
     title = " ".join(metadata["title"].splitlines()).strip() or "Untitled meeting"
-    title = _escape_markdown_inline(title).replace("#", r"\#")
     started = datetime.fromisoformat(metadata["started"]).astimezone()
     date = started.strftime("%-d %b %Y, %H:%M")
     segments = sorted(transcript["segments"], key=lambda row: row["start"])
@@ -847,20 +846,45 @@ def markdown_document(meeting_id: str) -> str:
         facts.append(account)
 
     names = {}
-    lines = []
+    lines: list[tuple[float, str, str | None, str]] = []
     for row in segments:
         label = row["speaker"]
-        name = names.setdefault(label, _escape_markdown_inline(
-            transcript["speakers"].get(label, {}).get("name") or f"Speaker {label}"))
-        spoken = _escape_markdown_inline(" ".join(row["text"].splitlines()).strip())
+        name = names.setdefault(label, transcript["speakers"].get(label, {}).get("name") or f"Speaker {label}")
+        spoken = " ".join(row["text"].splitlines()).strip()
+        lines.append((row["start"], _clock(row["start"]), name, spoken))
+    lines.extend((gap["start"], f'{_clock(gap["start"])}–{_clock(gap["end"])}', None, gap["reason"])
+                 for gap in gaps)
+    lines.sort(key=lambda line: line[0])
+    return title, " · ".join(facts), list(names.values()), [
+        (time, name, content) for _, time, name, content in lines
+    ]
+
+
+def markdown_document(meeting_id: str) -> str:
+    title, facts, names, lines = _transcript_document(meeting_id)
+    title = _escape_markdown_inline(title).replace("#", r"\#")
+    speakers = ", ".join(map(_escape_markdown_inline, names))
+    paragraphs = [f"# {title}", facts, f"**Speakers:** {speakers}".rstrip()]
+    for time, name, content in lines:
+        if name is None:
+            paragraphs.append(f"_[gap {time}: {content}]_")
+            continue
+        spoken = _escape_markdown_inline(content)
         spoken = re.sub(r"^(?:[#-]|[0-9]+\.(?= ))", lambda m: (
             m[0][:-1] + "\\" + m[0][-1]), spoken)
-        lines.append((row["start"], f'**{_clock(row["start"])} {name}:** {spoken}'))
-    lines.extend((gap["start"], f'_[gap {_clock(gap["start"])}–{_clock(gap["end"])}: {gap["reason"]}]_')
-                 for gap in gaps)
-    paragraphs = [f"# {title}", " · ".join(facts), f"**Speakers:** {', '.join(names.values())}".rstrip()]
-    paragraphs.extend(line for _, line in sorted(lines, key=lambda item: item[0]))
+        paragraphs.append(f"**{time} {_escape_markdown_inline(name)}:** {spoken}")
     return "\n\n".join(paragraphs) + "\n"
+
+
+def text_document(meeting_id: str) -> str:
+    title, facts, names, lines = _transcript_document(meeting_id)
+    speakers = " ".join(", ".join(names).splitlines())
+    header = f"{title}\n{facts}\n\nSpeakers: {speakers}".rstrip()
+    body = []
+    for time, name, content in lines:
+        line = f"[gap {time}: {content}]" if name is None else f"[{time}] {name}: {content}"
+        body.append(" ".join(line.splitlines()))
+    return "\n\n".join([header, "\n".join(body)] if body else [header]) + "\n"
 
 
 def import_audio(source: Path, *, title: str | None, mode: str) -> dict:
