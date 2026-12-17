@@ -2279,13 +2279,26 @@ def uncycle(name: str, login: str, mid: str = "", file: str = "") -> str:
     return "next-cycle note cancelled"
 
 
+def _replace_inbox(root: Path, file: str, text: str, name: str) -> None:
+    """inbox/<file> replaced whole by `text`: written to a hidden sibling (not a .md the instance reads) and renamed
+    over it through the folder's descriptor, never following a link."""
+    from .core import safe_write, set_aside, unlink_beneath
+    tmp = f".{file}.edit"
+    try:
+        safe_write(root, f"inbox/{tmp}", text)
+        set_aside(root, f"inbox/{tmp}", file)
+    except (OSError, UnsafePath) as e:
+        unlink_beneath(root, f"inbox/{tmp}")
+        raise Refused(f"could not rewrite it in {name}'s inbox: {e}") from None
+
+
 def recycle(name: str, login: str, text: str, mid: str = "", file: str = "") -> str:
     """Edit a next-cycle note no run has read: its inbox file gets the new words (its header and files kept) and its
     logged row is updated. Under the same checks as uncycle — the instance's run lock held (no cycle or reply can read
     its inbox meanwhile), no cycle alive (a paused one read its inbox when it started), the file still in the inbox —
     so the instance reads either the new words or, refused, the old ones it already had; never half of each."""
     from . import messages, runner
-    from .core import instance_root, safe_read, safe_write
+    from .core import instance_root, safe_read
     if file and (Path(file).name != file or file in (".", "..")):
         raise Refused("invalid inbox file")
     with _inst_lock(name):
@@ -2303,8 +2316,6 @@ def recycle(name: str, login: str, text: str, mid: str = "", file: str = "") -> 
                                   "decision): it can't be edited")
                 new = _edited_text(text, row.get("attachments"))
                 shown = row.get("shown", row["text"])
-                if new == shown:
-                    return "next-cycle note unchanged"
                 if _cycle_alive(name):
                     raise Refused(f"a cycle of {name} is running (paused for a reply) and has read it: it can't be "
                                   "edited now")
@@ -2320,11 +2331,16 @@ def recycle(name: str, login: str, text: str, mid: str = "", file: str = "") -> 
                 content = _rebody(row["text"], shown, new) if sep and body.strip() == row["text"].strip() else None
                 if content is None:
                     raise Refused("this note can't be edited: cancel it and write it again")
+                if new == shown:                       # checked once it is known unread: never "unchanged" after
+                    return "next-cycle note unchanged"
+                # Atomic: the new file is written beside it and renamed over it, so a failed write leaves the old
+                # note whole; and the log row follows, or the old note is put back (Codex review).
+                _replace_inbox(root, file, f"{head}\n\n{content.strip()}\n", name)
                 try:
-                    safe_write(root, f"inbox/{file}", f"{head}\n\n{content.strip()}\n")
-                except (OSError, UnsafePath) as e:
-                    raise Refused(f"could not rewrite it in {name}'s inbox: {e}") from None
-                messages.edit(name, file, content, new)
+                    messages.edit(name, file, content, new)
+                except OSError as e:
+                    _replace_inbox(root, file, old, name)
+                    raise Refused(f"could not record the edit, so the note stays as it was: {e}") from None
         except runner.Busy:
             raise Refused(f"a cycle or reply of {name} is running and may have read it: it can't be edited now") from None
     log(f"web: {login or 'operator'} edited {name}'s next-cycle note ({file})")
@@ -2339,7 +2355,8 @@ def _rebody(body: str, shown: str, text: str) -> str | None:
     A waiting message's body is [what the operator was looking at]\\n\\n + his words + \\n\\n + the attachments' lines
     (_send's queued turn, background()'s note); the parts around his words are kept as they are. None when the body
     is not of that shape (an older message, or words it cannot place for sure): such a message is not edited."""
-    for k in range(len(body) - len(shown), -1, -1):
+    for k in range(len(body) - len(shown) + 1):     # the first place that fits: his words come before the files'
+        # lines, which repeat them only if he typed the lines themselves (Codex review)
         if not body.startswith(shown, k) or (k and not body[:k].endswith("\n\n")):
             continue
         rest = body[k + len(shown):].lstrip("\n")

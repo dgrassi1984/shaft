@@ -258,6 +258,29 @@ class EditNoteTest(unittest.TestCase):
         self.assertIn("do this later", (self.f.root / "memory/messages" / file).read_text())
         self.assertNotIn("edited", messages.history()[0])
 
+    def test_unchanged_after_a_cycle_read_it_is_refused_not_ok(self):
+        """Codex review: Save with the words unchanged answered "unchanged" after the cycle had taken the note."""
+        file = self.note()
+        self.f.cycle_reads_inbox()
+        with self.assertRaisesRegex(web_chat.Refused, "already read in a cycle"):
+            web_chat.recycle("demo", web_tests.ME, "do this later", file=file)
+
+    def test_a_failed_rewrite_or_log_leaves_the_old_note_whole(self):
+        """Codex review: the inbox file was truncated, then written; a failure could leave half a note."""
+        file = self.note()
+        path = self.f.root / "inbox" / file
+        before = path.read_text()
+        with mock.patch("supervisor.core.set_aside", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(web_chat.Refused, "could not rewrite it"):
+                web_chat.recycle("demo", web_tests.ME, "new words", file=file)
+        self.assertEqual(path.read_text(), before)
+        self.assertEqual(sorted(p.name for p in path.parent.iterdir()), [file])
+        with mock.patch.object(messages, "edit", side_effect=OSError("log full")):
+            with self.assertRaisesRegex(web_chat.Refused, "stays as it was"):
+                web_chat.recycle("demo", web_tests.ME, "new words", file=file)
+        self.assertEqual(path.read_text(), before)
+        self.assertNotIn("edited", messages.history()[0])
+
     def test_settled_notes_are_not_editable(self):
         decided = messages.deliver_background("demo", "Calendar proposal p1 approved", shown="calendar approval",
                                               settled=True)

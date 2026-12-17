@@ -240,3 +240,6 @@ class RebodyTest(unittest.TestCase):
         self.assertEqual(web_chat._rebody("ctx\n\n" + mark.strip(), "", "b"), "ctx\n\nb" + mark)
         self.assertIsNone(web_chat._rebody("a\n\nsomething else", "a", "b"))   # a shape it cannot place for sure
         self.assertIsNone(web_chat._rebody("xa", "a", "b"))
+        # his words are the files' lines themselves (Codex review): his copy is edited, not the generated one
+        stanza = mark.strip()
+        self.assertEqual(web_chat._rebody(stanza + "\n\n" + stanza, stanza, "b"), "b\n\n" + stanza)
