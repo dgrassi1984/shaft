@@ -9,6 +9,7 @@ import SwiftUI
 struct FeedView: View {
     let feed: Feed
     let rows: [FeedRow]
+    let openThread: (ChatRef) -> Void
     /// The end of the newest item is on screen (or not): the chat screen marks the chat seen.
     var newestVisible: (Bool) -> Void
     @Environment(ChatScreenModel.self) private var screen
@@ -49,7 +50,12 @@ struct FeedView: View {
             // Lazy: a chat opens with only the rows on screen built (each message's text is rendered and measured as
             // it is built: 80 turns of real answers held the main thread 650 ms per switch when all were built).
             LazyVStack(alignment: .leading, spacing: style.spacing.turn) {
-                if !screen.archived && rows.allSatisfy({ if case .day = $0 { true } else { false } }) {
+                if let fork = feed.content?.chat?.forked {
+                    forkQuote(fork)
+                        .frame(maxWidth: style.measure, alignment: .leading)
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, Design.Space.gutter)
+                } else if !screen.archived && rows.allSatisfy({ if case .day = $0 { true } else { false } }) {
                     EmptyChat(instance: feed.instance, main: screen.chat.ref.isFrom).padding(.horizontal, Design.Space.gutter)
                 }
                 ForEach(rows) { row in
@@ -163,6 +169,29 @@ struct FeedView: View {
                     .transition(.opacity)
             }
         }
+    }
+
+    private func forkQuote(_ fork: ForkedFrom) -> some View {
+        VStack(alignment: .leading, spacing: Design.Space.s4) {
+            Button {
+                if let ref = ChatRef(cid: fork.cid) { openThread(ref) }
+            } label: {
+                Text("From «\(fork.title)»")
+                    .font(Design.Text.pill)
+                    .foregroundStyle(Color.brand)
+                    .quietHitArea()
+            }
+            .buttonStyle(.plain)
+            Text(fork.text)
+                .font(.callout)
+                .foregroundStyle(Color.textSecondary)
+                .lineLimit(4)
+        }
+        .padding(.leading, Design.Space.s8)
+        .overlay(alignment: .leading) { AccentBar() }
+        .padding(Design.Space.s8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .elevatedBlock()
     }
 
     private struct FeedHeight: Equatable {

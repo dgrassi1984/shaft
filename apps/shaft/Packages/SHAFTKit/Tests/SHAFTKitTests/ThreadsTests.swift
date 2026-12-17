@@ -150,6 +150,31 @@ struct ThreadsTests {
 
     // MARK: The client
 
+    @Test func newThreadEncodesFork() async throws {
+        let server = StubServer { _ in
+            .json(200, #"{"chat":{"id":"web-new","title":"Plans"},"said":"thread created"}"#)
+        }
+        let made = try await server.client.newThread("tundra", title: "Plans", fork: ThreadFork(cid: "from", key: "s-note"))
+        #expect(made.chat.id == "web-new")
+        let request = try #require(server.requests.first)
+        #expect(request.path == "/app/v1/chat/tundra/new")
+        #expect(request.method == "POST")
+        #expect(request.json?["title"] as? String == "Plans")
+        #expect(request.json?["fork"] as? [String: String] == ["cid": "from", "key": "s-note"])
+    }
+
+    @Test func chatDecodesWithAndWithoutForked() throws {
+        let legacy = #"{"id":"web-new","title":"Report","state":"idle","created":"2026-11-03T14:00:00+01:00"}"#
+        let data = Data(legacy.utf8)
+        #expect(try SHAFTJSON.decoder().decode(ChatInfo.self, from: data).forked == nil)
+        var chat = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        chat["forked"] = ["cid": "from", "title": "tundra", "key": "s-note", "by": "instance",
+                          "text": "The report is ready."]
+        let decoded = try SHAFTJSON.decoder().decode(ChatInfo.self, from: JSONSerialization.data(withJSONObject: chat))
+        #expect(decoded.forked == ForkedFrom(cid: "from", title: "tundra", key: "s-note", by: "instance",
+                                             text: "The report is ready."))
+    }
+
     @Test func everyThreadRouteGoesWhereTheContractSays() async throws {
         let server = StubServer { request in
             switch request.path {

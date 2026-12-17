@@ -165,6 +165,7 @@ final class ChatScreenModel {
     /// Open another conversation of this instance (e.g. following an artifact comment to its thread). Nil once the
     /// screen leaves so a late reply cannot move away from another chat.
     var openConversation: ((ChatRef) -> Void)?
+    @ObservationIgnored weak var threadStore: InstancesStore?
 
     /// Close thread, from the chat's menu or the Mac's: it asks first, unless the operator turned that off.
     func askToEnd() {
@@ -185,6 +186,15 @@ final class ChatScreenModel {
     private var ending = false
 
     // MARK: Message actions
+
+    func fork(key: String) {
+        guard !archived, let store = threadStore, let cid = chat.ref.seenID ?? chat.chatID else { return }
+        Task {
+            await store.newThread(instance, fork: ThreadFork(cid: cid, key: key)) { [weak self] ref in
+                self?.openConversation?(ref)
+            }
+        }
+    }
 
     /// Reply on a whole message: its Markdown source as a quote card, its answer field focused.
     func reply(with source: String, doc: String = "", file: String? = nil, card: String? = nil) {

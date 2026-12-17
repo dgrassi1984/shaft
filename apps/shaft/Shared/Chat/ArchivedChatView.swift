@@ -10,6 +10,7 @@ struct ArchivedRoute: Hashable {
 /// An earlier chat, read-only, holding its own store while it is on screen.
 struct ArchivedChatView: View {
     let route: ArchivedRoute
+    let openThread: (ChatRef) -> Void
     var back: () -> Void
     @Environment(InstancesStore.self) private var store
     @State private var chat: ChatStore?
@@ -17,7 +18,7 @@ struct ArchivedChatView: View {
     var body: some View {
         Group {
             if let chat {
-                ChatScreen(chat: chat, backToCurrent: back)
+                ChatScreen(chat: chat, backToCurrent: back, openThread: openThread)
             } else {
                 ProgressView()
             }

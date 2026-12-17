@@ -233,6 +233,11 @@ struct MessageTextView: NSViewRepresentable {
                     })
                 }
             }
+            if let key = self.menu?.key, screen?.archived == false {
+                bottom.append(MenuAction.item(String(localized: "New Thread From Here"), symbol: "arrow.triangle.branch") {
+                    [weak self] in self?.screen?.fork(key: key)
+                })
+            }
             if let cancel = self.menu?.cancel {
                 bottom.append(MenuAction.item(String(localized: "Cancel"), symbol: "xmark", cancel))
             }

@@ -15,6 +15,7 @@ struct MessageMenuContext {
     var file: String?
     var rateable: Bool
     var cancel: (() -> Void)? = nil
+    var key: String? = nil
 }
 
 extension EnvironmentValues {

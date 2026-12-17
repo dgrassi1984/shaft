@@ -779,8 +779,37 @@ private final class DemoState: @unchecked Sendable {
                 case "away": return .json(["ok": true])
                 case "new":
                     let id = "demo-\(UUID().uuidString.lowercased())"
-                    let title = json["title"] as? String ?? "New thread"
+                    var title = json["title"] as? String ?? ""
+                    var forked: [String: String]?
+                    if let fork = json["fork"] as? [String: String],
+                       let source = fork["cid"], let itemKey = fork["key"] {
+                        let sourceID = key(name, source)
+                        guard let sourceFeed = feeds[sourceID], sourceFeed["instance"] as? String == name else {
+                            return .unavailable
+                        }
+                        guard let items = sourceFeed["items"] as? [[String: Any]],
+                              let item = items.first(where: { $0["key"] as? String == itemKey }),
+                              let type = item["type"] as? String, ["user", "assistant", "sent", "later"].contains(type),
+                              let text = item[type == "assistant" ? "content" : "text"] as? String,
+                              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                            return .error(409, code: "refused", message: "Choose a message with text to start a thread from.")
+                        }
+                        forked = ["cid": source, "title": chat(sourceID)["title"] as? String ?? name,
+                                  "key": itemKey, "by": type == "user" || type == "later" ? "operator" : "instance",
+                                  "text": String(text.prefix(4000))]
+                        if title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            let line = text.split(whereSeparator: \.isNewline).first(where: {
+                                !$0.trimmingCharacters(in: .whitespaces).isEmpty
+                            }) ?? ""
+                            title = String(line.trimmingCharacters(in: .whitespaces).prefix(60))
+                        }
+                    }
+                    if title.isEmpty { title = "New thread" }
                     var feed = DemoData.feed(name, cid: id, title: title, at: Date())
+                    if let forked, var info = feed["chat"] as? [String: Any] {
+                        info["forked"] = forked
+                        feed["chat"] = info
+                    }
                     feed["items"] = []
                     feed["mids"] = []
                     feed["can_clear"] = false

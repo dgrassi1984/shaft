@@ -141,7 +141,10 @@ struct ChatsLayout: View {
         NavigationStack(path: $path) {
             chat
                 .navigationDestination(for: ArchivedRoute.self) { route in
-                    ArchivedChatView(route: route) { path.removeAll() }
+                    ArchivedChatView(route: route, openThread: { ref in
+                        path.removeAll()
+                        open(ChatSelection(route.instance, ref))
+                    }) { path.removeAll() }
                         .modifier(RecordingInset(recorder: recorder, place: $place))
                 }
                 // Meetings and Reminders pushed over the chat, Back returning to it (HIG: a destination is pushed on
@@ -242,8 +245,11 @@ struct ChatsLayout: View {
                     .navigationDestination(for: ArchivedRoute.self) { route in
                         // The stack's environment does not reach its pushed views (found on the Mac): an
                         // earlier chat's screen needs the shell for its own documents.
-                        ArchivedChatView(route: route) { path.removeAll() }
-                        .modifier(RecordingInset(recorder: recorder, place: $place))
+                        ArchivedChatView(route: route, openThread: { ref in
+                            path.removeAll()
+                            open(ChatSelection(route.instance, ref))
+                        }) { path.removeAll() }
+                            .modifier(RecordingInset(recorder: recorder, place: $place))
                             .environment(shell)
                     }
             }

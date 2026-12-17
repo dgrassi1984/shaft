@@ -319,7 +319,10 @@ struct MacChats: View {
                     .navigationDestination(for: ArchivedRoute.self) { route in
                         // The stack's environment does not reach its pushed views: an earlier chat's screen needs the
                         // shell too, or the documents and the menus stay on the current chat's.
-                        ArchivedChatView(route: route) { state.path.removeAll() }
+                        ArchivedChatView(route: route, openThread: { ref in
+                            state.path.removeAll()
+                            state.open(ChatSelection(route.instance, ref))
+                        }) { state.path.removeAll() }
                             .environment(state.shell)
                             .toolbar(removing: .title)   // the header's own title is the name
                     }
