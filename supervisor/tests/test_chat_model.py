@@ -232,6 +232,8 @@ class ReopenTest(AppTest):
         self.get("/app/v1/chat/wisp/reopen", method="POST", data={"cid": "web-old"})
         self.assertIn("web-old", [t["id"] for t in self.get("/app/v1/threads/wisp")["threads"]])
         self.assertEqual(self.get("/app/v1/chats/wisp")["chats"], [])
+        # not folded under Older: an old thread just reopened is the latest to move
+        self.assertEqual(web_chat.updated("wisp", web_chat.load("web-old")), web_chat.load("web-old")["reopened"])
         feed = self.get("/app/v1/chat/wisp/web-old")
         self.assertFalse(feed["can_reopen"] or feed["archived"])
         self.assertNotIn("ended", [i["type"] for i in feed["items"]])

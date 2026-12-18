@@ -276,9 +276,9 @@ def _moved_by(name: str) -> tuple[dict[str, str], dict[str, str]]:
 
 def updated(name: str, chat: dict) -> str:
     """When `chat` last moved: its newest turn (the operator's or the instance's), message routed to it or sent in one
-    of its talks, clear or its creation — what orders the unpinned threads."""
+    of its talks, clear, reopening or its creation — what orders the unpinned threads."""
     by_thread, by_talk = _moved_by(name)
-    return max([chat.get("created", ""), by_thread.get(chat["id"], "")]
+    return max([chat.get("created", ""), chat.get("reopened") or "", by_thread.get(chat["id"], "")]
                + [c.get("at") or "" for c in chat.get("clears") or []]
                + [t.get("ts", "") for t in chat.get("turns") or []]
                + [by_talk.get(t, "") for t in chat.get("talks") or [] if t is not None])
