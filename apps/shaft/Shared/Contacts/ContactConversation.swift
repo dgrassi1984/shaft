@@ -9,6 +9,11 @@ struct ContactConversation: View {
     @Environment(ContactsStore.self) private var contacts
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.pageChrome) private var pageChrome
+    #if os(macOS)
+    @Environment(\.windowTitle) private var windowTitle
+    @State private var hasStartedPolling = false
+    #endif
     @State private var store: ContactConversationStore
     @State private var showingDetails = false
     @State private var acting = false
@@ -24,18 +29,21 @@ struct ContactConversation: View {
 
     private var current: Contact { store.answer?.contact ?? contact }
     private var canApprove: Bool { current.state == .active && contacts.response?.stopped != true }
-    private var polling: Bool { scenePhase != .background && !showingDetails }
+    private var polling: Bool { scenePhase != .background && pageChrome != .hidden && !showingDetails }
     private var canAct: Bool { !acting && !isDemo }
     var body: some View {
         transcript
             .safeAreaInset(edge: .bottom, spacing: 0) { footer }
             .background(Color.canvas)
+            #if os(macOS)
+            .navigationTitle(Text(verbatim: windowTitle ?? current.conversationTitle))
+            .pageActions(title: current.conversationTitle) { detailsButton }
+            #else
             .navigationTitle(Text(verbatim: current.conversationTitle))
             .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Button { showingDetails = true } label: { Label("Contact Details", systemImage: "info.circle") }
-                }
+                ToolbarItem(placement: .primaryAction) { detailsButton }
             }
+            #endif
             .sheet(isPresented: $showingDetails, onDismiss: {
                 Task {
                     await contacts.refresh()
@@ -55,12 +63,24 @@ struct ContactConversation: View {
             .task { await store.refresh() }
             .task(id: polling) {
                 guard polling else { return }
+                #if os(macOS)
+                // The first load is separate; catch up at once when polling resumes.
+                if hasStartedPolling {
+                    await store.refresh()
+                    if !Task.isCancelled { await updateContactList() }
+                }
+                hasStartedPolling = true
+                #endif
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .seconds(5)) } catch { return }
                     await store.refresh()
-                    await updateContactList()
+                    if !Task.isCancelled { await updateContactList() }
                 }
             }
+    }
+
+    private var detailsButton: some View {
+        Button { showingDetails = true } label: { Label("Contact Details", systemImage: "info.circle") }
     }
 
     private var transcript: some View {

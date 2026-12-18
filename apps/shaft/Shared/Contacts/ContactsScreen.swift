@@ -4,6 +4,7 @@ import SwiftUI
 struct ContactsPolling<Content: View>: View {
     @State private var store: ContactsStore
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.pageChrome) private var pageChrome
     @ViewBuilder let content: () -> Content
 
     init(client: APIClient, @ViewBuilder content: @escaping () -> Content) {
@@ -11,7 +12,10 @@ struct ContactsPolling<Content: View>: View {
         self.content = content
     }
 
-    private var interval: Duration? { scenePhase == .active ? store.pollInterval : nil }
+    /// Suspend a poller kept behind a tab, then refresh immediately when shown.
+    private var interval: Duration? {
+        scenePhase == .active && pageChrome != .hidden ? store.pollInterval : nil
+    }
 
     var body: some View {
         content()
@@ -76,6 +80,10 @@ struct ContactsScreen: View {
     /// to close it (iPad: another destination chosen in the sidebar); else the screen's own.
     var opened: Binding<String?>? = nil
     @Environment(ContactsStore.self) private var store
+    #if os(macOS)
+    @Environment(\.pageChrome) private var pageChrome
+    @Environment(\.windowTitle) private var windowTitle
+    #endif
     @State private var ownSelected: String?
     private var selection: Binding<String?> { opened ?? $ownSelected }
     private var selected: String? {
@@ -105,25 +113,20 @@ struct ContactsScreen: View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.canvas)
-            .navigationTitle("Contacts")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #elseif os(macOS)
-            .navigationSubtitle(subtitle)
-            #endif
-            .toolbar {
-                ToolbarItemGroup(placement: .primaryAction) {
-                    #if os(macOS)
-                    Button { Task { await store.refresh() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
-                    #endif
-                    Menu {
-                        addActions
-                    } label: {
-                        Label("Add Contact", systemImage: "plus")
-                    }
-                    .menuIndicator(.hidden)
-                }
+            #if os(macOS)
+            .navigationTitle(windowTitle ?? String(localized: "Contacts"))
+            .navigationSubtitle(pageChrome == .window ? subtitle : "")
+            .pageActions(title: String(localized: "Contacts")) {
+                Button { Task { await store.refresh() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                addMenu
             }
+            #else
+            .navigationTitle("Contacts")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItemGroup(placement: .primaryAction) { addMenu }
+            }
+            #endif
             .navigationDestination(item: opened == nil ? $ownSelected : .constant(nil)) { id in
                 ContactDestination(id: id, instances: instances, isDemo: isDemo)
             }
@@ -138,6 +141,15 @@ struct ContactsScreen: View {
                 Text("This makes a new invitation with the same name, instance and topics, and removes the ended contact with its earlier messages.")
             }
             .task { await store.refresh() }
+    }
+
+    private var addMenu: some View {
+        Menu {
+            addActions
+        } label: {
+            Label("Add Contact", systemImage: "plus")
+        }
+        .menuIndicator(.hidden)
     }
 
     @ViewBuilder
