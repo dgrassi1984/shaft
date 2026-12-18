@@ -218,6 +218,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_bonsai_buffers.py` | `DecodeBuffersTest` | `live_buffers`, `tiny_qwen35` |
 | `supervisor/tests/test_bonsai_liveness.py` | `GenerationThreadDiesTest`, `GuardTest` | `free_port`, `chat` |
 | `supervisor/tests/test_browser.py` | `Fixture`, `SandboxTest`, `EnvironmentTest`, `SweepTest`, `NeverTravelsTest`, `FileSizeTest`, `ListFilesTest`, `ReplayTest`, `InstallTest` | — |
+| `supervisor/tests/test_browser_extension.py` | `Site`, `UnitTest`, `ChromiumTest` | — |
 | `supervisor/tests/test_calendar.py` | `FakeCalendar`, `CalendarCase`, `EnforcementTest`, `ScopeTest`, `OfferedTest`, `DeletedEventTest`, `ReplayTest`, `CliTest`, `TemplatePromptTest` | `ev`, `git` |
 | `supervisor/tests/test_calendar_proposals.py` | `ProposalTest`, `ProposalWebTest` | — |
 | `supervisor/tests/test_calendar_view.py` | `CalendarBase`, `ListingTest`, `ThreadTest`, `MuteTest`, `ApiTest`, `ReviewFixesTest` | — |
