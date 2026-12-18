@@ -36,6 +36,7 @@ public struct FeedPoll: AsyncSequence, Sendable {
     let client: APIClient
     let instance: String
     let ref: ChatRef
+    let held: Feed?
     let all: Bool
     let wait: Int
     let watching: @Sendable () -> Bool
@@ -48,13 +49,14 @@ public struct FeedPoll: AsyncSequence, Sendable {
     ///   - all: every turn instead of the last 80 (§4.1).
     ///   - wait: how long the server holds each request, 0–25 s.
     ///   - watching: whether the chat is on screen now (`watch`, §4); read at each request.
-    public init(client: APIClient, instance: String, ref: ChatRef = .current, all: Bool = false, wait: Int = 25,
+    public init(client: APIClient, instance: String, ref: ChatRef = .current, all: Bool = false, wait: Int = 25, held: Feed? = nil,
                 watching: @escaping @Sendable () -> Bool = { true }, backoff: Backoff = Backoff(),
                 random: @escaping @Sendable () -> Double = { Double.random(in: 0..<1) },
                 sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.client = client
         self.instance = instance
         self.ref = ref
+        self.held = held
         self.all = all
         self.wait = wait
         self.watching = watching
@@ -64,19 +66,20 @@ public struct FeedPoll: AsyncSequence, Sendable {
     }
 
     /// An earlier chat by its id (`cid`), or the current one (nil).
-    public init(client: APIClient, instance: String, cid: String?, all: Bool = false, wait: Int = 25,
+    public init(client: APIClient, instance: String, cid: String?, all: Bool = false, wait: Int = 25, held: Feed? = nil,
                 watching: @escaping @Sendable () -> Bool = { true }) {
         self.init(client: client, instance: instance, ref: cid.map(ChatRef.earlier) ?? .current, all: all, wait: wait,
-                  watching: watching)
+                  held: held, watching: watching)
     }
 
     public func makeAsyncIterator() -> Iterator {
-        Iterator(poll: self)
+        Iterator(poll: self, current: held)
     }
 
     public struct Iterator: AsyncIteratorProtocol {
         let poll: FeedPoll
         var current: Feed?
+        var first = true
         var failures = 0
         var pendingDelay: Duration?
 
@@ -90,7 +93,7 @@ public struct FeedPoll: AsyncSequence, Sendable {
                 do {
                     answer = try await poll.client.feed(
                         poll.instance, ref: poll.ref, since: current?.version, live: current?.live,
-                        wait: current == nil ? 0 : poll.wait, all: poll.all, watch: poll.watching())
+                        wait: first || current == nil ? 0 : poll.wait, all: poll.all, watch: poll.watching())
                 } catch is CancellationError {
                     return nil
                 } catch {
@@ -102,7 +105,12 @@ public struct FeedPoll: AsyncSequence, Sendable {
                     return .failed(apiError, retryIn: delay)
                 }
                 failures = 0
-                guard case .value(let feed, _) = answer else { continue }
+                let wasFirst = first
+                first = false
+                guard case .value(let feed, _) = answer else {
+                    if wasFirst, let current { return .feed(current) }
+                    continue
+                }
                 if feed.partial {
                     guard let held = current else {
                         // A partial answer to a request that sent no revision: the server broke §4.2.
