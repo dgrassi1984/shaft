@@ -573,11 +573,13 @@ def shared_episodes():
         return
     _REBUILD.episodes = {}
     _REBUILD.index = {}
+    _REBUILD.changed = set()
     try:
         yield
     finally:
         del _REBUILD.episodes
         del _REBUILD.index
+        del _REBUILD.changed
 
 
 def _parsed_episodes(root: Path) -> list[dict]:
@@ -592,7 +594,23 @@ def _episode_file_records(root: Path, fname: str, *, strict: bool = False) -> li
     return _parse_episode_file(root, (fname, *stamp)) if stamp is not None else []
 
 
-def _parse_episode_file(root: Path, stamp: tuple, *, strict: bool = False) -> list[dict]:
+def _frozen(root: Path) -> bool:
+    snapshot = getattr(_REBUILD, "snapshot", None)
+    return snapshot is not None and snapshot[0] == root
+
+
+def _frozen_stamp_matches(stamp: tuple, actual: tuple | None) -> bool:
+    return actual == stamp[1:] or bool(actual and actual[:2] == stamp[1:3] and actual[-1] > stamp[-1])
+
+
+def _changed_episode(root: Path, stamp: tuple) -> None:
+    changed = getattr(_REBUILD, "changed", set())
+    if (root, stamp) not in changed:
+        changed.add((root, stamp))
+        log(f"{root.name}: episode file {stamp[0]} changed; left to the next measurement")
+
+
+def _parse_episode_file(root: Path, stamp: tuple, *, strict: bool = False, retain: bool = True) -> list[dict]:
     cache = None if strict else getattr(_REBUILD, "episodes", None)
     files = cache.setdefault(root, {}) if cache is not None else None
     fname = stamp[0]
@@ -600,15 +618,21 @@ def _parse_episode_file(root: Path, stamp: tuple, *, strict: bool = False) -> li
     if hit is not None and hit[0] == stamp:
         return hit[1]
     rows = []
-    snapshot = getattr(_REBUILD, "snapshot", None)
-    if not strict and snapshot is not None and snapshot[0] == root:
+    if not strict and _frozen(root):
         # The file may have grown while lent, even in the same second as the cycle ended. Read its old prefix.
         try:
             if stamp[-1] > core.FILE_READ_MAX_MB * 2**20:
                 raise core.TooBig("episode file exceeds read limit")
             with os.fdopen(core._open_file_beneath(root, ("memory", "episodes", fname), os.O_RDONLY), "rb") as f:
-                contents = core._read_upto(f, stamp[-1]).decode("utf-8", "replace")
-        except (FileNotFoundError, UnsafePath, core.TooBig):
+                if not _frozen_stamp_matches(stamp, _stat_stamp(os.fstat(f.fileno()))):
+                    raise OSError(f"episode changed before reading {fname}")
+                data = core._read_upto(f, stamp[-1])
+                if len(data) != stamp[-1] or not _frozen_stamp_matches(stamp, _stat_stamp(os.fstat(f.fileno()))):
+                    raise OSError(f"episode changed while reading {fname}")
+                contents = data.decode("utf-8", "replace")
+        except (FileNotFoundError, UnsafePath) as e:
+            raise OSError(f"episode changed before reading {fname}") from e
+        except core.TooBig:
             contents = ""
     else:
         contents = safe_read(root, f"memory/episodes/{fname}", None if strict else "", errors="replace")
@@ -619,7 +643,7 @@ def _parse_episode_file(root: Path, stamp: tuple, *, strict: bool = False) -> li
             continue
         if isinstance(rec, dict):
             rows.append(rec)
-    if files is not None:
+    if retain and files is not None:
         files[fname] = (stamp, rows)
     return rows
 
@@ -633,7 +657,7 @@ def live_episodes(name: str) -> list[dict]:
     return [rec for rec in _episode_records(name) if rec.get("kind") == "live"]
 
 
-EPISODE_INDEX_VERSION = 1
+EPISODE_INDEX_VERSION = 2
 
 
 class _IndexedTool(dict):
@@ -680,34 +704,50 @@ def _index_row(row: dict) -> dict:
 
 def _index_rows(root: Path, stamp: tuple, path: Path) -> list[dict]:
     cache = getattr(_REBUILD, "index", None)
-    key = (root, path, stamp)
+    key = (root, path, stamp, _frozen(root))
+    if (root, stamp) in getattr(_REBUILD, "changed", ()):
+        return []
     if cache is not None and key in cache:
         return cache[key]
-    rows = _read_index_rows(root, stamp, path)
+    try:
+        rows = [_IndexedEpisode(row, stamp, i) for i, row in enumerate(_read_index_rows(root, stamp, path))]
+    except OSError:
+        _changed_episode(root, stamp)
+        rows = []
     if cache is not None:
         cache[key] = rows
     return rows
 
 
-def _index_digest(rows: list[dict]) -> str:
-    return hashlib.sha256(json.dumps(rows, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
-
-
 def _read_index_rows(root: Path, stamp: tuple, path: Path) -> list[dict]:
     if stamp[-1] > core.FILE_READ_MAX_MB * 2**20:
         return []   # the full reader refuses files over the current read limit
+    stored = None
     try:
-        data = json.loads(path.read_text())
-        rows = data["rows"]
+        header, payload = path.read_bytes().split(b"\n", 1)
+        data = json.loads(header)
         if (data["version"] == EPISODE_INDEX_VERSION and data["stamp"] == list(stamp)
-                and isinstance(rows, list) and all(isinstance(r, dict) and _index_row(r) == r for r in rows)
-                and data["digest"] == _index_digest(rows)):
-            return rows
+                and data["digest"] == hashlib.sha256(payload).hexdigest()):
+            rows = json.loads(payload)
+            if isinstance(rows, list) and all(isinstance(r, dict) for r in rows):
+                stored = rows
     except (OSError, ValueError, KeyError, TypeError):
         pass
+    if stored is not None and not _frozen(root):
+        return stored
     rel = f"memory/episodes/{stamp[0]}"
     before = file_stamp(root, rel)
-    rows = [_index_row(r) for r in _parse_episode_file(root, stamp)]
+    hit = (getattr(_REBUILD, "episodes", None) or {}).get(root, {}).get(stamp[0])
+    if stored is not None and before == stamp[1:]:
+        return stored
+    if _frozen(root) and not (hit is not None and hit[0] == stamp):
+        if not _frozen_stamp_matches(stamp, before):
+            raise OSError(f"episode changed before reading {stamp[0]}")
+    rows = [_index_row(r) for r in _parse_episode_file(root, stamp, retain=False)]
+    if stored is not None:
+        if rows != stored:
+            raise OSError(f"episode prefix changed in {stamp[0]}")
+        return stored
     # A lent run may already be reading a snapshot prefix of a grown file. Never publish
     # that prefix as the current revision.
     if before == stamp[1:] == file_stamp(root, rel):
@@ -715,9 +755,11 @@ def _read_index_rows(root: Path, stamp: tuple, path: Path) -> list[dict]:
             path.parent.mkdir(parents=True, exist_ok=True)
             fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".episode-")
             try:
-                with os.fdopen(fd, "w") as f:
-                    json.dump({"version": EPISODE_INDEX_VERSION, "stamp": stamp, "rows": rows,
-                               "digest": _index_digest(rows)}, f, separators=(",", ":"))
+                payload = json.dumps(rows, separators=(",", ":")).encode()
+                with os.fdopen(fd, "wb") as f:
+                    header = {"version": EPISODE_INDEX_VERSION, "stamp": stamp,
+                              "digest": hashlib.sha256(payload).hexdigest()}
+                    f.write(json.dumps(header, separators=(",", ":")).encode() + b"\n" + payload)
                 os.replace(tmp, path)
             finally:
                 Path(tmp).unlink(missing_ok=True)
@@ -726,25 +768,30 @@ def _read_index_rows(root: Path, stamp: tuple, path: Path) -> list[dict]:
     return rows
 
 
+def _index_path(root: Path, fname: str) -> Path:
+    return SUP_DIR / "episode-index" / root.name / (fname.removesuffix(".jsonl") + ".json")
+
+
+def _indexed_records(root: Path, stamps: tuple) -> list[dict]:
+    return [row for stamp in stamps for row in _index_rows(root, stamp, _index_path(root, stamp[0]))]
+
+
 def indexed_episodes(root: Path) -> list[dict]:
     """Small episode records, in the same order as _parsed_episodes. Tool payloads are cut
     except for send_message; use full_episode before reading other tool fields."""
     current = _current_episode_key(root)
-    snapshot = getattr(_REBUILD, "snapshot", None)
-    stamps = snapshot[1] if snapshot is not None and snapshot[0] == root else current
+    stamps = _episode_key(root) if _frozen(root) else current
     folder = SUP_DIR / "episode-index" / root.name
-    names = {stamp[0]: stamp[0].removesuffix(".jsonl") + ".json" for stamp in current}
-    index_names = set(names.values())
+    index_names = {_index_path(root, stamp[0]).name for stamp in current}
     # Use the actual directory listing for cleanup, including during a lent snapshot.
     for path in folder.glob("*.json"):
         if path.name not in index_names:
             try:
-                path.unlink(missing_ok=True)
+                if file_stamp(root, f"memory/episodes/{path.stem}.jsonl") is None:
+                    path.unlink(missing_ok=True)
             except OSError:
                 pass
-    stamps = [stamp for stamp in stamps if stamp[0] in names]
-    return [_IndexedEpisode(row, stamp, i) for stamp in stamps
-            for i, row in enumerate(_index_rows(root, stamp, folder / names[stamp[0]]))]
+    return _indexed_records(root, stamps)
 
 
 def indexed_live_episodes(name: str) -> list[dict]:
@@ -756,23 +803,29 @@ def full_episode(root: Path, ep: dict) -> dict:
     if not isinstance(ep, _IndexedEpisode):
         return ep
     stamp = ep.stamp
-    hit = (getattr(_REBUILD, "episodes", None) or {}).get(root, {}).get(stamp[0])
-    if hit is not None and hit[0] == stamp:
-        return hit[1][ep.position]
+    cache = getattr(_REBUILD, "episodes", None)
+    hit = (cache or {}).get(root, {}).get(stamp[0])
+    cached = hit is not None and hit[0] == stamp
     rel = f"memory/episodes/{stamp[0]}"
-    before = file_stamp(root, rel)
-    snapshot = getattr(_REBUILD, "snapshot", None)
-    prefix = snapshot is not None and snapshot[0] == root
-    if before != stamp[1:] and not (prefix and before and before[:2] == stamp[1:3] and before[-1] >= stamp[-1]):
-        raise OSError(f"episode changed before reading {stamp[0]}")
-    rows = _parse_episode_file(root, stamp)
-    after = file_stamp(root, rel)
-    if (after != before and not (prefix and after and after[:2] == stamp[1:3] and after[-1] >= stamp[-1])):
-        raise OSError(f"episode changed while reading {stamp[0]}")
-    row = rows[ep.position]
-    if _index_digest([_index_row(row)]) != _index_digest([ep]):
+    if cached:
+        rows = hit[1]
+    else:
+        before = file_stamp(root, rel)
+        if before != stamp[1:] and not (_frozen(root) and _frozen_stamp_matches(stamp, before)):
+            raise OSError(f"episode changed before reading {stamp[0]}")
+        rows = _parse_episode_file(root, stamp, retain=False)
+        after = file_stamp(root, rel)
+        if after != stamp[1:] and not (_frozen(root) and _frozen_stamp_matches(stamp, after)):
+            raise OSError(f"episode changed while reading {stamp[0]}")
+        if _frozen(root) and after != stamp[1:]:
+            indexed = _index_rows(root, stamp, _index_path(root, stamp[0]))
+            if [_index_row(row) for row in rows] != indexed:
+                raise OSError(f"episode prefix changed in {stamp[0]}")
+    if ep.position >= len(rows) or _index_row(rows[ep.position]) != ep:
         raise OSError(f"episode record changed in {stamp[0]}")
-    return row
+    if cache is not None and not cached:
+        cache.setdefault(root, {})[stamp[0]] = (stamp, rows)
+    return rows[ep.position]
 
 
 # Tools that write a file, and where: by argument, or a fixed file. Appending tools put the new text at the end.
@@ -913,10 +966,17 @@ def _provenance_evidence(name: str, ep: dict, frozen: tuple[list[str], str] | No
     at = _ts(ep.get("ts", "")) or datetime.now()
     since = at - timedelta(hours=EVIDENCE_HOURS)
     talk = []
-    records = (rec for rec in indexed_episodes(INSTANCES / name) if rec.get("kind") == "talk"
-               and (frozen is None or not re.fullmatch(r"\d{4}-\d{2}-\d{2}\.jsonl", rec.stamp[0])
-                    or since.date().isoformat() <= rec.stamp[0][:10] <= at.date().isoformat()))
+    root = INSTANCES / name
+    if frozen is not None:
+        stamps = tuple(stamp for stamp in _episode_key(root)
+                       if not re.fullmatch(r"\d{4}-\d{2}-\d{2}\.jsonl", stamp[0]) or
+                       since.date().isoformat() <= stamp[0][:10] <= at.date().isoformat())
+        records = _indexed_records(root, stamps)
+    else:
+        records = indexed_episodes(root)
     for rec in records:
+        if rec.get("kind") != "talk":
+            continue
         t = _ts(rec.get("ts", ""))
         if rec.get("role") == "user" and t and since <= t <= at:
             who = (rec.get("speaker") or "operator") + judge.spoken(rec)
@@ -1250,7 +1310,13 @@ def _pending_cases(name: str, js: list[dict], frozen: dict | None = None,
     for ep in episodes:
         if ep["ts"] in done or (ep["ts"] in left and ep["ts"] not in cited):
             continue
-        ep = full_episode(INSTANCES / name, ep)
+        if isinstance(ep, _IndexedEpisode) and (INSTANCES / name, ep.stamp) in getattr(_REBUILD, "changed", ()):
+            continue
+        try:
+            ep = full_episode(INSTANCES / name, ep)
+        except OSError:
+            _changed_episode(INSTANCES / name, ep.stamp)
+            continue
         case = {"ep": ep, "draw": ep["ts"] not in left, "cited": ep["ts"] in cited}
         # The shared parse preserves record identity even if two records have the same timestamp.
         if frozen is not None and id(ep) in frozen:

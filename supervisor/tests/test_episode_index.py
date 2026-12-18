@@ -60,12 +60,14 @@ class EpisodeIndexTest(IsolatedCase):
         self.assertEqual(self.read(), [self.b])
         self.write(self.old, [self.a])
         self.assertEqual(self.read()[0]["ts"], self.a["ts"])
-        good = json.loads(path.read_text())
-        for bad in ("{", json.dumps({**good, "version": 0}), json.dumps({**good, "rows": [1]}),
-                    json.dumps({**good, "stamp": []}), json.dumps({**good, "rows": []})):
+        good = path.read_text()
+        header, payload = good.split("\n", 1)
+        data = json.loads(header)
+        for bad in ("{", json.dumps({**data, "version": 0}) + "\n" + payload, header + "\n[1]",
+                    json.dumps({**data, "stamp": []}) + "\n" + payload, header + "\n[]"):
             path.write_text(bad)
             self.assertEqual(self.read()[0]["ts"], self.a["ts"])
-            self.assertEqual(json.loads(path.read_text()), good)
+            self.assertEqual(path.read_text(), good)
         self.old.unlink()
         self.assertEqual(self.read(), [self.b])
         self.assertFalse(path.exists())
@@ -96,6 +98,124 @@ class EpisodeIndexTest(IsolatedCase):
             self.assertFalse((self.index / "2026-11-02.json").exists())
         finally:
             del metrics._REBUILD.snapshot
+
+    def test_removed_frozen_day_still_uses_shared_full_records(self):
+        with metrics.shared_episodes():
+            stamps = metrics._episode_key(self.root)
+            frozen = metrics._parse_episode_file(self.root, stamps[0])[0]
+            self.old.unlink()
+            metrics._REBUILD.snapshot = (self.root, stamps)
+            try:
+                rows = self.read()
+                self.assertEqual(len(rows), 2)
+                self.assertIs(metrics.full_episode(self.root, rows[0]), frozen)
+            finally:
+                del metrics._REBUILD.snapshot
+
+    def test_changed_frozen_day_is_skipped_cold_and_warm(self):
+        changed = {**self.a, "ts": self.a["ts"].replace("10:00", "11:00")}
+        for warm in (False, True):
+            for replace in (False, True):
+                with self.subTest(warm=warm, replace=replace):
+                    self.write(self.old, [self.a])
+                    if warm:
+                        self.read()
+                    else:
+                        (self.index / "2026-11-01.json").unlink(missing_ok=True)
+                    stamps = metrics._episode_key(self.root)
+                    if replace:
+                        replacement = self.old.with_suffix(".new")
+                        self.write(replacement, [changed])
+                        replacement.replace(self.old)
+                    else:
+                        self.write(self.old, [changed])
+                    self.assertNotEqual(metrics._episode_key(self.root), stamps)
+                    metrics._REBUILD.snapshot = (self.root, stamps)
+                    metrics.log.reset_mock()
+                    try:
+                        with metrics.shared_episodes():
+                            self.assertEqual(self.read(), [self.b])
+                            self.assertEqual(self.read(), [self.b])
+                        self.assertEqual(metrics.log.call_count, 1)
+                    finally:
+                        del metrics._REBUILD.snapshot
+                    self.assertEqual(self.read()[0]["ts"], changed["ts"])
+
+    def test_grown_frozen_day_must_match_existing_index(self):
+        self.read()
+        stamps = metrics._episode_key(self.root)
+        changed = {**self.a, "ts": self.a["ts"].replace("10:00", "11:00")}
+        self.write(self.old, [changed, self.a])
+        metrics._REBUILD.snapshot = (self.root, stamps)
+        try:
+            with metrics.shared_episodes():
+                self.assertEqual(self.read(), [self.b])
+        finally:
+            del metrics._REBUILD.snapshot
+
+    def test_rewrite_after_index_selection_does_not_grade_new_payload(self):
+        # The compact row is unchanged. The full tool result must never come from the rewrite.
+        changed = {**self.a, "tools": [{**self.a["tools"][0], "result": "z" * 10000}]}
+        self.read()
+        stamps = metrics._episode_key(self.root)
+        metrics._REBUILD.snapshot = (self.root, stamps)
+        try:
+            with metrics.shared_episodes():
+                rows = metrics.indexed_live_episodes(self.root.name)
+                self.write(self.old, [changed])
+                with mock.patch.object(metrics, "indexed_live_episodes", return_value=rows), \
+                        mock.patch.object(judge, "available", return_value=False):
+                    self.assertEqual(len(metrics._pending_cases(self.root.name, [])), 0)
+                self.assertEqual(metrics.log.call_count, 1)
+        finally:
+            del metrics._REBUILD.snapshot
+
+    def test_warm_grown_day_retains_original_rows(self):
+        self.read()
+        stamps = metrics._episode_key(self.root)
+        path = self.index / "2026-11-01.json"
+        original = path.read_bytes()
+        with self.old.open("a") as f:
+            f.write(json.dumps({**self.a, "ts": "new"}) + "\n")
+        metrics._REBUILD.snapshot = (self.root, stamps)
+        try:
+            with metrics.shared_episodes():
+                rows = self.read()
+                self.assertEqual(len(rows), 2)
+                self.assertEqual(metrics.full_episode(self.root, rows[0]), self.a)
+                self.assertEqual(path.read_bytes(), original)
+        finally:
+            del metrics._REBUILD.snapshot
+
+    def test_cold_index_does_not_retain_full_history(self):
+        with metrics.shared_episodes():
+            stamp = metrics._episode_key(self.root)[0]
+            full = metrics._parse_episode_file(self.root, stamp)
+            rows = self.read()
+            self.assertEqual(metrics._REBUILD.episodes[self.root], {self.old.name: (stamp, full)})
+            self.assertIs(metrics.full_episode(self.root, rows[0]), full[0])
+
+    def test_cleanup_rechecks_day_missing_from_listing(self):
+        self.read()
+        stamp = metrics._episode_key(self.root)[0]
+        with mock.patch.object(metrics, "_current_episode_key", return_value=(stamp,)):
+            self.read()
+        self.assertTrue((self.index / "2026-11-02.json").exists())
+
+    def test_warm_index_reuses_wrapped_rows_without_projection(self):
+        self.read()
+        with metrics.shared_episodes(), mock.patch.object(metrics, "_index_row", wraps=metrics._index_row) as project:
+            first = self.read()
+            second = self.read()
+            project.assert_not_called()
+            self.assertIs(first[0], second[0])
+            self.assertIs(first[0]["tools"][0], second[0]["tools"][0])
+
+    def test_frozen_provenance_filters_days_before_read(self):
+        self.read()
+        with mock.patch.object(metrics, "_index_rows", wraps=metrics._index_rows) as read:
+            metrics._provenance_evidence(self.root.name, {"ts": "2026-11-05T00:00:00"}, ([], ""))
+        self.assertEqual([call.args[1][0] for call in read.call_args_list], [self.today.name])
 
     def test_mixed_selection_and_probe_equal_full_path(self):
         ts = lambda n: (NOW - timedelta(hours=n)).isoformat()
