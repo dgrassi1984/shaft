@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -45,24 +44,25 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.time.LocalDateTime
-import java.time.OffsetDateTime
+import java.time.Instant
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.delay
 
 private val CLOCK = DateTimeFormatter.ofPattern("HH:mm")
 private val DATE = DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.ITALIAN)
-
-private fun localTime(iso: String): String = try {
-    OffsetDateTime.parse(iso).atZoneSameInstant(ZoneId.systemDefault()).format(CLOCK)
-} catch (_: Exception) { "" }
 
 /** Idle this long, the screen dims; any touch brings it back. */
 private const val DIM_AFTER_MS = 5 * 60_000L
@@ -81,13 +81,13 @@ fun AmbientScreen(model: DeskModel, onSetup: () -> Unit, onBrightness: (Float?) 
     val uploadError by Uploads.error.collectAsState()
     val update by model.update.collectAsState()
 
-    var now by remember { mutableStateOf(LocalDateTime.now()) }
+    var now by remember { mutableStateOf(ZonedDateTime.now()) }
     var lastTouch by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var dimmed by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         while (true) {
-            now = LocalDateTime.now()
+            now = ZonedDateTime.now()
             val idle = System.currentTimeMillis() - lastTouch > DIM_AFTER_MS
             val night = now.hour >= 21 || now.hour < 7
             // a meeting recording keeps the screen readable; a question waiting keeps it a little brighter
@@ -117,8 +117,9 @@ fun AmbientScreen(model: DeskModel, onSetup: () -> Unit, onBrightness: (Float?) 
                 Text(now.format(CLOCK), fontSize = 64.sp, fontWeight = FontWeight.Light, color = Palette.text,
                     lineHeight = 64.sp)
                 Text(now.format(DATE).replaceFirstChar { it.uppercase() }, color = Palette.dim)
-                MeetingCard(recording, upcoming.firstOrNull(), pending, uploadError)
-                Spacer(Modifier.weight(1f))
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    MeetingCard(recording, upcoming, now.toInstant(), pending, uploadError)
+                }
                 TalkButton(model, target, talk)
             }
             // -- right: instances and what waits for him
@@ -158,7 +159,8 @@ fun AmbientScreen(model: DeskModel, onSetup: () -> Unit, onBrightness: (Float?) 
 }
 
 @Composable
-private fun MeetingCard(recording: MeetingService.Recording, next: Upcoming?, pending: Int, uploadError: String?) {
+private fun MeetingCard(recording: MeetingService.Recording, upcoming: UpcomingListing, now: Instant,
+                        pending: Int, uploadError: String?) {
     val context = LocalContext.current
     val mic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) MeetingService.start(context)
@@ -176,12 +178,9 @@ private fun MeetingCard(recording: MeetingService.Recording, next: Upcoming?, pe
                 Pill("Stop and send to the Mac", Palette.red, { MeetingService.stop(context) })
             }
             else -> {
-                if (next != null) {
-                    Text("${localTime(next.start)}  ${next.title}", color = Palette.text, maxLines = 2,
-                        overflow = TextOverflow.Ellipsis)
-                } else {
-                    Text("No meeting in the next 30 minutes", color = Palette.dim, fontSize = 13.sp)
-                }
+                // Weight lets the pill and status lines take their measured height first.
+                MeetingRows(remainingMeetings(upcoming.events, now), upcoming.today, now,
+                    Modifier.weight(1f, fill = false))
                 Pill("Record a meeting here", Palette.brand, {
                     if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                         MeetingService.start(context)
@@ -193,6 +192,52 @@ private fun MeetingCard(recording: MeetingService.Recording, next: Upcoming?, pe
         if (pending > 0) Text("$pending recording${if (pending > 1) "s" else ""} uploading to the Mac",
             color = Palette.dim, fontSize = 12.sp)
         uploadError?.let { Text(it, color = Palette.red, fontSize = 12.sp, maxLines = 2) }
+    }
+}
+
+@Composable
+private fun MeetingRows(events: List<Upcoming>, today: Boolean, now: Instant, modifier: Modifier) {
+    SubcomposeLayout(modifier.fillMaxWidth()) { constraints ->
+        // Measure without a height limit so even a scaled-up text row is either whole or omitted.
+        val rowConstraints = constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity)
+        val rows = subcompose("rows") {
+            if (events.isEmpty()) {
+                Text(if (today) "No more meetings today" else "No meeting in the next 30 minutes",
+                    color = Palette.dim, fontSize = 13.sp)
+            } else {
+                events.forEach { event ->
+                    val start = event.startInstant!!
+                    Text(buildAnnotatedString {
+                        withStyle(SpanStyle(color = if (start <= now) Palette.brand else Palette.text)) {
+                            append(start.atZone(ZoneId.systemDefault()).format(CLOCK))
+                        }
+                        append("  ${event.title}")
+                    }, color = Palette.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }.map { it.measure(rowConstraints) }
+        val visible = if (rows.sumOf { it.height } <= constraints.maxHeight) {
+            rows
+        } else if (events.isEmpty()) {
+            emptyList()
+        } else {
+            val more = subcompose("more") {
+                Text("+${events.size} more", color = Palette.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }.single().measure(rowConstraints)
+            val fit = fitMeetingRows(rows.map { it.height }, more.height, constraints.maxHeight)
+            val shown = rows.take(fit.visible)
+            if (!fit.showMore) shown else if (fit.visible == 0) listOf(more) else {
+                val remaining = subcompose("remaining") {
+                    Text("+${events.size - fit.visible} more", color = Palette.dim, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
+                }.single().measure(rowConstraints)
+                shown + remaining
+            }
+        }
+        layout(constraints.maxWidth, visible.sumOf { it.height }) {
+            var y = 0
+            visible.forEach { row -> row.placeRelative(0, y); y += row.height }
+        }
     }
 }
 

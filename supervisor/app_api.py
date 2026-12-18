@@ -3336,7 +3336,13 @@ def _decide_meeting_proposal(req: Request) -> Response:
 
 def _upcoming_meetings(req: Request) -> Response:
     from . import meeting_upcoming
-    return _json(200, {"events": meeting_upcoming.upcoming()})
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(req.target).query, keep_blank_values=True)
+    if "until" not in query:
+        return _json(200, {"events": meeting_upcoming.upcoming()})
+    if query["until"] != ["today"]:
+        raise Refusal(400, "bad_request", "until must be today.")
+    until, events = meeting_upcoming.remaining_today()
+    return _json(200, {"events": events, "until": until.isoformat(timespec="seconds")})
 
 
 def _reprocess_meeting(req: Request, meeting_id: str) -> Response:

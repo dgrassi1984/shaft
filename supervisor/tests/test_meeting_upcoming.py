@@ -1,6 +1,6 @@
-"""Upcoming meetings for the Mac app's suggestion to record: the operator's relevant meetings starting from 15 min ago
-to 30 min ahead on every logged-in account's primary calendar, deduplicated, read at most once a minute, an account
-that fails left out."""
+"""Upcoming meetings in the Mac app's suggestion window and the desk app's day window."""
+import json
+import os
 import unittest
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -24,7 +24,7 @@ def event(eid, start, me, minutes=30, others=True, **extra):
 
 class UpcomingTest(unittest.TestCase):
     def setUp(self):
-        mu._cache = None
+        mu._cache.clear()
         self.calendars = {
             "work": [event("a", NOW + timedelta(minutes=5), "me@work.com"),
                      event("alone", NOW + timedelta(minutes=10), "me@work.com", others=False),
@@ -71,6 +71,61 @@ class UpcomingTest(unittest.TestCase):
         with mock.patch.object(mu.time, "monotonic", return_value=mu.time.monotonic() + 61):
             mu.upcoming(NOW)
         self.assertEqual(len(self.reads), 6)
+
+    def test_remaining_today_includes_overlapping_meetings_and_excludes_midnight(self):
+        midnight = datetime(2026, 12, 5).astimezone()
+        self.calendars["work"] += [
+            event("underway", NOW - timedelta(hours=5), "me@work.com", minutes=360),
+            event("ended", NOW - timedelta(hours=1), "me@work.com", minutes=60),
+            event("late", midnight - timedelta(minutes=1), "me@work.com"),
+            event("tomorrow", midnight, "me@work.com"),
+        ]
+        self.assertEqual(mu.today_end(NOW), midnight)
+        until, found = mu.remaining_today(NOW)
+        self.assertEqual(until, midnight)
+        self.assertEqual([e["title"] for e in found],
+                         ["Sync underway", "Sync old", "Sync b", "Sync a", "Sync late"])
+        self.assertTrue(all((t0, t1) == (NOW, midnight) for _, _, t0, t1 in self.reads))
+
+    def test_midnight_uses_the_offset_of_the_next_date(self):
+        try:
+            with mock.patch.dict(os.environ, {"TZ": "Europe/Rome"}):
+                mu.time.tzset()
+                now = datetime(2026, 3, 29).astimezone()
+                midnight = mu.today_end(now)
+                self.assertEqual(midnight.isoformat(), "2026-03-30T00:00:00+02:00")
+                self.assertEqual(midnight - now, timedelta(hours=23))
+        finally:
+            mu.time.tzset()
+
+    def test_window_caches_are_separate(self):
+        _, day = mu.remaining_today(NOW)
+        short = mu.upcoming(NOW)
+        self.assertEqual([e["title"] for e in day], ["Sync old", "Sync b", "Sync a"])
+        self.assertEqual([e["title"] for e in short], ["Sync b", "Sync a"])
+        self.assertEqual(mu.remaining_today(NOW)[1], day)
+        self.assertEqual(mu.upcoming(NOW), short)
+        self.assertEqual(len(self.reads), 6)
+
+    def test_day_cache_expires_at_midnight(self):
+        midnight = mu.today_end(NOW)
+        before = midnight - timedelta(seconds=10)
+        self.calendars = {"work": [event("late", before, "me@work.com", minutes=1)]}
+        with mock.patch.object(mu.time, "monotonic", return_value=100):
+            self.assertEqual(len(mu.remaining_today(before)[1]), 1)
+        self.calendars = {"work": [event("next", midnight, "me@work.com")]}
+        with mock.patch.object(mu.time, "monotonic", return_value=110):
+            _, found = mu.remaining_today(midnight)
+        self.assertEqual([e["title"] for e in found], ["Sync next"])
+        self.assertEqual(len(self.reads), 2)
+
+    def test_day_cache_drops_a_meeting_that_has_ended(self):
+        self.calendars = {"work": [event("ending", NOW - timedelta(seconds=30), "me@work.com", minutes=1)]}
+        with mock.patch.object(mu.time, "monotonic", return_value=100):
+            self.assertEqual(len(mu.remaining_today(NOW)[1]), 1)
+        with mock.patch.object(mu.time, "monotonic", return_value=130):
+            self.assertEqual(mu.remaining_today(NOW + timedelta(seconds=30))[1], [])
+        self.assertEqual(len(self.reads), 1)
 
     def test_upcoming_rows_include_join_links(self):
         meet = "https://meet.google.com/abc-defg-hij"
@@ -132,10 +187,27 @@ class UpcomingTest(unittest.TestCase):
 
     def test_the_route_answers_the_events(self):
         with mock.patch.object(mu, "upcoming", return_value=[{"key": "k"}]):
-            response = app_api._upcoming_meetings(SimpleNamespace())
+            response = app_api._upcoming_meetings(app_api.Request("GET", "/app/v1/meetings/upcoming", {}))
         self.assertEqual(response.status, 200)
-        self.assertIn(b'"events"', response.body)
+        self.assertEqual(json.loads(response.body), {"events": [{"key": "k"}]})
         self.assertTrue(any(pattern == r"/meetings/upcoming" for pattern, _ in app_api.ROUTES))
+
+    def test_day_route_includes_midnight(self):
+        with mock.patch.object(mu, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = NOW
+            response = app_api._upcoming_meetings(app_api.Request("GET", "/app/v1/meetings/upcoming?until=today", {}))
+        self.assertEqual(response.status, 200)
+        body = json.loads(response.body)
+        self.assertEqual(body["until"], mu.today_end(NOW).isoformat(timespec="seconds"))
+        self.assertEqual([e["title"] for e in body["events"]], ["Sync old", "Sync b", "Sync a"])
+
+    def test_bad_until_is_a_bad_request(self):
+        for value in ("", "tomorrow", "today&until=tomorrow"):
+            with self.subTest(value=value), self.assertRaises(app_api.Refusal) as caught:
+                app_api._upcoming_meetings(app_api.Request("GET", f"/app/v1/meetings/upcoming?until={value}", {}))
+            self.assertEqual(caught.exception.response.status, 400)
+            self.assertEqual(json.loads(caught.exception.response.body)["error"]["code"], "bad_request")
+        self.assertEqual(self.reads, [])
 
 
 if __name__ == "__main__":
