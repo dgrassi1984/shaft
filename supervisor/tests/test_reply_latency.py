@@ -17,6 +17,7 @@ import unittest
 import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import sys
@@ -386,7 +387,7 @@ class ReviewFixesTest(unittest.TestCase):
         """Review of 2026-12-18: a reply that joined after another had rewritten the journal took the rewritten one
         as its start, and settling last found nothing wrong."""
         from supervisor import gate, runner
-        case, held = self.case(), [mock.Mock(unsettled=False), mock.Mock(unsettled=False)]
+        case, held = self.case(), [SimpleNamespace(unsettled=False), SimpleNamespace(unsettled=False)]
         root, journal = case.root, case.root / "memory/journal.md"
         original = journal.read_text()
         with case.settings(), mock.patch.object(gate, "run_tests", return_value=(True, "ok")):
@@ -405,7 +406,7 @@ class ReviewFixesTest(unittest.TestCase):
     def test_a_last_reply_refused_at_launch_still_settles_what_was_left_to_it(self):
         """Review of 2026-12-18: the first left its checks to the last, and the last never ran."""
         from supervisor import runner
-        held = [mock.Mock(unsettled=False), mock.Mock(unsettled=False)]
+        held = [SimpleNamespace(unsettled=False), SimpleNamespace(unsettled=False)]
         with mock.patch.object(runner, "_settle", return_value=True) as settle:
             for h in held:
                 runner._unsettled_reply("kiln", h, {"code": {}, "journal": "j", "core": "c"})
@@ -415,9 +416,14 @@ class ReviewFixesTest(unittest.TestCase):
             runner._leave_unsettled("kiln", None, held[1])
             self.assertEqual([c.kwargs["defer_code"] for c in settle.call_args_list], [True, False])
             self.assertEqual(settle.call_args.args[-1], [write])     # its config lines are checked too
-            runner._unsettled_reply("kiln", held[0], {"code": {}})
-            runner._leave_unsettled("kiln", None, held[0])           # nothing left to it: nothing to settle
-            self.assertEqual(settle.call_count, 2)
+            # alone, and its driver failed after the agent ran: what it wrote and set is checked as well
+            start = {"code": {}, "journal": "j2", "core": "c"}
+            runner._unsettled_reply("kiln", held[0], start)
+            held[0].writes = lambda: [write]
+            runner._leave_unsettled("kiln", None, held[0])
+            self.assertEqual(settle.call_count, 3)
+            self.assertIs(settle.call_args.args[3], start)
+            self.assertEqual(settle.call_args.args[-1], [write])
         self.assertNotIn("kiln", runner._unsettled)
         self.assertNotIn("kiln", runner._deferred_config)
 

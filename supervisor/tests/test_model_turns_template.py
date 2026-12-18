@@ -78,7 +78,7 @@ class ModelTurnsTest(InstanceFixture, unittest.TestCase):
             out, seen = self.run_flags([True, False], 1, pause_at=2)
         self.assertEqual((out.steps, len(seen), len(out.transcript)), (1, 3, 2))
 
-    def _paused_batch(self, max_steps):
+    def _paused_batch(self, max_steps, again=(2,)):
         """Three calls in one step, a pause requested while the first runs: (outcome, what ran, messages)."""
         pause = self.root / ".tmp" / f"pause-{os.getpid()}"
         ack = self.root / ".tmp" / f"paused-{os.getpid()}"
@@ -98,7 +98,7 @@ class ModelTurnsTest(InstanceFixture, unittest.TestCase):
 
         def batch(*ns):
             return Reply("", tool_calls=[{"id": f"{n}", "name": "tick", "arguments": json.dumps({"n": n})} for n in ns])
-        call = mock.Mock(side_effect=[batch(1, 2, 3), batch(2), Reply("done")])
+        call = mock.Mock(side_effect=[batch(1, 2, 3), batch(*again), Reply("done")])
         with mock.patch.dict(pausing._state, installed=True, requested=False, in_call=False), \
              mock.patch.object(pausing.time, "sleep", side_effect=resume) as wait:
             out = agent.run(None, messages, Toolbox(self.root), max_tokens=100, purpose="test", max_steps=max_steps,
@@ -116,6 +116,11 @@ class ModelTurnsTest(InstanceFixture, unittest.TestCase):
         self.assertEqual(len(results), 4)          # every call has its result
         self.assertEqual(results[1], agent.OVERTAKEN)
         self.assertTrue(results[2].startswith(agent.OVERTAKEN))   # the step's last result also carries the ledger
+
+    def test_the_same_call_runs_again_after_a_pause(self):
+        """A file read before the conversation may read differently after it: it is no repetition."""
+        out, ran, _ = self._paused_batch(max_steps=5, again=(1,))
+        self.assertEqual((out.ended_by, ran), ("answer", [1, 1]))
 
     def test_a_pause_in_the_last_turn_still_runs_what_was_chosen(self):
         """No later step could ask for finish_cycle again."""

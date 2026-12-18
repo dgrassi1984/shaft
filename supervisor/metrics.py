@@ -1163,14 +1163,15 @@ def judge_pending(name: str, lend=None) -> int:
         return _grade_pending(name, js, cases)
 
 
-def _promise_rows(name: str) -> list[dict] | None:
+def _promise_rows(name: str) -> list[dict]:
     """The commitment events as they stand now: a promise a reply settles while it has the instance never picks a cycle
-    for the judge in this measurement. None (read again later, and said there) when they cannot be read."""
+    for the judge in this measurement. None can when they cannot be read (logged)."""
     from . import commitments
     try:
         return commitments.recorded(name)[0]
-    except Exception:
-        return None
+    except Exception as e:
+        log(f"{name}: commitment citations could not be read: {type(e).__name__}: {e}")
+        return []
 
 
 def _freeze_recent_cases(name: str, stamps: tuple) -> dict:
