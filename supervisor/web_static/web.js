@@ -998,7 +998,7 @@
     try {
       const r = await fetch(location.href, { credentials: "same-origin", cache: "no-store" });
       if (pairAgain(r)) return;
-      if (!r.ok) { location.reload(); return; }
+      if (!r.ok) throw new Error(String(r.status));
       const doc = new DOMParser().parseFromString(await r.text(), "text/html");
       for (const sel of ["[data-group-sources]", "[data-group-decisions]"]) {
         const cur = document.querySelector(sel), fresh = doc.querySelector(sel);
@@ -1025,7 +1025,8 @@
           }
         }
       }
-    } catch (e) { location.reload(); }
+    } catch (e) { // No reload: instructions being typed would go with it.
+      toast("Saved, but this page could not be refreshed. Reload it to see the change.", true); }
   }
 
   // A composer (form[data-files]): files picked, pasted or dropped — anywhere on its page — go with the message, each
