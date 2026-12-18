@@ -163,7 +163,7 @@ def _tidy(name: str, entry: dict, row: dict | None, now: datetime) -> None:
             if last is None or last + timedelta(hours=KEEP_H) > now:
                 return
         try:
-            web_chat.end(cid)
+            web_chat.end(cid, why="reminder")
         except web_chat.Refused as e:
             core.log(f"reminder threads: {name}: {cid} not closed: {e}")
             return

@@ -556,8 +556,10 @@ def _run_sleep(name: str, root: Path, run) -> int:
 
 
 def run_agent(name: str, kind: str, agent_args: list[str], interactive: bool, wait_lock: bool = True,
-              output: list[str] | None = None, driver=None, talk_id: str | None = None, shared: bool = False) -> int:
-    """Run the instance, retrying a sleep once if it stops for repeating.
+              output: list[str] | None = None, driver=None, talk_id: str | None = None, shared: bool = False,
+              model: dict | None = None) -> int:
+    """Run the instance, retrying a sleep once if it stops for repeating. `model`: the operator's pick for this chat
+    reply (chatmodel), instead of config.env's; gets "fallback" when a plan failed and another model answered.
     If `output` is given, the agent's stdout is captured into it.
     If `driver` is given, the agent runs in its own process group with pipes on stdin/stdout/stderr
     and driver(proc) talks to it; it returns when the run ends. `shared`: the API's reply, which may run beside its
@@ -570,7 +572,7 @@ def run_agent(name: str, kind: str, agent_args: list[str], interactive: bool, wa
     held.acquire(wait_lock)
     try:
         run = partial(_run_begun, name, held, partial(_run, name, root, kind, agent_args, interactive, output, driver,
-                                                      held=held, talk_id=talk_id))
+                                                      held=held, talk_id=talk_id, **({"model": model} if model else {})))
         return _run_sleep(name, root, run) if kind == "sleep" and not interactive and not driver else run()
     except RunRefused as e:
         return _refused(name, e)
@@ -1072,12 +1074,20 @@ def _refused(name: str, e: RunRefused) -> int:
 
 
 def _launch(name: str, root: Path, kind: str, agent_args: list[str], budget: int | None, approved: dict | None = None,
-            talk_id: str | None = None, shared: bool = False):
+            talk_id: str | None = None, shared: bool = False, model: dict | None = None):
     """Start the broker and launch from _reconcile's approved bytes (#86), keeping root as cwd and mind.
     Return (broker, command, environment); the caller removes SHAFT_CODE_ROOT after the agent ends. `shared`: a reply
     that may run beside another (run_lock shared) gets a sandbox profile of its own: sandbox-exec reads it at exec,
-    and the other's launch rewrote the instance's one profile with its own broker's ports."""
-    if localmodel.is_service(instance_config(name).get("LLM_BASE_URL", "")):
+    and the other's launch rewrote the instance's one profile with its own broker's ports. `model`: the operator's pick
+    for this reply (chatmodel), in the environment, which the agent's config puts before config.env."""
+    picked = {}
+    if model:
+        from . import chatmodel
+        try:
+            picked = chatmodel.env(name, model)
+        except chatmodel.Refused as e:
+            raise RunRefused(str(e)) from None
+    if localmodel.is_service(picked.get("LLM_BASE_URL") or instance_config(name).get("LLM_BASE_URL", "")):
         localmodel.ensure(f"{name}'s {kind}")   # it runs only while used (localmodel.py)
     broker = Broker(name, PROJECT, secrets_env(), SUP_DIR / "broker.log", max_calls=BROKER_MAX_CALLS)
     broker.talk_id = talk_id
@@ -1086,7 +1096,7 @@ def _launch(name: str, root: Path, kind: str, agent_args: list[str], budget: int
     broker.start()
     SUP_DIR.mkdir(exist_ok=True)
     rebuild_env(name, root, broker)
-    extra = {"SHAFT_DEADLINE": f"{time.time() + budget - 60:.0f}"} if budget else {}
+    extra = {**picked, **({"SHAFT_DEADLINE": f"{time.time() + budget - 60:.0f}"} if budget else {})}
     from .autonomy import describe_schedule
     extra["SHAFT_SCHEDULE"] = describe_schedule(name)
     extra["SHAFT_RUN_STARTED"] = broker.run_started   # the episode carries it: its consults are matched to it exactly
@@ -1110,6 +1120,15 @@ def _launch(name: str, root: Path, kind: str, agent_args: list[str], budget: int
                 protected.remove(tree)
         raise
     return broker, cmd, env
+
+
+def _note_fallback(model: dict | None, broker) -> None:
+    """The plan picked for this reply failed and its fallback answered: said on the pick, so the chat shows it."""
+    from . import planchannel
+    from .core import NO_FALLBACK
+    if model and getattr(broker, "channel_down", None) and planchannel.serves(model["model"]):
+        if (other := planchannel.fallback_model(model["model"])) and other != NO_FALLBACK:
+            model["fallback"] = other
 
 
 def rebuild_env(name: str, root: Path, broker: Broker) -> None:
@@ -1421,7 +1440,8 @@ def _bound_driven(name: str, kind: str, proc: subprocess.Popen, root: Path, budg
 
 
 def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: bool,
-         output: list[str] | None = None, driver=None, held: _Held | None = None, talk_id: str | None = None) -> int:
+         output: list[str] | None = None, driver=None, held: _Held | None = None, talk_id: str | None = None,
+         model: dict | None = None) -> int:
     log(f"{name}: start {kind} {describe_knobs()}")
     if kind == "sleep":
         from . import metrics
@@ -1445,7 +1465,7 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
     with settling(name):     # one launch at a time: its staged files, and a broker run id (its start second) of its own
         _distinct_second(name)
         broker, cmd, env = _launch(name, root, kind, agent_args, budget, run["before"].get("code"), talk_id=talk_id,
-                                   **({"shared": True} if shared else {}))
+                                   **({"shared": True} if shared else {}), **({"model": model} if model else {}))
     run["deadline"] = float(env["SHAFT_DEADLINE"]) if env.get("SHAFT_DEADLINE") else None
     # In a conversation Ctrl-C belongs to the agent (it ends the talk and writes its journal
     # entry). If the supervisor took it too, subprocess.run would kill the agent mid-entry.
@@ -1533,6 +1553,7 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
             signal.signal(signal.SIGINT, old_sigint)
         for s, handler in old_stop.items():
             signal.signal(s, handler)
+        _note_fallback(model, broker)
         try:
             broker.stop()
         finally:
@@ -2461,8 +2482,9 @@ class Warm:
     BUSY = "busy"       # a warm-up gives way to a session or instance already in use
     ALREADY = "already"  # a live process has already taken a request
 
-    def __init__(self, name: str, kind: str, agent_args: list[str], talk_id: str):
+    def __init__(self, name: str, kind: str, agent_args: list[str], talk_id: str, model: dict | None = None):
         self.name, self.kind, self.agent_args, self.talk_id = name, kind, list(agent_args), talk_id
+        self.model = model                    # the operator's pick for this chat (chatmodel); None: config.env's
         self.root = instance_root(name)
         self.turn = Turn(name, self.root, kind)
         self.lock = threading.Lock()          # one reply at a time; ending waits for none
@@ -2548,7 +2570,10 @@ class Warm:
                     self.proc.stdin.flush()
                 except OSError:                     # it ended in the pause, after the check above
                     return self._ended()
-                return self._pump(on_event)
+                try:
+                    return self._pump(on_event)
+                finally:
+                    _note_fallback(self.model, self.broker)
             except RunRefused as e:                 # at launch: nothing ran, nothing to check (as _conversation)
                 if self.proc is None and self.turn.held:
                     self.turn.held.close()
@@ -2585,7 +2610,8 @@ class Warm:
     def _start(self) -> None:
         code = self.turn.before.get("code")
         config = safe_read_bytes(self.root, "config.env", b"")
-        broker, cmd, env = _launch(self.name, self.root, self.kind, self.agent_args, None, code)
+        broker, cmd, env = _launch(self.name, self.root, self.kind, self.agent_args, None, code,
+                                   **({"model": self.model} if self.model else {}))
         broker.talk_id = self.talk_id   # record_order: an order heard in this conversation names it as its source
         try:
             proc = _popen(cmd, self.root, env)

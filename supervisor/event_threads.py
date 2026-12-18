@@ -396,7 +396,7 @@ def _tidy(name: str, entry: dict, now: datetime) -> None:
                 return
             why = f"{KEEP_H} h after the event"
         try:
-            web_chat.end(entry["cid"])
+            web_chat.end(entry["cid"], why="meeting")
         except web_chat.Refused as e:
             log(f"event threads: {name}: {entry['cid']} not closed: {e}")
             return

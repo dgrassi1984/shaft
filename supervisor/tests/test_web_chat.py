@@ -546,7 +546,7 @@ class RelayTest(ChatTest):
         self.api.hold.clear()
         self.wait_idle(chat["id"], 15)
         self.api.end_status = 404                                 # the API's idle write-up came first
-        self.assertEqual(web_chat.end(chat["id"]), "ended")
+        self.assertEqual(web_chat.end(chat["id"]), "archived")
 
     def test_a_relay_the_web_server_lost_is_marked_interrupted(self):
         chat = web_chat.new_thread("wisp", ME)

@@ -751,8 +751,15 @@ def _chats(req: Request, n: str) -> Response:
                         "kind": _thread_kind(c["id"], c["id"] in meeting_ids, reminder_ids),
                         "created": stamp(c.get("created")), "ended": stamp(c.get("ended")),
                         "updated": stamp(web_chat.updated(n, c)),
-                        "excerpt": line, "messages": count})
+                        "excerpt": line, "messages": count,
+                        **({"why": c["ended_why"]} if c.get("ended_why") else {})})
     return _json(200, {"chats": out})
+
+
+def _chat_models(req: Request, n: str) -> Response:
+    """The models and efforts the chat's model menu offers (chatmodel.menu)."""
+    from . import chatmodel
+    return _json(200, chatmodel.menu(n))
 
 
 # -- sending (§6) and the chat's actions (§7) -------------------------------------------------------------------------
@@ -1054,8 +1061,15 @@ def _action(req: Request, n: str, act: str) -> Response:
                 raise Refusal(400, "bad_request", "at is the device's clock in Unix ms.")
             web_chat.unwatch(n, req.device, at, cid=cid)
             return _json(200, {"ok": True})
+        if act == "model":                # Main may not exist yet: set_model makes it, as a first message does
+            if type(once := data.get("once", False)) is not bool:
+                raise Refusal(400, "bad_request", "once is true (the next message only) or false (the conversation).")
+            return _said(web_chat.set_model(n, _login(req), _str(data, "cid", ""), _str(data, "model", ""),
+                                            _str(data, "effort", "") or None, once))
         cid = _str(data, "cid")
         chat = _chat_of(n, cid)
+        if act == "reopen":
+            return _said(web_chat.reopen(n, chat["id"]))
         if act == "rename":
             return _said(web_chat.rename(n, cid, _str(data, "title")))
         if act == "stop":                 # its relay is under the chat's id: "from" names the From conversation's
@@ -2235,10 +2249,10 @@ def _who(req: Request) -> str:
     return f"app {record['name']}"
 
 
-def _settings(n: str, cfg: dict | None = None) -> dict:
-    from . import autonomy, channel, cloudllm, core, opconfig, planchannel
-    cfg = core.instance_config(n) if cfg is None else cfg
-    model = cfg.get("LLM_MODEL", "")
+def model_menu(model: str) -> tuple[list[dict], list[dict]]:
+    """(choices, backends): every model an instance may run on, and `model` though it is no longer listed, each with its
+    backend and the name to show; the backends in the order to show them, plans first."""
+    from . import opconfig, planchannel
     choices = [{"model": c["model"], "label": c["label"], "backend": c["backend"]} for c in opconfig.model_choices()]
     if model not in [c["model"] for c in choices]:
         choices.append({"model": model, "label": model, "backend": opconfig.backend(model)})
@@ -2249,6 +2263,14 @@ def _settings(n: str, cfg: dict | None = None) -> dict:
     rank = lambda b: order.index(b) if b in order else len(order)
     for c in choices:
         c["name"] = planchannel.unprefix(c["model"]) if c["backend"] in planchannel.PROVIDERS else c["model"]
+    return choices, sorted(backends.values(), key=lambda b: rank(b["id"]))
+
+
+def _settings(n: str, cfg: dict | None = None) -> dict:
+    from . import autonomy, channel, cloudllm, core, opconfig
+    cfg = core.instance_config(n) if cfg is None else cfg
+    model = cfg.get("LLM_MODEL", "")
+    choices, backends = model_menu(model)
     efforts = opconfig.effort_choices(core.instance_root(n), model)
     raw = cfg.get("WAKE_INTERVAL_MINUTES", "")
     try:
@@ -2259,7 +2281,7 @@ def _settings(n: str, cfg: dict | None = None) -> dict:
     cap = core._tool_settings(n).get("cloud_daily_usd")
     return {"instance": n, "paused": core.paused(n),
             "model": {"value": model, "choices": choices, "backend": next(c["backend"] for c in choices if c["model"] == model),
-                      "backends": sorted(backends.values(), key=lambda b: rank(b["id"]))},
+                      "backends": backends},
             **{f"watch_{kind}": {"value": cfg.get(key, "off"), "choices": list(MODES)}
                for kind, key in CONFIG_KEYS.items()},
             "effort": {"value": cfg.get("LLM_REASONING_EFFORT"), "choices": list(efforts) if efforts is not None else None},
@@ -3490,8 +3512,9 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/chat/{N}/stream", {"GET": _stream}),
     (rf"/chat/{N}/voice/warm", {"POST": _voice_warm}),
     (r"/speech", {"POST": _speech}),
-    (rf"/chat/{N}/(?P<act>new|cowork|rename|unqueue|requeue|uncycle|recycle|stop|end|clear|seen|away)", {"POST": _action}),
+    (rf"/chat/{N}/(?P<act>new|cowork|rename|unqueue|requeue|uncycle|recycle|stop|end|reopen|clear|model|seen|away)", {"POST": _action}),
     (rf"/chat/{N}/{CID}", {"GET": _feed}),
+    (rf"/chat-models/{N}", {"GET": _chat_models}),
     (rf"/chats/{N}", {"GET": _chats}),
     (rf"/threads/{N}", {"GET": _threads}),
     (rf"/notes/{N}", {"GET": _notes}),
