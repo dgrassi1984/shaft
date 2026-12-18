@@ -37,6 +37,10 @@ import WebKit
 ///     focusat <x> <y>               give the keyboard to the view at that point, logging both (a click cannot, while the
 ///                                   window is not in front)
 ///     pastefile <path>              paste that file into the composer, as a file copied in Finder
+///     dropfile <x> <y> <path>       drop that file at that point of the window (points from its bottom-left) as a drag from
+///                                   Finder does: logs every view there that takes drags, front first, and what the
+///                                   one AppKit picks answered; no pointer moves, nothing comes to the front. dropimage
+///                                   drops a .png's bytes and an address instead, as a browser does
 ///     archived <cid>                open that earlier chat of the chat shown
 ///     windows / shotwindow <title>  log the visible windows / draw the one with that title
 ///     in <title> / in main          act on the visible window whose title starts so (a pop out) from here on: button,
@@ -388,7 +392,7 @@ enum MacDevDriver {
             drag(from: NSPoint(x: xy[0], y: xy[1]), to: NSPoint(x: xy[2], y: xy[3]))
         case "state":
             let chat = state.screen?.chat
-            log("place=\(state.place) chat=\(state.selection.map { [$0.instance, state.store?.resolve($0).seenID].compactMap { $0 }.joined(separator: "/") } ?? "-") archived=\(state.screen?.archived ?? false) draft=\(String(reflecting: chat?.draft.text ?? "")) quotes=\(chat?.draft.quotes.map(\.quote) ?? []) answers=\(chat?.draft.quotes.map(\.answer) ?? []) files=\(chat?.draft.attachments.map(\.name) ?? []) first=\(window?.firstResponder.map { String(describing: type(of: $0)) } ?? "-") said=\(chat?.said ?? "-") error=\(chat?.actionError?.message ?? "-") visibleChat=\(model.visibleChat.map { [$0.instance, $0.cid].compactMap { $0 }.joined(separator: "/") } ?? "-") docs=\(state.screen?.showDocuments ?? false) dock=\(NSApp.dockTile.badgeLabel ?? "-") window=[key \(window?.isKeyWindow ?? false) occluded \(!(window?.occlusionState.contains(.visible) ?? false)) active \(NSApp.isActive)] replying=\(chat?.feed?.reply != nil) feed=\(chat?.feed != nil) polling=\(chat?.isPolling ?? false) connection=\(String(describing: chat?.connection)) queued=\(chat?.content?.queued.count ?? -1) unsent=\(chat?.unsent.count ?? -1)")
+            log("place=\(state.place) chat=\(state.selection.map { [$0.instance, state.store?.resolve($0).seenID].compactMap { $0 }.joined(separator: "/") } ?? "-") archived=\(state.screen?.archived ?? false) draft=\(String(reflecting: chat?.draft.text ?? "")) quotes=\(chat?.draft.quotes.map(\.quote) ?? []) answers=\(chat?.draft.quotes.map(\.answer) ?? []) files=\(chat?.draft.attachments.map(\.name) ?? []) bytes=\(chat?.draft.attachments.map(\.bytes) ?? []) first=\(window?.firstResponder.map { String(describing: type(of: $0)) } ?? "-") said=\(chat?.said ?? "-") error=\(chat?.actionError?.message ?? "-") visibleChat=\(model.visibleChat.map { [$0.instance, $0.cid].compactMap { $0 }.joined(separator: "/") } ?? "-") docs=\(state.screen?.showDocuments ?? false) dock=\(NSApp.dockTile.badgeLabel ?? "-") window=[key \(window?.isKeyWindow ?? false) occluded \(!(window?.occlusionState.contains(.visible) ?? false)) active \(NSApp.isActive)] replying=\(chat?.feed?.reply != nil) feed=\(chat?.feed != nil) polling=\(chat?.isPolling ?? false) connection=\(String(describing: chat?.connection)) queued=\(chat?.content?.queued.count ?? -1) unsent=\(chat?.unsent.count ?? -1)")
         case "shot":
             shot(rest, dir: dir)
         case "addinstance":
@@ -972,6 +976,12 @@ enum MacDevDriver {
             log("selection: \(view.map { String(reflecting: $0.selectedText ?? "") } ?? "no message has the keyboard")")
         case "cleardraft":
             state.screen?.chat.draft = Draft()
+        case "dropfile", "dropimage":
+            let words = rest.split(separator: " ", maxSplits: 2).map(String.init)
+            guard words.count == 3, let x = Double(words[0]), let y = Double(words[1]), let window else {
+                return log("\(verb) needs <x> <y> <path>")
+            }
+            await MacDevDrop.drop(URL(fileURLWithPath: words[2]), asImage: verb == "dropimage", at: NSPoint(x: x, y: y), in: window, log: log)
         case "pastefile":
             // A file copied in Finder, pasted into the composer (a private pasteboard: the operator's stays as it is).
             let board = NSPasteboard(name: .init("io.github.dgrassi1984.shaft.dev"))

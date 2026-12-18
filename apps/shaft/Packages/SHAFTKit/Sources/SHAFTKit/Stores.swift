@@ -1407,6 +1407,11 @@ public final class ChatStore {
         }
     }
 
+    /// What was dropped or pasted could not be read as a file: said where a failed attachment is.
+    public func attachFailed(_ message: String) {
+        actionError = .transport(code: 0, message: message)
+    }
+
     public func removeAttachment(_ id: String) {
         draft.attachments.removeAll { $0.id == id }
     }

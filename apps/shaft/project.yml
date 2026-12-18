@@ -293,6 +293,7 @@ targets:
       - path: macOS/LinkClick.swift
       - path: macOS/Tabs/TabStripLayout.swift
       - path: macOS/Tabs/TabAnchors.swift
+      - path: macOS/Tabs/TabPane.swift
       - path: macOS/MacTextViews.swift
       - path: Shared/Platform/TextViews.swift
       - path: Shared/Attachments/ItemImport.swift

@@ -239,9 +239,18 @@ struct ChatScreen: View {
             .disabled(newTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Button("Cancel", role: .cancel) {}
         }
-        .onDrop(of: [.item], isTargeted: $dropTargeted) { providers in
+        // Behind another tab it takes nothing: a file dropped on that tab's page is not for this chat.
+        .onDrop(of: pageChrome == .hidden ? [] : [.item], isTargeted: $dropTargeted) { providers in
             guard !screen.archived else { return false }
-            Task { _ = await ItemImport.attach(providers, to: chat) }
+            #if os(macOS)
+            // Read as the message field reads a drop: for a picture from a web page SwiftUI offers only a file that
+            // cannot be loaded. What the field does not know (a file promised by Mail or Photos) stays SwiftUI's.
+            let dropped = ComposerNSTextView.dropAttachments(on: NSPasteboard(name: .drag))
+            let files = dropped.isEmpty ? providers : dropped
+            #else
+            let files = providers
+            #endif
+            Task { _ = await ItemImport.attach(files, to: chat) }
             return true
         }
         .overlay {

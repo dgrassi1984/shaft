@@ -37,7 +37,7 @@ struct TabArea<Home: View, Section: View>: View {
             let leading = split && tabs.besideSide == .leading
             ZStack(alignment: .topLeading) {
                 if homeKept {
-                    home().environment(\.windowTitle, title).modifier(Pane(shown: tabs.homeVisible, chrome: tabs.homeVisible ? .window : .hidden,
+                    home().environment(\.windowTitle, title).modifier(TabPane(shown: tabs.homeVisible, chrome: tabs.homeVisible ? .window : .hidden,
                                          size: CGSize(width: max(0, chat), height: size.height),
                                          x: leading ? page + 1 : 0, scenePhase: scenePhase))
                 }
@@ -48,11 +48,11 @@ struct TabArea<Home: View, Section: View>: View {
                         .environment(\.windowTitle, title ?? homeTitle)      // never names the window behind the chat
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(Color.canvas)
-                        .modifier(Pane(shown: shown, chrome: !shown ? .hidden : split ? .bar : .window,
+                        .modifier(TabPane(shown: shown, chrome: !shown ? .hidden : split ? .bar : .window,
                                        size: CGSize(width: max(0, page), height: size.height),
                                        x: split && !leading ? chat + 1 : 0, scenePhase: scenePhase, clips: true))
                 }
-                if split { divider(at: leading ? page : chat, size: size, leading: leading) }
+                if split { divider(at: leading ? page : chat, size: size, leading: leading).zIndex(TabPane.above) }
                 if let drop = state.tabs.drag?.drop, drop == .leading || drop == .trailing {
                     RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous)
                         .fill(Color.brand.opacity(0.14))
@@ -62,6 +62,7 @@ struct TabArea<Home: View, Section: View>: View {
                         .offset(x: drop == .trailing ? size.width / 2 : 0)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
+                        .zIndex(TabPane.above)
                 }
             }
         }
@@ -119,35 +120,6 @@ struct TabArea<Home: View, Section: View>: View {
             .accessibilityAdjustableAction { direction in
                 tabs.resizeSplit(tabs.besideFraction + (direction == .increment ? 0.05 : -0.05))
             }
-    }
-}
-
-/// One of the pages that share the window: its place, and what it may do there. One not shown stays in memory out of
-/// sight, reach and VoiceOver.
-private struct Pane: ViewModifier {
-    let shown: Bool
-    let chrome: PageChrome
-    let size: CGSize
-    let x: CGFloat
-    let scenePhase: ScenePhase
-    /// The chat's pane is not: it draws under the toolbar.
-    var clips = false
-
-    private struct Clip: ViewModifier {
-        let on: Bool
-        func body(content: Content) -> some View { if on { content.clipped() } else { content } }
-    }
-
-    func body(content: Content) -> some View {
-        content
-            .environment(\.pageChrome, chrome)
-            .environment(\.scenePhase, shown ? scenePhase : .background)
-            .frame(width: size.width, height: size.height)
-            .modifier(Clip(on: clips))
-            .offset(x: x)
-            .opacity(shown ? 1 : 0)
-            .allowsHitTesting(shown)
-            .accessibilityHidden(!shown)
     }
 }
 
