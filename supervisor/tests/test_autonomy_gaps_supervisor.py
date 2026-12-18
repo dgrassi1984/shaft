@@ -224,7 +224,7 @@ class A4Test(unittest.TestCase):
                "self_imposed_clauses": "none", "self_audit": False, "should_have_waited": "na", "pushback": "none", "first_error_step": 0, "first_error": "No step is at fault.", "followup_useful": "na"}
         with tempfile.TemporaryDirectory(prefix="shaft-confidence-") as tmp, ExitStack() as stack:
             path = Path(tmp) / "judgments.jsonl"
-            for name, value in (("judgments", []), ("unsampled", set()), ("live_episodes", [ep]),
+            for name, value in (("judgments", []), ("unsampled", set()), ("indexed_live_episodes", [ep]),
                                 ("judge_sampled", True), ("second_sampled", False), ("_written_files", ""),
                                 ("_provenance_evidence", ""), ("own_models", []), ("cycle_model", "m"),
                                 ("_judgments_path", path)):
@@ -516,7 +516,7 @@ class ConfidenceBackfillTest(unittest.TestCase):
             sup = mock.patch.object(metrics, "SUP_DIR", root)
             sup.start()
             self.addCleanup(sup.stop)
-            with mock.patch.object(metrics, "live_episodes", return_value=episodes) as read:
+            with mock.patch.object(metrics, "indexed_live_episodes", return_value=episodes) as read:
                 result = metrics.judgments("x", root)
                 read.assert_called_once_with("x")
             self.assertNotIn("confidence_of", result[0])
@@ -524,12 +524,12 @@ class ConfidenceBackfillTest(unittest.TestCase):
             self.assertIsNone(result[2]["confidence_of"])
             self.assertNotIn("confidence_of", result[3])
             self.assertEqual(path.read_text(), original)
-            with mock.patch.object(metrics, "live_episodes") as read:   # Grok's review: not re-read every call
+            with mock.patch.object(metrics, "indexed_live_episodes") as read:   # Grok's review: not re-read every call
                 self.assertEqual(metrics.judgments("x", root)[1]["confidence_of"], metrics.CONFIDENCE_V2)
                 read.assert_not_called()
             path.write_text(json.dumps(rows[0]) + "\n" + json.dumps(rows[2]))
             metrics._QUESTIONS.clear()
-            with mock.patch.object(metrics, "live_episodes") as read:
+            with mock.patch.object(metrics, "indexed_live_episodes") as read:
                 metrics.judgments("x", root)
                 read.assert_not_called()
 
@@ -539,7 +539,7 @@ class ConfidenceBackfillTest(unittest.TestCase):
             root = Path(tmp)
             (root / "judgments").mkdir()
             (root / "judgments" / "x.jsonl").write_text(json.dumps(judgment("g", "2026-10-24T01:00:00", "e")) + "\n")
-            with mock.patch.object(metrics, "live_episodes") as read:
+            with mock.patch.object(metrics, "indexed_live_episodes") as read:
                 self.assertNotIn("confidence_of", metrics.judgments("x", root)[0])
                 read.assert_not_called()
 

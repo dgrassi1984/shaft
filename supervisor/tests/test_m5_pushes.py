@@ -159,7 +159,7 @@ class PushTest(unittest.TestCase):
         with self.assertRaisesRegex(judge.JudgeError, "should_have_waited"):
             metrics._check_ratings(old)
         ep = {"ts": NOW.isoformat(), "intent": {"goal": "check calendar"}, "tools": []}
-        for key, value in (("judgments", []), ("unsampled", set()), ("live_episodes", [ep]),
+        for key, value in (("judgments", []), ("unsampled", set()), ("indexed_live_episodes", [ep]),
                            ("judge_sampled", True), ("second_sampled", False), ("_written_files", ""),
                            ("_provenance_evidence", ""), ("_prior_goals", ""), ("_followed_surprise", ""),
                            ("own_models", [])):

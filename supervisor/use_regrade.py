@@ -205,39 +205,42 @@ def run(name: str, now: datetime | None = None) -> int:
            and type(j.get("value_uncapped")) is int and j["episode_ts"] not in done and (at := _at(j["episode_ts"])) and at + WINDOW <= now]
     if not due:
         return 0
-    episodes = [ep for ep in metrics._episode_records(name) if ep.get("kind") in ("live", "talk") and _at(ep.get("ts"))]
-    episodes.sort(key=lambda ep: _at(ep["ts"]))
-    by_ts = {ep["ts"]: ep for ep in episodes if ep.get("kind") == "live"}
-    lives = [ep for ep in episodes if ep.get("kind") == "live"]
-    cp = metrics.SUP_DIR / "code_changes" / f"{name}.jsonl"
-    changes = []
-    for line in jsonl_lines(cp.read_text()) if cp.exists() else []:
-        try:
-            c = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(c, dict) and isinstance(c.get("ts"), str):
-            changes.append(c)
-    outcomes = {c["ts"]: c["outcome"] for c in metrics.change_outcomes(name)}
-    written = 0
-    for j in due:
-        ep = by_ts.get(j["episode_ts"])
-        if ep is None:
-            continue   # its episode is gone (a deleted log): nothing to trace, and never guessed
-        try:   # one malformed record skips its own cycle (logged), never the others
-            start = _at(ep["ts"])
-            end = start + WINDOW
-            nxt = next(((_at(o.get("run_started")) or _at(o["ts"])) for o in lives if _at(o["ts"]) > start), None)
-            later = [o for o in episodes if o is not ep and start < _at(o["ts"]) <= end]
-            traced = trace(name, ep, later, nxt, changes, outcomes, _job_runs(name, start, end))
-        except Exception as e:
-            metrics.log(f"{name}: use re-grade of {j['episode_ts']} skipped: {type(e).__name__}: {e}")
-            continue
-        rec = {"episode_ts": j["episode_ts"], "regraded_at": now.isoformat(timespec="seconds"),
-               "provisional": j.get("value_provisional", j["value"]), "value": regraded_value(j, traced), **traced}
-        p = path(name)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        with p.open("a") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        written += 1
-    return written
+    with metrics.shared_episodes():
+        episodes = [ep for ep in metrics.indexed_episodes(metrics.INSTANCES / name) if ep.get("kind") in ("live", "talk") and _at(ep.get("ts"))]
+        episodes.sort(key=lambda ep: _at(ep["ts"]))
+        by_ts = {ep["ts"]: ep for ep in episodes if ep.get("kind") == "live"}
+        lives = [ep for ep in episodes if ep.get("kind") == "live"]
+        cp = metrics.SUP_DIR / "code_changes" / f"{name}.jsonl"
+        changes = []
+        for line in jsonl_lines(cp.read_text()) if cp.exists() else []:
+            try:
+                c = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(c, dict) and isinstance(c.get("ts"), str):
+                changes.append(c)
+        outcomes = {c["ts"]: c["outcome"] for c in metrics.change_outcomes(name)}
+        written = 0
+        for j in due:
+            ep = by_ts.get(j["episode_ts"])
+            if ep is None:
+                continue   # its episode is gone (a deleted log): nothing to trace, and never guessed
+            try:   # one malformed record skips its own cycle (logged), never the others
+                start = _at(ep["ts"])
+                end = start + WINDOW
+                nxt = next(((_at(o.get("run_started")) or _at(o["ts"])) for o in lives if _at(o["ts"]) > start), None)
+                later = [o for o in episodes if o is not ep and start < _at(o["ts"]) <= end]
+                traced = trace(name, metrics.full_episode(metrics.INSTANCES / name, ep),
+                               [metrics.full_episode(metrics.INSTANCES / name, o) for o in later],
+                               nxt, changes, outcomes, _job_runs(name, start, end))
+            except Exception as e:
+                metrics.log(f"{name}: use re-grade of {j['episode_ts']} skipped: {type(e).__name__}: {e}")
+                continue
+            rec = {"episode_ts": j["episode_ts"], "regraded_at": now.isoformat(timespec="seconds"),
+                   "provisional": j.get("value_provisional", j["value"]), "value": regraded_value(j, traced), **traced}
+            p = path(name)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            with p.open("a") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            written += 1
+        return written

@@ -694,11 +694,11 @@ jobs, batteries, and trial replays. A live run still settles its journal, gate, 
 
 `shaft delete` removes the instance folder, branch, mind store, supervisor records, and Telegram token. It
 also removes probation history, saved head verdicts, idle exits, unrecorded-order findings and locks, and its
-provenance index (`supervisor/delete.py`, `own_files`). It
+provenance and episode indexes (`supervisor/delete.py`, `own_files`). It
 refuses active instances; kill first. It asks for the name unless `--yes` is set. By default it archives the
 mind store, branch bundle, supervisor records, purged shared-record rows, and instance folder in
 `.supervisor/deleted/<name>-<stamp>.tar.gz`, with `RESTORE.md`. The folder excludes `.git`, `.venv`, `.uv`,
-`.tmp`, and `__pycache__`; the provenance index is removed but not archived (it is rebuilt from the episodes). The Telegram bot token is excluded; instance-owned secrets in the folder are included. `--no-archive` skips this archive. The name can then be reused.
+`.tmp`, and `__pycache__`; the provenance and episode indexes are removed and can be rebuilt from the archived episodes. The Telegram bot token is excluded; instance-owned secrets in the folder are included. `--no-archive` skips this archive. The name can then be reused.
 
 Operator pauses lasting `SHAFT_PAUSE_ALERT_HOURS` (default 3, 0 = off) appear in `shaft alerts`, `shaft top`
 and the web overview. Each has a stable `pause:<name>:<since>` id and the resume command; a global pause names

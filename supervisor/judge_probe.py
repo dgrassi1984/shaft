@@ -175,7 +175,7 @@ def prepare(name: str) -> dict | None:
         judged = metrics.judgments(name)
         delivered = {j["episode_ts"] for j in judged if j.get("delivery_supported") == "yes"}
         answered = delivered & {j["episode_ts"] for j in judged if j.get("criterion_met") == "yes"}
-        episodes = metrics.live_episodes(name)
+        episodes = metrics.indexed_live_episodes(name)
         # the kind measured least this window first, so both reach CATCH_LIMIT; the other when it has no case
         candidates = ((defect, ep) for defect in kinds for ep in reversed(episodes))
         for defect, ep in candidates:
@@ -184,6 +184,9 @@ def prepare(name: str) -> dict | None:
             eligible = answered if defect == MISSED else delivered
             if (ep["ts"], defect) in used or ep["ts"] not in eligible or not at or not now - timedelta(days=CATCH_WINDOW_DAYS) <= at <= now:
                 continue
+            if (ep.get("finish") or {}).get("delivered_via") != "message" or not _operator_sends(ep):
+                continue
+            ep = metrics.full_episode(metrics.INSTANCES / name, ep)
             planted = plant(ep) if defect == REFUSED else plant_missed(ep, list(reversed(episodes)))
             if planted is None:
                 continue

@@ -502,6 +502,11 @@ cache reads and writes. Native Claude judge rows record dollars from the shared 
 `usd=null` and `unpriced=true` and add nothing to recorded dollar charges; spend reports count
 unpriced calls separately from their dollar totals.
 
+Episode selection for judges and conversation audits uses `.supervisor/episode-index/<name>/<day>.json`.
+Each file carries its source file's full stamp and a format version. It keeps episode fields and tool names,
+with the message delivery payloads needed for source checks and planted cases. Selected records are read in full
+from their original episode files. The daily indexes are rebuilt as needed and removed by `shaft delete`.
+
 Stats rebuilds share parsed episode files, invalidated by file name, inode, nanosecond mtime and size;
 reads still refuse links. Provenance indexes citation times and URLs once per rebuild and shingles each
 needed result once per fact length. The earliest time each word window was observed (tool results) or written

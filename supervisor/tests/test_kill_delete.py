@@ -338,7 +338,7 @@ class DeleteTest(unittest.TestCase):
         s = self.sup
         files = ["kdx.sb", "core-changed-kdx", "manual-wake-kdx.log", "talk-history-kdx", "locks/recap-kdx.lock",
                  "update-queued-kdx",   # a queued update must not reach a new instance of the same name
-                 "conversations/kdx/old.talk", "judgments/kdx.jsonl", "judgments/kdx-second.jsonl",
+                 "episode-index/kdx/2026-10-20.json", "conversations/kdx/old.talk", "judgments/kdx.jsonl", "judgments/kdx-second.jsonl",
                  "judgments/kdx-unsampled.jsonl", "judgments/kdx-surprise-baseline.jsonl",
                  "judgments/kdx-surprise-baseline-cross-judge.jsonl", "judgments/kdx-surprise-control.jsonl",
                  "judgments/kdx-traits.json", "judgments/second-cases/kdx@2026-10-20T10-00-00.json",
@@ -435,6 +435,8 @@ class DeleteTest(unittest.TestCase):
                   "RESTORE.md"):
             self.assertIn(n, names)
         self.assertFalse([n for n in names if n.startswith(("folder/.venv", "folder/.tmp")) or n == "folder/.git"])
+        self.assertFalse((self.sup / "episode-index/kdx").exists())
+        self.assertFalse([n for n in names if n.startswith("supervisor/episode-index/")])
         self.assertIn('"kdx@trial:t-1:0A"', body["purged/cloud_usage.jsonl"])
         self.assertFalse([n for n, text in body.items() if "secret" == text.strip() or "TELEGRAM_TOKEN_KDX=" in text])
         bundle = self.project / "b.bundle"

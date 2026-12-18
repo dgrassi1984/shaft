@@ -25,6 +25,7 @@ import secrets
 import stat
 import subprocess
 import threading
+import tempfile
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -519,6 +520,10 @@ def _episode_key(root: Path) -> tuple:
     snapshot = getattr(_REBUILD, "snapshot", None)
     if snapshot is not None and snapshot[0] == root:
         return snapshot[1]
+    return _current_episode_key(root)
+
+
+def _current_episode_key(root: Path) -> tuple:
     try:
         fd = dir_beneath(root, ["memory", "episodes"])
     except (FileNotFoundError, UnsafePath):
@@ -545,7 +550,7 @@ def _confidence_questions(name: str) -> dict[str, dict]:
     following a link (_episode_files_key, live_episodes)."""
     key = _episode_files_key(name)
     if _QUESTIONS.get(name, (None,))[0] != key:
-        _QUESTIONS[name] = (key, {ep["ts"]: ep.get("intent") or {} for ep in live_episodes(name)})
+        _QUESTIONS[name] = (key, {ep["ts"]: ep.get("intent") or {} for ep in indexed_live_episodes(name)})
     return _QUESTIONS[name][1]
 
 
@@ -567,10 +572,12 @@ def shared_episodes():
         yield
         return
     _REBUILD.episodes = {}
+    _REBUILD.index = {}
     try:
         yield
     finally:
         del _REBUILD.episodes
+        del _REBUILD.index
 
 
 def _parsed_episodes(root: Path) -> list[dict]:
@@ -624,6 +631,148 @@ def _episode_records(name: str):
 
 def live_episodes(name: str) -> list[dict]:
     return [rec for rec in _episode_records(name) if rec.get("kind") == "live"]
+
+
+EPISODE_INDEX_VERSION = 1
+
+
+class _IndexedTool(dict):
+    """Only send_message needs its payload for source checks and planted cases."""
+
+    def _retained(self, key):
+        return key in ("tool", "_log_step", "_index_cut") or (
+            dict.get(self, "tool") == "send_message" and key in ("args", "result"))
+
+    def __getitem__(self, key):
+        if not self._retained(key):
+            raise KeyError(f"tool field {key!r} cut from episode index")
+        return super().__getitem__(key)
+
+    def get(self, key, default=None):
+        if not self._retained(key):
+            raise KeyError(f"tool field {key!r} cut from episode index")
+        return super().get(key, default)
+
+
+class _IndexedEpisode(dict):
+    def __init__(self, row, stamp, position):
+        super().__init__(row)
+        self.stamp, self.position = stamp, position
+        if isinstance(self.get("tools"), list):
+            self["tools"] = [_IndexedTool(t) if isinstance(t, dict) else t for t in self["tools"]]
+
+
+def _index_tool(call):
+    if not isinstance(call, dict):
+        return call
+    keys = ("tool", "_log_step")
+    if call.get("tool") == "send_message":
+        keys += ("args", "result")
+    return {"_index_cut": True, **{k: call[k] for k in keys if k in call}}
+
+
+def _index_row(row: dict) -> dict:
+    small = dict(row)
+    if isinstance(row.get("tools"), list):
+        small["tools"] = [_index_tool(call) for call in row["tools"]]
+    return small
+
+
+def _index_rows(root: Path, stamp: tuple, path: Path) -> list[dict]:
+    cache = getattr(_REBUILD, "index", None)
+    key = (root, path, stamp)
+    if cache is not None and key in cache:
+        return cache[key]
+    rows = _read_index_rows(root, stamp, path)
+    if cache is not None:
+        cache[key] = rows
+    return rows
+
+
+def _index_digest(rows: list[dict]) -> str:
+    return hashlib.sha256(json.dumps(rows, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _read_index_rows(root: Path, stamp: tuple, path: Path) -> list[dict]:
+    if stamp[-1] > core.FILE_READ_MAX_MB * 2**20:
+        return []   # the full reader refuses files over the current read limit
+    try:
+        data = json.loads(path.read_text())
+        rows = data["rows"]
+        if (data["version"] == EPISODE_INDEX_VERSION and data["stamp"] == list(stamp)
+                and isinstance(rows, list) and all(isinstance(r, dict) and _index_row(r) == r for r in rows)
+                and data["digest"] == _index_digest(rows)):
+            return rows
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    rel = f"memory/episodes/{stamp[0]}"
+    before = file_stamp(root, rel)
+    rows = [_index_row(r) for r in _parse_episode_file(root, stamp)]
+    # A lent run may already be reading a snapshot prefix of a grown file. Never publish
+    # that prefix as the current revision.
+    if before == stamp[1:] == file_stamp(root, rel):
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".episode-")
+            try:
+                with os.fdopen(fd, "w") as f:
+                    json.dump({"version": EPISODE_INDEX_VERSION, "stamp": stamp, "rows": rows,
+                               "digest": _index_digest(rows)}, f, separators=(",", ":"))
+                os.replace(tmp, path)
+            finally:
+                Path(tmp).unlink(missing_ok=True)
+        except OSError:   # a cache write failure must not discard the source rows
+            pass
+    return rows
+
+
+def indexed_episodes(root: Path) -> list[dict]:
+    """Small episode records, in the same order as _parsed_episodes. Tool payloads are cut
+    except for send_message; use full_episode before reading other tool fields."""
+    current = _current_episode_key(root)
+    snapshot = getattr(_REBUILD, "snapshot", None)
+    stamps = snapshot[1] if snapshot is not None and snapshot[0] == root else current
+    folder = SUP_DIR / "episode-index" / root.name
+    names = {stamp[0]: stamp[0].removesuffix(".jsonl") + ".json" for stamp in current}
+    index_names = set(names.values())
+    # Use the actual directory listing for cleanup, including during a lent snapshot.
+    for path in folder.glob("*.json"):
+        if path.name not in index_names:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+    stamps = [stamp for stamp in stamps if stamp[0] in names]
+    return [_IndexedEpisode(row, stamp, i) for stamp in stamps
+            for i, row in enumerate(_index_rows(root, stamp, folder / names[stamp[0]]))]
+
+
+def indexed_live_episodes(name: str) -> list[dict]:
+    return [rec for rec in indexed_episodes(INSTANCES / name) if rec.get("kind") == "live"]
+
+
+def full_episode(root: Path, ep: dict) -> dict:
+    """Recover a selected record by parsed position, including duplicate timestamps."""
+    if not isinstance(ep, _IndexedEpisode):
+        return ep
+    stamp = ep.stamp
+    hit = (getattr(_REBUILD, "episodes", None) or {}).get(root, {}).get(stamp[0])
+    if hit is not None and hit[0] == stamp:
+        return hit[1][ep.position]
+    rel = f"memory/episodes/{stamp[0]}"
+    before = file_stamp(root, rel)
+    snapshot = getattr(_REBUILD, "snapshot", None)
+    prefix = snapshot is not None and snapshot[0] == root
+    if before != stamp[1:] and not (prefix and before and before[:2] == stamp[1:3] and before[-1] >= stamp[-1]):
+        raise OSError(f"episode changed before reading {stamp[0]}")
+    rows = _parse_episode_file(root, stamp)
+    after = file_stamp(root, rel)
+    if (after != before and not (prefix and after and after[:2] == stamp[1:3] and after[-1] >= stamp[-1])):
+        raise OSError(f"episode changed while reading {stamp[0]}")
+    row = rows[ep.position]
+    if _index_digest([_index_row(row)]) != _index_digest([ep]):
+        raise OSError(f"episode record changed in {stamp[0]}")
+    return row
 
 
 # Tools that write a file, and where: by argument, or a fixed file. Appending tools put the new text at the end.
@@ -764,14 +913,9 @@ def _provenance_evidence(name: str, ep: dict, frozen: tuple[list[str], str] | No
     at = _ts(ep.get("ts", "")) or datetime.now()
     since = at - timedelta(hours=EVIDENCE_HOURS)
     talk = []
-    if frozen is not None:
-        root = INSTANCES / name
-        records = (rec for stamp in _episode_key(root)
-                   if not re.fullmatch(r"\d{4}-\d{2}-\d{2}\.jsonl", stamp[0]) or
-                   since.date().isoformat() <= stamp[0][:10] <= at.date().isoformat()
-                   for rec in _parse_episode_file(root, stamp) if rec.get("kind") == "talk")
-    else:
-        records = _episodes(name, "talk")
+    records = (rec for rec in indexed_episodes(INSTANCES / name) if rec.get("kind") == "talk"
+               and (frozen is None or not re.fullmatch(r"\d{4}-\d{2}-\d{2}\.jsonl", rec.stamp[0])
+                    or since.date().isoformat() <= rec.stamp[0][:10] <= at.date().isoformat()))
     for rec in records:
         t = _ts(rec.get("ts", ""))
         if rec.get("role") == "user" and t and since <= t <= at:
@@ -1065,7 +1209,7 @@ def _pending_cases(name: str, js: list[dict], frozen: dict | None = None) -> lis
     citation and idle selection, and consult attribution, use the fixed episode set after lending. Draws are made
     in _grade_pending so a failing judge leaves later cycles undrawn."""
     from . import commitments
-    episodes = live_episodes(name)
+    episodes = indexed_live_episodes(name)
     cited = set()
     try:
         # The supervisor's copy too (ledger_mirror.py): a settle removed from the file still gets its cycle judged.
@@ -1093,6 +1237,7 @@ def _pending_cases(name: str, js: list[dict], frozen: dict | None = None) -> lis
     for ep in episodes:
         if ep["ts"] in done or (ep["ts"] in left and ep["ts"] not in cited):
             continue
+        ep = full_episode(INSTANCES / name, ep)
         case = {"ep": ep, "draw": ep["ts"] not in left, "cited": ep["ts"] in cited}
         # The shared parse preserves record identity even if two records have the same timestamp.
         if frozen is not None and id(ep) in frozen:

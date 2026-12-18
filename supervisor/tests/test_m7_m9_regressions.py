@@ -182,6 +182,7 @@ class JudgingTest(Fixture):
         for key, value in (('live_episodes', [self.ep]), ('_written_files', ''), ('_provenance_evidence', ''),
                            ('_followed_surprise', ''), ('own_models', []), ('second_sampled', False), ('cycle_model', 'cloud')):
             self.enterContext(mock.patch.object(metrics, key, return_value=value))
+        self.enterContext(mock.patch.object(metrics, "indexed_live_episodes", metrics.live_episodes))
         self.ledger = self.enterContext(mock.patch.object(commitments, 'ledger', return_value={}))
         self.enterContext(mock.patch.object(judge, 'available', return_value=True))
         self.enterContext(mock.patch.object(judge, 'pick', return_value='judge'))

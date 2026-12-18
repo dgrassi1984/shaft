@@ -84,7 +84,7 @@ class PushbackTest(unittest.TestCase):
         self.assertEqual(metrics.judgments("m"), [old])
         text = "\n".join(pushback.lines("m", [old, {**old, "pushback": "uncited"}], NOW))
         self.assertIn("cited pushbacks per week (last 7 days): 0; uncited 1, ungraded 1", text)
-        with mock.patch.object(metrics, "live_episodes", return_value=[{"ts": NOW.isoformat(), "intent": {"goal": "g"}}]), \
+        with mock.patch.object(metrics, "indexed_live_episodes", return_value=[{"ts": NOW.isoformat(), "intent": {"goal": "g"}}]), \
              mock.patch.object(metrics, "judgments", return_value=[]), \
              mock.patch.object(metrics, "unsampled", return_value=set()), \
              mock.patch.object(metrics, "judge_sampled", return_value=True), \
@@ -94,6 +94,7 @@ class PushbackTest(unittest.TestCase):
              mock.patch.object(judge, "available", return_value=True), \
              mock.patch.object(metrics, "log"):
             self.ask.return_value = {k: v for k, v in old.items() if k != "pushback"}
+            metrics.indexed_episodes(metrics.INSTANCES / "m")  # populate the derived cache before checking writes
             before = self.snapshot()
             self.assertEqual(metrics.judge_pending("m"), 0)
             self.assertEqual(self.snapshot(), before)
