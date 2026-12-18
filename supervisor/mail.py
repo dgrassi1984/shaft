@@ -18,6 +18,7 @@ import html
 import json
 import mimetypes
 import re
+import struct
 import urllib.parse
 import uuid
 from datetime import datetime
@@ -226,7 +227,17 @@ def _participants(msgs: list[dict]) -> str:
 
 def _parts(payload: dict):
     yield payload
-    for p in payload.get("parts") or []:
+    parts = payload.get("parts") or []
+    if payload.get("mimeType") == "multipart/appledouble":
+        header = next((p for p in parts if p.get("mimeType") == "application/applefile"), None)
+        if header is not None:
+            data = next((p for p in parts if p.get("mimeType") != "application/applefile" and _has_part_data(p)
+                         and (p.get("filename") or header.get("filename"))), None)
+            if data is not None:
+                # The AppleDouble header describes the sibling data part.
+                parts = [{**p, "filename": p.get("filename") or header["filename"]} if p is data else p
+                         for p in parts if p is not header]
+    for p in parts:
         yield from _parts(p)
 
 
@@ -252,11 +263,16 @@ def _part_bytes(acct: google.Account, msg: dict, part: dict) -> bytes:
     return b""
 
 
+def _has_part_data(part: dict) -> bool:
+    body = part.get("body") or {}
+    return bool(body.get("attachmentId") or body.get("data"))
+
+
 def attachments(msg: dict) -> list[dict]:
     """A message's attachments, numbered from 1 as mail_read shows them."""
     out = []
     for part in _parts(msg.get("payload") or {}):
-        if part.get("filename") and ((part.get("body") or {}).get("attachmentId") or (part.get("body") or {}).get("data")):
+        if part.get("filename") and _has_part_data(part):
             out.append({"index": len(out) + 1, "name": part["filename"], "type": part.get("mimeType", "?"),
                         "size": int((part.get("body") or {}).get("size") or 0), "part": part})
     return out
@@ -312,7 +328,8 @@ def render(handle: str, labels: list[str], msgs: list[dict], acct: google.Accoun
         if atts:
             from .messages import size_text
             head.append("Attachments: " + "; ".join(f"{a['index']}. {a['name']} ({a['type']}, {size_text(a['size'])})"
-                                                   for a in atts)
+                                                   + (" [possibly missing contents]"
+                                                      if a["type"] == "application/applefile" else "") for a in atts)
                        + f"  → mail_attachment(id='{handle}', message={i}, attachment=<number or name>)")
         head.append(sender_line(_header(m, "from"), operator))
         prefix = "\n".join(head) + "\n"
@@ -336,12 +353,46 @@ def pick_attachment(msg: dict, which) -> dict:
         raise ValueError("that message has no attachments")
     key = str(which).strip()
     if key.isdigit() and 1 <= int(key) <= len(atts):
-        return atts[int(key) - 1]
-    hits = [a for a in atts if a["name"] == key] or [a for a in atts if a["name"].casefold() == key.casefold()]
-    if not hits:
-        raise ValueError(f"no attachment {which!r} in that message; it has: "
-                         + ", ".join(f"{a['index']}. {a['name']}" for a in atts))
-    return hits[0]
+        att = atts[int(key) - 1]
+    else:
+        hits = [a for a in atts if a["name"] == key] or [a for a in atts if a["name"].casefold() == key.casefold()]
+        if not hits:
+            raise ValueError(f"no attachment {which!r} in that message; it has: "
+                             + ", ".join(f"{a['index']}. {a['name']}" for a in atts))
+        att = hits[0]
+    if att["type"] == "application/applefile":
+        # A successful download contains the data fork; keep the original MIME type in part.
+        mime = mimetypes.guess_type(att["name"])[0]
+        att["type"] = mime if mime and mime != "application/applefile" else "application/octet-stream"
+    return att
+
+
+def _applefile_data(name: str, data: bytes) -> bytes:
+    error = f"{name} has a malformed or truncated AppleSingle/AppleDouble file-information record"
+    if len(data) < 26:
+        raise ValueError(error)
+    magic, version, count = struct.unpack_from(">II16xH", data)
+    end = 26 + 12 * count
+    if magic not in (0x00051600, 0x00051607) or version != 0x00020000 or end > len(data):
+        raise ValueError(error)
+    entries = {}
+    for pos in range(26, end, 12):
+        entry, offset, length = struct.unpack_from(">III", data, pos)
+        if entry in entries or offset < end or offset + length > len(data):
+            raise ValueError(error)
+        entries[entry] = (offset, length)
+    last = end
+    for offset, length in sorted(entries.values()):
+        if length:
+            if offset < last:
+                raise ValueError(error)
+            last = offset + length
+    offset, length = entries.get(1, (0, 0))
+    if not length:
+        raise ValueError(f"{name} arrived without its contents: the sender's mail program (Apple Mail does this) sent "
+                         f"only a file-information record of {len(data)} bytes. The document is not in the message. "
+                         "Retrying won't help. The sender has to send it again.")
+    return data[offset:offset + length]
 
 
 def attachment_bytes(acct: google.Account, msg: dict, att: dict) -> bytes:
@@ -351,6 +402,8 @@ def attachment_bytes(acct: google.Account, msg: dict, att: dict) -> bytes:
     data = _part_bytes(acct, msg, att["part"])
     if len(data) > FILE_MAX:
         raise ValueError(f"{att['name']} is {size_text(len(data))}, more than {size_text(FILE_MAX)} per file")
+    if att["part"].get("mimeType") == "application/applefile":
+        return _applefile_data(att["name"], data)
     return data
 
 
