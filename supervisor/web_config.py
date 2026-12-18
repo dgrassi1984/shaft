@@ -1137,7 +1137,9 @@ def access_page(name: str, a: dict, row: str = "", alias: str | None = None) -> 
 
 def _browser_tabs_access(n: str, grant: dict) -> Html:
     on, alone = grant.get("on", False), grant.get("alone", False)
-    linked = ", ".join(row["browser"] for row in grant.get("linked", []))
+    linked = ", ".join(row["browser"] + (" (older extension: it cannot open pages until you press Reload on SHAFT Browser Tabs "
+                       "in the browser's extensions page, or restart the browser)" if row.get("outdated") else "")
+                       for row in grant.get("linked", []))
     items = [h("<li>{host} {b}</li>", host=host, b=button("tabs", "Allow", f"Remove the block on {host}?",
                {"name": n, "op": "allow", "value": host}, cls="small")) for host in grant.get("never", [])]
     return join([

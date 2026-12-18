@@ -94,8 +94,8 @@ class TabsTest(BrowserCase):
         self.link(SECOND, "Other Browser", all_sites=False)
         found = json.loads(self.api().body)["browsers"]
         self.assertEqual([{k: v for k, v in row.items() if k != "seen"} for row in found],
-                         [{"browser": "Example Browser", "version": "0.1.0", "all_sites": True},
-                          {"browser": "Other Browser", "version": "0.1.0", "all_sites": False}])
+                         [{"browser": "Example Browser", "version": "0.1.0", "all_sites": True, "outdated": True},
+                          {"browser": "Other Browser", "version": "0.1.0", "all_sites": False, "outdated": True}])
         self.assertTrue(all(time.time() - row["seen"] < 5 for row in found))
         self.assertEqual(stat.S_IMODE(self.spool.stat().st_mode), 0o700)
         self.assertTrue(all(stat.S_IMODE(file.stat().st_mode) == 0o600 for file in self.spool.iterdir()))
@@ -430,7 +430,7 @@ class OpenTest(BrowserCase):
         self.addCleanup(p.stop)
 
     def link2(self, host=FIRST, browser=LINK["browser"]):
-        response = self.api("/link", dict(LINK, host=host, browser=browser, version="0.2.0"))
+        response = self.api("/link", dict(LINK, host=host, browser=browser, version="0.3.0"))
         self.assertEqual(response.status, 200, response.body)
 
     def test_openable_refuses_local_private_tailnet_and_blocked(self):
@@ -510,6 +510,22 @@ class OpenTest(BrowserCase):
         with self.assertRaisesRegex(tabs.Refused, "public web sites"):
             tabs.open_page("http://localhost:8000/", [], 1)
         self.assertIsNone(self.work(wait=0))
+
+    def test_extension_0_2_0_is_too_old_and_a_failed_open_gives_its_reason(self):
+        """0.2.0 refused every page (guard rule over the browser's 2 KB limit) and the instance was told only "The
+        browser could not read this tab", which hid both that and a stale worker's "Unknown browser operation"."""
+        self.api("/link", dict(LINK, version="0.2.0"))
+        with self.assertRaisesRegex(tabs.Refused, "press Reload on SHAFT Browser Tabs"):
+            tabs.open_page("https://news.example/", [], 1)
+        self.assertIn("press Reload", str(web_config._browser_tabs_access("example", tabs.access("example"))))
+        self.link2()
+        self.assertFalse(tabs.browsers()[0]["outdated"])
+        self.assertNotIn("press Reload", str(web_config._browser_tabs_access("example", tabs.access("example"))))
+        pending = self.pool.submit(tabs.open_page, "https://news.example/a", [], 2)
+        self.api("/answer", {"host": FIRST, "id": self.work()["id"], "ok": False, "error": "failed",
+                             "message": "The browser could not guard the new tab."})
+        with self.assertRaisesRegex(tabs.Refused, "not opened.*could not guard the new tab"):
+            pending.result()
 
     def test_several_browsers_open_in_the_one_used_last(self):
         self.link2()

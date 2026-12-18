@@ -3111,15 +3111,15 @@ instances' shared Chromium.
 | `POST /browser/link` | `{host, browser, version, all_sites}`. The host is 32 hexadecimal digits. `browser` and `version` are strings and `all_sites` is a boolean. | `{ok: true}`. A host is live for 40 seconds after its last link or work call. |
 | `GET /browser/work` | Query `host` and `wait` (0 to 25 seconds, default 0). | `{request: null}` or `{request: {id, op, args}}`. Each request is handed out once. The ID is 32 hexadecimal digits. A host that is not linked, or was dropped after two minutes without a call, gets `409 conflict` and links again. |
 | `POST /browser/answer` | `{host, id, ok: true, result}` or `{host, id, ok: false, error, message}`. The body limit is 30 MB on this route. | `{ok: true}`. An unknown, expired or answered ID, or one handed to another host, returns `409 conflict`. |
-| `GET /browser` | No fields. | `{browsers: [{browser, version, all_sites, seen}]}` for live hosts. `seen` is Unix time in seconds. |
+| `GET /browser` | No fields. | `{browsers: [{browser, version, all_sites, seen, outdated}]}` for live hosts. `seen` is Unix time in seconds. `outdated` is true when the extension running there is too old to open pages. |
 
 The operation `tabs` takes empty arguments and returns `{tabs: [{tab, window, title, url, active, focused, last_used,
 asleep, shaft}]}`. The `last_used` timestamp is Unix time in milliseconds or null. Both `read` and `image` take
 `{tab}`, the browser's integer tab ID. A read returns `{url, title, kind, text, selection, truncated}` and, for a page, `frames`: `[{url, text}]`. The read
 kinds are `page`, `gdoc`, `gsheet`, `gslides` and `pdf`. The native host sends PDF text after extraction.
-An image returns `{url, title, jpeg, frames}` with base64 JPEG data and the frame addresses. From extension 0.2.0,
+An image returns `{url, title, jpeg, frames}` with base64 JPEG data and the frame addresses. From extension 0.3.0,
 `open` takes `{url}` (http or https, already checked by the supervisor), creates a background tab that is never
-selected in the last focused normal window, adds a session rule that blocks local, private and tailnet frames in that
+selected in the last focused normal window, adds it to the session rules that block local, private and tailnet frames in that
 tab, waits up to 25 seconds for it to load and returns `{tab, window, url, title, loading}`. `close` takes `{tab}`,
 closes only a tab the extension opened that the operator is not looking at, and returns `{closed: true}`. Rows from
 `tabs` carry `shaft: true` for those tabs. Errors are `no-tab`, `no-access`, `asleep`, `not-visible`,
