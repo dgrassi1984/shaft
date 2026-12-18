@@ -18,7 +18,7 @@ class TailnetUserNoneTest(unittest.TestCase):
         for module in (core, web_chat):
             self.enterContext(mock.patch.object(module, "SUP_DIR", state))
         self.enterContext(mock.patch.object(feedback, "FILE", state / "feedback.jsonl"))
-        self.history = self.enterContext(mock.patch.object(messages, "history", return_value=[]))
+        self.history = self.enterContext(mock.patch.object(messages, "shared", return_value=[]))
         self.post = self.enterContext(mock.patch.object(web_chat, "_post", return_value=(
             403, {"error": {"message": "tailnet user (none) is not allowed", "type": "permission_error"}}
         )))

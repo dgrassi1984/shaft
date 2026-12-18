@@ -47,7 +47,7 @@ class OrderTest(unittest.TestCase):
         self.thread("web-b", "2026-01-02")
         row = {"file": "f", "from": "wisp", "to": "operator", "ts": "2026-01-05", "kind": "note", "text": "x",
                "thread": "web-a"}
-        with mock.patch.object(messages, "history", return_value=[{**row, "read": True}]):
+        with mock.patch.object(messages, "shared", return_value=[{**row, "read": True}]):
             self.assertEqual([c["id"] for c in web_chat.threads("wisp")], ["web-a", "web-b"])
 
     def test_a_legacy_message_moves_no_thread(self):
@@ -58,7 +58,7 @@ class OrderTest(unittest.TestCase):
         self.thread("web-b", "2026-01-02")
         row = {"file": "f", "from": "wisp", "to": "operator", "ts": "2026-01-09", "kind": "note", "text": "x",
                "read": True}
-        with mock.patch.object(messages, "history", return_value=[row]):
+        with mock.patch.object(messages, "shared", return_value=[row]):
             rows = web_chat.threads("wisp")
         self.assertEqual([(c["id"], c["updated"]) for c in rows], [("web-a", "2026-01-05"), ("web-b", "2026-01-02")])
         self.assertEqual(a["id"], "web-a")

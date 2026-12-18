@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import gzip
 import hashlib
 import hmac
 import json
@@ -2290,6 +2291,24 @@ def _serve_attachment(a: dict, where: str) -> Response | None:
 
 
 # -- the server ------------------------------------------------------------------------------------------------------
+COMPRESS_MIN = 1400            # bytes: what fits one packet gains nothing
+COMPRESS_TYPES = ("application/json", "application/javascript", "application/manifest+json", "image/svg+xml", "text/")
+
+
+def _compress(r: Response, accepts: str) -> None:
+    """Gzip a whole text answer for a client that takes it: a phone on a mobile network waits for the bytes (a chat's
+    feed is 150 kB, 40 compressed). A stream stays as it is written; its pieces must leave at once."""
+    if r.stream is not None or r.status != 200 or len(r.body) < COMPRESS_MIN or "Content-Encoding" in r.headers:
+        return
+    if not str(r.headers.get("Content-Type", "")).startswith(COMPRESS_TYPES):
+        return
+    if not any(re.fullmatch(r"\s*gzip\s*(;\s*q=(1(\.0*)?|0\.0*[1-9]\d*))?\s*", one) for one in accepts.split(",")):
+        return
+    r.body = gzip.compress(r.body, compresslevel=4, mtime=0)
+    r.headers["Content-Encoding"] = "gzip"
+    r.headers["Vary"] = "Accept-Encoding"
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "shaft-web"
     sys_version = ""
@@ -2358,6 +2377,7 @@ class Handler(BaseHTTPRequestHandler):
             r = respond(req)
         if chunk:
             r.headers["Connection"] = "close"
+        _compress(r, self.headers.get("Accept-Encoding", ""))
         try:
             self.send_response(r.status)
             for k, v in r.headers.items():

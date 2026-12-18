@@ -24,6 +24,8 @@ class SeenSyncTest(WebTest):
         for patch in (
             mock.patch.object(web_chat, "feed", side_effect=lambda n, cid=None, **kw: self.models.get(cid or "web-a")),
             mock.patch.object(web_chat, "from_feed", side_effect=lambda n, **kw: self.models["from"]),
+            mock.patch.object(web_chat, "from_chat", return_value=None),
+            mock.patch.object(web_chat, "last_mark", side_effect=lambda n, c: self.models[c["id"] if c else "from"]),
             mock.patch.object(web_chat, "public_id", side_effect=lambda n, cid: cid),
             mock.patch.object(web_chat, "SUP_DIR", self.sup),
             mock.patch.object(web_chat, "threads", return_value=[{"id": "web-a", "state": "idle"}, {"id": "web-b", "state": "idle"}]),

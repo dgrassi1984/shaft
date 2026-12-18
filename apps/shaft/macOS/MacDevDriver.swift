@@ -50,6 +50,7 @@ import WebKit
 ///     artifact <slug>               open that artifact in the side panel, as its card in the feed does
 ///     artifactdelete <slug>         delete that artifact from the open Artifacts panel, as after confirmation
 ///     contextpick <text> | <item>   pick an item of the right-click menu on <text>
+///     fork <text>                  pick New Thread From Here on the message that shows <text>
 ///     retryunsent                   what Retry on the first not-sent message does
 ///     quicklook <path>              open a file as a file chip does (file preview sheet)
 ///     rows                          log the chat list's unread marks and the badge
@@ -758,6 +759,19 @@ enum MacDevDriver {
             }
             log("tabdrag over \(state.tabs.drag.map { "\($0.drop)" } ?? "nothing")")
             send(.leftMouseUp, at: end, in: window)
+        case "siderow", "cmdsiderow":
+            // The nth row of the sidebar (from 0) chosen, as a click or a Command-click chooses it: its table takes no
+            // scripted click in a window behind others, so the row is selected in the table itself.
+            guard let table = descendants(of: window?.contentView).compactMap({ $0 as? NSTableView })
+                    .min(by: { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }),
+                  let row = Int(rest), row < table.numberOfRows else { return log("no sidebar row \(rest)") }
+            let before = table.selectedRow
+            LinkWindows.scripted = verb == "cmdsiderow" ? .background : .tab
+            table.selectRowIndexes([row], byExtendingSelection: false)
+            try? await Task.sleep(for: .milliseconds(600))
+            LinkWindows.scripted = nil
+            log("\(verb) \(row) of \(table.numberOfRows): table row \(before) -> \(table.selectedRow)")
+            logTabs(state)
         case "tabmiddle":
             guard let n = Int(rest), n > 0, let window, let point = tabCentre(n, state: state),
                   let screen = NSScreen.screens.first else { return log("tabmiddle <n>") }
@@ -807,9 +821,10 @@ enum MacDevDriver {
             guard let delete = state.screen?.devDeleteArtifact else { return log("no Artifacts panel") }
             let deleted = await delete(rest)
             log("artifactdelete \(rest): \(deleted)")
-        case "contextpick":
-            // `<text> | <item>`: pick that item of the right-click menu on <text> in a message.
-            let parts = rest.components(separatedBy: " | ")
+        case "contextpick", "fork":
+            // Fork through the same message menu action as a context pick.
+            let parts = verb == "fork" ? [rest, String(localized: "New Thread From Here")]
+                : rest.components(separatedBy: " | ")
             guard parts.count == 2, let (view, range) = find(parts[0]) else { return log("no message shows \"\(rest)\"") }
             guard let menu = contextMenuOf(view, range),
                   let item = menu.items.first(where: { $0.title == parts[1] }), let action = item.action else {
@@ -1373,8 +1388,13 @@ enum MacDevDriver {
                                click: verb == "open" ? .tab : verb == "behind" ? .background : .window,
                                fromChat: true, using: openWindow)
         case "meeting": state.openTab(.meeting(id: what))
+        case "thread", "threadbehind":
+            // Open in New Tab, and a Command-click, on the nth thread of the instance in use.
+            guard let name = state.shownSelection?.instance, let ids = state.store?.threads(name)?.threads.map(\.id),
+                  let n = Int(what), ids.indices.contains(n - 1) else { return log("no thread \(what)") }
+            state.openInTab(ChatSelection(name, .thread(ids[n - 1])), background: verb == "threadbehind")
         case "show": model.select(position: Int(what) ?? 1)
-        case "reopen": model.reopen()
+        case "reopen": state.reopenTab()
         case "unsplit": model.unsplit()
         case "pick": state.tabs.picking = true
         default:
@@ -1395,11 +1415,11 @@ enum MacDevDriver {
         let model = state.tabs.model
         let row = model.tabs.map { tab in
             (model.visible.contains(tab.id) ? "[" : "") + (tab.pinned ? "*" : "") + tab.title
-                + (model.changed.contains(tab.id) ? "•" : "") + (model.visible.contains(tab.id) ? "]" : "")
+                + (state.changed(tab) ? "•" : "") + (model.visible.contains(tab.id) ? "]" : "")
         }
         log("tabs: \(model.homeVisible ? "[home]" : "home") \(row.joined(separator: " ")) | split "
-            + "\(state.tabs.splitShown ? "\(model.besideSide) \(model.besideFraction)" : "no") sidebar \(state.sidebarPlace) "
-            + "polling \(state.shell.screen?.chat.isPolling ?? false) first "
+            + "\(state.tabs.splitShown ? "\(model.besideSide) \(model.besideFraction)" : "no") sidebar \(state.sidebarPlace) at \(state.shownSelection.map { "\($0.instance)/\($0.ref?.seenID ?? "-")" } ?? "-") "
+            + "polling \(([state.shell] + state.tabs.shells.values).compactMap(\.screen).filter(\.chat.isPolling).map { $0.chat.ref.seenID ?? "-" }) first "
             + "\(window?.firstResponder.map { String(describing: type(of: $0)) } ?? "-")")
     }
 

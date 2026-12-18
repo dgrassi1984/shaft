@@ -177,7 +177,12 @@ struct ChatScreen: View {
             }
         }
         .background(Color.canvas.ignoresSafeArea())
-        .toolbar { if pageChrome != .hidden { header } }     // behind another tab the window's toolbar is that tab's
+        .toolbar { if pageChrome == .window { header } }     // behind another tab the window's toolbar is that tab's
+        #if os(macOS)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if pageChrome == .bar { PageBar(title: threadTitle ?? chat.instance) { headerButtons } }
+        }
+        #endif
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #else
@@ -306,7 +311,8 @@ struct ChatScreen: View {
             }
             if !screen.archived,
                let slug = ThreadArtifacts.shared.slug(chat.instance, chat.ref) ?? threadArtifact {
-                if covers {
+                // Beside another page there is no room for the panel: opening it would end the split view.
+                if covers || shell?.sharesWindow == true || pageChrome == .bar {
                     screen.shownArtifact = slug
                 } else {
                     screen.openArtifact(slug)
@@ -326,6 +332,10 @@ struct ChatScreen: View {
             visible = false
             follow()
         }
+        #if os(macOS)
+        // Talking goes on only with the chat in sight: behind another tab, what is said would go to a chat nobody sees.
+        .onChange(of: pageChrome) { _, chrome in if chrome == .hidden { screen.showVoice = false } }
+        #endif
         .onChange(of: screen.showVoice) { _, shown in
             if shown { screen.stopReadAloudForVoice() }
         }
@@ -644,8 +654,7 @@ struct ChatScreen: View {
     private func follow() {
         chat.setWatching(watched)
         if !chat.isEarlier {
-            if watched { model.visibleChat = target }
-            else if model.visibleChat == target { model.visibleChat = nil }
+            if watched { model.chatShown(target) } else { model.chatHidden(target) }
         }
         if visible && scenePhase == .active {
             chat.start()
@@ -655,7 +664,7 @@ struct ChatScreen: View {
             let wasPolling = chat.isPolling
             chat.stop()
             if !chat.isEarlier {
-                if model.visibleChat == target { model.visibleChat = nil }
+                model.chatHidden(target)
                 if wasPolling { Task { await chat.away() } }
             }
         }

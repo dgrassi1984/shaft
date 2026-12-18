@@ -69,6 +69,24 @@ enum TabDrop: Equatable {
     }
 }
 
+/// How the window is shared between the chat and the page beside it.
+enum SplitLayout {
+    static let chatMinimum: CGFloat = 380
+    static let pageMinimum: CGFloat = 340
+
+    /// The page's width: the share asked for, leaving the chat its least.
+    static func pageWidth(_ fraction: Double, in width: CGFloat) -> CGFloat {
+        let most = max(0, width - chatMinimum - 1)
+        return min(most, max(min(pageMinimum, most), (width * fraction).rounded()))
+    }
+
+    /// Whether a click at `x` (from the pages' left edge) is on the page rather than the chat.
+    static func onPage(_ x: CGFloat, fraction: Double, leading: Bool, in width: CGFloat) -> Bool {
+        let page = pageWidth(fraction, in: width)
+        return leading ? x <= page : x >= width - page
+    }
+}
+
 /// The pages kept in memory behind the one on screen, the latest shown last.
 enum KeptPages {
     /// An artifact's page is a web view of its own: more than these and the Mac pays for pages nobody looks at.

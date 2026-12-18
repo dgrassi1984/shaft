@@ -66,4 +66,14 @@ struct TabStripTests {
         #expect(KeptPages.after(["a"], in: kept) { _ in false } == ["d", "e", "f", "g", "h", "a"])
         #expect(KeptPages.after([], in: ["a"]) { _ in false } == ["a"])
     }
+
+    @Test func aSplitLeavesTheChatItsLeastAndKnowsWhichSideIsClicked() {
+        #expect(SplitLayout.pageWidth(0.5, in: 1000) == 500)
+        #expect(SplitLayout.pageWidth(0.75, in: 800) == 800 - SplitLayout.chatMinimum - 1)
+        #expect(SplitLayout.pageWidth(0.25, in: 1000) == SplitLayout.pageMinimum)
+        #expect(SplitLayout.onPage(700, fraction: 0.5, leading: false, in: 1000))
+        #expect(!SplitLayout.onPage(300, fraction: 0.5, leading: false, in: 1000))
+        #expect(SplitLayout.onPage(300, fraction: 0.5, leading: true, in: 1000))
+        #expect(!SplitLayout.onPage(700, fraction: 0.5, leading: true, in: 1000))
+    }
 }

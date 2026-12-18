@@ -468,6 +468,8 @@ struct InstancesList: View {
     /// Open a closed thread read-only (the Archive row's sheet, archived search results); nil: no Archive row.
     var openArchived: ((ArchivedRoute) -> Void)? = nil
     var sidebarVisible = true
+    /// The Mac's Open in New Tab on a thread.
+    var openInTab: ((ChatSelection) -> Void)? = nil
     @Environment(InstancesStore.self) private var store
     @Environment(ContactsStore.self) private var contactsStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -985,6 +987,7 @@ struct InstancesList: View {
             .listRowBackground(rowFill(selected: place == .chat && selection == tag))
             .contextMenu {
                 Text(thread.title)
+                if let openInTab { Button("Open in New Tab") { openInTab(tag) } }
                 pinButton(name, thread)
                 moveThreadMenu(name, thread)
                 Button("Rename…") { newTitle = thread.title; renaming = tag }

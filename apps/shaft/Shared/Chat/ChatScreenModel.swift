@@ -190,8 +190,15 @@ final class ChatScreenModel {
     func fork(key: String) {
         guard chat.confirmed, !archived, let store = threadStore, let cid = chat.ref.seenID ?? chat.chatID else { return }
         Task {
-            await store.newThread(instance, fork: ThreadFork(cid: cid, key: key)) { [weak self] ref in
+            await store.newThread(instance, fork: ThreadFork(cid: cid, key: key)) { [weak self, instance] ref in
+                #if os(macOS)
+                // Its own tab, so this chat stays where it is; behind, when another chat or page is in use by now (this
+                // one may still be kept in memory).
+                guard let main = LinkWindows.main else { return }
+                main.openInTab(ChatSelection(instance, ref), background: self == nil || main.screen !== self)
+                #else
                 self?.openConversation?(ref)
+                #endif
             }
         }
     }

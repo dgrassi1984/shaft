@@ -33,7 +33,17 @@ public final class AppModel {
     public var openContacts = false
     /// The chat on screen while the app is in front (its thread's `cid`, `"from"`, or nil for the current chat), nil
     /// otherwise: a notification about it shows no banner.
-    public var visibleChat: ChatTarget?
+    public var visibleChat: ChatTarget? { visibleChats.last }
+    /// Every chat on screen: the Mac shows two side by side. The latest shown last.
+    public private(set) var visibleChats: [ChatTarget] = []
+
+    public func chatShown(_ chat: ChatTarget) {
+        if !visibleChats.contains(chat) { visibleChats.append(chat) }
+    }
+
+    public func chatHidden(_ chat: ChatTarget) {
+        if visibleChats.contains(chat) { visibleChats.removeAll { $0 == chat } }
+    }
 
     private let start: () throws -> SHAFTSession
 
@@ -112,6 +122,13 @@ public final class AppModel {
 
     public func didFailToRegister(_ error: any Error) {
         pushError = "No push token: \(error.localizedDescription)"
+    }
+
+    /// As below, with several chats on screen: each shows its own reply.
+    nonisolated public static func presentation(for instance: String?, cid: String? = nil, visibleChats: [ChatTarget])
+        -> UNNotificationPresentationOptions {
+        let shown = visibleChats.first { $0.instance == instance && ($0.cid ?? ChatRef.fromID) == (cid ?? ChatRef.fromID) }
+        return presentation(for: instance, cid: cid, visibleChat: shown)
     }
 
     /// How a notification that arrives while the app is open shows: nothing but the badge for the chat already on

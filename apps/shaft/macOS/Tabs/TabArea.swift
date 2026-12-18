@@ -15,7 +15,6 @@ struct TabArea<Home: View>: View {
     @State private var kept: [String] = []
     @State private var resizing: Double?
 
-    static var pageMinimum: CGFloat { 340 }
 
     private var tabs: WorkspaceTabs { state.tabs.model }
 
@@ -29,7 +28,7 @@ struct TabArea<Home: View>: View {
         GeometryReader { geometry in
             let size = geometry.size
             let split = state.tabs.splitShown
-            let page = split ? Self.pageWidth(resizing ?? tabs.besideFraction, in: size.width) : size.width
+            let page = split ? SplitLayout.pageWidth(resizing ?? tabs.besideFraction, in: size.width) : size.width
             let chat = split ? size.width - page - 1 : size.width
             let leading = split && tabs.besideSide == .leading
             ZStack(alignment: .topLeading) {
@@ -89,12 +88,6 @@ struct TabArea<Home: View>: View {
         }.sorted { $0.id < $1.id }
     }
 
-    /// The page's width beside the chat: the share asked for, leaving the chat its least.
-    static func pageWidth(_ fraction: Double, in width: CGFloat) -> CGFloat {
-        let most = max(0, width - ChatShell.chatMinimum - 1)
-        return min(most, max(min(pageMinimum, most), (width * fraction).rounded()))
-    }
-
     private func divider(at x: CGFloat, size: CGSize, leading: Bool) -> some View {
         Rectangle().fill(Color.hairline).frame(width: 1, height: size.height)
             .overlay {
@@ -133,15 +126,18 @@ private struct TabPage: View {
     let store: InstancesStore
     let model: AppModel
     let tab: WorkspaceTab
+    @Environment(\.pageChrome) private var chrome
 
     var body: some View {
         switch tab.content {
         case .meeting(let id):
             MeetingPage(client: store.client, id: id) { state.tabs.model.setTitle(tab.id, $0) }
+        case .chat(let instance, let cid):
+            thread(ChatSelection(instance, .thread(cid)), cid: cid)
         case .document, .artifact:
             if let pin = tab.content.pin {
                 PinnedPage(pin: pin, reply: { text, path in
-                    state.replyFromDocument(text, path: path, instance: pin.instance, store: store)
+                    state.replyFromDocument(text, path: path, instance: pin.instance, cid: tab.cid, store: store)
                 }, open: { other in
                     // The editor keeps the first of these it was given: the tab as it is now, not as it was then.
                     let now = state.tabs.model.tabs.first { $0.id == tab.id } ?? tab
@@ -155,9 +151,36 @@ private struct TabPage: View {
             }
         }
     }
+
+    /// The same screen as the first tab's, with its own side panel and menus (`ChatShell`).
+    private func thread(_ chosen: ChatSelection, cid: String) -> some View {
+        let chat = store.chat(chosen)
+        return ChatScreen(chat: chat, openArchived: { earlier in
+            state.place = .chat                              // earlier chats are read in the first tab
+            state.path.append(ArchivedRoute(instance: chosen.instance, cid: earlier))
+        }, openThread: { ref in
+            let ended = store.threads(chosen.instance)?.threads.contains { $0.id == cid } == false
+            state.open(ChatSelection(chosen.instance, ref))
+            if ended { state.tabs.close(tab.id) }            // ended from its own menu: the screen moves on to Main
+        })
+            .id(ChatSelection(chosen.instance, chat.ref))
+            .environment(state.tabs.shell(tab.id, like: state.shell))
+            .toolbar(removing: chrome == .window ? .title : nil)
+    }
 }
 
 extension TabPageContent {
+    /// The thread it shows, as the sidebar names it.
+    var thread: ChatSelection? {
+        if case .chat(let instance, let cid) = self { return ChatSelection(instance, .thread(cid)) }
+        return nil
+    }
+
+    init?(_ chosen: ChatSelection) {
+        guard case .thread(let cid) = chosen.ref else { return nil }
+        self = .chat(instance: chosen.instance, cid: cid)
+    }
+
     init(_ pin: SidebarPin) {
         if let path = pin.path { self = .document(instance: pin.instance, path: path) }
         else { self = .artifact(instance: pin.instance, slug: pin.slug) }

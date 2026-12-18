@@ -1,0 +1,24 @@
+# Choosing the sidebar's rows (the fixture's tundra is row 7, its thread row 8): a Command-click on a thread opens a tab
+# behind and leaves the chat shown; a plain click on the same row then goes to it. In split view the keyboard goes with the
+# side in use. Starts with no tabs left from another run.
+wait 4
+open tundra
+wait 2
+cmdsiderow 8
+siderow 8
+siderow 7
+siderow 8
+tab split
+wait 2
+key cmd+1
+wait 1
+type yy
+wait 1
+state
+key cmd+2
+wait 1
+type zz
+wait 1
+state
+tabs
+quit

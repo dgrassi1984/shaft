@@ -158,9 +158,9 @@ def conversation_chats(name: str) -> list[dict]:
 
 def unread_conversations(device: str, name: str) -> dict[str, bool]:
     from . import web_chat
-    feeds = {c["id"]: web_chat.feed(name, c["id"]) for c in conversation_chats(name)}
-    feeds["from"] = web_chat.from_feed(name)
-    return unread_feeds(device, name, feeds)
+    marks = {c["id"]: web_chat.last_mark(name, c) for c in conversation_chats(name)}
+    marks["from"] = web_chat.last_mark(name, web_chat.from_chat(name))
+    return unread_feeds(device, name, marks)
 
 
 def unread(device: str, summaries: dict[str, dict] | None = None) -> dict[str, bool]:

@@ -36,7 +36,10 @@ final class MacState {
 
     /// The screen of the chat on display; none while Meetings, Reminders or a tab alone show (the shell keeps the last
     /// chat's, and the menu's chat commands acted on that hidden chat: review 2026-11-30).
-    var screen: ChatScreenModel? { place == .chat && tabs.model.homeVisible ? shell.screen : nil }
+    var screen: ChatScreenModel? {
+        if tabs.model.current?.content.thread != nil { return activeShell.screen }
+        return place == .chat && tabs.model.homeVisible ? shell.screen : nil
+    }
 
     /// The current chat's screen, not an earlier chat's: what sending, Stop and End act on.
     var currentScreen: ChatScreenModel? {
@@ -57,6 +60,12 @@ final class MacState {
     /// Show `chosen`: an instance's default conversation, or one thread of it. `showing: false` only chooses it (the
     /// chat restored at launch), leaving Meetings or Reminders on screen when a notification opened one.
     func open(_ chosen: ChatSelection, showing: Bool = true) {
+        // A thread that has a tab shows there: going to it twice would put the same conversation on screen twice.
+        if showing, let content = TabPageContent(chosen), tabs.model.tabs.contains(where: { $0.id == content.id }) {
+            SidebarDisclosure.set(chosen.instance, expanded: true)
+            tabs.model.select(content.id)
+            return
+        }
         if selection != chosen || (showing && place != .chat) { path.removeAll() }
         if showing { place = .chat }
         SidebarDisclosure.set(chosen.instance, expanded: true)
@@ -76,7 +85,7 @@ final class MacState {
             }
         }
         guard !rows.isEmpty else { return }
-        let index = selection.flatMap { chosen in
+        let index = shownSelection.flatMap { chosen in
             rows.firstIndex(of: chosen) ?? rows.firstIndex { $0.instance == chosen.instance }
         } ?? (by > 0 ? -1 : 0)
         open(rows[(index + by + rows.count) % rows.count])
@@ -85,39 +94,50 @@ final class MacState {
     func stepInstance(_ by: Int) {
         guard let store, !store.instances.isEmpty else { return }
         let names = store.instances.map(\.name)
-        let index = selection.flatMap { chosen in names.firstIndex(of: chosen.instance) } ?? (by > 0 ? -1 : 0)
+        let index = shownSelection.flatMap { chosen in names.firstIndex(of: chosen.instance) } ?? (by > 0 ? -1 : 0)
         open(names[(index + by + names.count) % names.count])
     }
 
     /// Pin Thread / Unpin Thread: the thread on screen to the top of its instance's threads, or back among the others.
     func togglePinThread() {
-        guard let store, let chosen = selection, case .thread(let id) = chosen.ref,
+        guard let store, let chosen = shownSelection, case .thread(let id) = chosen.ref,
               let row = store.threads(chosen.instance)?.threads.first(where: { $0.id == id }) else { return }
         Task { await store.setThreadPin(chosen.instance, id: id, pinned: !row.isPinned) }
     }
 
     /// Move Thread Up / Down (⌥⌘↑/↓) / to Top: the thread on screen among its instance's unpinned threads.
     func moveThread(_ offset: Int?) {
-        guard let store, let chosen = selection, case .thread(let id) = chosen.ref,
+        guard let store, let chosen = shownSelection, case .thread(let id) = chosen.ref,
               let move = store.threads(chosen.instance)?.move(id, by: offset) else { return }
         Task { await store.moveThread(chosen.instance, id: move.id, after: move.after) }
     }
 
     /// Sort Threads by Last Update: the shown instance's unpinned threads leave the hand order.
     func sortThreadsByUpdate() {
-        guard let store, let name = selection?.instance else { return }
+        guard let store, let name = shownSelection?.instance else { return }
         Task { await store.sortThreadsByUpdate(name) }
     }
 
     /// New Thread (⇧⌘N on a server with threads): one more beside the instance's others, shown once started.
     func newThread() {
-        guard let store, let name = selection?.instance else { return }
+        guard let store, let name = shownSelection?.instance else { return }
         Task {
             await store.newThread(name) { self.open(ChatSelection(name, $0)) }
         }
     }
 
-    func replyFromDocument(_ text: String, path document: String, instance: String, store: InstancesStore) {
+    /// `cid`: the conversation the document was opened from; its thread's tab takes the quote, when it has one.
+    func replyFromDocument(_ text: String, path document: String, instance: String, cid: String? = nil,
+                           store: InstancesStore) {
+        // The thread's own chat, whether or not its tab has been shown since launch.
+        if let cid, let tab = tabs.model.tabs.first(where: { $0.content == .chat(instance: instance, cid: cid) }),
+           case let chat = store.chat(instance, store.resolve(instance, .thread(cid))), !chat.isEarlier,
+           chat.content?.archived != true {
+            guard store.addDocumentQuote(text, path: document, instance: instance, visible: chat) != nil else { return }
+            tabs.model.select(tab.id)
+            tabs.shells[tab.id]?.screen?.focusQuoteRequest = chat.draft.quotes.indices.last
+            return bringForward()
+        }
         // The chat in the first tab, also while the document's own tab hides it.
         let shown = path.isEmpty && place == .chat && shell.screen?.archived == false ? shell.screen : nil
         let visible = shown.flatMap { screen in
@@ -144,7 +164,7 @@ final class MacState {
     /// Reload: the chat list and the shown instance's threads, and the chat's feed asked for again at once.
     func reload() {
         guard let store else { return }
-        let name = selection?.instance
+        let name = shownSelection?.instance
         Task {
             await store.refresh()
             if let name { await store.refreshThreads(name) }
@@ -297,8 +317,10 @@ struct MacChats: View {
         @Bindable var state = state
         NavigationSplitView(columnVisibility: $columns) {
             // No chat row is chosen while Meetings or Reminders show: a click on the chat last shown opens it again.
-            InstancesList(selection: Binding(get: { state.sidebarPlace == .chat ? state.selection : nil }, set: { chosen in
-                              if let chosen { state.open(chosen) }
+            InstancesList(selection: Binding(get: { state.sidebarPlace == .chat ? state.shownSelection : nil }, set: { chosen in
+                              guard let chosen else { return }
+                              if LinkWindows.click == .background { state.openInTab(chosen, background: true) }
+                              else { state.open(chosen) }
                           }), settings: { openSettings() }, meetings: { state.show(.meetings) },
                           approvals: { state.show(.approvals) },
                           waiting: { state.show(.waiting) },
@@ -313,7 +335,7 @@ struct MacChats: View {
                               // dropped the push on iPad (its chat settles a moment later and takes the stack).
                               state.place = .chat
                               state.path.append(route)
-                          }, sidebarVisible: columns != .detailOnly)
+                          }, sidebarVisible: columns != .detailOnly, openInTab: { state.openInTab($0) })
                 .scrollContentBackground(.hidden)
                 .background(Color.elevated.ignoresSafeArea())
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }
@@ -382,7 +404,7 @@ struct MacChats: View {
             .navigationSplitViewColumnWidth(min: MacRoot.splitChatMinimum, ideal: 700)
         }
         // The documents beside the chat, outside its navigation stack (ChatShell); none beside Meetings or Reminders.
-        .documentsInspector(state.shell, store: store, isPresented: state.place == .chat && state.tabs.model.homeVisible && !state.tabs.splitShown
+        .documentsInspector(state.activeShell, store: store, isPresented: state.sidebarPlace == .chat && !state.tabs.splitShown
                             ? nil : .constant(false))
         .background(WindowReader { window in
             presence.track(window)
@@ -401,43 +423,14 @@ struct MacChats: View {
         .onChange(of: sidebarWidth) { fitColumns() }
         .onChange(of: state.screen?.showDocuments ?? false) { _, shown in
             // The chat has one companion: its side panel asked for takes the page's place, and the other way round.
-            if shown, state.tabs.splitShown { state.tabs.model.unsplit() }
-            fitColumns()
-        }
-        .onChange(of: state.tabs.splitShown, initial: true) { _, split in
-            if split { state.shell.screen?.showDocuments = false }
-            fitColumns()
-        }
-        .onChange(of: state.tabs.model.visible) {
-            // The page left behind may have held the keyboard.
-            if !state.tabs.model.homeVisible { NSApp.windows.first(where: MacRoot.isMain)?.makeFirstResponder(nil) }
-        }
-        .onChange(of: state.tabs.model.homeVisible) { _, visible in
-            fitColumns()
-            // What is typed goes to the tab on screen, never to the chat's composer behind it.
-            if visible { state.focusComposer() }
-        }
-        // Asked again at each change of tab: what the one left behind looked like is what its dot is told from.
-        .task(id: followsTabs ? state.tabs.model.visible + [""] : []) {
-            guard followsTabs else { return }
-            while !Task.isCancelled {
-                await state.followTabs()
-                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            if shown, state.tabs.splitShown {
+                let thread = state.tabs.model.current.flatMap { $0.content.thread == nil ? nil : $0.id }
+                state.tabs.model.unsplit()
+                if let thread { state.tabs.model.select(thread) }
             }
+            fitColumns()
         }
-        .overlay {
-            if state.tabs.picking {
-                // A click anywhere else closes it, as Spotlight.
-                Color.black.opacity(0.001).onTapGesture { state.tabs.picking = false }.accessibilityHidden(true)
-                QuickOpenPanel(store: store, recent: state.tabs.recent, open: { choice, background in
-                    state.tabs.picking = false
-                    switch choice {
-                    case .chat(let chosen): state.open(chosen)
-                    case .content(let content, let title): state.openTab(content, title: title, background: background)
-                    }
-                }, close: { state.tabs.picking = false })
-            }
-        }
+        .modifier(TabReactions(state: state, store: store, follows: followsTabs, fitColumns: fitColumns))
         .onChange(of: state.place) { _, place in
             // Whatever set it (the sidebar, a notification, a menu): an earlier chat pushed over the last one goes.
             if place != .chat { state.path.removeAll() }
@@ -569,7 +562,7 @@ struct MacChats: View {
 
     /// Whether the sidebar has to leave room for the documents, or the page beside the chat, in this window.
     private var tight: Bool {
-        let panel = state.place == .chat && (state.screen?.showDocuments ?? false)
+        let panel = state.screen?.showDocuments ?? false
         return (panel || state.tabs.splitShown) && presence.width < ChatShell.threeColumnWidth(sidebar: sidebarWidth)
     }
 
@@ -577,8 +570,10 @@ struct MacChats: View {
     /// documents are open, and only then (spec §5's rule, as on an iPad). Left to the split view, three columns that do
     /// not fit relaid themselves without end. The width is the window's: the split view's own swings with its columns.
     private func fitColumns() {
-        state.shell.width = presence.width
-        state.shell.sidebarWidth = columns == .detailOnly ? 0 : sidebarWidth
+        for shell in [state.shell] + state.tabs.shells.values {
+            shell.width = presence.width
+            shell.sidebarWidth = columns == .detailOnly ? 0 : sidebarWidth
+        }
         if tight, !sidebarYielded, columns != .detailOnly {
             sidebarYielded = true
             columns = .detailOnly
@@ -592,7 +587,9 @@ struct MacChats: View {
     /// window's width having hidden it): the documents give way to it. They come back from the toolbar, and the sidebar
     /// yields again then.
     private func sidebarAsked() {
-        state.shell.sidebarWidth = columns == .detailOnly ? 0 : sidebarWidth
+        for shell in [state.shell] + state.tabs.shells.values {
+            shell.sidebarWidth = columns == .detailOnly ? 0 : sidebarWidth
+        }
         guard columns != .detailOnly, tight else { return }
         sidebarYielded = false
         state.screen?.showDocuments = false
@@ -629,6 +626,7 @@ struct MacChats: View {
             dictation.stopNow()
         }
         if let settled = store.settle(state.selection) { state.selection = settled }
+        state.followThreadTabs()
     }
 }
 
