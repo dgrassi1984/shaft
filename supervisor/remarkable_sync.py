@@ -6,9 +6,11 @@ the hash of its own index; that one lists its files, among them `<id>.metadata` 
 metadata, a new index for that item, a new root index, and the root pointer set to it. Deleting is moving to the trash,
 where the operator can restore a document with everything written on it; nothing here removes an item for good.
 
-The root pointer carries a generation: the cloud refuses a write made on an older one (the tablet synced meanwhile),
-and change() starts again from the new tree, so a change made on the tablet is never overwritten. Every index read is
-checked against its hash, and a new root must list exactly the items the old one did.
+A change is planned on one state of the tree and made on that state only: snapshot() is taken before the plan, and
+change() raises Stale when anything else in the account differs from it. The root pointer carries a generation, and the
+cloud refuses a write made on an older one, so nothing can slip in between either. Whoever asked plans again: a folder
+the tablet filled, moved or deleted meanwhile is seen. Every blob read is checked against its hash, and a new root must
+list exactly the items the old one did.
 
 It knows nothing of tokens or HTTP: `request(method, path, headers, body) -> (status, bytes)` is remarkable.py's."""
 from __future__ import annotations
@@ -21,7 +23,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 TRASH = "trash"
-TRIES = 5                       # roots read again after another device's change or while a new item is not listed yet
+LISTED_TRIES = 5                # roots read again while an item just uploaded is not in them yet
 Request = Callable[[str, str, dict, bytes | None], tuple[int, bytes]]
 
 
@@ -29,8 +31,12 @@ class SyncError(RuntimeError):
     """The cloud's tree is not what this module understands, or it refused a change: nothing was changed."""
 
 
-class NotThere(SyncError):
-    """An item to change is not in the account."""
+class Stale(SyncError):
+    """The account changed since the snapshot the change was planned on: nothing was changed, plan again."""
+
+
+class Unreached(SyncError):
+    """A request got no answer: whether it was carried out is not known."""
 
 
 @dataclass(frozen=True)
@@ -80,6 +86,8 @@ def parse_index(raw: bytes) -> tuple[int, list[Entry]]:
         for line in lines:
             digest, kind, item, subfiles, size = line.split(":")
             entries.append(Entry(digest, kind, item, int(subfiles), int(size)))
+        if len({e.id for e in entries}) != len(entries):
+            raise ValueError("an item listed twice")
         if count is not None and int(count) != len(entries):
             raise ValueError(f"{count} entries announced, {len(entries)} listed")
     except (ValueError, IndexError) as e:
@@ -102,6 +110,13 @@ def _get(request: Request, digest: str, name: str) -> bytes:
     status, raw = request("GET", f"/sync/v3/files/{digest}", {"rm-filename": name}, None)
     if status != 200:
         raise SyncError(f"the reMarkable cloud did not give {name} (HTTP {status}): nothing was changed")
+    return raw
+
+
+def _get_file(request: Request, entry: Entry) -> bytes:
+    raw = _get(request, entry.hash, entry.id)
+    if hashlib.sha256(raw).hexdigest() != entry.hash:
+        raise SyncError(f"{entry.id} does not match its hash in the reMarkable cloud: nothing was changed")
     return raw
 
 
@@ -130,7 +145,7 @@ def _changed(request: Request, entry: Entry, fields: dict) -> Entry:
     if at is None:
         raise SyncError(f"document {entry.id} has no metadata in the reMarkable cloud: nothing was changed")
     try:
-        meta = json.loads(_get(request, files[at].hash, name))
+        meta = json.loads(_get_file(request, files[at]))
     except ValueError:
         meta = None
     if not isinstance(meta, dict):
@@ -148,37 +163,64 @@ def _changed(request: Request, entry: Entry, fields: dict) -> Entry:
     return replace(entry, hash=digest, subfiles=len(files), size=sum(f.size for f in files))
 
 
-def change(request: Request, changes: dict[str, dict]) -> None:
-    """Set metadata fields ({item id: {"parent": …, "visibleName": …}}) in one commit: all of them or none."""
-    for attempt in range(TRIES):
+def _root(request: Request) -> tuple[int, list[Entry]]:
+    """(generation, entries) of the account now."""
+    status, raw = request("GET", "/sync/v4/root", {}, None)
+    try:
+        root = json.loads(raw) if status == 200 else {}
+        digest, generation = root["hash"], root["generation"]
+    except (ValueError, KeyError, TypeError):
+        raise SyncError(f"the reMarkable cloud did not say where its documents are (HTTP {status}): nothing was "
+                        "changed") from None
+    return generation, _get_index(request, digest, "root")[1]
+
+
+def snapshot(request: Request) -> dict[str, str]:
+    """{item id: hash} of the account now: the state a change is then planned on."""
+    return {e.id: e.hash for e in _root(request)[1]}
+
+
+def change(request: Request, changes: dict[str, dict], base: dict[str, str], own: set[str]) -> None:
+    """Set metadata fields ({item id: {"parent": …, "visibleName": …}}) in one commit: all of them or none. `base` is
+    the snapshot the change was planned on; `own` the items the caller itself uploaded since, which must be there."""
+    others = {i: h for i, h in base.items() if i not in own}
+    for attempt in range(LISTED_TRIES):
         if attempt:
             time.sleep(attempt)
-        status, raw = request("GET", "/sync/v4/root", {}, None)
-        try:
-            root = json.loads(raw) if status == 200 else {}
-            digest, generation = root["hash"], root["generation"]
-        except (ValueError, KeyError, TypeError):
-            raise SyncError(f"the reMarkable cloud did not say where its documents are (HTTP {status}): nothing was "
-                            "changed") from None
-        _, entries = _get_index(request, digest, "root")
-        missing = changes.keys() - {e.id for e in entries}
-        if missing:   # a document uploaded a moment ago can still be on its way into the root
-            if attempt < TRIES - 1:
-                continue
-            raise NotThere(f"not on the reMarkable: {', '.join(sorted(missing))}; nothing was changed")
-        new = [_changed(request, e, changes[e.id]) if e.id in changes else e for e in entries]
-        if new == entries:
-            return
-        # the cloud takes new roots only as schema 4, sorted by id, whatever the old one was
-        new = sorted((replace(e, type="0") for e in new), key=lambda e: e.id)
-        if [e.id for e in new] != sorted(e.id for e in entries):
-            raise SyncError("the new index would not list the same documents: nothing was changed")
-        digest, raw = index(4, ".", new)
-        _put(request, digest, "root.docSchema", raw)
-        body = json.dumps({"hash": digest, "generation": generation, "broadcast": True}).encode("ascii")
+        generation, entries = _root(request)
+        if {e.id: e.hash for e in entries if e.id not in own} != others:
+            raise Stale("the reMarkable changed meanwhile: nothing was changed")
+        if not own - {e.id for e in entries}:
+            break
+    else:   # an upload can take a moment to reach the root, never this long
+        raise SyncError("the reMarkable cloud does not list what was just uploaded: nothing else was changed")
+    if missing := changes.keys() - {e.id for e in entries}:
+        raise SyncError(f"not on the reMarkable: {', '.join(sorted(missing))}; nothing was changed")
+    new = [_changed(request, e, changes[e.id]) if e.id in changes else e for e in entries]
+    if new == entries:
+        return
+    # the cloud takes new roots only as schema 4, sorted by id, whatever the old one was
+    new = sorted((replace(e, type="0") for e in new), key=lambda e: e.id)
+    if [e.id for e in new] != sorted(e.id for e in entries):
+        raise SyncError("the new index would not list the same documents: nothing was changed")
+    digest, raw = index(4, ".", new)
+    _put(request, digest, "root.docSchema", raw)
+    body = json.dumps({"hash": digest, "generation": generation, "broadcast": True}).encode("ascii")
+    try:
         status, raw = request("PUT", "/sync/v3/root", {"Content-Type": "application/json"}, body)
-        if status == 200:
-            return
-        if status not in (409, 412) and b"precondition failed" not in raw:
-            raise SyncError(f"the reMarkable cloud refused the change (HTTP {status}): nothing was changed")
-    raise SyncError("the tablet kept syncing meanwhile: nothing was changed, try again")
+    except Unreached:
+        status, raw = 0, b""
+    if status == 200:
+        return
+    if status in (409, 412) or b"precondition failed" in raw:
+        raise Stale("the reMarkable changed meanwhile: nothing was changed")
+    if 400 <= status < 500:
+        raise SyncError(f"the reMarkable cloud refused the change (HTTP {status}): nothing was changed")
+    # no answer, or one that does not say: look whether the change is there
+    try:
+        now = {e.id: e.hash for e in _root(request)[1]}
+    except SyncError:
+        raise Unreached("the reMarkable cloud did not confirm the change: it may or may not have been made, look at the "
+                        "documents before trying again") from None
+    if any(now.get(e.id) != e.hash for e in new if e.id in changes):
+        raise SyncError("the reMarkable cloud did not take the change: nothing was changed")

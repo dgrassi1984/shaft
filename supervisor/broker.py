@@ -944,8 +944,8 @@ SPECS["remarkable_send"] = _spec(
     {"path": {"type": "string", "description": "a PDF or EPUB inside your folder (relative path)"},
      "title": {"type": "string", "description": "the name the tablet shows (optional: the file's name without its "
                                                  "extension, or the name of the document it replaces)"},
-     "folder": {"type": "string", "description": "the tablet's folder for it, as a path like Work/Contracts, made "
-                                                  "when missing (optional: the home, or the replaced one's folder)"},
+     "folder": {"type": "string", "description": "the tablet's folder for it, as an id or a path like "
+                                                  "Work/Contracts, made when missing (optional: the home, or the replaced one's folder)"},
      "replaces": {"type": "string", "description": "the id of the older version it replaces, from remarkable_list "
                                                     "(optional)"}},
     ["path"])
@@ -959,8 +959,8 @@ SPECS["remarkable_move"] = _spec(
     "when he asks for it. At most 20 per run.",
     {"documents": {"type": "array", "items": {"type": "string"},
                    "description": "ids of documents or folders, from remarkable_list (at most 200)"},
-     "folder": {"type": "string", "description": "where to move them, as a path like Work/Contracts, made when "
-                                                  "missing; / is the home (optional when you only rename)"},
+     "folder": {"type": "string", "description": "where to move them, as a folder's id or a path like "
+                                                  "Work/Contracts, made when missing; / is the home (optional when you only rename)"},
      "name": {"type": "string", "description": "the new name, for one document or folder (optional)"}},
     ["documents"])
 SPECS["remarkable_trash"] = _spec(

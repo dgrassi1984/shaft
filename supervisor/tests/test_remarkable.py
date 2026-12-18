@@ -16,6 +16,7 @@ from unittest import mock
 from supervisor import actions, app_api, broker, core, remarkable, setup, web_config
 from supervisor.__main__ import main
 from supervisor.tests import test_app_api
+from supervisor.tests.test_remarkable_sync import Cloud
 from supervisor.tests.test_web_local import LocalTest
 
 INSTANCE = "wisp"
@@ -145,73 +146,129 @@ class ModuleTest(test_app_api.AppTest):
             with self.assertRaises(remarkable.RemarkableError):
                 remarkable.find("nowhere")
 
-    def send(self, *args, uploads, changes, refuse="", **kw):
-        """remarkable.send over NODES with the upload and the commit faked and recorded."""
-        def upload(data, mime, name):
-            uploads.append((mime, name))
-            return f"new-{len(uploads)}"
+    def cloud(self, *extra) -> Cloud:
+        """NODES and `extra` in a cloud held in memory, behind the module's listing, upload and requests."""
+        cloud = Cloud(items={n["id"]: {"visibleName": n["name"], "type": n["type"], "parent": n["parent"]}
+                             for n in [*NODES, *extra] if n["id"]})
+        cloud.uploads = []
 
-        def change(changed):
-            if refuse:
-                raise remarkable.RemarkableError(refuse)
-            changes.append(changed)
-        with mock.patch.object(remarkable, "_nodes", return_value=NODES), mock.patch.object(remarkable.time, "sleep"), \
-                mock.patch.object(remarkable, "_upload", side_effect=upload), \
-                mock.patch.object(remarkable, "_change", side_effect=change):
-            return remarkable.send(*args, **kw)
+        def nodes(path="/"):
+            return [{"id": i, "name": m["visibleName"], "type": m["type"], "parent": m["parent"],
+                     "modifiedClient": i} for i, m in cloud.tree().items()]
+
+        def upload(data, mime, name):
+            cloud.uploads.append((mime, name))
+            cloud.edit(f"new-{len(cloud.uploads)}", visibleName=name,
+                       type="CollectionType" if mime == "folder" else "DocumentType")
+            return f"new-{len(cloud.uploads)}"
+        for name, fake in (("_nodes", nodes), ("_upload", upload), ("_request", cloud)):
+            self.enterContext(mock.patch.object(remarkable, name, side_effect=fake))
+        self.enterContext(mock.patch.object(remarkable.time, "sleep"))
+        return cloud
+
+    @staticmethod
+    def where(cloud) -> dict:
+        return {i: (m["parent"], m["visibleName"]) for i, m in cloud.tree().items()}
 
     def test_send_numbers_a_taken_name_and_never_posts_twice(self):
-        uploads, changes = [], []
-        late = self.send(b"%PDF-1.4", ".pdf", "Contract", uploads=uploads, changes=changes)   # never listed
-        self.assertEqual((late["id"], late["name"], late["listed"]), ("new-1", "Contract (2)", False))
-        self.assertEqual(uploads, [("application/pdf", "Contract (2)")])
-        self.assertEqual(changes, [])
+        cloud = self.cloud()
+        sent = remarkable.send(b"%PDF-1.4", ".pdf", "Contract")
+        self.assertEqual((sent["id"], sent["name"], sent["listed"]), ("new-1", "Contract (2)", True))
         for data, suffix in ((b"%PDF", ".docx"), (b"not a pdf", ".pdf"), (b"%PDF" + b"x" * remarkable.MAX_BYTES, ".pdf"),
                              (b"not a zip", ".epub")):
             with self.subTest(suffix=suffix), self.assertRaises(remarkable.RemarkableError):
-                self.send(data, suffix, "x", uploads=uploads, changes=changes)
-        self.assertEqual(len(uploads), 1)
+                remarkable.send(data, suffix, "x")
+        self.assertEqual(cloud.uploads, [("application/pdf", "Contract (2)")])
+        listing = [NODES, *[remarkable.RemarkableError("busy")] * 3]        # accepted, then no listing: said, not raised
+        with mock.patch.object(remarkable, "_nodes", side_effect=listing):
+            self.assertFalse(remarkable.send(b"%PDF-1.4", ".pdf", "Brand new")["listed"])
+        self.assertEqual(len(cloud.uploads), 2)
 
     def test_send_into_a_folder_makes_what_is_missing_in_one_commit(self):
-        uploads, changes = [], []
-        sent = self.send(b"%PDF-1.4", ".pdf", "Contract", "work/2026/Drafts", uploads=uploads, changes=changes)
-        self.assertEqual(sent["name"], "Contract")                       # taken in the home, not in a new folder
-        self.assertEqual(uploads, [("application/pdf", "Contract"), ("folder", "2026"), ("folder", "Drafts")])
-        self.assertEqual(changes, [{"new-2": {"parent": "f1"}, "new-3": {"parent": "new-2"}, "new-1": {"parent": "new-3"}}])
+        cloud = self.cloud()
+        sent = remarkable.send(b"%PDF-1.4", ".pdf", "Contract", "work/2026/Drafts")
+        self.assertEqual((sent["name"], sent["path"]), ("Contract", "Work/2026/Drafts"))   # the name is free there
+        self.assertEqual({i: w for i, w in self.where(cloud).items() if i.startswith("new")},
+                         {"new-1": ("new-3", "Contract"), "new-2": ("f1", "2026"), "new-3": ("new-2", "Drafts")})
+        self.assertEqual(cloud.writes, 1)
 
     def test_a_new_version_takes_the_old_ones_place_and_name(self):
-        uploads, changes = [], []
-        sent = self.send(b"%PDF-1.4", ".pdf", "", replaces="d2", uploads=uploads, changes=changes)
+        cloud = self.cloud()
+        sent = remarkable.send(b"%PDF-1.4", ".pdf", "", replaces="d2")
         self.assertEqual((sent["name"], sent["path"], sent["old"]["id"]), ("Contract notes", "Work", "d2"))
-        self.assertEqual(changes, [{"new-1": {"parent": "f1"}, "d2": {"parent": "trash"}}])
+        self.assertEqual((self.where(cloud)["new-1"], self.where(cloud)["d2"][0]), (("f1", "Contract notes"), "trash"))
+        remarkable.send(b"%PDF-1.4", ".pdf", "", replaces="d1")                      # one in the home
+        self.assertEqual((self.where(cloud)["new-2"], self.where(cloud)["d1"][0]), (("", "Contract"), "trash"))
         for wrong in ("f1", "d3", "Contract"):      # a folder, a document in the trash, a name
             with self.subTest(wrong=wrong), self.assertRaises(remarkable.RemarkableError):
-                self.send(b"%PDF-1.4", ".pdf", "", replaces=wrong, uploads=uploads, changes=changes)
-        self.assertEqual(len(uploads), 1)           # refused before anything is uploaded
-        kept = self.send(b"%PDF-1.4", ".pdf", "", replaces="d2", uploads=uploads, changes=changes, refuse="cloud busy")
-        self.assertEqual((kept["id"], kept["old"], kept["problem"]), ("new-2", None, "cloud busy"))   # said, not raised
+                remarkable.send(b"%PDF-1.4", ".pdf", "", replaces=wrong)
+        self.assertEqual(len(cloud.uploads), 2)     # refused before anything is uploaded
+
+    def test_the_old_version_stays_when_the_new_one_cannot_take_its_place(self):
+        cloud = self.cloud()
+        upload = remarkable._upload.side_effect
+
+        def trashed_meanwhile(*args):
+            made = upload(*args)
+            cloud.edit("d1", parent="trash")
+            return made
+        remarkable._upload.side_effect = trashed_meanwhile
+        sent = remarkable.send(b"%PDF-1.4", ".pdf", "", replaces="d1")
+        self.assertIn("no document or folder with id 'd1'", sent["problem"])
+        self.assertEqual((sent["old"], sent["path"], self.where(cloud)["new-1"][0]), (None, "", ""))
+        remarkable._upload.side_effect = lambda *args: "ghost"           # accepted and never in the tree
+        sent = remarkable.send(b"%PDF-1.4", ".pdf", "", replaces="d2")
+        self.assertTrue(sent["problem"])
+        self.assertEqual(self.where(cloud)["d2"][0], "f1")
 
     def test_move_and_trash_take_ids_and_refuse_the_dangerous_ones(self):
-        rows = remarkable.tree(NODES + [
+        deep = [{"id": f"t{n}", "name": "x", "type": "CollectionType", "parent": f"t{n - 1}" if n else "trash"}
+                for n in range(30)]
+        rows = remarkable.tree(NODES + deep + [
             {"id": "f2", "name": "Old work", "type": "CollectionType", "parent": "f1"},
-            {"id": "ft", "name": "Gone", "type": "CollectionType", "parent": "trash"},
-            {"id": "d4", "name": "In a trashed folder", "type": "DocumentType", "parent": "ft"}])
-        self.assertEqual({r["id"] for r in rows}, {"f1", "f2", "d1", "d2"})
+            {"id": "f3", "name": "Twin", "type": "CollectionType", "parent": ""},
+            {"id": "f4", "name": "Twin", "type": "CollectionType", "parent": ""},
+            {"id": "d4", "name": "Deep in a trashed folder", "type": "DocumentType", "parent": "t29"}])
+        self.assertEqual({r["id"] for r in rows}, {"f1", "f2", "f3", "f4", "d1", "d2"})
         for ids, folder, name in ((["Contract"], "Work", None), (["d4"], "/", None), (["d1", "d2"], None, "x"),
-                                  (["d1"], None, None), (["f1"], "Work/Old work", None), (["f1"], "Work/New", None)):
+                                  (["d1"], None, None), (["f1"], "Work/Old work", None), (["f1"], "Work/New", None),
+                                  (["d1"], "Twin", None), (["d1"], "0f8d58f4-cedd-4023-b1e2-97e2eeafe9dd", None)):
             with self.subTest(ids=ids, folder=folder, name=name), self.assertRaises(remarkable.RemarkableError):
                 remarkable.plan_move(rows, ids, folder, name)
         self.assertEqual(remarkable.plan_move(rows, ["d2"], "/", None)["to"], {"parent": "", "missing": [], "path": ""})
+        self.assertEqual(remarkable.plan_move(rows, ["d2"], "f4", None)["to"]["parent"], "f4")
         with self.assertRaises(remarkable.RemarkableError) as full:
             remarkable.plan_trash(rows, ["f1"])
         self.assertIn("still holds 2", str(full.exception))
-        with mock.patch.object(remarkable, "rows", return_value=rows), mock.patch.object(remarkable, "_change") as change:
-            remarkable.trash(["f1", "f2", "d2"])          # the folder keeps what was in it: restoring it restores all
-            remarkable.move(["d1", "f2"], "Work")
-            remarkable.move(["d1"], None, "New/name")
-        self.assertEqual([c.args[0] for c in change.call_args_list], [
-            {"f1": {"parent": "trash"}}, {"d1": {"parent": "f1"}, "f2": {"parent": "f1"}},
-            {"d1": {"visibleName": "New-name"}}])
+
+    def test_a_folder_goes_to_the_trash_whole(self):
+        cloud = self.cloud()
+        remarkable.trash(["f1", "d2"])          # it keeps what was in it: restoring it restores all
+        self.assertEqual((self.where(cloud)["f1"][0], self.where(cloud)["d2"][0]), ("trash", "f1"))
+        remarkable.move(["d1"], None, "New/name")
+        self.assertEqual(self.where(cloud)["d1"], ("", "New-name"))
+
+    def test_what_the_tablet_does_meanwhile_is_planned_for(self):
+        """A change planned on an older tree would trash a document nobody named, or put two folders inside each other."""
+        cloud = self.cloud({"id": "f2", "name": "Empty", "type": "CollectionType", "parent": ""})
+        cloud.before_root.append(lambda: cloud.edit("d1", parent="f2"))
+        with self.assertRaises(remarkable.RemarkableError) as filled:
+            remarkable.trash(["f2"])
+        self.assertIn("still holds 1", str(filled.exception))
+        cloud.before_root.append(lambda: cloud.edit("f2", parent="f1"))
+        with self.assertRaises(remarkable.RemarkableError) as cycle:
+            remarkable.move(["f1"], "f2")
+        self.assertIn("inside itself", str(cycle.exception))
+        self.assertEqual(cloud.writes, 0)
+        cloud.before_root.append(lambda: cloud.edit("d9"))              # something else: planned again and done
+        remarkable.move(["d1"], "Work/New")
+        self.assertEqual([name for _, name in cloud.uploads], ["New"])    # and the folder made once
+        self.assertEqual(self.where(cloud)["d1"][0], "new-1")
+        self.assertIn("d9", self.where(cloud))
+        cloud.before_root += [lambda: cloud.edit("d9", visibleName=str(cloud.generation))] * remarkable.COMMIT_TRIES
+        with self.assertRaises(remarkable.RemarkableError) as busy:
+            remarkable.move(["d1"], "Other")
+        self.assertIn("'Other' (new-2)", str(busy.exception))             # what was left behind is named
 
     def test_the_user_token_is_reused_until_it_runs_out(self):
         """The cloud answered HTTP 429 when every request made its own token."""
@@ -227,7 +284,14 @@ class ModuleTest(test_app_api.AppTest):
             remarkable.config().write_text(f"devicetoken: abc\nusertoken: {jwt(1)}\n")
             self.assertEqual(remarkable._user_token(), remarkable._user_token())
             curl.assert_called_once()
+            remarkable.config().write_text(f"devicetoken: abc\nusertoken: {jwt(30)}\n")
         remarkable._minted.clear()
+        answers = [(401, b""), (200, jwt(50).encode()), (200, b"done")]      # revoked before it ran out
+        with mock.patch.object(remarkable, "_curl", side_effect=answers), \
+                mock.patch.object(remarkable, "_refused", set()):
+            self.assertEqual(remarkable._authed("https://x", {}), (200, b"done"))
+        remarkable._minted.clear()
+        remarkable.config().write_text("devicetoken: abc\n")
         with mock.patch.object(remarkable, "_curl", return_value=(429, b"")), \
                 self.assertRaises(remarkable.RemarkableError) as slow:
             remarkable._user_token()
@@ -387,20 +451,26 @@ class BrokerTest(test_app_api.AppTest):
 
     def test_move_trash_and_the_folder_list(self):
         core.set_remarkable_enabled(INSTANCE, True)
+        commits = []
+
+        def commit(plan, own):
+            changes, result = plan()
+            commits.append(changes)
+            return result
         with mock.patch.object(remarkable, "_nodes", return_value=NODES), \
-                mock.patch.object(remarkable, "_change") as change:
+                mock.patch.object(remarkable, "_commit", side_effect=commit):
             listed = self.broker.call("remarkable_list", {})["result"]
             self.assertIn("- Work (id f1, 1 inside)", listed)
             self.assertNotIn("Old", listed)                                           # in the trash
             renamed = self.broker.call("remarkable_move", {"documents": ["d2"], "folder": "", "name": "Notes"})
             self.assertTrue(renamed["ok"], renamed)
-            self.assertEqual(change.call_args.args[0], {"d2": {"visibleName": "Notes"}})   # "" is not the home
+            self.assertEqual(commits[-1], {"d2": {"visibleName": "Notes"}})   # "" is not the home
             self.assertIn("moved to the home", self.broker.call("remarkable_move", {"documents": ["d2"], "folder": "/"})["result"])
-            self.assertEqual(change.call_args.args[0], {"d2": {"parent": ""}})
+            self.assertEqual(commits[-1], {"d2": {"parent": ""}})
             gone = self.broker.call("remarkable_trash", {"documents": ["d1"]})
             self.assertIn("trash", gone["result"])
-            self.assertEqual(change.call_args.args[0], {"d1": {"parent": "trash"}})
-            done = change.call_count
+            self.assertEqual(commits[-1], {"d1": {"parent": "trash"}})
+            done = len(commits)
             for tool, args in (("remarkable_trash", {"documents": ["f1"]}), ("remarkable_trash", {"documents": []}),
                                ("remarkable_trash", {"documents": ["Contract"]}), ("remarkable_move", {"documents": ["d1"]})):
                 with self.subTest(tool=tool, args=args):
@@ -409,7 +479,7 @@ class BrokerTest(test_app_api.AppTest):
                 for tool in ("remarkable_move", "remarkable_trash"):
                     held = self.broker.call(tool, {"documents": ["d1"], **({"folder": "Work"} if "move" in tool else {})})
                     self.assertIn("staged", held["error"])
-            self.assertEqual(change.call_count, done)
+            self.assertEqual(len(commits), done)
         for tool in ("remarkable_move", "remarkable_trash"):
             self.assertEqual(actions.classify(tool, {}), "reversible")
 
@@ -424,7 +494,7 @@ class BrokerTest(test_app_api.AppTest):
         changed = AssertionError("changed in a replay!")
         with mock.patch.object(remarkable, "send", side_effect=AssertionError("uploaded in a replay!")), \
                 mock.patch.object(remarkable, "_nodes", return_value=NODES), \
-                mock.patch.object(remarkable, "_change", side_effect=changed), \
+                mock.patch.object(remarkable, "_curl", side_effect=changed), \
                 mock.patch.object(remarkable, "_upload", side_effect=changed):
             for tool, args in (("remarkable_move", {"documents": ["d1"], "folder": "New/Deep"}),
                                ("remarkable_trash", {"documents": ["d1"]}),
