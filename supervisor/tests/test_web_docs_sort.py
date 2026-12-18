@@ -116,6 +116,11 @@ class DocsSortViewTest(unittest.TestCase):
         for archived in (False, True):          # an ended chat's panel offered none (Codex's review)
             opened = str(docs_panel("ada", listing, "huge.md", None, "none", set(), problem="too big", archived=archived))
             self.assertIn('<a href="/i/ada/file?path=notes%2Fdocs%2Fhuge.md">Download huge.md</a>', opened)
+            renamed = [dict(listing[0], title="Large <report>")] + LISTING
+            opened = str(docs_panel("ada", renamed, "huge.md", None, "none", set(),
+                                    problem="too big", archived=archived))
+            self.assertIn('<b title="huge.md">Large &lt;report&gt;</b>', opened)
+            self.assertIn('<a href="/i/ada/file?path=notes%2Fdocs%2Fhuge.md">Download huge.md</a>', opened)
         self.assertNotIn("Download", str(docs_panel("ada", listing, "a.md", None, "none", set(), problem="refused")))
 
 
@@ -225,6 +230,26 @@ class DocsSortRouteTest(test_web.WebTest):
         self.assertIn('href="?list=1&amp;sort=name-desc&amp;dir=q4" data-doc-favorites="0"', body)
         page = self.req("/i/wisp/chat?" + query, cookie=self.cookie).body.decode()
         self.assertIn('data-poll="/fragment/docs/wisp?list=1&amp;dir=q4&amp;sort=name-desc&amp;fav=1"', page)
+        from supervisor import docs
+        docs.rename("wisp", "q1/plan.md", "Z plan")
+        body = self.req(url, cookie=self.cookie).body.decode()
+        self.assertEqual(order(body, ("q1/plan.md", "q4/notes.md")), ["q4/notes.md", "q1/plan.md"])
+        self.assertIn('<span title="q1/plan.md">q1/Z plan</span>', body)
+
+    def test_renamed_documents_sort_by_the_shown_title_and_render_it_escaped(self):
+        from supervisor import docs
+        self.assertEqual(docs.rename("wisp", "zeta.md", "A <report>")["title"], "A <report>")
+        body = self.req("/fragment/docs/wisp?sort=name&list=1", cookie=self.cookie).body.decode()
+        self.assertEqual(order(body, ("alpha.md", "mid.md", "zeta.md")), ["zeta.md", "alpha.md", "mid.md"])
+        self.assertIn('<span title="zeta.md">A &lt;report&gt;</span>', body)
+        body = self.req("/i/wisp/doc?path=zeta.md", cookie=self.cookie).body.decode()
+        self.assertIn("<title>A &lt;report&gt; · SHAFT</title>", body)
+        self.assertIn('<b title="zeta.md">A &lt;report&gt;</b>', body)
+        chat = web_chat.new_thread("wisp", test_web.ME)
+        chat["state"] = "ended"
+        web_chat.save(chat)
+        body = self.req(f"/i/wisp/doc?path=zeta.md&cid={chat['id']}", cookie=self.cookie).body.decode()
+        self.assertIn('<b title="zeta.md">A &lt;report&gt;</b>', body)
 
     def test_an_archived_chat_only_shows_read_only_stars(self):
         self.assertEqual(self.favorite("alpha.md", "1").status, 200)

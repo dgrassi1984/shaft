@@ -1148,7 +1148,6 @@ families from `supervisor/web.py`; `/app/v1` is specified separately.
 | POST | `/artifacts/<n>/pin` | Pin an artifact to the sidebar (`slug`; `pinned=0` unpins) |
 | POST | `/docs/<n>/pin` | Pin a document to the sidebar (`path`; `pinned=0` unpins) |
 | POST | `/artifacts/<n>/delete` | Delete an artifact and close its open comment threads (`slug`) |
-| POST | `/artifacts/<n>/rename` | Name an artifact as the operator wants it shown everywhere (`slug`, `title`; empty gives back its own) |
 | POST | `/action/chat-stop`, `/action/chat-end`, `/feedback/<n>` | Chat controls and feedback |
 | POST | `/docs/<n>/save`, `/docs/<n>/delete`, `/docs/<n>/comment[/edit\|/delete\|/send\|/state]` | Document and comment changes |
 | POST | `/preview/drive/<n>`, `/action/<verb>` | Drive diff preview and management actions through `web_actions.run` |

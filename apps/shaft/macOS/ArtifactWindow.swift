@@ -17,7 +17,7 @@ struct ArtifactWindow: View {
     let main: MacState
     @Environment(\.openWindow) private var openWindow
     @Environment(InstancesStore.self) private var store
-    @State private var renameTarget: ArtifactRenameTarget?
+    @State private var renameTarget: PageRenameTarget?
     @State private var artifacts: ArtifactsStore
     @State private var saver = DocumentSaver()
     @State private var deck = DeckHost()
@@ -98,9 +98,9 @@ struct ArtifactWindow: View {
                     ToolbarItem(placement: .primaryAction) {
                         Menu {
                             if canRename {
-                                ArtifactRenameButton {
-                                    renameTarget = ArtifactRenameTarget(instance: ref.instance, slug: ref.slug,
-                                                                      title: ArtifactPageView.title(of: ref.slug, in: artifacts))
+                                PageRenameButton {
+                                    renameTarget = PageRenameTarget(instance: ref.instance, slug: ref.slug,
+                                                                    title: ArtifactPageView.title(of: ref.slug, in: artifacts))
                                 }
                             }
                             if let page = artifacts.zoomPage(ref.slug) {
@@ -165,7 +165,7 @@ struct ArtifactWindow: View {
         .confirmDeckExit(deck)
         .artifactPrintAlert(deck)
         .documentSaver(saver)
-        .promptArtifactRename($renameTarget) { target, title in
+        .promptPageRename($renameTarget) { target, title in
             guard canRename else { return }
             Task { _ = await artifacts.rename(target.slug, title: title, updating: store) }
         }

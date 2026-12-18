@@ -111,6 +111,39 @@ struct DemoTests {
         #expect(instances.pins.first { $0.slug == entry.slug }?.title == entry.title)
     }
 
+    @Test func demoDocumentRenameUpdatesTheListPageAndPin() async throws {
+        let (session, root) = try session()
+        defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
+        let instances = try #require(session.store)
+        let store = DocumentsStore(client: instances.client, instance: "ada")
+        let second = store.sibling()
+        instances.trackDocumentTitles(in: second)
+        await store.refresh()
+        let entry = try #require(store.list?.docs.first)
+        await store.load(entry.path)
+        await second.refresh()
+        await second.load(entry.path)
+        #expect(store.list?.canRename == true)
+        #expect(await instances.setDocPin("ada", path: entry.path, pinned: true))
+
+        #expect(await store.rename(entry.path, title: "  Field   report  ", updating: instances))
+        #expect(store.list?.docs.first?.title == "Field report")
+        #expect(store.open?.title == "Field report")
+        #expect(second.list?.docs.first?.title == "Field report")
+        #expect(second.open?.title == "Field report")
+        #expect(instances.pins.first { $0.path == entry.path }?.title == "Field report")
+        #expect(try await instances.client.docs("ada").docs.first?.title == "Field report")
+        #expect(try await instances.client.doc("ada", path: entry.path).title == "Field report")
+        #expect(store.open?.sha == entry.sha)
+        #expect(try await instances.client.docs("ada").docs.first?.mtime == entry.mtime)
+        #expect(!(await store.rename(entry.path, title: "Invalid\nname", updating: instances)))
+        #expect(store.open?.title == "Field report")
+
+        #expect(await store.rename(entry.path, title: "", updating: instances))
+        #expect(store.open?.title == entry.title)
+        #expect(instances.pins.first { $0.path == entry.path }?.title == entry.title)
+    }
+
     @Test func demoDeletionRemovesTheArtifactAndItsPinUntilTheNextRun() async throws {
         let (session, root) = try session()
         defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }

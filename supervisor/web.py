@@ -1496,6 +1496,7 @@ def delete_doc(name: str, login: str, form: dict) -> str:
     from . import doc_favorites, order
     doc_favorites.forget(name, path)
     order.forget_doc(name, path)
+    docs.forget_title(name, path)
     try:
         return web_chat.doc_saved(name, login, path, old, None, "none", **({"cid": form["cid"]} if form.get("cid") else {}))
     except web_chat.Refused as e:
@@ -1768,9 +1769,10 @@ def _document(name: str, qs: dict, csrf: str = "", *, fragment: bool = False) ->
             threads = doc_comments.threads(name, rel)
         except (Exception, SystemExit) as e:
             log(f"web: {name}'s comments: {type(e).__name__}: {e}")
+    title = docs.shown_title(name, rel)
     live = v._document_view(name, rel, text, sha, problem, too_big="too big to show" in problem,
                             saved=((chat or {}).get("saved_docs") or {}).get(rel), threads=threads,
-                            archived=archived, chat_id=cid, popout=True,
+                            archived=archived, chat_id=cid, popout=True, title=title,
                             history=_document_versions(name, rel, text, sha, history) if not archived else None)
     if fragment:
         return _html(200, live)
@@ -1781,7 +1783,7 @@ def _document(name: str, qs: dict, csrf: str = "", *, fragment: bool = False) ->
     body = v.h('<div id="docs" class="docpopout" data-doc-popout="{cid}" data-chat-url="{chat}" '
                'data-poll="{u}" data-every="1500" data-etag="{tag}" data-etag-url="{u}">{live}</div>',
                cid=cid, chat=chat_url, u=url, tag=web_pages.etag(live.encode()), live=live)
-    return _html(200, web_pages.page(Path(rel).name, body, csrf=csrf))
+    return _html(200, web_pages.page(title, body, csrf=csrf))
 
 
 def _artifact_kind_changed():

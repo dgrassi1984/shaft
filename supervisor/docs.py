@@ -17,6 +17,7 @@ import stat
 import sys
 from pathlib import Path
 
+from . import display_names, order
 from .core import UnsafePath, _read_upto, config_lock, contained, instance_root, log, open_beneath, read_beneath, safe_write_bytes
 
 DIR = "notes/docs"
@@ -25,6 +26,10 @@ NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]*$")        # one path component:
 
 
 class Refused(Exception):
+    pass
+
+
+class Missing(Refused):
     pass
 
 
@@ -189,19 +194,59 @@ def raw(name: str, path: str) -> bytes | None:
         return None
 
 
+def _shown_title(names: dict[str, str], name: str, rel: str) -> str:
+    return names.get(f"{name}/{order.DOC}{rel}", Path(rel).name)
+
+
+def shown_title(name: str, rel: str) -> str:
+    """The operator's name for a document (rel is inside notes/docs/ already), or its file name."""
+    return _shown_title(display_names.names(), name, rel)
+
+
+def rename(name: str, path: str, value: str) -> dict:
+    """Name a document as the operator wants it shown; "" gives it back its file name."""
+    from . import artifacts, deck_history, doc_history
+    rel = _rel(f"{DIR}/{path.strip()}")
+    title = artifacts.clean_title(value)
+    with doc_history.lock(name, rel):
+        if not _path(name, rel).is_file():
+            raise Missing(f"{DIR}/{rel} is not there (any more).")
+        old = shown_title(name, rel)
+        original = Path(rel).name
+        if value == original or title == original:
+            title = ""
+        display_names.set_title(order._doc_pin_id(name, rel), title)
+        now = title or original
+        if now != old:
+            try:
+                deck_history.document_renamed(name, rel, old, now)
+            except (Exception, SystemExit) as e:
+                deck_history.log_error(f"{name}: could not leave a rename notice for {DIR}/{rel}: {e}")
+    return {"path": rel, "title": now, "old": old}
+
+
+def forget_title(name: str, rel: str) -> None:
+    """The operator deleted this document: forget its name and any pending rename."""
+    from . import deck_history, doc_history
+    with doc_history.lock(name, rel):
+        display_names.set_title(order._doc_pin_id(name, rel), "")
+        deck_history.forget_document(name, rel)
+
+
 _digests: dict[str, tuple[tuple, str]] = {}      # file -> ((inode, mtime_ns, size), sha): read again only when it changes
 
 
 def listing(name: str) -> list[dict]:
-    """Every document, the last changed first: path (inside notes/docs/), bytes, mtime, sha. A document's sha is read
-    again only when its inode, mtime or size changed: the documents panel asks for this every 1.5 s, and it hashed
-    every document each time (W12, review 2026-10-24). The cache holds only what this listing found below this
-    instance's folder: a deleted document's entry goes with it."""
+    """Every document, the last changed first: path (inside notes/docs/), title, bytes, mtime, sha. A document's sha
+    is read again only when its inode, mtime or size changed: the documents panel asks for this every 1.5 s, and
+    it hashed every document each time (W12, review 2026-10-24). The cache holds only what this listing found
+    below this instance's folder: a deleted document's entry goes with it."""
     try:
         base = _path(name, "x.md").parent
     except Refused:
         return []
     out, found = [], set()
+    names = display_names.names()
     for p in base.rglob("*.md") if base.is_dir() else []:
         rel = p.relative_to(base).as_posix()
         try:
@@ -220,7 +265,8 @@ def listing(name: str) -> list[dict]:
             found.add(str(p))
         except (Refused, OSError, UnsafePath):
             continue
-        out.append({"path": rel, "bytes": st.st_size, "mtime": st.st_mtime, "sha": digest})
+        out.append({"path": rel, "title": _shown_title(names, name, rel), "bytes": st.st_size,
+                    "mtime": st.st_mtime, "sha": digest})
     below = str(base) + os.sep
     for key in [k for k in list(_digests) if k.startswith(below) and k not in found]:
         _digests.pop(key, None)

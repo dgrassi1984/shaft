@@ -402,7 +402,7 @@ struct NativeChromePinTests {
 
     @Test func aPinnedDocumentOffersPopout() throws {
         let pinned = try shared("Shared/Root/PinnedPage.swift")
-        #expect(pinned.contains("), popout: true, popsOut: true, active: chrome != .hidden, onDelete: close, popOut: popOut)"))
+        #expect(pinned.contains("), popout: true, popsOut: true, active: chrome != .hidden, onDelete: close, popOut: popOut, titled: titled)"))
         let detail = try shared("Shared/Documents/DocumentDetailView.swift")
         #expect(detail.contains("if !popout || popsOut {"))
     }

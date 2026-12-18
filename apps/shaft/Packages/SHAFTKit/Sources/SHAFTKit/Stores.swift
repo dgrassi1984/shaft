@@ -47,6 +47,7 @@ public final class InstancesStore {
     @ObservationIgnored private var deletedPins: Set<String> = []
     /// A concurrent pin reply or rollback can still contain the title from before a rename.
     @ObservationIgnored private var renamedPinTitles: [String: String] = [:]
+    @ObservationIgnored private let documentStores = NSHashTable<DocumentsStore>.weakObjects()
     @ObservationIgnored private let artifactStores = NSHashTable<ArtifactsStore>.weakObjects()
     @ObservationIgnored private var migrated: Set<String> = []
     /// Created ids stay open until a successful list read checks them.
@@ -191,7 +192,9 @@ public final class InstancesStore {
     /// Pin a document to the sidebar, or unpin it (§10.5.2), as an artifact (setPin).
     @discardableResult
     public func setDocPin(_ instance: String, path: String, pinned: Bool) async -> Bool {
-        await setPin(SidebarPin(instance: instance, document: path), pinned: pinned)
+        var pin = SidebarPin(instance: instance, document: path)
+        pin.title = knownDocumentTitle(instance, path: path) ?? pin.title
+        return await setPin(pin, pinned: pinned)
     }
 
     /// Pin or unpin what `pin` names, whichever its kind.
@@ -263,13 +266,34 @@ public final class InstancesStore {
     func adoptArtifactRename(_ answer: ArtifactRename, from source: ArtifactsStore) {
         let updated = PinsResponse(pins: answer.pins, sidebarPins: answer.sidebarPins)
         let id = "\(source.instance)/\(answer.slug)"
-        renamedPinTitles[id] = answer.title
-        adoptPins(updated.shown, documents: updated.sidebarPins != nil)
-        if let index = pins.firstIndex(where: { $0.id == id }) {
-            pins[index].title = answer.title
-        }
+        adoptRenamedPin(id, title: answer.title, updated: updated)
         for artifacts in artifactStores.allObjects where artifacts !== source && artifacts.instance == source.instance {
             artifacts.adoptArtifactTitle(answer.title, slug: answer.slug)
+        }
+    }
+
+    public func trackDocumentTitles(in docs: DocumentsStore) {
+        documentStores.add(docs)
+    }
+
+    public func knownDocumentTitle(_ instance: String, path: String) -> String? {
+        documentStores.allObjects.lazy.filter { $0.instance == instance }.compactMap { $0.knownTitle(of: path) }.first
+    }
+
+    func adoptDocumentRename(_ answer: DocumentRename, from source: DocumentsStore) {
+        let updated = PinsResponse(pins: answer.pins, sidebarPins: answer.sidebarPins)
+        let id = SidebarPin(instance: source.instance, document: answer.path).id
+        adoptRenamedPin(id, title: answer.title, updated: updated)
+        for docs in documentStores.allObjects where docs !== source && docs.instance == source.instance {
+            docs.adoptDocumentTitle(answer.title, path: answer.path)
+        }
+    }
+
+    private func adoptRenamedPin(_ id: String, title: String, updated: PinsResponse) {
+        renamedPinTitles[id] = title
+        adoptPins(updated.shown, documents: updated.sidebarPins != nil)
+        if let index = pins.firstIndex(where: { $0.id == id }) {
+            pins[index].title = title
         }
     }
 

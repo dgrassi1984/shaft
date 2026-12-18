@@ -93,8 +93,8 @@ struct TabStrip: View {
             let tab = model.tabs[index]
             VStack(alignment: .leading, spacing: 2) {
                 Text(tab.title).font(.callout.weight(.medium)).foregroundStyle(Color.textPrimary)
-                if let instance = tab.content.instance {
-                    Text(instance).font(.caption).foregroundStyle(Color.textSecondary)
+                if let source = source(of: tab) {
+                    Text(source).font(.caption).foregroundStyle(Color.textSecondary)
                 }
             }
             .lineLimit(2)
@@ -109,6 +109,14 @@ struct TabStrip: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
+    }
+
+    /// Whose it is, and for a document with a name of its own the file it is.
+    private func source(of tab: WorkspaceTab) -> String? {
+        guard let path = tab.content.pin?.path, tab.title != (path as NSString).lastPathComponent else {
+            return tab.content.instance
+        }
+        return tab.content.instance.map { "\($0) · \(path)" }
     }
 
     private func item(_ tab: WorkspaceTab, at index: Int) -> some View {

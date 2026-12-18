@@ -208,6 +208,7 @@ private final class DemoState: @unchecked Sendable {
     private var pinned: [String] = []
     private var artifactDeleted = false
     private var artifactTitle = DemoState.originalArtifactTitle
+    private var documentTitles: [String: String] = [:]
     /// There is one sample document per demo instance that has documents. Its star lasts for this demo session.
     private var starredDocuments: Set<String> = []
     /// Threads pinned to the top, per instance, the last pinned first: only on this device, gone with the demo.
@@ -866,9 +867,10 @@ private final class DemoState: @unchecked Sendable {
                 default: return .unavailable
                 }
             case ("GET", "docs") where parts.count == 2 && name == "tundra":
-                return .json(["dir": "notes/docs", "max_bytes": 262144, "docs": [
-                    ["path": DemoData.businessPlanPath, "bytes": DemoData.businessPlanCurrent.utf8.count,
-                     "mtime": DemoData.stamp(now), "sha": DemoData.businessPlanSHA, "too_big": false,
+                return .json(["dir": "notes/docs", "max_bytes": 262144, "can_rename": true, "docs": [
+                    ["path": DemoData.businessPlanPath, "title": documentTitle(name, DemoData.businessPlanPath)!,
+                     "bytes": DemoData.businessPlanCurrent.utf8.count, "mtime": DemoData.stamp(now),
+                     "sha": DemoData.businessPlanSHA, "too_big": false,
                      "open_comments": 0, "in_chat": false, "favorite": starredDocuments.contains(name),
                      "pinned": pinned.contains("\(name)/doc:\(DemoData.businessPlanPath)")]
                 ]])
@@ -877,11 +879,13 @@ private final class DemoState: @unchecked Sendable {
                     return DemoResponse(type: "text/markdown; charset=utf-8", body: Data(DemoData.businessPlanCurrent.utf8))
                 }
                 guard action == "doc" else { return .unavailable }
-                return .json(["path": DemoData.businessPlanPath, "text": DemoData.businessPlanCurrent,
-                              "sha": DemoData.businessPlanSHA, "in_chat": false, "threads": []])
+                return .json(["path": DemoData.businessPlanPath, "title": documentTitle(name, DemoData.businessPlanPath)!,
+                              "text": DemoData.businessPlanCurrent, "sha": DemoData.businessPlanSHA,
+                              "in_chat": false, "threads": []])
             case ("GET", "docs") where parts.count == 2:
-                return .json(["dir": "notes/docs", "max_bytes": 262144, "docs": name == "ada" ?
-                    [["path": "field-notes.md", "bytes": DemoData.document.utf8.count, "mtime": DemoData.stamp(now),
+                return .json(["dir": "notes/docs", "max_bytes": 262144, "can_rename": true, "docs": name == "ada" ?
+                    [["path": "field-notes.md", "title": documentTitle(name, "field-notes.md")!,
+                      "bytes": DemoData.document.utf8.count, "mtime": DemoData.stamp(now),
                       "sha": DemoData.documentSHA, "too_big": false, "open_comments": 0, "in_chat": true,
                       "favorite": starredDocuments.contains(name),
                       "pinned": pinned.contains("ada/doc:field-notes.md")]] : []])
@@ -890,8 +894,29 @@ private final class DemoState: @unchecked Sendable {
                     return DemoResponse(type: "text/markdown; charset=utf-8", body: Data(DemoData.document.utf8))
                 }
                 guard action == "doc" else { return .unavailable }
-                return .json(["path": "field-notes.md", "text": DemoData.document, "sha": DemoData.documentSHA,
-                              "in_chat": true, "threads": []])
+                return .json(["path": "field-notes.md", "title": documentTitle(name, "field-notes.md")!,
+                              "text": DemoData.document, "sha": DemoData.documentSHA, "in_chat": true, "threads": []])
+            case ("POST", "docs") where parts.count == 3 && action == "rename":
+                guard let path = json["path"] as? String, !path.isEmpty, let rawTitle = json["title"] as? String else {
+                    return .error(400, code: "bad_request", message: "A document path and title are required.")
+                }
+                guard !rawTitle.unicodeScalars.contains(where: { ($0.value < 32 && $0.value != 9) || $0.value == 127 }) else {
+                    return .error(400, code: "bad_request", message: "The title is one line, without control characters.")
+                }
+                let title = rawTitle.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                guard title.unicodeScalars.count <= 120 else {
+                    return .error(400, code: "bad_request", message: "The title is at most 120 characters.")
+                }
+                guard !path.hasPrefix("/"), !path.split(separator: "/").contains("..") else {
+                    return .error(409, code: "refused", message: "Path must be inside notes/docs.")
+                }
+                guard documentTitle(name, path) != nil else {
+                    return .error(404, code: "not_found", message: "Document not found.")
+                }
+                let shown = title.isEmpty ? (path as NSString).lastPathComponent : title
+                documentTitles[name] = shown
+                return .json(["said": "Renamed to \(shown).", "path": path, "title": shown,
+                              "pins": pinsJSON(), "sidebar_pins": sidebarPinsJSON()])
             case ("POST", "docs") where parts.count == 3 && action == "favorite":
                 guard let path = json["path"] as? String,
                       (name == "ada" && path == "field-notes.md")
@@ -904,7 +929,7 @@ private final class DemoState: @unchecked Sendable {
                 if favorite { starredDocuments.insert(name) } else { starredDocuments.remove(name) }
                 return .json(["path": path, "favorite": favorite])
             case ("POST", "docs") where parts.count == 3 && action == "pin":
-                guard let path = json["path"] as? String, Self.documentTitle(name, path) != nil else {
+                guard let path = json["path"] as? String, documentTitle(name, path) != nil else {
                     return .error(404, code: "not_found", message: "Document not found.")
                 }
                 guard let on = (json["pinned"] ?? true) as? Bool else {
@@ -1013,10 +1038,10 @@ private final class DemoState: @unchecked Sendable {
 
     private static var artifactPinID: String { "tundra/\(artifact["slug"] as? String ?? "")" }
 
-    /// The demo's documents: their file name, nil for one it does not have.
-    private static func documentTitle(_ name: String, _ path: String) -> String? {
+    /// The demo's documents: their shown title, nil for one it does not have.
+    private func documentTitle(_ name: String, _ path: String) -> String? {
         (name == "ada" && path == "field-notes.md") || (name == "tundra" && path == DemoData.businessPlanPath)
-            ? (path as NSString).lastPathComponent : nil
+            ? documentTitles[name] ?? (path as NSString).lastPathComponent : nil
     }
 
     private func setPinned(_ id: String, _ on: Bool) {
@@ -1038,7 +1063,7 @@ private final class DemoState: @unchecked Sendable {
             }
             let (name, rest) = (String(id.prefix { $0 != "/" }), id.drop { $0 != "/" }.dropFirst())
             let path = String(rest.dropFirst("doc:".count))
-            guard let title = Self.documentTitle(name, path) else { return nil }
+            guard let title = documentTitle(name, path) else { return nil }
             return ["kind": "document", "instance": name, "path": path, "title": title]
         }
     }
