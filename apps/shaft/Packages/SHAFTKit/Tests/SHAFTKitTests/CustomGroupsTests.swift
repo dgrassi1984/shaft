@@ -191,7 +191,7 @@ struct CustomGroupsTests {
     }
 
     @Test func demoGroupNamesOrderAndRefusals() async throws {
-        let run = DemoServer.start()
+        let run = DemoServer.start(replyNow: { Date() })
         defer { DemoServer.finish(run.id) }
         let client = demoClient(run)
         let initial = try await client.threads("tundra")
@@ -230,7 +230,7 @@ struct CustomGroupsTests {
     }
 
     @Test func demoMembershipSurvivesArchiveAndDeletionClearsIt() async throws {
-        let run = DemoServer.start()
+        let run = DemoServer.start(replyNow: { Date() })
         defer { DemoServer.finish(run.id) }
         let client = demoClient(run)
         let cid = "ada-ideas"
@@ -268,7 +268,7 @@ struct CustomGroupsTests {
     }
 
     @Test func demoForkIntoGroupAndRejectMalformedAssignment() async throws {
-        let run = DemoServer.start()
+        let run = DemoServer.start(replyNow: { Date() })
         defer { DemoServer.finish(run.id) }
         let client = demoClient(run)
         let group = try await client.createGroup("wisp", name: "Ideas").group
