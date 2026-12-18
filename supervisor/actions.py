@@ -62,6 +62,8 @@ OPERATOR_TOOLS = {
     # an over-reach still demotes reversible to staged (refused until restored)
     'printer_list': 'read', 'print_file': 'reversible',
     'remarkable_list': 'read', 'remarkable_read': 'read', 'remarkable_send': 'reversible',
+    # its trash keeps what is deleted, notes included, until the operator empties it
+    'remarkable_move': 'reversible', 'remarkable_trash': 'reversible',
 }
 
 

@@ -655,8 +655,8 @@ private struct InstanceAccessSection: View {
             if let remarkable = access.remarkable {
                 grantToggle("Your reMarkable", symbol: "pencil.and.scribble", grant: "remarkable",
                             isOn: remarkable.on, note: remarkable.paired
-                            ? "It sends documents to your reMarkable instead of printing them, and reads back what you write on them."
-                            : "It sends documents to your reMarkable instead of printing them, and reads back what you write on them. Pair the tablet first in Settings → reMarkable on the Mac that runs SHAFT.")
+                            ? "It sends documents to your reMarkable instead of printing them, reads back what you write on them, and can move, rename and delete what is there (deleted documents go to its trash)."
+                            : "It sends documents to your reMarkable instead of printing them, reads back what you write on them, and can move, rename and delete what is there (deleted documents go to its trash). Pair the tablet first in Settings → reMarkable on the Mac that runs SHAFT.")
             }
             VStack(alignment: .leading, spacing: Design.Space.s4) {
                 Toggle(isOn: Binding(

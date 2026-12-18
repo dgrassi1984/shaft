@@ -1003,8 +1003,9 @@ def access_page(name: str, a: dict, row: str = "", alias: str | None = None) -> 
     rm_on = bool(rm.get("on"))
     remarkable_access = join([
         h('<p>Your reMarkable: <b>{s}</b>. When on, {n} sends documents to your tablet\'s home instead of printing them '
-          '(<code>remarkable_send</code>) and reads back what you wrote and highlighted on them '
-          '(<code>remarkable_read</code>), through reMarkable\'s cloud.</p>', s="on" if rm_on else "off", n=n),
+          '(<code>remarkable_send</code>), reads back what you wrote and highlighted on them '
+          '(<code>remarkable_read</code>), and can move, rename and delete what is on it (<code>remarkable_move</code>, '
+          '<code>remarkable_trash</code>: deleted documents go to the tablet\'s trash), through reMarkable\'s cloud.</p>', s="on" if rm_on else "off", n=n),
         h('<p class="warn">The tablet is not paired with SHAFT: pair it in the SHAFT app on this Mac (Settings → '
           'reMarkable) or run <code>shaft remarkable pair</code> here, with a one-time code from {u}.</p>',
           u=rm.get("connect_url") or "my.remarkable.com") if not rm.get("paired") else Html(""),
