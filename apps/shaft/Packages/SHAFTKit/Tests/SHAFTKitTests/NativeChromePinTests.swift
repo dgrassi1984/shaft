@@ -231,6 +231,24 @@ struct NativeChromePinTests {
         #expect(!body.contains("if !keepActions && !source.isEmpty { HoverActions"))
     }
 
+    @Test func forkFollowsReplyInTheMessageActions() throws {
+        let source = try shared("Shared/Feed/FeedItemViews.swift")
+        let footer = try #require(source.range(of: "struct AnswerFooter"))
+        let hover = try #require(source.range(of: "struct HoverActions"))
+        let body = source[footer.lowerBound..<hover.lowerBound]
+        #expect(body.contains("#if os(iOS)\n                if keepActions && !source.isEmpty {\n" +
+                              "                    CopyButton(text: source)\n" +
+                              "                    if !screen.archived && !asksReply { ReplyIcon(source: source, file: file) }\n" +
+                              "                    if let key, !screen.archived { ForkIcon(key: key) }\n                }"))
+        #expect(source[hover.lowerBound...].contains("Group {\n                CopyButton(text: source).help(\"Copy\")\n" +
+                                                     "                if reply && !screen.archived { ReplyIcon(source: source, file: file) }\n" +
+                                                     "                if let key, !screen.archived { ForkIcon(key: key) }\n            }"))
+        #expect(body.contains("HoverActions(source: source, file: file, shown: hovering, key: key"))
+        #expect(source.contains("HoverActions(source: turn.text, shown: hovering, key: turn.key)"))
+        #expect(source.contains("keepActions: answer.last, key: answer.key, hovering: hovering"))
+        #expect(source.contains("keepActions: asking, key: message.key, hovering: hovering"))
+    }
+
     /// Bug: the title sat bare on the scrolling text, then in a capsule with its text in the curve.
     @Test func theTitleHasItsOwnCapsule() throws {
         let source = try shared("Shared/Chat/ChatScreen.swift")

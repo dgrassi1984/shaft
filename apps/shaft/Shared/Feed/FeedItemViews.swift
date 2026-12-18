@@ -2,9 +2,10 @@ import SHAFTKit
 import SwiftUI
 
 // One view per item kind of the contract (§4.4), each with what the HTML feed draws for it (§14). A message with text
-// has Copy, Reply (its whole Markdown source) and Select text in its long-press menu (on the Mac: its right-click menu,
-// with ↩ Reply on a selection made in place); an answer or a message the instance sent has its thumbs there too, and
-// always in its footer.
+// has Copy, Reply (its whole Markdown source), New Thread From Here and Select text in its long-press menu (on the Mac:
+// its right-click menu, with ↩ Reply on a selection made in place). Copy, Reply and New Thread From Here also appear
+// in the action row on the Mac and in the footers kept in view on iOS. An answer or a message the instance sent has
+// its thumbs in the menu too, and always in its footer.
 
 struct FeedItemView: View {
     let item: FeedItem
@@ -183,7 +184,7 @@ struct UserItemView: View {
                 ReactionPills(item: .user(turn))
                 HStack(spacing: Design.Space.s4) {
                     #if os(macOS)
-                    if !turn.text.isEmpty { HoverActions(source: turn.text, shown: hovering).padding(.trailing, 6) }
+                    if !turn.text.isEmpty { HoverActions(source: turn.text, shown: hovering, key: turn.key).padding(.trailing, 6) }
                     #endif
                     // Said aloud in voice mode (`via: voice`): its text is the transcript, which may hold
                     // recognition errors.
@@ -383,7 +384,8 @@ struct AssistantItemView: View {
             }
             AnswerFooter(id: screen.readAloudID(answer.key), ts: answer.ts, source: answer.content,
                          rating: answer.rating, k: answer.k, file: nil,
-                         keepActions: answer.last, hovering: hovering, steps: answer.activity.count, stepsOpen: $steps,
+                         keepActions: answer.last, key: answer.key, hovering: hovering,
+                         steps: answer.activity.count, stepsOpen: $steps,
                          timing: answer.timing, timingOpen: $timed,
                          rateable: !answer.content.isEmpty && answer.failure == nil, reactionItem: .assistant(answer))
             if timed, let timing = answer.timing, !timing.lines.isEmpty {
@@ -411,8 +413,8 @@ struct AssistantItemView: View {
 }
 
 /// Reactions sit above the 28 pt action row with the time, steps and thumbs.
-/// Read aloud is available on every nonempty instance message. On iOS Copy and Reply stand before the thumbs on the
-/// last answer, kept in view. On the Mac they follow the thumbs on
+/// Read aloud is available on every nonempty instance message. On iOS Copy, Reply and New Thread From Here stand before
+/// the thumbs on the last answer, kept in view. On the Mac they follow the thumbs on
 /// every message, the last one too, while the pointer is over it, as the web does on a computer. It wraps rather than
 /// overlap at the largest text sizes.
 struct AnswerFooter: View {
@@ -423,6 +425,7 @@ struct AnswerFooter: View {
     let k: Int?
     let file: String?
     let keepActions: Bool
+    var key: String? = nil
     var hovering = false
     /// How many steps the answer took, and their list being open below this row.
     var steps = 0
@@ -465,6 +468,7 @@ struct AnswerFooter: View {
                 if keepActions && !source.isEmpty {
                     CopyButton(text: source)
                     if !screen.archived && !asksReply { ReplyIcon(source: source, file: file) }
+                    if let key, !screen.archived { ForkIcon(key: key) }
                 }
                 if !source.isEmpty { ReadAloudButton(id: id, source: source) }
                 #endif
@@ -481,7 +485,7 @@ struct AnswerFooter: View {
                 }
                 #if os(macOS)
                 // After the thumbs: hidden, they keep their room, which must not open a gap before the thumbs.
-                if !source.isEmpty { HoverActions(source: source, file: file, shown: hovering, reply: !asksReply,
+                if !source.isEmpty { HoverActions(source: source, file: file, shown: hovering, key: key, reply: !asksReply,
                                                          readAloud: true, id: id) }
                 #endif
             }
@@ -516,13 +520,27 @@ private struct ReplyIcon: View {
     }
 }
 
+/// Start a new thread from a message.
+private struct ForkIcon: View {
+    let key: String
+    @Environment(ChatScreenModel.self) private var screen
+
+    var body: some View {
+        Button { screen.fork(key: key) } label: { QuietIcon(symbol: "arrow.triangle.branch") }
+            .buttonStyle(.plain)
+            .help("New Thread From Here")
+            .accessibilityLabel("New Thread From Here")
+    }
+}
+
 #if os(macOS)
-/// Copy and Reply for a whole message, after the thumbs while the pointer is over it (the web on a computer). Always laid
-/// out, so the feed does not move as the pointer passes.
+/// Copy, Reply and New Thread From Here for a whole message, after the thumbs while the pointer is over it
+/// (the web on a computer). Always laid out, so the feed does not move as the pointer passes.
 struct HoverActions: View {
     let source: String
     var file: String? = nil
     let shown: Bool
+    var key: String? = nil
     /// False where the footer's own Reply stands at the row's end (a question).
     var reply = true
     var readAloud = false
@@ -534,6 +552,7 @@ struct HoverActions: View {
             Group {
                 CopyButton(text: source).help("Copy")
                 if reply && !screen.archived { ReplyIcon(source: source, file: file) }
+                if let key, !screen.archived { ForkIcon(key: key) }
             }
             .opacity(shown ? 1 : 0)
             .allowsHitTesting(shown)
@@ -915,7 +934,8 @@ struct SentItemView: View {
             AttachmentsView(attachments: message.attachments)
             AnswerFooter(id: screen.readAloudID(message.key), ts: message.ts, source: message.text,
                          rating: message.rating, k: nil, file: message.file,
-                         keepActions: asking, hovering: hovering, asksReply: !screen.archived, reactionItem: .sent(message))
+                         keepActions: asking, key: message.key, hovering: hovering, asksReply: !screen.archived,
+                         reactionItem: .sent(message))
                 .padding(.bottom, -Design.Footer.slack)     // keep the footer target within the card padding
         }
         .padding(Design.Space.s12)

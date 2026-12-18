@@ -109,9 +109,9 @@ shows the Mac updater if available and reloads the notes after a successful upda
   (`MacPresence`: visible, not hidden, minimized or fully covered).
 - **Menus**: `ChatScreenModel.sendRequest` (a send in a mode, through the composer's own send) and
   `confirmingNewChat` and `confirmingEnd`.
-- **Pointer and keyboard on a computer** (macOS only): `HoverActions` (`Feed/FeedItemViews.swift`), Copy and Reply
-  after a message's thumbs while the pointer is over it; Return in a card's answer sends, and the keyboard then moves to the
-  main field (`Composer/ComposerView.swift`).
+- **Pointer and keyboard on a computer** (macOS only): `HoverActions` (`Feed/FeedItemViews.swift`), Copy, Reply and
+  New Thread From Here after a message's thumbs while the pointer is over it; Return in a card's answer sends, and the
+  keyboard then moves to the main field (`Composer/ComposerView.swift`).
 - **Size**: the shell's width rules (`horizontalSizeClass` is gone from `ChatScreen`),
   `sheetFrame()` (a sheet's size on the Mac), `iconMenu()` (a composer menu drawn as its icon on the Mac).
 - **Clipboard**: `Clipboard.copy`.
