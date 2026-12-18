@@ -242,7 +242,9 @@ class WarmRunTest(WarmFixture, unittest.TestCase):
         self.addCleanup(warm.close, "test over")
 
         def die(ev):
-            os.killpg(warm.proc.pid, signal.SIGKILL)
+            if warm.proc.poll() is None:
+                os.killpg(warm.proc.pid, signal.SIGKILL)
+                warm.proc.wait(timeout=10)
         with mock.patch.object(runner.Warm, "_ended", lambda w: w.proc.wait(timeout=10)), \
                 mock.patch.object(runner.Warm, "_end_process", side_effect=OSError("disk full")), \
                 self.assertRaises(OSError):
