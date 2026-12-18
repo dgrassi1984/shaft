@@ -42,8 +42,9 @@ struct FileDragSourceTests {
         #expect(try Data(contentsOf: local) == bytes)
     }
 
-    private func event(_ type: NSEvent.EventType, x: CGFloat = 10, y: CGFloat = 10) throws -> NSEvent {
-        try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: [], timestamp: 0,
+    private func event(_ type: NSEvent.EventType, x: CGFloat = 10, y: CGFloat = 10,
+                       flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: flags, timestamp: 0,
                                         windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
     }
 
@@ -82,6 +83,8 @@ struct FileDragSourceTests {
         let point = NSPoint(x: 10, y: 10)
         #expect(view.hitTest(point, event: try event(.leftMouseDown)) === view)
         #expect(view.hitTest(point, event: try event(.rightMouseDown)) == nil)
+        // Control-click opens the message's menu, as a right-click does.
+        #expect(view.hitTest(point, event: try event(.leftMouseDown, flags: .control)) == nil)
     }
 
     @Test func aDragAlwaysOffersACopy() {

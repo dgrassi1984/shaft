@@ -102,6 +102,8 @@ final class FileDragSource: NSView, NSDraggingSource {
     }
 
     func hitTest(_ point: NSPoint, event: NSEvent?) -> NSView? {
+        // A Control-click is a left click that opens the message's menu, so it goes to what is beneath.
+        if event?.type == .leftMouseDown, event?.modifierFlags.contains(.control) == true { return nil }
         switch event?.type {
         case .leftMouseDown, .leftMouseDragged, .leftMouseUp: return super.hitTest(point)
         default: return nil
@@ -118,7 +120,7 @@ final class FileDragSource: NSView, NSDraggingSource {
         let point = event.locationInWindow
         guard hypot(point.x - start.x, point.y - start.y) >= 4 else { return }
         self.down = nil
-        drag(self, event)
+        drag(self, down)        // AppKit starts a drag from the mouse-down event
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -145,6 +147,9 @@ final class FileDragSource: NSView, NSDraggingSource {
 
     // The exported file is a copy. A move would remove the loader's cached file.
     nonisolated func operationMask(for context: NSDraggingContext) -> NSDragOperation { .copy }
+
+    // Command asks for a move, which the mask refuses: without this the drop would be refused too.
+    nonisolated func ignoreModifierKeys(for session: NSDraggingSession) -> Bool { true }
 
     nonisolated func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
         operationMask(for: context)
