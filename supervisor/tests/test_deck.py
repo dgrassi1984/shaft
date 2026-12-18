@@ -486,7 +486,9 @@ class DeckTest(test_app_api.AppTest):
         state = self.get(base + "?slug=show")
         request = {"slug": "show", **self.edit_one('<section id="one">edited</section>', state)}
         self.assertEqual(self.req(web_base, "POST", cookie=cookie, body=json.dumps(request).encode()).status, 403)
+        self.get("/app/v1/instances")
         after = self.get(base, method="POST", data=request)
+        self.assertFalse(self.get("/app/v1/artifacts/wisp")["artifacts"][0]["changed"])
         r = self.req(web_base, "POST", cookie=cookie, headers=headers, body=json.dumps(request).encode())
         self.assertEqual(self.error(r, 409, "changed")["state"], after)
         versions = self.get(base + "/versions?slug=show")["versions"]
@@ -496,6 +498,7 @@ class DeckTest(test_app_api.AppTest):
                      body=json.dumps({"slug": "show", "version": state["version"], "slide": "one"}).encode())
         self.assertEqual(r.status, 200, r.body)
         self.assertEqual(json.loads(r.body)["slides"], state["slides"])
+        self.assertFalse(self.get("/app/v1/artifacts/wisp")["artifacts"][0]["changed"])
 
     def test_restore_refuses_stale_live_version_for_the_slide_and_the_whole_deck(self):
         base = "/app/v1/artifacts/wisp/deck"

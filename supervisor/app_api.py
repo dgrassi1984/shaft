@@ -42,7 +42,7 @@ import time
 import urllib.parse
 from datetime import datetime
 
-from . import apns, group_context, meetings, order, screen, speakers, tabs, thread_groups, web
+from . import apns, group_context, meetings, order, page_seen, screen, speakers, tabs, thread_groups, web
 from .core import NAME_RE, log
 from .web import Request, Response
 from .watch import CONFIG_KEYS, MODES
@@ -340,6 +340,7 @@ def _instances(req: Request) -> Response:
     unread = {n: any(marks.values()) for n, marks in conversations.items()}
     rows = []
     for n in names:
+        page_seen.baseline(n)
         live, s = dashboard.live_state(n), summaries[n]
         state = live.get("state") or "?"
         threads = web_chat.threads(n)
@@ -1362,7 +1363,7 @@ def _docs(req: Request, n: str) -> Response:
     from . import doc_comments, doc_favorites, docs, web_views
     marked = web_views.in_chat(_doc_chat(req, n))
     try:
-        listing = docs.listing(n)
+        listing = page_seen.listing(n, "docs", docs.listing(n))
     except (Exception, SystemExit) as e:          # the documents never take the chat down with them: say what failed
         log(f"app api: {n}'s documents: {type(e).__name__}: {e}")
         raise Refusal(500, "internal", f"documents not readable: {e}") from None
@@ -1374,7 +1375,7 @@ def _docs(req: Request, n: str) -> Response:
     starred, pinned = set(doc_favorites.favorites(n)), order.pinned_docs(n)
     return _json(200, {"dir": docs.DIR, "max_bytes": docs.MAX_BYTES, "can_rename": True, "docs": [
         {"path": d["path"], "title": d["title"], "bytes": d["bytes"], "mtime": stamp(d["mtime"]), "sha": d["sha"],
-         "too_big": d["sha"] == "too-big", "open_comments": counts.get(d["path"], 0), "in_chat": d["path"] in marked,
+         "changed": d["changed"], "too_big": d["sha"] == "too-big", "open_comments": counts.get(d["path"], 0), "in_chat": d["path"] in marked,
          "comments_rev": revs.get(d["path"], ""), "favorite": d["path"] in starred, "pinned": d["path"] in pinned}
         for d in listing]})
 
@@ -1421,6 +1422,7 @@ def _read_doc(n: str, rel: str) -> tuple[str, str]:
 
 def _doc(req: Request, n: str) -> Response:
     from . import doc_comments, doc_history, docs, web_views
+    page_seen.baseline(n)
     chat, rel = _doc_chat(req, n), _doc_path(req.query.get("path", ""))
     text, sha = _read_doc(n, rel)
     doc_history.observe(n, {rel: sha})                # a version they saw is one they can go back to
@@ -1476,7 +1478,7 @@ def _artifacts(req: Request, n: str) -> Response:
     """§10.7: the instance's artifacts, the last changed first; `version` moves whenever what one shows does."""
     from . import artifacts
     try:
-        listing = artifacts.listing(n)
+        listing = page_seen.listing(n, "artifacts", artifacts.listing(n))
     except (Exception, SystemExit) as e:          # never an empty list for one that could not be read: say what failed
         log(f"app api: {n}'s artifacts: {type(e).__name__}: {e}")
         raise Refusal(500, "internal", f"artifacts not readable: {e}") from None
@@ -1489,7 +1491,7 @@ def _artifacts(req: Request, n: str) -> Response:
     pins = order.pinned(n)
     return _json(200, {"dir": artifacts.DIR, "can_delete": True, "can_rename": True, "artifacts": [
         {"slug": a["slug"], "title": a["title"], "mtime": stamp(a["mtime"]), "bytes": a["bytes"],
-         "version": a["version"], "problems": a["problems"], "kind": a["kind"],
+         "version": a["version"], "changed": a["changed"], "problems": a["problems"], "kind": a["kind"],
          "open_comments": counts.get(f"{artifacts.DIR}/{a['slug']}/", 0),
          "comments_rev": revs.get(f"{artifacts.DIR}/{a['slug']}/", ""), "pinned": a["slug"] in pins} for a in listing]})
 
@@ -1498,6 +1500,26 @@ def _visible_names() -> list[str]:
     """The instances the sidebar lists: every one but those paused on their own (`_instances`)."""
     from . import core
     return [x for x in web._names() if not core.paused_alone(x)]
+
+
+def page_seen_route(req: Request, n: str, kind: str) -> Response:
+    from . import docs
+    try:
+        data = _body(req)
+        key, field = ("slug", "version") if kind == "artifacts" else ("path", "sha")
+        item, version = _str(data, key), _str(data, field)
+        if not item or not version:
+            raise Refusal(400, "bad_request", f"{key} and {field} are required.")
+        return _json(200, {"seen": page_seen.mark(n, kind, item, version)})
+    except Refusal as e:
+        return e.response
+    except page_seen.Missing as e:
+        return error(404, "not_found", str(e))
+    except order.Refused as e:
+        return error(400 if kind == "artifacts" else 409,
+                     "bad_request" if kind == "artifacts" else "refused", str(e))
+    except (docs.Refused, OSError) as e:
+        return error(409, "refused", str(e))
 
 
 def _pin(req: Request, n: str) -> Response:
@@ -1609,6 +1631,7 @@ def _artifact_page(req: Request, n: str) -> Response:
     s = req.query.get("slug", "")
     if not s:
         raise Refusal(400, "bad_request", "Name the artifact: ?slug=<folder in notes/artifacts/>.")
+    page_seen.baseline(n)
     try:
         page = artifacts.page(n, s)
     except artifacts.Refused as e:
@@ -1671,15 +1694,20 @@ def deck_route(req: Request, n: str, action: str = "") -> Response:
             if (data.keys() - {"slug", "version", "slide", "live"}
                     or any(key in data and not isinstance(data[key], str) for key in ("slide", "live"))):
                 return error(400, "bad_request", "Restore needs slug, version and optionally slide and live.")
-            return _json(200, deck.artifacts._named(
-                n, deck_history.restore(n, slug, data.get("version"), data.get("slide"), live=data.get("live"))))
+            page_seen.baseline(n)
+            state = deck_history.restore(n, slug, data.get("version"), data.get("slide"), live=data.get("live"))
+            page_seen.operator_saved(n, "artifacts", slug, state["version"])
+            return _json(200, deck.artifacts._named(n, state))
         if action == "google":
             if data.keys() != {"slug", "account", "title", "data"} or any(not isinstance(value, str) for value in data.values()):
                 return error(400, "bad_request", "Export needs slug, account, title and base64 data.")
             deck.state(n, slug)
             pptx = base64.b64decode(data["data"], validate=True)
             return _json(200, {"url": gslides.export(data["account"], data["title"], pptx)["url"]})
-        return _json(200, deck.edit(n, slug, {k: v for k, v in data.items() if k != "slug"}))
+        page_seen.baseline(n)
+        state = deck.edit(n, slug, {k: v for k, v in data.items() if k != "slug"})
+        page_seen.operator_saved(n, "artifacts", slug, state["version"])
+        return _json(200, state)
     except deck.Changed as e:
         return error(409, "changed", str(e), state=e.state)
     except deck.Missing as e:
@@ -3669,6 +3697,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/docs/{N}/save", {"POST": _save}),
     (rf"/docs/{N}/delete", {"POST": _delete}),
     (rf"/docs/{N}/favorite", {"POST": _favorite}),
+    (rf"/docs/{N}/seen", {"POST": lambda req, n: page_seen_route(req, n, "docs")}),
     (rf"/docs/{N}/pin", {"POST": _doc_pin}),
     (rf"/docs/{N}/rename", {"POST": _rename_doc}),
     (rf"/docs/{N}/versions", {"GET": _doc_versions}),
@@ -3684,6 +3713,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/artifacts/{N}/deck/(?P<action>restore)", {"POST": deck_route}),
     (rf"/artifacts/{N}/deck/(?P<action>google)", {"GET": deck_route, "POST": deck_route}),
     (rf"/artifacts/{N}/deck/image", {"GET": lambda req, n: deck_data(n, req.query, image=True)}),
+    (rf"/artifacts/{N}/seen", {"POST": lambda req, n: page_seen_route(req, n, "artifacts")}),
     (rf"/artifacts/{N}/pin", {"POST": _pin}),
     (rf"/artifacts/{N}/delete", {"POST": _delete_artifact}),
     (rf"/artifacts/{N}/rename", {"POST": _rename_artifact}),

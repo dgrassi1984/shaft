@@ -13,13 +13,16 @@
       "instance": "wisp",
       "slug": "ledger-board",
       "title": "Ledger board",
-      "version": "f6dd107703c46bee"
+      "version": "f6dd107703c46bee",
+      "changed": true
     },
     {
       "kind": "document",
       "instance": "wisp",
       "path": "reports/october.md",
-      "title": "october.md"
+      "title": "october.md",
+      "version": "9caf62befceeeb1303694bfbe6b941667632982184128a3c8732f9cbd107f031",
+      "changed": true
     }
   ]
 }

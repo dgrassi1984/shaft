@@ -359,10 +359,11 @@ def _summary(name: str, s: str) -> dict | None:
 
 def delete(name: str, slug: str) -> dict:
     """Remove a live artifact and return its slug and title."""
-    from . import deck_history, doc_comments, order
+    from . import deck_history, doc_comments, order, page_seen
     if not isinstance(slug, str) or not SLUG.fullmatch(slug):
         raise Refused("Invalid artifact name: use one folder in notes/artifacts/.")
     target = f"{DIR}/{slug}/"
+    page_seen.baseline(name)
     try:
         with deck_history.lock(name, slug):
             try:
@@ -403,6 +404,10 @@ def delete(name: str, slug: str) -> dict:
         order.set_pin(name, slug, False)
     except (Exception, SystemExit) as e:
         deck_history.log_error(f"{name}: could not forget the pin for {target}: {e}")
+    try:
+        page_seen.forget(name, "artifacts", slug)
+    except (Exception, SystemExit) as e:
+        deck_history.log_error(f"{name}: could not forget the page mark for {target}: {e}")
     try:
         display_names.set_title(order._pin_id(name, slug), "")
     except (Exception, SystemExit) as e:

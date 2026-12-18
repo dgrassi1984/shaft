@@ -689,6 +689,11 @@ def feedback_action(name: str, login: str, form: dict) -> tuple[str, dict | None
 
 
 def _post(req: Request, dev: str) -> Response:
+    if m := re.fullmatch(r"/(artifacts|docs)/([A-Za-z0-9_-]+)/seen", req.path):
+        from . import app_api
+        if m[2] not in _names():
+            return app_api.error(404, "not_found", f"No instance named {m[2]}.")
+        return app_api.page_seen_route(req, m[2], m[1])
     if m := re.fullmatch(r"/docs/([A-Za-z0-9_-]+)/suggest", req.path):
         from . import app_api
         if m[1] not in _names():
@@ -1435,7 +1440,8 @@ def _doc_save_refused(name: str, path: str, text: str, sha: str, last: str) -> D
 
 def _set_doc(name: str, path: str, text: str, sha: str) -> tuple[bool, str]:
     import secrets as _secrets
-    from . import actions
+    from . import actions, page_seen
+    page_seen.baseline(name)
     tmp = SUP_DIR / "web" / f"doc-{_secrets.token_hex(6)}.md"
     tmp.parent.mkdir(parents=True, exist_ok=True)
     tmp.write_text(text, encoding="utf-8")
@@ -1447,9 +1453,10 @@ def _set_doc(name: str, path: str, text: str, sha: str) -> tuple[bool, str]:
 
 def _tell_doc_saved(name: str, login: str, path: str, old: str | None, text: str, form: dict, written,
                     *, autosave: bool = False) -> tuple[str, str, str]:
-    from . import docs, web_chat
+    from . import docs, page_seen, web_chat
     new_sha = docs.sha(text.encode())             # what was written — never read again: the instance may write next
     rel = docs._rel(path)
+    page_seen.operator_saved(name, "docs", rel, new_sha)
     if written:
         written()
     options = {"cid": form["cid"]} if form.get("cid") else {}
@@ -1469,7 +1476,7 @@ def save_doc(name: str, login: str, form: dict, written=None) -> tuple[str, str,
     before the instance hears of it."""
     from . import docs
     path = _doc_save_path(form)
-    text, sha = form.get("text", "").replace("\r\n", "\n"), form.get("sha", "")
+    text, sha = form.get("text", "").replace("\r\n", "\n").replace("\r", "\n"), form.get("sha", "")
     old, old_sha = docs.read(name, path)
     if old_sha != sha:          # stale already: and from here, the CLI's --expect-sha makes `old` what it replaces
         last = f"notes/docs/{path} changed since you looked" if sha != "none" else f"notes/docs/{path} exists already"
@@ -1598,17 +1605,19 @@ def delete_doc(name: str, login: str, form: dict) -> str:
     """Delete a document: the CLI owns the deletion and its compare-and-set, just as it owns a save. (what to say);
     docs.Refused when it is not there (any more), DocStale when it changed since the page read it, DocRefused when the
     CLI refused."""
-    from . import actions, docs, web_chat
+    from . import actions, docs, page_seen, web_chat
     path, sha = docs._rel(form.get("path", "")), form.get("sha", "")
     old, now = docs.read(name, path)
     if old is None:
         raise docs.Refused(f"notes/docs/{path} is not there (any more)")
     if sha != now:
         raise DocStale(f"notes/docs/{path} changed since you looked", now, "", True)
+    page_seen.baseline(name)
     ok, last = actions.run_now(["docs", name, "rm", path, "--expect-sha", sha], who="web")
     if not ok:
         raise DocRefused(last)
     from . import doc_favorites, order
+    page_seen.forget(name, "docs", path)
     doc_favorites.forget(name, path)
     order.forget_doc(name, path)
     docs.forget_title(name, path)
@@ -1723,7 +1732,7 @@ def _docs_panel(name: str, chat: dict | None, doc: str, thread: str = "", listin
     comment threads, which are in the fragment so a comment alone changes its ETag.
     att (?att=<message file>/<index>): a text file the instance sent you instead, read-only (_attachment_preview).
     folder (?dir=, a subfolder of notes/docs/): the list shows that folder; asking for one is asking for the list."""
-    from . import doc_comments, doc_favorites, docs, web_chat, web_views as v
+    from . import doc_comments, doc_favorites, docs, page_seen, web_chat, web_views as v
     if att:
         return "", v.attachment_panel(name, *_attachment_preview(name, att))
     marked = v.in_chat(chat)
@@ -1733,7 +1742,7 @@ def _docs_panel(name: str, chat: dict | None, doc: str, thread: str = "", listin
     except docs.Refused as e:                     # a hand-made ?dir=: the top folder, saying why
         folder, problem = "", str(e)
     try:
-        listing = docs.listing(name)
+        listing = page_seen.listing(name, "docs", docs.listing(name))
     except (Exception, SystemExit) as e:          # the documents never take the chat down with them: say what failed
         log(f"web: {name}'s documents: {type(e).__name__}: {e}")
         return doc, v.docs_panel(name, [], doc, None, "none", marked, "Could not read the documents.", archived=archived)
@@ -1817,9 +1826,9 @@ def _live(name: str) -> dict:
 
 
 def _artifact_listing(name: str) -> tuple[list[dict], Html]:
-    from . import artifacts
+    from . import artifacts, page_seen
     try:
-        return artifacts.listing(name), Html("")
+        return page_seen.listing(name, "artifacts", artifacts.listing(name)), Html("")
     except (Exception, SystemExit) as e:          # an unreadable folder is different from an empty one
         log(f"web: {name}'s artifacts: {type(e).__name__}: {e}")
         return [], web_pages.h('<p class="bad" role="status">Could not read the artifacts.</p>')
@@ -1859,7 +1868,8 @@ def _drawer_panel(name: str, chat: dict | None, qs: dict, sort: str, archived: b
 
 def _document(name: str, qs: dict, csrf: str = "", *, fragment: bool = False) -> Response | None:
     """A document in its own window, using the drawer's document renderer and polling endpoint."""
-    from . import doc_comments, docs, web_chat, web_views as v
+    from . import doc_comments, docs, page_seen, web_chat, web_views as v
+    page_seen.baseline(name)
     try:
         rel = docs._rel(qs.get("doc", ""))
     except docs.Refused as e:

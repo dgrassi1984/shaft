@@ -233,12 +233,36 @@ def forget_title(name: str, rel: str) -> None:
         deck_history.forget_document(name, rel)
 
 
-_digests: dict[str, tuple[tuple, str]] = {}      # file -> ((inode, mtime_ns, size), sha): read again only when it changes
+_digests: dict[str, tuple[tuple, str]] = {}      # file -> ((inode, mtime_ns, ctime_ns, size), sha): read again only when it changes
+
+
+def _digest(name: str, rel: str, p: Path, st) -> str:
+    stamp, hit = (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size), _digests.get(str(p))
+    if hit and hit[0] == stamp:
+        digest = hit[1]
+    else:
+        digest = (sha(read_beneath(instance_root(name), Path(DIR, rel).parts)) if st.st_size <= MAX_BYTES
+                  else "too-big")
+        _digests[str(p)] = (stamp, digest)
+    return digest
+
+
+def digest(name: str, rel: str) -> str | None:
+    """The version of one listed document, using the listing's digest cache."""
+    if _rel(f"{DIR}/{rel}") != rel:
+        raise Refused("invalid document path")
+    p = _path(name, rel)
+    try:
+        if not p.is_file():
+            return None
+        return _digest(name, rel, p, p.stat())
+    except (OSError, UnsafePath):
+        return None
 
 
 def listing(name: str) -> list[dict]:
     """Every document, the last changed first: path (inside notes/docs/), title, bytes, mtime, sha. A document's sha
-    is read again only when its inode, mtime or size changed: the documents panel asks for this every 1.5 s, and
+    is read again only when its inode, mtime, ctime or size changed: the documents panel asks for this every 1.5 s, and
     it hashed every document each time (W12, review 2026-10-24). The cache holds only what this listing found
     below this instance's folder: a deleted document's entry goes with it."""
     try:
@@ -255,13 +279,7 @@ def listing(name: str) -> list[dict]:
                                                          if str(x) != "."):
                 continue
             st = p.stat()
-            stamp, hit = (st.st_ino, st.st_mtime_ns, st.st_size), _digests.get(str(p))
-            if hit and hit[0] == stamp:
-                digest = hit[1]
-            else:
-                digest = (sha(read_beneath(instance_root(name), Path(DIR, rel).parts)) if st.st_size <= MAX_BYTES
-                          else "too-big")
-                _digests[str(p)] = (stamp, digest)
+            digest = _digest(name, rel, p, st)
             found.add(str(p))
         except (Refused, OSError, UnsafePath):
             continue
