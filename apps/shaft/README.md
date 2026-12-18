@@ -234,7 +234,8 @@ such a window straight into editing in place, `webjs` reaches its editor and `we
 own snapshot leaves an out-of-process page blank).
 `artifactdelete <slug>` in the Mac dev driver runs the confirmed Delete action in the open Artifacts panel.
 `SHAFT_DEV_SAVE_DIR=<folder>` writes what an artifact's Download and a deck's Export make straight to that folder, with no
-save panel. Print writes `<slug>-print.pdf` there without opening the print panel.
+save panel. File preview Download writes there too. Dragging a chat attachment copies its file or fulfils its file promise
+there instead of beginning a system drag. Print writes `<slug>-print.pdf` there without opening the print panel.
 The driver's `webjs <script>` step runs script in the window's web view (a window that is not in front gives
 its page no clicks).
 `SHAFT_DEV_FRAMES=<file>` adds a line per second of frames drawn and frames late (`Shared/Support/FrameMeter.swift`).

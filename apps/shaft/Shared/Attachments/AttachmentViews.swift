@@ -8,7 +8,7 @@ import SwiftUI
 final class AttachmentLoader {
     static let shared = AttachmentLoader()
     private let data = NSCache<NSString, NSData>()
-    private let files = NSCache<NSString, NSURL>()
+    private var files: [String: URL] = [:]
     private let thumbnails = NSCache<NSString, CGImage>()
     private var generation = UUID()
     private var running: [String: Task<Data, any Error>] = [:]
@@ -16,7 +16,6 @@ final class AttachmentLoader {
     private init() {
         data.totalCostLimit = 32 * 1024 * 1024
         thumbnails.totalCostLimit = 16 * 1024 * 1024
-        files.countLimit = 128
     }
 
     func clear() {
@@ -24,7 +23,7 @@ final class AttachmentLoader {
         running.values.forEach { $0.cancel() }
         running.removeAll()
         data.removeAllObjects()
-        files.removeAllObjects()
+        files.removeAll()
         thumbnails.removeAllObjects()
         try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appending(path: "SHAFT-files"))
     }
@@ -73,19 +72,37 @@ final class AttachmentLoader {
         return image
     }
 
-    /// A local copy under its own name, for file preview and Share.
+    #if os(macOS)
+    /// The thumbnail already displayed in the feed, if it is still cached.
+    func cachedThumbnail(_ url: String, client: APIClient, side: CGFloat, scale: CGFloat) -> CGImage? {
+        thumbnails.object(forKey: "\(key(url, client: client))#\(Int(side * scale))" as NSString)
+    }
+    #endif
+
+    /// The local copy, if it has already been written.
+    func cachedFile(_ url: String, client: APIClient) -> URL? {
+        guard let local = files[key(url, client: client)],
+              FileManager.default.fileExists(atPath: local.path) else { return nil }
+        return local
+    }
+
+    /// A local copy under its own name, for file preview, Share and drag out.
     func file(_ url: String, name: String, client: APIClient) async throws -> URL {
         let generation = generation
-        let key = key(url, client: client)
-        if let cached = files.object(forKey: key as NSString) {
-            let local = cached as URL
-            if FileManager.default.fileExists(atPath: local.path) { return local }
-        }
+        if let local = cachedFile(url, client: client) { return local }
         let bytes = try await data(url, client: client)
         guard self.generation == generation else { throw CancellationError() }
+        // Concurrent callers share the fetch through data(). Only the first needs to write the file.
+        if let local = cachedFile(url, client: client) { return local }
+        let key = key(url, client: client)
         let local = try Self.write(bytes, name: name, key: key)
-        files.setObject(local as NSURL, forKey: key as NSString)
+        files[key] = local
         return local
+    }
+
+    static func safeName(_ name: String) -> String {
+        let safe = name.replacingOccurrences(of: "/", with: "_")
+        return safe.isEmpty || safe == "." || safe == ".." ? "file" : safe
     }
 
     /// Bytes the app holds as a file named `name`.
@@ -94,8 +111,7 @@ final class AttachmentLoader {
             .appending(path: "SHAFT-files", directoryHint: .isDirectory)
             .appending(path: String(UInt64(bitPattern: Int64(key.hashValue))), directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let safe = name.replacingOccurrences(of: "/", with: "_")
-        let local = folder.appending(path: safe.isEmpty ? "file" : safe)
+        let local = folder.appending(path: safeName(name))
         try bytes.write(to: local, options: .atomic)
         return local
     }

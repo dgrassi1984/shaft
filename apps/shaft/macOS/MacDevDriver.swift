@@ -32,6 +32,8 @@ import WebKit
 ///                                   it: for a SwiftUI button with no title AppKit sees (What's new at the sidebar's foot),
 ///                                   or a link in SwiftUI text (Unread's replies); cmdclickat holds Command
 ///     dragat <x1> <y1> <x2> <y2>   drag between two points from the window's bottom-left
+///     attachment <n> click|drag     click the n-th attachment on screen (from 1), or drag it out: with
+///                                   SHAFT_DEV_SAVE_DIR the file lands in that folder, and no system drag begins
 ///     focusat <x> <y>               give the keyboard to the view at that point, logging both (a click cannot, while the
 ///                                   window is not in front)
 ///     pastefile <path>              paste that file into the composer, as a file copied in Finder
@@ -343,6 +345,28 @@ enum MacDevDriver {
             let flags: NSEvent.ModifierFlags = verb == "cmdclickat" ? .command : []
             mouse(.leftMouseDown, at: NSPoint(x: xy[0], y: xy[1]), flags: flags)
             mouse(.leftMouseUp, at: NSPoint(x: xy[0], y: xy[1]), flags: flags)
+        case "attachment":
+            func sources(in view: NSView?) -> [FileDragSource] {
+                guard let view else { return [] }
+                return (view as? FileDragSource).map { [$0] } ?? view.subviews.flatMap { sources(in: $0) }
+            }
+            let words = rest.split(separator: " ")
+            let found = sources(in: window?.contentView).filter { !$0.visibleRect.isEmpty }
+                .map { $0.convert(NSPoint(x: $0.bounds.midX, y: $0.bounds.midY), to: nil) }.sorted { $0.y > $1.y }
+            guard words.count == 2, let n = Int(words[0]), found.indices.contains(n - 1) else {
+                return log("attachment needs <n> click|drag, of \(found.count) on screen")
+            }
+            let at = found[n - 1]
+            if words[1] == "drag" {
+                // A real session would follow the operator's pointer and drop wherever it is.
+                guard ProcessInfo.processInfo.environment["SHAFT_DEV_SAVE_DIR"] != nil else {
+                    return log("attachment drag needs SHAFT_DEV_SAVE_DIR")
+                }
+                drag(from: at, to: NSPoint(x: at.x + 40, y: at.y))
+            } else {
+                mouse(.leftMouseDown, at: at)
+                mouse(.leftMouseUp, at: at)
+            }
         case "focusat":
             // A click in a window that is not key reaches a button, but gives no text view the keyboard.
             let xy = rest.split(separator: " ").compactMap { Double($0) }

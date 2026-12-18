@@ -12,20 +12,23 @@ struct AttachmentsView: View {
         if !attachments.isEmpty {
             VStack(alignment: .leading, spacing: Design.Space.s8) {
                 ForEach(Array(attachments.enumerated()), id: \.offset) { _, attachment in
+                    let open = { preview.open(attachment, client: store.client) }
                     if attachment.image {
-                        Button { preview.open(attachment, client: store.client) } label: {
+                        Button(action: open) {
                             Thumbnail(attachment: attachment)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Picture \(attachment.name)")
                         .accessibilityHint("Opens it")
+                        .attachmentDrag(attachment, client: store.client, preview: preview, open: open)
                     } else {
-                        Button { preview.open(attachment, client: store.client) } label: {
+                        Button(action: open) {
                             FileChip(name: attachment.name, bytes: attachment.bytes,
                                      busy: preview.loading == attachment.name)
                         }
                         .buttonStyle(.plain)
                         .accessibilityHint("Opens it")
+                        .attachmentDrag(attachment, client: store.client, preview: preview, open: open)
                     }
                 }
             }
@@ -39,7 +42,7 @@ struct Thumbnail: View {
     @Environment(\.displayScale) private var scale
     @State private var image: CGImage?
     @State private var failed: String?
-    private let side: CGFloat = 220
+    static let side: CGFloat = 220
 
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous) }
 
@@ -49,20 +52,20 @@ struct Thumbnail: View {
                 Image(decorative: image, scale: scale)
                     .resizable()
                     .scaledToFit()
-                    .frame(maxWidth: side, maxHeight: side)
+                    .frame(maxWidth: Self.side, maxHeight: Self.side)
                     .clipShape(shape)
                     .overlay { shape.strokeBorder(Color.hairline) }
             } else if let failed {
                 FileChip(name: attachment.name, bytes: attachment.bytes, busy: false, note: failed)
             } else {
                 shape.fill(Color.elevated)
-                    .frame(width: side, height: side * 0.62)
+                    .frame(width: Self.side, height: Self.side * 0.62)
                     .overlay { ProgressView() }
             }
         }
         .task(id: attachment.url) {
             do {
-                image = try await AttachmentLoader.shared.thumbnail(attachment.url, client: store.client, side: side,
+                image = try await AttachmentLoader.shared.thumbnail(attachment.url, client: store.client, side: Self.side,
                                                                     scale: scale)
             } catch {
                 if let error = APIError.from(error) { failed = error.message }
@@ -111,5 +114,18 @@ struct FileChip: View {
         if type?.conforms(to: .text) == true || type?.conforms(to: .sourceCode) == true { return "doc.text" }
         if type?.conforms(to: .archive) == true { return "doc.zipper" }
         return "doc"
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func attachmentDrag(_ attachment: Attachment, client: APIClient, preview: FilePreview,
+                        open: @escaping () -> Void) -> some View {
+        #if os(macOS)
+        modifier(FileDragOverlay(attachment: attachment, client: client, preview: preview,
+                                 thumbnailSide: Thumbnail.side, open: open))
+        #else
+        self
+        #endif
     }
 }

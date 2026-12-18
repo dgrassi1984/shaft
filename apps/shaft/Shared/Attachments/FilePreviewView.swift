@@ -91,6 +91,7 @@ private struct PreviewFile: Identifiable {
 private struct MacFileSheet<Content: View>: View {
     let url: URL
     @ViewBuilder var content: () -> Content
+    @State private var saver = DocumentSaver()
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -101,6 +102,17 @@ private struct MacFileSheet<Content: View>: View {
                     .foregroundStyle(Color.textPrimary)
                     .lineLimit(1)
                 Spacer()
+                Button {
+                    do {
+                        saver.save(try Data(contentsOf: url), name: url.lastPathComponent)
+                    } catch {
+                        saver.problem = "Could not download \(url.lastPathComponent): \(error.localizedDescription)"
+                    }
+                } label: {
+                    Label("Download…", systemImage: "arrow.down.doc")
+                        .labelStyle(.titleAndIcon)
+                }
+                .help("Download")
                 ShareFile(url: url)
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.cancelAction)
@@ -108,6 +120,7 @@ private struct MacFileSheet<Content: View>: View {
             .padding(Design.Space.s16)
             content()
         }
+        .documentSaver(saver)
         .frame(minWidth: 640, idealWidth: 760, minHeight: 480, idealHeight: 620)
         .background(Color.canvas)
     }
