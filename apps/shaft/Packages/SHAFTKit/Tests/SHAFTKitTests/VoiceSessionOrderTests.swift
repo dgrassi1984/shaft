@@ -109,12 +109,8 @@ private func events(_ reply: String, _ text: String) -> StubServer.Response {
 }
 
 @MainActor
-private func waitFor(_ what: String, seconds: Double = 10, _ done: () -> Bool) async throws {
-    let deadline = Date().addingTimeInterval(seconds)
-    while !done() {
-        if Date() > deadline { Issue.record("timed out waiting for \(what)"); return }
-        try await Task.sleep(for: .milliseconds(20))
-    }
+private func waitFor(_ what: String, _ done: @MainActor () -> Bool) async throws {
+    try #require(await eventually { done() }, "timed out waiting for \(what)")
 }
 
 @MainActor
@@ -140,6 +136,7 @@ struct VoiceSessionOrderTests {
         let speech = LoggedSpeech()
         let session = VoiceSession(client: active, instance: "example", instanceName: "Example", language: .en,
                                    transcriber: PushedTranscriber(), speech: speech, sounds: NoSounds())
+        session.voiceLookupTimeout = .seconds(60)
         try await session.start()
         #expect(speech.selectedIdentifier == Self.malcolm)
         let lookups = server.requests.map(\.path).filter { !$0.hasSuffix("/voice/warm") }       // sent beside the lookup
@@ -158,10 +155,12 @@ struct VoiceSessionOrderTests {
         let session = VoiceSession(client: server.client, instance: "example", instanceName: "Example", language: .en,
                                    tuning: VoiceTuning(autoSend: false), transcriber: transcriber,
                                    speech: speech, sounds: NoSounds())
+        session.voiceLookupTimeout = .seconds(60)
         session.shownInCar = startsInCar
         try await session.start()
         defer { Task { await session.end() } }
-        try await waitFor("initial listening", seconds: 1) { session.state == .listening }
+        try await waitFor("initial listening") { session.state == .listening }
+        #expect(speech.selectedIdentifier == Self.malcolm)
         let expected = ["Jamie is not on this iPhone, so Daniel is speaking."]
         #expect(speech.said == (startsInCar && hasStandIn ? expected : []))
 
@@ -169,7 +168,7 @@ struct VoiceSessionOrderTests {
         session.shownInCar = false
         session.shownInCar = true
         transcriber.say("Here is a new question.")
-        try await waitFor("you talking", seconds: 1) { session.state == .userTalking }
+        try await waitFor("you talking") { session.state == .userTalking }
         #expect(speech.said == (hasStandIn ? expected : []))
     }
 
@@ -188,9 +187,9 @@ struct VoiceSessionOrderTests {
         defer { Task { await session.end() } }
 
         transcriber.say("send this", isFinal: false)
-        try await waitFor("partial transcript", seconds: 1) { session.transcript == "send this" }
+        try await waitFor("partial transcript") { session.transcript == "send this" }
         await session.setMuted(true)
-        try await waitFor("send after mute", seconds: 1) { server.requests.contains { $0.path.hasSuffix("/send") } }
+        try await waitFor("send after mute") { server.requests.contains { $0.path.hasSuffix("/send") } }
         let sends = server.requests.filter { $0.path.hasSuffix("/send") }
         #expect(sends.count == 1)
         let send = try #require(sends.first)
@@ -214,15 +213,15 @@ struct VoiceSessionOrderTests {
         defer { Task { await session.end() } }
 
         transcriber.say("send this", isFinal: false)
-        try await waitFor("partial transcript", seconds: 1) { session.transcript == "send this" }
+        try await waitFor("partial transcript") { session.transcript == "send this" }
         let mute = Task { await session.setMuted(true) }
         defer { gate.release() }
-        try await waitFor("flush to begin", seconds: 1) { transcriber.captureCalls.contains("finish-began") }
+        try await waitFor("flush to begin") { transcriber.captureCalls.contains("finish-began") }
         session.submit()
         gate.release()
         await mute.value
 
-        try await waitFor("send after flush", seconds: 1) { server.requests.contains { $0.path.hasSuffix("/send") } }
+        try await waitFor("send after flush") { server.requests.contains { $0.path.hasSuffix("/send") } }
         let sends = server.requests.filter { $0.path.hasSuffix("/send") }
         #expect(sends.count == 1)
         let send = try #require(sends.first)
@@ -241,9 +240,9 @@ struct VoiceSessionOrderTests {
 
         let mute = Task { await session.setMuted(true) }
         defer { gate.release() }
-        try await waitFor("flush to begin", seconds: 1) { transcriber.captureCalls.contains("finish-began") }
+        try await waitFor("flush to begin") { transcriber.captureCalls.contains("finish-began") }
         let unmute = Task { await session.setMuted(false) }
-        try await waitFor("unmute to begin", seconds: 1) { !session.muted }
+        try await waitFor("unmute to begin") { !session.muted }
         #expect(transcriber.captureCalls == ["start-called", "finish-began"])
         gate.release()
         await mute.value

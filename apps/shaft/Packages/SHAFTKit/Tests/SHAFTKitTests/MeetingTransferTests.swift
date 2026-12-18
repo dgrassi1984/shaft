@@ -70,22 +70,38 @@ struct MeetingTransferTests {
     @Test func fromTheBackgroundTheAppSendsUntilItsTimeIsUp() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let audio = try recording()
+        let held = MeetingReplyGate()
+        let queued = MeetingReplyGate()
+        defer { Task { await held.release(); await queued.release() } }
         let server = StubServer { request in
             var response = Self.answer(request)
-            // The app's own second chunk hangs; the system's goes through.
+            // Hold the app's own second chunk and the system's remaining chunks separately.
             if request.path.hasSuffix("/chunk/1"), Self.hung.withLock({ $0.insert(request.url.host() ?? "").inserted }) {
-                response.beforeReply = { try? await Task.sleep(for: .seconds(60)) }
+                response.beforeReply = { await held.wait() }
+            } else if request.path.hasSuffix("/chunk/1") || request.path.hasSuffix("/chunk/2") {
+                response.beforeReply = { await queued.wait() }
             }
             return response
         }
         let transfer = transfer(directTime: .seconds(3))
+        let clock = MeetingDirectClock()
+        transfer.directNow = { clock.now }
         transfer.passStarted()
         let uploader = MeetingUploader(client: server.client, audioURL: audio, transfer: transfer)
-        let began = ContinuousClock.now
-        await uploader.upload(create)
+        uploader.waitForDirectTimeout = { _ in try await clock.waitForExpiry() }
+        let pass = Task { await uploader.upload(create) }
+        defer { pass.cancel() }
+        try #require(await eventually { sent(server)[1] != nil })
+        #expect(sent(server) == [0: ["abcd"], 1: ["efgh"]])
+        // Expire the direct budget while the second chunk's answer is still held.
+        clock.expire()
+        // The system must own both remaining chunks before the app's stalled request is answered.
+        try #require(await eventually { transfer.waitingChunks == [1, 2] })
+        await queued.release()
+        try #require(await eventually { uploader.state == .done("m-example") })
+        await pass.value
 
         #expect(uploader.state == .done("m-example"))
-        #expect(ContinuousClock.now - began < .seconds(30))
         #expect(sent(server) == [0: ["abcd"], 1: ["efgh", "efgh"], 2: ["ij"]])
     }
 
@@ -119,9 +135,11 @@ struct MeetingTransferTests {
     @Test func theNextPassWaitsForChunksStillOnTheirWay() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let audio = try recording()
+        let held = MeetingReplyGate()
+        defer { Task { await held.release() } }
         let server = StubServer { request in
             var response = Self.answer(request)
-            if request.method == "PUT" { response.beforeReply = { try? await Task.sleep(for: .milliseconds(500)) } }
+            if request.method == "PUT" { response.beforeReply = { await held.wait() } }
             return response
         }
         let transfer = transfer()
@@ -129,14 +147,18 @@ struct MeetingTransferTests {
         let client = server.client
         let first = MeetingUploader(client: client, audioURL: audio, transfer: transfer)
         let pass = Task { await first.upload(create) }
-        let deadline = ContinuousClock.now + .seconds(3)
-        while sent(server).count < 3, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        defer { pass.cancel() }
+        try #require(await eventually { sent(server).count == 3 })
         pass.cancel()
         await pass.value
         #expect(first.state == .idle)
 
         let next = MeetingUploader(client: client, audioURL: audio, transfer: transfer)
-        await next.upload(create)
+        let resumed = Task { await next.upload(create) }
+        defer { resumed.cancel() }
+        try #require(await eventually { transfer.waitingChunks == [0, 1, 2] })
+        await held.release()
+        await resumed.value
         #expect(next.state == .done("m-example"))
         #expect(sent(server) == [0: ["abcd"], 1: ["efgh"], 2: ["ij"]])
     }
@@ -145,19 +167,21 @@ struct MeetingTransferTests {
     @Test func comingBackOnScreenSendsDeferredChunksNow() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let audio = try recording()
+        let held = MeetingReplyGate()
+        defer { Task { await held.release() } }
         let server = StubServer { request in
             var response = Self.answer(request)
             // The deferred one never gets through.
             if request.path.hasSuffix("/chunk/2"), Self.hung.withLock({ $0.insert(request.url.host() ?? "").inserted }) {
-                response.beforeReply = { try? await Task.sleep(for: .seconds(30)) }
+                response.beforeReply = { await held.wait() }
             }
             return response
         }
         let transfer = transfer()
         let uploader = MeetingUploader(client: server.client, audioURL: audio, transfer: transfer)
         let pass = Task { await uploader.upload(create) }
-        let deadline = ContinuousClock.now + .seconds(3)
-        while sent(server)[2] == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        defer { pass.cancel() }
+        try #require(await eventually { sent(server)[2] != nil })
         transfer.active = true
         await transfer.reconcile(with: server.client)
         await pass.value
@@ -170,23 +194,23 @@ struct MeetingTransferTests {
     @Test func anotherPairingStopsWhatWasOnItsWay() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let audio = try recording()
+        let held = MeetingReplyGate()
+        defer { Task { await held.release() } }
         let server = StubServer { request in
             var response = Self.answer(request)
-            if request.method == "PUT" { response.beforeReply = { try? await Task.sleep(for: .seconds(30)) } }
+            if request.method == "PUT" { response.beforeReply = { await held.wait() } }
             return response
         }
         let transfer = transfer()
         let uploader = MeetingUploader(client: server.client, audioURL: audio, transfer: transfer)
         let pass = Task { await uploader.upload(create) }
-        let deadline = ContinuousClock.now + .seconds(3)
-        while sent(server).count < 3, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        defer { pass.cancel() }
+        try #require(await eventually { sent(server).count == 3 })
         pass.cancel()
         await pass.value
         transfer.active = true
         await transfer.reconcile(with: StubServer { Self.answer($0) }.client)
-        let emptied = ContinuousClock.now + .seconds(3)
-        while !chunkFiles().isEmpty, ContinuousClock.now < emptied { try await Task.sleep(for: .milliseconds(5)) }
-        #expect(chunkFiles().isEmpty)
+        #expect(await eventually { chunkFiles().isEmpty })
         #expect(server.requests.filter { $0.method == "PUT" }.count == 3)
     }
 
@@ -197,4 +221,38 @@ struct MeetingTransferTests {
 
     /// Hosts whose one misbehaving answer was given.
     nonisolated private static let hung = Mutex<Set<String>>([])
+}
+
+/// This holds an answer until the test has cancelled, reconciled, or attached to the existing tasks.
+private actor MeetingReplyGate {
+    private var released = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if released { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func release() {
+        released = true
+        for waiter in waiters { waiter.resume() }
+        waiters.removeAll()
+    }
+}
+
+/// The three-second budget expires only when the test advances it.
+private final class MeetingDirectClock: Sendable {
+    private let start = ContinuousClock.now
+    private let expired = Mutex(false)
+
+    var now: ContinuousClock.Instant {
+        expired.withLock { $0 ? start + .seconds(3) : start }
+    }
+
+    func expire() { expired.withLock { $0 = true } }
+
+    func waitForExpiry() async throws {
+        while !expired.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(5)) }
+        try Task.checkCancellation()
+    }
 }

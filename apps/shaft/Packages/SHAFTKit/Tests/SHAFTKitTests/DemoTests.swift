@@ -1,15 +1,16 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import SHAFTKit
 
 @MainActor
 struct DemoTests {
-    private func session() throws -> (SHAFTSession, URL) {
+    private func session(replyNow: @escaping @Sendable () -> Date = { Date() }) throws -> (SHAFTSession, URL) {
         let root = FileManager.default.temporaryDirectory.appending(path: "shaft-demo-test-\(UUID().uuidString)")
         let session = SHAFTSession(pairing: PairingStore(store: MemoryCredentialStore()),
                                    outbox: try Outbox(directory: root.appending(path: "outbox")),
                                    drafts: DraftStore(directory: root.appending(path: "drafts")))
-        session.startDemo()
+        session.startDemo(replyNow: replyNow)
         return (session, root)
     }
 
@@ -242,7 +243,8 @@ struct DemoTests {
     }
 
     @Test func DemoEveryCannedJSONBodyDecodes() async throws {
-        let (session, root) = try session()
+        let clock = DemoReplyClock()
+        let (session, root) = try session(replyNow: { clock.now })
         defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
         let client = try #require(session.store?.client)
         func decode<T: Decodable>(_ type: T.Type, _ path: String, method: String = "GET",
@@ -301,6 +303,7 @@ struct DemoTests {
         #expect(sent.said == "sent")
         // Decode every event body supplied by the stream using the actual SSE client.
         var kinds: [ChatStreamEvent.Kind] = []
+        clock.advance()
         for try await event in client.replyStream("tundra", cid: sent.chat) { kinds.append(event.type) }
         #expect(kinds == [.status, .draft, .stepEnd, .answer, .end])
         let answer = try await client.answer("wisp", ChoiceAnswerRequest(cid: "wisp-chat", file: "demo-question.md", picked: [0], other: nil))
@@ -340,39 +343,30 @@ struct DemoTests {
         #expect(try await feed(client, "wisp", cid: "wisp-chat").content?.cards == [reopened])
     }
 
-    /// The demo answers a moment after the send, by the clock. In a full run on a busy Mac the next read could come later
-    /// than that, and the test failed with nothing broken (2026-12-18): a try that slow says nothing, so it is made again.
     @Test func DemoSendAppendsOperatorThenCannedReplyAndDeduplicates() async throws {
-        for _ in 0..<20 {
-            let (session, root) = try session()
-            defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
-            let client = try #require(session.store?.client)
-            let message = OutgoingMessage(text: "A message with a line break\nand a second line.", cid: "tundra-chat")
-            let started = ContinuousClock.now
-            let sent = try await client.send("tundra", message)
-            #expect(try await client.send("tundra", message) == sent)
-            let running = try await feed(client, "tundra")
-            if ContinuousClock.now - started > .seconds(1) { continue }
-            #expect(running.reply != nil)
-            #expect(running.content?.items.count == 5)
-            guard case .user(let user) = running.content?.items.last else { Issue.record("Missing operator message"); return }
-            #expect(user.text == message.text)
-            #expect(user.mid == message.mid)
-            var done = running
-            while done.reply != nil, ContinuousClock.now - started < .seconds(30) {
-                try await Task.sleep(for: .milliseconds(100))
-                done = try await feed(client, "tundra")
-            }
-            #expect(done.reply == nil)
-            #expect(done.content?.items.count == 6)
-            #expect(WatchTurn.lastWritten(in: done) == DemoData.reply)
-            return
-        }
-        Issue.record("Every try took longer than the demo's answer")
+        let clock = DemoReplyClock()
+        let (session, root) = try session(replyNow: { clock.now })
+        defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
+        let client = try #require(session.store?.client)
+        let message = OutgoingMessage(text: "A message with a line break\nand a second line.", cid: "tundra-chat")
+        let sent = try await client.send("tundra", message)
+        #expect(try await client.send("tundra", message) == sent)
+        let running = try await feed(client, "tundra")
+        #expect(running.reply != nil)
+        #expect(running.content?.items.count == 5)
+        guard case .user(let user) = running.content?.items.last else { Issue.record("Missing operator message"); return }
+        #expect(user.text == message.text)
+        #expect(user.mid == message.mid)
+        clock.advance()
+        let done = try await feed(client, "tundra")
+        #expect(done.reply == nil)
+        #expect(done.content?.items.count == 6)
+        #expect(WatchTurn.lastWritten(in: done) == DemoData.reply)
     }
 
     @Test func DemoSendFromTheDefaultConversationKeepsItsFeedShape() async throws {
-        let (session, root) = try session()
+        let clock = DemoReplyClock()
+        let (session, root) = try session(replyNow: { clock.now })
         defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
         let client = try #require(session.store?.client)
         let sent = try await client.send("tundra", OutgoingMessage(text: "Hello from Main", cid: "from"))
@@ -382,6 +376,7 @@ struct DemoTests {
         }
         #expect(running.content?.chat == nil)
         #expect(running.reply != nil)
+        clock.advance()
         for try await _ in client.replyStream("tundra", cid: "from") {}
         guard case .value(let done, _) = try await client.feed("tundra", ref: .from) else {
             Issue.record("Missing finished From feed"); return
@@ -524,6 +519,14 @@ struct DemoTests {
         #expect(!FileManager.default.fileExists(atPath: directory.path))
     }
 
+}
+
+/// The reply stays running until the test has inspected it, even when requests take a long time.
+private final class DemoReplyClock: Sendable {
+    private let time = Mutex(Date())
+    var now: Date { time.withLock { $0 } }
+
+    func advance() { time.withLock { $0 = $0.addingTimeInterval(1.65) } }
 }
 
 /// Hold a real client send before its upload starts, so leaving during that suspension is deterministic.

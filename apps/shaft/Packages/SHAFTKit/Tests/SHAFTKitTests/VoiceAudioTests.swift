@@ -32,22 +32,12 @@ private final class SampleTap: @unchecked Sendable {
 }
 
 private enum SpeechEvent: Equatable, Sendable {
-    case start(Int), finish(Int)
+    case start(Int), finish(Int), played(Int, AVAudioFrameCount)
 }
 
 private func rms(_ samples: ArraySlice<Float>) -> Float {
     guard !samples.isEmpty else { return 0 }
     return (samples.reduce(0) { $0 + $1 * $1 } / Float(samples.count)).squareRoot()
-}
-
-/// Wait until `condition` holds, up to `timeout` seconds; returns whether it did.
-private func waitUntil(_ timeout: TimeInterval, _ condition: () -> Bool) async -> Bool {
-    let deadline = VoiceClock.now() + timeout
-    while VoiceClock.now() < deadline {
-        if condition() { return true }
-        try? await Task.sleep(for: .milliseconds(20))
-    }
-    return condition()
 }
 
 /// English test speech in a temporary AIFF, made with `say` (written to the file, never played).
@@ -119,20 +109,33 @@ final class VoiceAudioTests: XCTestCase {
         let output = EngineSpeechOutput(graph: graph)
         XCTAssertNil(output.useVoice(identifier: nil, name: nil, language: .en))
         let events = Recorder<SpeechEvent>()
+        output.onPlayedFrames = { events.add(.played($0, $1)) }
         let sentences = ["The first sentence is here.", "Then a second one.", "And a third to close."]
         for (offset, sentence) in sentences.enumerated() {
             output.speak(id: offset + 1, text: sentence, onStart: { events.add(.start($0)) },
                          onFinish: { events.add(.finish($0)) })
         }
-        let done = await waitUntil(30) { events.values.contains(.finish(3)) }
+        let done = await eventually { events.values.contains(.finish(3)) }
         XCTAssertTrue(done, "speech never finished: \(events.values)")
-        XCTAssertEqual(events.values, [.start(1), .finish(1), .start(2), .finish(2), .start(3), .finish(3)])
-        // Each finish comes after the utterance has played, not merely rendered: a spoken sentence lasts > 0.5 s.
-        let timed = events.timed
+        let recorded = events.values
+        XCTAssertEqual(recorded.filter {
+            if case .played = $0 { return false }
+            return true
+        }, [.start(1), .finish(1), .start(2), .finish(2), .start(3), .finish(3)])
+        // Callback delivery can be delayed. Count the audio whose playback finished between each start and finish.
         for id in 1...3 {
-            let start = try XCTUnwrap(timed.first { $0.value == .start(id) }?.at)
-            let finish = try XCTUnwrap(timed.first { $0.value == .finish(id) }?.at)
-            XCTAssertGreaterThan(finish - start, 0.5, "utterance \(id) finished \(finish - start) s after it started")
+            let start = try XCTUnwrap(recorded.firstIndex(of: .start(id)))
+            let finish = try XCTUnwrap(recorded.firstIndex(of: .finish(id)))
+            guard finish > start else {
+                XCTFail("utterance \(id) finished before it started")
+                continue
+            }
+            let frames = recorded[start..<finish].reduce(0) { count, event in
+                if case .played(let playedID, let frames) = event, playedID == id { return count + Int(frames) }
+                return count
+            }
+            XCTAssertGreaterThan(Double(frames) / VoiceAudioGraph.playerFormat.sampleRate, 0.5,
+                                 "utterance \(id) finished after only \(frames) frames played")
         }
         // The speech went through the graph's speech player (where echo cancellation hears it).
         XCTAssertGreaterThan(rms(tap.slice(from: 0)[...]), 0.001)
@@ -155,17 +158,17 @@ final class VoiceAudioTests: XCTestCase {
         try await Task.sleep(for: .seconds(3))
         XCTAssertEqual(events.values, [], "nothing starts while held")
         output.hold(false)
-        let first = await waitUntil(20) { events.values == [.start(1), .finish(1)] }
+        let first = await eventually { events.values == [.start(1), .finish(1)] }
         XCTAssertTrue(first, "\(events.values)")
 
         speak(2)
-        let playing = await waitUntil(20) { events.values.contains(.start(2)) }
+        let playing = await eventually { events.values.contains(.start(2)) }
         XCTAssertTrue(playing)
         output.hold(true)
         graph.interruptionBegan()
         output.hold(false)
         graph.interruptionEnded(shouldResume: true)
-        let second = await waitUntil(20) { events.values.last == .finish(2) }
+        let second = await eventually { events.values.last == .finish(2) }
         XCTAssertTrue(second, "\(events.values)")
     }
 
@@ -179,11 +182,11 @@ final class VoiceAudioTests: XCTestCase {
         for id in 1...3 {
             output.speak(id: id, text: long, onStart: { events.add(.start($0)) }, onFinish: { events.add(.finish($0)) })
         }
-        let started = await waitUntil(20) { events.values.contains(.start(1)) }
+        let started = await eventually { events.values.contains(.start(1)) }
         XCTAssertTrue(started)
         try await Task.sleep(for: .milliseconds(300))
         output.stopAll()
-        let finished = await waitUntil(2) { events.values.contains(.finish(3)) }
+        let finished = await eventually { events.values.contains(.finish(3)) }
         XCTAssertTrue(finished, "stopAll left utterances unfinished: \(events.values)")
         XCTAssertEqual(events.values, [.start(1), .finish(1), .finish(2), .finish(3)])
         // Nothing of the dropped utterances comes later.
@@ -192,7 +195,7 @@ final class VoiceAudioTests: XCTestCase {
         // The output still speaks after a stop.
         output.speak(id: 4, text: "Still here.", onStart: { events.add(.start($0)) },
                      onFinish: { events.add(.finish($0)) })
-        let again = await waitUntil(20) { events.values.contains(.finish(4)) }
+        let again = await eventually { events.values.contains(.finish(4)) }
         XCTAssertTrue(again, "no speech after stopAll: \(events.values)")
         XCTAssertEqual(Array(events.values.suffix(2)), [.start(4), .finish(4)])
     }
@@ -205,7 +208,7 @@ final class VoiceAudioTests: XCTestCase {
         let events = Recorder<SpeechEvent>()
         output.speak(id: 1, text: "", onStart: { events.add(.start($0)) }, onFinish: { events.add(.finish($0)) })
         output.speak(id: 2, text: "Done.", onStart: { events.add(.start($0)) }, onFinish: { events.add(.finish($0)) })
-        let done = await waitUntil(20) { events.values.contains(.finish(2)) }
+        let done = await eventually { events.values.contains(.finish(2)) }
         XCTAssertTrue(done, "an empty utterance stalled the queue: \(events.values)")
         XCTAssertEqual(events.values, [.start(1), .finish(1), .start(2), .finish(2)])
     }
@@ -279,12 +282,12 @@ final class VoiceAudioTests: XCTestCase {
         let events = Recorder<SpeechEvent>()
         output.speak(id: 1, text: "Before the stop.", onStart: { events.add(.start($0)) },
                      onFinish: { events.add(.finish($0)) })
-        _ = await waitUntil(20) { events.values.contains(.start(1)) }
+        _ = await eventually { events.values.contains(.start(1)) }
         graph.stop()
         output.stopAll()
         output.speak(id: 2, text: "After the restart.", onStart: { events.add(.start($0)) },
                      onFinish: { events.add(.finish($0)) })
-        let done = await waitUntil(20) { events.values.contains(.finish(2)) }
+        let done = await eventually { events.values.contains(.finish(2)) }
         XCTAssertTrue(done, "no speech after the graph restarted: \(events.values)")
         XCTAssertEqual(events.values, [.start(1), .finish(1), .start(2), .finish(2)])
         graph.stop()
@@ -388,8 +391,8 @@ final class VoiceAudioTests: XCTestCase {
         let source = FileTranscriber([(audio, at: offset)])
         let results = Recorder<TranscriptEvent>()
         try await source.start(language: .en) { results.add($0) }
-        let finalText: () -> String = { results.values.filter(\.isFinal).map(\.text).joined().lowercased() }
-        let heard = await waitUntil(length + 15) { finalText().contains("tomorrow") && finalText().contains("milan") }
+        let finalText: @Sendable () -> String = { results.values.filter(\.isFinal).map(\.text).joined().lowercased() }
+        let heard = await eventually { finalText().contains("tomorrow") && finalText().contains("milan") }
         await source.stop()
         let events = results.values
         XCTAssertTrue(heard, "final text: \(finalText()); all: \(events)")
@@ -428,7 +431,7 @@ final class VoiceAudioTests: XCTestCase {
         let results = Recorder<TranscriptEvent>()
         try await source.start(language: .en) { results.add($0) }
         let zero = try XCTUnwrap(source.timelineStart)
-        let heardBoth = await waitUntil(later + 12) {
+        let heardBoth = await eventually {
             let text = results.values.map(\.text).joined().lowercased()
             return text.contains("garden") && text.contains("moment")
         }
@@ -487,7 +490,7 @@ final class VoiceAudioTests: XCTestCase {
         let results = Recorder<TranscriptEvent>()
         try await source.start(language: .en) { results.add($0) }
         let zero = try XCTUnwrap(source.timelineStart)
-        let done = await waitUntil(ends[1] + 10) {
+        let done = await eventually {
             results.values.filter(\.isFinal).map(\.text).joined().lowercased().contains("door")
         }
         await source.stop()

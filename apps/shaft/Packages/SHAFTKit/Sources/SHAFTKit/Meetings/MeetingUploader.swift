@@ -21,6 +21,7 @@ public final class MeetingUploader {
     private let client: APIClient
     private let audioURL: URL
     private let transfer: MeetingTransfer?
+    @ObservationIgnored var waitForDirectTimeout: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     private static var activeRecordings: Set<URL> = []
 
     private struct UploadRecord: Codable {
@@ -202,7 +203,7 @@ public final class MeetingUploader {
         var expired = false
         let clock = limit.map { limit in
             Task {
-                try await Task.sleep(for: limit)
+                try await waitForDirectTimeout(limit)
                 expired = true
                 request.cancel()
             }

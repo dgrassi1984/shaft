@@ -18,24 +18,21 @@ struct CommentOutboxTests {
         #expect(outbox.items.first?.state == .sending)
 
         gate.continuation.finish()
-        await waitUntil { outbox.items.isEmpty }
-        #expect(outbox.items.isEmpty)
+        #expect(await eventually { outbox.items.isEmpty })
     }
 
     @Test func successRemovesItem() async {
         let outbox = CommentOutbox()
         outbox.submit(item) { (true, nil) }
 
-        await waitUntil { outbox.items.isEmpty }
-        #expect(outbox.items.isEmpty)
+        #expect(await eventually { outbox.items.isEmpty })
     }
 
     @Test func failureKeepsMessageAndDraftText() async {
         let outbox = CommentOutbox()
         outbox.submit(item) { (false, "Server unavailable") }
 
-        await waitUntil { outbox.items.first?.state == .failed("Server unavailable") }
-        #expect(outbox.items.first?.state == .failed("Server unavailable"))
+        #expect(await eventually { outbox.items.first?.state == .failed("Server unavailable") })
         #expect(outbox.items.first?.text == item.text)
     }
 
@@ -47,12 +44,11 @@ struct CommentOutboxTests {
             return (attemptedPIDs.count == 2, nil)
         }
 
-        await waitUntil { outbox.items.first?.state == .failed("Not sent") }
-        #expect(outbox.items.first?.state == .failed("Not sent"))
+        #expect(await eventually { outbox.items.first?.state == .failed("Not sent") })
         outbox.retry(item.pid)
         #expect(outbox.items.first?.state == .sending)
 
-        await waitUntil { outbox.items.isEmpty }
+        #expect(await eventually { outbox.items.isEmpty })
         #expect(attemptedPIDs == [item.pid, item.pid])
         #expect(outbox.items.isEmpty)
     }
@@ -61,8 +57,7 @@ struct CommentOutboxTests {
         let outbox = CommentOutbox()
         outbox.submit(item) { (false, nil) }
 
-        await waitUntil { outbox.items.first?.state == .failed("Not sent") }
-        #expect(outbox.items.first?.state == .failed("Not sent"))
+        #expect(await eventually { outbox.items.first?.state == .failed("Not sent") })
         outbox.discard(item.pid)
         #expect(outbox.items.isEmpty)
     }
@@ -78,12 +73,5 @@ struct CommentOutboxTests {
         #expect(ArtifactsStore(client: server.client, instance: "wisp-outbox").outbox === artifacts.outbox)
         #expect(artifacts.outbox !== panel.outbox)
         #expect(DocumentsStore(client: server.client, instance: "other-outbox").outbox !== panel.outbox)
-    }
-
-    private func waitUntil(_ condition: () -> Bool) async {
-        let deadline = ContinuousClock.now + .seconds(2)
-        while !condition() && ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(5))
-        }
     }
 }
