@@ -1106,10 +1106,12 @@ private struct GoogleAccountAccess: View {
             footer("Revoking Google Chat deletes its downloaded copies.")
             #if os(macOS)
             chatDrafts
+            if canSignChat { chatSignature }
             #endif
         }
         #if os(iOS)
         VStack(alignment: .leading, spacing: Design.Space.s4) { chatDrafts }
+        if canSignChat { VStack(alignment: .leading, spacing: Design.Space.s4) { chatSignature } }
         #endif
         VStack(alignment: .leading, spacing: Design.Space.s4) {
             Toggle(isOn: Binding(
@@ -1127,6 +1129,21 @@ private struct GoogleAccountAccess: View {
             set: { setGrants(AccessChanges.chatDrafts(alias: alias, on: $0, current: access)) }
         )) { Label("Chat drafts you send", systemImage: "paperplane") }
         footer("It may write Chat messages for you. Each is sent as you only when you press Send as me on its card or ask it to send it.")
+    }
+
+    /// Only with drafts on, and from a server that knows the option.
+    private var canSignChat: Bool {
+        access.chat.contains { $0.account == alias && $0.send == true && $0.signed != nil }
+    }
+
+    @ViewBuilder
+    private var chatSignature: some View {
+        Toggle(isOn: Binding(
+            get: { AccessChanges.chatSignedOn(alias: alias, current: access) },
+            set: { setGrants(AccessChanges.chatSigned(alias: alias, on: $0, current: access)) }
+        )) { Label("Say who sent it", systemImage: "signature") }
+        let name = instance.prefix(1).uppercased() + String(instance.dropFirst())
+        footer("Each message it sends opens with [Sent by \(name)], so people know it came from the instance.")
     }
 
     @ViewBuilder

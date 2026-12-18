@@ -38,7 +38,8 @@ def access(name: str) -> dict:
                           "write": bool(g.get("write"))} for g in a["calendar"]],
             "drive": [{"account": g["account"], "reach": g["reach"]} for g in a["gdrive"]],
             # send: drafts it may write for the operator to send as himself, on his request (outbox.py)
-            "chat": [{"account": g["account"], "send": bool(g.get("send"))} for g in a["gchat"]],
+            "chat": [{"account": g["account"], "send": bool(g.get("send")), "signed": bool(g.get("signed"))}
+                     for g in a["gchat"]],
             **({"meetings": filed} if filed else {}),
             "meetings_unfiled": {"account": None} in a["meetings"],
             "claude_notes": a["claude_notes"], "reminders": a["reminders"], "event_threads": a["event_threads"],

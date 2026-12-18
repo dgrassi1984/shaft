@@ -119,6 +119,7 @@ struct SetupAPITests {
         _ = try await server.client.grantAccess("wisp", .folderRevoke("/Users/ada/Notes"))
         _ = try await server.client.grantAccess("wisp", .browser)
         #expect(read.instance == "wisp")
+        #expect(read.chat.first?.signed == false)
         let requests = server.requests
         #expect(requests.map { "\($0.method) \($0.path)" } == ["GET /app/v1/access/wisp", "POST /app/v1/access/wisp",
                                                               "POST /app/v1/access/wisp", "POST /app/v1/access/wisp"])
@@ -263,7 +264,8 @@ struct SetupAPITests {
                       .mail(alias: "work", label: "Receipts", action: "revoke"),
                       .calendarWriteRevoked(alias: "work", id: "me@example.com"),
                       .calendar(alias: "work", id: "me@example.com", writable: false, action: "revoke"),
-                      .chat(alias: "work", action: "revoke")] {
+                      .chat(alias: "work", action: "revoke"),
+                      .chatSigned(alias: "work"), .chatSigned(alias: "work", action: "revoke")] {
             _ = try await server.client.grantAccess("ledger", grant)
         }
         let requests = server.requests
@@ -285,6 +287,8 @@ struct SetupAPITests {
             ["grant": "calendar", "action": "revoke", "alias": "work", "what": "me@example.com", "writable": true],
             ["grant": "calendar", "action": "revoke", "alias": "work", "what": "me@example.com"],
             ["grant": "chat", "action": "revoke", "alias": "work"],
+            ["grant": "chat", "action": "grant", "alias": "work", "signed": true],
+            ["grant": "chat", "action": "revoke", "alias": "work", "signed": true],
         ]
         #expect(bodies == expected.map { NSDictionary(dictionary: $0) })
         #expect(requests.dropFirst(2).allSatisfy { $0.path == "/app/v1/access/ledger" && $0.method == "POST" })

@@ -118,6 +118,12 @@ def update(name: str, draft_id: str, **fields) -> dict:
     raise Refused(f"no draft {draft_id!r}")
 
 
+def signed_text(name: str, text: str) -> str:
+    """The message with the instance's signature at the start."""
+    tag = f"[Sent by {name[:1].upper()}{name[1:]}]"
+    return text if text.startswith(tag) else f"{tag}\n{text}"
+
+
 def card_text(draft: dict) -> str:
     """What the operator's card says: where it goes and the whole text, quoted."""
     quoted = "\n".join("> " + line if line else ">" for line in draft["text"].splitlines())
@@ -163,9 +169,11 @@ def send_gchat(name: str, draft: dict, acct, how: str) -> dict:
         current = next((d for d in drafts if d["id"] == draft["id"]), None)
         if not current or current["state"] != "pending":
             raise Refused(f"this draft was {current['state'] if current else 'removed'} already")
-        if not any(g["account"] == current["account"] and g.get("send") for g in core.gchat_grants(name)):
+        grant = next((g for g in core.gchat_grants(name) if g["account"] == current["account"]), {})
+        if not grant.get("send"):
             raise Refused(f"Google Chat drafts on {current['account']} are no longer granted")
-        posted = gchat.send(acct, current["space"], current["text"], request_id=f"shaft-{current['id']}")
+        text = signed_text(name, current["text"]) if grant.get("signed") else current["text"]
+        posted = gchat.send(acct, current["space"], text, request_id=f"shaft-{current['id']}")
         current.update(state="sent", sent=datetime.now().isoformat(timespec="seconds"), how=how,
                        message=str(posted.get("name") or ""))
         _save(name, drafts)

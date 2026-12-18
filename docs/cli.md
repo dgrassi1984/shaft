@@ -240,6 +240,8 @@ shaft gchat <name> grant <alias>
 shaft gchat <name> revoke <alias>
 shaft gchat <name> grant-send <alias>
 shaft gchat <name> revoke-send <alias>
+shaft gchat <name> sign <alias>
+shaft gchat <name> unsign <alias>
 shaft gchat <name> off
 shaft gchat [name]
 shaft messenger <name> grant signal|whatsapp <conversation>|--all
@@ -284,8 +286,10 @@ deletes its local `gdrive/<alias>/` copies. `off` revokes all Drive grants and d
 Google Chat grants cover every conversation on the account, read-only. Grant checks Chat access before saving.
 Revoking an account deletes its local `gchat/<alias>/` downloads; `off` revokes all Chat grants and deletes `gchat/`.
 `grant-send` adds drafts the operator sends (gchat_draft, gchat_send; it needs `chat.messages.create`) and grants
-reading too; `revoke-send` takes drafts away and keeps reading.
-Both take effect on the next Chat call and report deletion failures. Memories remain.
+reading too; `revoke-send` takes drafts away and keeps reading. `sign` enables a signature on messages sent
+from that account (requires a send grant); `unsign` turns it off. The signature is off by default and survives
+changes to the send grant. Grant changes take effect on the next Chat call. Revocations report deletion failures.
+Memories remain.
 See [operator Google Chat access](integrations.md#the-operators-google-chat-shaft-gchat) for setup, tools, watch, and risks.
 
 Signal and WhatsApp grants name one conversation, by its handle or exact name, or with `--all` every conversation of the

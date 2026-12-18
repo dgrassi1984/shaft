@@ -306,7 +306,7 @@ def get_message(acct: google.Account, space_id: str, message_id: str, as_of: dat
     return msg
 
 
-SEND_MAX = 4_000   # what one draft may hold: Chat's own limit is 32,000 bytes; a draft is a message, not a document
+SEND_MAX = 32_000   # Chat's limit in bytes; outbox.TEXT_MAX limits the draft before signing
 
 
 def send(acct: google.Account, space_id: str, text: str, request_id: str) -> dict:
@@ -314,8 +314,8 @@ def send(acct: google.Account, space_id: str, text: str, request_id: str) -> dic
     the same draft return the message already sent instead of a second one (Chat's requestId).
     Google's HTTP errors propagate as ApiError with the original detail."""
     text = text.strip()
-    if not text or len(text) > SEND_MAX:
-        raise ValueError(f'a Chat message is 1 to {SEND_MAX:,} characters')
+    if not text or len(text.encode("utf-8")) > SEND_MAX:
+        raise ValueError(f'a Chat message is 1 to {SEND_MAX:,} bytes')
     if not re.fullmatch(r'[A-Za-z0-9-]{1,64}', request_id):
         raise ValueError('bad request id')
     return acct.post(f'{API}/spaces/{_id(space_id)}/messages', {'text': text}, requestId=request_id)
