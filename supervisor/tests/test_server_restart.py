@@ -93,7 +93,7 @@ class ServerRestartTest(AppTest):
         self.assertEqual(self.touched, [])
 
     def test_a_message_that_came_while_the_web_answered_stops_it_before_the_api(self):
-        """The barrier holds new conversations only: a message in an open one registers its reply in between."""
+        """A terminal reply can register while the restart barrier is held."""
         with mock.patch.object(runner, "replying", side_effect=[[], ["api-1"]]), \
                 mock.patch.object(core, "instance_names", return_value=["wisp"]):
             code, said = self.cli()

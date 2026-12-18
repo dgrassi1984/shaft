@@ -673,8 +673,8 @@ def instance_action(ui, key: str, snap: dict) -> bool:
         ask(ui, f"{verb} {name}?" + (" (a running cycle is asked to stop at its next turn)" if verb == "pause" else ""),
             lambda: run_now([verb, name]))
     elif key == "s":
-        if state != "idle":
-            ui.say(f"{name} is {state} — a sleep starts only when it is idle")
+        if state not in actions.RUNNABLE_STATES:
+            ui.say(f"{name} is {state} — a sleep starts only when it is idle or in conversation")
         else:
             ask(ui, actions.SLEEP_QUESTION.format(name=name), lambda: run_detached(["sleep", name]))
     elif key == "u":

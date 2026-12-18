@@ -182,7 +182,7 @@ class TopKeysTest(unittest.TestCase):
     def test_keys(self):
         self.assertEqual(top.keys("\x1b[Aj\r\x1b\x1b[6~q\x1b[1;5A"), ["up", "j", "enter", "esc", "pgdn", "q"])
 
-    def test_c_asks_then_starts_a_cycle_only_for_an_idle_instance(self):
+    def test_c_asks_then_starts_a_cycle_when_idle_or_in_conversation(self):
         ui, snap, started = top.UI(), _snap(), []
 
         def start(name):
@@ -197,9 +197,14 @@ class TopKeysTest(unittest.TestCase):
         self.assertEqual((ui.confirm, started), ("", ["shaft"]))
         self.assertIn("only when it is idle", ui.flash)
         ui.inst = 0
+        snap["instances"][0]["state"] = "in conversation"
+        top.handle(ui, "c", snap, 10, start)
+        self.assertEqual(ui.confirm, "shaft")
+        top.handle(ui, "y", snap, 10, start)
+        self.assertEqual(started, ["shaft", "shaft"])
         top.handle(ui, "c", snap, 10, start)
         self.assertFalse(top.handle(ui, "q", snap, 10, start))     # q answers "no" here, it does not quit
-        self.assertEqual(started, ["shaft"])
+        self.assertEqual(started, ["shaft", "shaft"])
 
     def test_a_refused_start_is_shown_not_raised(self):
         ui = top.UI()

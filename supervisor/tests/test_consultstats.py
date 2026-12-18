@@ -222,9 +222,24 @@ class ConsultStatsTest(unittest.TestCase):
         self.write_episodes([ep])
         self.assertEqual(metrics.consulted_vendors("x", ep), {"deepseek"})
         self.assertEqual(consultstats.vendor(judge.JUDGE2_MODEL), "deepseek")   # today's second judge
-        source = Path(metrics.__file__).read_text()
-        self.assertIn('vendor(judge.JUDGE2_MODEL) in c["consulted"]', source)   # the gate sits where the second
-        self.assertIn("consulted=consulted_vendors(name, ep)", source)          # judge is queued, on what was read
+        free = episode("2026-10-25T11:00:00")                  # the same day, nobody consulted
+        for e in (ep, free):
+            e["intent"] = {"goal": "g", "success_criterion": "c"}
+        self.write_episodes([ep, free])
+        from supervisor.tests.test_judges_lend import VERDICT
+        for lend in (None, mock.Mock()):                      # read in one pass; frozen before the instance is lent
+            with self.subTest(lent=lend is not None), \
+                    mock.patch.object(judge, "available", return_value=True), \
+                    mock.patch.object(judge, "pick", return_value="fixture-judge"), \
+                    mock.patch.object(judge, "ask", side_effect=lambda *a, **k: dict(VERDICT)) as ask, \
+                    mock.patch.object(metrics, "judge_sampled", return_value="random"), \
+                    mock.patch.object(metrics, "second_sampled", return_value=True), \
+                    mock.patch.object(metrics, "stash_second") as second, \
+                    mock.patch.object(metrics, "log"):
+                metrics._judgments_path("x").unlink(missing_ok=True)      # as if neither pass had graded them
+                metrics.judge_pending("x", lend=lend)
+                self.assertEqual(ask.call_count, 2)           # the main judge grades both
+                self.assertEqual([c.args[1] for c in second.call_args_list], [free["ts"]])
 
     def test_review_line(self):
         self.assertEqual(consultstats.review_line("x"), "")

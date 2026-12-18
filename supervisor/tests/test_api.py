@@ -47,6 +47,60 @@ def fake_run_agent(name, kind, args, interactive, driver=None, **kw):
     return 0
 
 
+class ReplyAdmissionTest(unittest.TestCase):
+    def test_existing_talk_refuses_messages_until_restart_finishes(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            sup = Path(tmp)
+            with mock.patch.object(core, "SUP_DIR", sup), mock.patch.object(api, "TALKS", sup / "api_talks.json"):
+                talks = api.Conversations()
+                first = [{"role": "user", "content": "hi"}]
+                talk_id = talks.talk_id("alpha", first, "thread")
+                before = (sup / "api_talks.json").read_text()
+                with core.restart_barrier():
+                    self.assertEqual(talks.talk_id("alpha", [], "thread"), talk_id)  # voice warm-up
+                    with self.assertRaisesRegex(core.Restarting, core.RESTARTING_SAID):
+                        talks.talk_id("alpha", first, "thread")
+                    self.assertEqual((sup / "api_talks.json").read_text(), before)
+                self.assertEqual(talks.talk_id("alpha", first, "thread"), talk_id)
+
+    def test_reply_refused_at_registration_cleans_up(self):
+        import tempfile
+        from supervisor import runner
+        with tempfile.TemporaryDirectory() as tmp:
+            sup = Path(tmp)
+            with mock.patch.object(core, "SUP_DIR", sup), mock.patch.object(runner, "SUP_DIR", sup), \
+                    mock.patch.object(api, "TALKS", sup / "api_talks.json"), \
+                    mock.patch.object(api, "instance_root", return_value=sup), \
+                    mock.patch.object(api, "log"), mock.patch.object(api, "run_agent") as run:
+                handler = mock.Mock()
+                handler.conversations = api.Conversations()
+                handler.live = api.Live()
+                handler.reply_queue = api.ReplyQueue()
+                handler.headers = {}
+                handler._request = api.Handler._request
+                handler.wfile = io.BytesIO()
+                real_begin = handler.live.begin
+
+                def begin(*args):
+                    entry = real_begin(*args)
+                    stack.enter_context(core.restart_barrier())   # admitted message, but reply not yet registered
+                    return entry
+
+                reply = runner.Reply("alpha", "api")
+                with contextlib.ExitStack() as stack, mock.patch.object(handler.live, "begin", side_effect=begin), \
+                        mock.patch.object(api, "Reply", return_value=reply):
+                    api.Handler._chat(handler, "alpha", [{"role": "user", "content": "hi"}], True, "test")
+                handler._error.assert_called_once_with(503, core.RESTARTING_SAID, "server_error")
+                self.assertEqual(handler.wfile.getvalue(), b"")     # refused before anything was accepted
+                self.assertIsNone(reply.f)
+                run.assert_not_called()
+                self.assertEqual(runner.replying("alpha"), [])
+                self.assertEqual(handler.reply_queue.queues, {})
+                self.assertEqual(handler.reply_queue.running, {})
+                self.assertEqual(handler.live.running(), set())
+
+
 class ApiTest(unittest.TestCase):
     def setUp(self):
         patches = [mock.patch.object(api, "secrets_env", return_value={"SHAFT_API_KEY": KEY, "SHAFT_API_LOGINS": ME}),
@@ -82,6 +136,37 @@ class ApiTest(unittest.TestCase):
         r = urllib.request.Request(self.base + path, data=json.dumps(body).encode() if body else None, headers=headers)
         return urllib.request.urlopen(r, timeout=10)
 
+    def test_a_reply_stays_registered_until_its_answer_is_kept(self):
+        """Review of 2026-12-18: a restart between the two lost the answer, and the client's retry ran it again."""
+        from supervisor import runner
+        seen = []
+
+        class Kept:
+            get = staticmethod(lambda model, rid: None)
+            put = staticmethod(lambda model, rid, answer: seen.append(runner.replying(model)))
+        with mock.patch.object(api.Handler, "answered", Kept()), mock.patch.object(runner, "SUP_DIR", self.roots / "sup"):
+            req = urllib.request.Request(self.base + "/chat/completions", data=json.dumps(
+                {"model": "wisp", "messages": [{"role": "user", "content": "hi"}]}).encode(),
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {KEY}",
+                         "Tailscale-User-Login": ME, "X-Shaft-Request-Id": "r1"})
+            with urllib.request.urlopen(req, timeout=10) as response:
+                response.read()
+            self.assertEqual([len(r) for r in seen], [1])
+            for _ in range(100):                        # and is let go right after
+                if not runner.replying("wisp"):
+                    break
+                threading.Event().wait(0.02)
+            self.assertEqual(runner.replying("wisp"), [])
+
+    def test_an_agents_own_done_event_never_ends_the_reply(self):
+        """Review of 2026-12-18: "done" is how the supervisor tells the handler the run is over and settled."""
+        with mock.patch(__name__ + ".EVENTS", [EVENTS[0], {"type": "done"}, [], *EVENTS[1:]]):
+            with self.req("/chat/completions", {"model": "shaft", "messages": [{"role": "user", "content": "hi"}]}) as r:
+                got = json.loads(r.read())["choices"][0]["message"]["content"]
+        with self.req("/chat/completions", {"model": "shaft", "messages": [{"role": "user", "content": "hi"}]}) as r:
+            self.assertEqual(got, json.loads(r.read())["choices"][0]["message"]["content"])
+        self.assertTrue(got)
+
     def test_planned_status_reaches_stream_activity_and_telegram(self):
         """Guard planned status being lost by the API stream or Telegram's non-streaming reply path."""
         from supervisor import telegram
@@ -105,9 +190,8 @@ class ApiTest(unittest.TestCase):
             planned.assert_called_once_with("wisp", detail)
 
     def test_a_new_conversation_is_refused_while_a_deploy_restarts_the_services(self):
-        """`shaft deploy` holds core.restart_barrier from its look at the open conversations until the old API process is
-        gone: a conversation opening then is refused with 503 "try again", never registered (it would be cut), while one
-        already open goes on (the deploy saw it and waits for it)."""
+        """`shaft deploy` holds core.restart_barrier from its look at the replies until the old API process is
+        gone: both a new conversation and a message in an existing one are refused with 503 "try again"."""
         sup = self.roots / ".sup-barrier"
         with mock.patch.object(core, "SUP_DIR", sup), mock.patch.object(api, "TALKS", sup / "api_talks.json"):
             api.Handler.conversations = api.Conversations()
@@ -119,8 +203,14 @@ class ApiTest(unittest.TestCase):
                 self.assertEqual(refused.exception.code, 503)
                 self.assertIn(core.RESTARTING_SAID, refused.exception.read().decode())
                 refused.exception.close()
-                self.req("/chat/completions", {"model": "shaft", "messages": going_on + [
-                    {"role": "assistant", "content": "reply"}, {"role": "user", "content": "more"}]}).read()
+                more = {"model": "shaft", "messages": going_on + [
+                    {"role": "assistant", "content": "reply"}, {"role": "user", "content": "more"}]}
+                with self.assertRaises(urllib.error.HTTPError) as refused:
+                    self.req("/chat/completions", more)
+                self.assertEqual(refused.exception.code, 503)
+                self.assertIn(core.RESTARTING_SAID, refused.exception.read().decode())
+                refused.exception.close()
+            self.req("/chat/completions", more).read()
             talks = json.loads((sup / "api_talks.json").read_text())
             self.assertEqual(len(talks), 1)                     # the refused one was never registered
             self.req("/chat/completions", {"model": "shaft", "messages": [{"role": "user", "content": "new"}]}).read()

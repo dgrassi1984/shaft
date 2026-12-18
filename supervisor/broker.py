@@ -15,6 +15,7 @@ import fcntl
 import hashlib
 import http.client
 import ipaddress
+import itertools
 import json
 import re
 import secrets
@@ -58,6 +59,7 @@ OPERATOR_DAILY_LIMIT, _ = knob(
     "SHAFT_OPERATOR_PER_DAY", "0", whole, "messages per day one instance may send the operator (0: no limit)",
     group="Runs and conversations", services=("runs", "api"))
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
+_config_write_sequence = itertools.count(1)    # shared by all brokers in this process
 
 
 tailnet_grants = tailnet.parse   # SHAFT_TAILNET_GRANTS's parser (tailnet.py, which `shaft tailnet` edits)
@@ -3510,7 +3512,7 @@ class Broker:
             text = safe_read(self._root(), "config.env", "")
             old = config_line(text, key)
             safe_write(self._root(), "config.env", config_with(text, key, new))
-        self.config_writes.append({"key": key, "old": old, "new": new})
+            self.config_writes.append({"key": key, "old": old, "new": new, "sequence": next(_config_write_sequence)})
         was = repr(config_values(old)[key]) if old else "not set"
         return f"config.env: {key} is now {value!r} (was {was}); your own settings take effect from your next run"
 

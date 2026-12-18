@@ -17,6 +17,7 @@ import unittest
 import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import sys
@@ -381,6 +382,50 @@ class ReviewFixesTest(unittest.TestCase):
                                            defer_code=True))
         self.assertNotIn("set-by-a-reply", git(root, "show", "HEAD:config.env"))
         self.assertEqual((root / "memory/journal.md").read_text(), "rewritten by the other reply\n")
+
+    def test_the_last_to_settle_checks_the_journal_the_first_started_from(self):
+        """Review of 2026-12-18: a reply that joined after another had rewritten the journal took the rewritten one
+        as its start, and settling last found nothing wrong."""
+        from supervisor import gate, runner
+        case, held = self.case(), [SimpleNamespace(unsettled=False), SimpleNamespace(unsettled=False)]
+        root, journal = case.root, case.root / "memory/journal.md"
+        original = journal.read_text()
+        with case.settings(), mock.patch.object(gate, "run_tests", return_value=(True, "ok")):
+            first = runner._snapshot(root)
+            runner._unsettled_reply("kiln", held[0], first)
+            journal.write_text("rewritten by the first\n")
+            second = runner._snapshot(root)
+            runner._unsettled_reply("kiln", held[1], second)
+            for h, before in zip(held, (first, second)):
+                with runner.settling("kiln"):
+                    runner._settle_shared("kiln", h, runner.partial(runner._settle, "kiln", root, "api", before, []), [])
+        self.assertTrue(journal.read_text().startswith(original))
+        self.assertNotIn("kiln", runner._unsettled)
+        self.assertNotIn("kiln", runner._reply_group)
+
+    def test_a_last_reply_refused_at_launch_still_settles_what_was_left_to_it(self):
+        """Review of 2026-12-18: the first left its checks to the last, and the last never ran."""
+        from supervisor import runner
+        held = [SimpleNamespace(unsettled=False), SimpleNamespace(unsettled=False)]
+        with mock.patch.object(runner, "_settle", return_value=True) as settle:
+            for h in held:
+                runner._unsettled_reply("kiln", h, {"code": {}, "journal": "j", "core": "c"})
+            write = {"key": "K", "old": None, "new": "K=1"}
+            with runner.settling("kiln"):
+                runner._settle_shared("kiln", held[0], runner.partial(settle, "kiln", None, "api", {}, []), [write])
+            runner._leave_unsettled("kiln", None, held[1])
+            self.assertEqual([c.kwargs["defer_code"] for c in settle.call_args_list], [True, False])
+            self.assertEqual(settle.call_args.args[-1], [write])     # its config lines are checked too
+            # alone, and its driver failed after the agent ran: what it wrote and set is checked as well
+            start = {"code": {}, "journal": "j2", "core": "c"}
+            runner._unsettled_reply("kiln", held[0], start)
+            held[0].writes = lambda: [write]
+            runner._leave_unsettled("kiln", None, held[0])
+            self.assertEqual(settle.call_count, 3)
+            self.assertIs(settle.call_args.args[3], start)
+            self.assertEqual(settle.call_args.args[-1], [write])
+        self.assertNotIn("kiln", runner._unsettled)
+        self.assertNotIn("kiln", runner._deferred_config)
 
     def test_two_launches_never_share_a_second(self):
         from supervisor import runner

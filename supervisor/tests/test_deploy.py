@@ -130,6 +130,7 @@ class DeployTest(unittest.TestCase):
         self.sup = self.project / ".supervisor"
         self.svc = FakeServices()
         self.open: dict[str, dict] = {}
+        self.replies: dict[str, list] = {}
         self.updated: list[list[str]] = []
         self.update_answer = (0, "alpha: updated from template (abc1234)")
         self.behind = {"alpha": 2}
@@ -144,6 +145,9 @@ class DeployTest(unittest.TestCase):
                    mock.patch.object(deploy, "_record", self.svc.record),
                    mock.patch.object(deploy, "VERIFY_S", 2), mock.patch.object(deploy, "POLL_S", 0.01),
                    mock.patch.object(runner, "open_conversations", lambda n: self.open.get(n, {})),
+                   mock.patch.object(runner, "replying", lambda n: self.replies.get(n, [])),
+                   mock.patch.object(runner, "SUP_DIR", self.sup),
+                   mock.patch.object(runner, "API_TALKS", self.sup / "api_talks.json"),
                    mock.patch.object(autonomy, "_launchctl", self.svc.launchctl),
                    mock.patch.object(autonomy, "running", lambda n: n in self.svc.running),
                    mock.patch.object(autonomy, "launchd_pid", self.svc.pid),
@@ -232,22 +236,57 @@ class DeployTest(unittest.TestCase):
         self.assertEqual((code, rows[-1]["step"]), (1, "preflight"))
         self.assertIn("a detached HEAD, not main", rows[-1]["error"])
 
-    def test_deploy_never_kicks_api_with_an_open_conversation(self):
-        self.open = {"alpha": {"web-1": "api"}}
+    def test_deploy_waits_for_a_reply(self):
+        self.replies = {"alpha": ["api-1"]}
         code, rows = self.deploy("v1.1.0")
         self.assertEqual(code, 0, rows)
         self.assertEqual([r["step"] for r in rows], list(deploy.STEPS[:-1]))   # it ends at services: no verify yet
         services = rows[-1]
         self.assertTrue(services["ok"] and services["waiting"])
-        self.assertEqual(services["detail"], "waiting: alpha (1 open conversation)")
+        self.assertEqual(services["detail"], "waiting: alpha is replying")
         self.assertEqual(self.svc.kicked, [])
-        # The app's Retry once the conversation ended: only services and verify run.
-        self.open = {}
+        # The app's Retry once the reply ended: only services and verify run.
+        self.replies = {}
         code, rows = self.deploy("v1.1.0", "--services-only")
         self.assertEqual(code, 0, rows)
         self.assertEqual([r["step"] for r in rows], ["services", "verify"])
         self.assertEqual(sorted(self.svc.kicked), ["api", "web"])
         self.assertEqual(self.svc.restarts, 1)   # the scheduler is not asked again
+
+    def test_deploy_restarts_with_a_quiet_open_conversation(self):
+        self.sup.mkdir(exist_ok=True)
+        talks = {"key": {"model": "alpha", "talk_id": "api-1", "channel": "api", "written": False}}
+        (self.sup / "api_talks.json").write_text(json.dumps(talks))
+        self.svc.running.add("telegram")
+        code, rows = self.deploy("v1.1.0")
+        self.assertEqual(code, 0, rows)
+        self.assertEqual(rows[-1]["step"], "verify")
+        self.assertEqual(sorted(self.svc.kicked), ["api", "telegram", "web"])
+
+    def test_deploy_waits_for_an_api_run_lock(self):
+        with runner.run_lock("alpha", kind="api", wait=False):
+            code, rows = self.deploy("v1.1.0")
+        self.assertEqual(code, 0, rows)
+        self.assertEqual(rows[-1]["detail"], "waiting: alpha is replying")
+        self.assertEqual(self.svc.kicked, [])
+
+    def test_deploy_waits_for_open_telegram_only_when_due(self):
+        self.sup.mkdir(exist_ok=True)
+        talks = {"key": {"model": "alpha", "talk_id": "api-1", "channel": "telegram", "written": False}}
+        (self.sup / "api_talks.json").write_text(json.dumps(talks))
+        code, rows = self.deploy("v1.1.0")
+        self.assertEqual(code, 0, rows)
+        self.assertEqual(sorted(self.svc.kicked), ["api", "web"])
+        self.svc.running.add("telegram")
+        code, rows = self.deploy("v1.1.0", "--services-only")
+        self.assertEqual(code, 0, rows)
+        self.assertEqual(rows[-1]["detail"], "waiting: alpha (open Telegram conversation)")
+        talks["key"]["written"] = True
+        (self.sup / "api_talks.json").write_text(json.dumps(talks))
+        code, rows = self.deploy("v1.1.0", "--services-only")
+        self.assertEqual(code, 0, rows)
+        self.assertEqual(rows[-1]["step"], "verify")
+        self.assertEqual(sorted(self.svc.kicked), ["api", "telegram", "web"])
 
     def test_services_only_refuses_a_checkout_not_at_the_tag(self):
         code, rows = self.deploy("v1.1.0", "--services-only")
@@ -396,11 +435,11 @@ class DeployTest(unittest.TestCase):
         self.assertEqual((self.check()["incomplete"], self.check()["incomplete_step"]), (None, None))
 
     def test_check_names_services_left_waiting(self):
-        self.open = {"alpha": {"web-1": "api"}}
+        self.replies = {"alpha": ["api-1"]}
         self.assertEqual(self.deploy("v1.1.0")[0], 0)
         got = self.check()
         self.assertEqual((got["incomplete"], got["incomplete_step"]), ("v1.1.0", "services"))
-        self.open = {}
+        self.replies = {}
         self.assertEqual(self.deploy("v1.1.0", "--services-only")[0], 0)
         self.assertIsNone(self.check()["incomplete"])
 
@@ -411,16 +450,16 @@ class DeployTest(unittest.TestCase):
         self.assertIsNone(self.check()["incomplete"])
 
     def test_a_rerun_finishes_from_where_it_stopped_without_origin(self):
-        """Fix round 2: stopped at services (a conversation open), then origin became unreachable. Running the same
+        """Fix round 2: stopped at services (a reply running), then origin became unreachable. Running the same
         deploy again resumes at services: the fetches, merges, update and scheduler recorded done (and the checkout
         still at the tags) are not repeated, so it finishes."""
-        self.open = {"alpha": {"web-1": "api"}}
+        self.replies = {"alpha": ["api-1"]}
         self.assertEqual(self.deploy("v1.1.0")[0], 0)
         state = json.loads((self.sup / "deploy-state.json").read_text())
         self.assertEqual([k for k, v in state["steps"].items() if v == "ok"],
                          ["preflight", "fetch", "main", "template", "update", "scheduler"])
         git(self.project, "remote", "set-url", "origin", str(self.tmp / "gone.git"))
-        self.open = {}
+        self.replies = {}
         self.svc.drain = None                                  # the scheduler has not drained yet: not asked again
         code, rows = self.deploy("v1.1.0")
         self.assertEqual(code, 0, rows)
@@ -492,7 +531,7 @@ class DeployTest(unittest.TestCase):
         would restart (api, web; telegram is not loaded) runs on the checked-out code."""
         self.svc.stale.update(api=False, web=False)
         self.svc.down.add("web")
-        self.open = {"alpha": {"web-1": "api"}}
+        self.replies = {"alpha": ["api-1"]}
         self.deploy("v1.1.0")                                   # waits at services
         state = json.loads((self.sup / "deploy-state.json").read_text())
         state["steps"]["services"] = "ok"
@@ -510,7 +549,7 @@ class DeployTest(unittest.TestCase):
     def test_a_rerun_after_the_checkout_moved_runs_every_step(self):
         """deploy-state.json is not trusted blindly: once the checkout no longer shows what it records, every step runs
         again (here the fetch, which fails on the unreachable origin, instead of skipping to services)."""
-        self.open = {"alpha": {"web-1": "api"}}
+        self.replies = {"alpha": ["api-1"]}
         self.deploy("v1.1.0")
         git(self.project, "reset", "-q", "--hard", "v1.0.0")
         git(self.project, "remote", "set-url", "origin", str(self.tmp / "gone.git"))
@@ -524,7 +563,7 @@ class DeployTest(unittest.TestCase):
         return rows[0]
 
     def test_a_local_check_needs_no_origin(self):
-        self.open = {"alpha": {"web-1": "api"}}
+        self.replies = {"alpha": ["api-1"]}
         self.deploy("v1.1.0")
         git(self.project, "remote", "set-url", "origin", str(self.tmp / "gone.git"))
         self.assertEqual(self.check_local(), {"ok": True, "current": "v1.1.0", "latest": None, "template_tag": None,
@@ -532,8 +571,8 @@ class DeployTest(unittest.TestCase):
 
     # -- the restart barrier ----------------------------------------------------------------------------------------------
     def test_no_conversation_opens_between_the_look_and_the_restart(self):
-        """Fix round 1: from the look at the open conversations until the old process is gone, a new conversation is
-        refused ("restarting, try again"), so the kickstart can never cut one that opened in between."""
+        """From the reply check until the old process is gone, new conversations and API messages are refused
+        ("restarting, try again"), so kickstart cannot cut off a newly admitted API reply."""
         tried = []
 
         def open_one(name):
@@ -545,13 +584,13 @@ class DeployTest(unittest.TestCase):
 
         def looked(name):
             open_one(name)                # a conversation trying to open right after the look
-            return {}
+            return []
         real_kick = self.svc.launchctl
 
         def kick(*args):
             open_one("alpha")             # and right before the kickstart
             return real_kick(*args)
-        with mock.patch.object(runner, "open_conversations", looked), mock.patch.object(autonomy, "_launchctl", kick):
+        with mock.patch.object(runner, "replying", looked), mock.patch.object(autonomy, "_launchctl", kick):
             code, rows = self.deploy("v1.1.0")
         self.assertEqual(code, 0, rows)
         self.assertEqual(sorted(self.svc.kicked), ["api", "web"])
@@ -568,8 +607,8 @@ class DeployTest(unittest.TestCase):
             self.assertEqual(runner._held(self.sup / "conversations" / "alpha"), {})
             with runner.Presence("alpha", "talk-2"):     # after it: as before
                 self.assertIn("talk-2", runner._held(self.sup / "conversations" / "alpha"))
-            with core.restart_barrier(wait_s=1), runner.Reply("alpha", "web"):
-                pass                                     # a reply in an open conversation is not a new one
+            with core.restart_barrier(wait_s=1), runner.Reply("alpha", "talk"):
+                pass                                     # a terminal reply runs outside these services
 
     def test_a_registering_conversation_holds_the_restart_back(self):
         """The other order: a conversation registering holds its share, so the deploy cannot look meanwhile."""

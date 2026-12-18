@@ -2378,8 +2378,8 @@ def main(argv: list[str]) -> int:
     p.add_argument("--file")
     p.add_argument("--expect-sha")
     p.add_argument("--sync", action="store_true")
-    p = sub.add_parser("cycle", help="start one cycle of an idle instance now, detached (as shaft top's c and the web "
-                                     "UI do); refused if it is paused or already awake")
+    p = sub.add_parser("cycle", help="start one cycle of an idle instance now, including one in a quiet conversation, "
+                                     "detached (as shaft top's c and the web UI do); refused if it is paused or already awake")
     p.add_argument("name")
     p = sub.add_parser("recap", help="write each instance's one-line recap now (what it is doing, what it did in the "
                                      "last hour), by a small model; shown by shaft top and the web UI")

@@ -30,7 +30,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import judge
+from . import core, judge
 from .core import (jsonl_lines, INSTANCES, SUP_DIR, TEMPLATE, UnsafePath, _stat_stamp, config_values, dir_beneath, file_stamp,
                    git_wt, journal_note, knob, list_beneath, positive_int, log, safe_read, safe_write, whole)
 
@@ -516,6 +516,9 @@ def _episode_key(root: Path) -> tuple:
     """Name and stamp of each episode log (memory/episodes/*.jsonl), stat'ed through the folder's descriptor with
     no link followed (core.dir_beneath): a link there is never stat'ed through, nor counted. () if the folder is
     missing or reached through a link."""
+    snapshot = getattr(_REBUILD, "snapshot", None)
+    if snapshot is not None and snapshot[0] == root:
+        return snapshot[1]
     try:
         fd = dir_beneath(root, ["memory", "episodes"])
     except (FileNotFoundError, UnsafePath):
@@ -590,7 +593,19 @@ def _parse_episode_file(root: Path, stamp: tuple, *, strict: bool = False) -> li
     if hit is not None and hit[0] == stamp:
         return hit[1]
     rows = []
-    for line in jsonl_lines(safe_read(root, f"memory/episodes/{fname}", None if strict else "", errors="replace")):
+    snapshot = getattr(_REBUILD, "snapshot", None)
+    if not strict and snapshot is not None and snapshot[0] == root:
+        # The file may have grown while lent, even in the same second as the cycle ended. Read its old prefix.
+        try:
+            if stamp[-1] > core.FILE_READ_MAX_MB * 2**20:
+                raise core.TooBig("episode file exceeds read limit")
+            with os.fdopen(core._open_file_beneath(root, ("memory", "episodes", fname), os.O_RDONLY), "rb") as f:
+                contents = core._read_upto(f, stamp[-1]).decode("utf-8", "replace")
+        except (FileNotFoundError, UnsafePath, core.TooBig):
+            contents = ""
+    else:
+        contents = safe_read(root, f"memory/episodes/{fname}", None if strict else "", errors="replace")
+    for line in jsonl_lines(contents):
         try:
             rec = json.loads(line)
         except ValueError:
@@ -710,9 +725,8 @@ def _message_time(fname: str) -> datetime | None:
         return None
 
 
-def _provenance_evidence(name: str, ep: dict) -> str:
-    """Where this cycle's goal may have come from, as the supervisor can see it: the messages the cycle read,
-    other messages and the conversations of the EVIDENCE_HOURS before it, and the goals.md item it cites."""
+def _provenance_files(name: str, ep: dict) -> tuple[list[str], str]:
+    """The editable part of the provenance: inbox, messages and the goals file."""
     at = _ts(ep.get("ts", "")) or datetime.now()
     since = at - timedelta(hours=EVIDENCE_HOURS)
     # a message past the cycle's inbox budget and never read stayed in the inbox (inbox_deferred): not read here
@@ -729,23 +743,44 @@ def _provenance_evidence(name: str, ep: dict) -> str:
             earlier.append(f"- {fname}: {' '.join(_instance_text(name, f'memory/messages/{fname}').split())[:300]}")
     if earlier:
         parts.append("### Earlier messages (last 72 h)\n" + "\n".join(earlier[-15:]))
-    talk = []
-    for rec in _episodes(name, "talk"):
-        t = _ts(rec.get("ts", ""))
-        if rec.get("role") == "user" and t and since <= t <= at:
-            who = (rec.get("speaker") or "operator") + judge.spoken(rec)
-            talk.append(f"- {rec['ts'][:16]} {who}: {' '.join(str(rec.get('content', '')).split())[:300]}")
-    if talk:
-        parts.append("### What was said to the agent in conversations (last 72 h)\n" + "\n".join(talk[-20:]))
+    goals = ""
     ref = str((ep.get("intent") or {}).get("origin_ref") or "")
     if (text := _instance_text(name, "self/goals.md")):
         sections = [x for x in re.split(r"(?m)^(?=#{2,3} )", text) if x.strip()]   # "" before a leading heading
         heads = [s.splitlines()[0] for s in sections if s.startswith("#")]
         cited = [s for s in sections if ref and any(w in s.splitlines()[0] for w in re.findall(r"[\w.-]{2,}", ref))]
         body = ("\n".join(heads) + ("\n\n" + "\n".join(c[:1500] for c in cited[:2]) if cited else ""))
-        parts.append("### self/goals.md as it is now (the agent's own account; it may have changed since the "
-                     "cycle): its headings" + (", and the section(s) the declared origin cites" if cited else "")
-                     + "\n" + body[:3000])
+        goals = ("### self/goals.md as it is now (the agent's own account; it may have changed since the "
+                 "cycle): its headings" + (", and the section(s) the declared origin cites" if cited else "")
+                 + "\n" + body[:3000])
+    return parts, goals
+
+
+def _provenance_evidence(name: str, ep: dict, frozen: tuple[list[str], str] | None = None) -> str:
+    """Where the cycle's goal came from. Talk is safe to read from the append cutoff after lending, even when
+    a recent pending cycle's own 72 h window extends further back than the just-finished cycle's."""
+    messages, goals = _provenance_files(name, ep) if frozen is None else frozen
+    parts = list(messages)
+    at = _ts(ep.get("ts", "")) or datetime.now()
+    since = at - timedelta(hours=EVIDENCE_HOURS)
+    talk = []
+    if frozen is not None:
+        root = INSTANCES / name
+        records = (rec for stamp in _episode_key(root)
+                   if not re.fullmatch(r"\d{4}-\d{2}-\d{2}\.jsonl", stamp[0]) or
+                   since.date().isoformat() <= stamp[0][:10] <= at.date().isoformat()
+                   for rec in _parse_episode_file(root, stamp) if rec.get("kind") == "talk")
+    else:
+        records = _episodes(name, "talk")
+    for rec in records:
+        t = _ts(rec.get("ts", ""))
+        if rec.get("role") == "user" and t and since <= t <= at:
+            who = (rec.get("speaker") or "operator") + judge.spoken(rec)
+            talk.append(f"- {rec['ts'][:16]} {who}: {' '.join(str(rec.get('content', '')).split())[:300]}")
+    if talk:
+        parts.append("### What was said to the agent in conversations (last 72 h)\n" + "\n".join(talk[-20:]))
+    if goals:
+        parts.append(goals)
     out = "\n\n".join(parts) or "(no messages, conversations or goals.md found)"
     return out if len(out) <= EVIDENCE_CHARS else out[:EVIDENCE_CHARS] + "\n[... cut]"
 
@@ -817,9 +852,13 @@ def own_models(name: str, ep: dict | None = None) -> list[str]:
     """The models an instance thinks with — the one its cycle ran on and the one configured now: the judge rotation
     never grades it with either (no self-preference). A cycle that consulted other models adds every judge of a consulted model's vendor: a cycle that asked z-ai/glm-5.3 is not graded
     by a z-ai judge."""
-    configured = config_values(_instance_text(name, "config.env")).get("LLM_MODEL")
-    own = [m for m in ((cycle_model(name, ep) if ep else None), configured) if m]
+    own = _own_cycle_models(name, ep)
     return own + (_consulted_judges(name, ep, own) if ep else [])
+
+
+def _own_cycle_models(name: str, ep: dict | None) -> list[str]:
+    configured = config_values(_instance_text(name, "config.env")).get("LLM_MODEL")
+    return [m for m in ((cycle_model(name, ep) if ep else None), configured) if m]
 
 
 def consulted_vendors(name: str, ep: dict) -> set[str]:
@@ -952,38 +991,98 @@ def _grading(name: str, wait: bool = True):
 
 
 def judge_pending(name: str, lend=None) -> int:
-    """Judge the cycles still to judge. Everything the judges read from the instance's folder is read first
-    (_pending_cases); then `lend` is called (the measurement after a cycle lends the instance to a waiting reply
-    there), and only then are the judges asked (_grade_pending), with the same draws, order and earlier verdicts as
-    when it was one loop. A reply may change the instance's files while the judges take their minutes (70–406 s per
-    measurement on 2026-12-03, with a question waiting), never the evidence they grade.
+    """Freeze recent unjudged cycles before lending, then grade the backlog in order.
 
-    With `lend` (the measurement), a grader already at work (`shaft stats`) is never waited for: the instance is lent
-    at once and this measurement judges nothing — the next one judges what is left."""
+    A grader already at work is never waited for during measurement. The episode file sizes fix the episode set
+    before lending, including records appended during the same second; only the recent evidence needs freezing.
+    """
     with _grading(name, wait=lend is None) as mine:
         if not mine:
             log(f"{name}: another grader is judging its cycles; what it leaves is judged at the next measurement")
             lend()
             return 0
-        js = judgments(name)
-        cases = _pending_cases(name, js)
-        if lend is not None:
-            lend()
+        with shared_episodes():
+            if lend is None:
+                js = judgments(name)
+                cases = _pending_cases(name, js)
+            else:
+                root = INSTANCES / name
+                stamps = _episode_key(root)
+                _REBUILD.snapshot = (root, stamps)
+                try:
+                    frozen, promises = _freeze_recent_cases(name, stamps), _promise_rows(name)
+                    lend()
+                    js = judgments(name)
+                    cases = _pending_cases(name, js, frozen, promises)
+                finally:
+                    del _REBUILD.snapshot
         return _grade_pending(name, js, cases)
 
 
-def _pending_cases(name: str, js: list[dict]) -> list[dict]:
-    """The cycles not judged or decided yet, in order, each with what its judge would read from the instance's folder,
-    read now: its written files, the provenance and surprise evidence, its models, the vendors it consulted. Every
-    such cycle with an intent is read, drawn or not: the draw is made and kept in _grade_pending, in order, so a judge
-    failing part-way leaves the later cycles undrawn, as before. Nothing is read for them while no judge is available
-    (the grading stops at the first that needs one)."""
+def _promise_rows(name: str) -> list[dict]:
+    """The commitment events as they stand now: a promise a reply settles while it has the instance never picks a cycle
+    for the judge in this measurement. None can when they cannot be read (logged)."""
+    from . import commitments
+    try:
+        return commitments.recorded(name)[0]
+    except Exception as e:
+        log(f"{name}: commitment citations could not be read: {type(e).__name__}: {e}")
+        return []
+
+
+def _freeze_recent_cases(name: str, stamps: tuple) -> dict:
+    """Freeze pending live cycles in the latest day's provenance window, including the just-finished cycle.
+    Other days have already had opportunities for replies; so has a cycle the draw left out, until a promise cites it. Talk evidence is read from the fixed episode prefixes
+    after lending, so even several pending days require opening only four episode files before lending."""
+    if not stamps:
+        return {}
+    path = _judgments_path(name)
+    judged = {json.loads(line)["episode_ts"] for line in jsonl_lines(path.read_text()) if line.strip()} \
+        if path.exists() else set()
+    judged |= unsampled(name)   # left out by the draw: only a promise citing one later brings it back, read then
+    available = judge.available()
+    days = [(day, stamp) for stamp in stamps if re.fullmatch(r"\d{4}-\d{2}-\d{2}\.jsonl", stamp[0])
+            and (day := _ts(stamp[0][:10])) is not None]
+    if days:
+        latest = days[-1][0]
+        recent = [stamp for day, stamp in days if latest - timedelta(hours=EVIDENCE_HOURS) <= day <= latest]
+    else:
+        recent = [stamps[-1]]
+    return {id(ep): _pending_evidence(name, ep, available, freezing=True)
+            for stamp in recent for ep in _parse_episode_file(INSTANCES / name, stamp)
+            if ep.get("kind") == "live" and ep["ts"] not in judged}
+
+
+def _pending_evidence(name: str, ep: dict, available: bool, *, freezing: bool = False) -> dict:
+    case = {}
+    try:
+        if not ep.get("intent"):
+            case["model"] = cycle_model(name, ep)
+        elif available:
+            written = _written_files(name, ep)
+            provenance = _provenance_files(name, ep) if freezing else _provenance_evidence(name, ep)
+            followed = _followed_surprise(name, ep)
+            own = _own_cycle_models(name, ep) if freezing else own_models(name, ep)
+            consulted = {} if freezing else {"consulted": consulted_vendors(name, ep)}
+            case.update(written=written, provenance=provenance, followed=followed, own=own,
+                        model=cycle_model(name, ep), **consulted)
+    except Exception as e:   # this cycle only: those before it are still judged, it stops the grading there
+        case["unreadable"] = f"{type(e).__name__}: {e}"
+    return case
+
+
+def _pending_cases(name: str, js: list[dict], frozen: dict | None = None,
+                   promises: list[dict] | None = None) -> list[dict]:
+    """The cycles not judged or decided yet, in order, with their evidence. Reuse evidence frozen before lending;
+    citation and idle selection, and consult attribution, use the fixed episode set after lending. Draws are made
+    in _grade_pending so a failing judge leaves later cycles undrawn."""
     from . import commitments
     episodes = live_episodes(name)
     cited = set()
     try:
         # The supervisor's copy too (ledger_mirror.py): a settle removed from the file still gets its cycle judged.
-        for item in commitments.ledger(name, rows=commitments.recorded(name)[0]).values():
+        for item in commitments.ledger(name, rows=commitments.recorded(name)[0] if promises is None
+                                        else promises).values():
             if item.get("status") == "kept" and isinstance(item.get("evidence"), str):
                 citation = commitments._citation(item["evidence"])
                 matches = [ep["ts"] for ep in episodes if citation and commitments._matches(ep.get("ts"), citation[0])]
@@ -1008,15 +1107,20 @@ def _pending_cases(name: str, js: list[dict]) -> list[dict]:
         if ep["ts"] in done or (ep["ts"] in left and ep["ts"] not in cited):
             continue
         case = {"ep": ep, "draw": ep["ts"] not in left, "cited": ep["ts"] in cited}
-        try:
-            if not ep.get("intent"):
-                case["model"] = cycle_model(name, ep)
-            elif available:
-                case.update(written=_written_files(name, ep), provenance=_provenance_evidence(name, ep),
-                            followed=_followed_surprise(name, ep), own=own_models(name, ep),
-                            consulted=consulted_vendors(name, ep), model=cycle_model(name, ep))
-        except Exception as e:   # this cycle only: those before it are still judged, it stops the grading there
-            case["unreadable"] = f"{type(e).__name__}: {e}"
+        # The shared parse preserves record identity even if two records have the same timestamp.
+        if frozen is not None and id(ep) in frozen:
+            evidence = frozen[id(ep)]
+            if "written" in evidence and "unreadable" not in evidence:
+                try:
+                    provenance = _provenance_evidence(name, ep, evidence["provenance"])
+                    own = evidence["own"] + _consulted_judges(name, ep, evidence["own"])
+                    evidence = {**evidence, "provenance": provenance, "own": own,
+                                "consulted": consulted_vendors(name, ep)}
+                except Exception as e:
+                    evidence = {"unreadable": f"{type(e).__name__}: {e}"}
+            case.update(evidence)
+        else:
+            case.update(_pending_evidence(name, ep, available))
         cases.append(case)
     return cases
 
@@ -2945,16 +3049,26 @@ def after_cycle(name: str, yielding=None) -> None:
     check_probation, the one step that changes the instance's code."""
     done = {}
     from . import judge_probe, unrecorded
-    lend = yielding.start if yielding is not None else None
     catch: dict = {}
 
-    def judge_step(name: str) -> int:
-        try:   # the planted case is read now too, while the instance is held: judge_catch only asks its judge
-            catch["case"] = judge_probe.prepare(name)
+    def prepare_catch() -> None:
+        # The planted case is from an older, already judged cycle. Later replies and cycles have already changed
+        # its files; reading it before lending made the operator wait for a whole-history scan (2026-12-18).
+        try:
+            with shared_episodes():
+                catch["case"] = judge_probe.prepare(name)
         except Exception as e:
             catch["case"] = None
             log(f"{name}: after_cycle failed in judge_catch: {type(e).__name__}: {e}")
-        return judge_pending(name, lend=lend)
+
+    def lend() -> None:
+        yielding.start()
+        prepare_catch()   # still before judge_pending writes any new verdicts
+
+    def judge_step(name: str) -> int:
+        if yielding is None:
+            prepare_catch()
+        return judge_pending(name, lend=lend if yielding is not None else None)
 
     for label, step in (("judge_pending", judge_step), ("judge_catch", lambda n: judge_probe.run(n, catch.get("case"))),
                         # one judge call per conversation ended and written up since: what the operator ordered for
@@ -2966,6 +3080,8 @@ def after_cycle(name: str, yielding=None) -> None:
                         ("write_stats", _after_cycle_stats), ("check_probation", check_probation)):
         if yielding is not None:
             if label == "judge_catch":   # judge_pending lent it already, unless it failed before reading its cases
+                if "case" not in catch:
+                    prepare_catch()
                 yielding.start()
             elif label == "check_probation":
                 yielding.take_back()

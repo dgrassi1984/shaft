@@ -409,7 +409,7 @@ class PanelKeys(unittest.TestCase):
         self.assertIsNone(ui.overlay)
         self.assertIn("kill it first", ui.flash)
 
-    def test_sleep_only_for_an_idle_instance(self):
+    def test_sleep_when_idle_or_in_conversation(self):
         ui, snap = top.UI(inst=1), _snap()                           # wisp is in a cycle
         self.keys(ui, snap, "s")
         self.assertIsNone(ui.overlay)
@@ -417,6 +417,9 @@ class PanelKeys(unittest.TestCase):
         ui = top.UI()
         self.keys(ui, snap, "s", "y")
         self.assertEqual(self.ran, [["detached", "sleep", "shaft"]])
+        snap["instances"][0]["state"] = "in conversation"
+        self.keys(ui, snap, "s", "y")
+        self.assertEqual(self.ran, [["detached", "sleep", "shaft"], ["detached", "sleep", "shaft"]])
 
     def test_the_original_cycle_key_still_asks_and_starts(self):
         ui, snap, started = top.UI(), _snap(), []
