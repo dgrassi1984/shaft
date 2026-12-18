@@ -1552,10 +1552,11 @@ enum MacDevDriver {
     }
 
     /// The nth tab's centre in the window, from its top left corner.
+    /// Where the nth tab (from 1) is drawn, from the window's top left corner.
     private static func tabCentre(_ n: Int, state: MacState) -> CGPoint? {
-        let layout = state.tabs.layout
-        guard state.tabs.model.tabs.indices.contains(n - 1) else { return nil }
-        return CGPoint(x: state.tabs.origin + layout.x(at: n - 1) + layout.width(at: n - 1) / 2, y: state.tabs.strip.midY)
+        guard let window, state.tabs.model.tabs.indices.contains(n - 1),
+              let middle = state.tabs.anchors.middle(of: state.tabs.model.tabs[n - 1].id, in: window) else { return nil }
+        return CGPoint(x: middle.x, y: (window.contentView?.superview?.bounds.height ?? window.frame.height) - middle.y)
     }
 
     private static func menuItem(_ title: String, in menu: NSMenu?) -> NSMenuItem? {

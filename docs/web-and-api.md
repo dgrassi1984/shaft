@@ -1068,7 +1068,7 @@ set by `SHAFT_APP_API_FIXTURES`.
   Retry, quotes (made into the message text on the server, exactly as the web composer writes them), files. Each
   message carries the app's id for it (`mid`): sent again while that chat is open, or after it went for the next
   cycle, it is not sent twice.
-- **Model picker.** In the apps' composer, the operator can pick another model and reasoning effort for the next
+- **Model picker.** From the model's name under the composer's field (or + → Model…), the operator can pick another model and reasoning effort for the next
   message only or for the conversation (`GET /app/v1/chat-models/<name>`, `POST /app/v1/chat/<name>/model`). The
   conversation context is kept across switches. A message picked for another model while a reply runs waits in the
   queue for a reply of its own instead of interjecting. The instance's own `config.env` setting, its cycles, its

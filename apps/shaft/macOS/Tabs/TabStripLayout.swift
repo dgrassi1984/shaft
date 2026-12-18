@@ -27,14 +27,6 @@ struct TabStripLayout: Equatable {
         CGFloat(min(index, pinned)) * Self.pinnedWidth + CGFloat(max(0, index - pinned)) * tabWidth
     }
 
-    /// Hit testing for clicks: the empty space before and after the row has no tab.
-    func tab(at x: CGFloat) -> Int? {
-        guard x >= 0, x < self.x(at: pinned + others) else { return nil }
-        let start = self.x(at: pinned)
-        if x < start { return Int(x / Self.pinnedWidth) }
-        return pinned + Int((x - start) / tabWidth)
-    }
-
     /// The place a tab dragged with its centre at `x` takes among its own kind: a pinned tab stays among the pinned.
     func index(at x: CGFloat, pinned isPinned: Bool) -> Int {
         if isPinned {

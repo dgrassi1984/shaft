@@ -192,7 +192,7 @@ const thread = row({seenKey: "web-a", unread: "0", last: "2099-01-01T00:00:00"},
 const instance = row({inst: "wisp", unread: "1", unreadMain: "1"}, false);   // its dot: Main's; the badge: any
 for (const a of [main, thread, instance]) a.classList.owner = a;
 let migrated = 0, news;
-const railDisclosure = () => {};
+const railDisclosure = () => {}, railGroupDisclosure = () => {};
 const rail = {querySelectorAll(q) {
   if (q === "a[data-seen-key]") return [main, thread];
   if (q === "a[data-inst]") return [instance];
