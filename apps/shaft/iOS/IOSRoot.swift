@@ -87,6 +87,7 @@ struct ChatsLayout: View {
         }
         .environment(shell)
         .environment(\.chatCovered, switching || settings || place != .chat)
+        .environment(\.pageCovered, switching || settings)
         .environment(\.openApprovals, { show(.approvals) })
         .environment(\.openWaiting, { show(.waiting) })
         .onChange(of: model.openApproval) { _, approval in

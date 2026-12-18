@@ -564,6 +564,7 @@ enum FixtureShape {
         if keys == ["said"] { return roundTrip(SaidResponse.self) }
         if keys == ["removed"] { return roundTrip(RemovedResponse.self) }
         if keys == ["ok"] { return roundTrip(OkResponse.self) }
+        if keys == ["seen"] { return roundTrip(PageSeenResponse.self) }
         return nil
     }
 

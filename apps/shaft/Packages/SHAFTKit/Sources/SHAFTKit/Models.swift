@@ -61,11 +61,23 @@ public struct SidebarPin: Codable, Sendable, Equatable, Hashable, Identifiable {
     /// The document's path inside notes/docs/; nil for an artifact.
     public var path: String?
     public var title: String
-    /// The artifact's version (a changed one is marked); "" for a document.
+    /// The artifact's version or the document's sha (empty from a server before it).
     public var version: String
+    /// Older servers omit this field. Keep that distinction when encoding the row again.
+    private var changedValue: Bool?
+    public var changed: Bool {
+        get { changedValue ?? false }
+        set { changedValue = newValue }
+    }
 
-    /// As the server's list names it: `instance/slug`, `instance/doc:path`.
+    /// As the server's list names it: `instance/slug`, `instance/doc:path`. Compare pins by this: `==` also sees the
+    /// title, version and `changed`, which move while the pin stays the same one (and must, for a view to redraw).
     public var id: String { path.map { "\(instance)/doc:\($0)" } ?? "\(instance)/\(slug)" }
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, instance, slug, path, title, version
+        case changedValue = "changed"
+    }
 
     public init(instance: String, slug: String, title: String, version: String) {
         self.kind = .artifact
@@ -74,6 +86,7 @@ public struct SidebarPin: Codable, Sendable, Equatable, Hashable, Identifiable {
         self.path = nil
         self.title = title
         self.version = version
+        self.changedValue = nil
     }
 
     public init(instance: String, document path: String) {
@@ -83,6 +96,7 @@ public struct SidebarPin: Codable, Sendable, Equatable, Hashable, Identifiable {
         self.path = path
         self.title = (path as NSString).lastPathComponent
         self.version = ""
+        self.changedValue = nil
     }
 
     public init(from decoder: any Decoder) throws {
@@ -98,8 +112,9 @@ public struct SidebarPin: Codable, Sendable, Equatable, Hashable, Identifiable {
         case .document:
             slug = ""
             path = try c.decode(String.self, forKey: .path)
-            version = ""
+            version = try c.decodeIfPresent(String.self, forKey: .version) ?? ""
         }
+        changedValue = try c.decodeIfPresent(Bool.self, forKey: .changedValue)
     }
 }
 
@@ -1290,11 +1305,18 @@ public struct ArtifactEntry: Codable, Sendable, Equatable, Identifiable {
     public var commentsRev: String
     /// Pinned to the sidebar (§10.9); nil from a server before pins, which offers no Pin.
     public var pinned: Bool?
+    /// Older servers omit this field. Keep that distinction when encoding the row again.
+    private var changedValue: Bool?
+    public var changed: Bool {
+        get { changedValue ?? false }
+        set { changedValue = newValue }
+    }
 
     public var id: String { slug }
 
     private enum CodingKeys: String, CodingKey {
         case slug, title, kind, mtime, bytes, version, problems, openComments, commentsRev, pinned
+        case changedValue = "changed"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -1309,6 +1331,7 @@ public struct ArtifactEntry: Codable, Sendable, Equatable, Identifiable {
         openComments = try c.decodeIfPresent(Int.self, forKey: .openComments) ?? 0
         commentsRev = try c.decodeIfPresent(String.self, forKey: .commentsRev) ?? ""
         pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned)
+        changedValue = try c.decodeIfPresent(Bool.self, forKey: .changedValue)
     }
 }
 
@@ -1533,6 +1556,12 @@ public struct DocEntry: Codable, Sendable, Equatable, Identifiable {
     /// Pinned to the sidebar (§10.5.2), as listed; nil from a server before document pins. The sidebar's own list
     /// (InstancesStore.pins) is what the apps show, as it changes at once on a pin.
     public var pinned: Bool?
+    /// Older servers omit this field. Keep that distinction when encoding the row again.
+    private var changedValue: Bool?
+    public var changed: Bool {
+        get { changedValue ?? false }
+        set { changedValue = newValue }
+    }
 
     public var id: String { path }
 
@@ -1540,10 +1569,11 @@ public struct DocEntry: Codable, Sendable, Equatable, Identifiable {
         case path, bytes, mtime, sha, tooBig, openComments, inChat, commentsRev, pinned
         case favoriteValue = "favorite"
         case titleValue = "title"
+        case changedValue = "changed"
     }
 
     init(path: String, bytes: Int, mtime: Date, sha: String, tooBig: Bool, openComments: Int, inChat: Bool,
-         favorite: Bool? = nil) {
+         favorite: Bool? = nil, changed: Bool? = nil) {
         self.path = path
         self.bytes = bytes
         self.mtime = mtime
@@ -1552,7 +1582,13 @@ public struct DocEntry: Codable, Sendable, Equatable, Identifiable {
         self.openComments = openComments
         self.inChat = inChat
         self.favoriteValue = favorite
+        self.changedValue = changed
     }
+}
+
+/// `POST /app/v1/artifacts/<n>/seen`'s and `POST /app/v1/docs/<n>/seen`'s answer.
+public struct PageSeenResponse: Codable, Sendable, Equatable {
+    public var seen: Bool
 }
 
 public struct DocFavoriteResponse: Codable, Sendable, Equatable {

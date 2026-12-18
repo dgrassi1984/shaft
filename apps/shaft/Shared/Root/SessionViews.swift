@@ -850,8 +850,7 @@ struct InstancesList: View {
     /// it shows there, Unpin in its menu.
     private func pinRow(_ pin: SidebarPin) -> some View {
         Button { openArtifact?(pin) } label: {
-            PinnedRowView(pin: pin, changed: pin.kind == .artifact
-                          && ArtifactsSeen.shared.changed(pin.instance, slug: pin.slug, version: pin.version))
+            PinnedRowView(pin: pin, changed: store.listConfirmed && store.pageMarks.isNew(pin))
         }
         .buttonStyle(.plain)
         .help(pin.path.map { "\(pin.title) (\(pin.instance)/\($0))" } ?? "\(pin.title) (\(pin.instance))")
@@ -1346,7 +1345,7 @@ private struct PlaceRowMenu: ViewModifier {
 }
 
 /// A pinned artifact's or document's row in the sidebar (§10.9, §10.5.2): its mark, its title, its instance; a dot when
-/// an artifact changed since this device last showed it (ArtifactsSeen).
+/// it changed since the operator last looked.
 struct PinnedRowView: View {
     let pin: SidebarPin
     var changed = false

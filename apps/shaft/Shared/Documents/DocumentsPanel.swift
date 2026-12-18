@@ -10,6 +10,7 @@ struct DocumentsPanel: View {
         case doc(String)
     }
 
+    let docs: DocumentsStore
     @Environment(ChatScreenModel.self) private var screen
     /// The sidebar's pins (Pin to Sidebar on a document), handed on to the pushed pages as the others are.
     @Environment(InstancesStore.self) private var instances
@@ -17,13 +18,8 @@ struct DocumentsPanel: View {
     @State private var preview = FilePreview()
     /// Download on a row or a document's page: the bytes saved where the operator picks.
     @State private var saver = DocumentSaver()
-    @State private var docs: DocumentsStore
     @State private var path: [Route] = []
     @State private var creating = false
-
-    init(store: InstancesStore, instance: String, cid: String?) {
-        _docs = State(initialValue: DocumentsStore(client: store.client, instance: instance, cid: cid))
-    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -58,15 +54,6 @@ struct DocumentsPanel: View {
         .environment(saver)
         .filePreview(preview)
         .documentSaver(saver)
-        .task {
-            instances.trackDocumentTitles(in: docs)
-            await docs.refresh()
-            // The detail page follows its own document so it can pause while a sheet is open.
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(3)) } catch { return }
-                await docs.refreshList()
-            }
-        }
         .onAppear {
             if screen.openDocument == nil, path.isEmpty, let doc = screen.shownDocument {
                 open(doc)
@@ -160,9 +147,9 @@ struct DocsListView: View {
                     .listRowSeparator(.hidden)
             }
             #if os(macOS)
-            rows(level, showingFavorites: showingFavorites)   // a section there adds room and a line above its first row
+            rows(level, entries: entries, showingFavorites: showingFavorites)   // a section there adds room and a line above its first row
             #else
-            Section { rows(level, showingFavorites: showingFavorites) }
+            Section { rows(level, entries: entries, showingFavorites: showingFavorites) }
                 .listSectionSeparator(.hidden)
             #endif
         }
@@ -238,11 +225,12 @@ struct DocsListView: View {
     }
 
     @ViewBuilder
-    private func rows(_ level: DocsTree.Level, showingFavorites: Bool) -> some View {
+    private func rows(_ level: DocsTree.Level, entries: [DocEntry], showingFavorites: Bool) -> some View {
         ForEach(level.folders) { entry in
             NavigationLink(value: DocumentsPanel.Route.folder(entry.path)) {
                 DocRow(name: entry.name, folder: true, bytes: entry.bytes, date: entry.latest,
-                       inChat: entry.inChat, comments: entry.openComments, count: entry.count, tooBig: false)
+                       inChat: entry.inChat, changed: folderChanged(entry.path, in: entries),
+                       comments: entry.openComments, count: entry.count, tooBig: false)
             }
             .docRow()
         }
@@ -252,7 +240,9 @@ struct DocsListView: View {
             NavigationLink(value: DocumentsPanel.Route.doc(entry.path)) {
                 DocRow(name: showingFavorites ? entry.favoriteTitle : entry.title,
                        folder: false, bytes: entry.bytes,
-                       date: entry.mtime, inChat: entry.inChat, comments: entry.openComments, count: nil,
+                       date: entry.mtime, inChat: entry.inChat,
+                       changed: docs.listConfirmed && instances.pageMarks.isNew(docs.instance, doc: entry),
+                       comments: entry.openComments, count: nil,
                        tooBig: entry.tooBig, favorite: entry.favorite,
                        toggleFavorite: canFavorite ? { toggleFavorite(entry) } : nil,
                        pinned: instances.isPinned(docs.instance, document: entry.path),
@@ -283,6 +273,12 @@ struct DocsListView: View {
             }
             #endif
         }
+    }
+
+    private func folderChanged(_ folderPath: String, in entries: [DocEntry]) -> Bool {
+        guard docs.listConfirmed else { return false }
+        let prefix = folderPath + "/"
+        return entries.contains { $0.path.hasPrefix(prefix) && instances.pageMarks.isNew(docs.instance, doc: $0) }
     }
 
     private func renameAction(_ entry: DocEntry) -> some View {
@@ -367,6 +363,8 @@ struct DocRow: View {
     let bytes: Int
     let date: Date?
     let inChat: Bool
+    /// Changed since the operator last looked.
+    var changed = false
     let comments: Int
     let count: Int?
     let tooBig: Bool
@@ -401,8 +399,11 @@ struct DocRow: View {
                         .foregroundStyle(Color.textPrimary)
                         .lineLimit(large ? nil : 1)
                         .truncationMode(.middle)
-                    if inChat {
+                    if changed {
                         Circle().fill(Color.brand).frame(width: 7, height: 7)
+                            .accessibilityLabel("changed since you looked")
+                    } else if inChat {
+                        Circle().strokeBorder(Color.brand, lineWidth: 1.5).frame(width: 7, height: 7)
                             .accessibilityLabel("changed in this chat")
                     }
                     if pinned {
