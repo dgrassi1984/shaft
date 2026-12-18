@@ -169,8 +169,8 @@ def _run(verb: str, form: dict, snap: dict, names: list[str], services: list[str
         return web_config.run(verb, name, form)
     state = _state(snap, name)
     if verb == "cycle":
-        if state != "idle":
-            raise Refused(f"{name} is {state} — a cycle starts only when it is idle")
+        if state not in actions.RUNNABLE_STATES:
+            raise Refused(f"{name} is {state} — a cycle starts only when it is idle or in conversation")
         return _ran(["cycle", name])
     if verb in ("pause", "resume"):
         return pause_resume(verb, name)
@@ -187,8 +187,8 @@ def _run(verb: str, form: dict, snap: dict, names: list[str], services: list[str
         return 200, (f"deleting {name}: it is archived to .supervisor/deleted/ and removed; it leaves the list when "
                      f"done (output in .supervisor/{actions.log_name(WHO)})")
     if verb == "sleep":
-        if state != "idle":
-            raise Refused(f"{name} is {state} — a sleep starts only when it is idle")
+        if state not in actions.RUNNABLE_STATES:
+            raise Refused(f"{name} is {state} — a sleep starts only when it is idle or in conversation")
         return _started(["sleep", name])
     if verb == "update":
         question, nothing = actions.update_question(name)
@@ -290,17 +290,17 @@ def instance_buttons(i: dict, delete: bool = False, kill: bool = True, split: bo
     stays on the instance's Summary and in its ⋯ menu). `split`: the two groups apart, (actions, danger), for a menu
     that puts its own items between them."""
     name, state = i["name"], i["state"]
-    idle = state == "idle"
+    runnable = state in actions.RUNNABLE_STATES
     paused = state == "paused by you"
     a = actions
     question, nothing = _update_question(name)
     out = [button("cycle", "Start a cycle", f"start a cycle for {name} now?", {"name": name},
-                  "" if idle else f"{name} is {state} — a cycle starts only when it is idle"),
+                  "" if runnable else f"{name} is {state} — a cycle starts only when it is idle or in conversation"),
            button("resume" if paused else "pause", "Resume" if paused else "Pause",
                   f"resume {name}?" if paused else f"pause {name}? (a running cycle is asked to stop at its next turn)",
                   {"name": name}),
            button("sleep", "Sleep now", a.SLEEP_QUESTION.format(name=name), {"name": name},
-                  "" if idle else f"{name} is {state} — a sleep starts only when it is idle"),
+                  "" if runnable else f"{name} is {state} — a sleep starts only when it is idle or in conversation"),
            button("update", "Update", question, {"name": name}, nothing)]
     danger = [button("kill", "Kill", a.KILL_QUESTION.format(name=name), {"name": name}, cls="danger")] if kill else []
     if delete:

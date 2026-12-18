@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import io
 import json
+import os
 import threading
 import unittest
 from unittest import mock
@@ -76,6 +77,40 @@ class ModelTurnsTest(InstanceFixture, unittest.TestCase):
         with mock.patch.object(pausing, "wait_while_paused"):
             out, seen = self.run_flags([True, False], 1, pause_at=2)
         self.assertEqual((out.steps, len(seen), len(out.transcript)), (1, 3, 2))
+
+    def test_pause_between_tool_calls_in_one_step_2026_12_18(self):
+        """A pause during the first tool must be acknowledged before running the rest of the batch."""
+        pause = self.root / ".tmp" / f"pause-{os.getpid()}"
+        ack = self.root / ".tmp" / f"paused-{os.getpid()}"
+        ran, messages = [], []
+
+        def tick(args):
+            n = args["n"]
+            ran.append(n)
+            if n == 1:
+                pause.write_text("now")
+            return f"result {n}"
+
+        def resume(_):
+            self.assertTrue(ack.exists())
+            self.assertEqual(ran, [1])
+            self.assertEqual(json.loads((self.root / ".tmp" / "activity.json").read_text())["phase"], "paused")
+            pause.unlink()
+
+        call = mock.Mock(side_effect=[Reply("", tool_calls=[
+            {"id": str(n), "name": "tick", "arguments": json.dumps({"n": n})} for n in (1, 2, 3)]), Reply("done")])
+        on_resume = mock.Mock()
+        with mock.patch.dict(pausing._state, installed=True, requested=False, in_call=False), \
+             mock.patch.object(pausing.time, "sleep", side_effect=resume) as wait:
+            out = agent.run(None, messages, Toolbox(self.root), max_tokens=100, purpose="test", max_steps=2,
+                            call=call, on_resume=on_resume,
+                            controls={"tick": agent.Control(_spec("tick", "tick", {"n": {"type": "integer"}}), tick)})
+        wait.assert_called_once()
+        on_resume.assert_not_called()
+        self.assertEqual(out.ended_by, "answer")
+        self.assertEqual(ran, [1, 2, 3])
+        self.assertEqual([m for m in messages if m["role"] == "tool"], [
+            {"role": "tool", "tool_call_id": str(n), "content": f"result {n}"} for n in (1, 2, 3)])
 
     def test_warning_counts_model_turns_including_current_continuation(self):
         out, seen = self.run_flags([False] * 8 + [True, False, False, False], 11)

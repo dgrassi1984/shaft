@@ -430,7 +430,7 @@ RESTARTING_SAID = "the server is restarting, try again in a moment"
 
 
 class Restarting(Exception):
-    """A new conversation refused while `shaft deploy` restarts the services conversations run through."""
+    """A conversation or reply refused while `shaft deploy` restarts the services conversations run through."""
 
 
 def _restart_barrier_file():
@@ -440,9 +440,9 @@ def _restart_barrier_file():
 
 @contextlib.contextmanager
 def admitting():
-    """Held (shared) while a new conversation registers itself (api.Conversations.talk_id, runner.Presence): never at
-    the same time as restart_barrier. While a deploy holds that, it raises Restarting instead of waiting, so a
-    conversation never opens between deploy's look at the open conversations and its restart of the services."""
+    """Held (shared) while a conversation opens, an API message touches it, or an API reply registers. While a
+    restart holds restart_barrier, admission raises Restarting instead of waiting, so no reply can register
+    between the restart's checks and the replacement of the services."""
     with _restart_barrier_file() as f:
         try:
             fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -453,8 +453,8 @@ def admitting():
 
 @contextlib.contextmanager
 def restart_barrier(wait_s: float = 10):
-    """Held (exclusive) by `shaft deploy` from its look at the open conversations until the services it restarts are
-    replaced: no conversation registers in between (admitting). A registration holds its share for a moment only, so
+    """Held (exclusive) from a restart's checks until the services it restarts are replaced: no conversation or API
+    reply registers in between (admitting). Admission holds its share for a moment only, so
     the barrier is taken within `wait_s` or the deploy says so."""
     import time
     with _restart_barrier_file() as f:

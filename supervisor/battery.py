@@ -19,7 +19,7 @@ a GitHub token, so anything in git is readable to it) and are backed up to
 Isolation, whatever the instance's own `exam` code does: each item runs in a copy of the instance's folder
 (make_exam_copy), never in the folder itself, and the copy is deleted after the item; the broker logs to its
 own file (so `record` never shows battery calls), cannot send messages or delegate coding, and bills cloud
-spend as <name>-battery. A conversation interrupts the battery at once; so does the end of the night window.
+spend as <name>-battery. A reply to the operator interrupts the battery at once; so does the end of the night window.
 """
 from __future__ import annotations
 
@@ -608,12 +608,15 @@ def order(name: str, items: list[dict], e: dict) -> list[dict]:
     return sorted(items, key=lambda it: (it["id"] in last, last.get(it["id"], ""), items.index(it)))
 
 
+REPLY_STOP = "a reply to the operator needs the instance"
+
+
 def _interrupt_check(name: str, until: float | None):
-    from .runner import open_conversations
+    from .runner import replying
 
     def check() -> str | None:
-        if open_conversations(name):
-            return "the operator opened a conversation"
+        if replying(name):
+            return REPLY_STOP
         if until and time.time() >= until:
             return "the night window closed"
         if STOP.get("signal"):
@@ -694,7 +697,9 @@ def run(name: str, until: float | None = None, only: list[str] | None = None, co
         out.write_text(json.dumps(summary, indent=1, ensure_ascii=False))
         if not control_only:   # a control check is not the instance's scheduled run
             metrics.write_stats(name)
-            _record_run(name)
+            # A reply that preempted the whole battery leaves it due for tonight.
+            if scored or summary.get("stopped") != REPLY_STOP:
+                _record_run(name)
     log(f"{name}: battery run: {scored} scored · " + "; ".join(f"{i['arm'][0]}:{i['item']}={i['score']}"
                                                             for i in summary["items"]))
     return scored

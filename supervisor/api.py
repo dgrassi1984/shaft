@@ -372,11 +372,10 @@ class Conversations:
                 talk_id = reserved[0] if reserved else f"api-{uuid.uuid4().hex[:10]}"
                 self.prepared[key] = (talk_id, time.monotonic())
                 return talk_id
-            if t and not t.get("written"):  # going on already: `shaft deploy` sees it and restarts nothing
-                return self._touch(t, channel, cid)
-            # New, or its earlier part is already in the journal: it opens now, never while a deploy restarts the
-            # services (core.admitting raises core.Restarting then: the client is asked to try again).
+            # A quiet conversation no longer holds a deploy back, so every message needs admission.
             with core.admitting():
+                if t and not t.get("written"):
+                    return self._touch(t, channel, cid)
                 prepared = self.prepared.pop(key, None)
                 t = {"talk_id": prepared[0] if prepared else f"api-{uuid.uuid4().hex[:10]}", "model": model}
                 self.talks[key] = t
@@ -1052,7 +1051,8 @@ class Handler(BaseHTTPRequestHandler):
         def work():
             reply = Reply(model, "api")      # a running cycle of this instance pauses for this reply, then resumes
             try:
-                reply.__enter__()
+                with core.admitting():
+                    reply.__enter__()
 
                 def queued(ev: dict) -> None:   # the reply ahead of this one, in this thread or another
                     waits.mark(ev["phase"].removeprefix("waiting: ").replace("answering in", "another thread"))
@@ -1102,6 +1102,8 @@ class Handler(BaseHTTPRequestHandler):
                     events.put({"type": "error", "message": f"{model} stopped without answering"
                                                            + (f" (exit {code})" if code is not None else "")
                                                            + (f": {err}" if err else "")})
+            except core.Restarting as e:
+                events.put({"type": "error", "message": str(e)})
             except Exception as e:   # surface, never hang the client
                 events.put({"type": "error", "message": f"{type(e).__name__}: {e}"})
             finally:

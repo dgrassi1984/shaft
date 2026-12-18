@@ -51,7 +51,7 @@ def open_work() -> dict:
     conversations, replying = 0, []
     for name in core.instance_names():
         conversations += len(runner.open_conversations(name))
-        if runner.replying(name) or (runner.busy_with(name) or "").startswith("api"):
+        if runner.reply_running(name):
             replying.append(name)
     try:
         cycles = panel.scheduled_runs()
@@ -64,7 +64,7 @@ def _check_no_reply() -> None:
     """Refuse while an instance is replying, or the API is still settling what a reply changed (that run dies with the
     API's process)."""
     for name in core.instance_names():
-        if runner.replying(name) or (runner.busy_with(name) or "").startswith("api"):
+        if runner.reply_running(name):
             raise Refused("busy", f"{name} is replying in a conversation right now. "
                                   "Try again when that reply finishes.")
 

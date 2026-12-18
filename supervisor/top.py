@@ -6,7 +6,7 @@ changes on disk. Runs with .venv-ui (rich). Without a terminal (`shaft top --onc
 snapshot as text.
 
 Keys — 0–9 switch tab, ? help, q quits. Overview: ↑/↓ pick an instance, Enter shows it in full, c starts a
-cycle if idle, p pause/resume, s sleep now, u update, w write, r reply, K kill (pause + stop what it runs), a recaps every instance in one line (what it
+cycle if idle or in conversation, p pause/resume, s sleep now, u update, w write, r reply, K kill (pause + stop what it runs), a recaps every instance in one line (what it
 is doing now and did in the last hour, written by a small model: recap.py), x dismiss the alerts, m messages.
 Messages: ↑/↓ (j/k, PgUp/PgDn) move, f filters by instance, Enter reads one, Esc goes back. Reading: ↑/↓
 scroll, n/p next/previous message, Esc back to the list. The other tabs are in top_views.py.
@@ -30,7 +30,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from . import dashboard, panel, recap, top_views
+from . import actions, dashboard, panel, recap, top_views
 from .dashboard import clean
 
 STATE_STYLE = {"idle": "dim", "in a cycle": "green", "sleeping": "blue", "talking": "cyan",
@@ -145,8 +145,8 @@ def handle(ui: UI, key: str, snap: dict, page: int, start_wake) -> bool:
             ui.inst = (ui.inst + 1) % len(names)
         elif key == "c" and names:
             inst = snap["instances"][min(ui.inst, len(names) - 1)]
-            if inst["state"] != "idle":
-                ui.say(f"{inst['name']} is {inst['state']} — a cycle starts only when it is idle")
+            if inst["state"] not in actions.RUNNABLE_STATES:
+                ui.say(f"{inst['name']} is {inst['state']} — a cycle starts only when it is idle or in conversation")
             else:
                 ui.confirm = inst["name"]
         elif key in ("m", "enter", "right"):

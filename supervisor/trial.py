@@ -1150,7 +1150,7 @@ def local_free_for(seconds: float, project: Path = PROJECT) -> tuple[bool, str]:
 def _local_free_for(seconds: float, project: Path, held_battery: str = "") -> tuple[bool, str]:
     from . import autonomy
     from .core import paused
-    from .runner import open_conversations
+    from .runner import open_conversations, replying
     due_any = not (SUP_DIR / "paused").exists()   # paused all: no wakes or sleep start
     st, now = autonomy._state(), datetime.now()
     sleep_at = now.replace(hour=autonomy.SLEEP_AT[0], minute=autonomy.SLEEP_AT[1], second=0, microsecond=0)
@@ -1165,7 +1165,12 @@ def _local_free_for(seconds: float, project: Path, held_battery: str = "") -> tu
                 continue
         if n != held_battery and _lock_holder_alive(n):
             return False, f"{n} is running"
-        if open_conversations(n):
+        # A battery already yields to replies. A trial still needs a quiet local-model window.
+        if held_battery:
+            if replying(n):
+                from .battery import REPLY_STOP
+                return False, REPLY_STOP if n == held_battery else f"{n} is replying"
+        elif open_conversations(n):
             return False, f"{n} is in a conversation"
         interval = autonomy.wake_interval(n, cfg)
         if n != held_battery and due_any and interval and not paused(n):

@@ -361,9 +361,23 @@ def replying(name: str) -> list[str]:
     return sorted(_held(SUP_DIR / "replying" / name))
 
 
+def reply_running(name: str) -> bool:
+    """A queued or running reply, including the API run that may still be settling its changes."""
+    return bool(replying(name)) or (busy_with(name) or "").startswith("api")
+
+
 def Reply(name: str, kind: str) -> Presence:
     """Register one reply (terminal, API or Telegram) for as long as it waits for or holds the instance."""
     return Presence(name, f"{kind}-{os.getpid()}-{time.monotonic_ns()}", "reply", folder="replying")
+
+
+def api_talks(name: str) -> list[dict]:
+    """The instance's unwritten API talk records, even while the API is down."""
+    try:
+        talks = json.loads(API_TALKS.read_text()) if API_TALKS.exists() else {}
+    except (OSError, ValueError):
+        talks = {}
+    return [t for t in talks.values() if t.get("model") == name and not t.get("written")]
 
 
 def open_conversations(name: str) -> dict[str, str]:
@@ -373,13 +387,7 @@ def open_conversations(name: str) -> dict[str, str]:
     found = _held(SUP_DIR / "conversations" / name)
     from .version import service
     if service("api", stale=False):   # the API decides when its conversations end — not this process's knob
-        try:
-            talks = json.loads(API_TALKS.read_text()) if API_TALKS.exists() else {}
-        except (OSError, ValueError):
-            talks = {}
-        for t in talks.values():
-            if t.get("model") == name and not t.get("written"):
-                found[t["talk_id"]] = "api"
+        found.update((t["talk_id"], "api") for t in api_talks(name))
     return found
 
 
@@ -1100,7 +1108,11 @@ def _launch(name: str, root: Path, kind: str, agent_args: list[str], budget: int
     from .autonomy import describe_schedule
     extra["SHAFT_SCHEDULE"] = describe_schedule(name)
     extra["SHAFT_RUN_STARTED"] = broker.run_started   # the episode carries it: its consults are matched to it exactly
-    extra["SHAFT_OPEN_TALKS"] = ",".join(open_conversations(name))   # not to be written up yet
+    # A quiet conversation survives an API replacement; a run launched in that gap must not write it up.
+    talks = list(open_conversations(name))
+    cutoff = time.time() - core.IDLE_MINUTES * 60
+    talks.extend(t["talk_id"] for t in api_talks(name) if max(t.get("last", 0), t.get("ended", 0)) >= cutoff)
+    extra["SHAFT_OPEN_TALKS"] = ",".join(dict.fromkeys(talks))
     tree = None
     try:
         if approved is None:
