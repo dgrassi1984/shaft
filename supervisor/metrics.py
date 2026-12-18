@@ -1154,18 +1154,28 @@ def judge_pending(name: str, lend=None) -> int:
                 stamps = _episode_key(root)
                 _REBUILD.snapshot = (root, stamps)
                 try:
-                    frozen = _freeze_recent_cases(name, stamps)
+                    frozen, promises = _freeze_recent_cases(name, stamps), _promise_rows(name)
                     lend()
                     js = judgments(name)
-                    cases = _pending_cases(name, js, frozen)
+                    cases = _pending_cases(name, js, frozen, promises)
                 finally:
                     del _REBUILD.snapshot
         return _grade_pending(name, js, cases)
 
 
+def _promise_rows(name: str) -> list[dict] | None:
+    """The commitment events as they stand now: a promise a reply settles while it has the instance never picks a cycle
+    for the judge in this measurement. None (read again later, and said there) when they cannot be read."""
+    from . import commitments
+    try:
+        return commitments.recorded(name)[0]
+    except Exception:
+        return None
+
+
 def _freeze_recent_cases(name: str, stamps: tuple) -> dict:
     """Freeze pending live cycles in the latest day's provenance window, including the just-finished cycle.
-    Other days have already had opportunities for replies. Talk evidence is read from the fixed episode prefixes
+    Other days have already had opportunities for replies; so has a cycle the draw left out, until a promise cites it. Talk evidence is read from the fixed episode prefixes
     after lending, so even several pending days require opening only four episode files before lending."""
     if not stamps:
         return {}
@@ -1204,7 +1214,8 @@ def _pending_evidence(name: str, ep: dict, available: bool, *, freezing: bool = 
     return case
 
 
-def _pending_cases(name: str, js: list[dict], frozen: dict | None = None) -> list[dict]:
+def _pending_cases(name: str, js: list[dict], frozen: dict | None = None,
+                   promises: list[dict] | None = None) -> list[dict]:
     """The cycles not judged or decided yet, in order, with their evidence. Reuse evidence frozen before lending;
     citation and idle selection, and consult attribution, use the fixed episode set after lending. Draws are made
     in _grade_pending so a failing judge leaves later cycles undrawn."""
@@ -1213,7 +1224,8 @@ def _pending_cases(name: str, js: list[dict], frozen: dict | None = None) -> lis
     cited = set()
     try:
         # The supervisor's copy too (ledger_mirror.py): a settle removed from the file still gets its cycle judged.
-        for item in commitments.ledger(name, rows=commitments.recorded(name)[0]).values():
+        for item in commitments.ledger(name, rows=commitments.recorded(name)[0] if promises is None
+                                        else promises).values():
             if item.get("status") == "kept" and isinstance(item.get("evidence"), str):
                 citation = commitments._citation(item["evidence"])
                 matches = [ep["ts"] for ep in episodes if citation and commitments._matches(ep.get("ts"), citation[0])]

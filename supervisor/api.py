@@ -425,6 +425,7 @@ class Conversations:
             spawn_recover(model)
 
 
+SERVED_WAIT_S = 10   # how long a reply stays registered for its handler to keep and send the answer
 ANSWERED = SUP_DIR / "api-answered.json"
 ANSWERED_KEPT = 500
 
@@ -1056,7 +1057,13 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(e, core.Restarting):
                 return self._error(503, str(e), "server_error")
             raise
-        ticket = self.reply_queue.join(model, title, talk_id)
+        try:
+            ticket = self.reply_queue.join(model, title, talk_id)
+        except BaseException:
+            reply.__exit__(None, None, None)
+            self.live.end(live)
+            raise
+        served = threading.Event()               # the handler is done: the answer is kept (rid) and sent
 
         def work():
             try:
@@ -1113,18 +1120,24 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 log_wait("never started")   # refused, or failed before its agent ran: what it waited for still counts
                 try:
-                    self.conversations.replied(talk_id)   # while still registered: running or just ended, never between
-                except OSError as e:
-                    log(f"api: {e}")
-                try:
-                    self.live.end(live)         # before "done": a message after this is the client's next request
-                except (OSError, UnsafePath) as e:
-                    log(f"api: {e}")
-                try:
-                    reply.__exit__(None, None, None)
+                    try:
+                        self.conversations.replied(talk_id)   # while still registered: running or just ended, never between
+                    except OSError as e:
+                        log(f"api: {e}")
                 finally:
-                    self.reply_queue.leave(model, ticket)
-                    events.put({"type": "done"})
+                    try:
+                        self.live.end(live)     # before "done": a message after this is the client's next request
+                    except (OSError, UnsafePath) as e:
+                        log(f"api: {e}")
+                    finally:
+                        try:
+                            self.reply_queue.leave(model, ticket)
+                            events.put({"type": "done"})
+                            # A restart in this gap would lose an answer already given, and its client's retry would
+                            # run it again. A moment: the handler only has the end of the answer left to write.
+                            served.wait(SERVED_WAIT_S)
+                        finally:
+                            reply.__exit__(None, None, None)
 
         try:
             threading.Thread(target=work, daemon=True).start()
@@ -1279,6 +1292,7 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError:
                     pass
         finally:
+            served.set()
             if interim is not None:                    # its answer follows as a message of its own
                 interim.close()
 

@@ -136,6 +136,28 @@ class ApiTest(unittest.TestCase):
         r = urllib.request.Request(self.base + path, data=json.dumps(body).encode() if body else None, headers=headers)
         return urllib.request.urlopen(r, timeout=10)
 
+    def test_a_reply_stays_registered_until_its_answer_is_kept(self):
+        """Review of 2026-12-18: a restart between the two lost the answer, and the client's retry ran it again."""
+        from supervisor import runner
+        seen = []
+
+        class Kept:
+            get = staticmethod(lambda model, rid: None)
+            put = staticmethod(lambda model, rid, answer: seen.append(runner.replying(model)))
+        with mock.patch.object(api.Handler, "answered", Kept()), mock.patch.object(runner, "SUP_DIR", self.roots / "sup"):
+            req = urllib.request.Request(self.base + "/chat/completions", data=json.dumps(
+                {"model": "wisp", "messages": [{"role": "user", "content": "hi"}]}).encode(),
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {KEY}",
+                         "Tailscale-User-Login": ME, "X-Shaft-Request-Id": "r1"})
+            with urllib.request.urlopen(req, timeout=10) as response:
+                response.read()
+            self.assertEqual([len(r) for r in seen], [1])
+            for _ in range(100):                        # and is let go right after
+                if not runner.replying("wisp"):
+                    break
+                threading.Event().wait(0.02)
+            self.assertEqual(runner.replying("wisp"), [])
+
     def test_planned_status_reaches_stream_activity_and_telegram(self):
         """Guard planned status being lost by the API stream or Telegram's non-streaming reply path."""
         from supervisor import telegram
