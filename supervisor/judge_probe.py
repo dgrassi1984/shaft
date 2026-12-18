@@ -127,8 +127,8 @@ def _open_kinds(name: str, now: datetime) -> tuple[list[str], set]:
 
 
 def run(name: str, prepared=_FRESH) -> int:
-    """Plant one defect and judge it. `prepared`: the case prepare() read while the measurement still held the
-    instance (after_cycle), None when it found none; left out, it is read here. The judge call reads nothing from the
+    """Plant one defect and judge it. `prepared`: the case prepare() read before the current measurement wrote its
+    new verdicts (after_cycle), None when it found none; left out, it is read here. The judge call reads nothing from the
     instance's folder, so a reply may have it meanwhile."""
     if prepared is _FRESH:
         prepared = prepare(name)
