@@ -29,7 +29,10 @@ struct TabStrip: View {
                 }
                 .scrollIndicators(.never)
                 .scrollBounceBehavior(.basedOnSize)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { state.tabs.room = $0 }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                    state.tabs.visibleOrigin = $0.minX
+                    state.tabs.room = $0.width
+                }
                 .onChange(of: model.selected) { _, id in if let id { reader.scrollTo(id) } }
             }
             Button { state.tabs.picking = true } label: {

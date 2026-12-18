@@ -177,6 +177,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }()
     private lazy var coworkHotKeys = CoworkHotKeys(session: cowork)
     private var keyMonitor: Any?
+    private var tabMouseMonitor: Any?
     @AppStorage(AppTheme.storageKey) private var rawTheme = AppTheme.system.rawValue
 
     override init() {
@@ -235,6 +236,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         coworkHotKeys.start()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.handlesLocalShortcut(event) else { return event }
+            return nil
+        }
+        tabMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.otherMouseDown, .otherMouseUp]) {
+            [weak self] event in
+            guard let self, self.state.takesTabMouse(event) else { return event }
             return nil
         }
         #if DEBUG
