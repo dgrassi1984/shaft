@@ -497,6 +497,7 @@ targets:
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Meetings/MeetingSidecar.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Watch/WatchMeetingPending.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Watch/WatchProtocol.swift
+      - path: Packages/SHAFTKit/Sources/SHAFTKit/Watch/WatchTurnRecovery.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Voice/VoiceSpeed.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Mailbox/MailboxItem.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Mailbox/MailboxCrypto.swift

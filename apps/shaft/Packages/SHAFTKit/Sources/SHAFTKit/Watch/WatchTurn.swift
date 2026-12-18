@@ -23,39 +23,81 @@ public enum WatchTurn {
     /// Follow only the reply associated with this send. A queued or late turn may have to wait for its own reply.
     public static func reply(to mid: String, in instance: String, chat: String?, client: APIClient,
                              fallback: VoiceLanguage) async throws -> WatchReplyPayload? {
-        let ref = chat == "from" ? ChatRef.from : chat.map(ChatRef.earlier) ?? .current
-        while case .value(let feed, _) = try await client.feed(instance, ref: ref, all: true, watch: false) {
-            let items = feed.content?.items ?? []
-            let turn = items.compactMap { item -> UserItem? in
-                guard case .user(let user) = item, user.mid == mid || user.watchMids?.contains(mid) == true
-                else { return nil }
-                return user
-            }.first
-            let replies = items.compactMap { item -> AssistantItem? in
-                if case .assistant(let reply) = item { return reply }
-                return nil
-            }
-            // Older feeds have only the user mid and turn order. A marked late interjection belongs after
-            // the answer it missed. An unmarked interjection on an older server has no reliable association.
-            let byPosition = turn.flatMap { user in
-                guard !user.interjected || user.after != nil else { return nil as AssistantItem? }
-                return replies.first { $0.k > (user.after ?? user.k) }
-            }
-            if let reply = replies.first(where: { $0.watchMids?.contains(mid) == true })
-                ?? byPosition.flatMap({ $0.watchMids == nil ? $0 : nil }) {
+        while true {
+            switch try await look(to: mid, in: instance, chat: chat, client: client) {
+            case .finished(let reply):
                 return await payload(reply.content, failure: reply.failure?.detail, instance: instance, mid: mid,
                                      client: client, fallback: fallback)
+            case .running(let id):
+                if let id, let (text, failure) = try await follow(instance, cid: chat, client: client, exactReply: id) {
+                    return await payload(text, failure: failure, instance: instance, mid: mid,
+                                         client: client, fallback: fallback)
+                }
+                try await Task.sleep(for: .milliseconds(500))
+            case .nothing:
+                return nil
             }
-            if feed.reply?.watchMids?.contains(mid) == true, let id = feed.reply?.streamId,
-               let (text, failure) = try await follow(instance, cid: chat, client: client, exactReply: id) {
-                return await payload(text, failure: failure, instance: instance, mid: mid, client: client,
-                                     fallback: fallback)
-            }
-            guard feed.reply != nil, turn != nil || feed.content?.queued.contains(where: { $0.mid == mid }) == true
-            else { return nil }
-            try await Task.sleep(for: .milliseconds(500))
         }
-        return nil
+    }
+
+    private enum Look {
+        case finished(AssistantItem)
+        case running(String?)
+        case nothing
+    }
+
+    /// One feed read, shared by the check and the long follow.
+    private static func look(to mid: String, in instance: String, chat: String?, client: APIClient) async throws -> Look {
+        let ref = chat == "from" ? ChatRef.from : chat.map(ChatRef.earlier) ?? .current
+        guard case .value(let feed, _) = try await client.feed(instance, ref: ref, all: true, watch: false)
+        else { return .nothing }
+        let items = feed.content?.items ?? []
+        let turn = items.compactMap { item -> UserItem? in
+            guard case .user(let user) = item, user.mid == mid || user.watchMids?.contains(mid) == true
+            else { return nil }
+            return user
+        }.first
+        let replies = items.compactMap { item -> AssistantItem? in
+            if case .assistant(let reply) = item { return reply }
+            return nil
+        }
+        // Older feeds have only the user mid and turn order. A marked late interjection belongs after
+        // the answer it missed. An unmarked interjection on an older server has no reliable association.
+        // A later user turn can have its own reply even when this turn was answered only by a reaction.
+        let byPosition = turn.flatMap { user in
+            guard !user.interjected || user.after != nil else { return nil as AssistantItem? }
+            let after = user.after ?? user.k
+            guard let reply = replies.first(where: { $0.k > after }),
+                  !items.contains(where: {
+                      if case .user(let later) = $0 {
+                          return !later.interjected && later.k > user.k && later.k < reply.k
+                      }
+                      return false
+                  }) else { return nil }
+            return reply
+        }
+        if let reply = replies.first(where: { $0.watchMids?.contains(mid) == true })
+            ?? byPosition.flatMap({ $0.watchMids == nil ? $0 : nil }) {
+            return .finished(reply)
+        }
+        if feed.reply?.watchMids?.contains(mid) == true {
+            return .running(feed.reply?.streamId)
+        }
+        if feed.reply != nil, turn != nil || feed.content?.queued.contains(where: { $0.mid == mid }) == true {
+            return .running(nil)
+        }
+        return .nothing
+    }
+
+    static func check(to mid: String, in instance: String, chat: String?, client: APIClient,
+                      fallback: VoiceLanguage) async throws -> WatchAnswer {
+        switch try await look(to: mid, in: instance, chat: chat, client: client) {
+        case .finished(let reply):
+            return WatchAnswer(reply: await payload(reply.content, failure: reply.failure?.detail,
+                                                    instance: instance, mid: mid, client: client, fallback: fallback))
+        case .running: return WatchAnswer(running: true)
+        case .nothing: return WatchAnswer()
+        }
     }
 
     /// The reply still running in `instance`'s current chat, followed to its end; else the last message the instance
@@ -66,6 +108,12 @@ public enum WatchTurn {
             return await payload(text, failure: failure, instance: instance, mid: nil, client: client,
                                  fallback: fallback)
         }
+        return try await latestWritten(instance, client: client, fallback: fallback)
+    }
+
+    /// One feed read for the iPhone's immediate answer, even while a reply is running.
+    static func latestWritten(_ instance: String, client: APIClient,
+                              fallback: VoiceLanguage) async throws -> WatchReplyPayload? {
         guard case .value(let feed, _) = try await client.feed(instance, watch: false),
               let text = lastWritten(in: feed) else { return nil }
         return await payload(text, failure: nil, instance: instance, mid: nil, client: client, fallback: fallback)

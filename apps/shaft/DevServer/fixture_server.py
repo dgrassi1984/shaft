@@ -9,7 +9,8 @@ fakes is what lies outside the web service, as supervisor/tests/test_app_api.py 
   request of a device paired as a Mac app (platform `macos`) to /app/v1 comes as the Mac app on the server's own Mac
   does, on loopback without that header: the setup routes that only loopback may use (docs/app-api.md §18) answer it;
 - the API a reply streams from: a send starts a scripted reply here (activity, an answer streamed in pieces, then the
-  real `web_chat._finish`); a message containing "fail" fails as a model 502 does, "slow" streams for a minute,
+  real `web_chat._finish`); a message containing "fail" fails as a model 502 does, "slow" streams for a minute
+  (a voice message's reply: "slow" thinks for 4.5 s, "slow minute" for a minute, as the Apple Watch's slow turns do),
   "wide" answers with a 12-column table and a 400-character line of code;
 - APNs: a push is written to <dir>/pushes/ with the payload supervisor/apns.py would send, and with `--simctl`
   delivered to that simulator by `xcrun simctl push`;
@@ -1327,7 +1328,8 @@ class _VoiceAPI:
         yield chunk({"role": "assistant", "content": ""})
         yield chunk({"reasoning_content": "model · thinking\n"})
         yield event("status", phase="model", detail="thinking")
-        if "slow" in ask and self.closed.wait(4.5):      # a long think with nothing to say: the waiting sound
+        # a long think with nothing to say: the waiting sound; "slow minute" outlasts an iPhone's background time
+        if "slow" in ask and self.closed.wait(60 if "slow minute" in ask else 4.5):
             return
         if "tool" in ask:
             narration = "I will check the garden notes."

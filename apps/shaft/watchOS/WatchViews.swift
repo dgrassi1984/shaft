@@ -180,8 +180,18 @@ struct TalkView: View {
             }
         }
         .navigationTitle(instance)
-        .onAppear { model.loadLatest(instance) }
-        .onDisappear { model.speaker.stop() }
+        .onAppear { model.talkOpened(instance) }
+        .onDisappear { model.talkClosed(instance) }
+        .onChange(of: model.meetings.recordingAudio) { _, recording in
+            if !recording { model.speakDeferred(instance) }
+        }
+    }
+
+    /// Why the last check for the reply failed, while the watch goes on checking.
+    @ViewBuilder private var checkProblem: some View {
+        if let problem = model.checkProblem[instance] {
+            Text(problem).font(.caption2).foregroundStyle(.secondary)
+        }
     }
 
     @ViewBuilder private var status: some View {
@@ -194,12 +204,14 @@ struct TalkView: View {
             Label("Sending…", systemImage: "arrow.up.circle")
                 .font(.footnote)
             Text(text).font(.footnote).foregroundStyle(.secondary)
+            checkProblem
         case .waiting(let said):
             HStack {
                 ProgressView().frame(width: 20)
                 Text("\(instance) is replying…").font(.footnote)
             }
             Text(said).font(.caption2).foregroundStyle(.secondary)
+            checkProblem
             Button("Check again", systemImage: "arrow.clockwise") { model.loadLatest(instance) }
         case .reply(let reply):
             HStack {

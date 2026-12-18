@@ -12,16 +12,19 @@ public enum WatchRequest: Equatable, Sendable {
     /// Send `text` (dictated on the watch) to `instance` as a voice message. `mid` makes a retry answer as the first
     /// send did, never sending twice. The reply comes later as a `WatchReplyPayload`.
     case send(instance: String, text: String, mid: String)
-    /// The reply still running in `instance`'s chat, else the last message it wrote there.
+    /// The last message `instance` wrote; through the mailbox, follow a running reply first.
     case latest(instance: String)
-    case latestTurn(instance: String, mid: String)
+    case latestTurn(instance: String, mid: String, chat: String? = nil)
 
     public var dictionary: [String: Any] {
         switch self {
-        case .instances: ["op": "instances"]
-        case .send(let instance, let text, let mid): ["op": "send", "instance": instance, "text": text, "mid": mid]
-        case .latest(let instance): ["op": "latest", "instance": instance]
-        case .latestTurn(let instance, let mid): ["op": "latest", "instance": instance, "mid": mid]
+        case .instances: return ["op": "instances"]
+        case .send(let instance, let text, let mid): return ["op": "send", "instance": instance, "text": text, "mid": mid]
+        case .latest(let instance): return ["op": "latest", "instance": instance]
+        case .latestTurn(let instance, let mid, let chat):
+            var out = ["op": "latest", "instance": instance, "mid": mid]
+            if let chat { out["chat"] = chat }
+            return out
         }
     }
 
@@ -36,7 +39,7 @@ public enum WatchRequest: Equatable, Sendable {
         case "latest":
             guard let instance = dictionary["instance"] as? String, !instance.isEmpty else { return nil }
             if let mid = dictionary["mid"] as? String, !mid.isEmpty {
-                self = .latestTurn(instance: instance, mid: mid)
+                self = .latestTurn(instance: instance, mid: mid, chat: dictionary["chat"] as? String)
             } else {
                 self = .latest(instance: instance)
             }
@@ -52,14 +55,19 @@ public struct WatchAnswer: Equatable, Sendable {
     public var instances: [String]
     /// For `.send`: the server's one-line confirmation.
     public var said: String?
+    public var chat: String?
+    public var running: Bool
     /// For `.latest`: the reply, when there is one.
     public var reply: WatchReplyPayload?
     /// Why the request failed (not paired, the server refused, no connection), in words for the watch's screen.
     public var error: String?
 
-    public init(instances: [String] = [], said: String? = nil, reply: WatchReplyPayload? = nil, error: String? = nil) {
+    public init(instances: [String] = [], said: String? = nil, reply: WatchReplyPayload? = nil, error: String? = nil,
+                chat: String? = nil, running: Bool = false) {
         self.instances = instances
         self.said = said
+        self.chat = chat
+        self.running = running
         self.reply = reply
         self.error = error
     }
@@ -69,6 +77,8 @@ public struct WatchAnswer: Equatable, Sendable {
     public var dictionary: [String: Any] {
         var out: [String: Any] = ["instances": instances]
         if let said { out["said"] = said }
+        if let chat { out["chat"] = chat }
+        if running { out["running"] = true }
         if let reply { out["reply"] = reply.dictionary }
         if let error { out["error"] = error }
         return out
@@ -77,6 +87,8 @@ public struct WatchAnswer: Equatable, Sendable {
     public init(_ dictionary: [String: Any]) {
         instances = dictionary["instances"] as? [String] ?? []
         said = dictionary["said"] as? String
+        chat = dictionary["chat"] as? String
+        running = dictionary["running"] as? Bool ?? false
         reply = (dictionary["reply"] as? [String: Any]).flatMap(WatchReplyPayload.init)
         error = dictionary["error"] as? String
     }
@@ -157,6 +169,68 @@ public struct WatchReplyPayload: Equatable, Sendable {
         if let speech { out["speech"] = speech }
         if speechFollows { out["speechFollows"] = true }
         return out
+    }
+
+    /// Fit both a pushed reply and the larger check answer, including the flag for clips that follow.
+    /// Keep similar proportions of the displayed and spoken reply, which can differ because of Markdown.
+    public func fittingMessage() -> WatchReplyPayload {
+        func fits(_ reply: WatchReplyPayload) -> Bool {
+            var sized = reply
+            if sized.hasServerVoice && !sized.spoken.isEmpty { sized.speechFollows = true }
+            let size = (try? PropertyListSerialization.data(fromPropertyList: WatchAnswer(reply: sized).dictionary,
+                                                             format: .binary, options: 0))?.count
+            return (size ?? .max) <= WatchSpeechClip.messageLimit
+        }
+        guard !fits(self) else { return self }
+
+        let suffix = "… The rest is in SHAFT on your iPhone."
+        let textCount = text.count
+        let sentenceCounts = spoken.map(\.count)
+        let spokenCount = sentenceCounts.reduce(0, +)
+        let length = max(textCount, spokenCount)
+        // Search by character count, so even a single very long word or sentence can be shortened safely.
+        var lower = 0
+        var upper = length
+        var best = self
+        best.text = suffix
+        best.spoken = []
+        best.speech = nil // Embedded clips may no longer match the shortened sentences.
+        while lower <= upper {
+            let count = lower + (upper - lower) / 2
+            let fraction = length == 0 ? 0 : Double(count) / Double(length)
+            var candidate = self
+            candidate.text = Self.wordPrefix(text, count: Int(Double(textCount) * fraction)) + suffix
+            candidate.spoken = []
+            candidate.speech = nil
+            var remaining = Int(Double(spokenCount) * fraction)
+            for (sentence, size) in zip(spoken, sentenceCounts) {
+                guard remaining > 0 else { break }
+                if size <= remaining {
+                    candidate.spoken.append(sentence)
+                    remaining -= size
+                } else {
+                    let prefix = Self.wordPrefix(sentence, count: remaining)
+                    if !prefix.isEmpty { candidate.spoken.append(prefix) }
+                    break
+                }
+            }
+            if fits(candidate) {
+                best = candidate
+                lower = count + 1
+            } else {
+                upper = count - 1
+            }
+        }
+        return best
+    }
+
+    private static func wordPrefix(_ text: String, count: Int) -> String {
+        let prefix = text.prefix(count)
+        if prefix.endIndex != text.endIndex, !text[prefix.endIndex].isWhitespace,
+           let boundary = prefix.lastIndex(where: \.isWhitespace), boundary != prefix.startIndex {
+            return prefix[..<boundary].trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return prefix.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     public init?(_ dictionary: [String: Any]) {

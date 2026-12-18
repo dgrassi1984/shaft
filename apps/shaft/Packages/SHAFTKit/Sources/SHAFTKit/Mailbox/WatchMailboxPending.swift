@@ -24,12 +24,18 @@ public struct WatchMailboxPending: Codable, Equatable, Sendable {
         switch request {
         case .instances: target = .instances
         case .latest(let instance): target = .latest(instance)
-        case .latestTurn(let instance, let mid): target = .latestTurn(instance: instance, mid: mid)
+        case .latestTurn(let instance, let mid, _): target = .latestTurn(instance: instance, mid: mid)
         case .send(let instance, _, let mid): target = .send(instance: instance, mid: mid)
         }
     }
 
-    public var pollUntil: Date { (pollStarted ?? created).addingTimeInterval(120) }
+    public var pollUntil: Date {
+        let duration: TimeInterval = switch target {
+        case .send, .latestTurn: 24 * 60 * 60
+        case .instances, .latest: 15 * 60
+        }
+        return (pollStarted ?? created).addingTimeInterval(duration)
+    }
 
     /// The envelope stays pending until CloudKit confirms its put.
     public mutating func upload(using transport: any MailboxTransport) async throws {
@@ -41,7 +47,16 @@ public struct WatchMailboxPending: Codable, Equatable, Sendable {
     }
 
     public static func pollDeadline(_ pending: some Sequence<WatchMailboxPending>, after now: Date) -> Date? {
-        pending.map(\.pollUntil).max().flatMap { $0 > now ? $0 : nil }
+        pending.map(\.pollUntil).filter { $0 > now }.max()
+    }
+
+    public static func pollInterval(_ pending: some Sequence<WatchMailboxPending>, after now: Date) -> TimeInterval {
+        pending.filter { $0.pollUntil > now }.map { entry -> TimeInterval in
+            let age = now.timeIntervalSince(entry.pollStarted ?? entry.created)
+            if age < 120 { return 2 }
+            if age < 900 { return 10 }
+            return 60
+        }.min() ?? 10
     }
 
     public func matches(_ item: MailboxItem) -> Bool {
