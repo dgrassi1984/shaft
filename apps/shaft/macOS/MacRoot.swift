@@ -286,6 +286,7 @@ struct MacChats: View {
     @Environment(MeetingPrompter.self) private var meetingPrompts
     @State private var contactsVisit = 0
     @State private var presence = MacPresence()
+    @State private var closing: PageCloseDelegate?
     @State private var columns = NavigationSplitViewVisibility.automatic
     /// The sidebar made room for the documents, and comes back when they go.
     @State private var sidebarYielded = false
@@ -385,6 +386,15 @@ struct MacChats: View {
                             ? nil : .constant(false))
         .background(WindowReader { window in
             presence.track(window)
+            // The window closes as a quit does: the tabs that hold something are asked first.
+            if let window, closing == nil {
+                let asks = PageGuard()
+                asks.holds = { state.tabs.holds }
+                asks.leave = { state.tabs.leaveAll($0) }
+                let delegate = PageCloseDelegate(previous: window.delegate, asks: asks)
+                closing = delegate
+                window.delegate = delegate
+            }
             window?.titlebarSeparatorStyle = .none   // the feed fades under the header (spec §2.4), not at a line
         })
         .onChange(of: presence.width) { fitColumns() }

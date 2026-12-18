@@ -294,10 +294,10 @@ struct DocumentDetailView: View {
             pageGuard?.holds = { false }
         }
         .confirmationDialog(leaving?.unsaved == nil ? "Drop your suggestions on \(path)?"
-                                                    : "Close \(path) without saving your last changes?",
+                                                    : "Close \(path) before your last changes are saved?",
                             isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }),
                             titleVisibility: .visible) {
-            Button(leaving?.unsaved == nil ? "Discard suggestions" : "Close without saving", role: .destructive) {
+            Button(leaving?.unsaved == nil ? "Discard suggestions" : "Close anyway", role: .destructive) {
                 let next = leaving
                 leaving = nil
                 if next?.unsaved == nil { bridge?.discard() }
@@ -551,12 +551,15 @@ struct DocumentDetailView: View {
 
     /// Asked by the page's tab before it goes: text typed in Edit is saved, suggestions not sent yet are asked about.
     private func leave(_ action: @escaping () -> Void) {
-        if mode == .suggest, bridge?.dirty == true {
-            leaving = PendingLeave(action: action)
-        } else {
-            Task {
-                if let why = await bridge?.finishSaving?() { leaving = PendingLeave(action: action, unsaved: why) }
-                else { action() }
+        // A comment or the Markdown being written in a sheet: the sheet is answered first.
+        guard composing == nil, !editing else { return NSSound.beep() }
+        Task {
+            if mode == .suggest, await bridge?.holdsSuggestions() == true {
+                leaving = PendingLeave(action: action)
+            } else if let why = await bridge?.finishSaving?() {
+                leaving = PendingLeave(action: action, unsaved: why)
+            } else {
+                action()
             }
         }
     }

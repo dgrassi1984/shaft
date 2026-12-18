@@ -703,6 +703,15 @@ enum MacDevDriver {
             let url = dir.appending(path: "window-\(rest).png")
             try? rep.representation(using: .png, properties: [:])?.write(to: url)
             log("shot \(url.path)")
+        case "closeask":
+            // The window's red button, or ⌘W with the chat in front.
+            window?.performClose(nil)
+            log("closeask: visible \(window?.isVisible ?? false)")
+        case "quitask":
+            // A quit while a tab holds something: the app stays and asks. `quit` ends the run whatever is open.
+            guard state.tabs.holds else { return log("quitask: no tab holds anything") }
+            NSApp.terminate(nil)
+            log("quitask: still running")
         case "tab":
             tab(rest, state: state)
         case "tabs":
@@ -1029,6 +1038,7 @@ enum MacDevDriver {
             state.screen?.jumpToLatest += 1
         case "quit":
             log("done")
+            for tab in state.tabs.model.tabs { state.tabs.pageGuard(tab.id).holds = { false } }
             NSApp.terminate(nil)
         case "place":
             // What the sidebar's Meetings or Reminders row, or a chat's, shows in the detail pane (the rows are SwiftUI

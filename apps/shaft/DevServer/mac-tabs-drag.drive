@@ -1,5 +1,5 @@
 # A tab dragged along the strip, beside the chat on either side, and out of the window; the panel and the split giving
-# way to each other. Run after mac-tabs.drive with the same SHAFT_DEV_DIR: the tabs it left come back first.
+# way to each other, and the window going back to a tab. Starts best with no tabs left from another run.
 wait 5
 tabs
 shot tabs-7-restored
@@ -24,6 +24,12 @@ wait 1
 tabs
 tab show 3
 tabdrag 2 1400 400
+wait 2
+tabs
+windows
+in ledger.md
+button Move to a tab
+in main
 wait 2
 tabs
 windows

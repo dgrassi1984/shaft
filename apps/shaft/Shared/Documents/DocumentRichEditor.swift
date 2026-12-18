@@ -185,6 +185,15 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         }
     }
 
+    /// Whether the page holds suggestions not sent, asked of the page itself: `dirty` follows the typing by a moment, and
+    /// a tab closed or an app quit within it dropped them without a word.
+    func holdsSuggestions() async -> Bool {
+        if dirty { return true }
+        guard loaded else { return false }
+        if case .success(let proposals) = await proposals() { return !proposals.isEmpty }
+        return true
+    }
+
     fileprivate func pageReady() {
         let encoded = Data(markdown.utf8).base64EncodedString()
         let keep = keepPlace
