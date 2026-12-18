@@ -615,7 +615,7 @@ def _without_writers(name: str, ids: set[str], chats: list[dict]) -> set[str]:
     if ids:
         ids.difference_update(order.pinned_threads(name))
     if ids:
-        ids -= {m["thread"] for m in messages.history() if m.get("thread") in ids
+        ids -= {m["thread"] for m in messages.shared() if m.get("thread") in ids
                 and ((m["from"], m["to"]) == (name, "operator")
                      or ((m["from"], m["to"]) == ("operator", name) and not m.get("settled")))}
     return ids

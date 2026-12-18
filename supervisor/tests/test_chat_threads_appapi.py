@@ -21,9 +21,12 @@ class ThreadsAppTest(AppTest):
         self.from_model = web_chat.build("wisp", None, [{
             "from": "wisp", "to": "operator", "file": "note.md", "text": "From a cycle",
             "ts": "2026-11-03T14:02:00", "attachments": [{"name": "a.txt", "bytes": 3}]}])
-        patch = mock.patch.object(web_chat, "from_feed", create=True, return_value=self.from_model)
-        patch.start()
-        self.addCleanup(patch.stop)
+        last_mark = web_chat.last_mark
+        for patch in (mock.patch.object(web_chat, "from_feed", create=True, return_value=self.from_model),
+                      mock.patch.object(web_chat, "last_mark", side_effect=lambda n, c: last_mark(n, c) if c
+                                        else self.from_model)):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def seen(self, cid):
         model = self.from_model if cid == "from" else web_chat.feed("wisp", cid)
