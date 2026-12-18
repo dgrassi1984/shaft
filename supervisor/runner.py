@@ -64,6 +64,10 @@ _settling: dict[str, threading.Lock] = {}
 # ran left for the last to gate (_settle defer_code). Both under settling(name).
 _unsettled: dict[str, int] = {}
 _deferred_config: dict[str, list[dict]] = {}
+# What the first of the instance's unsettled replies started from ("before"), and whether one that settled left its
+# checks to the last ("deferred"). The journal and the core personality are checked against it whoever settles last: a
+# later reply's own start already holds what the first one wrote. Under settling(name).
+_reply_group: dict[str, dict] = {}
 
 
 _last_launch: dict[str, str] = {}   # by instance: the second its last run launched in (_distinct_second)
@@ -86,6 +90,26 @@ def _settled_reply(name: str, held) -> None:
             _unsettled[name] = left
         else:
             _unsettled.pop(name, None)
+            _reply_group.pop(name, None)
+
+
+def _unsettled_reply(name: str, held, before: dict) -> None:
+    """Count a shared reply that has just taken its baseline among the unsettled ones; under settling(name)."""
+    group = _reply_group.setdefault(name, {"before": before, "deferred": False})
+    before.update({k: group["before"][k] for k in ("journal", "core") if k in group["before"]})
+    _unsettled[name] = _unsettled.get(name, 0) + 1
+    held.unsettled = True
+
+
+def _leave_unsettled(name: str, root: Path, held) -> None:
+    """A shared reply ends without a settle of its own (its launch was refused, it failed). The last of them still
+    settles what the others left to the last one."""
+    with settling(name):
+        group = _reply_group.get(name)
+        if getattr(held, "unsettled", False) and group and group["deferred"] and _unsettled.get(name) == 1:
+            _settle_shared(name, held, partial(_settle, name, root, "api", group["before"], []), [])
+        else:
+            _settled_reply(name, held)
 
 
 def _settle_shared(name: str, held, settle, writes: list[dict]) -> bool:
@@ -93,6 +117,7 @@ def _settle_shared(name: str, held, settle, writes: list[dict]) -> bool:
     the reply did. While another still runs, the code and config lines are left for the last one to check."""
     defer, carried = _unsettled.get(name, 0) > 1, []
     if defer:
+        _reply_group[name]["deferred"] = True
         _deferred_config.setdefault(name, []).extend(writes)
         writes = []
     else:
@@ -604,10 +629,11 @@ def run_agent(name: str, kind: str, agent_args: list[str], interactive: bool, wa
     except RunRefused as e:
         return _refused(name, e)
     finally:
-        if getattr(held, "unsettled", False):   # ended before its settle: the others no longer wait for it
-            with settling(name):
-                _settled_reply(name, held)
-        held.release()
+        try:
+            if getattr(held, "unsettled", False):   # ended before its settle: the others no longer wait for it
+                _leave_unsettled(name, root, held)
+        finally:
+            held.release()
         if kind == "live":
             _second_judge_later()
 
@@ -875,8 +901,9 @@ class _YieldToReplies:
         """From here on a reply may have the instance: after the judges built their cases from the cycle's files, so
         a reply never changes the evidence its cycle is graded on (Codex review, 2026-12-02)."""
         if self.thread is None and not self.stop.is_set() and self.held is not None and self.held.stack is not None:
-            self.thread = threading.Thread(target=self._watch, name=f"yield-{self.name}", daemon=True)
-            self.thread.start()
+            thread = threading.Thread(target=self._watch, name=f"yield-{self.name}", daemon=True)
+            thread.start()
+            self.thread = thread             # only one that runs: take_back joins it
 
     def _lend(self) -> None:
         """Lock the marker for as long as the instance is lent (run_lock: _measuring_elsewhere)."""
@@ -1485,8 +1512,7 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
         run = {"before": _snapshot(root, _reconcile(name, root, **({"settle": False} if others else {}))),
                "seen": 0, "cseen": 0}
         if shared:
-            _unsettled[name] = _unsettled.get(name, 0) + 1
-            held.unsettled = True
+            _unsettled_reply(name, held, run["before"])
     # A terminal talk is a whole conversation and has no budget. A driven reply (kind "api": one turn of a chat) does:
     # it holds the instance's run lock, and one that never ended held it from 13:12 to 22:27 (2026-11-24, #102), so
     # every wake of the instance, the due promises' among them, was skipped for nine hours.
@@ -2383,8 +2409,7 @@ class Turn:
                 approved = _reconcile(self.name, self.root, **({"settle": False} if others else {}))
                 self.before = _snapshot(self.root, approved)
                 if self.shared:
-                    _unsettled[self.name] = _unsettled.get(self.name, 0) + 1
-                    self.unsettled = True
+                    _unsettled_reply(self.name, self, self.before)
         except RunRefused as e:
             stack.close()
             _refused(self.name, e)
@@ -2420,12 +2445,13 @@ class Turn:
 
     def release(self) -> None:
         """Let go of the instance, settled or not."""
-        if self.unsettled:                       # ended before its settle: the others no longer wait for it
-            with settling(self.name):
-                _settled_reply(self.name, self)
-        if self.held:
-            self.held.close()
-            self.held = None
+        try:
+            if self.unsettled:                   # ended before its settle: the others no longer wait for it
+                _leave_unsettled(self.name, self.root, self)
+        finally:
+            if self.held:
+                self.held.close()
+                self.held = None
 
     @contextmanager
     def __call__(self, on_wait=None):
@@ -2621,10 +2647,12 @@ class Warm:
             finally:
                 with self._sig:
                     self.current = None
-                if self.proc is not None and self.proc.poll() is not None:
-                    self._end_process("it ended")   # its processes gone before the reply is checked (B9)
-                self.turn.end()
-                self.last = time.monotonic()
+                try:
+                    if self.proc is not None and self.proc.poll() is not None:
+                        self._end_process("it ended")   # its processes gone before the reply is checked (B9)
+                finally:                            # whatever the clean-up met, the instance is let go
+                    self.turn.end()
+                    self.last = time.monotonic()
         finally:
             self.lock.release()
 

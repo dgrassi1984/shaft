@@ -236,6 +236,20 @@ class WarmRunTest(WarmFixture, unittest.TestCase):
             self.assertFalse(self.settled.call_args.kwargs["defer_code"])   # alone: it checks the code itself
         self.assertNotIn(self.name, runner._unsettled)
 
+    def test_a_failed_clean_up_still_lets_the_instance_go(self):
+        """Review of 2026-12-18: a broker that failed to stop kept the instance held for good."""
+        warm = runner.Warm(self.name, "api", ["answer", "--loop"], "api-talk1")
+        self.addCleanup(warm.close, "test over")
+
+        def die(ev):
+            os.killpg(warm.proc.pid, signal.SIGKILL)
+        with mock.patch.object(runner.Warm, "_ended", lambda w: w.proc.wait(timeout=10)), \
+                mock.patch.object(runner.Warm, "_end_process", side_effect=OSError("disk full")), \
+                self.assertRaises(OSError):
+            warm.reply({"messages": [{"role": "user", "content": "hi"}]}, die)
+        self.assertFalse(runner.is_busy(self.name))
+        self.assertNotIn(self.name, runner._unsettled)
+
     def test_a_code_change_in_the_pause_starts_a_new_process_for_the_next_reply(self):
         """Bug guarded: a reply answered by a process started before a cycle kept a code change (or `shaft update`
         merged the template, or the operator changed config.env): stale code answering the operator."""
