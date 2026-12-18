@@ -42,7 +42,7 @@ import time
 import urllib.parse
 from datetime import datetime
 
-from . import apns, meetings, order, screen, speakers, tabs, web
+from . import apns, meetings, order, screen, speakers, tabs, thread_groups, web
 from .core import NAME_RE, log
 from .web import Request, Response
 from .watch import CONFIG_KEYS, MODES
@@ -632,15 +632,17 @@ def _thread_kind(cid: str, is_meeting: bool, reminder_ids: set[str]) -> str:
 
 def _threads_rev(n: str, chats: list[dict]) -> str:
     """Refetch rows when titles, kinds, lifecycle, waiting state, pins, a thread's last update (its time and place) or
-    its calendar event (and whether it is still upcoming, which moves it) change."""
+    its calendar event (and whether it is still upcoming, which moves it), or custom groups change."""
     from . import event_threads, reminder_threads, web_chat
     reminder_ids = reminder_threads.thread_ids(n)
     rows = [(c["id"], web_chat.title(c), _thread_kind(c["id"], bool(c.get("event")), reminder_ids),
              c.get("pinned", False), c.get("movable", False), c.get("updated"), c.get("event"),
              event_threads.upcoming(c.get("event")),
              "waiting" if c["state"] == "replying" and (c.get("reply") or {}).get("waiting") else c["state"],
-             web_chat.failed(c), c.get("artifact")) for c in chats]
-    return hashlib.sha256(json.dumps([order.thread_pins_rev(n), order.thread_order_rev(n), rows, web_chat.failed(web_chat.from_chat(n))]).encode()).hexdigest()[:16]
+             web_chat.failed(c), c.get("artifact"), c.get("group_id")) for c in chats]
+    state = [order.thread_pins_rev(n), order.thread_order_rev(n), thread_groups.rev(n), rows,
+             web_chat.failed(web_chat.from_chat(n))]
+    return hashlib.sha256(json.dumps(state).encode()).hexdigest()[:16]
 
 
 def _move(req: Request) -> Response:
@@ -690,10 +692,40 @@ def _thread_sort(req: Request, n: str) -> Response:
     return _threads(req, n)
 
 
-def _threads(req: Request, n: str) -> Response:
+def _thread_group(req: Request, n: str, op: str) -> Response:
+    """§3.2: create, rename, move, delete or assign custom groups; answer the threads, with the new group on create."""
+    data = _body(req)
+    group = None
+    try:
+        if op == "create":
+            cid = _str(data, "cid") if "cid" in data else None
+            group = thread_groups.create(n, _str(data, "name"), cid)
+        elif op == "rename":
+            thread_groups.rename(n, _str(data, "id"), _str(data, "name"))
+        elif op == "delete":
+            thread_groups.delete(n, _str(data, "id"))
+        elif op == "move":
+            after = None if "after" in data and data["after"] is None else _str(data, "after")
+            thread_groups.move(n, _str(data, "id"), after)
+        else:
+            gid = None if "group_id" in data and data["group_id"] is None else _str(data, "group_id")
+            thread_groups.assign(n, _str(data, "cid"), gid)
+    except thread_groups.Missing as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except thread_groups.Refused as e:
+        raise Refusal(409, "refused", str(e)) from None
+    return _threads(req, n, group=group)
+
+
+def _threads(req: Request, n: str, group: dict | None = None) -> Response:
+    """§3.1: the flat list of open threads, their custom groups and Main."""
     from . import reminder_threads, web_chat, web_seen
     from .web_md import first_line
+    # No instance lock: ending a thread holds it while the API answers. A change that lands in between leaves the older
+    # revision with the answer, so the next poll reads again.
     chats = web_chat.threads(n)
+    revision = _threads_rev(n, chats)
+    groups = thread_groups.groups(n)
     reminder_ids = reminder_threads.thread_ids(n)
     feeds = {c["id"]: web_chat.feed(n, c["id"]) for c in chats}
     feeds["from"] = web_chat.from_feed(n)
@@ -706,11 +738,11 @@ def _threads(req: Request, n: str) -> Response:
         return {"line": (line or ("(a file)" if item.get("attachments") else ""))[:80], "last": stamp(model["last"]),
                 "unread": unread[cid]}
 
-    return _json(200, {"threads_rev": _threads_rev(n, chats), "order": "hand" if order.hand_ordered(n) else "updated",
-                       "threads": [
+    return _json(200, {"threads_rev": revision, "order": "hand" if order.hand_ordered(n) else "updated",
+                       "groups": groups, **({"group": group} if group is not None else {}), "threads": [
         {"id": c["id"], "title": web_chat.title(c),
          "kind": _thread_kind(c["id"], bool(c.get("event")), reminder_ids),
-         "artifact": c.get("artifact"),
+         "artifact": c.get("artifact"), "group_id": c["group_id"],
          "created": stamp(c.get("created")), "pinned": c["pinned"],
          "movable": c["movable"],
          "updated": stamp(c["updated"]),
@@ -1015,6 +1047,7 @@ def _action(req: Request, n: str, act: str) -> Response:
     try:
         if act == "new":
             title = _str(data, "title", "")
+            group = None if data.get("group_id") is None else _str(data, "group_id")
             if "fork" in data:
                 fork = data["fork"]
                 if not isinstance(fork, dict):
@@ -1022,9 +1055,9 @@ def _action(req: Request, n: str, act: str) -> Response:
                 cid, key = _str(fork, "cid"), _str(fork, "key")
                 if cid != web_chat.FROM and web_chat.is_from(_chat_of(n, cid)):
                     cid = web_chat.FROM
-                chat = web_chat.fork_thread(n, _login(req), cid, key, title=title)
+                chat = web_chat.fork_thread(n, _login(req), cid, key, title=title, group=group)
             else:
-                chat = web_chat.new_thread(n, _login(req), title=title)
+                chat = web_chat.new_thread(n, _login(req), title=title, group=group)
             return _said("thread created", chat={"id": chat["id"], "title": web_chat.title(chat)})
         if act == "cowork":   # the Mac's Co-work mode: today's thread, made on the day's first request
             chat = web_chat.cowork_thread(n, _login(req))
@@ -3544,6 +3577,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/threads/{N}/pin", {"POST": _thread_pin}),
     (rf"/threads/{N}/move", {"POST": _thread_move}),
     (rf"/threads/{N}/sort", {"POST": _thread_sort}),
+    (rf"/threads/{N}/groups/(?P<op>create|rename|move|delete|assign)", {"POST": _thread_group}),
     (rf"/from/{N}", {"GET": _from}),
     (rf"/file/chat/{CID}/(?P<k>\d+)/(?P<j>\d+)", {"GET": _chat_file}),
     (r"/file/message/(?P<file>[^/]+)/(?P<j>\d+)", {"GET": _message_file}),

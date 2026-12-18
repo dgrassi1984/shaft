@@ -416,23 +416,26 @@ enum ThreadGroupFolding {
     static let key = "chat.foldedThreadGroups"
     static func values(_ raw: String) -> [String: Bool] { SidebarDisclosure.values(raw) }
     static func folded(_ name: String, _ group: ThreadGroup, raw: String? = nil) -> Bool {
-        values(raw ?? UserDefaults.standard.string(forKey: key) ?? "")["\(name)/\(group.rawValue)"] ?? group.foldedByDefault
+        values(raw ?? UserDefaults.standard.string(forKey: key) ?? "")["\(name)/\(group.id)"] ?? group.foldedByDefault
     }
     static func set(_ name: String, _ group: ThreadGroup, folded: Bool) {
         var values = values(UserDefaults.standard.string(forKey: key) ?? "")
-        values["\(name)/\(group.rawValue)"] = folded
+        values["\(name)/\(group.id)"] = folded
         if let data = try? JSONEncoder().encode(values), let raw = String(data: data, encoding: .utf8) {
             UserDefaults.standard.set(raw, forKey: key)
         }
     }
 
     /// The threads in the order the sidebar shows them: by group, a folded group's left out (its headers are shown
-    /// only when there is more than one group). What the Mac's Next/Previous Chat walks.
-    static func visible(_ name: String, _ threads: [ThreadRow], raw: String? = nil) -> [ThreadRow] {
-        let groups = ThreadGroups(threads)
+    /// only when there is more than one group), a thread listed in two places once, at the first. What the Mac's
+    /// Next/Previous Chat walks: a thread met twice would send it back to the first each time.
+    static func visible(_ name: String, _ threads: ThreadsResponse, raw: String? = nil) -> [ThreadRow] {
+        let groups = ThreadGroups.shown(threads)
+        var met: Set<String> = []
         return groups.sections.flatMap { section in
             groups.showsHeaders && folded(name, section.group, raw: raw) ? [] : section.threads
         }
+        .filter { met.insert($0.id).inserted }
     }
 }
 
@@ -477,6 +480,7 @@ struct InstancesList: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(SidebarDisclosure.key) private var expanded = ""
     @AppStorage(ThreadGroupFolding.key) private var foldedRaw = ""
+    @AppStorage(SidebarSections.storageKey) private var hiddenRaw = ""
     /// The sidebar's search: thread titles and last lines of every instance, and its archived threads.
     @State private var query = ""
     @State private var archived: [String: [ChatSummary]] = [:]
@@ -487,6 +491,11 @@ struct InstancesList: View {
     @State private var hovering: String?
     @State private var documentRenameInstances: Set<String> = []
     @State private var artifactRenameInstances: Set<String> = []
+    @State private var groupActions = ThreadGroupActions()
+    #if os(macOS)
+    /// The custom group whose header a dragged thread is over.
+    @State private var dropGroup: String?
+    #endif
     @State private var pageRenameTarget: PageRenameTarget?
     @State private var pageRenameError: String?
     @State private var documentRenameFailed = false
@@ -520,6 +529,7 @@ struct InstancesList: View {
         .task(id: pinnedArtifactInstances) { await loadArtifactRenameCapabilities() }
         .task(id: pinnedDocumentInstances) { await loadDocumentRenameCapabilities() }
         .promptPageRename($pageRenameTarget, rename: renamePinnedPage)
+        .threadGroupPrompts(groupActions)
         .alert(documentRenameFailed ? "Could not rename document" : "Could not rename artifact", isPresented: Binding(
             get: { pageRenameError != nil }, set: { if !$0 { pageRenameError = nil } }
         )) {
@@ -578,10 +588,12 @@ struct InstancesList: View {
         .onChange(of: selection) { _, chosen in
             if chosen != nil { TransitionClock.beginIfIdle("open chat") }
             if let chosen { SidebarDisclosure.set(chosen.instance, expanded: true) }
-            if let chosen, case .thread(let id) = chosen.ref, let threads = store.threads(chosen.instance)?.threads,
-               let group = ThreadGroups(threads).section(of: id),
-               ThreadGroupFolding.folded(chosen.instance, group, raw: foldedRaw) {
-                ThreadGroupFolding.set(chosen.instance, group, folded: false)     // a thread chosen elsewhere shows
+        }
+        // The section of the thread on screen opens: when it is chosen, here or elsewhere, and when it goes to another
+        // one (a move on another device, a list that came after the choice). Folded again by hand, it stays so.
+        .onChange(of: selectedPlace) { _, place in
+            if let place, ThreadGroupFolding.folded(place.instance, place.group, raw: foldedRaw) {
+                ThreadGroupFolding.set(place.instance, place.group, folded: false)
             }
         }
         .navigationTitle(title)
@@ -610,6 +622,18 @@ struct InstancesList: View {
             .disabled(newTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Button("Cancel", role: .cancel) {}
         }
+    }
+
+    private struct SelectedPlace: Equatable {
+        let instance: String
+        let thread: String
+        let group: ThreadGroup
+    }
+
+    private var selectedPlace: SelectedPlace? {
+        guard let selection, case .thread(let id) = selection.ref, let threads = store.threads(selection.instance),
+              let group = ThreadGroups.shown(threads, raw: hiddenRaw).home(of: id) else { return nil }
+        return SelectedPlace(instance: selection.instance, thread: id, group: group)
     }
 
     private var searching: Bool { !ThreadSearch.words(query).isEmpty }
@@ -729,7 +753,8 @@ struct InstancesList: View {
 
     private func instanceRow(_ row: InstanceRow) -> some View {
         let tag = ChatSelection(row.name, store.defaultRef(row.name))
-        let hasThreads = store.threads(row.name)?.threads.isEmpty == false
+        let list = store.threads(row.name)
+        let hasThreads = list?.threads.isEmpty == false || list?.groups?.isEmpty == false
         return HStack(spacing: 4) {
             InstanceRowView(row: row, main: store.threads(row.name)?.from, collapsed: !isExpanded(row.name),
                             notes: store.pendingNotes[row.name]?.count ?? 0)
@@ -775,10 +800,12 @@ struct InstancesList: View {
         .listRowBackground(rowFill(selected: place == .chat && selection == tag))
         .contextMenu {
             Button("New thread") { newThread(row.name) }.disabled(store.threads(row.name) == nil)
+            newGroupButton(row.name)
             moveInstanceMenu(row.name)
         }
         .accessibilityAction(named: "New thread") { newThread(row.name) }
         .accessibilityActions {
+            newGroupButton(row.name)
             moveInstanceMenu(row.name)
         }
         #if os(iOS)
@@ -789,14 +816,25 @@ struct InstancesList: View {
         #endif
     }
 
+    @ViewBuilder private func newGroupButton(_ name: String) -> some View {
+        if store.supportsGroups(name) { Button("New Group…") { groupActions.askNew(name) } }
+    }
+
+    /// New thread on a click, as ever; held down (or right-clicked), also New Group….
     private func composeButton(_ name: String) -> some View {
-        Button { newThread(name) } label: {
+        Menu {
+            Button("New thread") { newThread(name) }
+            newGroupButton(name)
+        } label: {
             NewThreadIcon(starting: store.creatingThread.contains(name))
                 #if os(iOS)
                 .frame(width: SidebarMetrics.compose, height: SidebarMetrics.controlHeight)
                 .contentShape(Rectangle())
                 #endif
+        } primaryAction: {
+            newThread(name)
         }
+        .menuIndicator(.hidden)
         .buttonStyle(.borderless)
         .focused($composeFocus, equals: name)
         .disabled(store.threads(name) == nil || store.creatingThread.contains(name))
@@ -901,21 +939,28 @@ struct InstancesList: View {
         Task { await store.setPin(pin, pinned: false) }
     }
 
-    /// The instance's threads in their groups (ThreadGroups): pinned, topics, meetings, reminders, then the topics quiet
-    /// for two weeks under a folded Older; each group under a header that folds it, when there is more than one; then
-    /// the Archive row. Each group keeps the server's order (pins, upcoming events by start, the rest by last update or
-    /// as the operator dragged them); only the movable rows of one group are dragged, within it.
+    /// The instance's threads in their groups (ThreadGroups): pinned, the operator's own groups, topics, meetings,
+    /// reminders, then the topics quiet for two weeks under a folded Older; each group under a header that folds it,
+    /// when there is more than one; then the Archive row. Each group keeps the server's order (pins, upcoming events by
+    /// start, the rest by last update or as the operator dragged them); only the movable rows of one group are dragged,
+    /// within it, or on the Mac onto the header of a group of his. A thread in two places (a meeting in a group, say)
+    /// has its selectable row in its home (`ThreadGroups.home`): a List takes one row per selection.
     @ViewBuilder private func threadRows(_ name: String, _ threads: ThreadsResponse) -> some View {
-        let groups = ThreadGroups(threads.threads)
+        let groups = ThreadGroups.shown(threads, raw: hiddenRaw)
         ForEach(groups.sections) { section in
-            if groups.showsHeaders {
+            if let group = section.group.custom {
+                customHeader(name, group, section)
+            } else if groups.showsHeaders {
                 groupHeader(name, section)
             }
             // A folded group still shows the thread on screen (chosen by a notification before the list came, or a
             // topic that went quiet into Older while open); that lone row is not dragged.
             let folded = groups.showsHeaders && ThreadGroupFolding.folded(name, section.group, raw: foldedRaw)
-            ForEach(folded ? section.threads.filter { selection == ChatSelection(name, .thread($0.id)) } : section.threads) { thread in
-                threadRow(name, thread, last: openArchived == nil && thread.id == threads.threads.last?.id
+            ForEach(folded ? section.threads.filter {
+                selection == ChatSelection(name, .thread($0.id)) && groups.home(of: $0.id) == section.group
+            } : section.threads) { thread in
+                threadRow(name, thread, in: section.group, home: groups.home(of: thread.id) == section.group,
+                          last: openArchived == nil && thread.id == section.threads.last?.id
                           && section.id == groups.sections.last?.id)
                     .moveDisabled(folded || thread.movable != true || store.moving.contains(name))
             }
@@ -947,6 +992,69 @@ struct InstancesList: View {
         .listRowBackground(Color.clear)
         .moveDisabled(true)
         .accessibilityLabel(SidebarRowLabels.group(section.group, count: section.threads.count, folded: folded))
+    }
+
+    /// The header of a group of the operator's: its name as he wrote it, how many of its threads have unread messages,
+    /// + for a thread that starts in it, its commands. A thread dropped on it moves into it (Mac).
+    private func customHeader(_ name: String, _ group: CustomThreadGroup, _ section: ThreadGroups.Section) -> some View {
+        let folded = ThreadGroupFolding.folded(name, section.group, raw: foldedRaw)
+        return HStack(spacing: 4) {
+            Button {
+                ThreadGroupFolding.set(name, section.group, folded: !folded)
+                selectionHaptic()
+            } label: {
+                CustomGroupHeaderView(name: group.name, unread: section.unreadCount, folded: folded)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(SidebarRowLabels.custom(group.name, count: section.threads.count,
+                                                        unread: section.unreadCount, folded: folded))
+            #if os(macOS)
+            Menu { CustomGroupMenu(instance: name, group: group, actions: groupActions) } label: {
+                Image(systemName: "ellipsis").font(.system(size: 11)).foregroundStyle(Color.textSecondary)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .tint(Color.textSecondary)      // the sidebar's accent otherwise
+            .frame(width: SidebarMetrics.compose, height: SidebarMetrics.controlHeight)
+            .accessibilityLabel("Actions for the group \(group.name)")
+            #endif
+            Button { newThread(name, in: group) } label: {
+                Image(systemName: "plus").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.textSecondary)
+                    .frame(width: SidebarMetrics.compose, height: SidebarMetrics.controlHeight)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(store.creatingThread.contains(name))
+            .help("New thread in \(group.name)")
+            .accessibilityLabel("New thread in \(group.name)")
+        }
+        .listRowInsets(SidebarMetrics.threadInsets)
+        .listRowSeparator(.hidden)
+        .listRowBackground(customHeaderFill(group))
+        .moveDisabled(true)
+        .contextMenu {
+            Button("New thread") { newThread(name, in: group) }.disabled(store.creatingThread.contains(name))
+            CustomGroupMenu(instance: name, group: group, actions: groupActions)
+        }
+        .accessibilityActions { CustomGroupMenu(instance: name, group: group, actions: groupActions) }
+        #if os(macOS)
+        .onDrop(of: [ThreadDrag.type], isTargeted: Binding(get: { dropGroup == group.id }, set: {
+            if $0 { dropGroup = group.id } else if dropGroup == group.id { dropGroup = nil }
+        })) { providers in
+            ThreadDrag.thread(of: name, in: providers) { id in
+                guard store.threads(name)?.threads.first(where: { $0.id == id })?.groupID != group.id else { return }
+                groupActions.assign(name, thread: id, to: group.id, in: store)
+            }
+        }
+        #endif
+    }
+
+    private func customHeaderFill(_ group: CustomThreadGroup) -> some View {
+        #if os(macOS)
+        rowFill(selected: dropGroup == group.id)
+        #else
+        Color.clear
+        #endif
     }
 
     /// The instance's closed threads, searchable, in a sheet.
@@ -1025,10 +1133,19 @@ struct InstancesList: View {
         archived = found
     }
 
-    private func threadRow(_ name: String, _ thread: ThreadRow, last: Bool) -> some View {
+    private func threadRow(_ name: String, _ thread: ThreadRow, in group: ThreadGroup, home: Bool,
+                           last: Bool) -> some View {
+        threadRowBody(name, thread, in: group, last: last)
+            .modifier(ThreadRowRole(tag: ChatSelection(name, .thread(thread.id)), home: home, selection: $selection))
+    }
+
+    private func threadRowBody(_ name: String, _ thread: ThreadRow, in group: ThreadGroup, last: Bool) -> some View {
         let tag = ChatSelection(name, .thread(thread.id))
-        return ThreadRowView(thread: thread, selected: place == .chat && selection == tag, last: last)
-            .tag(tag)
+        return ThreadRowView(thread: thread, selected: place == .chat && selection == tag, last: last,
+                             marksReminder: group.custom != nil || group == .other)
+            #if os(macOS)
+            .itemProvider { store.supportsGroups(name) ? ThreadDrag.provider(name, thread.id) : nil }
+            #endif
             .help(thread.title)
             .listRowInsets(SidebarMetrics.threadInsets)
             .listRowSeparator(.hidden)
@@ -1037,14 +1154,18 @@ struct InstancesList: View {
                 Text(thread.title)
                 if let openInTab { Button("Open in New Tab") { openInTab(tag) } }
                 pinButton(name, thread)
-                moveThreadMenu(name, thread)
+                MoveToGroupMenu(instance: name, thread: thread.id, actions: groupActions)
+                moveThreadMenu(name, thread, in: group)
                 Button("Rename…") { newTitle = thread.title; renaming = tag }
                 Button { closeThread(name, thread.id) } label: { Label("Archive Thread", systemImage: "archivebox") }
             } preview: {
                 Text(thread.title).padding().fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityAction(named: thread.isPinned ? "Unpin" : "Pin to Top") { setPin(name, thread) }
-            .accessibilityActions { moveThreadMenu(name, thread) }
+            .accessibilityActions {
+                MoveToGroupMenu(instance: name, thread: thread.id, actions: groupActions)
+                moveThreadMenu(name, thread, in: group)
+            }
             .accessibilityAction(named: "Rename") { newTitle = thread.title; renaming = tag }
             .accessibilityAction(named: "Archive Thread") { closeThread(name, thread.id) }
             #if os(iOS)
@@ -1074,14 +1195,14 @@ struct InstancesList: View {
 
     /// Move to Top / Up / Down for an unpinned thread (not one of an upcoming event), and Sort by Last Update once the
     /// threads are in hand order.
-    @ViewBuilder private func moveThreadMenu(_ name: String, _ thread: ThreadRow) -> some View {
+    @ViewBuilder private func moveThreadMenu(_ name: String, _ thread: ThreadRow, in group: ThreadGroup) -> some View {
         if let list = store.threads(name), !store.moving.contains(name) {
-            let groups = ThreadGroups(list.threads)
-            if groups.move(thread.id, by: -1) != nil {
-                Button("Move to Top") { moveThread(name, groups.move(thread.id, by: nil)) }
-                Button("Move Up") { moveThread(name, groups.move(thread.id, by: -1)) }
+            let groups = ThreadGroups.shown(list, raw: hiddenRaw)
+            if groups.move(thread.id, by: -1, in: group) != nil {
+                Button("Move to Top") { moveThread(name, groups.move(thread.id, by: nil, in: group)) }
+                Button("Move Up") { moveThread(name, groups.move(thread.id, by: -1, in: group)) }
             }
-            if groups.move(thread.id, by: 1) != nil { Button("Move Down") { moveThread(name, groups.move(thread.id, by: 1)) } }
+            if groups.move(thread.id, by: 1, in: group) != nil { Button("Move Down") { moveThread(name, groups.move(thread.id, by: 1, in: group)) } }
             if list.isHandOrdered {
                 Button("Sort by Last Update") { Task { await store.sortThreadsByUpdate(name) } }
             }
@@ -1105,6 +1226,14 @@ struct InstancesList: View {
 
     private func newThread(_ name: String) {
         Task { await store.newThread(name) { selection = ChatSelection(name, $0) } }
+    }
+
+    private func newThread(_ name: String, in group: CustomThreadGroup) {
+        ThreadGroupFolding.set(name, .custom(group), folded: false)
+        Task {
+            await store.newThread(name, group: group.id, opened: { selection = ChatSelection(name, $0) },
+                                  refused: { groupActions.refusal = $0.message })
+        }
     }
 
     /// An empty thread closes at once: there is no conversation to end and no journal to write up, so nothing to confirm.
@@ -1179,6 +1308,24 @@ struct InstancesList: View {
     }
 }
 
+/// The row a thread is selected by (its home section's), or another place it is listed in, which a click opens. A
+/// modifier, so the row's long type is in the list once: in both branches of an `if` it doubled the first drawing of
+/// the sidebar (2026-12-18).
+private struct ThreadRowRole: ViewModifier {
+    let tag: ChatSelection
+    let home: Bool
+    @Binding var selection: ChatSelection?
+
+    func body(content: Content) -> some View {
+        if home {
+            content.tag(tag)
+        } else {
+            content.contentShape(Rectangle()).onTapGesture { selection = tag }.selectionDisabled()
+                .accessibilityAddTraits(.isButton)
+        }
+    }
+}
+
 /// The Mac's Open in New Tab on a section's row; elsewhere the row has no menu.
 private struct PlaceRowMenu: ViewModifier {
     let place: SidebarPlace
@@ -1248,6 +1395,8 @@ struct ThreadRowView: View {
     let thread: ThreadRow
     var selected = false
     var last = false
+    /// Say a reminder's thread is one, where its section's name does not (in a group of the operator's).
+    var marksReminder = false
 
     var body: some View {
         HStack(spacing: SidebarMetrics.stateGap) {
@@ -1258,6 +1407,9 @@ struct ThreadRowView: View {
             if let event = thread.event {
                 Image(systemName: "calendar").font(.system(size: 9)).foregroundStyle(Color.textSecondary)
                     .opacity(event.cancelled == true ? 0.5 : 1)
+                    .accessibilityHidden(true)
+            } else if marksReminder, thread.kind == .reminder {
+                Image(systemName: "bell").font(.system(size: 9)).foregroundStyle(Color.textSecondary)
                     .accessibilityHidden(true)
             }
             Text(thread.title).font(.subheadline).fontWeight(thread.unread ? .bold : .medium)
@@ -1338,6 +1490,43 @@ struct ThreadGroupHeaderView: View {
         .frame(minHeight: 22)
         #else
         .frame(minHeight: 32)
+        #endif
+        .contentShape(Rectangle())
+        .background(alignment: .leading) {
+            ThreadRail(selected: false, last: false, showsMark: false)
+                .frame(width: SidebarMetrics.state)
+                .padding(.vertical, -SidebarMetrics.railBleed)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+/// The name of a group of the operator's on the threads' rail, as he wrote it; the number of its threads with unread
+/// messages; a chevron.
+struct CustomGroupHeaderView: View {
+    let name: String
+    let unread: Int
+    let folded: Bool
+
+    var body: some View {
+        HStack(spacing: SidebarMetrics.stateGap) {
+            Color.clear.frame(width: SidebarMetrics.state)
+            Text(name).font(.caption.weight(.semibold)).foregroundStyle(Color.textSecondary).lineLimit(1)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(Color.textTertiary)
+                .rotationEffect(.degrees(folded ? 0 : 90))
+            Spacer(minLength: 4)
+            if unread > 0 {
+                Text("\(unread)").font(.caption2.weight(.semibold)).foregroundStyle(Color.textPrimary)
+                    .padding(.horizontal, 6).background(Color.rowSelected, in: Capsule())
+            }
+        }
+        #if os(macOS)
+        .frame(minHeight: 24)
+        #else
+        .frame(minHeight: 44)
         #endif
         .contentShape(Rectangle())
         .background(alignment: .leading) {

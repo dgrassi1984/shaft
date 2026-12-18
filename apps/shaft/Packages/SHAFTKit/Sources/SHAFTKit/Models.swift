@@ -192,6 +192,9 @@ public struct ThreadsResponse: Codable, Sendable, Equatable {
     /// `"hand"` once the operator moved an unpinned thread by hand (Sort by Last Update goes back), `"updated"` while
     /// the unpinned threads follow their last update; nil from a server before hand order.
     public var order: String? = nil
+    /// Custom groups in display order. Nil from a server before groups: every group command stays hidden. An empty
+    /// list is a server that has them and none yet.
+    public var groups: [CustomThreadGroup]? = nil
 
     public init(threads: [ThreadRow], from: FromRow) {
         self.threads = threads
@@ -209,10 +212,11 @@ public struct ThreadsResponse: Codable, Sendable, Equatable {
     /// The movable threads' ids (neither pinned nor of an upcoming event), in order: listed together below the others.
     public var movableIDs: [String] { threads.filter { $0.movable == true }.map(\.id) }
 
-    /// Move to Top / Up / Down: `id` moved by `offset` among the movable threads of its own group (ThreadGroups: a topic
-    /// among topics, a reminder among reminders; nil: to their top); nil when it is not movable or cannot move so.
+    /// Move to Top / Up / Down: `id` moved by `offset` among the movable threads of its home group (ThreadGroups: its
+    /// custom group when it has one, otherwise Pinned, otherwise its automatic section; nil offset: to their top).
+    /// Nil when it is not movable or cannot move so.
     public func move(_ id: String, by offset: Int?) -> Move? {
-        ThreadGroups(threads).move(id, by: offset)
+        ThreadGroups(self).move(id, by: offset)
     }
 
     /// Where an unpinned `row` goes among `rows` (the server's order: pinned first, then by last update, newest
@@ -259,6 +263,9 @@ public struct ThreadRow: Codable, Sendable, Equatable, Identifiable {
     public var kindName: String? = nil
     /// The artifact slug of a dedicated artifact thread; nil otherwise or from an older server.
     public var artifact: String? = nil
+    /// The custom group it belongs to (`group_id`); nil when it is in none, or from a server before groups. An id the
+    /// list no longer has counts as none (ThreadGroups): the thread stays in its automatic section.
+    public var groupID: String? = nil
 
     public init(id: String, title: String, created: Date, last: Date?, line: String, state: String, waiting: String?,
                 unread: Bool) {
@@ -293,6 +300,9 @@ public struct ThreadRow: Codable, Sendable, Equatable, Identifiable {
         case id, title, created, last, line, state, waiting, unread, failed, empty, pinned, updated, event, movable
         case kindName = "kind"
         case artifact
+        /// JSON `group_id`. The shared decoder folds snake case before it matches keys, and that fold of `group_id`
+        /// is `groupId` (a raw value of `group_id` never matches). Encoding still writes `group_id`.
+        case groupID = "groupId"
     }
 
     /// `last` and `waiting` are null-able; a server that leaves them out means null too.
@@ -314,7 +324,21 @@ public struct ThreadRow: Codable, Sendable, Equatable, Identifiable {
         movable = try container.decodeIfPresent(Bool.self, forKey: .movable)
         kindName = try container.decodeIfPresent(String.self, forKey: .kindName)
         artifact = try container.decodeIfPresent(String.self, forKey: .artifact)
+        groupID = try container.decodeIfPresent(String.self, forKey: .groupID)
     }
+}
+
+/// `POST /app/v1/threads/<n>/groups/create`: the threads, as `GET /app/v1/threads/<n>` answers, plus the group made.
+public struct NewThreadGroupResponse: Decodable, Sendable {
+    public var threads: ThreadsResponse
+    public var group: CustomThreadGroup
+
+    public init(from decoder: any Decoder) throws {
+        threads = try ThreadsResponse(from: decoder)
+        group = try decoder.container(keyedBy: CodingKeys.self).decode(CustomThreadGroup.self, forKey: .group)
+    }
+
+    private enum CodingKeys: String, CodingKey { case group }
 }
 
 public struct ThreadEvent: Codable, Sendable, Equatable {

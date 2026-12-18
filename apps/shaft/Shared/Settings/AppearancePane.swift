@@ -1,3 +1,4 @@
+import SHAFTKit
 import SwiftUI
 #if os(iOS)
 import UIKit
@@ -11,6 +12,7 @@ struct AppearancePane: View {
     @AppStorage(ReadingFont.storageKey) private var rawFont = ReadingFont.standard.rawValue
     @AppStorage(ReadingWidth.storageKey) private var rawWidth = ReadingWidth.standard.rawValue
     @AppStorage(MessageSpacing.storageKey) private var rawSpacing = MessageSpacing.standard.rawValue
+    @AppStorage(SidebarSections.storageKey) private var rawHidden = ""
 
     /// An iPhone's column is the screen, never as wide as even Narrow.
     private var showsWidth: Bool {
@@ -24,7 +26,7 @@ struct AppearancePane: View {
     private var isDefault: Bool {
         AppTheme.stored(rawTheme) == .system && ChatTextSize.stored(rawSize) == .system
             && ReadingFont.stored(rawFont) == .standard && ReadingWidth.stored(rawWidth) == .standard
-            && MessageSpacing.stored(rawSpacing) == .standard
+            && MessageSpacing.stored(rawSpacing) == .standard && SidebarSections.hidden(rawHidden).isEmpty
     }
 
     var body: some View {
@@ -66,6 +68,21 @@ struct AppearancePane: View {
             }
             .listRowBackground(Color.elevated)
 
+            Section {
+                ForEach(ThreadKind.allCases, id: \.self) { kind in
+                    Toggle(SidebarSections.title(kind), isOn: Binding(
+                        get: { !SidebarSections.hidden(rawHidden).contains(kind) },
+                        set: { rawHidden = SidebarSections.setting(kind, shown: $0, in: rawHidden) }
+                    ))
+                }
+            } header: {
+                Text("Sidebar sections")
+            } footer: {
+                Text("Threads of a section you turn off are listed together under Other threads, or only in the group you put them in.")
+                    .foregroundStyle(Color.textSecondary)
+            }
+            .listRowBackground(Color.elevated)
+
             if !isDefault {
                 Section {
                     Button("Restore defaults") {
@@ -74,6 +91,7 @@ struct AppearancePane: View {
                         rawFont = ReadingFont.standard.rawValue
                         rawWidth = ReadingWidth.standard.rawValue
                         rawSpacing = MessageSpacing.standard.rawValue
+                        rawHidden = ""
                     }
                     .foregroundStyle(Color.brand)
                     .rowTextButton()

@@ -232,6 +232,7 @@ final class MacMenu: ObservableObject {
         if case .thread(let id) = shown?.ref { selectedThread = id } else { selectedThread = nil }
         let list = shown.flatMap { state.store?.threads($0.instance) }
         let row = selectedThread.flatMap { id in list?.threads.first { $0.id == id } }
+        let sections = list.map { ThreadGroups.shown($0) }
         let moving = state.shownSelection.map { state.store?.moving.contains($0.instance) == true } ?? false
         return Snapshot(chat: state.screen != nil, current: screen != nil, canStop: content?.canStop == true,
                         canEnd: content?.canEnd == true, canClear: content?.canClear == true,
@@ -244,8 +245,8 @@ final class MacMenu: ObservableObject {
                         instances: !(state.store?.instances.isEmpty ?? true), paired: state.store != nil,
                         hasContacts: hasContacts, selectedThread: selectedThread,
                         canPin: !moving && row != nil, threadPinned: row?.isPinned == true,
-                        canMoveUp: !moving && row.flatMap { list?.move($0.id, by: -1) } != nil,
-                        canMoveDown: !moving && row.flatMap { list?.move($0.id, by: 1) } != nil,
+                        canMoveUp: !moving && row.flatMap { sections?.move($0.id, by: -1) } != nil,
+                        canMoveDown: !moving && row.flatMap { sections?.move($0.id, by: 1) } != nil,
                         canSortByUpdate: !moving && list?.isHandOrdered == true,
                         tabs: !state.tabs.model.tabs.isEmpty, tab: state.tabs.target != nil,
                         tabPinned: state.tabs.target?.pinned == true, split: state.tabs.splitShown,

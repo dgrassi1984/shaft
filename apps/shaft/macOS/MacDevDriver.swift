@@ -57,6 +57,9 @@ import WebKit
 ///     threads                       log the shown instance's threads in sidebar order (pinned / movable) and its order
 ///     selecttext <doc> | <text>     open Select text over <text> (<doc>: the document it is from, or "")
 ///     cardopen <id>                 expand that pinned card
+///     rowdrag <a> <b> [0…1]         drop row a of the sidebar (from 0) on row b, that far down it
+///     sections                      log the shown instance's sidebar sections, their unread threads and their rows
+///     group new|with|put|up|down|rename|delete|fold|thread …  the groups' commands (`group(_:state:)`)
 ///     cardfold                      fold the expanded card
 ///     cardclose <id>                close that pinned card
 ///     cardartifact <id>             make that pinned card an artifact and open it
@@ -125,6 +128,40 @@ import WebKit
 ///     quit
 @MainActor
 enum MacDevDriver {
+    /// `group new <name>`, `group with <n> <name>` (a new group holding the nth thread), `group put <n> <g>` (the nth
+    /// thread in the gth group, 0 for none), `group up|down|delete|fold|thread <g>`, `group rename <g> <name>`: what the
+    /// sidebar's commands do, on the shown instance, counting from 1.
+    private static func group(_ rest: String, state: MacState) async {
+        guard let store = state.store, let name = state.selection?.instance, let list = store.threads(name) else {
+            return log("group: no instance shown")
+        }
+        let (verb, args) = split(rest)
+        let (first, second) = split(args)
+        let groups = list.groups ?? [], n = (Int(first) ?? 0) - 1
+        let chosen = groups.indices.contains(n) ? groups[n] : nil
+        let thread = list.threads.indices.contains(n) ? list.threads[n].id : nil
+        var refused: APIError?
+        switch verb {
+        case "new": refused = await store.createGroup(name, title: args)
+        case "with": if let thread { refused = await store.createGroup(name, title: second, assigning: thread) }
+        case "put":
+            let target = (Int(second) ?? 0) - 1
+            if let thread { refused = await store.assignThread(name, id: thread, group: groups.indices.contains(target) ? groups[target].id : nil) }
+        case "up": if let chosen { refused = await store.moveGroup(name, id: chosen.id, by: -1) }
+        case "down": if let chosen { refused = await store.moveGroup(name, id: chosen.id, by: 1) }
+        case "rename": if let chosen { refused = await store.renameGroup(name, id: chosen.id, title: second) }
+        case "delete": if let chosen { refused = await store.deleteGroup(name, id: chosen.id) }
+        case "fold":
+            if let chosen {
+                let folded = ThreadGroupFolding.folded(name, .custom(chosen))
+                ThreadGroupFolding.set(name, .custom(chosen), folded: !folded)
+            }
+        case "thread": if let chosen { await store.newThread(name, group: chosen.id) { state.open(ChatSelection(name, $0)) } }
+        default: log("group: unknown \(verb)")
+        }
+        if let refused { log("group: refused: \(refused.message)") }
+    }
+
     /// The app's own key monitor ("/"), run before a combo is routed, as AppKit runs it for a queued event.
     static var delegateMonitor: ((NSEvent) -> NSEvent??)?
 
@@ -799,6 +836,42 @@ enum MacDevDriver {
             LinkWindows.scripted = nil
             log("\(verb) \(row) of \(table.numberOfRows): table row \(before) -> \(table.selectedRow)")
             logTabs(state)
+        case "rowdrag":
+            // `rowdrag <a> <b> [0…1]`: row a of the sidebar (from 0) dropped on row b, that far down it (0.5). What the
+            // row puts on the pasteboard and what takes it are AppKit's own; only the pointer is made up.
+            let parts = rest.split(separator: " ").compactMap { Double($0) }
+            guard parts.count >= 2, let window, let table = descendants(of: window.contentView).compactMap({ $0 as? NSTableView })
+                    .min(by: { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }) else {
+                return log("rowdrag <a> <b> [0…1]")
+            }
+            let (from, to) = (Int(parts[0]), Int(parts[1]))
+            let outline = table as? NSOutlineView       // what a sidebar list is
+            guard let writer = outline.map({ outline in
+                outline.item(atRow: from).flatMap { outline.dataSource?.outlineView?(outline, pasteboardWriterForItem: $0) }
+            }) ?? table.dataSource?.tableView?(table, pasteboardWriterForRow: from) else {
+                return log("rowdrag: row \(from) of \(type(of: table)) is not dragged")
+            }
+            let board = NSPasteboard(name: .init("dev.shaft.rowdrag"))
+            board.clearContents()
+            board.writeObjects([writer])
+            let rect = table.rect(ofRow: to)
+            let point = table.convert(NSPoint(x: rect.midX, y: rect.minY + rect.height * (parts.count > 2 ? parts[2] : 0.5)), to: nil)
+            let drag = ScriptedDrag(window: window, point: point, board: board, source: table)
+            var target = window.contentView?.superview?.hitTest(point)
+            var op: NSDragOperation = []
+            while let view = target {
+                if !view.registeredDraggedTypes.isEmpty {
+                    op = view.draggingEntered(drag)
+                    op = view.draggingUpdated(drag)
+                    log("rowdrag: \(type(of: view)) takes \(board.types?.map(\.rawValue) ?? []) as \(op.rawValue)")
+                    if op != [] { break }
+                    view.draggingExited(drag)
+                }
+                target = view.superview
+            }
+            guard let target, op != [] else { return log("rowdrag: nothing takes it") }
+            log("rowdrag: dropped \(target.prepareForDragOperation(drag) && target.performDragOperation(drag))")
+            target.concludeDragOperation(drag)
         case "tabmiddle":
             // The wheel pressed over the nth tab (from 1), through the app's own event queue, so the monitor that takes
             // it in real use takes it here: handed straight to its method, a click that never got there passed
@@ -877,6 +950,16 @@ enum MacDevDriver {
             guard let name = state.selection?.instance, let list = state.store?.threads(name) else { return log("threads: none") }
             log("threads: " + list.threads.map { "\($0.title)\($0.isPinned ? "*" : "")\($0.movable == true ? "~" : "")" }
                 .joined(separator: ", ") + " order \(list.order ?? "-")")
+        case "sections":
+            // The shown instance's threads by section, as the sidebar draws them: a folded section in brackets.
+            guard let name = state.selection?.instance, let list = state.store?.threads(name) else { return log("sections: none") }
+            log("sections: " + ThreadGroups.shown(list).sections.map { section in
+                let title = "\(section.group.title)(\(section.unreadCount))"
+                return (ThreadGroupFolding.folded(name, section.group) ? "[\(title)]" : title) + ": "
+                    + section.threads.map { $0.title + ($0.unread ? "!" : "") }.joined(separator: ", ")
+            }.joined(separator: " | "))
+        case "group":
+            await group(rest, state: state)
         case "rows":
             // The chat list as drawn: name, unread, replying.
             log("rows: " + (state.store?.instances.map { "\($0.name)\($0.unread ? " (unread)" : "")\($0.replying ? " (replying)" : "")" } ?? []).joined(separator: ", ") + " badge \(state.store?.badge ?? -1)")
@@ -1551,5 +1634,32 @@ enum MacDevDriver {
 /// in): `settingsshot` draws Settings there without showing anything to the operator.
 private final class OffscreenWindow: NSWindow {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+}
+/// The pointer of `rowdrag`: a drag over the window that no mouse makes.
+@MainActor
+private final class ScriptedDrag: NSObject, NSDraggingInfo {
+    let draggingDestinationWindow: NSWindow?
+    let draggingLocation: NSPoint
+    let draggingPasteboard: NSPasteboard
+    let draggingSource: Any?
+    let draggingSourceOperationMask: NSDragOperation = [.move, .copy, .generic]
+    let draggedImageLocation = NSPoint.zero
+    let draggedImage: NSImage? = nil
+    let draggingSequenceNumber = 4_711
+    var draggingFormation = NSDraggingFormation.default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+    let springLoadingHighlight = NSSpringLoadingHighlight.none
+
+    init(window: NSWindow, point: NSPoint, board: NSPasteboard, source: Any?) {
+        (draggingDestinationWindow, draggingLocation, draggingPasteboard, draggingSource) = (window, point, board, source)
+    }
+
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func resetSpringLoading() {}
+    func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions = [], for view: NSView?,
+                                classes classArray: [AnyClass],
+                                searchOptions: [NSPasteboard.ReadingOptionKey: Any] = [:],
+                                using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
 }
 #endif

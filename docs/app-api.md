@@ -300,15 +300,19 @@ Returns `{"threads": [...], "from": {"line": str, "last": timestamp or null, "un
 "waiting": str or null, "failed": bool}}`. Main's `state` and `waiting` describe its own conversation, like a topic's (`idle` before its first message).
 The response also has `threads_rev`, the same string returned in the instance row. It changes on creation,
 rename, kind, close, state changes including waiting, failed outcomes, pins, a thread's `updated` (so its row's time and
-place) and its calendar event (when it moves, is cancelled, or ends, which moves its row). It stays stable otherwise.
+place), its calendar event (when it moves, is cancelled, or ends, which moves its row), and custom group changes
+(including empty groups). It stays stable otherwise.
 Threads are the open conversations, pinned first (the last pinned on top), then the threads of upcoming calendar
 events by start, then by `updated`, newest first, or in the operator's hand order once he moved one (§3.2). The list's
-`order` is `"hand"` then, `"updated"` otherwise (absent from a server before hand order). Each row has:
+`order` is `"hand"` then, `"updated"` otherwise (absent from a server before hand order). The response also has
+`groups: [{id, name}]` in display order, an empty list when there are no custom groups (§3.2). The flat thread list
+contains each visible open thread once. Each row has:
 
 | Field | Type | Meaning |
 |---|---|---|
 | `id` | str | The chat id used by feed and action routes |
 | `title` | str | The chosen title, or first-message title |
+| `group_id` | str or null | The custom group the thread belongs to (§3.2); null when ungrouped or the group is gone |
 | `kind` | str | `"meeting"` (a calendar event's thread, with `event`), `"reminder"` (a reminder's thread, `reminder_threads.thread_ids`), or `"topic"` (any other thread); absent from a server before thread kinds |
 | `created` | timestamp or null | When the thread opened |
 | `last` | timestamp or null | Newest instance item in this thread's feed |
@@ -385,6 +389,45 @@ to the latest saved order, so sequential moves from two devices both apply. Unkn
 Removed instances are ignored on reads and pruned on the next write.
 Clients discard order responses older than a revision they already hold. After an ambiguous network failure,
 refetch the order. `rev` is the saved order counter; `threads_rev` is a content hash, not a counter.
+
+#### Custom groups
+
+Each route requires the paired bearer and answers the threads as §3.1 does.
+
+| POST route | JSON body |
+|---|---|
+| `/app/v1/threads/<n>/groups/create` | `{"name": str, "cid"?: str}` |
+| `/app/v1/threads/<n>/groups/rename` | `{"id": str, "name": str}` |
+| `/app/v1/threads/<n>/groups/move` | `{"id": str, "after": str or null}` |
+| `/app/v1/threads/<n>/groups/delete` | `{"id": str}` |
+| `/app/v1/threads/<n>/groups/assign` | `{"cid": str, "group_id": str or null}` |
+
+Create also returns `group: {id, name}`, appends the group, and assigns the optional thread in the same write.
+Group names have 1–60 characters after whitespace is collapsed and trimmed, and must be valid UTF-8 without control
+characters. Names are unique within each instance
+using NFC and casefold comparison. Main, Pinned, Topics, Meetings, Reminders, Older, Archive, Archived and
+Archived threads are reserved under that comparison. Move puts a group below `after` (null moves it to the top).
+Assign replaces any previous membership. Null removes membership. Main cannot be assigned.
+An archived thread can be assigned and retains membership when archived or reopened. Deleting a group
+removes all its memberships and leaves every thread intact. Recreating the name creates a new group id.
+A change applies to the latest saved data. A no-op keeps the revision unchanged.
+
+An unknown, hidden or foreign thread, Main, or an unknown group to rename, move or delete returns
+`404 not_found`. Invalid or duplicate names, a missing destination group or a missing move anchor return
+`409 refused`. Malformed fields return `400 bad_request`.
+
+Groups appear after Pinned and before Topics. The order within each group follows the flat thread list.
+Grouped topics leave Topics and Older. Meetings, reminders and pinned threads also appear in their automatic
+sections. All appearances refer to the same thread id and read state. A group's unread count is the number of
+its unread threads, hidden at zero. Instance totals count each thread once. Assigning leaves kind, pin,
+last update and hand order intact. Group folding is local to the device and has no effect on read state.
+Selecting a grouped thread unfolds its group. Clients hide group commands if `groups` is absent, restore the
+previous list on refusal, show the error and fetch the list again.
+
+Even one custom group makes the app show section headers. Under Settings → Appearance → Sidebar sections,
+the operator can hide Topics, Meetings and Reminders on this device. Threads of a hidden section appear under
+Other threads if ungrouped, or only in their custom group if grouped. Pinned and Older keep their sections.
+On the web, ungrouped threads appear under Other threads below the custom groups.
 
 ### 3.3 `POST /app/v1/instances/<n>/delete`
 
@@ -1073,12 +1116,14 @@ is running".
 Refused while it replies, or when it is already over. `{"cid": str, "if_empty": true}` archives it only while it is
 still empty (the thread row's `empty`, checked again under the lock): `409 not_empty` otherwise, and nothing is archived.
 The apps send it when they archive an empty thread without asking, and ask first on `not_empty`.
+Archiving keeps custom group membership (§3.2).
 
 ### 7.3a `POST /app/v1/chat/<n>/reopen`
 
 `{"cid": str}`: move an archived thread back among the open ones (`web_chat.reopen`). Every message stays intact,
 `ended` and `ended_why` are cleared, and the next reply reads the full conversation. Auto-archive remembers threads
-it closed and does not archive a reopened thread on its own again.
+it closed and does not archive a reopened thread on its own again. A reopened thread returns to its custom group
+if the group still exists.
 
 - **Response 200:** `{"said": "reopened: go on where you left off"}`, or `{"said": "already open"}` when the thread is already open.
 - **Errors:** `404 not_found` for an unknown or foreign chat.
@@ -1117,7 +1162,9 @@ Only that feed loses its watching mark. An unknown or foreign chat returns `404 
 
 ### 7.7 `POST /app/v1/chat/<n>/new`
 
-`{"title"?: str, "fork"?: {"cid": str, "key": str}}` creates an open thread and leaves other threads open.
+`{"title"?: str, "fork"?: {"cid": str, "key": str}, "group_id"?: str or null}` creates an open thread and leaves
+other threads open. A non-null `group_id` places the new thread in that custom group on creation, including forks.
+A group that has been deleted returns `409 refused` and creates no thread.
 Titles are stripped, joined onto one line, and limited to 80 characters. An omitted or blank title uses
 the first message once sent, or "New thread".
 

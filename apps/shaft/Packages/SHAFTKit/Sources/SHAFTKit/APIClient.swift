@@ -266,6 +266,31 @@ public final class APIClient: Sendable {
         try await post("/app/v1/threads/\(instance)/sort", json: [String: String]())
     }
 
+    /// The operator's groups of the instance's threads (§3.2): each change answers the threads, as `threads` reads.
+    /// `cid`: the thread the new group starts with.
+    public func createGroup(_ instance: String, name: String, cid: String? = nil) async throws -> NewThreadGroupResponse {
+        struct Body: Encodable { let name: String; let cid: String? }
+        return try await post("/app/v1/threads/\(instance)/groups/create", json: Body(name: name, cid: cid))
+    }
+
+    public func renameGroup(_ instance: String, id: String, name: String) async throws -> ThreadsResponse {
+        try await post("/app/v1/threads/\(instance)/groups/rename", json: ["id": id, "name": name])
+    }
+
+    /// Right below the group `after` (nil: first).
+    public func moveGroup(_ instance: String, id: String, after: String?) async throws -> ThreadsResponse {
+        try await post("/app/v1/threads/\(instance)/groups/move", json: ThreadMove(id: id, after: after))
+    }
+
+    public func deleteGroup(_ instance: String, id: String) async throws -> ThreadsResponse {
+        try await post("/app/v1/threads/\(instance)/groups/delete", json: ["id": id])
+    }
+
+    /// Put a thread in a group, instead of the one it was in (nil: in none).
+    public func assignThread(_ instance: String, id: String, group: String?) async throws -> ThreadsResponse {
+        try await post("/app/v1/threads/\(instance)/groups/assign", json: ThreadAssignment(cid: id, groupId: group))
+    }
+
     public func moveInstance(_ name: String, after: String?) async throws -> OrderMoveResponse {
         try await post("/app/v1/instances/move", json: InstanceMove(name: name, after: after))
     }
@@ -274,14 +299,16 @@ public final class APIClient: Sendable {
         try await get("/app/v1/notes/\(instance)")
     }
 
-    /// A new open thread (§7.7), optionally starting from a feed message.
-    public func newThread(_ instance: String, title: String? = nil,
-                          fork: ThreadFork? = nil) async throws -> NewThreadResponse {
+    /// A new open thread (§7.7), optionally starting from a feed message, or in one of the operator's groups.
+    public func newThread(_ instance: String, title: String? = nil, fork: ThreadFork? = nil,
+                          group: String? = nil) async throws -> NewThreadResponse {
         struct Body: Encodable {
             let title: String?
             let fork: ThreadFork?
+            let group: String?
+            enum CodingKeys: String, CodingKey { case title, fork, group = "group_id" }
         }
-        return try await post("/app/v1/chat/\(instance)/new", json: Body(title: title, fork: fork))
+        return try await post("/app/v1/chat/\(instance)/new", json: Body(title: title, fork: fork, group: group))
     }
 
     /// Rename an open thread (§7.8).
@@ -1310,6 +1337,17 @@ private struct ThreadMove: Encodable {
         var box = encoder.container(keyedBy: CodingKeys.self)
         try box.encode(id, forKey: .id)
         try box.encode(after, forKey: .after)
+    }
+}
+
+private struct ThreadAssignment: Encodable {
+    let cid: String
+    let groupId: String?
+    enum CodingKeys: String, CodingKey { case cid, groupId = "group_id" }
+    func encode(to encoder: any Encoder) throws {
+        var box = encoder.container(keyedBy: CodingKeys.self)
+        try box.encode(cid, forKey: .cid)
+        try box.encode(groupId, forKey: .groupId)       // null is "in none", never absent
     }
 }
 

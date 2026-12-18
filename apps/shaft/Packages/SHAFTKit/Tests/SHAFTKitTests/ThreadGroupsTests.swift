@@ -4,10 +4,24 @@ import Testing
 
 /// The sidebar's thread groups (2026-12-15: ~30 threads of three kinds in one list).
 struct ThreadGroupsTests {
+    /// Bug (review, 2026-12-18): taking a thread to the top of its section sent no anchor, which put it on top of every
+    /// other section's threads too.
+    @Test func theTopOfASectionIsNotTheTopOfTheList() {
+        var a = row("a"), b = row("b")
+        (a.groupID, b.groupID) = ("grp", "grp")
+        let groups = ThreadGroups([row("x"), a, row("y"), b], groups: [CustomThreadGroup(id: "grp", name: "G")], now: now)
+        let custom = ThreadGroup.custom(CustomThreadGroup(id: "grp", name: "G"))
+        #expect(groups.move("b", by: -1) == .init(id: "b", after: "x"))
+        #expect(groups.move("b", by: nil) == .init(id: "b", after: "x"))
+        #expect(groups.drop(in: custom, from: 1, to: 0) == .init(id: "b", after: "x"))
+        #expect(groups.move("y", by: nil) == .init(id: "y", after: nil))
+    }
+
     let now = Date(timeIntervalSince1970: 2_000_000_000)
 
     func row(_ id: String, kind: String? = "topic", daysAgo: Double = 0, pinned: Bool = false, unread: Bool = false,
-             state: String = "idle", movable: Bool = true, event: ThreadEvent? = nil, title: String? = nil) -> ThreadRow {
+             state: String = "idle", movable: Bool = true, event: ThreadEvent? = nil, title: String? = nil,
+             group: String? = nil) -> ThreadRow {
         let at = now.addingTimeInterval(-daysAgo * 86400)
         var r = ThreadRow(id: id, title: title ?? id, created: at, last: at, line: "", state: state, waiting: nil,
                           unread: unread)
@@ -16,6 +30,7 @@ struct ThreadGroupsTests {
         r.updated = at
         r.movable = pinned ? false : movable
         r.event = event
+        r.groupID = group
         return r
     }
 
@@ -29,7 +44,82 @@ struct ThreadGroupsTests {
         ], now: now)
         #expect(groups.sections.map(\.group) == [.pinned, .topics, .meetings, .reminders, .older])
         #expect(groups.sections.map { $0.threads.map(\.id) } == [["p"], ["t"], ["m"], ["r"], ["o"]])
+        #expect(groups.sections.map(\.id) == ["pinned", "topics", "meetings", "reminders", "older"])
         #expect(groups.showsHeaders)
+    }
+
+    @Test func customGroupsKeepMembershipOrderAndSelection() {
+        let custom = CustomThreadGroup(id: "grp-a", name: "Plan")
+        let empty = CustomThreadGroup(id: "grp-b", name: "Empty")
+        let rows = [
+            row("p2", pinned: true, unread: true, group: custom.id),
+            row("m2", kind: "meeting", group: custom.id),
+            row("t2", group: custom.id),
+            row("r2", kind: "reminder", unread: true, group: custom.id),
+            row("p1", kind: "meeting", pinned: true),
+            row("m1", kind: "meeting"),
+            row("t1", group: "missing"),
+            row("r1", kind: "reminder"),
+            row("o2", daysAgo: 20),
+            row("o1", daysAgo: 21),
+            row("t0"),
+            row("oldGrouped", daysAgo: 30, group: custom.id),
+        ]
+        let result = ThreadGroups(rows, groups: [empty, custom], now: now)
+        #expect(result.sections.map(\.id) == ["pinned", empty.id, custom.id, "topics", "meetings", "reminders", "older"])
+        #expect(result.sections.map { $0.threads.map(\.id) } == [
+            ["p2", "p1"], [], ["p2", "m2", "t2", "r2", "oldGrouped"], ["t1", "t0"],
+            ["m2", "m1"], ["r2", "r1"], ["o2", "o1"],
+        ])
+        #expect(result.sections.map(\.unreadCount) == [1, 0, 2, 0, 0, 1, 0])
+        for id in ["p2", "m2", "r2", "oldGrouped"] {
+            #expect(result.home(of: id) == .custom(custom))
+        }
+        #expect(result.home(of: "p1") == .pinned)
+        #expect(result.home(of: "t1") == .topics)
+        #expect(result.home(of: "missing") == nil)
+        #expect(result.showsHeaders)
+        #expect(ThreadGroups([], groups: [empty], now: now).showsHeaders)
+        #expect(!ThreadGroups([], now: now).showsHeaders)
+    }
+
+    @Test func everyHiddenCombinationKeepsEveryThread() {
+        let custom = CustomThreadGroup(id: "grp-a", name: "Plan")
+        let kinds = ThreadKind.allCases
+        let auto: [ThreadKind: ThreadGroup] = [.topic: .topics, .meeting: .meetings, .reminder: .reminders]
+        for mask in 0..<(1 << kinds.count) {
+            let hidden = Set(kinds.enumerated().compactMap { mask & (1 << $0.offset) != 0 ? $0.element : nil })
+            for kind in kinds {
+                for grouped in [false, true] {
+                    for pinned in [false, true] {
+                        let thread = row("thread", kind: kind.rawValue, pinned: pinned, group: grouped ? custom.id : nil)
+                        let result = ThreadGroups([thread], groups: [custom], hidden: hidden, now: now)
+                        let actual = result.sections.filter { $0.threads.contains(thread) }.map(\.group)
+                        var expected: [ThreadGroup] = []
+                        if pinned { expected.append(.pinned) }
+                        if grouped { expected.append(.custom(custom)) }
+                        if !pinned && (!grouped || (kind != .topic && !hidden.contains(kind))) {
+                            expected.append(hidden.contains(kind) ? .other : auto[kind]!)
+                        }
+                        #expect(!actual.isEmpty)
+                        #expect(actual == expected)
+                        if !grouped {
+                            let unknown = row("thread", kind: kind.rawValue, pinned: pinned, group: "missing")
+                            let unknownResult = ThreadGroups([unknown], groups: [custom], hidden: hidden, now: now)
+                            #expect(unknownResult.sections.filter { $0.threads.contains(unknown) }.map(\.group) == expected)
+                        }
+                        for off in hidden {
+                            #expect(!result.sections.contains { $0.group == auto[off] })
+                        }
+                    }
+                }
+            }
+        }
+        let hidden = Set(kinds)
+        let result = ThreadGroups([row("r", kind: "reminder"), row("t"), row("m", kind: "meeting")],
+                                  hidden: hidden, now: now)
+        #expect(result.sections.map(\.group) == [.other])
+        #expect(result.sections.first?.threads.map(\.id) == ["r", "t", "m"])
     }
 
     @Test func olderIsOnlyQuietTopicsAndKeepsBusyOnes() {
