@@ -20,6 +20,7 @@ from pathlib import Path
 from . import browser, core, corrections, egress, planchannel, pyenv
 from .core import (jsonl_lines, SUP_DIR, calendar_grants, gdrive_grants, gchat_grants, messenger_grants, disabled_tools, dollars, git, instance_config, instance_names,
                    instance_root, journal_entries, knob, list_beneath, mail_grants, paused, safe_read, shared_folders)
+from . import jsonl as jsonl_store
 from . import selfhosted
 
 # The judge has no cap (the operator): only an alert. $10 sat under the Sonnet judge's $12-25 a day and fired daily;
@@ -65,19 +66,10 @@ def cached(key: str, paths, fn, ttl: float | None = None):
 
 
 def jsonl(path: Path) -> list[dict]:
-    def read():
-        rows = []
-        try:
-            lines = jsonl_lines(path.read_text(errors="replace"))
-        except OSError:
-            return rows
-        for line in lines:
-            try:
-                rows.append(json.loads(line))
-            except ValueError:
-                continue
-        return rows
-    return cached(f"jsonl:{path}", [path], read)
+    """The rows of a record that is only ever added to, parsed once: an append costs its own lines. The web service
+    asks for the model calls' ledger (43 MB on 2026-12-18) every few seconds, and each call a model makes appends to
+    it: parsing it whole took 0.3 s of the one interpreter every request shares. No reader may change the rows."""
+    return jsonl_store.rows(path)
 
 
 # -- costs --------------------------------------------------------------------------------------------------

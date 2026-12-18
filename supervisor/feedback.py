@@ -108,6 +108,24 @@ def by_target(instance) -> dict[str, dict]:
     return {key(r["target"]): r for r in items(instance)}
 
 
+_targets: dict = {"stamp": None, "by_instance": {}}
+
+
+def shared_by_target(instance) -> dict[str, dict]:
+    """by_target(instance) kept until a rating changes, for the feeds: every reader gets the same rows and may change
+    none of them."""
+    try:
+        st = FILE.stat()
+    except OSError:
+        return {}
+    stamp = (str(FILE), st.st_ino, st.st_mtime_ns, st.st_size)
+    held = _targets["by_instance"] if _targets["stamp"] == stamp else {}
+    if instance not in held:
+        held = {**held, instance: by_target(instance)}
+        _targets.update(stamp=stamp, by_instance=held)
+    return held[instance]
+
+
 def down_shas(instance) -> set[str]:
     return {r["reply_sha"] for r in items(instance) if r["thumb"] == "down"}
 

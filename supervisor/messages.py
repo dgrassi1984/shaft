@@ -16,8 +16,8 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-from .core import (jsonl_lines, INSTANCES, PROJECT, SUP_DIR, UnsafePath, file_stamp, instance_root, list_beneath, log,
-                   safe_read, safe_write, safe_write_bytes)
+from .core import (jsonl_lines, INSTANCES, PROJECT, SUP_DIR, UnsafePath, _stat_stamp, dir_beneath, file_stamp, instance_root,
+                   list_beneath, log, safe_read, safe_write, safe_write_bytes)
 
 OPERATOR_INBOX = SUP_DIR / "operator-inbox"
 LOG_NAME = "messages.jsonl"
@@ -165,8 +165,14 @@ _cache_lock = threading.Lock()
 
 def logged_rows(path: Path) -> list[dict]:
     """Fold cancellation and edit updates without rewriting the log's forwarder byte offsets."""
-    rows, by_file = [], {}
-    for line in jsonl_lines(path.read_text(errors="replace")):
+    rows: list[dict] = []
+    _fold(path.read_text(errors="replace"), rows, {})
+    return rows
+
+
+def _fold(text: str, rows: list[dict], by_file: dict) -> None:
+    """Add the log lines of `text` to `rows`, an update into the row it names (`by_file`: where each row is)."""
+    for line in jsonl_lines(text):
         try:
             row = json.loads(line)
         except ValueError:
@@ -181,7 +187,6 @@ def logged_rows(path: Path) -> list[dict]:
         else:
             by_file[key] = len(rows)
             rows.append(row)
-    return rows
 
 
 def cancel(name: str, file: str) -> None:
@@ -275,8 +280,54 @@ def queued_headers(root: Path, file: str) -> dict[str, str]:
     return fields if fields.get("Kind") == "queued from conversation" else {}
 
 
-def history() -> list[dict]:
-    """Every logged message, oldest first, each with `read` (False while it sits in the recipient's inbox)."""
+# What the last read of the log parsed: a message appended parses its own line, not the whole log again.
+_parsed: dict = {"path": None, "data": b"", "rows": [], "by_file": {}}
+
+
+def _log_rows(path: Path) -> list[dict]:
+    """logged_rows(path), reading on from the last call's while the bytes it read are still the log's beginning (an
+    append): a row blanked in place (blank) changes them, and the log is read whole again. Call with _cache_lock."""
+    data = path.read_bytes()
+    held = _parsed["data"]
+    if _parsed["path"] != path or not held.endswith(b"\n") or not data.startswith(held):
+        _parsed.update(path=path, data=b"", rows=[], by_file={})
+        held = b""
+    _fold(data[len(held):].decode(errors="replace"), _parsed["rows"], _parsed["by_file"])
+    _parsed["data"] = data
+    return list(_parsed["rows"])
+
+
+def log_rows(path: Path) -> list[dict]:
+    """logged_rows(path) without reading again what did not change, for a loop that asks every few seconds
+    (pushes.digest). No reader may change the rows."""
+    with _cache_lock:
+        return _log_rows(path)
+
+
+# history()'s rows as one list for every reader (shared), and its rows by conversation (conversation).
+_view: dict = {"rows": None, "inboxes": None, "all": [], "by_name": {}, "rev": 0}
+_view_lock = threading.Lock()
+
+
+def _inbox_stamp(to: str) -> tuple | None:
+    """Moves with every file put in or taken out of the recipient's inbox; None when there is none to list (_unread's
+    own rule: never through a link)."""
+    if to == "operator":
+        return file_stamp(OPERATOR_INBOX)
+    try:
+        fd = dir_beneath(INSTANCES / to, ("inbox",))
+    except (OSError, UnsafePath):
+        return None
+    try:
+        return _stat_stamp(os.fstat(fd))
+    finally:
+        os.close(fd)
+
+
+def shared() -> list[dict]:
+    """history()'s rows without the copy: one list for every reader, which no reader may change. The log and the
+    inboxes are read again only when they change. The feeds read it: 37 threads' feeds each copied the whole log and
+    listed every inbox, for every poll of the sidebar."""
     path = SUP_DIR / LOG_NAME
     stamp = file_stamp(path)
     if stamp is None:
@@ -284,12 +335,46 @@ def history() -> list[dict]:
     key = (path, stamp)
     with _cache_lock:   # key and rows read and published together: a request on an older log never publishes its
         if _cache["key"] != key:   # rows over a newer one (memoized commitments would keep them under the new stamp)
-            rows = logged_rows(path)
+            rows = _log_rows(path)
             rows.sort(key=lambda m: (m["ts"], m["file"]))   # file names carry microseconds: ties keep their order
             _cache.update(key=key, rows=rows)
+            # rows folded on from the last read are its own dicts: what is handed out below is a copy of each
         rows = _cache["rows"]
-    waiting = {to: _unread(to) for to in {m["to"] for m in rows}}
-    return [{**m, "read": m["file"] not in waiting[m["to"]]} for m in rows]
+        with _view_lock:
+            to = _view["to"] if _view["rows"] is rows else {m["to"] for m in rows}
+            inboxes = {one: _inbox_stamp(one) for one in to}         # before the listing: a file that moves meanwhile
+            if _view["rows"] is not rows or _view["inboxes"] != inboxes:    # is found by the next look
+                waiting = {one: _unread(one) for one in to}
+                _view.update(rows=rows, to=to, inboxes=inboxes, by_name={}, rev=_view["rev"] + 1,
+                             all=[{**m, "read": m["file"] not in waiting[m["to"]]} for m in rows])
+            return _view["all"]
+
+
+def revision() -> int:
+    """Moves whenever what shared() gives does."""
+    shared()
+    return _view["rev"]
+
+
+def history() -> list[dict]:
+    """Every logged message, oldest first, each with `read` (False while it sits in the recipient's inbox). The
+    caller's own copies; a reader that changes none of them can use shared()."""
+    return [dict(m) for m in shared()]
+
+
+def conversation(name: str) -> list[dict]:
+    """shared()'s rows that a page of `name` can show: what it sent the operator, and what the operator left for its
+    next cycle (BACKGROUND). No reader may change them."""
+    rows = shared()
+    with _view_lock:
+        held = _view["by_name"].get(name) if _view["all"] is rows else None
+    if held is None:
+        held = [m for m in rows if (m["from"] == name and m["to"] == "operator") or
+                (m["from"] == "operator" and m["to"] == name and m.get("via") == BACKGROUND)]
+        with _view_lock:
+            if _view["all"] is rows:
+                _view["by_name"][name] = held
+    return held
 
 
 def appended(offset: int | None) -> tuple[list[tuple[dict, int]], int]:

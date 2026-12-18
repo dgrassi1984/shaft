@@ -35,7 +35,7 @@ from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from .core import SUP_DIR, UnsafePath, log
+from .core import SUP_DIR, UnsafePath, file_stamp, log
 from .web_md import first_line
 
 SAID_KEEP = 20                     # a running reply's working lines kept for the apps (reply_of `said`), newest
@@ -211,25 +211,36 @@ def chats(name: str) -> list[dict]:
     return [c for c in records if c["id"] not in hidden]
 
 
+_listed: tuple[tuple, list[dict]] | None = None    # ((folder, its stamp), every instance's chats, newest first)
+
+
 def _all_chats(name: str) -> list[dict]:
     """Every chat record of this instance, newest first. Read-only: a change goes through load() and save(). Every
-    feed, panel and rail refresh asks for them (every chat file of every instance was parsed each time)."""
-    out = []
-    for p in _dir().glob("web-*.json") if _dir().is_dir() else []:
-        try:
-            st = p.stat()
-            stamp = (st.st_ino, st.st_mtime_ns, st.st_size)       # save() replaces the file: a new inode each time
-            hit = _parsed.get(str(p))
-            if hit and hit[0] == stamp:
-                c = hit[1]
-            else:
-                c = json.loads(p.read_text())
-                _parsed[str(p)] = (stamp, c)
-        except (OSError, ValueError):
-            continue
-        if c.get("instance") == name:
-            out.append(c)
-    return sorted(out, key=lambda c: c.get("created", ""), reverse=True)
+    feed, panel and rail refresh asks for them, several times each: the folder is looked through again only when it
+    changed (save() renames a file into it and a delete takes one out, so its own times move with every chat), and
+    then only a changed chat is parsed."""
+    global _listed
+    folder = _dir()
+    key = (str(folder), file_stamp(folder))            # before the look: a chat saved meanwhile is found by the next
+    held = _listed
+    if key[1] is None or held is None or held[0] != key:
+        found = []
+        for p in folder.glob("web-*.json") if key[1] is not None else []:
+            try:
+                st = p.stat()
+                stamp = (st.st_ino, st.st_mtime_ns, st.st_size)       # save() replaces the file: a new inode each time
+                hit = _parsed.get(str(p))
+                if hit and hit[0] == stamp:
+                    c = hit[1]
+                else:
+                    c = json.loads(p.read_text())
+                    _parsed[str(p)] = (stamp, c)
+            except (OSError, ValueError):
+                continue
+            found.append(c)
+        held = (key, sorted(found, key=lambda c: c.get("created", ""), reverse=True))
+        _listed = held
+    return [c for c in held[1] if c.get("instance") == name]
 
 
 def _activity(chat: dict) -> tuple[str, str]:
@@ -245,7 +256,6 @@ def _moved_by(name: str) -> tuple[dict[str, str], dict[str, str]]:
     that carry a thread or a talk (a legacy row, in every thread whose time span holds it, moves none) — by thread id
     and by talk id. Read once per change of the message log: every poll of the sidebar asks for it."""
     from . import messages
-    from .core import file_stamp
     path = SUP_DIR / messages.LOG_NAME
     stamp = file_stamp(path)
     hit = _moved.get(name)
@@ -253,10 +263,7 @@ def _moved_by(name: str) -> tuple[dict[str, str], dict[str, str]]:
         return hit[1]
     by_thread: dict[str, str] = {}
     by_talk: dict[str, str] = {}
-    for m in messages.history():
-        if not ((m["from"] == name and m["to"] == "operator") or
-                (m["from"] == "operator" and m["to"] == name and m.get("via") == messages.BACKGROUND)):
-            continue
+    for m in messages.conversation(name):
         if m.get("thread"):
             by_thread[m["thread"]] = max(by_thread.get(m["thread"], ""), m["ts"])
         elif not m.get("re") and m.get("talk") is not None and m.get("via") != messages.BACKGROUND:
@@ -445,6 +452,15 @@ def last_from(chat: dict | None, sent: list[dict]) -> str | None:
     return max(_instance_stamps(chat, sent), default="") or None
 
 
+def last_mark(name: str, chat: dict | None) -> dict:
+    """What the read marks compare of a conversation's feed (its `last` and `last_count`, as build gives them), without
+    building the feed: the sidebar asks for every thread's at each poll. `chat`: its record, or None for the From
+    conversation before its first message."""
+    sent = (from_rows(name) if chat is None or is_from(chat)
+            else sent_during(name, chat, chat.get("state") == "ended"))
+    return {"last": last_from(chat, sent), "last_count": last_count(chat, sent)}
+
+
 def _short_line(line: str) -> str:
     return line[:80] + ("…" if len(line) > 80 else "")
 
@@ -496,9 +512,7 @@ def sent_during(name: str, chat: dict | None, archived: bool = False) -> list[di
         if "talk" in m:
             return m.get("talk") in talks and m.get("talk") is not None and m.get("via") != messages.BACKGROUND
         return start <= m["ts"] <= end         # legacy rows: by time span
-    rows = [m for m in messages.history() if here(m) and (
-        (m["from"] == name and m["to"] == "operator") or
-        (m["from"] == "operator" and m["to"] == name and m.get("via") == messages.BACKGROUND))]
+    rows = [m for m in messages.conversation(name) if here(m)]
     return rows if chat or start else [m for m in rows if not m["read"]]
 
 
@@ -519,7 +533,7 @@ def from_rows(name: str, history: list[dict] | None = None) -> list[dict]:
     from . import messages
     fid = (from_chat(name) or {}).get("id")
     own = {t for c in chats(name) for t in c.get("talks") or []}
-    return sorted((m for m in (messages.history() if history is None else history)
+    return sorted((m for m in (messages.conversation(name) if history is None else history)
                    if "talk" in m and m.get("thread") in (None, fid) and (
         (m["from"] == name and m["to"] == "operator" and (m["talk"] not in own or m.get("re"))) or
         (m["from"] == "operator" and m["to"] == name and m.get("via") == messages.BACKGROUND))),
@@ -566,6 +580,18 @@ def wait_change(timeout: float) -> None:
         chat_saved.wait(timeout)
 
 
+def inputs(name: str, cid: str | None) -> tuple:
+    """What moves when a feed of `name` does: the stamps of the records build reads, and the replies running here. A
+    held long-poll builds its feed again only when one moved (app_api._poll), not at every look."""
+    from . import feedback, messages, questions, reactions
+    web = SUP_DIR / "web"
+    record = cid if cid and cid != FROM else (from_chat(name) or {}).get("id")
+    return (messages.revision(), file_stamp(_dir()), file_stamp(web), file_stamp(web / "cards" / f"{record}.json"),
+            file_stamp(web / "thread-pins" / f"{name}.json"), file_stamp(SUP_DIR / "event-threads"),
+            file_stamp(feedback.FILE), file_stamp(reactions._file()), file_stamp(SUP_DIR / "question-answers.json"),
+            tuple((key, relay.id, relay.ended) for key, relay in list(_relays.items())))
+
+
 def _rev(obj) -> str:
     return hashlib.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
                           .encode()).hexdigest()[:16]
@@ -589,8 +615,7 @@ def failed(chat: dict | None) -> bool:
 def pending_notes(name: str) -> list[dict]:
     """Unread next-cycle notes across the instance, independent of the feed window."""
     from . import event_threads, messages
-    rows = [row for row in messages.history() if row.get("from") == "operator" and row.get("to") == name
-            and row.get("via") == messages.BACKGROUND and not row.get("read") and not row.get("cancelled")]
+    rows = [row for row in messages.conversation(name) if row.get("from") == "operator" and not row.get("read") and not row.get("cancelled")]
     if not rows:
         return []
     hidden = event_threads.hidden_threads(name, _all_chats(name))
@@ -822,7 +847,7 @@ def build(name: str, chat: dict | None, sent: list[dict], archived: bool = False
     thumbs down waiting for the next message. `archived`: a past chat's page, where nothing acts on the current chat.
     The last CHAT_WINDOW turns unless `whole`; `version` and `live` are computed over every turn, before the window."""
     from . import feedback, reactions
-    ratings = feedback.by_target(name)
+    ratings = feedback.shared_by_target(name)
     reacted = reactions.by_target(name)
     current = {r["id"]: r for r in ratings.values() if not r["sent"]}
     pending = [] if archived or not chat else [

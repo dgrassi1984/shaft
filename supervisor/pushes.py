@@ -137,7 +137,12 @@ def digest(send, now: datetime | None = None) -> int:
             sent = set(json.loads(path.read_text()))
         except FileNotFoundError:
             sent = set()
-        due = [r for r in records(sup) if r.get("push_due") and _time(r["push_due"]) <= now
+        from . import messages
+        try:
+            rows = messages.log_rows(sup / "messages.jsonl")
+        except FileNotFoundError:
+            rows = []
+        due = [r for r in rows if r.get("push_due") and not r.get("cancelled") and _time(r.get("ts")) and _time(r["push_due"]) <= now
                and r["file"] not in sent]
         if not due:
             return 0

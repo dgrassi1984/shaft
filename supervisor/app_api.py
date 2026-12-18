@@ -18,7 +18,8 @@ refused (local_pair) — such a device is made by `shaft web pair --local`.
 
 The long-poll (§4): GET /app/v1/chat/<n>?since=&live=&wait= holds the request — one thread of the web server's
 ThreadingHTTPServer — until either revision of the feed moves (web_chat.build: `version`, `live`), woken by every
-web_chat.save() and looking again every LOOK_S, or `wait` seconds pass (304). Held for the current chat, it marks the
+web_chat.save() and looking again every LOOK_S, or `wait` seconds pass (304). A look compares the stamps of what the
+feed is made from (web_chat.inputs) and builds it again only when one moved, or every REBUILD_S. Held for the current chat, it marks the
 device as watching it (web_chat.watching). Only a poll with `at` refreshes that mark during the hold, so a later
 away cannot be undone by a held poll without `at`.
 
@@ -51,6 +52,7 @@ API_VERSION = 1                     # GET /app/v1/version's `api`: bumped on eve
 #                                     refuses a server below the version it needs: docs/app-api.md §19)
 WAIT_MAX = 25                       # a long-poll is held at most this long (s): under URLSession's 60 s timeout
 LOOK_S = 0.5                        # a held long-poll looks at the feed again this often, saved or not
+REBUILD_S = 5.0                     # and builds it again at least this often, whatever its inputs' stamps say
 WATCH_EVERY_S = 2.0                 # and marks its device watching again this often (web_chat.WATCH_S is 6)
 KEEPALIVE_S = 2.0                   # a held stream (§6.1) writes a comment this often with nothing else to send: its
 #                                     client's leaving is noticed and its watching refreshed even while the reply is quiet
@@ -582,6 +584,7 @@ def _poll(req: Request, n: str, build, watch_cid, cid: str | None = None) -> Res
     if (since is None) != (live is None):
         raise Refusal(400, "bad_request", "Send since and live together, from the same answer, or neither.")
     whole, at = qs.get("all") == "1", web._page_ms(qs.get("at"))
+    inputs, built = web_chat.inputs(n, cid), time.monotonic()       # before the build: what moves meanwhile is seen
     model = build(whole)
     if model is None:
         raise Refusal(404, "not_found", f"{n} has no chat {cid}.")
@@ -604,6 +607,10 @@ def _poll(req: Request, n: str, build, watch_cid, cid: str | None = None) -> Res
             web_chat.watching(n, req.device, at, cid=wcid)  # not after the app said it went away (`at` older than its away)
             marked = time.monotonic()
         web_chat.wait_change(min(LOOK_S, left))
+        now, moment = web_chat.inputs(n, cid), time.monotonic()
+        if now == inputs and moment - built < REBUILD_S and moment < end:
+            continue
+        inputs, built = now, moment
         model = build(whole)
         if model is None:                         # cannot happen to a chat that existed: chats are never deleted
             raise Refusal(404, "not_found", f"{n} has no chat {cid}.")

@@ -73,6 +73,8 @@ whatever `Host` it names, and must pass all three checks as above. Such a device
   the type says so). Partial feeds (§4.2) omit fields as marked there. Queue rows omit `due_at_text`
   when no unparseable due text exists. Only scheduler service rows have `drain`; API rows omit it (§15.2).
 - **Status codes:** `200` for success or `201` when creating a meeting. An unchanged long-poll or conditional `GET` returns `304` with an empty body.
+- **Compression:** a text answer of 1,400 bytes or more (JSON, Markdown, HTML) is gzipped for a client that sends
+  `Accept-Encoding: gzip` (URLSession does, and unpacks it). A stream (§6.1) never is.
 
 ### 1.5 Errors
 

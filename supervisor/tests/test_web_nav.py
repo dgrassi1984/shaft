@@ -13,7 +13,7 @@ class NavigationTest(test_web_chat.ChatRoutesCase):
     def setUp(self):
         super().setUp()
         self.history = []
-        patch = mock.patch.object(messages, "history", side_effect=lambda: self.history)
+        patch = mock.patch.object(messages, "shared", side_effect=lambda: self.history)
         patch.start()
         self.addCleanup(patch.stop)
 

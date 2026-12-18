@@ -83,7 +83,7 @@ class ServerThreadsTest(unittest.TestCase):
                 row("legacy"), row("old", ts="2025-01-01"),
                 row("background", **{"from": "operator", "to": "example", "talk": None,
                                      "via": messages.BACKGROUND})]
-        self.patch(messages, "history", return_value=rows)
+        self.patch(messages, "shared", return_value=rows)
         self.assertEqual([m["file"] for m in web_chat.sent_during("example", c)], ["own", "legacy"])
         feed = web_chat.from_feed("example")
         self.assertIsNone(feed["chat"])
@@ -105,7 +105,7 @@ class ServerThreadsTest(unittest.TestCase):
             return dict({"file": file, "from": "example", "to": "operator", "ts": "2026-02-01",
                          "kind": "note", "text": file, "read": False}, **kw)
         rows = [row("own", talk="talk-a"), row("telegram", talk="api-telegram"), row("cycle", talk=None)]
-        self.patch(messages, "history", return_value=rows)
+        self.patch(messages, "shared", return_value=rows)
         self.assertEqual([i["file"] for i in web_chat.from_feed("example")["items"]], ["telegram", "cycle"])
         self.assertEqual([m["file"] for m in web_chat.sent_during("example", c)], ["own"])
         self.assertEqual([web_alerts._cid_of_message(r) for r in rows], [c["id"], "from", "from"])
