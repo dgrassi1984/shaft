@@ -4,6 +4,7 @@ Its unit tests run in Node and cannot see what only a browser decides: 0.2.0 pas
 Chromium rejected its guard rule. Needs the shared Chromium (`shaft browser install`); skipped without it."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -17,13 +18,13 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from supervisor import tabs
+from supervisor import browser as browser_module, tabs
 from supervisor.core import PROJECT
 
 EXTENSION = PROJECT / "apps/browser-extension"
 ID = "jpofceidghbgfjeknkjklabphjpnlnhc"
-# A linked git worktree has no .browsers of its own: use the main checkout's.
-ROOTS = [PROJECT, *(p.parent for p in [PROJECT / ".git"] if p.is_dir())]
+# The gate's copy of the project sits inside the main checkout, and a linked worktree points at it: both use its install.
+ROOTS = [PROJECT, *PROJECT.parents]
 if (PROJECT / ".git").is_file():
     ROOTS.append(Path((PROJECT / ".git").read_text().split(":", 1)[1].strip()).parents[2])
 CHROMIUM = next((p for root in ROOTS for p in sorted(root.glob(".browsers/chromium-*/chrome-mac*/*.app/Contents/MacOS/*"))
@@ -87,6 +88,11 @@ class Site(BaseHTTPRequestHandler):
             self.end_headers()
             return
         body = b"<title>News</title><p>Front page text</p>"
+        if self.path == "/go":
+            body = b"go" if self.server.go else b"wait"
+        if self.path == "/later":   # goes to a local address only when the test says so
+            body += (b"<script>setInterval(async () => { if (await (await fetch('/go')).text() === 'go') "
+                     b"location = 'http://127.0.0.1:%d/secret'; }, 200)</script>" % self.server.server_port)
         if self.path == "/frame":
             body += f'<iframe src="http://localhost:{self.server.server_port}/secret"></iframe>'.encode()
         self.send_response(200)
@@ -112,7 +118,7 @@ class ChromiumTest(unittest.TestCase):
         self.dir = Path(os.path.realpath(tempfile.mkdtemp(prefix="shaft-ext-")))
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
         self.site = ThreadingHTTPServer(("127.0.0.1", 0), Site)
-        self.site.seen = []
+        self.site.seen, self.site.go = [], False
         threading.Thread(target=self.site.serve_forever, daemon=True).start()
         self.addCleanup(self.site.server_close)
         self.addCleanup(self.site.shutdown)
@@ -133,7 +139,7 @@ class ChromiumTest(unittest.TestCase):
         manifest = json.loads((target / "manifest.json").read_text())
         manifest["host_permissions"] = manifest.pop("optional_host_permissions")
         worker, core = target / "background.mjs", target / "core.mjs"
-        fast = worker.read_text().replace("refreshEvery = 60_000", "refreshEvery = 500")
+        fast = worker.read_text().replace("refreshEvery = 60_000", "refreshEvery = 500").replace("settleAfter = 3_000", "settleAfter = 300")
         self.assertNotEqual(fast, worker.read_text())
         worker.write_text(fast)
         if version:
@@ -149,16 +155,21 @@ class ChromiumTest(unittest.TestCase):
             "--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable", "--remote-debugging-port=0",
             f"--disable-extensions-except={self.dir / 'extension'}", f"--load-extension={self.dir / 'extension'}",
             f"--host-resolver-rules=MAP *.example 127.0.0.1:{self.site.server_port}", "about:blank",
-        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)   # in our process group: a gate that is stopped takes it along
 
         def stop():
             if browser.poll() is None:
-                os.killpg(browser.pid, signal.SIGTERM)
+                browser.terminate()
                 try:
                     browser.wait(10)
                 except subprocess.TimeoutExpired:
-                    os.killpg(browser.pid, signal.SIGKILL)
+                    browser.kill()
                     browser.wait()
+            # Its helpers can outlive it, spinning, and would keep the profile from being removed.
+            for pid, _, command in browser_module._processes():
+                if f"--user-data-dir={self.dir / 'profile'} " in command + " ":
+                    with contextlib.suppress(ProcessLookupError):
+                        os.kill(pid, signal.SIGKILL)
         self.addCleanup(stop)
         return stop
 
@@ -211,9 +222,17 @@ class ChromiumTest(unittest.TestCase):
         self.said(lambda row: row.get("version") == "0.0.1")
         r = subprocess.run([NODE, "-e", DEVELOPER_MODE, str(self.dir / "profile")], capture_output=True, text=True, timeout=30)
         self.assertEqual(r.stdout.strip(), "true", r.stderr)
+        tab = self.ask(1, "open", url="http://news.example/later")["result"]["tab"]
         version = self.put()
         self.said(lambda row: row.get("version") == version)
-        self.assertTrue(self.ask(1, "open", url="http://news.example/")["ok"])
+        self.assertTrue(self.ask(2, "open", url="http://news.example/")["ok"])
+        # The tab opened before the reload is still SHAFT's, and still kept from local addresses.
+        row = next(r for r in self.ask(3, "tabs")["result"]["tabs"] if r["tab"] == tab)
+        self.assertTrue(row["shaft"])
+        self.site.go = True
+        time.sleep(1.5)
+        self.assertIn("/go", [path for _, path in self.site.seen])
+        self.assertNotIn("/secret", [path for _, path in self.site.seen])
 
 
 if __name__ == "__main__":

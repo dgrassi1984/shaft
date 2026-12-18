@@ -9,7 +9,10 @@ const loadTimeout = 25_000;
 const openedLimit = 10;
 // How often the running code is compared with the one the SHAFT app last installed.
 const refreshEvery = 60_000;
+const retryReload = 3_600_000;
+const settleAfter = 3_000;
 let answering = 0;
+let answeredAt = 0;
 let port;
 let reconnectDelay = 250;
 
@@ -23,24 +26,38 @@ chrome.runtime.onStartup.addListener(connect);
 chrome.tabs.onActivated.addListener(({ tabId }) => void forget(tabId));
 chrome.tabs.onRemoved.addListener(tabId => void forget(tabId));
 connect();
-void refresh();
 setInterval(() => void refresh(), refreshEvery);
 
 // The SHAFT app updates these files in place, and the browser keeps running the old worker, even after a restart.
-// The files are read from disk each time: when they are another version, the extension reloads itself, once for each
-// version, so a reload that does not help is not repeated for ever.
+// The files are read from disk each time: when they are another version, the extension reloads itself. A reload that
+// did not help is tried again after an hour, not every minute.
 async function refresh() {
   const disk = await fetch(chrome.runtime.getURL("manifest.json"), { cache: "no-store" })
     .then(response => response.json()).then(manifest => manifest.version, () => null);
-  if (!disk) return;
-  const { reloadedFor } = await chrome.storage.local.get("reloadedFor");
-  if (disk === codeVersion) {
-    if (reloadedFor) await chrome.storage.local.remove("reloadedFor");
-    return;
-  }
-  if (reloadedFor === disk || answering) return;
-  await chrome.storage.local.set({ reloadedFor: disk });
+  if (!disk || disk === codeVersion || busy()) return;
+  const { reloaded } = await chrome.storage.local.get("reloaded");
+  if (reloaded?.version === disk && Date.now() - reloaded.at < retryReload) return;
+  // A reload forgets the session: the next worker takes over the tabs SHAFT opened, and their guard.
+  const [opened, rules] = await Promise.all([openedTabs(), chrome.declarativeNetRequest.getSessionRules()]);
+  const carried = { opened, guarded: rules[0]?.condition.tabIds ?? [] };
+  await chrome.storage.local.set({ reloaded: { version: disk, at: Date.now() }, carried });
+  if (busy()) return;
   chrome.runtime.reload();
+}
+
+// Answering, or so shortly after that the app may still be passing the answer on.
+function busy() {
+  return answering > 0 || Date.now() - answeredAt < settleAfter;
+}
+
+async function takeOver() {
+  const { carried } = await chrome.storage.local.get("carried");
+  if (!carried) return;
+  await chrome.storage.local.remove("carried");
+  const open = new Set((await chrome.tabs.query({})).map(tab => tab.id));
+  const still = ids => ids.filter(id => open.has(id));
+  await changeGuard(tabs => [...new Set([...still(carried.guarded), ...tabs])]);
+  await changeOpened(tabs => [...new Set([...still(carried.opened), ...tabs])]);
 }
 
 function connect() {
@@ -116,6 +133,7 @@ async function answer(native, { id, op, args }) {
       : { id, ok: false, error: "failed", message: "The browser could not complete the request." };
   } finally {
     answering -= 1;
+    answeredAt = Date.now();
   }
   if (port === native) native.postMessage(response);
 }
@@ -217,7 +235,13 @@ async function openPage(url) {
     throw new TabError("failed", "The browser could not guard the new tab.");
   }
   // Memory savers would put it to sleep before it is read.
-  await chrome.tabs.update(created.id, { url, autoDiscardable: false });
+  try {
+    await chrome.tabs.update(created.id, { url, autoDiscardable: false });
+  } catch {
+    // Closed while it was being guarded: its removal came before the rule.
+    await changeGuard(tabs => tabs.filter(id => id !== created.id)).catch(() => {});
+    throw new TabError("no-tab", "The new tab was closed before the page loaded.");
+  }
   const tab = await loaded(created.id);
   if (!tab) throw new TabError("no-tab", "The new tab was closed before the page loaded.");
   const landed = tab.url && tab.url !== "about:blank" ? tab.url : "";
@@ -446,3 +470,6 @@ async function imageTab(tab) {
     chrome.tabs.onUpdated.removeListener(updated);
   }
 }
+
+// Last, once the queues above exist: the tabs of the worker before a reload, then the first look for an update.
+void takeOver().catch(() => {}).then(refresh);
