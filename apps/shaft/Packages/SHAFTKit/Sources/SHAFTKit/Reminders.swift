@@ -173,7 +173,7 @@ extension SHAFTJSON {
 
 extension APIClient {
     public func reminders(etag: String? = nil) async throws -> Conditional<RemindersResponse> {
-        try await conditionalGet("/app/v1/reminders", etag: etag)
+        try await conditionalGet("/app/v1/reminders", etag: etag, caching: true)
     }
 
     public func createReminder(_ reminder: NewReminder) async throws -> Reminder {
@@ -201,6 +201,7 @@ public final class RemindersStore {
     public private(set) var working: Set<String> = []
     @ObservationIgnored public let client: APIClient
     @ObservationIgnored private var etag: String?
+    @ObservationIgnored private var generation = 0
 
     public init(client: APIClient) {
         self.client = client
@@ -212,8 +213,20 @@ public final class RemindersStore {
     public var finished: [Reminder] { reminders.filter { !$0.active } }
 
     public func refresh() async {
+        await client.restoreCached("/app/v1/reminders", as: RemindersResponse.self,
+                                   if: { !loaded && generation == 0 }) { value, tag in
+            reminders = (value.reminders + value.undated).sorted(by: Self.precedes)
+            enabled = value.enabled
+            etag = tag
+            loaded = true
+        }
+        guard !Task.isCancelled else { return }
+        generation += 1
+        let request = generation
         do {
-            switch try await client.reminders(etag: etag) {
+            let response = try await client.reminders(etag: etag)
+            guard request == generation, !Task.isCancelled else { return }
+            switch response {
             case .notModified:
                 break
             case .value(let answer, let etag):
@@ -224,7 +237,7 @@ public final class RemindersStore {
             loaded = true
             error = nil
         } catch {
-            if let error = APIError.from(error) { self.error = error }
+            if request == generation, let error = APIError.from(error) { self.error = error }
         }
     }
 
@@ -262,6 +275,7 @@ public final class RemindersStore {
     }
 
     private func apply(_ changed: Reminder) {
+        generation += 1
         etag = nil
         if let at = reminders.firstIndex(where: { $0.id == changed.id }) { reminders[at] = changed }
         else { reminders.insert(changed, at: 0) }

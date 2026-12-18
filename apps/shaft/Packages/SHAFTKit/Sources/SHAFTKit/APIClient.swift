@@ -112,10 +112,12 @@ public struct OutgoingMessage: Codable, Sendable, Equatable {
 public final class APIClient: Sendable {
     public let credential: ServerCredential
     let session: URLSession
+    public let cache: ResponseCache?
     /// Each instance's last voices answer from this server (§17), from any voice route: what voice mode speaks with.
     let knownVoices: KnownVoices
 
-    public init(credential: ServerCredential, session: URLSession = .shared) {
+    public init(credential: ServerCredential, session: URLSession = .shared, cache: ResponseCache? = nil) {
+        self.cache = cache
         self.credential = credential
         self.session = session
         knownVoices = KnownVoices(server: credential.baseURL)
@@ -158,7 +160,7 @@ public final class APIClient: Sendable {
     // MARK: The chat list (§3)
 
     public func instances(etag: String? = nil) async throws -> Conditional<InstancesResponse> {
-        try await conditionalGet("/app/v1/instances", etag: etag)
+        try await conditionalGet("/app/v1/instances", etag: etag, caching: true)
     }
 
     public func heartbeat(etag: String? = nil) async throws -> Conditional<HeartbeatResponse> {
@@ -185,6 +187,12 @@ public final class APIClient: Sendable {
     public func feed(_ instance: String, ref: ChatRef, since: String? = nil, live: String? = nil,
                      wait: Int = 0, all: Bool = false, watch: Bool = true,
                      at: Date = Date()) async throws -> Conditional<Feed> {
+        try await requestFeed(instance, ref: ref, since: since, live: live, wait: wait,
+                              all: all, watch: watch, at: at)
+    }
+
+    func requestFeed(_ instance: String, ref: ChatRef, since: String?, live: String?, wait: Int,
+                     all: Bool, watch: Bool, at: Date, prefetch: Bool = false) async throws -> Conditional<Feed> {
         var query = [URLQueryItem]()
         if let since, let live {
             query.append(URLQueryItem(name: "since", value: since))
@@ -198,6 +206,7 @@ public final class APIClient: Sendable {
         var request = makeRequest("GET", path, query: query)
         // The server holds the request up to `wait` s (§4): the timeout must outlast it.
         request.timeoutInterval = TimeInterval(wait + 30)
+        if prefetch { request.allowsConstrainedNetworkAccess = false }
         let (data, response) = try await send(request, path: path)
         if response.statusCode == 304 { return .notModified }
         return .value(try Self.decode(data, path: path), etag: nil)
@@ -219,7 +228,7 @@ public final class APIClient: Sendable {
 
     /// The instance's open threads and its From feed. `404 not_found` from a server before threads.
     public func threads(_ instance: String) async throws -> ThreadsResponse {
-        try await get("/app/v1/threads/\(instance)")
+        try await get("/app/v1/threads/\(instance)", caching: true)
     }
 
     /// Pin a thread to the top of the instance's threads or unpin it (§3.1); the answer is the threads, as `threads` reads.
@@ -468,7 +477,7 @@ public final class APIClient: Sendable {
     // MARK: Artifacts
 
     public func artifacts(_ instance: String) async throws -> ArtifactsList {
-        try await get("/app/v1/artifacts/\(instance)")
+        try await get("/app/v1/artifacts/\(instance)", caching: true)
     }
 
     public func deleteArtifact(_ instance: String, slug: String) async throws -> ArtifactDeletion {
@@ -568,7 +577,7 @@ public final class APIClient: Sendable {
     // MARK: Documents and comments (§10)
 
     public func docs(_ instance: String, cid: String? = nil) async throws -> DocsList {
-        try await get("/app/v1/docs/\(instance)", query: cid.map { [URLQueryItem(name: "cid", value: $0)] } ?? [])
+        try await get("/app/v1/docs/\(instance)", query: cid.map { [URLQueryItem(name: "cid", value: $0)] } ?? [], caching: true)
     }
 
     public func doc(_ instance: String, path: String, cid: String? = nil) async throws -> DocumentDetail {
@@ -765,12 +774,12 @@ public final class APIClient: Sendable {
     }
 
     public func approvals(etag: String? = nil) async throws -> Conditional<ApprovalsResponse> {
-        try await conditionalGet("/app/v1/approvals", etag: etag)
+        try await conditionalGet("/app/v1/approvals", etag: etag, caching: true)
     }
 
     /// Everything the instances wait on the operator for (docs/app-api.md, "Waiting for you").
     public func waiting(etag: String? = nil) async throws -> Conditional<WaitingResponse> {
-        try await conditionalGet("/app/v1/waiting", etag: etag)
+        try await conditionalGet("/app/v1/waiting", etag: etag, caching: true)
     }
 
     /// Archive questions as the operator's dismissal (docs/app-api.md, "Waiting for you").
@@ -780,7 +789,7 @@ public final class APIClient: Sendable {
 
     /// Every reply not read yet, by conversation (docs/app-api.md §24.2, "Unread replies").
     public func unread(etag: String? = nil) async throws -> Conditional<UnreadResponse> {
-        try await conditionalGet("/app/v1/unread", etag: etag)
+        try await conditionalGet("/app/v1/unread", etag: etag, caching: true)
     }
 
     /// Mark conversations read up to the reply the Unread screen showed (docs/app-api.md §24.2).
@@ -796,18 +805,18 @@ public final class APIClient: Sendable {
     // MARK: Cycles (§16)
 
     public func plan(_ instance: String, etag: String? = nil) async throws -> Conditional<CyclePlan> {
-        try await conditionalGet("/app/v1/plan/\(instance)", etag: etag)
+        try await conditionalGet("/app/v1/plan/\(instance)", etag: etag, caching: true)
     }
 
     public func cycles(_ instance: String, before: String? = nil, filter: String = "",
                        etag: String? = nil) async throws -> Conditional<CycleDaysResponse> {
         var query = [URLQueryItem(name: "filter", value: filter)]
         if let before { query.append(URLQueryItem(name: "before", value: before)) }
-        return try await conditionalGet("/app/v1/cycles/\(instance)", etag: etag, query: query)
+        return try await conditionalGet("/app/v1/cycles/\(instance)", etag: etag, query: query, caching: before == nil)
     }
 
     public func cycle(_ instance: String, ts: String) async throws -> CycleDetail {
-        try await get("/app/v1/cycles/\(instance)/\(ts)")
+        try await get("/app/v1/cycles/\(instance)/\(ts)", caching: true)
     }
 
     // MARK: Settings and services (§15)
@@ -817,7 +826,7 @@ public final class APIClient: Sendable {
     }
 
     public func usage(_ instance: String) async throws -> InstanceUsage {
-        try await get("/app/v1/usage/\(instance)")
+        try await get("/app/v1/usage/\(instance)", caching: true)
     }
 
     public func saveSetting(_ instance: String, field: SettingField, value: SettingValue,
@@ -872,7 +881,7 @@ public final class APIClient: Sendable {
 
     /// What's new: the server's release notes, newest first (§19). A server older than the route answers `404 not_found`.
     public func changelog() async throws -> ChangelogResponse {
-        try await get("/app/v1/changelog")
+        try await get("/app/v1/changelog", caching: true)
     }
 
     /// The server's release and the `/app/v1` version it speaks (§19): what `ServerCompatibility` decides on. A server
@@ -1100,19 +1109,56 @@ public final class APIClient: Sendable {
         return request
     }
 
-    func get<T: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
-        let (data, _) = try await send(makeRequest("GET", path, query: query), path: path)
-        return try Self.decode(data, path: path)
+    static func cacheKey(_ path: String, query: [URLQueryItem] = []) -> String {
+        guard !query.isEmpty else { return path }
+        var components = URLComponents()
+        components.queryItems = query.sorted {
+            ($0.name, $0.value == nil ? 0 : 1, $0.value ?? "") < ($1.name, $1.value == nil ? 0 : 1, $1.value ?? "")
+        }
+        return path + "?" + (components.percentEncodedQuery ?? "")
+    }
+
+    public func cachedValue<T: Decodable & Sendable>(
+        _ path: String, query: [URLQueryItem] = [], as: T.Type = T.self
+    ) async -> (value: T, etag: String?)? {
+        guard let entry = await cache?.decoded(Self.cacheKey(path, query: query), as: T.self) else { return nil }
+        return (entry.value, entry.etag)
+    }
+
+    /// Restore only while the caller still needs its first answer. A write or a newer read may finish during the lookup.
+    @MainActor
+    public func restoreCached<T: Decodable & Sendable>(
+        _ path: String, query: [URLQueryItem] = [], as: T.Type,
+        if needed: () -> Bool, apply: (T, String?) -> Void
+    ) async {
+        guard needed(), let cached = await cachedValue(path, query: query, as: T.self),
+              !Task.isCancelled, needed() else { return }
+        apply(cached.value, cached.etag)
+    }
+
+    func get<T: Decodable>(_ path: String, query: [URLQueryItem] = [], caching: Bool = false) async throws -> T {
+        let (data, response) = try await send(makeRequest("GET", path, query: query), path: path)
+        let value: T = try Self.decode(data, path: path)
+        if caching, response.statusCode == 200 {
+            await cache?.store(data, etag: response.value(forHTTPHeaderField: "ETag"),
+                               for: Self.cacheKey(path, query: query))
+        }
+        return value
     }
 
     func conditionalGet<T: Decodable & Sendable>(
-        _ path: String, etag: String?, query: [URLQueryItem] = []
+        _ path: String, etag: String?, query: [URLQueryItem] = [], caching: Bool = false
     ) async throws -> Conditional<T> {
         var request = makeRequest("GET", path, query: query)
         if let etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
         let (data, response) = try await send(request, path: path)
         if response.statusCode == 304 { return .notModified }
-        return .value(try Self.decode(data, path: path), etag: response.value(forHTTPHeaderField: "ETag"))
+        let value: T = try Self.decode(data, path: path)
+        let etag = response.value(forHTTPHeaderField: "ETag")
+        if caching, response.statusCode == 200 {
+            await cache?.store(data, etag: etag, for: Self.cacheKey(path, query: query))
+        }
+        return .value(value, etag: etag)
     }
 
     func post<T: Decodable, Body: Encodable>(_ path: String, json body: Body,
@@ -1126,7 +1172,16 @@ public final class APIClient: Sendable {
     }
 
     func send(_ request: URLRequest, path: String, upload: URL? = nil) async throws -> (Data, HTTPURLResponse) {
-        try await Self.perform(request, session: session, path: path, upload: upload)
+        do {
+            return try await Self.perform(request, session: session, path: path, upload: upload)
+        } catch {
+            if request.httpMethod == "GET", let failure = APIError.from(error),
+               failure.status == 401 || failure.status == 404 {
+                let query = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } ?? []
+                await cache?.remove(Self.cacheKey(path, query: query))
+            }
+            throw error
+        }
     }
 
     /// Run a request; an error status becomes `APIError` with the server's message (§1.5). `304` passes through.

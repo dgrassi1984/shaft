@@ -40,6 +40,7 @@ public final class DocumentsStore: CommentWriting {
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored private var pendingFavorites: [String: Bool] = [:]
     @ObservationIgnored private var favoriteRevision = 0
+    @ObservationIgnored private var listGeneration = 0
 
     public init(client: APIClient, instance: String, cid: String? = nil) {
         self.client = client
@@ -316,10 +317,19 @@ public final class DocumentsStore: CommentWriting {
     }
 
     private func readList() async throws {
+        listGeneration += 1
+        let request = listGeneration
         let revision = favoriteRevision
-        var result = try await client.docs(instance, cid: cid)
+        let chat = cid
+        let query = chat.map { [URLQueryItem(name: "cid", value: $0)] } ?? []
+        await client.restoreCached("/app/v1/docs/\(instance)", query: query, as: DocsList.self,
+                                   if: { list == nil && request == listGeneration && revision == favoriteRevision && cid == chat }) { value, _ in
+            list = value
+        }
+        guard request == listGeneration, !Task.isCancelled, cid == chat else { return }
+        var result = try await client.docs(instance, cid: chat)
         // A read already in flight may predate a completed write. Polling reads again on its next pass.
-        guard revision == favoriteRevision else { return }
+        guard revision == favoriteRevision, request == listGeneration, cid == chat, !Task.isCancelled else { return }
         for index in result.docs.indices where result.docs[index].favoriteSupported {
             if let on = pendingFavorites[result.docs[index].path] {
                 result.docs[index].favorite = on

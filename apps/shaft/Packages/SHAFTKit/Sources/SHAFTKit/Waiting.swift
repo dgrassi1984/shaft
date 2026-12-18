@@ -143,6 +143,13 @@ public final class WaitingStore {
     }
 
     public func refresh() async {
+        await client.restoreCached("/app/v1/waiting", as: WaitingResponse.self,
+                                   if: { !loaded && generation == 0 }) { value, tag in
+            items = value.items
+            etag = tag
+            loaded = true
+        }
+        guard !Task.isCancelled else { return }
         generation += 1
         let request = generation
         do {

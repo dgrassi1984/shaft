@@ -25,7 +25,7 @@ struct ArtifactsPanel: View {
         NavigationStack(path: $path) {
             List(artifacts.list?.artifacts ?? []) { entry in
                 NavigationLink(value: entry.slug) {
-                    ArtifactRow(entry: entry, changed: seen.changed(screen.instance, entry),
+                    ArtifactRow(entry: entry, changed: artifacts.listConfirmed && seen.changed(screen.instance, entry),
                                 pinned: store.isPinned(screen.instance, slug: entry.slug))
                 }
                 .listRowBackground(Color.clear)

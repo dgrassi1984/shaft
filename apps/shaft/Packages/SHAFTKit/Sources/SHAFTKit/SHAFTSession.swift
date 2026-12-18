@@ -132,7 +132,9 @@ public final class SHAFTSession {
         if isDemo { leaveDemo(); return }
         do {
             try await pairing.unpair()
+            let cache = store?.client.cache
             close()
+            await cache?.removeAll()
             loss = .operatorChose
         } catch {
             guard let error = APIError.from(error) else { return }
@@ -169,7 +171,8 @@ public final class SHAFTSession {
         store?.onBadge = nil
         store?.stop()
         self.credential = credential
-        let store = InstancesStore(client: APIClient(credential: credential, session: session), outbox: outbox,
+        let store = InstancesStore(client: APIClient(credential: credential, session: session,
+                                                      cache: try? ResponseCache.standard(origin: credential.baseURL)), outbox: outbox,
                                    drafts: drafts)
         store.onUnpaired = { [weak self] in self?.lostPairing() }
         store.onBadge = { [weak self] count in self?.onBadge?(count) }
@@ -178,6 +181,7 @@ public final class SHAFTSession {
     }
 
     private func close() {
+        store?.client.cache?.invalidate()
         store?.onBadge = nil
         store?.stop()
         store?.outbox.sender = nil

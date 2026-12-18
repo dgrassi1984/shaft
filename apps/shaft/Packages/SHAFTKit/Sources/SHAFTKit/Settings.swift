@@ -23,6 +23,7 @@ public final class InstanceSettingsStore {
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored private weak var owner: InstancesStore?
     @ObservationIgnored private var pausing = false
+    @ObservationIgnored private var usageGeneration = 0
 
     init(instance: String, owner: InstancesStore) {
         self.instance = instance
@@ -44,12 +45,22 @@ public final class InstanceSettingsStore {
     }
 
     public func loadUsage() async {
+        await client.restoreCached("/app/v1/usage/\(instance)", as: InstanceUsage.self,
+                                   if: { usage == nil && usageGeneration == 0 }) { value, _ in
+            usage = value
+        }
+        guard !Task.isCancelled else { return }
+        usageGeneration += 1
+        let request = usageGeneration
         do {
-            usage = try await client.usage(instance)
+            let answer = try await client.usage(instance)
+            guard request == usageGeneration, !Task.isCancelled else { return }
+            usage = answer
             usageError = nil
             usageMissing = false
         } catch {
             guard let error = APIError.from(error) else { return }
+            guard request == usageGeneration, !Task.isCancelled else { return }
             // A server before the usage route answers "Nothing at /app/v1/usage/…": the section is left out, not failed.
             usageMissing = error.status == 404 && error.message.contains("Nothing at")
             usageError = usageMissing ? nil : error.message

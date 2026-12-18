@@ -1,0 +1,274 @@
+import Foundation
+import Testing
+@testable import SHAFTKit
+
+@MainActor
+struct ScreenCacheTests {
+    private typealias Screen = (refresh: @MainActor () async -> Void, value: @MainActor () -> String?)
+
+    /// The first network answer is held until the restored value is observed. Replacing the disk entry afterwards
+    /// must never replace a value the screen already received from the server.
+    private func check(_ path: String, query: [URLQueryItem] = [], cached: String, live: String,
+                       etag: Bool = false, before: String?, after: String?,
+                       other: @escaping @Sendable (StubServer.Request) -> StubServer.Response = { _ in .json(404, "{}") },
+                       screen: (APIClient, URL) throws -> Screen) async throws {
+        let folder = try temporaryFolder("screen-cache")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = ResponseCache(directory: folder.appending(path: "cache"))
+        let key = APIClient.cacheKey(path, query: query)
+        await cache.store(Data(cached.utf8), etag: "old", for: key)
+        let gate = ScreenCacheGate()
+        let server = StubServer { request in
+            guard request.path == path else { return other(request) }
+            var response = StubServer.Response.json(200, live, headers: ["ETag": "new"])
+            response.beforeReply = { await gate.hold() }
+            return response
+        }
+        let client = APIClient(credential: server.credential, session: server.session, cache: cache)
+        let view = try screen(client, folder)
+        let first = Task { await view.refresh() }
+        defer { first.cancel(); Task { await gate.release() } }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while !(await gate.entered), ContinuousClock.now < deadline { await Task.yield() }
+        try #require(await gate.entered)
+        #expect(view.value() == before)
+        if etag {
+            #expect(server.requests.first { $0.path == path }?.header("If-None-Match") == "old")
+        }
+        await gate.release()
+        await first.value
+        #expect(view.value() == after)
+        #expect(await cache.load(key)?.etag == "new")
+        await cache.store(Data(cached.utf8), etag: "old", for: key)
+
+        let later = ScreenCacheGate()
+        server.setAnswer { request in
+            guard request.path == path else { return other(request) }
+            var response = StubServer.Response.json(200, live)
+            response.beforeReply = { await later.hold() }
+            return response
+        }
+        let second = Task { await view.refresh() }
+        defer { second.cancel(); Task { await later.release() } }
+        let secondDeadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while !(await later.entered), ContinuousClock.now < secondDeadline { await Task.yield() }
+        try #require(await later.entered)
+        #expect(view.value() == after)
+        if etag {
+            #expect(server.requests.last { $0.path == path }?.header("If-None-Match") == "new")
+        }
+        await later.release()
+        await second.value
+    }
+
+    @Test func waiting() async throws {
+        let cached = #"{"items":[{"kind":"question","id":"one","instance":"example","title":"Old"}],"count":1,"by_instance":{"example":1}}"#
+        let live = #"{"items":[],"count":0,"by_instance":{}}"#
+        try await check("/app/v1/waiting", cached: cached, live: live, etag: true, before: "Old", after: nil) { client, _ in
+            let store = WaitingStore(client: client)
+            return ({ await store.refresh() }, { store.items.first?.title })
+        }
+    }
+
+    @Test func notModifiedConfirmsTheRestoredList() async throws {
+        let folder = try temporaryFolder("screen-304")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = ResponseCache(directory: folder)
+        let path = "/app/v1/waiting"
+        let cached = #"{"items":[{"kind":"question","id":"one","title":"Old"}],"count":1,"by_instance":{}}"#
+        await cache.store(Data(cached.utf8), etag: "old", for: path)
+        let server = StubServer { _ in .notModified }
+        let client = APIClient(credential: server.credential, session: server.session, cache: cache)
+        let store = WaitingStore(client: client)
+        await store.refresh()
+        #expect(store.items.first?.title == "Old")
+        #expect(store.loaded && store.error == nil)
+        #expect(server.requests.first?.header("If-None-Match") == "old")
+        server.setAnswer { _ in .json(401, "{}") }
+        await store.refresh()
+        #expect(await cache.load(path) == nil)
+    }
+
+    @Test func approvals() async throws {
+        let cached = #"""
+        {"approvals":[{"id":"one","instance":"example","state":"pending","action":"move","headline":"Old","title":"Old",
+        "when":"Tomorrow","changes":[],"calendar":"Primary","notified":[],"warnings":[],"can_overreach":false,
+        "created_at":"2026-12-10T16:00:00Z","expires_at":"2026-12-11T16:00:00Z","result":""}],"pending":1}
+        """#
+        try await check("/app/v1/approvals", cached: cached, live: #"{"approvals":[],"pending":0}"#,
+                        etag: true, before: "Old", after: nil) { client, _ in
+            let store = ApprovalsStore(client: client)
+            return ({ await store.refresh() }, { store.approvals.first?.title })
+        }
+    }
+
+    @Test func reminders() async throws {
+        let cached = #"{"reminders":[\#(RemindersTests.row)],"due":1,"open":1,"enabled":[]}"#
+        let live = #"{"reminders":[],"due":0,"open":0,"enabled":[]}"#
+        try await check("/app/v1/reminders", cached: cached, live: live, etag: true,
+                        before: "Renew the passport", after: nil) { client, _ in
+            let store = RemindersStore(client: client)
+            return ({ await store.refresh() }, { store.reminders.first?.title })
+        }
+    }
+
+    @Test func meetings() async throws {
+        let cached = #"""
+        {"meetings":[{"id":"one","title":"Old","created":"2026-12-10T16:00:00Z","started":"2026-12-10T16:00:00Z",
+        "mode":"online","device":"example","state":"ready","ext":"m4a","chunk_size":8388608,"chunks_received":[]}]}
+        """#
+        try await check("/app/v1/meetings", cached: cached, live: #"{"meetings":[]}"#, before: "Old", after: nil) { client, _ in
+            let store = MeetingsStore(client: client)
+            return ({ await store.refresh() }, { store.meetings.first?.title })
+        }
+    }
+
+    @Test func documents() async throws {
+        let cached = String(decoding: try DecodingTests.fixture("docs"), as: UTF8.self)
+        try await check("/app/v1/docs/example", query: [URLQueryItem(name: "cid", value: "web-a")],
+                        cached: cached, live: #"{"dir":"notes/docs","max_bytes":262144,"docs":[]}"#,
+                        before: "ledger.md", after: nil) { client, _ in
+            let store = DocumentsStore(client: client, instance: "example", cid: "web-a")
+            return ({ await store.refresh() }, { store.list?.docs.first?.path })
+        }
+    }
+
+    @Test func artifacts() async throws {
+        let cached = String(decoding: try DecodingTests.fixture("artifacts"), as: UTF8.self)
+        try await check("/app/v1/artifacts/example", cached: cached, live: #"{"dir":"notes/artifacts","artifacts":[]}"#,
+                        before: "Ledger board", after: nil) { client, _ in
+            let store = ArtifactsStore(client: client, instance: "example")
+            return ({ await store.refresh() }, { store.list?.artifacts.first?.title })
+        }
+    }
+
+    @Test func planAndCycles() async throws {
+        let plan = String(decoding: try DecodingTests.fixture("plan"), as: UTF8.self)
+        let days = String(decoding: try DecodingTests.fixture("cycles"), as: UTF8.self)
+        try await check("/app/v1/plan/example", cached: plan,
+                        live: plan.replacingOccurrences(of: "Review totals", with: "New plan"),
+                        etag: true, before: "Review totals", after: "New plan",
+                        other: { _ in .json(200, days) }) { client, _ in
+            let store = CyclesStore(client: client, instance: "example")
+            return ({ await store.refresh() }, { store.plan?.nextStep?.action })
+        }
+        try await check("/app/v1/cycles/example", query: [URLQueryItem(name: "filter", value: "")],
+                        cached: days, live: #"{"days":[],"next":null,"judge_error":""}"#,
+                        etag: true, before: "2026-11-03", after: nil,
+                        other: { _ in .json(200, plan) }) { client, _ in
+            let store = CyclesStore(client: client, instance: "example")
+            return ({ await store.refresh() }, { store.days.first?.date })
+        }
+    }
+
+    @Test func cycleDetail() async throws {
+        let ts = "2026-11-03T13:58:40"
+        let cached = String(decoding: try DecodingTests.fixture("cycle"), as: UTF8.self)
+        try await check("/app/v1/cycles/example/\(ts)", cached: cached,
+                        live: cached.replacingOccurrences(of: "Ship report", with: "Live"),
+                        before: "Ship report", after: "Live") { client, _ in
+            let store = CyclesStore(client: client, instance: "example")
+            return ({ await store.load(ts) }, { store.open?.planned?.goal })
+        }
+    }
+
+    @Test func usage() async throws {
+        let cached = #"""
+        {"instance":"example","model":"Old","periods":[],"cap":{"daily_usd":8},"unreadable_rows":0,"generated_at":"2026-12-10T16:00:00Z"}
+        """#
+        try await check("/app/v1/usage/example", cached: cached,
+                        live: cached.replacingOccurrences(of: "Old", with: "Live"), before: "Old", after: "Live") { client, folder in
+            let owner = InstancesStore(client: client, outbox: try Outbox(directory: folder.appending(path: "outbox")),
+                                       drafts: DraftStore(directory: folder.appending(path: "drafts")))
+            let store = owner.settings("example")
+            return ({ await store.loadUsage() }, { store.usage?.model })
+        }
+    }
+
+    @Test func calendarQueryAndChangelog() async throws {
+        let folder = try temporaryFolder("screen-query-cache")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = ResponseCache(directory: folder)
+        let calendar = #"{"from":"2026-12-10","to":"2026-12-16","accounts":1,"events":[],"proposals":[],"problems":[]}"#
+        let changelog = String(decoding: try DecodingTests.fixture("changelog"), as: UTF8.self)
+        let server = StubServer { request in
+            .json(200, request.path == "/app/v1/changelog" ? changelog : calendar)
+        }
+        let client = APIClient(credential: server.credential, session: server.session, cache: cache)
+        _ = try await client.calendar(instance: "example", from: "2026-12-10", to: "2026-12-16")
+        let path = "/app/v1/calendar/example"
+        let query = [URLQueryItem(name: "from", value: "2026-12-10"), URLQueryItem(name: "to", value: "2026-12-16")]
+        let other = [URLQueryItem(name: "from", value: "2026-12-17"), URLQueryItem(name: "to", value: "2026-12-23")]
+        #expect(await client.cachedValue(path, query: query, as: CalendarListing.self)?.value.accounts == 1)
+        #expect(await client.cachedValue(path, query: other, as: CalendarListing.self) == nil)
+        let live = try await client.changelog()
+        #expect(await client.cachedValue("/app/v1/changelog", as: ChangelogResponse.self)?.value == live)
+        server.setAnswer { _ in .json(404, "{}") }
+        _ = try? await client.calendar(instance: "example", from: "2026-12-10", to: "2026-12-16")
+        _ = try? await client.changelog()
+        #expect(await client.cachedValue(path, query: query, as: CalendarListing.self) == nil)
+        #expect(await client.cachedValue("/app/v1/changelog", as: ChangelogResponse.self) == nil)
+    }
+
+    @Test func documentTextStillRequiresTheServer() async throws {
+        let folder = try temporaryFolder("document-live-only")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = ResponseCache(directory: folder)
+        let path = "/app/v1/docs/example/doc"
+        let query = [URLQueryItem(name: "path", value: "ledger.md")]
+        let detail = try DecodingTests.fixture("doc-comments")
+        await cache.store(detail, etag: nil, for: APIClient.cacheKey(path, query: query))
+        let gate = ScreenCacheGate()
+        let server = StubServer { _ in
+            var response = StubServer.Response.data(detail)
+            response.beforeReply = { await gate.hold() }
+            return response
+        }
+        let client = APIClient(credential: server.credential, session: server.session, cache: cache)
+        let store = DocumentsStore(client: client, instance: "example")
+        let loading = Task { await store.load("ledger.md") }
+        defer { loading.cancel(); Task { await gate.release() } }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while !(await gate.entered), ContinuousClock.now < deadline { await Task.yield() }
+        try #require(await gate.entered)
+        #expect(store.open == nil)
+        #expect(!(await store.comment(anchor: nil, text: "Draft", send: .now)))
+        #expect(server.requests.count == 1)
+        await gate.release()
+        await loading.value
+        #expect(store.open != nil)
+    }
+
+    @Test func lateCacheIsDiscarded() async throws {
+        let folder = try temporaryFolder("late-screen-cache")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = ResponseCache(directory: folder)
+        let server = StubServer { _ in .notModified }
+        let client = APIClient(credential: server.credential, session: server.session, cache: cache)
+        await cache.store(Data(#"{"approvals":[],"pending":0}"#.utf8), etag: "old", for: "/app/v1/approvals")
+        var checks = 0
+        await client.restoreCached("/app/v1/approvals", as: ApprovalsResponse.self, if: {
+            checks += 1
+            return checks == 1
+        }) { _, _ in Issue.record("A late cache replaced a live answer.") }
+        #expect(checks == 2)
+    }
+}
+
+private actor ScreenCacheGate {
+    private(set) var entered = false
+    private var released = false
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func hold() async {
+        entered = true
+        if released { return }
+        await withCheckedContinuation { continuation = $0 }
+    }
+
+    func release() {
+        released = true
+        continuation?.resume()
+        continuation = nil
+    }
+}

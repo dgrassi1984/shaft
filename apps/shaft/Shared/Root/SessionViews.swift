@@ -826,11 +826,16 @@ struct InstancesList: View {
     private func loadArtifactRenameCapabilities() async {
         let names = pinnedArtifactInstances
         artifactRenameInstances.formIntersection(names)
-        for instance in names {
-            guard let list = try? await store.client.artifacts(instance) else { continue }
-            guard !Task.isCancelled, pinnedArtifactInstances.contains(instance) else { continue }
-            if list.canRename { artifactRenameInstances.insert(instance) }
-            else { artifactRenameInstances.remove(instance) }
+        let client = store.client
+        await withTaskGroup(of: (String, Bool?).self) { group in
+            for instance in names {
+                group.addTask { (instance, try? await client.artifacts(instance).canRename) }
+            }
+            for await (instance, canRename) in group {
+                guard !Task.isCancelled, pinnedArtifactInstances.contains(instance), let canRename else { continue }
+                if canRename { artifactRenameInstances.insert(instance) }
+                else { artifactRenameInstances.remove(instance) }
+            }
         }
     }
 
@@ -961,10 +966,14 @@ struct InstancesList: View {
     private func loadArchived() async {
         archived = [:]
         var found: [String: [ChatSummary]] = [:]
-        for row in store.instances {
-            found[row.name] = (try? await store.client.chats(row.name).chats) ?? []
-            if Task.isCancelled { return }
+        let client = store.client
+        await withTaskGroup(of: (String, [ChatSummary]).self) { group in
+            for name in store.instances.map(\.name) {
+                group.addTask { (name, (try? await client.chats(name).chats) ?? []) }
+            }
+            for await (name, chats) in group { found[name] = chats }
         }
+        guard !Task.isCancelled else { return }
         archived = found
     }
 

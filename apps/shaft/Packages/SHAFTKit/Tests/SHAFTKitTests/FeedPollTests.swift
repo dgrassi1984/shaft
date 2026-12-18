@@ -16,6 +16,41 @@ final class Steps: @unchecked Sendable {
 struct FeedPollTests {
 
 
+    @Test func aHeldFeedIsConfirmedOn304AndUpdatedByFullAndPartialAnswers() async throws {
+        let held = try SHAFTJSON.decoder().decode(Feed.self, from: APIClientTests.idle)
+        let full = try SHAFTJSON.decoder().decode(Feed.self, from: APIClientTests.live)
+        let partial = try SHAFTJSON.decoder().decode(Feed.self, from: APIClientTests.livePartial)
+        let steps = Steps()
+        let server = StubServer { _ in
+            switch steps.next() {
+            case 1: .notModified
+            case 2: .data(APIClientTests.live)
+            default: .data(APIClientTests.livePartial)
+            }
+        }
+        var poll = FeedPoll(client: server.client, instance: "example", held: held).makeAsyncIterator()
+        #expect(try await poll.next() == .feed(held))
+        #expect(try await poll.next() == .feed(full))
+        #expect(try await poll.next() == .feed(full.merging(partial)))
+        #expect(server.requests[0].query("since") == held.version)
+        #expect(server.requests[0].query("wait") == "0")
+        #expect(server.requests[1].query("wait") == "25")
+        #expect(server.requests[2].query("since") == full.version)
+    }
+
+    @Test func aHeldFeedCanReceiveAFullOrPartialFirstAnswer() async throws {
+        let held = try SHAFTJSON.decoder().decode(Feed.self, from: APIClientTests.live)
+        let full = try SHAFTJSON.decoder().decode(Feed.self, from: APIClientTests.idle)
+        let partial = try SHAFTJSON.decoder().decode(Feed.self, from: APIClientTests.livePartial)
+        let first = StubServer { _ in .data(APIClientTests.idle) }
+        var poll = FeedPoll(client: first.client, instance: "example", held: held).makeAsyncIterator()
+        #expect(try await poll.next() == .feed(full))
+        let second = StubServer { _ in .data(APIClientTests.livePartial) }
+        poll = FeedPoll(client: second.client, instance: "example", held: held).makeAsyncIterator()
+        #expect(try await poll.next() == .feed(held.merging(partial)))
+        #expect(second.requests.first?.query("wait") == "0")
+    }
+
     @Test func theLongPollAsksAtOnceThenWaitsAndLaysPartialsOver() async throws {
         let steps = Steps()
         let server = StubServer { request in

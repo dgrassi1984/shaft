@@ -60,6 +60,8 @@ struct WhatsNewSheet: View {
     #endif
     @State private var phase: Phase = .loading
     @State private var restartStatus: ServerRestart?
+    @State private var loadGeneration = 0
+    @State private var refreshError: String?
 
     private var restarter: ServerRestarter? { store?.serverRestarter }
     private var restarted: Bool { (restarter?.completions ?? 0) > 0 }
@@ -126,6 +128,9 @@ struct WhatsNewSheet: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     restartRow
+                    if let refreshError {
+                        Text(refreshError).foregroundStyle(Color.warning).font(.footnote)
+                    }
                     if releases.isEmpty {
                         ContentUnavailableView("No release notes yet", systemImage: "sparkles",
                                                description: Text("The server has no tagged releases to describe."))
@@ -211,17 +216,30 @@ struct WhatsNewSheet: View {
         case .failed, .olderServer: phase = .loading
         default: break
         }
+        loadGeneration += 1
+        let request = loadGeneration
+        await store.client.restoreCached("/app/v1/changelog", as: ChangelogResponse.self,
+                                         if: { phase == .loading && loadGeneration == request && request == 1 }) { value, _ in
+            phase = .loaded(value.releases)
+        }
+        guard loadGeneration == request, !Task.isCancelled else { return }
+        async let status = store.serverRestarter.status()
         do {
             let releases = try await store.client.changelog().releases
-            guard !Task.isCancelled else { return }
+            guard loadGeneration == request, !Task.isCancelled else { return }
             phase = .loaded(releases)
-            let status = await store.serverRestarter.status()
-            guard !Task.isCancelled else { return }
-            restartStatus = status
+            refreshError = nil
         } catch {
-            guard !Task.isCancelled, let error = APIError.from(error) else { return }
-            phase = error.status == 404 && error.code == "not_found" ? .olderServer : .failed(error.message)
+            guard loadGeneration == request, !Task.isCancelled, let error = APIError.from(error) else { return }
+            if case .loaded = phase, error.status != 404 {
+                refreshError = error.message
+            } else {
+                phase = error.status == 404 && error.code == "not_found" ? .olderServer : .failed(error.message)
+            }
         }
+        let answer = await status
+        guard loadGeneration == request, !Task.isCancelled else { return }
+        restartStatus = answer
     }
 }
 

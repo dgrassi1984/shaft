@@ -15,20 +15,14 @@ struct UnreadScreen: View {
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
     #endif
-    @State private var store: UnreadStore?
+    private var store: UnreadStore { instances.unread }
     @State private var preview = FilePreview()
     /// Mark All as Read asked for: the conversations on screen when it was, so a reply that arrives while the
     /// confirmation is open stays unread.
     @State private var confirmingAll: [UnreadConversation]?
 
     var body: some View {
-        Group {
-            if let store {
-                scrolled(store)
-            } else {
-                ProgressView()
-            }
-        }
+        scrolled(store)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.canvas)
         .navigationTitle("Unread")
@@ -36,7 +30,7 @@ struct UnreadScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
-            if let store, !store.conversations.isEmpty {
+            if !store.conversations.isEmpty {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         confirmingAll = store.conversations
@@ -65,8 +59,6 @@ struct UnreadScreen: View {
             Button("OK", role: .cancel) {}
         }
         .task(id: ObjectIdentifier(client)) {
-            let store = UnreadStore(client: client)
-            self.store = store
             while !Task.isCancelled {
                 await store.refresh()
                 try? await Task.sleep(for: .seconds(10))
@@ -139,7 +131,6 @@ struct UnreadScreen: View {
     }
 
     private func markRead(_ conversations: [UnreadConversation]) {
-        guard let store else { return }
         Task {
             await store.markRead(conversations)
             await instances.refresh()
