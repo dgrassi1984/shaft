@@ -200,6 +200,8 @@ final class CoworkSession {
 
     var canClearManually: Bool { enabled && mode == .manual && !holding && !visibleDraft.isEmpty }
 
+    var canCancelTalk: Bool { holding || holdPending || releasing != nil }
+
     private let defaults: UserDefaults
     private let system: any CoworkSystem
     private let pairedStore: () -> InstancesStore?
@@ -426,6 +428,22 @@ final class CoworkSession {
         clearSegment()
         manualDraft = CoworkManualDraft()
         endListeningCue()
+    }
+
+    func cancelTalk() {
+        guard canCancelTalk else { return }
+        let now = VoiceClock.now()
+        talkKey.reset()
+        holding = false
+        holdPending = false
+        holdKeyDown = false
+        releasing?.cancel()
+        releasing = nil
+        clear()
+        capture.discard(before: now)
+        segmentAudio.discard(before: now)
+        lastHeard = now
+        tick()
     }
 
     private func clearSegment() {

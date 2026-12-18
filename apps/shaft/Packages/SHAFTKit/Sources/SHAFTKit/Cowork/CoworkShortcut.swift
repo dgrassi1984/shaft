@@ -228,6 +228,13 @@ public struct CoworkShortcutSet: Equatable, Codable, Sendable {
 
     public var isDefault: Bool { self == .defaults }
 
+    public var cancelChords: [CoworkShortcut] {
+        let bare = CoworkShortcut(keyCode: CoworkShortcut.escapeKeyCode, modifiers: 0)
+        let modified = CoworkShortcut(keyCode: CoworkShortcut.escapeKeyCode, modifiers: hold.modifiers)
+        let candidates = bare == modified ? [bare] : [bare, modified]
+        return candidates.filter { $0 != toggle && $0 != hold && $0 != send }
+    }
+
     public subscript(_ action: CoworkShortcutAction) -> CoworkShortcut {
         get {
             switch action {
