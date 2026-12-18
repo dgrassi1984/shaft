@@ -286,6 +286,76 @@ struct MarkdownAttributedTests {
         #expect(table.content.height < 2 * (font.pointSize * 2 + 2 * Design.Space.s8))
     }
 
+    private static let wideDocumentTable = """
+    Before.
+
+    | Account | Description | Details | Status |
+    |---|---|---|---|
+    | Current | This description contains many words which wrap onto more lines on a narrow page. | More information about an exceptionally long transaction with several important details. | Open |
+    | Reserve | Another long description that must wrap to fit within the available document width. | https://example.com/averylongwordwithoutanyspacesandwithmanycharacters | Closed |
+
+    After.
+    """
+
+    @Test func aDocumentTableFitsBothPageWidthsButChatScrolls() throws {
+        let rendered = MarkdownAttributed.render(Self.wideDocumentTable, comments: true)
+        let measure = MarkdownAttributed.Measure(rendered)
+        let narrow = measure.layout(width: 400).placed[1]
+        let wide = measure.layout(width: 700).placed[1]
+        #expect(narrow.frame.width <= 400)
+        #expect(narrow.content.width <= 400)
+        #expect(wide.frame.width <= 700)
+        #expect(wide.content.width <= 700)
+        #expect(narrow.content.height > wide.content.height)
+        let chat = MarkdownAttributed.render(Self.wideDocumentTable, comments: false)
+        let natural = try #require(chat.tables.first).width
+        let chatMeasure = MarkdownAttributed.Measure(chat)
+        #expect(chatMeasure.layout(width: 400).placed[1].content.width == natural)
+        #expect(chatMeasure.layout(width: 700).placed[1].content.width == natural)
+        #expect(natural > 700)
+        let reused = MarkdownAttributed.Measure(rendered, after: chatMeasure)
+        #expect(reused.layout(width: 400) == measure.layout(width: 400))
+    }
+
+    @Test func fittingATableLeavesTheSharedRenderAndOtherMeasurementsAlone() throws {
+        let rendered = MarkdownAttributed.render(Self.wideDocumentTable, comments: true)
+        let table = try #require(rendered.tables.first)
+        let original = try #require(paragraphStyle(rendered.text, at: table.range.location)?.textBlocks.last as? NSTextTableBlock)
+        let originalWidth = original.contentWidth
+        let originalTableWidth = original.table.contentWidth
+        let measure = MarkdownAttributed.Measure(rendered)
+        let narrow = measure.layout(width: 400)
+        let wide = measure.layout(width: 700)
+        #expect(narrow == MarkdownAttributed.Measure(rendered).layout(width: 400))
+        #expect(wide == MarkdownAttributed.Measure(rendered).layout(width: 700))
+        #expect(measure.layout(width: 400) == narrow)
+        #expect(original.contentWidth == originalWidth)
+        #expect(original.table.contentWidth == originalTableWidth)
+        let current = try #require(paragraphStyle(rendered.text, at: table.range.location)?.textBlocks.last as? NSTextTableBlock)
+        #expect(current === original)
+    }
+
+    @Test func aFittedTableHasTheSameHeightInTheMessagesContainers() throws {
+        let rendered = MarkdownAttributed.render(Self.wideDocumentTable, comments: true)
+        let table = try #require(rendered.tables.first)
+        let placed = MarkdownAttributed.Measure(rendered).layout(width: 400).placed
+        let columns = try #require(placed[1].columns)
+        let storage = NSTextStorage(attributedString: rendered.text)
+        table.install(columns, in: storage, range: table.range)
+        let layout = NSLayoutManager()
+        storage.addLayoutManager(layout)
+        var containers: [MessageTextContainer] = []
+        for (index, segment) in rendered.segments.enumerated() {
+            let container = MessageTextContainer()
+            container.end = index == rendered.segments.count - 1 ? .max : NSMaxRange(segment.range)
+            if segment.kind == .prose { container.limit = 400 }
+            layout.addTextContainer(container)
+            containers.append(container)
+        }
+        layout.ensureLayout(for: containers[containers.count - 1])
+        #expect(layout.usedRect(for: containers[1]).height.rounded(.up) == placed[1].content.height)
+    }
+
     /// Bug 2026-12-14: a quote whose paragraphs ran on into a table ("> text\n>\n> | a | b |") shared one quote block
     /// between the prose container and the table's, TextKit retried the table's first cell forever ("block retry
     /// failed"), and the Mac app froze on "Loading the chat…" each time that chat was opened.

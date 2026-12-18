@@ -1,9 +1,12 @@
 import MarkdownUI
 import SHAFTKit
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// An answer, a message or a document, rendered: GFM on the feed's type and tokens (spec §2.2, §3), with tables that
-/// scroll sideways and keep their columns, task lists with a checkbox before the text, and code blocks with their
+/// fit the page in documents and scroll sideways in chat, task lists with a checkbox before the text, and code blocks with their
 /// language, syntax colours and a Copy in a header that stays put while the code scrolls.
 /// Agent bullets, lines of points and sequential numbered sections are normalized only for drawing.
 struct MarkdownText: View {
@@ -40,6 +43,9 @@ extension EnvironmentValues {
     @Entry var markdownStreaming = false
     /// The reading scale over the type's own size (the Mac's reading size, a pop out's zoom) also sizes the inline-code pills.
     @Entry var markdownTextScale: CGFloat = 1
+    /// Documents give a wide table the page's width to share among its columns.
+    @Entry var fitDocumentTables = false
+    @Entry var fittedTableColumns: [CGFloat] = []
 }
 
 extension Theme {
@@ -87,7 +93,7 @@ extension Theme {
                 .markdownMargin(top: Design.Space.s4, bottom: Design.Space.s12)
         }
         .table { configuration in
-            MarkdownTable(label: configuration.label)
+            MarkdownTable(configuration: configuration)
                 .markdownMargin(top: Design.Space.s4, bottom: Design.Space.s12)
         }
         .tableCell { configuration in
@@ -103,8 +109,7 @@ extension Theme {
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
-                .modifier(MarkdownTable.Capped())
-                .padding(.horizontal, Design.Space.s12)
+                .modifier(MarkdownTable.Capped(column: configuration.column))
                 .padding(.vertical, Design.Space.s8)
         }
         .listItem { configuration in
@@ -186,15 +191,39 @@ private struct ShaftHeading: View {
 }
 
 /// A table: an `elevated` block with hairlines between its rows only. It hugs a table that fits the column and scrolls
-/// sideways, inside the block, one that does not: the column never widens and a cell never squeezes.
+/// sideways if its columns cannot fit. A document shares its available width among the cells first.
 private struct MarkdownTable: View {
-    let label: BlockConfiguration.Label
+    let configuration: BlockConfiguration
+    #if os(iOS)
+    @Environment(\.fitDocumentTables) private var fitDocumentTables
+    @Environment(\.markdownTextScale) private var textScale
+    @ScaledMetric(relativeTo: .body) private var bodySize = FontProperties.defaultSize
+    @State private var pageWidth: CGFloat?
+    #endif
     /// `.subheadline` over `.body`, as MarkdownUI sizes text in ems of the paragraph.
     static let textScale = 0.88
     /// A cell of a paragraph wraps here rather than make a line a screen wide.
     static let widestCell: CGFloat = 280
 
     var body: some View {
+        #if os(iOS)
+        if fitDocumentTables {
+            block
+                .environment(\.fittedTableColumns, fittedColumns)
+                // The initial geometry pass establishes the cap before displaying the table.
+                .opacity(pageWidth == nil ? 0 : 1)
+                // Measure the full proposed width, independent of how much room the table actually takes.
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
+        } else {
+            block
+        }
+        #else
+        block
+        #endif
+    }
+
+    private var block: some View {
         ViewThatFits(in: .horizontal) {
             table
             ScrollView(.horizontal) { table }.sidewaysFade()
@@ -204,22 +233,85 @@ private struct MarkdownTable: View {
     }
 
     private var table: some View {
-        label
+        configuration.label
             .fixedSize(horizontal: false, vertical: true)
             .markdownTableBorderStyle(.init(.insideHorizontalBorders, color: .hairline, width: 1))
     }
 
-    /// A cell's text, wrapped at `widestCell`. Unlike a `frame(maxWidth:)` it stays as wide as its text: a cell that
-    /// fills its column would take the column's alignment away from it.
+    #if os(iOS)
+    /// Measure the formatted cell text at the same scaled system font sizes that MarkdownUI uses.
+    private var fittedColumns: [CGFloat] {
+        guard let pageWidth, pageWidth > 0 else { return [] }
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .full,
+                                                               failurePolicy: .returnPartiallyParsedIfPossible)
+        guard let parsed = try? AttributedString(markdown: configuration.content.renderMarkdown(), options: options)
+        else { return [] }
+        let size = (bodySize * textScale * Self.textScale).rounded()
+        var cells: [Int: NSMutableAttributedString] = [:]
+        var cellColumns: [Int: Int] = [:]
+        var count = 0
+        for run in parsed.runs {
+            guard let components = run.presentationIntent?.components,
+                  let cell = components.first(where: { if case .tableCell = $0.kind { true } else { false } }),
+                  case .tableCell(let column) = cell.kind else { continue }
+            if let table = components.first(where: { if case .table = $0.kind { true } else { false } }),
+               case .table(let columns) = table.kind {
+                count = max(count, columns.count)
+            }
+            let header = components.contains { if case .tableHeaderRow = $0.kind { true } else { false } }
+            let inline = run.inlinePresentationIntent ?? []
+            let weight: UIFont.Weight = inline.contains(.stronglyEmphasized) ? .bold : (header ? .semibold : .regular)
+            var font = UIFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
+            if inline.contains(.code) {
+                font = .monospacedSystemFont(ofSize: (bodySize * textScale * Self.textScale * 0.88).rounded(),
+                                             weight: weight)
+            }
+            if inline.contains(.emphasized),
+               let descriptor = font.fontDescriptor.withSymbolicTraits(font.fontDescriptor.symbolicTraits.union(.traitItalic)) {
+                font = UIFont(descriptor: descriptor, size: font.pointSize)
+            }
+            let text = cells[cell.identity] ?? NSMutableAttributedString(string: "")
+            text.append(NSAttributedString(string: String(parsed[run.range].characters), attributes: [.font: font]))
+            cells[cell.identity] = text
+            cellColumns[cell.identity] = column
+            count = max(count, column + 1)
+        }
+        var natural = [CGFloat](repeating: 1, count: count)
+        var least = natural
+        for (identity, text) in cells {
+            guard let column = cellColumns[identity] else { continue }
+            natural[column] = max(natural[column], min(Self.widestCell, text.size().width.rounded(.up) + 1))
+            for word in TableColumns.words(in: text.string) {
+                least[column] = max(least[column], text.attributedSubstring(from: word).size().width.rounded(.up) + 1)
+            }
+        }
+        // MarkdownUI's Grid has a one-point gap between columns and a one-point inset on either side.
+        func fitted(side: CGFloat) -> [CGFloat] {
+            let padding = (side * 2 + 1) * CGFloat(count) + 1
+            return TableColumns.fitted(natural: natural, least: least, floor: size * 2.5,
+                                       width: pageWidth.rounded(.down) - padding)
+        }
+        // A squeezed table gives half of its cells' padding to their words.
+        return fitted(side: Design.Space.s12) == natural ? [] : fitted(side: Design.Space.s12 / 2)
+    }
+    #endif
+
+    /// A cell's sides, and its text: it wraps at its cap and stays as wide as its text, so Grid keeps the column's alignment.
     struct Capped: ViewModifier {
+        let column: Int
+        @Environment(\.fittedTableColumns) private var columns
+
         func body(content: Content) -> some View {
-            CappedLayout { content }
+            CappedLayout(cap: columns.indices.contains(column) ? columns[column] : MarkdownTable.widestCell) { content }
+                .padding(.horizontal, columns.isEmpty ? Design.Space.s12 : Design.Space.s12 / 2)
         }
     }
 
     private struct CappedLayout: Layout {
+        let cap: CGFloat
+
         private func proposal(_ proposal: ProposedViewSize) -> ProposedViewSize {
-            ProposedViewSize(width: min(proposal.width ?? .infinity, MarkdownTable.widestCell), height: nil)
+            ProposedViewSize(width: min(proposal.width ?? .infinity, cap), height: nil)
         }
 
         func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

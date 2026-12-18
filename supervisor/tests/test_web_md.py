@@ -392,6 +392,13 @@ class MarkdownHeadingScaleTest(unittest.TestCase):
 
 
 class MarkdownTableLayoutTest(unittest.TestCase):
+    def test_document_tables_fit_the_text_column(self):
+        css = (Path(__file__).parents[1] / "web_static" / "web.css").read_text()
+        selector = r"\.docview > \.docmd table\.md:not\(:has\(> colgroup\[data-widths\]\)\)"
+        self.assertRegex(css, selector + r"\s*\{[^}]*width: auto; max-width: 100%; min-width: 0;")
+        self.assertRegex(css, selector + r" :is\(td, th\)\s*\{[^}]*overflow-wrap: break-word; min-width: 4em;")
+        self.assertIn(".docview > .docmd table.md :is(td, th) :is(a, code) { overflow-wrap: anywhere; }", css)
+
     def test_cells_preserve_word_width_for_table_layout(self):
         """Table cells inherited overflow-wrap:anywhere; short columns broke letter by letter."""
         css = (Path(__file__).parents[1] / "web_static" / "web.css").read_text()

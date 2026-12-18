@@ -591,27 +591,3 @@ final class MacPresence {
         phase = NSApp.isActive && (window.isKeyWindow || window.isMainWindow) ? .active : .inactive
     }
 }
-
-/// Hands the window a view is in to `found` (for `MacPresence`).
-struct WindowReader: NSViewRepresentable {
-    var found: (NSWindow?) -> Void
-
-    func makeNSView(context: Context) -> NSView {
-        let view = WindowReaderView()
-        view.found = found
-        return view
-    }
-
-    func updateNSView(_ view: NSView, context: Context) {
-        (view as? WindowReaderView)?.found = found
-    }
-
-    final class WindowReaderView: NSView {
-        var found: ((NSWindow?) -> Void)?
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            found?(window)
-        }
-    }
-}

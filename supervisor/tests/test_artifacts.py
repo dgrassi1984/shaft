@@ -58,6 +58,8 @@ class ArtifactsTest(unittest.TestCase):
         digest = hashlib.sha256(b"index.md\0" + (d / "index.md").read_bytes()).hexdigest()[:16]
         self.assertEqual(page["version"], digest)
         self.assertLess(page["html"].index(artifacts.PRINT_CSS), page["html"].index(artifacts.TEXT_CSS))
+        self.assertIn("table{border-collapse:collapse;width:auto;max-width:100%}", page["html"])
+        self.assertRegex(page["html"], r"th,td\{[^}]*min-width:2\.5rem\}td a,th a,td code,th code\{overflow-wrap:anywhere\}")
         self.assertIn(artifacts.PRINT_JS, page["html"])
         self.assertIn("&lt;script&gt;alert(1)", page["html"])
         self.assertIn('href="https://example.test/1"', page["html"])

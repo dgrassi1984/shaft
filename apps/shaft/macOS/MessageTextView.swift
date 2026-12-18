@@ -287,8 +287,8 @@ struct MessageTextView: NSViewRepresentable {
 }
 
 /// A message's text: one attributed string in one layout, in as many text views as it has segments
-/// (`MarkdownAttributed.Segment`). The text around a code block or a table wraps to the column; the block's text does
-/// not, and scrolls sideways inside its rounded `elevated` block. The views share their selection, as the views of one
+/// (`MarkdownAttributed.Segment`). Prose and document tables wrap to the column; code and chat tables can scroll
+/// sideways inside their rounded `elevated` blocks. The views share their selection, as the views of one
 /// layout do, so a selection still runs from a paragraph through a code block into the next.
 final class MessageNSView: NSView {
     weak var coordinator: MessageTextView.Coordinator?
@@ -302,6 +302,7 @@ final class MessageNSView: NSView {
     private let storage = NSTextStorage()
     private let manager = MessageLayoutManager()
     private var parts: [Part] = []
+    private var tableColumns: [NSRange: [CGFloat]] = [:]
     private let replyButton = SelectionReplyButton(title: "", target: nil, action: nil)
     private let dictateButton = SelectionReplyButton(title: "🎙", target: nil, action: nil)
     /// A document's text: links draw their own colour (a passage is a link too), and the button beside a selection
@@ -357,6 +358,7 @@ final class MessageNSView: NSView {
             part.block?.show(code: rendered.codeBlocks.first { $0.range == segment.range })
         }
         storage.setAttributedString(rendered.text)
+        tableColumns.removeAll()
         needsLayout = true
         updateReplyButton()
         if !findMatches.isEmpty || finder?.shown == true {
@@ -412,6 +414,13 @@ final class MessageNSView: NSView {
     override func layout() {
         super.layout()
         let placed = measure.layout(width: bounds.width).placed
+        for (segment, place) in zip(rendered.segments, placed) {
+            guard let columns = place.columns,
+                  let table = rendered.tables.first(where: { $0.range == segment.range }),
+                  columns != (tableColumns[table.range] ?? table.natural) else { continue }
+            table.install(columns, in: storage, range: table.range)
+            tableColumns[table.range] = columns
+        }
         for (part, place) in zip(parts, placed) {
             if let block = part.block {
                 block.frame = place.frame
