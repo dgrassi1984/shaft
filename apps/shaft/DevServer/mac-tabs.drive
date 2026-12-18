@@ -21,9 +21,6 @@ key cmd+3
 tab split
 wait 2
 shot tabs-4-split
-tabdrag 1 1000 400
-wait 2
-tabs
 tab unsplit
 key cmd+2
 tab pin
@@ -34,6 +31,10 @@ tab show 3
 key cmd+w
 wait 1
 tabs
+menu Reopen Closed Tab
+wait 1
+tabs
+key cmd+w
 key cmd+shift+t
 wait 1
 tabs

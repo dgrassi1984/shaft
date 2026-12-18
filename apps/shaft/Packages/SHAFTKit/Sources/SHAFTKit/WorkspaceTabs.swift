@@ -243,6 +243,17 @@ public final class WorkspaceTabs {
         save()
     }
 
+    /// Another server's: nothing of these tabs is there.
+    public func removeAll() {
+        tabs = []
+        closed = []
+        marks = [:]
+        changed = []
+        beside = nil
+        choose(nil)
+        save()
+    }
+
     public func keepInstances(_ names: Set<String>) {
         for tab in tabs {
             if let instance = tab.content.instance, !names.contains(instance), let index = index(of: tab.id) {

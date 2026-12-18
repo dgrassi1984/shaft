@@ -15,7 +15,11 @@ struct DocumentActions {
     }
 }
 
-private struct PendingLeave { let action: () -> Void }
+private struct PendingLeave {
+    let action: () -> Void
+    /// Why what was typed in Edit is not saved; nil: suggestions not sent.
+    var unsaved: String?
+}
 
 /// The shared document page for the sidebar, window and sheet.
 struct DocumentDetailView: View {
@@ -32,6 +36,7 @@ struct DocumentDetailView: View {
     var popOut: (() -> Void)?
     @Environment(\.pageChrome) private var pageChrome
     @Environment(\.pageGuard) private var pageGuard
+    @Environment(\.windowTitle) private var windowTitle
     @Environment(DocumentsStore.self) private var docs
     @Environment(DocumentSaver.self) private var saver
     @Environment(InstancesStore.self) private var instances
@@ -273,22 +278,39 @@ struct DocumentDetailView: View {
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { outerWidth = $0 }
-        .navigationTitle(title)
+        .navigationTitle(windowTitle ?? title)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
         #if os(macOS)
         .modifier(DocumentToolbar(popout: popout, title: (path as NSString).lastPathComponent, page: { toolbarActions },
                                   toolbar: { toolbar }))
-        .onAppear { pageGuard?.leave = leave }
-        .confirmationDialog("Drop your suggestions on \(path)?", isPresented: Binding(
-            get: { leaving != nil }, set: { if !$0 { leaving = nil } }), titleVisibility: .visible) {
-            Button("Discard suggestions", role: .destructive) {
+        .onAppear {
+            pageGuard?.leave = leave
+            pageGuard?.holds = { mode != .view || editing || composing != nil }
+        }
+        .onDisappear {
+            pageGuard?.leave = nil
+            pageGuard?.holds = { false }
+        }
+        .confirmationDialog(leaving?.unsaved == nil ? "Drop your suggestions on \(path)?"
+                                                    : "Close \(path) without saving your last changes?",
+                            isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }),
+                            titleVisibility: .visible) {
+            Button(leaving?.unsaved == nil ? "Discard suggestions" : "Close without saving", role: .destructive) {
                 let next = leaving
                 leaving = nil
-                bridge?.discard()
+                if next?.unsaved == nil { bridge?.discard() }
                 next?.action()
             }
+        } message: {
+            if let why = leaving?.unsaved { Text(why) }
+        }
+        // A tab opened for a comment's thread, also one whose page already shows.
+        .onChange(of: ThreadAsked(thread: actions.openThread.wrappedValue, ready: bridge?.loaded == true), initial: true) {
+            guard popout, bridge?.loaded == true, let thread = actions.openThread.wrappedValue else { return }
+            actions.openThread.wrappedValue = nil
+            if showsSidebar { reveal(thread) } else { tapped = TappedThreads(ids: [thread]) }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
         .inspectorPage()
@@ -439,6 +461,7 @@ struct DocumentDetailView: View {
             }
             .pickerStyle(.menu)
             .labelStyle(.titleAndIcon)
+            .labelsVisibility(pageChrome == .bar ? .hidden : .automatic)     // a bar draws the label beside the choice
             .fixedSize()
             .help("Mode: view, edit in place or suggest edits")
             // Edit saves as it goes; only suggestions not sent yet hold the mode.
@@ -531,8 +554,10 @@ struct DocumentDetailView: View {
         if mode == .suggest, bridge?.dirty == true {
             leaving = PendingLeave(action: action)
         } else {
-            if mode == .edit { bridge?.onShortcutSave?() }
-            action()
+            Task {
+                if let why = await bridge?.finishSaving?() { leaving = PendingLeave(action: action, unsaved: why) }
+                else { action() }
+            }
         }
     }
     #endif
@@ -890,6 +915,11 @@ private struct ReadingColumn: ViewModifier {
             .frame(maxWidth: .infinity)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
+}
+
+private struct ThreadAsked: Equatable {
+    let thread: String?
+    let ready: Bool
 }
 
 #if os(macOS)

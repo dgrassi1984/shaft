@@ -59,6 +59,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     private(set) var selectionEnd: CGRect?
     /// ⌘S pressed inside the page (the web view takes the key before the window's menu).
     var onShortcutSave: (() -> Void)?
+    /// Waits for what is typed in Edit to be saved, a few seconds at most; the reason when it is not.
+    var finishSaving: (() async -> String?)?
     /// The text as it reads after a change in Edit, a moment after the typing stops (the page's `snapshot`): what
     /// autosave sends.
     var onSnapshot: ((Answer) -> Void)?
@@ -434,6 +436,7 @@ struct DocumentSurface: View {
     @Environment(DocumentsStore.self) private var docs
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.pageChrome) private var chrome
     #endif
     @AppStorage(DocumentZoom.storageKey) private var zoom = 1.0
     @State private var sha: String
@@ -487,9 +490,27 @@ struct DocumentSurface: View {
                     AutosaveStatus(autosaver: autosaver)
                 }
             }
+            #if os(macOS)
+            // Beside the chat they sit in the page, as its other actions; behind another tab Escape and ⌘Return are not
+            // this page's to take.
+            .safeAreaBar(edge: .top) {
+                if chrome == .bar, mode != .view || bridge.selection != nil {
+                    HStack(spacing: Design.Space.s8) {
+                        Spacer(minLength: 0)
+                        actions
+                    }
+                    .controlSize(.small)
+                    .padding(.horizontal, Design.Space.s12)
+                    .padding(.vertical, Design.Space.s4)
+                    .background(Color.canvas)
+                }
+            }
+            #endif
             .toolbar {
+                #if os(macOS)
+                if chrome == .window { ToolbarItemGroup(placement: .primaryAction) { actions } }
+                #else
                 ToolbarItemGroup(placement: .primaryAction) { actions }
-                #if os(iOS)
                 if mode != .view {
                     ToolbarItem(placement: .confirmationAction) { confirmation }
                 }
@@ -519,6 +540,7 @@ struct DocumentSurface: View {
             }
             .onAppear {
                 bridge.onShortcutSave = { if mode == .edit, let autosaver { Task { await autosaver.flush() } } }
+                bridge.finishSaving = finishSaving
                 bridge.onSnapshot = { answer in
                     guard mode == .edit, let autosaver else { return }
                     switch answer {
@@ -584,6 +606,21 @@ struct DocumentSurface: View {
         }
         unsavable = nil
         autosaver = saver
+    }
+
+    private func finishSaving() async -> String? {
+        guard mode == .edit, let saver = autosaver else { return nil }
+        // Offline, a save is tried again without end: what is asked is whether it is in, not that it ends.
+        var done = false
+        Task {
+            await saver.flush()
+            done = true
+        }
+        for _ in 0..<60 where !done { try? await Task.sleep(for: .milliseconds(50)) }
+        if let unsavable { return unsavable }
+        guard !done || saver.hasUnsaved else { return nil }
+        if case .failed(let why) = saver.status { return why }
+        return String(localized: "The last changes are not saved yet.")
     }
 
     /// Out of Edit: what is still unsaved goes out, and the page follows the server again.

@@ -332,4 +332,16 @@ struct WorkspaceTabsTests {
             #expect(repaired.besideFraction == 0.75)
         }
     }
+
+    /// Review finding (2026-12-18): tabs of the server paired before asked the new one for their pages.
+    @Test func anotherServersTabsLeaveNothing() throws {
+        try withTabs { tabs, defaults in
+            tabs.open(doc("a.md"))
+            tabs.split(tabs.open(doc("b.md")), side: .leading)
+            tabs.close(doc("a.md").id)
+            tabs.removeAll()
+            #expect(tabs.tabs.isEmpty && tabs.homeVisible && tabs.beside == nil && !tabs.canReopen)
+            #expect(WorkspaceTabs(defaults: defaults).tabs.isEmpty)
+        }
+    }
 }

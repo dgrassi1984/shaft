@@ -261,6 +261,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// index, which no decoder opens); it is sent at the next launch. The window and the menu bar say a recording is
     /// running; a Sparkle update relaunch also comes here.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // Text not saved, suggestions not sent: their tabs are asked first, and the quit goes on once they let go.
+        if state.tabs.holds, state.store != nil {
+            state.tabs.leaveAll { NSApp.terminate(nil) }
+            return .terminateCancel
+        }
         MainActor.assumeIsolated {
             coworkHotKeys.stop()
             cowork.shutdown()

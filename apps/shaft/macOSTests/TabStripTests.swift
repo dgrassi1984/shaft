@@ -39,4 +39,13 @@ struct TabStripTests {
         #expect(drop(1200, 400) == .window)
         #expect(drop(500, -30) == .window)
     }
+
+    /// Review finding (2026-12-18): suggestions not sent yet went with their page once six others had been shown.
+    @Test func aPageThatHoldsSomethingStaysInMemory() {
+        var kept: [String] = []
+        for id in ["a", "b", "c", "d", "e", "f", "g", "h"] { kept = KeptPages.after([id], in: kept) { $0 == "a" } }
+        #expect(kept == ["a", "c", "d", "e", "f", "g", "h"])
+        #expect(KeptPages.after(["a"], in: kept) { _ in false } == ["d", "e", "f", "g", "h", "a"])
+        #expect(KeptPages.after([], in: ["a"]) { _ in false } == ["a"])
+    }
 }

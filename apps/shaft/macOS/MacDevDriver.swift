@@ -715,6 +715,7 @@ enum MacDevDriver {
             let height = window.contentView?.superview?.bounds.height ?? window.frame.height
             // Straight to the window: one behind others takes no posted click.
             let (start, end) = (NSPoint(x: from.x, y: height - from.y), NSPoint(x: parts[1], y: height - parts[2]))
+            takeFirstMouse(at: start, in: window)
             send(.leftMouseDown, at: start, in: window)
             for step in 1...10 {
                 let t = CGFloat(step) / 10
@@ -1217,6 +1218,20 @@ enum MacDevDriver {
                                                          windowNumber: window.windowNumber, context: nil,
                                                          eventNumber: 0, clickCount: clicks, pressure: 1) else { return }
         NSApp.postEvent(event, atStart: false)
+    }
+
+    /// A window behind others drops the click that would bring it forward: for this run the view under the point and
+    /// those around it take it.
+    private static func takeFirstMouse(at point: NSPoint, in window: NSWindow) {
+        guard let root = window.contentView?.superview ?? window.contentView else { return }
+        let accepts: @convention(block) (NSView, NSEvent?) -> Bool = { _, _ in true }
+        let selector = #selector(NSView.acceptsFirstMouse(for:))
+        var view = root.hitTest(point)
+        log("click on \(view.map { String(describing: type(of: $0)).prefix(60) } ?? "-") key \(window.isKeyWindow)")
+        while let shown = view {
+            class_replaceMethod(type(of: shown), selector, imp_implementationWithBlock(accepts), "B@:@")
+            view = shown.superview
+        }
     }
 
     private static func send(_ type: NSEvent.EventType, at point: NSPoint, in window: NSWindow) {

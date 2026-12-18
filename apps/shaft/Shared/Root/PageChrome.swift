@@ -16,6 +16,9 @@ enum PageChrome {
 @MainActor
 final class PageGuard {
     var leave: ((@escaping () -> Void) -> Void)?
+    /// The page holds something that goes with it (text being edited, suggestions not sent, a deck): it stays in memory
+    /// whatever else is opened, and quitting asks it first.
+    var holds: () -> Bool = { false }
 
     func ask(_ action: @escaping () -> Void) {
         if let leave { leave(action) } else { action() }
@@ -25,6 +28,9 @@ final class PageGuard {
 extension EnvironmentValues {
     @Entry var pageChrome: PageChrome = .window
     @Entry var pageGuard: PageGuard? = nil
+    /// The window's title while a tab shows alone, said by every page kept in it: the system takes the first it finds,
+    /// a hidden one's too.
+    @Entry var windowTitle: String? = nil
 }
 
 #if os(macOS)
@@ -44,19 +50,21 @@ private struct PageActions<Actions: View>: ViewModifier {
         content
             .safeAreaInset(edge: .top, spacing: 0) {
                 if chrome == .bar {
-                    HStack(spacing: Design.Space.s12) {
-                        Text(title)
-                            .font(.headline)
-                            .foregroundStyle(Color.textPrimary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .accessibilityAddTraits(.isHeader)
-                        Spacer(minLength: 0)
-                        HStack(spacing: Design.Space.s8) { actions() }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.borderless)
-                            .menuStyle(.borderlessButton)
-                            .fixedSize()
+                    // The tab already says the title: in a narrow pane it gives way, then the actions scroll, rather than
+                    // run over the chat beside them.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: Design.Space.s12) {
+                            Text(title)
+                                .font(.headline)
+                                .foregroundStyle(Color.textPrimary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .frame(minWidth: 80, idealWidth: 80, maxWidth: .infinity, alignment: .leading)
+                                .accessibilityAddTraits(.isHeader)
+                            buttons
+                        }
+                        buttons.frame(maxWidth: .infinity, alignment: .trailing)
+                        ScrollView(.horizontal) { buttons }.scrollIndicators(.never)
                     }
                     .padding(.horizontal, Design.Space.s12)
                     .frame(height: 40)
@@ -69,6 +77,14 @@ private struct PageActions<Actions: View>: ViewModifier {
                     ToolbarItemGroup(placement: .primaryAction) { actions() }
                 }
             }
+    }
+
+    private var buttons: some View {
+        HStack(spacing: Design.Space.s8) { actions() }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .menuStyle(.borderlessButton)
+            .fixedSize()
     }
 }
 #endif

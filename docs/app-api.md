@@ -1213,7 +1213,7 @@ Every document, flat; the app groups them into folders, sorts and sizes them (th
 |---|---|---|
 | `dir` | str | `"notes/docs"` |
 | `max_bytes` | int | 262144: a larger document can only be downloaded (§10.3) |
-| `docs` | list | `{path, bytes, mtime, sha, too_big, open_comments, in_chat, favorite}` |
+| `docs` | list | `{path, bytes, mtime, sha, too_big, open_comments, in_chat, comments_rev, favorite}` |
 | `path` | str | |
 | `bytes` | int | |
 | `mtime` | timestamp | |
@@ -1221,6 +1221,7 @@ Every document, flat; the app groups them into folders, sorts and sizes them (th
 | `too_big` | bool | over `max_bytes` |
 | `open_comments` | int | open comment threads on it ("💬 2") |
 | `in_chat` | bool | a reply of the chat (`cid`, else the current one) created or changed it (the ● mark) |
+| `comments_rev` | str | revision of its comment threads: moves at every post, edit or resolve. `""` when it has none |
 | `favorite` | bool | starred by the operator (§10.5.1), on every device; absent from a server before favorites, which offers no star |
 | `pinned` | bool | pinned to the sidebar (§10.5.2); absent from a server before document pins, which offers no Pin |
 

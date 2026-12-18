@@ -73,10 +73,11 @@ private struct WindowDocking: ViewModifier {
     private func dock() {
         leaving = true
         window?.performClose(nil)
-        // A window still open has asked something: a later close of its own is not this move.
+        // Still open past the few seconds its saves may take, with nothing asked: it stays, and a later close of its own
+        // is not this move.
         Task {
-            try? await Task.sleep(for: .seconds(1))
-            if window?.isVisible == true, window?.attachedSheet == nil { leaving = false }
+            repeat { try? await Task.sleep(for: .seconds(5)) } while leaving && window?.attachedSheet != nil
+            leaving = false
         }
     }
 }

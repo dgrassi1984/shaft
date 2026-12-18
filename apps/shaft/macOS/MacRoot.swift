@@ -398,12 +398,17 @@ struct MacChats: View {
             if split { state.shell.screen?.showDocuments = false }
             fitColumns()
         }
+        .onChange(of: state.tabs.model.visible) {
+            // The page left behind may have held the keyboard.
+            if !state.tabs.model.homeVisible { NSApp.windows.first(where: MacRoot.isMain)?.makeFirstResponder(nil) }
+        }
         .onChange(of: state.tabs.model.homeVisible) { _, visible in
             fitColumns()
             // What is typed goes to the tab on screen, never to the chat's composer behind it.
-            if visible { state.focusComposer() } else { NSApp.windows.first(where: MacRoot.isMain)?.makeFirstResponder(nil) }
+            if visible { state.focusComposer() }
         }
-        .task(id: followsTabs) {
+        // Asked again at each change of tab: what the one left behind looked like is what its dot is told from.
+        .task(id: followsTabs ? state.tabs.model.visible + [""] : []) {
             guard followsTabs else { return }
             while !Task.isCancelled {
                 await state.followTabs()
@@ -432,6 +437,7 @@ struct MacChats: View {
         .onChange(of: columns) { sidebarAsked() }
         .onAppear {
             state.store = store
+            state.tabs.adopt(store.client.credential.baseURL)
             presence.recheck()                   // a window opened again is the same window, its views kept
             fitColumns()
             restore()

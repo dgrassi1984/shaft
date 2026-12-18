@@ -54,6 +54,7 @@ private struct PinnedArtifact: View {
     #if os(macOS)
     @State private var renameTarget: ArtifactRenameTarget?
     @Environment(\.pageGuard) private var pageGuard
+    @Environment(\.windowTitle) private var windowTitle
     private var canRename: Bool { artifacts.list?.canRename == true && !archived }
     @Environment(\.openWindow) private var openWindow
     @State private var deck = DeckHost()
@@ -104,10 +105,13 @@ private struct PinnedArtifact: View {
             ArtifactComments(slug: slug, artifacts: artifacts, selection: nil, deck: deck, readOnly: archived,
                              openThread: thread)
         }
-        .navigationTitle("\(title) · \(artifacts.instance)")
+        .navigationTitle(windowTitle ?? "\(title) · \(artifacts.instance)")
         .menuArtifact(deck, printable: artifacts.open?.slug == slug && deck.canPrint, saver: saver,
                       zoom: artifacts.zoomPage(slug))
-        .onAppear { pageGuard?.leave = { [deck] in deck.leave($0) } }
+        .onAppear {
+            pageGuard?.leave = { [deck] in deck.leave($0) }
+            pageGuard?.holds = { [artifacts] in artifacts.open?.kind == "deck" }
+        }
         .pageActions(title: title) {
                 ArtifactPinButton(slug: slug, title: title, artifacts: artifacts)
                 Button {
@@ -147,7 +151,11 @@ private struct PinnedArtifact: View {
         .confirmDeckExit(deck)
         .artifactPrintAlert(deck)
         .documentSaver(saver)
-        .onDisappear { deck.finishLeaving(discard: false) }
+        .onDisappear {
+            pageGuard?.leave = nil
+            pageGuard?.holds = { false }
+            deck.finishLeaving(discard: false)
+        }
     }
 
     private func presentDeck(_ on: Bool, _ notes: Bool) {

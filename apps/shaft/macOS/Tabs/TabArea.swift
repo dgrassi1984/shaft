@@ -15,8 +15,6 @@ struct TabArea<Home: View>: View {
     @State private var kept: [String] = []
     @State private var resizing: Double?
 
-    /// An artifact's page is a web view of its own: more than these and the Mac pays for pages nobody looks at.
-    static var keptPages: Int { 6 }
     static var pageMinimum: CGFloat { 340 }
 
     private var tabs: WorkspaceTabs { state.tabs.model }
@@ -51,6 +49,7 @@ struct TabArea<Home: View>: View {
                         .environment(\.pageGuard, state.tabs.pageGuard(tab.id))
                         .frame(width: max(0, page), height: size.height)
                         .background(Color.canvas)
+                        .clipped()
                         .offset(x: split && !leading ? chat + 1 : 0)
                         .behind(!shown)
                 }
@@ -67,11 +66,14 @@ struct TabArea<Home: View>: View {
                 }
             }
         }
+        .environment(\.windowTitle, tabs.homeVisible ? nil : tabs.current.map { tab in
+            tab.content.instance.map { "\(tab.title) · \($0)" } ?? tab.title
+        })
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { state.tabs.area = $0 }
         .onChange(of: tabs.visible, initial: true) { old, new in
             // Left as it was on screen: the next listing is what later changes are told from.
             for id in old where !new.contains(id) { tabs.noteSeen(id, mark: nil) }
-            kept = Self.keeping(new, in: kept)
+            kept = KeptPages.after(new, in: kept) { state.tabs.pageGuard($0).holds() }
         }
         .onChange(of: tabs.tabs.map(\.id)) { _, ids in kept.removeAll { !ids.contains($0) } }
     }
@@ -79,15 +81,12 @@ struct TabArea<Home: View>: View {
     private var pages: [WorkspaceTab] {
         // In the strip's order whatever was shown last: a page moved in the list would be built again.
         let visible = tabs.visible
+        guard state.tabs.server == store.client.credential.baseURL else { return [] }      // not yet this server's
         return tabs.tabs.filter { tab in
             if visible.contains(tab.id) { return true }
             if case .meeting = tab.content { return false }       // its toolbar is the window's: nothing hides it
             return kept.contains(tab.id)
         }.sorted { $0.id < $1.id }
-    }
-
-    static func keeping(_ shown: [String], in kept: [String]) -> [String] {
-        Array((kept.filter { !shown.contains($0) } + shown).suffix(keptPages))
     }
 
     /// The page's width beside the chat: the share asked for, leaving the chat its least.
@@ -144,9 +143,11 @@ private struct TabPage: View {
                 PinnedPage(pin: pin, reply: { text, path in
                     state.replyFromDocument(text, path: path, instance: pin.instance, store: store)
                 }, open: { other in
-                    state.openTab(TabPageContent(other), cid: tab.cid, archived: tab.archived)
+                    // The editor keeps the first of these it was given: the tab as it is now, not as it was then.
+                    let now = state.tabs.model.tabs.first { $0.id == tab.id } ?? tab
+                    state.openTab(TabPageContent(other), cid: now.cid, archived: now.archived)
                 }, close: { state.tabs.close(tab.id) }, cid: tab.cid,
-                   archived: tab.archived || store.resolve(pin.instance, ChatRef(cid: tab.cid)).isEarlier,
+                   archived: state.readOnly(tab),
                    thread: Binding(get: { state.tabs.threads[tab.id] }, set: { state.tabs.threads[tab.id] = $0 }),
                    titled: { state.tabs.model.setTitle(tab.id, $0) },
                    popOut: { state.popOut(tab.id) })

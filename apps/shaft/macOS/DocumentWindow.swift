@@ -1,3 +1,4 @@
+import AppKit
 import SHAFTKit
 import SwiftUI
 
@@ -37,6 +38,8 @@ struct DocumentWindow: View {
     let main: MacState
     @State private var docs: DocumentsStore
     @State private var saver = DocumentSaver()
+    @State private var asks = PageGuard()
+    @State private var closing: PageCloseDelegate?
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
 
@@ -72,12 +75,49 @@ struct DocumentWindow: View {
             .environment(docs)
             .environment(saver)
             .environment(store)
+            .environment(\.pageGuard, asks)
             .documentSaver(saver)
+            // Its close button asks as a tab's does: suggestions not sent, or a last change not saved.
+            .background(WindowReader { window in
+                guard let window, closing == nil else { return }
+                let delegate = PageCloseDelegate(previous: window.delegate, asks: asks)
+                closing = delegate
+                window.delegate = delegate
+            })
             .popoutFullScreen()
             .docksAsTab(main) {
                 let origin = DocumentWindowOrigins.shared.origin(of: ref)
                 $0.openTab(.document(instance: ref.instance, path: ref.path), cid: origin.cid, archived: origin.archived)
             }
             .onChange(of: origin.cid, initial: true) { _, cid in docs.cid = cid }
+    }
+}
+
+/// Asks the page before its window closes, and leaves the rest to SwiftUI's own delegate.
+@MainActor
+final class PageCloseDelegate: NSObject, NSWindowDelegate {
+    // AppKit runs window delegate dispatch on the main thread, including Objective-C forwarding.
+    nonisolated(unsafe) private weak var previous: (any NSWindowDelegate)?
+    private let asks: PageGuard
+
+    init(previous: (any NSWindowDelegate)?, asks: PageGuard) {
+        self.previous = previous
+        self.asks = asks
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard previous?.windowShouldClose?(sender) != false else { return false }
+        guard asks.holds() else { return true }
+        asks.ask { [weak sender] in sender?.close() }
+        return false
+    }
+
+    override nonisolated func responds(to selector: Selector!) -> Bool {
+        super.responds(to: selector) || previous?.responds(to: selector) == true
+    }
+
+    override nonisolated func forwardingTarget(for selector: Selector!) -> Any? {
+        if let previous, previous.responds(to: selector) { return previous }
+        return super.forwardingTarget(for: selector)
     }
 }

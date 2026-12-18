@@ -60,3 +60,17 @@ enum TabDrop: Equatable {
         return .none
     }
 }
+
+/// The pages kept in memory behind the one on screen, the latest shown last.
+enum KeptPages {
+    /// An artifact's page is a web view of its own: more than these and the Mac pays for pages nobody looks at.
+    static let most = 6
+
+    /// Once `shown` is on screen: the latest ones, and any that holds something of the operator's (text being edited,
+    /// suggestions not sent), which would go with it.
+    static func after(_ shown: [String], in kept: [String], holds: (String) -> Bool) -> [String] {
+        let all = kept.filter { !shown.contains($0) } + shown
+        let recent = Set(all.suffix(most))
+        return all.filter { recent.contains($0) || holds($0) }
+    }
+}
