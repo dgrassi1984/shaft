@@ -39,9 +39,12 @@ async function refresh() {
   if (reloaded?.version === disk && Date.now() - reloaded.at < retryReload) return;
   // A reload forgets the session: the next worker takes over the tabs SHAFT opened, and their guard.
   const [opened, rules] = await Promise.all([openedTabs(), chrome.declarativeNetRequest.getSessionRules()]);
-  const carried = { opened, guarded: rules[0]?.condition.tabIds ?? [] };
+  const carried = { opened, guarded: rules[0]?.condition.tabIds ?? [], at: Date.now() };
   await chrome.storage.local.set({ reloaded: { version: disk, at: Date.now() }, carried });
-  if (busy()) return;
+  if (busy()) {   // a request came in meanwhile: nothing was reloaded, so nothing is carried and the next look tries again
+    await chrome.storage.local.remove(["reloaded", "carried"]);
+    return;
+  }
   chrome.runtime.reload();
 }
 
@@ -54,10 +57,14 @@ async function takeOver() {
   const { carried } = await chrome.storage.local.get("carried");
   if (!carried) return;
   await chrome.storage.local.remove("carried");
-  const open = new Set((await chrome.tabs.query({})).map(tab => tab.id));
-  const still = ids => ids.filter(id => open.has(id));
-  await changeGuard(tabs => [...new Set([...still(carried.guarded), ...tabs])]);
-  await changeOpened(tabs => [...new Set([...still(carried.opened), ...tabs])]);
+  if (Date.now() - carried.at > 60_000) return;   // not from a reload just now: another run's tab ids mean nothing here
+  const open = await chrome.tabs.query({});
+  await changeGuard(tabs => [...new Set([...open.map(tab => tab.id).filter(id => carried.guarded.includes(id)), ...tabs])]);
+  await changeOpened(async tabs => {
+    // Selected by the operator in the meantime: it is his.
+    const unused = (await chrome.tabs.query({ active: false })).map(tab => tab.id);
+    return [...new Set([...carried.opened.filter(id => unused.includes(id)), ...tabs])];
+  });
 }
 
 function connect() {
@@ -115,6 +122,7 @@ async function answer(native, { id, op, args }) {
   let response;
   answering += 1;
   try {
+    await takenOver;
     await checkAccess();
     let result;
     switch (op) {
@@ -472,4 +480,6 @@ async function imageTab(tab) {
 }
 
 // Last, once the queues above exist: the tabs of the worker before a reload, then the first look for an update.
-void takeOver().catch(() => {}).then(refresh);
+// Requests wait for it.
+const takenOver = takeOver().catch(() => {});
+void takenOver.then(refresh);

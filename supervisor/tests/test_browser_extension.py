@@ -73,7 +73,7 @@ socket.onopen = async () => {
     : setTimeout(look, 50); look(); })`;
   const done = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
   console.log(JSON.stringify(done.result.result.value));
-  await send("Target.closeTarget", { targetId });
+  // Left open: closing it would select the next tab, as if the operator had.
   process.exit(0);
 };
 """
