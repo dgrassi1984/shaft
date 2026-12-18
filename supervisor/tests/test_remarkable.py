@@ -221,6 +221,21 @@ class ModuleTest(test_app_api.AppTest):
         self.assertTrue(sent["problem"])
         self.assertEqual(self.where(cloud)["d2"][0], "f1")
 
+        def deleted_at_once(*args):
+            made = upload(*args)
+            cloud.edit(made, parent="trash")
+            return made
+        remarkable._upload.side_effect = deleted_at_once                 # both versions must never end in the trash
+        sent = remarkable.send(b"%PDF-1.4", ".pdf", "", replaces="d2")
+        self.assertIn("already moved or deleted", sent["problem"])
+        self.assertEqual(self.where(cloud)["d2"][0], "f1")
+
+    def test_a_version_renamed_meanwhile_passes_on_its_new_name(self):
+        cloud = self.cloud()
+        cloud.before_root.append(lambda: cloud.edit("d1", visibleName="Signed contract"))
+        sent = remarkable.send(b"%PDF-1.4", ".pdf", "", replaces="d1")
+        self.assertEqual((sent["name"], self.where(cloud)["new-1"]), ("Signed contract", ("", "Signed contract")))
+
     def test_move_and_trash_take_ids_and_refuse_the_dangerous_ones(self):
         deep = [{"id": f"t{n}", "name": "x", "type": "CollectionType", "parent": f"t{n - 1}" if n else "trash"}
                 for n in range(30)]
@@ -265,10 +280,18 @@ class ModuleTest(test_app_api.AppTest):
         self.assertEqual([name for _, name in cloud.uploads], ["New"])    # and the folder made once
         self.assertEqual(self.where(cloud)["d1"][0], "new-1")
         self.assertIn("d9", self.where(cloud))
+        cloud.before_root.append(lambda: cloud.edit("new-2", parent="d1-folder"))
+        with self.assertRaises(remarkable.RemarkableError) as taken:    # a folder just made, moved on the tablet
+            remarkable.move(["f1"], "Top")
+        self.assertIn("already moved", str(taken.exception))
+        self.assertEqual(self.where(cloud)["f1"][0], "")
+        cloud.before_root.append(lambda: cloud.edit("theirs", visibleName="Same", type="CollectionType", parent="f1"))
+        remarkable.move(["d1"], "Work/Same")                            # made on the tablet too: theirs is used
+        self.assertEqual((self.where(cloud)["d1"][0], self.where(cloud)["new-3"][0]), ("theirs", "trash"))
         cloud.before_root += [lambda: cloud.edit("d9", visibleName=str(cloud.generation))] * remarkable.COMMIT_TRIES
         with self.assertRaises(remarkable.RemarkableError) as busy:
             remarkable.move(["d1"], "Other")
-        self.assertIn("'Other' (new-2)", str(busy.exception))             # what was left behind is named
+        self.assertIn("'Other' (new-4)", str(busy.exception))             # what was left behind is named
 
     def test_the_user_token_is_reused_until_it_runs_out(self):
         """The cloud answered HTTP 429 when every request made its own token."""
@@ -327,6 +350,7 @@ class ModuleTest(test_app_api.AppTest):
             answers[:] = [(200, b"user-token"), (502, leaky)]
             with self.assertRaises(remarkable.RemarkableError) as echoed:
                 remarkable._upload(b"%PDF-1.4", "application/pdf", "Contract")
+            self.assertIn("may have arrived all the same", str(echoed.exception))
             self.assertNotIn("x" * 40, str(echoed.exception))   # a body echoing a bearer never reaches the instance
             answers[:] = [(401, b"denied")]
             with self.assertRaises(remarkable.RemarkableError) as e:
@@ -453,8 +477,8 @@ class BrokerTest(test_app_api.AppTest):
         core.set_remarkable_enabled(INSTANCE, True)
         commits = []
 
-        def commit(plan, own):
-            changes, result = plan()
+        def commit(plan, made):
+            changes, result = plan(remarkable.rows())
             commits.append(changes)
             return result
         with mock.patch.object(remarkable, "_nodes", return_value=NODES), \

@@ -175,25 +175,23 @@ def _root(request: Request) -> tuple[int, list[Entry]]:
     return generation, _get_index(request, digest, "root")[1]
 
 
-def snapshot(request: Request) -> dict[str, str]:
-    """{item id: hash} of the account now: the state a change is then planned on."""
-    return {e.id: e.hash for e in _root(request)[1]}
-
-
-def change(request: Request, changes: dict[str, dict], base: dict[str, str], own: set[str]) -> None:
-    """Set metadata fields ({item id: {"parent": …, "visibleName": …}}) in one commit: all of them or none. `base` is
-    the snapshot the change was planned on; `own` the items the caller itself uploaded since, which must be there."""
-    others = {i: h for i, h in base.items() if i not in own}
+def snapshot(request: Request, uploaded: set[str] = frozenset()) -> dict[str, str]:
+    """{item id: hash} of the account now, with every item in `uploaded` in it: the state a change is then planned on."""
     for attempt in range(LISTED_TRIES):
-        if attempt:
+        if attempt:   # an upload can take a moment to reach the root
             time.sleep(attempt)
-        generation, entries = _root(request)
-        if {e.id: e.hash for e in entries if e.id not in own} != others:
-            raise Stale("the reMarkable changed meanwhile: nothing was changed")
-        if not own - {e.id for e in entries}:
-            break
-    else:   # an upload can take a moment to reach the root, never this long
-        raise SyncError("the reMarkable cloud does not list what was just uploaded: nothing else was changed")
+        there = {e.id: e.hash for e in _root(request)[1]}
+        if not uploaded - there.keys():
+            return there
+    raise SyncError("the reMarkable cloud does not list what was just uploaded: nothing else was changed")
+
+
+def change(request: Request, changes: dict[str, dict], base: dict[str, str]) -> None:
+    """Set metadata fields ({item id: {"parent": …, "visibleName": …}}) in one commit: all of them or none. `base` is
+    the snapshot the change was planned on: anything different in the account now is Stale."""
+    generation, entries = _root(request)
+    if {e.id: e.hash for e in entries} != base:
+        raise Stale("the reMarkable changed meanwhile: nothing was changed")
     if missing := changes.keys() - {e.id for e in entries}:
         raise SyncError(f"not on the reMarkable: {', '.join(sorted(missing))}; nothing was changed")
     new = [_changed(request, e, changes[e.id]) if e.id in changes else e for e in entries]
@@ -216,11 +214,12 @@ def change(request: Request, changes: dict[str, dict], base: dict[str, str], own
         raise Stale("the reMarkable changed meanwhile: nothing was changed")
     if 400 <= status < 500:
         raise SyncError(f"the reMarkable cloud refused the change (HTTP {status}): nothing was changed")
-    # no answer, or one that does not say: look whether the change is there
+    # no answer, or one that does not say: there for sure when the items are as written, and otherwise not known (the
+    # write can still arrive, or the tablet can have changed them since)
     try:
         now = {e.id: e.hash for e in _root(request)[1]}
     except SyncError:
-        raise Unreached("the reMarkable cloud did not confirm the change: it may or may not have been made, look at the "
-                        "documents before trying again") from None
+        now = {}
     if any(now.get(e.id) != e.hash for e in new if e.id in changes):
-        raise SyncError("the reMarkable cloud did not take the change: nothing was changed")
+        raise Unreached("the reMarkable cloud did not confirm the change: it may or may not have been made, look at the "
+                        "documents before trying again")

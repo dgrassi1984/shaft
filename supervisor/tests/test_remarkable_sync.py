@@ -87,8 +87,8 @@ class SyncTest(unittest.TestCase):
     def test_crc32c_is_the_castagnoli_one(self):
         self.assertEqual(sync.crc32c(b"123456789"), "4waSgw==")   # 0xE3069283, the published check value
 
-    def change(self, cloud, changes, own=frozenset(), base=None):
-        sync.change(cloud, changes, sync.snapshot(cloud) if base is None else base, set(own))
+    def change(self, cloud, changes, base=None):
+        sync.change(cloud, changes, sync.snapshot(cloud) if base is None else base)
 
     def test_one_commit_changes_only_what_was_asked(self):
         for version in (3, 4):
@@ -118,15 +118,12 @@ class SyncTest(unittest.TestCase):
                     self.change(cloud, {"doc-0": {"parent": "folder"}}, base=base)
                 self.assertEqual((cloud.writes, cloud.tree()["doc-0"]["parent"]), (0, ""))
 
-    def test_an_upload_must_be_in_the_tree_before_anything_else_changes(self):
+    def test_a_snapshot_waits_for_what_was_just_uploaded(self):
         cloud = Cloud()
-        base = sync.snapshot(cloud)
         with self.assertRaises(sync.SyncError):
-            self.change(cloud, {"doc-0": {"parent": "trash"}}, own={"new"}, base=base)
-        self.assertEqual(cloud.writes, 0)
-        cloud.edit("new")
-        self.change(cloud, {"doc-0": {"parent": "trash"}}, own={"new"}, base=base)
-        self.assertEqual(cloud.writes, 1)
+            sync.snapshot(cloud, {"new"})
+        sync.time.sleep.side_effect = lambda seconds: cloud.edit("new")
+        self.assertIn("new", sync.snapshot(cloud, {"new"}))
 
     def test_an_unanswered_write_is_looked_up(self):
         cloud = Cloud()
@@ -137,9 +134,9 @@ class SyncTest(unittest.TestCase):
             if (method, path) == ("PUT", "/sync/v3/root"):
                 raise sync.Unreached("timeout")
             return cloud(method, path, headers, body)
-        with self.assertRaises(sync.SyncError) as e:
+        with self.assertRaises(sync.Unreached) as e:            # not there: it can still arrive, so never "not made"
             self.change(lost, {"doc-1": {"parent": "x"}})
-        self.assertIn("nothing was changed", str(e.exception))
+        self.assertIn("may or may not", str(e.exception))
 
     def test_nothing_is_written_when_the_tree_is_not_understood(self):
         """A root index cut short and written back would drop every document it no longer lists."""
