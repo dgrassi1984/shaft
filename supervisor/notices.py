@@ -35,7 +35,9 @@ FEATURES: dict[str, Callable[[str], bool]] = {
     "browser-tabs": lambda n: core.browser_tabs_settings(n)["on"],
     "screen": lambda n: core.screen_settings(n)["on"],
     "folders": lambda n: bool(core.shared_folders(n)),
-    "jobs": lambda n: not jobs.jobs_off(n) and bool(jobs.declared(n)[0]),
+    # committed=True: the folder as it is. Asking git which plugins are committed answers "no jobs" while one is being
+    # written or git is busy, and a notice's "not for it" is for good (Grok review).
+    "jobs": lambda n: not jobs.jobs_off(n) and bool(jobs.declared(n, committed=True)[0]),
     "battery": lambda n: not battery.off_path(n).exists(),
 }
 
@@ -165,6 +167,9 @@ class Delivery:
     def tick(self, names, ready) -> None:
         if not self.notices:
             return
+        # A deleted instance's unwritten record never reaches a new one of the same name (Grok review).
+        self.settled &= set(names)
+        self.pending = {n: r for n, r in self.pending.items() if n in names}
         for name in names:
             if name in self.settled:
                 continue

@@ -147,6 +147,31 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(self.record()[nid]["file"], path.name)
         self.assertEqual(self.inbox(), [path])
 
+    def test_a_deleted_instances_unwritten_record_never_reaches_its_successor(self):
+        self.ship()
+        self.ship("second", headers="After: template\n")
+        self.ready.return_value = False
+        delivery = notices.Delivery()
+        with mock.patch.object(notices, "_write", side_effect=OSError("disk full")):
+            delivery.tick(["example"], self.ready)
+        sent = self.inbox()
+        delivery.tick([], self.ready)                    # deleted
+        notices.baseline("example")                      # created again under the same name
+        self.ready.return_value = True
+        delivery.tick(["example"], self.ready)
+        self.assertEqual(self.inbox(), sent)
+        self.assertEqual({row["result"] for row in self.record().values()}, {"before it existed"})
+
+    def test_jobs_feature_does_not_depend_on_git_status(self):
+        plugin = self.instances / "example" / "plugins" / "check"
+        plugin.mkdir(parents=True)
+        (plugin / "main.py").write_text("def run(): return ''\n")
+        (plugin / "plugin.json").write_text(json.dumps({"name": "check", "schedule": {"every_minutes": 60}}))
+        with mock.patch("supervisor.jobs.uncommitted", return_value=None), \
+                mock.patch("supervisor.jobs.instance_root", side_effect=lambda n: self.instances / n):
+            self.assertTrue(notices.FEATURES["jobs"]("example"))
+            self.assertFalse(notices.FEATURES["jobs"]("other"))
+
     def test_message_log_failure_does_not_resend_the_inbox_file(self):
         nid = self.ship()
         delivery = notices.Delivery()

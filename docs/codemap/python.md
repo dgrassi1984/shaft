@@ -17,14 +17,14 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `apps/shaft/DevServer/test_fixture_voice.py` | `FixtureVoiceTest` | — |
 | `apps/shaft/Shared/make_icons.py` | — | `main` |
 | `relay/test/two_servers.py` | — | `serve`, `stop`, `bodies`, `main` |
-| `supervisor/__main__.py` | — | `cmd_first_reply`, `cmd_new`, `cmd_delete`, `cmd_update`, `cmd_setup`, `cmd_status`, `cmd_listen`, `cmd_alerts`, `cmd_limits`, `cmd_jobs`, `cmd_tools`, `cmd_channel`, `cmd_orders`, `cmd_secret`, `cmd_share`, `cmd_google`, `cmd_mail`, `cmd_gdrive`, `cmd_claude_notes`, `cmd_contacts`, `cmd_reminders`, `cmd_event_threads`, `cmd_location`, `cmd_printing`, `cmd_tabs`, `cmd_screen`, `cmd_shortcuts`, `cmd_gchat`, `cmd_messenger`, `cmd_calendar`, `run_many`, `cmd_mind`, `cmd_battery`, `cmd_night_replay`, `cmd_trial`, `cmd_feedback`, `cmd_codex`, `cmd_grok`, `cmd_claude`, `cmd_antigravity`, `main` |
+| `supervisor/__main__.py` | — | `cmd_first_reply`, `cmd_new`, `cmd_delete`, `cmd_update`, `cmd_setup`, `cmd_status`, `cmd_listen`, `cmd_alerts`, `cmd_limits`, `cmd_jobs`, `cmd_tools`, `cmd_channel`, `cmd_orders`, `cmd_secret`, `cmd_share`, `cmd_google`, `cmd_mail`, `cmd_gdrive`, `cmd_claude_notes`, `cmd_contacts`, `cmd_reminders`, `cmd_event_threads`, `cmd_location`, `cmd_remarkable`, `cmd_printing`, `cmd_tabs`, `cmd_screen`, `cmd_shortcuts`, `cmd_gchat`, `cmd_messenger`, `cmd_calendar`, `run_many`, `cmd_mind`, `cmd_battery`, `cmd_night_replay`, `cmd_trial`, `cmd_feedback`, `cmd_codex`, `cmd_grok`, `cmd_claude`, `cmd_antigravity`, `main` |
 | `supervisor/actions.py` | — | `restart_lock`, `classify`, `status`, `overreach`, `restore`, `refuse`, `begin`, `say`, `log_name`, `run_now`, `run_json`, `run_detached`, `busy_instances`, `service_guard`, `guard_reason`, `force_question`, `log_forced`, `cli_guard`, `trial_cost_estimate`, `aa_trial_question`, `battery_refusal`, `update_question` |
 | `supervisor/agycli.py` | `Channel` | `serves`, `models`, `home`, `child_env`, `logged_in`, `efforts` |
 | `supervisor/anchoring.py` | — | `strip_claim`, `case`, `candidates`, `path`, `rows`, `run`, `report` |
 | `supervisor/api.py` | `ReplyQueue`, `Waits`, `Timing`, `Conversations`, `Answered`, `Live`, `VoiceSessions`, `Handler` | `allowed_logins`, `web_thread_of_talk`, `serve`, `tailnet_problem`, `service_on`, `restart`, `json_verb`, `url`, `command` |
 | `supervisor/apns.py` | — | `configured`, `devices`, `register`, `unregister`, `status`, `provider_token` |
 | `supervisor/app_api.py` | `Refusal` | `error`, `fix_of`, `stamp`, `file_url`, `to_json`, `partial`, `device`, `route`, `quote_text`, `answer_question`, `held`, `sse`, `deck_data`, `deck_route`, `doc_export_route`, `doc_suggest_route` |
-| `supervisor/artifacts.py` | `Refused`, `Missing`, `KindChanged` | `slug`, `summary`, `delete`, `listing`, `snapshot`, `changed`, `page`, `create` |
+| `supervisor/artifacts.py` | `Refused`, `Missing`, `KindChanged` | `slug`, `summary`, `delete`, `clean_title`, `rename`, `listing`, `snapshot`, `changed`, `page`, `create` |
 | `supervisor/attention.py` | — | `touches`, `terms`, `matches`, `score`, `section`, `report` |
 | `supervisor/autonomy.py` | `WakeFacts`, `WarmState` | `running`, `launchd_pid`, `installed`, `loaded`, `service_problem`, `service_current`, `service`, `wake_interval`, `next_wake`, `next_cycle`, `describe_schedule`, `editing_lock`, `record`, `last_skip`, `sleep_due`, `scheduler_installed`, `next_sleep`, `replay_next_sleep`, `replay_next_wake`, `wake_gate`, `decide_wakes`, `wake_facts`, `event_wake`, `commitment_wakes`, `update_jobs`, `updating`, `update_ended`, `serve`, `stop_children_on_signal`, `default_drain_s`, `request_restart`, `cancel_restart`, `restart_request`, `parent_draining`, `drain_status`, `draining_now`, `drain_step`, `drain_tick`, `relaunch`, `restart`, `drain_line`, `battery_jobs`, `night_replay_jobs`, `gate_warm`, `warm_ended`, `regate_recorded`, `regate_after_warm`, `drain_stderr`, `stderr_tail`, `wake`, `start_wake`, `tick`, `autonomy` |
 | `supervisor/bakeoff.py` | `BakeoffError` | `parse_arm`, `path`, `create`, `stratum`, `last_loop_change`, `eligible`, `draw`, `run`, `mapping_path`, `export_cases`, `verdict`, `import_verdicts`, `report`, `operator_path`, `operator_verdicts`, `operator_queue`, `operator_next`, `operator_case`, `operator_record`, `bradley_terry`, `judged_instances`, `ranking`, `operator_summary`, `saved`, `load` |
@@ -55,12 +55,12 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/contacts_setup.py` | `SetupError` | `python`, `setup` |
 | `supervisor/contacts_topics.py` | `Changed` | `scrub`, `initial`, `add`, `change`, `share`, `remove`, `view`, `document`, `refresh`, `check_input` |
 | `supervisor/contacts_wire.py` | — | `b64`, `unb64`, `dump`, `comparison_code`, `load`, `lp`, `side_bytes`, `sequence`, `seq_bytes` |
-| `supervisor/core.py` | `RuntimeLayoutError`, `Knob`, `Restarting`, `StaleSetting`, `KeyStoreUnreadable`, `UnsafePath`, `TooBig`, `TreeTooBig`, `Budget` | `runtime_dir`, `say`, `app_wording`, `settings_file`, `resolve`, `knob`, `positive_int`, `on_off`, `whole`, `dollars`, `hours`, `port`, `temperature`, `gigabytes`, `ports`, `model_name`, `model_names`, `custom_model`, `cloud_model`, `instance_model`, `any_model`, `fallback_model`, `channel_fallback`, `any_models`, `claude_model`, `openrouter_model`, `cloud_models`, `http_url`, `custom_prices`, `json_object`, `admitting`, `restart_barrier`, `describe_knobs`, `timed_phase`, `timed_phases`, `mind_writes`, `log`, `secrets_env`, `set_secret_env`, `git`, `git_wt`, `instance_root`, `instance_names`, `paused`, `paused_alone`, `long_pauses`, `set_paused`, `update_queued`, `set_update_queued`, `instance_config`, `config_set_line`, `config_lock`, `config_values`, `config_line`, `config_with`, `limit_value`, `disabled_tools`, `shared_folders`, `check_shared_folder`, `add_shared_folder`, `remove_shared_folder`, `mail_grants`, `set_mail_grants`, `mail_watch`, `set_mail_watch`, `change_mail_watch`, `gdrive_grants`, `set_gdrive_grants`, `first_reply_lock`, `gdrive_lock`, `gchat_lock`, `shortcuts_lock`, `printing_lock`, `remove_gdrive_copies`, `gchat_grants`, `set_gchat_grants`, `meetings_grants`, `set_meetings_grants`, `shortcut_grants`, `set_shortcut_grants`, `claude_notes`, `set_claude_notes`, `reminders_enabled`, `set_reminders_enabled`, `event_threads_enabled`, `set_event_threads_enabled`, `event_threads_quiet`, `location_enabled`, `set_location_enabled`, `printer_grants`, `set_printer_grants`, `printing_enabled`, `browser_tabs_settings`, `set_browser_tabs`, `screen_settings`, `set_screen`, `remove_gchat_copies`, `messenger_grants`, `set_messenger_grants`, `messenger_lock`, `remove_messenger_copies`, `calendar_grants`, `set_calendar_grants`, `read_secrets`, `store_secret`, `store_google_key`, `is_google_key`, `describe_key`, `delete_secret`, `set_tool`, `journal_entries`, `contained`, `open_beneath`, `dir_beneath`, `file_stamp`, `read_beneath`, `safe_read_bytes`, `safe_read`, `list_beneath`, `set_aside`, `unlink_beneath`, `walk_beneath`, `read_tree`, `reserved`, `link_stays_inside`, `copy_beneath`, `safe_write`, `safe_write_bytes`, `safe_mkdir`, `journal_note`, `not_mind`, `add_all_but_mind`, `err_text`, `changed_vs_head`, `commit_state` |
+| `supervisor/core.py` | `RuntimeLayoutError`, `Knob`, `Restarting`, `StaleSetting`, `KeyStoreUnreadable`, `UnsafePath`, `TooBig`, `TreeTooBig`, `Budget` | `runtime_dir`, `say`, `app_wording`, `settings_file`, `resolve`, `knob`, `positive_int`, `on_off`, `whole`, `dollars`, `hours`, `port`, `temperature`, `gigabytes`, `ports`, `model_name`, `model_names`, `custom_model`, `cloud_model`, `instance_model`, `any_model`, `fallback_model`, `channel_fallback`, `any_models`, `claude_model`, `openrouter_model`, `cloud_models`, `http_url`, `custom_prices`, `json_object`, `admitting`, `restart_barrier`, `describe_knobs`, `timed_phase`, `timed_phases`, `mind_writes`, `log`, `secrets_env`, `set_secret_env`, `git`, `git_wt`, `instance_root`, `instance_names`, `paused`, `paused_alone`, `long_pauses`, `set_paused`, `update_queued`, `set_update_queued`, `instance_config`, `config_set_line`, `config_lock`, `config_values`, `config_line`, `config_with`, `limit_value`, `disabled_tools`, `shared_folders`, `check_shared_folder`, `add_shared_folder`, `remove_shared_folder`, `mail_grants`, `set_mail_grants`, `mail_watch`, `set_mail_watch`, `change_mail_watch`, `gdrive_grants`, `set_gdrive_grants`, `first_reply_lock`, `gdrive_lock`, `gchat_lock`, `shortcuts_lock`, `printing_lock`, `remove_gdrive_copies`, `gchat_grants`, `set_gchat_grants`, `meetings_grants`, `set_meetings_grants`, `shortcut_grants`, `set_shortcut_grants`, `claude_notes`, `set_claude_notes`, `reminders_enabled`, `set_reminders_enabled`, `event_threads_enabled`, `set_event_threads_enabled`, `event_threads_quiet`, `location_enabled`, `set_location_enabled`, `remarkable_enabled`, `set_remarkable_enabled`, `printer_grants`, `set_printer_grants`, `printing_enabled`, `browser_tabs_settings`, `set_browser_tabs`, `screen_settings`, `set_screen`, `remove_gchat_copies`, `messenger_grants`, `set_messenger_grants`, `messenger_lock`, `remove_messenger_copies`, `calendar_grants`, `set_calendar_grants`, `read_secrets`, `store_secret`, `store_google_key`, `is_google_key`, `describe_key`, `delete_secret`, `set_tool`, `journal_entries`, `contained`, `open_beneath`, `dir_beneath`, `file_stamp`, `read_beneath`, `safe_read_bytes`, `safe_read`, `list_beneath`, `set_aside`, `unlink_beneath`, `walk_beneath`, `read_tree`, `reserved`, `link_stays_inside`, `copy_beneath`, `safe_write`, `safe_write_bytes`, `safe_mkdir`, `journal_note`, `not_mind`, `add_all_but_mind`, `err_text`, `changed_vs_head`, `commit_state` |
 | `supervisor/corrections.py` | — | `alerts` |
 | `supervisor/cycles.py` | — | `note_lines`, `days`, `cycle`, `rating_text`, `plan`, `brief` |
 | `supervisor/dashboard.py` | — | `clean`, `event_tone`, `activity`, `live_state`, `instance_state`, `services`, `events`, `snapshot` |
 | `supervisor/deck.py` | `Missing`, `Changed` | `image_path`, `is_deck`, `state`, `image`, `header_policy`, `assemble`, `page`, `summary`, `edit`, `looking` |
-| `supervisor/deck_history.py` | — | `lock`, `writing`, `record`, `log_error`, `record_best_effort`, `versions`, `version`, `restore`, `record_changes`, `operator_only`, `pending`, `deleted`, `take_notices`, `put_back_notices`, `deliver_cycle` |
+| `supervisor/deck_history.py` | — | `lock`, `writing`, `record`, `log_error`, `record_best_effort`, `versions`, `version`, `restore`, `record_changes`, `operator_only`, `pending`, `deleted`, `renamed`, `take_notices`, `put_back_notices`, `deliver_cycle` |
 | `supervisor/delete.py` | `Refused`, `Edit`, `Found` | `own_files`, `shared_edits`, `find`, `archive`, `delete` |
 | `supervisor/deploy.py` | `StepFailed`, `Waiting`, `AlreadyRunning` | `preflight`, `fetch`, `step_main`, `step_template`, `update`, `scheduler`, `services`, `verify`, `run`, `check` |
 | `supervisor/dictate_worker.py` | — | `main` |
@@ -69,7 +69,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/doc_favorites.py` | `Missing` | `favorites`, `set_favorite`, `forget` |
 | `supervisor/doc_history.py` | — | `lock`, `record`, `record_best_effort`, `observe`, `versions`, `version`, `deliver_cycle` |
 | `supervisor/docexport.py` | `ConversionError` | `docx` |
-| `supervisor/docs.py` | `Refused` | `folder`, `sha`, `read`, `sharing_source`, `raw`, `listing`, `snapshot`, `changed`, `write`, `remove`, `command` |
+| `supervisor/docs.py` | `Refused` | `folder`, `sha`, `merge3`, `read`, `sharing_source`, `raw`, `listing`, `snapshot`, `changed`, `write`, `remove`, `command` |
 | `supervisor/drive_presets.py` | `Missing` | `presets` |
 | `supervisor/drive_proposals.py` | — | `command` |
 | `supervisor/effortcatalog.py` | — | `entry`, `listed`, `lookup` |
@@ -113,18 +113,19 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/mcp_server.py` | — | `handle`, `serve`, `install`, `uninstall`, `command` |
 | `supervisor/meeting_proposals.py` | — | `create`, `drop`, `pending`, `decide` |
 | `supervisor/meeting_upcoming.py` | — | `upcoming`, `join_url`, `read` |
-| `supervisor/meetings.py` | `Error`, `Invalid`, `Missing`, `Conflict`, `TooLarge` | `create`, `get`, `list_meetings`, `counts`, `unnamed_speakers`, `update`, `change_grant`, `delete`, `delete_audio`, `upload_status`, `put_chunk`, `finish`, `name_from_calendar`, `link_event`, `file_from_calendar`, `set_progress`, `set_state`, `tell_operator`, `reprocess`, `requeue_waiting`, `recover_processing`, `complete_processing`, `deliver_owed`, `is_published`, `has_transcript`, `detail`, `markdown_document`, `import_audio`, `command` |
+| `supervisor/meetings.py` | `Error`, `Invalid`, `Missing`, `Conflict`, `TooLarge` | `create`, `get`, `list_meetings`, `counts`, `unnamed_speakers`, `update`, `change_grant`, `delete`, `delete_audio`, `upload_status`, `put_chunk`, `finish`, `name_from_calendar`, `link_event`, `file_from_calendar`, `set_progress`, `set_state`, `tell_operator`, `reprocess`, `requeue_waiting`, `recover_processing`, `complete_processing`, `deliver_owed`, `is_published`, `has_transcript`, `detail`, `markdown_document`, `text_document`, `import_audio`, `command` |
 | `supervisor/meetings_access.py` | `NotVisible` | `visible`, `search`, `render_page` |
 | `supervisor/meetings_delete.py` | — | `delete` |
-| `supervisor/messages.py` | — | `record`, `attachment_name`, `size_text`, `store_attachments`, `from_operator`, `attachment_lines`, `logged_rows`, `cancel`, `blank`, `queued_headers`, `history`, `appended`, `pending`, `show_inbox`, `deliver_background`, `deliver_feedback`, `deliver_event_preparation`, `sent_mid`, `deliver_external`, `deliver_contact`, `reply`, `answer_quoted`, `quoted_questions`, `send`, `clear_notes`, `dismissal` |
+| `supervisor/messages.py` | — | `record`, `attachment_name`, `size_text`, `store_attachments`, `from_operator`, `attachment_lines`, `logged_rows`, `cancel`, `edit`, `blank`, `queued_headers`, `history`, `appended`, `pending`, `show_inbox`, `deliver_background`, `deliver_feedback`, `deliver_event_preparation`, `sent_mid`, `deliver_external`, `deliver_contact`, `reply`, `answer_quoted`, `quoted_questions`, `send`, `clear_notes`, `dismissal` |
 | `supervisor/messages_reader.py` | `ReaderError` | `executable`, `close`, `call`, `allow_signal`, `status`, `problem` |
 | `supervisor/messengers.py` | `NotVisible`, `Refused`, `Conversation`, `Attachment`, `Message`, `Store`, `WhatsApp`, `Signal` | `marking`, `parse_handle`, `is_handle`, `local_day`, `whatsapp_id`, `store`, `clock`, `line`, `page`, `preview`, `recent` |
 | `supervisor/metacog.py` | — | `auroc`, `brier_decomposition`, `meta_i`, `cluster_ci`, `domain`, `claim_matrix`, `doubt_alignment`, `summary`, `weekly`, `paired_v3`, `section`, `review_line`, `report` |
-| `supervisor/metrics.py` | — | `backfill_schema`, `calibration`, `paired_v3`, `base_rates`, `confidence_shown`, `cycle_value`, `by_current_judge`, `judge_label`, `judge_mix`, `by_judge_trend`, `judgments`, `shared_episodes`, `live_episodes`, `cycle_model`, `own_models`, `consulted_vendors`, `unsampled_rows`, `unsampled`, `reaches_operator`, `judge_sampled`, `judgments_for_stats`, `judge_pending`, `second_sampled`, `stash_second`, `second_pending`, `second_opinion`, `second_counted`, `backfill`, `value_regrade`, `surprise_baseline`, `surprise_baseline_report`, `surprise_control`, `surprise_control_report`, `value_judge`, `blind_holds`, `answers_operator`, `check_personality`, `ran_out_by_model`, `valued`, `mean_value`, `value_shares`, `delivery_counts`, `delivery_line`, `self_audit_lines`, `anticipated_line`, `use_regrade_line`, `stats_text`, `plan_lines`, `review_text`, `write_stats`, `stats_before_sleep`, `change_outcomes`, `chance_of_drop`, `start_probation`, `probation_status`, `restore_change`, `check_probation`, `use_regrade_run`, `after_cycle` |
+| `supervisor/metrics.py` | — | `backfill_schema`, `calibration`, `paired_v3`, `base_rates`, `confidence_shown`, `cycle_value`, `by_current_judge`, `judge_label`, `judge_mix`, `by_judge_trend`, `judgments`, `shared_episodes`, `live_episodes`, `cycle_model`, `own_models`, `consulted_vendors`, `unsampled_rows`, `unsampled`, `reaches_operator`, `judge_sampled`, `judgments_for_stats`, `judge_pending`, `second_sampled`, `stash_second`, `second_pending`, `second_opinion`, `second_counted`, `backfill`, `value_regrade`, `surprise_baseline`, `surprise_baseline_report`, `surprise_control`, `surprise_control_report`, `value_judge`, `blind_holds`, `strip_claim`, `answers_operator`, `check_personality`, `ran_out_by_model`, `valued`, `mean_value`, `value_shares`, `delivery_counts`, `delivery_line`, `self_audit_lines`, `anticipated_line`, `use_regrade_line`, `stats_text`, `plan_lines`, `review_text`, `write_stats`, `stats_before_sleep`, `change_outcomes`, `chance_of_drop`, `start_probation`, `probation_status`, `restore_change`, `check_probation`, `use_regrade_run`, `after_cycle` |
 | `supervisor/migrate.py` | `Stop`, `Step`, `Runner` | `command` |
 | `supervisor/mind.py` | `MindError` | `minds_dir`, `store`, `exists`, `git`, `init`, `head`, `require`, `commit`, `at`, `files`, `archive`, `show`, `log`, `backfill`, `check`, `check_every_commit`, `cutover`, `guard_project`, `describe` |
 | `supervisor/modelcall.py` | `Answer`, `Call`, `ModelCallError`, `NoAnswerYet` | `available`, `reads_images`, `ask`, `valid`, `codex_channel` |
 | `supervisor/nightreplay.py` | `Meter` | `path`, `rows`, `night_of`, `eligible`, `due`, `picks`, `original_cost`, `hint_text`, `judge_model`, `run`, `record_failure`, `record_text`, `stats_lines` |
+| `supervisor/notices.py` | `Notice`, `Delivery` | `shipped`, `baseline`, `discard_baseline` |
 | `supervisor/opconfig.py` | `Refused` | `backend_label`, `backend`, `model_choices`, `base_url_for`, `model_efforts`, `effort_choices`, `fields`, `voice_mode`, `coupled`, `set_values`, `drive`, `set_drive`, `config_command`, `drive_command` |
 | `supervisor/opsecrets.py` | — | `command` |
 | `supervisor/order.py` | `Refused`, `Missing` | `threads`, `hand_ordered`, `move_thread`, `sort_threads_by_update`, `thread_order_rev`, `set_thread_pin`, `instances`, `move_instance`, `pinned_threads`, `thread_pins_rev`, `instance_rev`, `sidebar`, `artifact_pins`, `pinned`, `pinned_docs`, `set_pin`, `set_doc_pin`, `forget_doc` |
@@ -137,8 +138,6 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/planbridge.py` | — | `relay`, `serve`, `main` |
 | `supervisor/planchannel.py` | `ChannelFailure`, `ChannelClosed`, `ChannelSecurity`, `ProviderState`, `Step`, `Channel` | `provider`, `prefix`, `serves`, `efforts`, `models`, `channel_for`, `label`, `backend_label`, `fallback_model`, `sees_images`, `vendor`, `unprefix`, `outage`, `rate_limit`, `weekly_cap_reason`, `saved_rate`, `report_failure`, `report_success`, `save_rate` |
 | `supervisor/printing.py` | `PrintError` | `present`, `check_suffix`, `validate_copies`, `validate_pages`, `parse_default`, `parse_printers`, `parse_job_id`, `printers`, `print_file` |
-| `supervisor/remarkable.py` | `RemarkableError` | `status`, `setup`, `pair`, `unpair`, `documents`, `send`, `find`, `download`, `render`, `read`, `notes_markdown`, `clean_name` |
-| `supervisor/remarkable_worker.py` | — | `main` (run in the reMarkable environment: notes, page pictures, annotated PDF of one .rmdoc) |
 | `supervisor/privileged.py` | `Unanswered` | `mind_ablated_copy`, `rows`, `item_id`, `prediction`, `outcome`, `scores`, `comparison`, `recognition_scores`, `recognition_prompt`, `run`, `report` |
 | `supervisor/projects.py` | — | `assess`, `lines`, `section`, `panel` |
 | `supervisor/prompt_text.py` | — | `one_line`, `fenced` |
@@ -149,8 +148,11 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/pushes.py` | — | `hold_until`, `digest`, `records`, `usage`, `reactions`, `recent_judgments`, `waited_share`, `lines` |
 | `supervisor/pyenv.py` | — | `venv_python`, `python`, `uv_binary`, `uv_env`, `path_dirs`, `needs_rebuild`, `rebuild_command`, `describe` |
 | `supervisor/questions.py` | — | `validate_choices`, `validate_answer`, `reply_text`, `answers`, `save_answers` |
+| `supervisor/reactions.py` | — | `key`, `valid_emoji`, `put`, `by_target`, `listed`, `of`, `note` |
 | `supervisor/recap.py` | `RecapError` | `redact`, `context`, `ask`, `load`, `write`, `start`, `running`, `command` |
 | `supervisor/redact.py` | — | `instance_values`, `secret_values`, `scrub`, `marks`, `scrub_mind` |
+| `supervisor/remarkable.py` | `RemarkableError` | `home`, `rmapi`, `python`, `config`, `installed`, `paired`, `status`, `setup`, `pair`, `unpair`, `documents`, `clean_name`, `check_file`, `send`, `find`, `download`, `render`, `archive_bytes`, `render_bytes`, `notes_markdown`, `remove_install` |
+| `supervisor/remarkable_worker.py` | — | `main` |
 | `supervisor/reminder_threads.py` | — | `run_pass`, `start`, `thread_ids`, `thread_id` |
 | `supervisor/reminders.py` | `Refused` | `store_lock`, `parse_time`, `fire_at`, `public`, `place`, `create`, `get`, `listing`, `counts`, `update`, `snooze`, `finish`, `reopen`, `claim_untold`, `fire_due`, `distance_m`, `inside`, `outside`, `there_now`, `arrived`, `places`, `reminder_url`, `reminder_of` |
 | `supervisor/reply_links.py` | — | `records`, `record` |
@@ -219,7 +221,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_calendar_write.py` | `FakeWriteCalendar`, `WriteCase`, `WriteTest`, `WriteCliTest` | — |
 | `supervisor/tests/test_calibration_feedback.py` | `CalibrationFeedbackTest`, `DeclareStepTest`, `RefusedWriteTest`, `JudgesBlindToTheBaseRateTest`, `ConfidenceShownTest` | `load_top_views`, `row`, `v3`, `judged`, `case_before_f1`, `live_episode` |
 | `supervisor/tests/test_calibration_feedback_template.py` | `Fixture`, `BaseRateModuleTest`, `ConfirmStepTest`, `RunsAsV2Test`, `ExtraStepTest`, `AgentStepLimitTest` | `band`, `rates`, `declare`, `confirm`, `read` |
-| `supervisor/tests/test_cancel_note.py` | `CancelNoteTest`, `CancelAppTest`, `CancelReviewTest` | — |
+| `supervisor/tests/test_cancel_note.py` | `CancelNoteTest`, `CancelAppTest`, `CancelReviewTest`, `EditNoteTest` | — |
 | `supervisor/tests/test_candidate_baseline.py` | `CandidateBaselineTest` | — |
 | `supervisor/tests/test_cards.py` | `FamilyTest`, `CardsTest` | — |
 | `supervisor/tests/test_carplay_handlers.py` | `CarPlayHandlersTest` | — |
@@ -249,6 +251,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_contacts_messages.py` | `Interrupted`, `Messages`, `CheckCall` | `setUpModule` |
 | `supervisor/tests/test_control_panel.py` | `PanelData`, `SchedulerRestartGuard`, `PanelRestartsOnNewCode`, `PanelKeys`, `PanelViews` | — |
 | `supervisor/tests/test_conversations.py` | `OpenConversationTest`, `WriteUpTest`, `SpeakerTest`, `JournalHeadingTest` | — |
+| `supervisor/tests/test_correction_kinds_supervisor.py` | `CorrectionKindsTest` | — |
 | `supervisor/tests/test_correction_links_template.py` | `CorrectionReopenTest` | `fake_embed` |
 | `supervisor/tests/test_corrections_first_template.py` | `CorrectionsFirstTest` | — |
 | `supervisor/tests/test_curiosity_outward.py` | `OutwardTest`, `OutwardCycleTest` | `item` |
@@ -267,6 +270,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_doc_comments.py` | `CommentsTest`, `AnchorTextTest` | — |
 | `supervisor/tests/test_doc_guard_template.py` | `DocGuardTest` | — |
 | `supervisor/tests/test_doc_history.py` | `Base`, `VersionsTest`, `SuggestionsTest` | — |
+| `supervisor/tests/test_doc_merge.py` | `DocMergeTest` | — |
 | `supervisor/tests/test_doc_pins.py` | `DocPinsTest` | — |
 | `supervisor/tests/test_docexport.py` | `DocxTest`, `DocExportRouteTest`, `GoogleDocsUploadTest` | — |
 | `supervisor/tests/test_docs.py` | `DocsTest`, `NoLinkFollowedAfterTheCheckTest` | — |
@@ -282,6 +286,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_feedback_f3.py` | `FeedbackF3Test` | — |
 | `supervisor/tests/test_feedback_js.py` | `FeedbackJsTest` | — |
 | `supervisor/tests/test_forecast.py` | `ForecastFixture`, `ComparableTest`, `SummariseTest`, `TextTest` | — |
+| `supervisor/tests/test_fork_thread.py` | `ForkThreadTest` | — |
 | `supervisor/tests/test_from_conversation.py` | `FromConversationTest` | `multipart` |
 | `supervisor/tests/test_fx_broker.py` | `SearchRetryTest`, `OutputTest`, `RunOutputTest` | — |
 | `supervisor/tests/test_fx_evaluation.py` | `JudgeReviewTest`, `BatteryReviewTest`, `TrialReviewTest`, `CloudReviewTest` | — |
@@ -301,6 +306,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_idle_exit.py` | `IsolatedCase`, `IdleExitTest` | — |
 | `supervisor/tests/test_idle_improvement_template.py` | `ImprovementListTest`, `SleepEntryCheckTest` | `tool` |
 | `supervisor/tests/test_install.py` | `Hermetic`, `StepsTest`, `DefaultRunnerTest`, `IdentityTest`, `RerunTest`, `DefaultRunnerRerunTest`, `ServicePathTest`, `SetupFailureTest` | `run_install` |
+| `supervisor/tests/test_instance_notices.py` | `NoticeFilesTest`, `DeliveryTest` | — |
 | `supervisor/tests/test_interject.py` | `AnswerHearsInterjectionsTest` | — |
 | `supervisor/tests/test_invariants.py` | `InstanceCase`, `ReflectInvariants`, `TalkInvariants`, `LiveInvariants`, `TemplateMeasurement`, `ExamInvariants`, `SandboxInvariants` | `intent`, `stated_confidence`, `in_every_confidence_mode` |
 | `supervisor/tests/test_isolation.py` | `TestRunIsolationTest` | — |
@@ -308,6 +314,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_jobs_handoff.py` | `HandoffTest`, `PublishTest`, `ConfinedRunTest`, `RunStreamCutTest`, `LongJobTest`, `LongReplayTest` | — |
 | `supervisor/tests/test_jsonl_lines.py` | `JsonlLinesTests` | — |
 | `supervisor/tests/test_judge2.py` | `RecordShowsWholeVerdictsTest`, `SecondJudgeTest`, `JudgePendingTest`, `ReleasedBeforeTheSecondJudgeTest`, `JudgeLessOftenTest` | — |
+| `supervisor/tests/test_judge_blind_claim.py` | `BlindCaseTest`, `ProbationModeTest` | — |
 | `supervisor/tests/test_judge_evidence.py` | `FullEvidenceReachesTheJudge`, `JudgeCase` | — |
 | `supervisor/tests/test_judge_links.py` | `JudgeLinksTest` | `verdict` |
 | `supervisor/tests/test_judge_rotation.py` | `FakeClaude`, `PickTest`, `ProviderPoolTest`, `RoutingTest`, `CycleVerdictTest`, `IndependenceWritersTest` | — |
@@ -382,7 +389,6 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_planbridge.py` | `BridgeTest` | `require_sockets` |
 | `supervisor/tests/test_planchannel.py` | `MessageTest`, `WeeklyCapReasonTest`, `OutageTest`, `KillFallbackTest`, `BridgeChannel`, `SelectorTest` | — |
 | `supervisor/tests/test_printing.py` | `PrintingModuleTest`, `PrintingBrokerAndApiTest` | — |
-| `supervisor/tests/test_remarkable.py` | `ModuleTest`, `WorkerPagesTest`, `BrokerTest`, `PairRouteTest` | — |
 | `supervisor/tests/test_process_helpers.py` | `AssertProcessGoneTest` | — |
 | `supervisor/tests/test_profile_refusal_paths.py` | `ProfileRefusalPathsTest`, `EntryPointRefusalTest` | — |
 | `supervisor/tests/test_prompt_budget_template.py` | `Fixture`, `InboxTest`, `QueuedInboxTest`, `ContextOrderTest`, `SectionBudgetTest`, `RuntimeSummaryTest`, `GoalSlateTest`, `FirstErrorTest`, `VerdictValueTest`, `DeferredProvenanceTest` | — |
@@ -398,9 +404,11 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_push_topics.py` | `PushTopicTest` | — |
 | `supervisor/tests/test_pyenv.py` | `ChoiceTest`, `SandboxTest`, `GateTest`, `TemplateTest` | `make_venv` |
 | `supervisor/tests/test_quote_reply_links.py` | `QuoteReplyLinksTest` | `write_rows`, `message`, `turn` |
+| `supervisor/tests/test_reactions.py` | `ReactionsTest` | — |
 | `supervisor/tests/test_recap.py` | `RecapCase`, `Context`, `Ask`, `Store`, `Costs`, `Panel` | — |
 | `supervisor/tests/test_record_ledgers.py` | `RecordLedgersTest` | — |
 | `supervisor/tests/test_redact.py` | `RedactTest`, `RunnerHookTest`, `RedactVerbTest`, `IdentitiesAreNotSecretsTest` | — |
+| `supervisor/tests/test_remarkable.py` | `ModuleTest`, `WorkerPagesTest`, `BrokerTest`, `PairRouteTest` | — |
 | `supervisor/tests/test_reminder_threads.py` | `ReminderThreadsTest` | — |
 | `supervisor/tests/test_reminders.py` | `RemindersTest` | `iso` |
 | `supervisor/tests/test_reply_latency.py` | `TimingTest`, `TimingThroughTheApiTest`, `WebTimingTest`, `TimedPhasesTest`, `SourceEpisodesTest`, `ParallelQueueTest`, `SharedRunLockTest`, `DeferredCodeTest`, `ReviewFixesTest`, `MindWritesTest` | — |
@@ -455,6 +463,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_unread.py` | `UnreadTest` | — |
 | `supervisor/tests/test_unrecorded.py` | `UnrecordedTest` | — |
 | `supervisor/tests/test_unrecorded_matching.py` | `UnrecordedMatchingTest` | — |
+| `supervisor/tests/test_unused_code_stats.py` | `CodeAndAttentionStatsTest` | — |
 | `supervisor/tests/test_usage.py` | `UsageTest`, `SourceSplitTest`, `BrokerSourceTest`, `SourcePanelTest` | `row` |
 | `supervisor/tests/test_use_regrade.py` | `UseRegradeTest`, `UncappedTest` | `call` |
 | `supervisor/tests/test_version.py` | `VersionTest`, `RecordRaceTest` | `done` |
@@ -506,7 +515,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_web_poll_js.py` | `PollRefreshTest`, `PageShowTest` | — |
 | `supervisor/tests/test_web_pwa.py` | `ShellTest`, `PairInTheAppTest`, `RenewTest` | — |
 | `supervisor/tests/test_web_questions.py` | `Fields`, `QuestionCardTest`, `QuestionRoutesTest` | — |
-| `supervisor/tests/test_web_queue.py` | `QueueTest` | — |
+| `supervisor/tests/test_web_queue.py` | `QueueTest`, `EditQueuedTest`, `RebodyTest` | — |
 | `supervisor/tests/test_web_refresh_js.py` | `LiveRefreshTest` | — |
 | `supervisor/tests/test_web_reload_js.py` | `HardReloadJsTest` | — |
 | `supervisor/tests/test_web_reminders.py` | `WebRemindersTest` | — |
@@ -542,15 +551,15 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/wakereasons.py` | — | `reasons`, `due`, `mark` |
 | `supervisor/watch.py` | — | `on_off`, `mode`, `meeting_ready`, `run_pass`, `busy`, `tick` |
 | `supervisor/watchdog.py` | — | `heartbeat`, `check`, `catch_up` |
-| `supervisor/web.py` | `MailboxUnpaired`, `Request`, `Response`, `DocStale`, `DocRefused`, `Handler` | `allowed_logins`, `tailnet_hosts`, `record_hosts`, `allowed_hosts`, `local_hosts`, `url`, `new_pairing`, `add_device`, `devices`, `unpair`, `mailbox_key`, `mailbox_send`, `set_mailbox`, `device_from_cookie`, `paired_device`, `csrf_token`, `overview`, `respond`, `feedback_action`, `save_doc`, `restore_doc`, `suggestion_action`, `delete_doc`, `comment_action`, `activity`, `attachment_path`, `serve`, `restart`, `command` |
+| `supervisor/web.py` | `MailboxUnpaired`, `Request`, `Response`, `DocStale`, `DocRefused`, `Handler` | `allowed_logins`, `tailnet_hosts`, `record_hosts`, `allowed_hosts`, `local_hosts`, `url`, `new_pairing`, `add_device`, `devices`, `unpair`, `mailbox_key`, `mailbox_send`, `set_mailbox`, `device_from_cookie`, `paired_device`, `csrf_token`, `overview`, `respond`, `feedback_action`, `save_doc`, `autosave_doc`, `restore_doc`, `suggestion_action`, `delete_doc`, `comment_action`, `activity`, `attachment_path`, `serve`, `restart`, `command` |
 | `supervisor/web_actions.py` | `Refused` | `pause_resume`, `run`, `page_wait`, `server_limit`, `post_attrs`, `button`, `instance_buttons`, `message_forms`, `tool_switches`, `alert_line`, `tool_row`, `saved_row`, `alert_buttons`, `service_buttons`, `guarded`, `autonomy_button` |
 | `supervisor/web_alerts.py` | — | `event`, `contact_notice`, `forward_new`, `forward_pauses`, `forward_providers`, `start` |
-| `supervisor/web_chat.py` | `Refused`, `NotEmpty`, `Relay`, `AlreadyOpened`, `AlreadyAnswered` | `load`, `save`, `chats`, `updated`, `threads`, `target`, `from_chat`, `is_from`, `empty`, `public_id`, `open_chats`, `thread_of`, `title`, `rename`, `watching`, `unwatch`, `watchers`, `reply_event`, `last_count`, `last_from`, `summary`, `shown`, `sent_during`, `thread_of_talk`, `from_rows`, `from_feed`, `excerpt`, `wait_change`, `failed`, `pending_notes`, `failure`, `message_item`, `reply_of`, `sent_mids`, `in_time`, `build`, `feed`, `new_thread`, `artifact_thread`, `cowork_thread`, `delivery`, `open_by_instance`, `unanswered`, `pending_feedback`, `send_feedback`, `unpend_feedback`, `reap`, `spoken`, `warm_voice`, `routed`, `dialogue`, `thread_mark`, `mark_retried`, `classify_reply`, `replying`, `stream_of`, `span`, `timing_lines`, `edit_diff`, `doc_saved`, `forget_saved_doc`, `send_comment`, `background`, `send_comment_background`, `send`, `queue`, `takes_back`, `uncycle`, `unqueue`, `opening`, `stop`, `stop_reply`, `end`, `clear`, `parse_multipart` |
+| `supervisor/web_chat.py` | `Refused`, `NotEmpty`, `Relay`, `AlreadyOpened`, `AlreadyAnswered` | `load`, `save`, `chats`, `updated`, `threads`, `target`, `from_chat`, `is_from`, `empty`, `public_id`, `open_chats`, `thread_of`, `title`, `rename`, `watching`, `unwatch`, `watchers`, `reply_event`, `last_count`, `last_from`, `summary`, `shown`, `sent_during`, `thread_of_talk`, `from_rows`, `from_feed`, `excerpt`, `wait_change`, `failed`, `pending_notes`, `failure`, `message_item`, `reply_of`, `sent_mids`, `in_time`, `build`, `feed`, `new_thread`, `fork_thread`, `artifact_thread`, `cowork_thread`, `delivery`, `open_by_instance`, `unanswered`, `pending_feedback`, `send_feedback`, `unpend_feedback`, `reap`, `spoken`, `warm_voice`, `routed`, `dialogue`, `thread_mark`, `mark_retried`, `classify_reply`, `replying`, `stream_of`, `span`, `timing_lines`, `operator_react`, `reaction_only`, `edit_diff`, `doc_saved`, `forget_saved_doc`, `send_comment`, `background`, `send_comment_background`, `send`, `queue`, `takes_back`, `uncycle`, `recycle`, `requeue`, `unqueue`, `opening`, `stop`, `stop_reply`, `end`, `clear`, `parse_multipart` |
 | `supervisor/web_config.py` | — | `run`, `config_row`, `config_page`, `orders_panel`, `drive_diff`, `drive_page`, `google_accounts`, `usage_panel`, `account_summary`, `access_page`, `access` |
 | `supervisor/web_experiments.py` | — | `has_results`, `cards` |
 | `supervisor/web_google.py` | — | `setup`, `route` |
 | `supervisor/web_icons.py` | — | `png`, `launch_png`, `main` |
-| `supervisor/web_md.py` | — | `esc`, `render`, `linkify`, `inline`, `points`, `plain`, `first_line`, `fenced` |
+| `supervisor/web_md.py` | — | `esc`, `render`, `linkify`, `inline`, `points`, `plain`, `first_line`, `plain_lines`, `fenced` |
 | `supervisor/web_pages.py` | `Html` | `esc`, `h`, `join`, `etag`, `icon`, `page`, `thread_rows`, `pinned_rows`, `rail`, `heartbeat_rows`, `nav`, `changelog_body`, `pagebar`, `message_page`, `manifest`, `service_worker`, `offline_page`, `unpaired_page`, `pair_page`, `state_class`, `instance_card`, `message_line`, `overview`, `overview_page` |
 | `supervisor/web_seen.py` | — | `seen`, `seen_until`, `unread_feeds`, `unread_items`, `conversation_chats`, `unread_conversations`, `unread`, `badge`, `forget` |
 | `supervisor/web_settings.py` | — | `listing`, `run`, `status`, `page_body` |
