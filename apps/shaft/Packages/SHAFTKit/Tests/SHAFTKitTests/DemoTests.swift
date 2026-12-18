@@ -279,24 +279,35 @@ struct DemoTests {
         #expect(try await feed(client, "wisp", cid: "wisp-chat").content?.cards == [reopened])
     }
 
+    /// The demo answers a moment after the send, by the clock. In a full run on a busy Mac the next read could come later
+    /// than that, and the test failed with nothing broken (2026-12-18): a try that slow says nothing, so it is made again.
     @Test func DemoSendAppendsOperatorThenCannedReplyAndDeduplicates() async throws {
-        let (session, root) = try session()
-        defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
-        let client = try #require(session.store?.client)
-        let message = OutgoingMessage(text: "A message with a line break\nand a second line.", cid: "tundra-chat")
-        let sent = try await client.send("tundra", message)
-        #expect(try await client.send("tundra", message) == sent)
-        let running = try await feed(client, "tundra")
-        #expect(running.reply != nil)
-        #expect(running.content?.items.count == 5)
-        guard case .user(let user) = running.content?.items.last else { Issue.record("Missing operator message"); return }
-        #expect(user.text == message.text)
-        #expect(user.mid == message.mid)
-        try await Task.sleep(for: .milliseconds(1650))
-        let done = try await feed(client, "tundra")
-        #expect(done.reply == nil)
-        #expect(done.content?.items.count == 6)
-        #expect(WatchTurn.lastWritten(in: done) == DemoData.reply)
+        for _ in 0..<20 {
+            let (session, root) = try session()
+            defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
+            let client = try #require(session.store?.client)
+            let message = OutgoingMessage(text: "A message with a line break\nand a second line.", cid: "tundra-chat")
+            let started = ContinuousClock.now
+            let sent = try await client.send("tundra", message)
+            #expect(try await client.send("tundra", message) == sent)
+            let running = try await feed(client, "tundra")
+            if ContinuousClock.now - started > .seconds(1) { continue }
+            #expect(running.reply != nil)
+            #expect(running.content?.items.count == 5)
+            guard case .user(let user) = running.content?.items.last else { Issue.record("Missing operator message"); return }
+            #expect(user.text == message.text)
+            #expect(user.mid == message.mid)
+            var done = running
+            while done.reply != nil, ContinuousClock.now - started < .seconds(30) {
+                try await Task.sleep(for: .milliseconds(100))
+                done = try await feed(client, "tundra")
+            }
+            #expect(done.reply == nil)
+            #expect(done.content?.items.count == 6)
+            #expect(WatchTurn.lastWritten(in: done) == DemoData.reply)
+            return
+        }
+        Issue.record("Every try took longer than the demo's answer")
     }
 
     @Test func DemoSendFromTheDefaultConversationKeepsItsFeedShape() async throws {
