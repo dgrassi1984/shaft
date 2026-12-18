@@ -32,7 +32,7 @@ struct CyclesPanel: View {
                     Text("verdicts could not be read: \(cycles.judgeError)").foregroundStyle(Color.danger)
                 }
                 if cycles.days.isEmpty {
-                    if cycles.pageLoading || (!cycles.pageLoaded && cycles.error == nil) {
+                    if !cycles.pageLoaded && (cycles.pageLoading || cycles.error == nil) {
                         ProgressView()
                     } else if cycles.error == nil {
                         Text(cycles.filter.isEmpty ? "no cycles yet" : "no cycles match this filter")

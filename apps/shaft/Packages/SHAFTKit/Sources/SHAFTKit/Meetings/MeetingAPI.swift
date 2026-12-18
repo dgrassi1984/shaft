@@ -39,7 +39,7 @@ public extension APIClient {
     }
 
     func meetings() async throws -> [Meeting] {
-        let result: MeetingsResponse = try await get("/app/v1/meetings")
+        let result: MeetingsResponse = try await get("/app/v1/meetings", caching: true)
         return result.meetings
     }
 
@@ -204,6 +204,6 @@ private struct MeetingChunkReceipt: Decodable {
     let received: [Int]
 }
 
-private struct MeetingsResponse: Decodable {
+struct MeetingsResponse: Decodable, Sendable {
     let meetings: [Meeting]
 }

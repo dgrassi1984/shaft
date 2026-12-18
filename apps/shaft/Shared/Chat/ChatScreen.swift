@@ -347,9 +347,12 @@ struct ChatScreen: View {
             screen.documentsCover = covers
             follow()
         }
+        .onChange(of: chat.confirmed) { _, confirmed in
+            if confirmed { markSeen() }
+        }
         .onChange(of: chat.feed) { old, new in
             guard let new else { return }
-            if visible, !FeedRows.arrivals(from: old, to: new).isEmpty {
+            if chat.confirmed, visible, !FeedRows.arrivals(from: old, to: new).isEmpty {
                 Announce.say(String(localized: "\(chat.instance) replied"))
             }
             markSeen()
@@ -584,7 +587,7 @@ struct ChatScreen: View {
         } else {
             let newChatLabel = store.threadsState(chat.instance) == .unsupported ? "New chat" : "New thread with \(chat.instance)"
             Button { screen.confirmingNewChat = true } label: { Image(systemName: "square.and.pencil") }
-                .disabled(chat.isEarlier || store.threadsState(chat.instance) == .unknown || chat.content?.canClear != true)
+                .disabled(!chat.confirmed || chat.isEarlier || store.threadsState(chat.instance) == .unknown || chat.content?.canClear != true)
                 .accessibilityLabel(newChatLabel)
                 .help(newChatLabel)
                 .confirmationDialog("Start a new chat with \(chat.instance)?",
@@ -619,17 +622,17 @@ struct ChatScreen: View {
                     }
                 }
             }
-            if chat.content?.canStop == true {
+            if chat.confirmed, chat.content?.canStop == true {
                 Button(role: .destructive) { Task { await chat.stopReply() } } label: {
                     Label("Stop the reply", systemImage: "stop")
                 }
             }
-            if hasThreads, chat.content?.canClear == true, !screen.archived, !chat.isEarlier {
+            if chat.confirmed, hasThreads, chat.content?.canClear == true, !screen.archived, !chat.isEarlier {
                 Button { screen.confirmingClear = true } label: {
                     Label("Clear conversation…", systemImage: "eraser")
                 }
             }
-            if chat.content?.canEnd == true {
+            if chat.confirmed, chat.content?.canEnd == true {
                 Button { screen.askToEnd() } label: {
                     Label("Archive thread", systemImage: "archivebox")
                 }
@@ -699,7 +702,7 @@ struct ChatScreen: View {
     /// window in front): mark the version shown seen (§7.5).
     /// Retry failures with the current feed version until seen succeeds or the task is cancelled.
     private func markSeen() {
-        guard !chat.isEarlier, watched, newestOnScreen, let version = chat.feed?.version,
+        guard chat.confirmed, !chat.isEarlier, watched, newestOnScreen, let version = chat.feed?.version,
               version != seenVersion else { return }
         seenVersion = version
         seenTask?.cancel()

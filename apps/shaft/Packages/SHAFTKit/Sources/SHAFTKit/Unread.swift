@@ -146,6 +146,7 @@ public final class UnreadStore {
     public private(set) var conversations: [UnreadConversation] = []
     public private(set) var loaded = false
     public private(set) var error: String?
+    @ObservationIgnored var onUnpaired: (@MainActor (APIError) -> Void)?
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored private var etag: String?
     @ObservationIgnored private var generation = 0
@@ -188,12 +189,23 @@ public final class UnreadStore {
         }
     }
 
+    func restore() async {
+        guard !loaded, generation == 0,
+              let cached = await client.cachedValue("/app/v1/unread", as: UnreadResponse.self),
+              !Task.isCancelled, !loaded, generation == 0 else { return }
+        conversations = cached.value.conversations
+        etag = cached.etag
+        loaded = true
+    }
+
     public func refresh() async {
+        await restore()
+        guard !Task.isCancelled else { return }
         generation += 1
         let request = generation
         do {
             let response = try await client.unread(etag: etag)
-            guard request == generation else { return }
+            guard !Task.isCancelled, request == generation else { return }
             if case .value(let answer, let etag) = response {
                 conversations = answer.conversations.filter { !marking.contains($0.id) }
                 self.etag = marking.isEmpty ? etag : nil
@@ -201,8 +213,9 @@ public final class UnreadStore {
             loaded = true
             error = nil
         } catch {
-            guard request == generation, let error = APIError.from(error) else { return }
+            guard !Task.isCancelled, request == generation, let error = APIError.from(error) else { return }
             self.error = error.message
+            if error.isUnpaired { onUnpaired?(error) }
         }
     }
 }

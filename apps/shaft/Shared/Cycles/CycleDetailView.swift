@@ -18,6 +18,10 @@ struct CycleDetailView: View {
     var body: some View {
         List {
             if let detail {
+                if let error = cycles.detailError {
+                    Text(error.message).foregroundStyle(Color.danger)
+                    Button("Retry") { Task { await cycles.load(id) } }.textSelection(.disabled)
+                }
                 if detail.kind == "cycle" { summary(detail) } else { other(detail) }
                 Section {
                     DisclosureGroup { details(detail) } label: { Text("Details").textSelection(.disabled) }

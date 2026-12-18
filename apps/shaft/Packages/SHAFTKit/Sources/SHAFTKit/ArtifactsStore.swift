@@ -17,6 +17,7 @@ public final class ArtifactsStore: CommentWriting {
     }
 
     public private(set) var list: ArtifactsList?
+    public private(set) var listConfirmed = false
     public private(set) var open: ArtifactPage?
     public private(set) var deckState: DeckState?
     public private(set) var deckHTMLVersion: String?
@@ -438,6 +439,8 @@ public final class ArtifactsStore: CommentWriting {
             error = nil
             if open != nil { await enqueue(entry: nil, comments: true) }
         }
+        listWriteRevision += 1
+        if let listTask { _ = try? await listTask.value }
         try? await refreshList()
         if turn == generation, let slug, let target = response.chat,
            let targetRef = ChatRef(cid: target), targetRef != (ChatRef(cid: cid) ?? .from) {
@@ -451,10 +454,15 @@ public final class ArtifactsStore: CommentWriting {
             let revision = listWriteRevision
             listTask = Task {
                 defer { listTask = nil }
+                await client.restoreCached("/app/v1/artifacts/\(instance)", as: ArtifactsList.self,
+                                           if: { list == nil && revision == listWriteRevision && revision == 0 }) { value, _ in
+                    list = value
+                }
                 do {
                     let updated = try await client.artifacts(instance)
                     guard revision == listWriteRevision else { return false }
                     if list != updated { list = updated }
+                    listConfirmed = true
                     return true
                 } catch {
                     if revision != listWriteRevision { return false }

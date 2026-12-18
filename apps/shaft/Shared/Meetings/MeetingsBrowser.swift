@@ -308,7 +308,7 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
         #endif
         .overlay {
             if store.meetings.isEmpty {
-                if store.loading {
+                if store.loading && !store.listLoaded {
                     ProgressView()
                 } else if store.listError == nil {
                     ContentUnavailableView("No Meetings Yet", systemImage: "waveform",

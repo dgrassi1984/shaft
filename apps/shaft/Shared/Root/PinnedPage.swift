@@ -75,8 +75,9 @@ private struct PinnedArtifact: View {
         page
             .task {
                 store.trackArtifactTitles(in: artifacts)
-                await artifacts.refresh()
+                async let listing: Void = artifacts.refresh()
                 await artifacts.load(slug)
+                await listing
             }
             // Behind another tab it waits; on screen again it asks at once.
             .task(id: chrome == .hidden) {

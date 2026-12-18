@@ -499,9 +499,12 @@ class TelegramTest(unittest.TestCase):
             err = telegram.TelegramError("sendMessage: HTTP 400 Bad Request: chat not found")
             err.code = 400
             raise err
+
+        def refused_and_done():          # the refusal is logged just before the update is marked done: wait for both
+            return any("FAILED" in l for l in logged) and not telegram._pending(telegram.load(), "wisp")
         with mock.patch.object(telegram, "log", logged.append), mock.patch.object(telegram, "SEND_RETRY_S", (0,), create=True):
             at_restart = self.services([[_msg(ME, "hi", mid=30)]], lambda n, h, request_id="": ("answer", 0),
-                                       send=send, until=lambda: any("FAILED" in l for l in logged))
+                                       send=send, until=refused_and_done)
         self.assertEqual(at_restart, [])                          # permanent: done, not retried forever
         self.assertTrue(any("FAILED" in l and "chat not found" in l for l in logged), logged)
 

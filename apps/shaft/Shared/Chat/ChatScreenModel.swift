@@ -198,7 +198,7 @@ final class ChatScreenModel {
     // MARK: Message actions
 
     func fork(key: String) {
-        guard !archived, let store = threadStore, let cid = chat.ref.seenID ?? chat.chatID else { return }
+        guard chat.confirmed, !archived, let store = threadStore, let cid = chat.ref.seenID ?? chat.chatID else { return }
         Task {
             await store.newThread(instance, fork: ThreadFork(cid: cid, key: key)) { [weak self, instance] ref in
                 #if os(macOS)
@@ -257,7 +257,7 @@ final class ChatScreenModel {
     }
 
     func closePinnedCard(_ card: PinnedCard) async {
-        guard !archived, let cardChat, chat.activeCards.contains(where: { $0.id == card.id }) else { return }
+        guard chat.confirmed, !archived, let cardChat, chat.activeCards.contains(where: { $0.id == card.id }) else { return }
         await chat.closeCard(card.id)
         guard self.cardChat == cardChat, chat.closedCards.contains(where: { $0.id == card.id }) else { return }
         if cardsShown.openID == card.id { foldPinnedCard() }
@@ -266,14 +266,14 @@ final class ChatScreenModel {
     }
 
     func makePinnedCardArtifact(_ card: PinnedCard) async {
-        guard !archived, card.openTarget == nil, let cardChat,
+        guard chat.confirmed, !archived, card.openTarget == nil, let cardChat,
               let confirmed = await chat.makeCardArtifact(card.id), self.cardChat == cardChat,
               let target = confirmed.openTarget else { return }
         openLinked(target)
     }
 
     func reopenPinnedCard(_ id: String) async {
-        guard !archived, let cardChat else { return }
+        guard chat.confirmed, !archived, let cardChat else { return }
         if justClosedCard == id { justClosedCard = nil }
         await chat.reopenCard(id)
         if self.cardChat == cardChat, let card = chat.activeCards.first(where: { $0.id == id }) {
@@ -367,11 +367,13 @@ final class ChatScreenModel {
     }
 
     func thumb(_ thumb: String, k: Int? = nil, file: String? = nil, current: Rating?) {
+        guard chat.confirmed else { return }
         if let target = ratingActions(k: k, file: file).tap(thumb, current: current) { rating = target }
     }
 
     /// Send… on a kept rating: the sheet with its reason filled in.
     func sendRating(_ current: Rating, k: Int? = nil, file: String? = nil) {
+        guard chat.confirmed else { return }
         rating = ratingActions(k: k, file: file).sending(current)
     }
 
@@ -386,6 +388,7 @@ final class ChatScreenModel {
     // MARK: Retry (§4.4)
 
     func retry(_ retry: FailureRetry) {
+        guard chat.confirmed else { return }
         if retry.confirm != nil {
             confirmRetry = retry
         } else {

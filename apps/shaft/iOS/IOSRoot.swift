@@ -61,7 +61,6 @@ struct ChatsLayout: View {
     @State private var selection: ChatSelection?
     @State private var path: [ArchivedRoute] = []
     @State private var switching = false
-    @State private var placeAfterSwitcher: SidebarPlace?
     @Environment(\.openURL) private var openURL
     @State private var contactsVisit = 0
     /// The iPad's contact conversation pushed over Contacts: here, so leaving Contacts takes it away. Left in Contacts'
@@ -92,13 +91,11 @@ struct ChatsLayout: View {
         .environment(\.openWaiting, { show(.waiting) })
         .onChange(of: model.openApproval) { _, approval in
             guard approval != nil else { return }
-            placeAfterSwitcher = nil
             switching = false
             settings = false
         }
         .onChange(of: model.openContacts, initial: true) { _, requested in
             guard requested else { return }
-            placeAfterSwitcher = nil
             switching = false
             settings = false
             contactsVisit += 1
@@ -163,12 +160,7 @@ struct ChatsLayout: View {
         }
         .environment(\.openConversationSwitcher, { switching = true })
         .environment(\.openReminders, { place = .reminders })
-        .sheet(isPresented: $switching, onDismiss: {
-            if let destination = placeAfterSwitcher {
-                placeAfterSwitcher = nil
-                place = destination
-            }
-        }) {
+        .sheet(isPresented: $switching) {
             NavigationStack {
                 InstancesList(switcher: true, selection: Binding(get: { selection }, set: { chosen in
                     if let chosen { open(chosen); switching = false }
@@ -176,29 +168,21 @@ struct ChatsLayout: View {
                     switching = false
                     settings = true
                 }, meetings: session.isDemo ? nil : {
-                    placeAfterSwitcher = .meetings
-                    switching = false
+                    leaveSwitcher(for: .meetings)
                 }, approvals: {
-                    placeAfterSwitcher = .approvals
-                    switching = false
+                    leaveSwitcher(for: .approvals)
                 }, waiting: {
-                    placeAfterSwitcher = .waiting
-                    switching = false
+                    leaveSwitcher(for: .waiting)
                 }, unread: {
-                    placeAfterSwitcher = .unread
-                    switching = false
+                    leaveSwitcher(for: .unread)
                 }, contacts: {
-                    placeAfterSwitcher = .contacts
-                    switching = false
+                    leaveSwitcher(for: .contacts)
                 }, calendar: {
-                    placeAfterSwitcher = .calendar
-                    switching = false
+                    leaveSwitcher(for: .calendar)
                 }, reminders: {
-                    placeAfterSwitcher = .reminders
-                    switching = false
+                    leaveSwitcher(for: .reminders)
                 }, openArtifact: { pin in
-                    placeAfterSwitcher = .page(pin)
-                    switching = false
+                    leaveSwitcher(for: .page(pin))
                 }, openArchived: { route in
                     switching = false
                     openArchived(route)
@@ -214,6 +198,13 @@ struct ChatsLayout: View {
             .presentationDetents([.medium, .large])
             .presentationBackground(Color.elevated)
         }
+    }
+
+    /// A destination chosen in the switcher: pushed under the sheet while it goes, so its content is there when the
+    /// sheet is gone. Waiting for the sheet first added its whole animation before the screen asked for anything.
+    private func leaveSwitcher(for destination: SidebarPlace) {
+        place = destination
+        switching = false
     }
 
     private var pad: some View {
@@ -463,7 +454,6 @@ struct ChatsLayout: View {
         shell.screen?.dismissPresentations()
         switching = false
         settings = false
-        placeAfterSwitcher = nil
         place = .chat
         path.removeAll()
         open(ChatSelection(target.instance, target.ref))
@@ -499,8 +489,13 @@ struct ChatsLayout: View {
             model.openChat = nil
             return
         }
-        guard selection == nil, !store.instances.isEmpty else { return }
         let names = store.instances.map(\.name)
+        // Chosen from the list kept on the phone, then gone from the server's: deleted meanwhile, or paused.
+        if let chosen = selection, store.loaded, !names.contains(chosen.instance),
+           !store.paused.contains(where: { $0.name == chosen.instance }) {
+            selection = nil
+        }
+        guard selection == nil, !store.instances.isEmpty else { return }
         open(ChatSelection(names.contains(last) ? last : names[0]), showing: false)
     }
 }

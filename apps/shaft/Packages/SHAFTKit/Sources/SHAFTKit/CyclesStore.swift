@@ -37,6 +37,7 @@ public final class CyclesStore {
     @ObservationIgnored private var pageETag: String?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var detailGeneration = 0
+    private var cachedDetail = false
     @ObservationIgnored private var earlierLoading = false
     private var ratingWrites: Set<String> = []
     @ObservationIgnored private var ratingRevision = 0
@@ -53,16 +54,14 @@ public final class CyclesStore {
         generation += 1
         let requestedGeneration = generation
         let requestedFilter = filter
-        let requestedPageETag = pageETag
-        let requestedPlanETag = planETag
         let requestedRatingRevision = ratingRevision
         loading = true
         defer { if generation == requestedGeneration { loading = false } }
         let outcomes = await withTaskGroup(of: (any Error)?.self) { group in
-            group.addTask { await self.loadPlan(generation: requestedGeneration, etag: requestedPlanETag) }
+            group.addTask { await self.loadPlan(generation: requestedGeneration) }
             group.addTask {
                 await self.loadPage(generation: requestedGeneration, filter: requestedFilter,
-                                    etag: requestedPageETag, ratingRevision: requestedRatingRevision)
+                                    ratingRevision: requestedRatingRevision)
             }
             var errors: [(any Error)?] = []
             for await outcome in group { errors.append(outcome) }
@@ -76,9 +75,15 @@ public final class CyclesStore {
         }
     }
 
-    private func loadPlan(generation requestedGeneration: Int, etag: String?) async -> (any Error)? {
+    private func loadPlan(generation requestedGeneration: Int) async -> (any Error)? {
         do {
-            let result = try await client.plan(instance, etag: etag)
+            await client.restoreCached("/app/v1/plan/\(instance)", as: CyclePlan.self,
+                                       if: { plan == nil && generation == requestedGeneration }) { value, tag in
+                plan = value
+                planETag = tag
+            }
+            guard generation == requestedGeneration, !Task.isCancelled else { return nil }
+            let result = try await client.plan(instance, etag: planETag)
             guard generation == requestedGeneration else { return nil }
             if case .value(let value, let etag) = result {
                 plan = value
@@ -89,11 +94,21 @@ public final class CyclesStore {
     }
 
     private func loadPage(generation requestedGeneration: Int, filter requestedFilter: String,
-                          etag: String?, ratingRevision requestedRatingRevision: Int) async -> (any Error)? {
+                          ratingRevision requestedRatingRevision: Int) async -> (any Error)? {
         pageLoading = true
         defer { if generation == requestedGeneration { pageLoading = false } }
         do {
-            let result = try await client.cycles(instance, filter: requestedFilter, etag: etag)
+            let query = [URLQueryItem(name: "filter", value: requestedFilter)]
+            await client.restoreCached("/app/v1/cycles/\(instance)", query: query, as: CycleDaysResponse.self,
+                                       if: { !pageLoaded && generation == requestedGeneration && ratingRevision == requestedRatingRevision }) { value, tag in
+                judgeError = value.judgeError
+                days = keepingNewerRatings(in: value.days, since: 0)
+                next = value.next
+                pageETag = savedRatings.isEmpty ? tag : nil
+                pageLoaded = true
+            }
+            guard generation == requestedGeneration, !Task.isCancelled else { return nil }
+            let result = try await client.cycles(instance, filter: requestedFilter, etag: pageETag)
             guard generation == requestedGeneration else { return nil }
             if case .value(let value, let etag) = result {
                 judgeError = value.judgeError
@@ -128,6 +143,7 @@ public final class CyclesStore {
         loading = true
         filter = value
         days = []
+        pageLoaded = false
         next = nil
         pageETag = nil
         await refresh()
@@ -139,6 +155,15 @@ public final class CyclesStore {
         let requestedRatingRevision = ratingRevision
         detailLoading = true
         defer { if detailGeneration == requestedGeneration { detailLoading = false } }
+        await client.restoreCached("/app/v1/cycles/\(instance)/\(ts)", as: CycleDetail.self,
+                                   if: { open?.id != ts && detailGeneration == requestedGeneration && ratingRevision == requestedRatingRevision }) { value, _ in
+            var detail = value
+            if let saved = savedRatings[ts] { detail.rating = saved.rating }
+            open = detail
+            cachedDetail = true
+            detailError = nil
+        }
+        guard detailGeneration == requestedGeneration, !Task.isCancelled else { return }
         do {
             var detail = try await client.cycle(instance, ts: ts)
             guard detailGeneration == requestedGeneration else { return }
@@ -146,11 +171,12 @@ public final class CyclesStore {
                 detail.rating = saved.rating
             }
             open = detail
+            cachedDetail = false
             detailError = nil
         } catch {
             guard detailGeneration == requestedGeneration, let apiError = APIError.from(error) else { return }
             if open?.id == ts, let saved = savedRatings[ts], saved.revision > requestedRatingRevision { return }
-            if open?.id == ts { open = nil }   // a kept store must not show the last copy over the failure
+            if open?.id == ts, !cachedDetail { open = nil }   // a kept store must not show the last copy over the failure
             detailError = apiError
         }
     }

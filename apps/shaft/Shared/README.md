@@ -166,3 +166,7 @@ Write feedback at the bottom of either page to send it to the instance's inbox f
 On Mac, Return adds a line and Cmd-Return sends while the field has focus. Drafts stay in memory when you return to
 the list and reopen the same page. The status line shows what the server said. If the send fails, the draft stays
 in the field. Archived chats allow copying.
+
+The paired app keeps discardable instance, thread, unread and idle feed responses in its origin-specific cache.
+Cached lists and chats draw while the server is reached. Chat revisions are checked before the cached feed can trigger
+seen or outbox updates. Entries are pruned on startup and removed when pairing ends.

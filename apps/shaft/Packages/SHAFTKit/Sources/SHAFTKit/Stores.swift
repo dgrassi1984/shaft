@@ -69,6 +69,20 @@ public final class InstancesStore {
     @ObservationIgnored private var etag: String?
     @ObservationIgnored private var seenGeneration = 0
     @ObservationIgnored private var settingsStores: [String: InstanceSettingsStore] = [:]
+    public let unread: UnreadStore
+    /// Threads read from the disk, until the server lists them: one missing from them may be new.
+    private var provisionalThreads: Set<String> = []
+    /// The server has answered for the instances shown, which may have come from the disk.
+    @ObservationIgnored private var listConfirmed = false
+    @ObservationIgnored private var cachedBadge: Int?
+    @ObservationIgnored private var unreadAt: [String: UnreadSignature]?
+    @ObservationIgnored private var backgroundEnabled = true
+    @ObservationIgnored private var unreadTask: Task<Void, Never>?
+    @ObservationIgnored private var prefetchTask: Task<Void, Never>?
+    @ObservationIgnored private var prefetchPending: [String: ThreadsResponse] = [:]
+    @ObservationIgnored private var prefetching: String?
+    @ObservationIgnored private var prefetchRequest: Task<Conditional<Feed>, Error>?
+    @ObservationIgnored private var pollingPaths: [String: Int] = [:]
     public let services: ServicesStore
     public let serverRestarter: ServerRestarter
     @ObservationIgnored private var chats: [ChatKey: ChatStore] = [:]
@@ -94,11 +108,13 @@ public final class InstancesStore {
         self.outbox = outbox
         self.drafts = drafts
         self.sleep = sleep
+        self.unread = UnreadStore(client: client)
         self.services = ServicesStore(client: client, sleep: sleep)
         self.serverRestarter = ServerRestarter(client: client, sleep: sleep)
         self.services.attach(to: self)
         self.serverRestarter.attach(to: self)
         outbox.sender = client
+        unread.onUnpaired = { [weak self] error in self?.report(error) }
     }
 
     /// Load the list once (`If-None-Match`: a `304` confirms the known badge too).
@@ -110,9 +126,17 @@ public final class InstancesStore {
         do {
             switch try await client.instances(etag: etag) {
             case .notModified:
-                if badgeKnown { onBadge?(badge) }
+                guard !Task.isCancelled, generation == seenGeneration, listGeneration == self.listGeneration else { return }
+                if let cachedBadge {
+                    self.cachedBadge = nil
+                    reportBadge(cachedBadge)
+                } else if badgeKnown { onBadge?(badge) }
+                if unreadAt == nil, loaded {
+                    unreadAt = Self.unreadSignature(instances)
+                    refreshUnread()
+                }
             case .value(let answer, let etag):
-                guard generation == seenGeneration, listGeneration == self.listGeneration, !moving.contains("instances") else { return }
+                guard !Task.isCancelled, generation == seenGeneration, listGeneration == self.listGeneration, !moving.contains("instances") else { return }
                 if let rev = answer.instancesRev?.counter {
                     guard rev >= (orderRevisions["instances"] ?? 0) else { return }
                     orderRevisions["instances"] = rev
@@ -130,7 +154,12 @@ public final class InstancesStore {
                         heartbeatDue = nil
                     }
                 }
+                let unreadCounts = Self.unreadSignature(answer.instances)
+                let unreadChanged = unreadAt != unreadCounts
+                unreadAt = unreadCounts
+                cachedBadge = nil
                 instances = answer.instances
+                if unreadChanged { refreshUnread() }
                 paused = answer.paused ?? []
                 reminders = answer.reminders
                 approvals = answer.approvals
@@ -144,6 +173,7 @@ public final class InstancesStore {
                 reportBadge(answer.badge)
             }
             loaded = true
+            listConfirmed = true
             error = nil
         } catch {
             guard let error = APIError.from(error) else { return }
@@ -332,13 +362,74 @@ public final class InstancesStore {
         }
     }
 
+    private static func unreadSignature(_ rows: [InstanceRow]) -> [String: UnreadSignature] {
+        Dictionary(uniqueKeysWithValues: rows.map { row in
+            (row.name, UnreadSignature(unread: row.unread, main: row.unreadMain, threads: row.unreadThreads,
+                                       last: row.unread || row.unreadMain == true || (row.unreadThreads ?? 0) > 0
+                                           ? row.last : nil))
+        })
+    }
+
+    private struct UnreadSignature: Equatable {
+        let unread: Bool
+        let main: Bool?
+        let threads: Int?
+        let last: Date?
+    }
+
+    private func refreshUnread() {
+        guard backgroundEnabled, pollTask != nil || client.cache != nil else { return }
+        unreadTask?.cancel()
+        unreadTask = Task { [unread] in await unread.refresh() }
+    }
+
+    func restoreResponses() async {
+        guard client.cache != nil, !loaded else { return }
+        let generation = listGeneration
+        let seen = seenGeneration
+        let pinsGeneration = pinGeneration
+        guard let cached = await client.cachedValue("/app/v1/instances", as: InstancesResponse.self),
+              !Task.isCancelled, !loaded, generation == listGeneration, seen == seenGeneration,
+              pinning == 0, pinsGeneration == pinGeneration else { return }
+        instances = cached.value.instances
+        paused = cached.value.paused ?? []
+        reminders = cached.value.reminders
+        approvals = cached.value.approvals
+        meetings = cached.value.meetings
+        waiting = cached.value.waiting
+        pins = cached.value.sidebarPins ?? cached.value.pins ?? []
+        pinsSupported = cached.value.sidebarPins != nil || cached.value.pins != nil
+        docPinsSupported = cached.value.sidebarPins != nil
+        etag = cached.etag
+        cachedBadge = cached.value.badge
+        loaded = true
+        await withTaskGroup(of: Void.self) { group in
+            for row in instances {
+                group.addTask { await self.restoreThreads(row.name) }
+            }
+        }
+    }
+
+    private func restoreThreads(_ name: String) async {
+        guard threadStates[name] == nil,
+              let cached = await client.cachedValue("/app/v1/threads/\(name)", as: ThreadsResponse.self),
+              !Task.isCancelled, threadStates[name] == nil else { return }
+        provisionalThreads.insert(name)
+        threadStates[name] = .loaded(cached.value)
+    }
+
     /// Poll the list while it is on screen (§3: "every few seconds"), and the threads of each instance whose row moved.
     public func start(every interval: Duration = .seconds(4)) {
         guard pollTask == nil else { return }
+        backgroundEnabled = true
+        unreadAt = nil
         pollTask = Task { [weak self, sleep] in
+            await self?.restoreResponses()
+            await self?.unread.restore()
             while !Task.isCancelled {
                 guard let self else { return }
                 await self.refresh()
+                guard !Task.isCancelled else { return }
                 await self.refreshMovedThreads()
                 do { try await sleep(interval) } catch { return }
             }
@@ -346,10 +437,19 @@ public final class InstancesStore {
     }
 
     public func stop() {
+        backgroundEnabled = false
         services.stop()
         cancelHeartbeat()
         pollTask?.cancel()
         pollTask = nil
+        unreadTask?.cancel()
+        unreadTask = nil
+        prefetchTask?.cancel()
+        prefetchTask = nil
+        prefetchRequest?.cancel()
+        prefetchRequest = nil
+        prefetchPending.removeAll()
+        prefetching = nil
     }
 
     public func row(_ name: String) -> InstanceRow? {
@@ -454,7 +554,7 @@ public final class InstancesStore {
         case (.thread, .unsupported), (.from, .unsupported): return .current
         case (.thread(let cid), .loaded(let answer)):
             let open = answer.threads.contains { $0.id == cid } || createdThreads[name]?.contains(cid) == true
-            return open ? ref : .earlier(cid)
+            return open || provisionalThreads.contains(name) ? ref : .earlier(cid)
         case (.thread, .unknown), (.from, _): return ref
         }
     }
@@ -467,7 +567,8 @@ public final class InstancesStore {
         let row = row(name)
         do {
             let answer = try await client.threads(name)
-            guard threadsGeneration[name] == generation else { return }
+            guard !Task.isCancelled, threadsGeneration[name] == generation else { return }
+            provisionalThreads.remove(name)
             migrateHistoricalCurrent(name, answer: answer)
             createdThreads[name] = nil
             if let ending = endingThreads[name] {
@@ -477,18 +578,134 @@ public final class InstancesStore {
             threadStates[name] = .loaded(answer)
             threadsError[name] = nil
             threadsReadAt[name] = row
+            schedulePrefetch(name, answer: answer)
         } catch {
             guard let apiError = APIError.from(error), threadsGeneration[name] == generation else { return }
-            if apiError.status == 404, apiError.code == "not_found", row != nil, threads(name) == nil {
+            if apiError.status == 404, apiError.code == "not_found", row != nil, listConfirmed,
+               threads(name) == nil || provisionalThreads.contains(name) {
+                // An instance only the disk still lists was deleted: its 404 says nothing of the server's age.
+                provisionalThreads.remove(name)
                 restoreLegacyCurrent(name)
                 threadStates[name] = .unsupported
                 threadsError[name] = nil
                 threadsReadAt[name] = row
+                await client.cache?.remove("/app/v1/threads/\(name)")
             } else {
                 threadsError[name] = apiError
                 if apiError.isUnpaired { report(apiError) }
             }
         }
+    }
+
+    private struct PrefetchRow {
+        let ref: ChatRef
+        let unread: Bool
+        let last: Date?
+        let updated: Date?
+        let created: Date?
+
+        var stamp: String {
+            "\(last?.timeIntervalSince1970.description ?? "")/\(updated?.timeIntervalSince1970.description ?? "")"
+        }
+    }
+
+    private func prefetchRows(_ answer: ThreadsResponse) -> [PrefetchRow] {
+        let rows = answer.threads.map {
+            PrefetchRow(ref: .thread($0.id), unread: $0.unread, last: $0.last, updated: $0.updated, created: $0.created)
+        } + [PrefetchRow(ref: .from, unread: answer.from.unread, last: answer.from.last, updated: nil, created: nil)]
+        return rows.sorted {
+            if $0.unread != $1.unread { return $0.unread }
+            return ($0.updated ?? $0.last ?? $0.created ?? .distantPast) > ($1.updated ?? $1.last ?? $1.created ?? .distantPast)
+        }
+    }
+
+    func feedStamp(_ name: String, ref: ChatRef, feed: Feed) -> String? {
+        guard !provisionalThreads.contains(name), let answer = threads(name),
+              let row = prefetchRows(answer).first(where: { $0.ref == ref }),
+              row.last == feed.content?.last else { return nil }
+        return row.stamp
+    }
+
+    private func schedulePrefetch(_ name: String, answer: ThreadsResponse) {
+        guard backgroundEnabled, client.cache != nil, !Task.isCancelled else { return }
+        prefetchPending[name] = answer
+        guard prefetchTask == nil else { return }
+        prefetchTask = Task { [weak self] in
+            guard let self else { return }
+            while !Task.isCancelled, let (name, answer) = self.prefetchPending.first {
+                self.prefetchPending[name] = nil
+                await self.prefetch(name, answer: answer)
+            }
+            if !Task.isCancelled { self.prefetchTask = nil }
+        }
+    }
+
+    func prefetch(_ name: String, answer: ThreadsResponse) async {
+        guard let cache = client.cache else { return }
+        let candidates = prefetchRows(answer).filter {
+            pollingPaths[APIClient.feedPath(name, $0.ref)] == nil
+        }.prefix(4)
+        for row in candidates {
+            guard !Task.isCancelled else { return }
+            let path = APIClient.feedPath(name, row.ref)
+            guard pollingPaths[path] == nil else { continue }
+            let cached = await cache.decoded(path, as: Feed.self)
+            guard !Task.isCancelled else { return }
+            guard pollingPaths[path] == nil else { continue }
+            if cached?.feedStamp == row.stamp { continue }
+            if let cached, cached.feedStamp == nil, row.updated == nil, cached.value.content?.last == row.last { continue }
+            prefetching = path
+            let held = cached?.value
+            let request = Task { [client] in
+                try await client.requestFeed(name, ref: row.ref, since: held?.version, live: held?.live,
+                                             wait: 0, all: false, watch: false, at: Date(), prefetch: true)
+            }
+            prefetchRequest = request
+            do {
+                let response = try await request.value
+                guard !Task.isCancelled else { return }
+                if pollingPaths[path] == nil, !request.isCancelled {
+                    let feed: Feed?
+                    switch response {
+                    case .notModified: feed = held
+                    case .value(let answer, _): feed = answer.partial ? held?.merging(answer) : answer
+                    }
+                    if let feed, feed.reply == nil, feed.live.isEmpty, !feed.partial, feed.content != nil,
+                       let data = await Self.encodeFeed(feed) {
+                        guard !Task.isCancelled else { return }
+                        if pollingPaths[path] == nil, !request.isCancelled {
+                            await cache.store(data, etag: nil, feedStamp: row.stamp, for: path)
+                        }
+                    }
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                if !request.isCancelled, pollingPaths[path] == nil, let error = APIError.from(error),
+                   error.status == 401 || error.status == 404 {
+                    await cache.remove(path)
+                    if error.isUnpaired { report(error) }
+                }
+            }
+            guard !Task.isCancelled else { return }
+            prefetching = nil
+            prefetchRequest = nil
+        }
+    }
+
+    func beginFeed(_ name: String, ref: ChatRef) {
+        let path = APIClient.feedPath(name, ref)
+        pollingPaths[path, default: 0] += 1
+        if prefetching == path { prefetchRequest?.cancel() }
+    }
+
+    func endFeed(_ name: String, ref: ChatRef) {
+        let path = APIClient.feedPath(name, ref)
+        guard let count = pollingPaths[path] else { return }
+        pollingPaths[path] = count > 1 ? count - 1 : nil
+    }
+
+    nonisolated static func encodeFeed(_ feed: Feed) async -> Data? {
+        try? SHAFTJSON.encoder().encode(feed)
     }
 
     /// Read the threads of each instance whose rail row moved since its threads were read (a reply, a new line, a
@@ -504,10 +721,12 @@ public final class InstancesStore {
     }
 
     private func refreshMoved(_ row: InstanceRow, all: Bool) async {
-        await refreshNotes(row.name)
-        if threadsState(row.name) == .unsupported { return }
-        if !all, threadsReadAt[row.name] == row, threadsError[row.name] == nil { return }
-        await refreshThreads(row.name)
+        async let notes: Void = refreshNotes(row.name)      // beside the threads, which never wait for it
+        if threadsState(row.name) != .unsupported,
+           all || threadsReadAt[row.name] != row || threadsError[row.name] != nil {
+            await refreshThreads(row.name)
+        }
+        await notes
     }
 
     /// Something moved in one of `name`'s conversations (a send, a reply, a thread ended or renamed): read its threads
@@ -729,6 +948,10 @@ public final class InstancesStore {
         do {
             let answer = try await client.seen(name, version: version, cid: cid)
             seenGeneration += 1
+            if cachedBadge != nil {
+                cachedBadge = nil
+                etag = nil
+            }
             reportBadge(answer.badge)
             var unread = answer.unread
             if let cid, case .loaded(var threads) = threadsState(name) {
@@ -817,6 +1040,12 @@ public final class ChatStore {
     }
 
     private var polledFeed: Feed?
+    /// The server has answered for the feed shown. One read from the disk is only looked at until then: nothing is
+    /// marked seen, rated or answered on it. Sending does not wait for it: the outbox holds what cannot leave yet.
+    public private(set) var confirmed = false
+    @ObservationIgnored private var feedShowingAll = false
+    @ObservationIgnored private var savedVersion: String?
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
     private var pendingReactions: [String: (chatID: String?, operatorReaction: Reaction?)] = [:]
     public private(set) var connection: Connection = .idle
     /// Every turn instead of the last 80 (§4.1): set by `showEarlier()`.
@@ -870,7 +1099,7 @@ public final class ChatStore {
     public let questionAnswers = QuestionAnswers()
 
     public func answerQuestion(file: String, picked: [Int], other: String?) async {
-        guard let client, let chatID else { return }
+        guard confirmed, let client, let chatID else { return }
         await questionAnswers.send(file: file, cid: chatID, picked: picked, other: other,
                                    instance: instance, client: client)
     }
@@ -941,9 +1170,14 @@ public final class ChatStore {
         guard pollTask == nil, let client else { return }
         connection = .connecting
         let flag = watchFlag
-        let poll = FeedPoll(client: client, instance: instance, ref: ref, all: showingAll,
-                            watching: { flag.isOn })
+        owner?.beginFeed(instance, ref: ref)
+        let all = showingAll
+        let name = instance
+        let ref = ref
+        let path = APIClient.feedPath(name, ref)
         pollTask = Task { [weak self] in
+            await self?.restoreFeed(client, path: path, all: all)
+            guard !Task.isCancelled, let poll = self?.makePoll(client, all: all, flag: flag) else { return }
             do {
                 for try await event in poll {
                     guard !Task.isCancelled, let self else { return }
@@ -951,12 +1185,42 @@ public final class ChatStore {
                 }
             } catch {
                 guard let error = APIError.from(error) else { return }
-                if !Task.isCancelled { self?.halt(error) }
+                if !Task.isCancelled {
+                    if error.status == 401 || error.status == 404 {
+                        self?.saveTask?.cancel()
+                        await self?.saveTask?.value
+                        await client.cache?.remove(path)
+                        self?.savedVersion = nil
+                    }
+                    if !Task.isCancelled { self?.halt(error) }
+                }
             }
         }
     }
 
+    private func restoreFeed(_ client: APIClient, path: String, all: Bool) async {
+        guard polledFeed == nil, !all,
+              let cached = await client.cachedValue(path, as: Feed.self),
+              !Task.isCancelled else { return }
+        applyCachedFeed(cached.value)
+    }
+
+    func applyCachedFeed(_ feed: Feed) {
+        guard polledFeed == nil, !showingAll, !feed.partial, feed.content != nil,
+              feed.reply == nil, feed.live.isEmpty else { return }
+        polledFeed = feed
+        feedShowingAll = false
+        savedVersion = feed.version
+        confirmed = false
+    }
+
+    private func makePoll(_ client: APIClient, all: Bool, flag: WatchFlag) -> FeedPoll {
+        FeedPoll(client: client, instance: instance, ref: ref, all: all,
+                 held: feedShowingAll == all ? polledFeed : nil, watching: { flag.isOn })
+    }
+
     public func stop() {
+        if pollTask != nil { owner?.endFeed(instance, ref: ref) }
         pollTask?.cancel()
         pollTask = nil
         if case .stopped = connection { return }
@@ -978,6 +1242,9 @@ public final class ChatStore {
         case .feed(let feed):
             let moved = polledFeed != nil && polledFeed?.version != feed.version
             polledFeed = feed
+            confirmed = true
+            feedShowingAll = showingAll
+            saveFeed(feed)
             // The poll can deliver a snapshot taken before the POST completed.
             if let cards = feed.content?.cards, !confirmedCards.isEmpty {
                 confirmedCards = confirmedCards.filter { id, confirmed in
@@ -995,7 +1262,21 @@ public final class ChatStore {
         }
     }
 
+    private func saveFeed(_ feed: Feed) {
+        guard !showingAll, !feed.partial, feed.content != nil, feed.reply == nil, feed.live.isEmpty,
+              savedVersion != feed.version, let cache = client?.cache else { return }
+        savedVersion = feed.version
+        let path = APIClient.feedPath(instance, ref)
+        let stamp = owner?.feedStamp(instance, ref: ref, feed: feed)
+        saveTask?.cancel()
+        saveTask = Task {
+            guard let data = await InstancesStore.encodeFeed(feed), !Task.isCancelled else { return }
+            await cache.store(data, etag: nil, feedStamp: stamp, for: path)
+        }
+    }
+
     func halt(_ error: APIError) {
+        if pollTask != nil { owner?.endFeed(instance, ref: ref) }
         pollTask = nil
         connection = .stopped(error)
         owner?.report(error)
@@ -1033,6 +1314,9 @@ public final class ChatStore {
     @discardableResult
     public func retryReply(_ retry: FailureRetry) async -> Result<SendResponse, APIError> {
         guard let owner, canWrite else { return .failure(.notPaired) }
+        guard confirmed else {
+            return .failure(.transport(code: 0, message: "Wait for the chat to connect before retrying."))
+        }
         let message = OutgoingMessage(text: retry.text, mode: .now, retryOf: retry.retryOf, cid: ref.draftKey)
         return finish(await owner.outbox.send(message, to: instance), inRow: true)
     }
@@ -1192,7 +1476,7 @@ public final class ChatStore {
     }
 
     public func canReact(to item: FeedItem) -> Bool {
-        guard !isEarlier, let content = polledFeed?.content, !content.archived,
+        guard confirmed, !isEarlier, let content = polledFeed?.content, !content.archived,
               let target = item.reactionTarget else { return false }
         // an answer with no text (a failure) cannot hold a reaction: the server refuses it
         if case .assistant(let answer) = item, answer.content.isEmpty { return false }
@@ -1468,7 +1752,7 @@ public final class ChatStore {
     /// The feed's end is on screen in a window that shows the chat: mark the version shown seen (§7.5).
     @discardableResult
     public func markSeen() async -> Bool {
-        guard !isEarlier, let version = feed?.version, let owner else { return false }
+        guard confirmed, !isEarlier, let version = feed?.version, let owner else { return false }
         return await owner.markSeen(instance, version: version, cid: ref.seenID)
     }
 
@@ -1476,7 +1760,7 @@ public final class ChatStore {
     public func markSeenUntilDone() async -> Bool {
         var delay = 2
         while !Task.isCancelled {
-            guard !isEarlier, feed != nil, let sleep = owner?.sleep else { return false }
+            guard confirmed, !isEarlier, feed != nil, let sleep = owner?.sleep else { return false }
             if await markSeen() { return !Task.isCancelled }
             guard !Task.isCancelled, feed != nil, owner != nil else { return false }
             do { try await sleep(.seconds(delay)) } catch { return false }

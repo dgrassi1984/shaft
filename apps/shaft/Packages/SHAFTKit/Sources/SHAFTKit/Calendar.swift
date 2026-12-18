@@ -71,7 +71,7 @@ extension APIClient {
         let query = [("from", from), ("to", to)].compactMap { name, value in
             value.map { URLQueryItem(name: name, value: $0) }
         }
-        return try await get("/app/v1/calendar/\(instance)", query: query)
+        return try await get("/app/v1/calendar/\(instance)", query: query, caching: true)
     }
 
     public func calendarThread(instance: String, account: String, calendarID: String, eventID: String,

@@ -11,6 +11,7 @@ public final class MeetingsStore {
     /// Pending names instances proposed for speakers, every meeting's.
     public private(set) var proposals: [MeetingSpeakerProposal] = []
     public private(set) var loading = false
+    public private(set) var listLoaded = false
     public private(set) var loadingDetail = false
     public private(set) var mutating = false
     public private(set) var copyingTranscript = false
@@ -44,10 +45,17 @@ public final class MeetingsStore {
         let generation = listGeneration
         loading = true
         defer { if listGeneration == generation { loading = false } }
+        await client.restoreCached("/app/v1/meetings", as: MeetingsResponse.self,
+                                   if: { listGeneration == generation && !listLoaded }) { value, _ in
+            meetings = value.meetings
+            listLoaded = true
+        }
+        guard listGeneration == generation, !Task.isCancelled else { return }
         do {
             let result = try await client.meetings()
             guard listGeneration == generation, !Task.isCancelled else { return }
             meetings = result
+            listLoaded = true
             listError = nil
         } catch {
             guard listGeneration == generation, !Task.isCancelled, let error = APIError.from(error) else { return }
@@ -353,6 +361,7 @@ public final class MeetingsStore {
 
     private func invalidateListRefresh() {
         listGeneration += 1
+        listLoaded = true
         loading = false
     }
 
