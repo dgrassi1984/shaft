@@ -57,7 +57,7 @@ struct TabStrip: View {
         let width = layout.width(at: index)
         let drag = state.tabs.drag?.id == tab.id ? state.tabs.drag : nil
         let shown = model.visible.contains(tab.id)
-        return TabItem(tab: tab, shown: shown, beside: model.beside == tab.id, changed: model.changed.contains(tab.id),
+        return TabItem(tab: tab, shown: shown, beside: model.beside == tab.id, changed: state.changed(tab),
                        close: { state.tabs.close(tab.id) })
             .frame(width: width, height: TabStripLayout.height)
             .opacity(drag.map { $0.drop == .strip ? 1 : 0.4 } ?? 1)
@@ -71,12 +71,14 @@ struct TabStrip: View {
             .gesture(dragging(tab))
             .contextMenu { TabMenu(state: state, tab: tab) }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(model.changed.contains(tab.id) ? "\(tab.title), changed" : tab.title)
+            .accessibilityLabel(state.changed(tab) ? "\(tab.title), changed" : tab.title)
             .accessibilityAddTraits(shown ? [.isButton, .isSelected] : .isButton)
             .accessibilityAction { model.select(tab.id) }
             .accessibilityAction(named: "Close Tab") { state.tabs.close(tab.id) }
             .accessibilityAction(named: "Show Beside Chat") { model.split(tab.id, side: model.besideSide) }
-            .accessibilityAction(named: "Open in New Window") { state.popOut(tab.id) }
+            .accessibilityActions {
+                if tab.content.thread == nil { Button("Open in New Window") { state.popOut(tab.id) } }
+            }
     }
 
     private func dragging(_ tab: WorkspaceTab) -> some Gesture {
@@ -145,6 +147,7 @@ private struct TabItem: View {
         case .document: "doc.text"
         case .artifact: "rectangle.on.rectangle"
         case .meeting: "waveform"
+        case .chat: "bubble.left"
         }
     }
 
@@ -198,7 +201,7 @@ private struct TabMenu: View {
         } else {
             Button("Show Beside Chat") { model.split(tab.id, side: model.besideSide) }
         }
-        Button("Open in New Window") { state.popOut(tab.id) }
+        if tab.content.thread == nil { Button("Open in New Window") { state.popOut(tab.id) } }
         Divider()
         Button("Close Tab") { state.tabs.close(tab.id) }
         Button("Close Other Tabs") { state.tabs.closeOthers(keeping: tab.id) }

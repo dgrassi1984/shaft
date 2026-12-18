@@ -18,7 +18,7 @@ enum LinkWindows {
         case .artifact(let instance, let slug):
             let ref = ArtifactWindowRef(instance: instance, slug: slug, readOnly: archived ? true : nil)
             openWindow(id: ArtifactWindowRef.windowID, value: ref)
-        case .meeting:
+        case .meeting, .chat:
             break
         }
     }

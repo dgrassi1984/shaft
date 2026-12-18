@@ -1373,8 +1373,13 @@ enum MacDevDriver {
                                click: verb == "open" ? .tab : verb == "behind" ? .background : .window,
                                fromChat: true, using: openWindow)
         case "meeting": state.openTab(.meeting(id: what))
+        case "thread", "threadbehind":
+            // Open in New Tab, and a Command-click, on the nth thread of the instance in use.
+            guard let name = state.shownSelection?.instance, let ids = state.store?.threads(name)?.threads.map(\.id),
+                  let n = Int(what), ids.indices.contains(n - 1) else { return log("no thread \(what)") }
+            state.openInTab(ChatSelection(name, .thread(ids[n - 1])), background: verb == "threadbehind")
         case "show": model.select(position: Int(what) ?? 1)
-        case "reopen": model.reopen()
+        case "reopen": state.reopenTab()
         case "unsplit": model.unsplit()
         case "pick": state.tabs.picking = true
         default:
@@ -1395,11 +1400,11 @@ enum MacDevDriver {
         let model = state.tabs.model
         let row = model.tabs.map { tab in
             (model.visible.contains(tab.id) ? "[" : "") + (tab.pinned ? "*" : "") + tab.title
-                + (model.changed.contains(tab.id) ? "•" : "") + (model.visible.contains(tab.id) ? "]" : "")
+                + (state.changed(tab) ? "•" : "") + (model.visible.contains(tab.id) ? "]" : "")
         }
         log("tabs: \(model.homeVisible ? "[home]" : "home") \(row.joined(separator: " ")) | split "
-            + "\(state.tabs.splitShown ? "\(model.besideSide) \(model.besideFraction)" : "no") sidebar \(state.sidebarPlace) "
-            + "polling \(state.shell.screen?.chat.isPolling ?? false) first "
+            + "\(state.tabs.splitShown ? "\(model.besideSide) \(model.besideFraction)" : "no") sidebar \(state.sidebarPlace) at \(state.shownSelection.map { "\($0.instance)/\($0.ref?.seenID ?? "-")" } ?? "-") "
+            + "polling \(([state.shell] + state.tabs.shells.values).compactMap(\.screen).filter(\.chat.isPolling).map { $0.chat.ref.seenID ?? "-" }) first "
             + "\(window?.firstResponder.map { String(describing: type(of: $0)) } ?? "-")")
     }
 

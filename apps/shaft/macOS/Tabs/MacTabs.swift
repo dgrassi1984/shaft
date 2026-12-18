@@ -37,6 +37,8 @@ final class TabWorkspace {
     @ObservationIgnored var origin: CGFloat = 0
     @ObservationIgnored fileprivate var middlePressed: String?
     @ObservationIgnored private var guards: [String: PageGuard] = [:]
+    /// Each thread tab's own: its side panel is not the first tab's.
+    @ObservationIgnored private(set) var shells: [String: ChatShell] = [:]
     /// Where a tab dragged out of the window was let go: its window opens there.
     @ObservationIgnored var popOutPoint: NSPoint?
 
@@ -69,6 +71,7 @@ final class TabWorkspace {
         if server != nil {
             model.removeAll()
             guards = [:]
+            shells = [:]
             threads = [:]
             recent = []
             UserDefaults.standard.removeObject(forKey: "workspace.recent")
@@ -93,6 +96,16 @@ final class TabWorkspace {
     @ObservationIgnored private var letGo = false
     var holds: Bool { !letGo && guards.values.contains { $0.holds() } }
 
+    func shell(_ id: String, like home: ChatShell) -> ChatShell {
+        if let known = shells[id] { return known }
+        let made = ChatShell()
+        made.width = home.width
+        made.sidebarWidth = home.sidebarWidth
+        made.sharesWindow = home.sharesWindow
+        shells[id] = made
+        return made
+    }
+
     func pageGuard(_ id: String) -> PageGuard {
         if let known = guards[id] { return known }
         let made = PageGuard()
@@ -104,6 +117,7 @@ final class TabWorkspace {
         pageGuard(id).ask { [self] in
             model.close(id)
             guards[id] = nil
+            shells[id] = nil
             threads[id] = nil
         }
     }
@@ -122,18 +136,20 @@ final class TabWorkspace {
 extension MacState {
     /// What the sidebar draws as chosen: the page of the tab shown alone, else what the chat's tab holds.
     var sidebarPlace: SidebarPlace {
+        if tabs.model.current?.content.thread != nil { return .chat }
         guard !tabs.model.homeVisible, let tab = tabs.model.current else { return place }
         return tab.content.pin.map { .page($0) } ?? .meetings
     }
 
     func openTab(_ content: TabPageContent, title: String? = nil, cid: String? = nil, archived: Bool = false,
                  thread: String? = nil, background: Bool = false, fromChat: Bool = false) {
-        let besides = fromChat && !background && tabs.splitShown
+        // A link in the thread beside the chat leaves it there: what it names gets a tab of its own.
+        let besides = fromChat && !background && tabs.splitShown && tabs.model.current?.content.thread == nil
         let id = tabs.model.open(content, title: title ?? knownTitle(content), cid: cid, archived: archived,
                                  background: background || besides)
         if besides { tabs.model.split(id, side: tabs.model.besideSide) }
         if let thread { tabs.threads[id] = thread }
-        tabs.note(id)
+        tabs.note(content.thread.map { "chat:\($0.instance)/\($0.ref?.cid ?? "")" } ?? id)      // the picker's name for it
     }
 
     /// Opened from an earlier conversation, or from one that has ended since.
@@ -143,12 +159,79 @@ extension MacState {
 
     /// An artifact's title as a sidebar pin names it, before its page has loaded.
     private func knownTitle(_ content: TabPageContent) -> String? {
-        store?.pins.first { $0.id == content.id }?.title
+        threadRow(content)?.title ?? store?.pins.first { $0.id == content.id }?.title
+    }
+
+    private func threadRow(_ content: TabPageContent) -> ThreadRow? {
+        guard case .chat(let instance, let cid) = content else { return nil }
+        return store?.threads(instance)?.threads.first { $0.id == cid }
+    }
+
+    /// The dot: a page changed since it was last on screen, a thread with a reply not read.
+    func changed(_ tab: WorkspaceTab) -> Bool {
+        if tab.content.thread != nil { return threadRow(tab.content)?.unread == true && !tabs.model.visible.contains(tab.id) }
+        return tabs.model.changed.contains(tab.id)
+    }
+
+    /// What the sidebar and the Chat menu act on: the thread of the tab in use, else the first tab's chat.
+    var shownSelection: ChatSelection? { tabs.model.current?.content.thread ?? selection }
+
+    /// The shell of the chat in use.
+    var activeShell: ChatShell {
+        guard let tab = tabs.model.current, tab.content.thread != nil else { return shell }
+        return tabs.shell(tab.id, like: shell)
+    }
+
+    /// A thread in a tab of its own; anything else only shows in the first tab.
+    func openInTab(_ chosen: ChatSelection, background: Bool = false) {
+        guard let content = TabPageContent(chosen) else { return open(chosen) }
+        vacate(content) { [self] in openTab(content, background: background) }
+    }
+
+    func reopenTab() {
+        guard let content = tabs.model.reopens else { return }
+        vacate(content) { [self] in tabs.model.reopen() }
+    }
+
+    /// One screen per conversation: two would both follow it, and the one that goes would stop the other. The first tab
+    /// moves to the instance's Main before the thread it shows gets a tab, with time for its screen to have gone.
+    private func vacate(_ content: TabPageContent, then open: @escaping @MainActor () -> Void) {
+        guard let thread = content.thread, let store, store.resolve(thread) == selection.map(store.resolve),
+              thread.instance == selection?.instance else { return open() }
+        selection = ChatSelection(thread.instance, store.defaultRef(thread.instance))
+        Task {
+            try? await Task.sleep(for: .milliseconds(60))
+            open()
+        }
+    }
+
+    /// Threads renamed, or ended elsewhere: a tab on screen stays to be read, as the first tab's chat does.
+    func followThreadTabs() {
+        guard let store else { return }
+        for tab in tabs.model.tabs {
+            guard let thread = tab.content.thread else { continue }
+            if let row = threadRow(tab.content) { tabs.model.setTitle(tab.id, row.title) }
+            else if store.resolve(thread).isEarlier, !tabs.model.visible.contains(tab.id) { tabs.close(tab.id) }
+        }
+    }
+
+    /// A click in the split view says which side the menus, the sidebar and ⌘ keys are for.
+    func notePaneClick(_ event: NSEvent) {
+        guard tabs.splitShown, let beside = tabs.model.beside, let window = event.window, MacRoot.isMain(window),
+              window.attachedSheet == nil, !tabs.picking else { return }
+        let height = window.contentView?.superview?.bounds.height ?? window.frame.height
+        let point = CGPoint(x: event.locationInWindow.x, y: height - event.locationInWindow.y)
+        guard tabs.area.contains(point) else { return }
+        let page = SplitLayout.onPage(point.x - tabs.area.minX, fraction: tabs.model.besideFraction,
+                                      leading: tabs.model.besideSide == .leading, in: tabs.area.width)
+        let side = page ? beside : nil
+        if tabs.model.selected != side { tabs.model.select(side) }
     }
 
     /// The tab in a window of its own, at `point` when it was dragged there.
     func popOut(_ id: String, at point: NSPoint? = nil) {
-        guard let tab = tabs.model.tabs.first(where: { $0.id == id }), let openWindow else { return }
+        guard let tab = tabs.model.tabs.first(where: { $0.id == id }), let openWindow,
+              tab.content.thread == nil else { return }          // a chat has no window of its own
         tabs.pageGuard(id).ask { [self] in
             tabs.popOutPoint = point
             let readOnly = readOnly(tab)
@@ -162,6 +245,8 @@ extension MacState {
                            value: ArtifactWindowRef(instance: instance, slug: slug, readOnly: readOnly ? true : nil))
             case .meeting(let meeting):
                 openWindow(id: MeetingPage.windowID, value: meeting)
+            case .chat:
+                return
             }
             tabs.model.close(id)
         }
@@ -184,7 +269,7 @@ extension MacState {
         }
         guard let key = event.charactersIgnoringModifiers?.lowercased() else { return false }
         if key == "t", flags == [.command, .shift], tabs.model.canReopen {
-            tabs.model.reopen()
+            reopenTab()
             return true
         }
         guard flags == .command else { return false }
