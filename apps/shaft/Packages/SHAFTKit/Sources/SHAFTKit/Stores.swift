@@ -1122,10 +1122,11 @@ public final class ChatStore {
     /// Structured answers stay on their cards while sending, and retain their body for Retry.
     public let questionAnswers = QuestionAnswers()
 
-    public func answerQuestion(file: String, picked: [Int], other: String?) async {
+    public func answerQuestion(file: String, picked: [Int], other: String?,
+                               text: String? = nil, isDraft: Bool = false) async {
         guard confirmed, let client, let chatID else { return }
         await questionAnswers.send(file: file, cid: chatID, picked: picked, other: other,
-                                   instance: instance, client: client)
+                                   text: text, isDraft: isDraft, instance: instance, client: client)
     }
 
     public func retryQuestion(file: String) async {
@@ -1267,6 +1268,13 @@ public final class ChatStore {
             let moved = polledFeed != nil && polledFeed?.version != feed.version
             polledFeed = feed
             confirmed = true
+            if !questionAnswers.edits.isEmpty || !questionAnswers.pending.isEmpty {
+                for case .sent(let message) in feed.content?.items ?? [] {
+                    if let file = message.file, let answer = message.answer {
+                        questionAnswers.receiveAnswer(file: file, answer: answer)
+                    }
+                }
+            }
             feedShowingAll = showingAll
             saveFeed(feed)
             // The poll can deliver a snapshot taken before the POST completed.

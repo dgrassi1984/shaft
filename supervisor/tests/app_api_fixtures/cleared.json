@@ -1,7 +1,7 @@
 {
   "instance": "wisp",
   "partial": false,
-  "version": "63a892fdcfd6cf82",
+  "version": "d09be240d6012e03",
   "live": "",
   "reply": null,
   "chat": {
@@ -54,6 +54,7 @@
       ],
       "choices": null,
       "answer": null,
+      "draft": null,
       "open": false,
       "from_cycle": false,
       "re": null,
@@ -71,6 +72,7 @@
       "attachments": [],
       "choices": null,
       "answer": null,
+      "draft": null,
       "open": false,
       "from_cycle": false,
       "re": null,
@@ -88,6 +90,7 @@
       "attachments": [],
       "choices": null,
       "answer": null,
+      "draft": null,
       "open": false,
       "from_cycle": true,
       "re": null,

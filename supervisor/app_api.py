@@ -914,7 +914,7 @@ def answer_question(n: str, login: str, data: dict) -> dict:
 
 
 def _answer_question(n: str, login: str, data: dict, *, client: str) -> dict:
-    from . import questions, messages, web_chat, reply_links
+    from . import questions, messages, outbox, web_chat, reply_links
     from .core import SUP_DIR
     import fcntl
     mid, cid, file = (data.get(k) for k in ("mid", "cid", "file"))
@@ -930,13 +930,19 @@ def _answer_question(n: str, login: str, data: dict, *, client: str) -> dict:
     with (SUP_DIR / "question-answers.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         stored = dict(questions.answers())
+        draft = outbox.of_card(n, file)
+        if draft and draft.get("app") != "gchat":
+            draft = None
+        if data.get("text") is not None and not draft:
+            raise Refusal(400, "bad_answer", "text is only accepted on a Google Chat draft.")
         if old := stored.get(file):
             if old["mid"] == mid:
                 return {"said": old["said"], "answer": {**old["answer"], "ts": stamp(old["answer"]["ts"])}}
             raise Refusal(409, "answered", "This question was already answered.",
                           answer={**old["answer"], "ts": stamp(old["answer"]["ts"])})
-        # Answered or closed another way (a quoted Reply, Telegram, the CLI): a late card or notification adds nothing
-        if file not in messages._unread("operator"):
+        # A late card adds nothing, except to acknowledge a Chat draft already sent in words.
+        if file not in messages._unread("operator") and not (
+                draft and draft["state"] == "sent" and data.get("picked") == [0]):
             raise Refusal(409, "closed", "This question was already answered or closed.")
         try:
             answer = questions.validate_answer(question.get("choices"), data)
@@ -949,7 +955,7 @@ def _answer_question(n: str, login: str, data: dict, *, client: str) -> dict:
                 raise Refusal(404, "not_found", "No such thread from this instance.")
         # A Chat draft's card: Send sends it now, as the operator, before the answer is kept — a send that fails
         # keeps nothing, and the card stays to try again.
-        text = questions.reply_text(question, answer) + _draft_answered(n, file, answer)
+        text = questions.reply_text(question, answer) + _draft_answered(n, draft, answer, data.get("text"))
         # Recorded before it is delivered: a store that cannot be written stops the delivery, so a second device can
         # never deliver a different answer because the first one's was not kept. A refused delivery takes it back.
         stored[file] = {"mid": mid, "said": "", "answer": answer}
@@ -967,46 +973,68 @@ def _answer_question(n: str, login: str, data: dict, *, client: str) -> dict:
             if isinstance(e, web_chat.Refused):
                 raise Refusal(409, "refused", str(e)) from None
             raise
-        messages._archive(messages.OPERATOR_INBOX / file, "reply")
+        try:
+            messages._archive(messages.OPERATOR_INBOX / file, "reply")
+        except FileNotFoundError:   # a words-send may already have archived the card
+            if not (draft and outbox.get(n, draft["id"])["state"] == "sent"):
+                raise
         reply_links.record(n, file, f"send:{n}:{mid}", client=client)
         stored[file] = {"mid": mid, "said": said, "answer": answer}
         questions.save_answers(stored)
         return {"said": said, "answer": {**answer, "ts": stamp(answer["ts"])}}
 
 
-def _draft_answered(n: str, card: str, answer: dict) -> str:
+def _draft_answered(n: str, draft: dict | None, answer: dict, text=None) -> str:
     """What a draft's card answer did (outbox.py), said to the instance after the answer: Send posts the Chat draft as
     the operator (grant and scope checked again), Don't send discards it. Other words alone leave it waiting. A send
     Google refuses is the answer's refusal: nothing is kept."""
     from . import google, outbox
     from .core import gchat_grants, secrets_env
-    draft = outbox.of_card(n, card)
-    if not draft or draft.get("app") != "gchat":
+    if not draft:
         return ""
+
+    def edited_note(sent: dict) -> str:
+        if note := outbox.edited_note(n, sent):
+            answer["text"] = sent["text"]
+            return "\n\n" + note
+        return ""
+
+    def already_sent(sent: dict) -> str:
+        if text is not None and text != sent["text"]:
+            raise Refusal(409, "not_sent", "This draft was already sent and these changes were not.")
+        return f"\n\n(Already sent to {sent['label']}.)" + edited_note(sent)
+
     picked = answer["picked"]
     if picked == [1]:   # under the lock a send holds: one sent meanwhile is said as sent, never as discarded
-        state = outbox.discard(n, draft["id"], answer["ts"])["state"]
+        settled = outbox.discard(n, draft["id"], answer["ts"])
+        state = settled["state"]
         if state == "discarded" and draft["state"] == "pending":
             return "\n\n(Draft discarded: nothing was sent.)"
-        return f"\n\n(This draft was {state} already.)"
+        return f"\n\n(This draft was {state} already.)" + edited_note(settled)
     if picked != [0]:
         return ""
+    if text is not None:
+        if not isinstance(text, str):
+            raise Refusal(400, "bad_answer", "text must be a string.")
+        text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+        if not 1 <= len(text) <= outbox.TEXT_MAX:
+            raise Refusal(400, "bad_answer", f"text must be 1–{outbox.TEXT_MAX} characters.")
     if draft["state"] == "sent":
-        return f"\n\n(Already sent to {draft['label']}.)"
+        return already_sent(draft)
     if draft["state"] != "pending":
         raise Refusal(409, "not_sent", f"This draft was {draft['state']}: nothing was sent.")
     if not any(g["account"] == draft["account"] and g.get("send") for g in gchat_grants(n)):
         raise Refusal(409, "not_sent", f"Not sent: {n} no longer has Google Chat drafts on {draft['account']}.")
     try:
         acct = google.Account(draft["account"], secrets_env()).require(google.CHAT_SEND)
-        sent = outbox.send_gchat(n, draft, acct, "card")
+        sent = outbox.send_gchat(n, draft, acct, "card", text=text)
     except outbox.Refused as e:
         if (now := outbox.get(n, draft["id"]))["state"] == "sent":   # sent meanwhile, in words: done, not refused
-            return f"\n\n(Already sent to {now['label']}.)"
+            return already_sent(now)
         raise Refusal(409, "not_sent", f"Not sent: {e}") from None
     except Exception as e:   # Google's refusal or a network failure: said as it is, so he can retry or log in again
         raise Refusal(502, "not_sent", f"Not sent: {type(e).__name__}: {e}") from None
-    return f"\n\n(Sent to {sent['label']} in Google Chat as the operator, at {sent['sent'][11:16]}.)"
+    return edited_note(sent) or f"\n\n(Sent to {sent['label']} in Google Chat as the operator, at {sent['sent'][11:16]}.)"
 
 
 def _action(req: Request, n: str, act: str) -> Response:

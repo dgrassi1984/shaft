@@ -1369,7 +1369,10 @@ details.pendingnotes > summary { display: inline-flex; padding: 0; border: 0; ba
 .question-option input { flex: none; margin-top: .25rem; accent-color: var(--cycle); }
 .question-option span { min-width: 0; overflow-wrap: anywhere; }
 .question-detail { display: block; font-size: .85rem; }
-.question-other { display: grid; gap: .25rem; }
+.question-other, .question-draft { display: grid; gap: .25rem; }
+.question-draft textarea { width: 100%; min-width: 0; }
+.draft-signature:empty { display: none; }
+.question-edited { white-space: pre-wrap; overflow-wrap: anywhere; }
 .question-other input { width: 100%; min-width: 0; }
 .question-card > button { justify-self: start; }
 .question-answer { overflow-wrap: anywhere; }

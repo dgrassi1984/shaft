@@ -13,7 +13,7 @@ answer.
   get(name, id) / of_card(name, file)
   update(name, id, **fields)   under the store's lock
   sendable(draft, talk, turn)  why gchat_send may not send it now, or ""
-  send_gchat(name, draft, acct, how)  posts it (gchat.send), marks it sent; the one place a draft is sent
+  send_gchat(name, draft, acct, how, text=None)  posts it (gchat.send), marks it sent; the one place a draft is sent
 """
 from __future__ import annotations
 
@@ -124,6 +124,16 @@ def signed_text(name: str, text: str) -> str:
     return text if text.startswith(tag) else f"{tag}\n{text}"
 
 
+def edited_note(name: str, draft: dict) -> str:
+    """The actual message, when the operator changed the draft (also on a retry of its answer)."""
+    if "original" not in draft:
+        return ""
+    text = signed_text(name, draft["text"]) if draft.get("signed") else draft["text"]
+    quoted = "\n".join("> " + line for line in text.split("\n"))
+    return (f"The operator edited the draft and sent it to {draft['label']} in Google Chat as the operator, "
+            f"at {draft['sent'][11:16]}.\n\n{quoted}")
+
+
 def card_text(draft: dict) -> str:
     """What the operator's card says: where it goes and the whole text, quoted."""
     quoted = "\n".join("> " + line if line else ">" for line in draft["text"].splitlines())
@@ -159,7 +169,7 @@ def discard(name: str, draft_id: str, at: str) -> dict:
         return current
 
 
-def send_gchat(name: str, draft: dict, acct, how: str) -> dict:
+def send_gchat(name: str, draft: dict, acct, how: str, text: str | None = None) -> dict:
     """Post a pending Chat draft as the operator and mark it sent. `how`: "card" or "words". The send grant is read
     again under the lock, just before the post: a revoke that lands after the caller's check still holds. Chat's
     requestId is the draft's id: a retry after a lost answer returns the message already posted, never a second one."""
@@ -172,9 +182,26 @@ def send_gchat(name: str, draft: dict, acct, how: str) -> dict:
         grant = next((g for g in core.gchat_grants(name) if g["account"] == current["account"]), {})
         if not grant.get("send"):
             raise Refused(f"Google Chat drafts on {current['account']} are no longer granted")
-        text = signed_text(name, current["text"]) if grant.get("signed") else current["text"]
-        posted = gchat.send(acct, current["space"], text, request_id=f"shaft-{current['id']}")
-        current.update(state="sent", sent=datetime.now().isoformat(timespec="seconds"), how=how,
+        text = current["text"] if text is None else text
+        tried = current.setdefault("tried", [])
+        if text not in tried:
+            tried.append(text)
+        _save(name, drafts)   # the post may reach Google even when its answer never reaches us
+        signed = bool(grant.get("signed"))
+        posted = gchat.send(acct, current["space"], signed_text(name, text) if signed else text,
+                            request_id=f"shaft-{current['id']}")
+        # A retry returns the first message posted, which may have had different text or signing.
+        if isinstance(posted.get("text"), str):
+            # As written first, then by its words only: Chat may drop markup. Edits of an emoji or a comma still tell apart.
+            versions = [(c, s) for c in [text, *tried] for s in (signed, not signed)]
+            for bare in (str.strip, lambda t: re.sub(r"\W", "", t)):
+                if found := next(((c, s) for c, s in versions
+                                  if bare(signed_text(name, c) if s else c) == bare(posted["text"])), None):
+                    text, signed = found
+                    break
+        if text != current["text"]:
+            current.update(original=current["text"], text=text)
+        current.update(state="sent", sent=datetime.now().isoformat(timespec="seconds"), how=how, signed=signed,
                        message=str(posted.get("name") or ""))
         _save(name, drafts)
         return current

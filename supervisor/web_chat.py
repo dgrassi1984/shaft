@@ -591,6 +591,7 @@ def inputs(name: str, cid: str | None) -> tuple:
     return (messages.revision(), file_stamp(_dir()), file_stamp(web), file_stamp(web / "cards" / f"{record}.json"),
             file_stamp(web / "thread-pins" / f"{name}.json"), file_stamp(SUP_DIR / "event-threads"),
             file_stamp(feedback.FILE), file_stamp(reactions._file()), file_stamp(SUP_DIR / "question-answers.json"),
+            file_stamp(SUP_DIR / "drafts" / f"{name}.json"), file_stamp(SUP_DIR / "tools" / f"{name}.json"),
             tuple((key, relay.id, relay.ended) for key, relay in list(_relays.items())))
 
 
@@ -725,14 +726,22 @@ def message_item(name: str, m: dict, ratings: dict, pending: set[str] = frozense
                 "edited": m.get("edited") or None,
                 "comments": [{"id": c["id"], "doc": c["doc"]} for c in m.get("comments") or []],
                 "reactions": reactions.listed(held)}
-    from . import questions
+    from . import core, outbox, questions
     answer = questions.answers().get(m["file"], {}).get("answer")
+    opened = m.get("kind") == "question" and not m.get("read") and answer is None
+    draft = None
+    if opened and m.get("choices"):
+        found = outbox.of_card(name, m["file"])
+        if found and found["app"] == "gchat" and found["state"] == "pending":
+            signed = any(g["account"] == found["account"] and g.get("signed") for g in core.gchat_grants(name))
+            draft = {"app": "gchat", "label": found["label"], "text": found["text"],
+                     "signature": outbox.signed_text(name, "").strip() if signed else None, "max": outbox.TEXT_MAX}
     re_chat = load(m["re"]) if m.get("re") else None
     return {"key": f"s{f}", "type": "sent", "file": m["file"], "ts": m["ts"],
             "kind": "question" if m.get("kind") == "question" else "message", "read": bool(m.get("read")),
             "text": messages.text_without_attachments(m), "attachments": atts,
-            "choices": m.get("choices"), "answer": answer,
-            "open": m.get("kind") == "question" and not m.get("read") and answer is None,
+            "choices": m.get("choices"), "answer": answer, "draft": draft,
+            "open": opened,
             # an answer from a cycle to work queued in this thread; in From, the ended thread it was for
             "from_cycle": bool(m.get("thread")) and not m.get("talk"),
             "re": {"cid": re_chat["id"], "title": title(re_chat)} if re_chat and re_chat.get("instance") == name else None,

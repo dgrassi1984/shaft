@@ -266,11 +266,21 @@
         if (cur) {
           if (cur.dataset.cardId) node.hidden = cur.hidden;
           if (cur.dataset.cardChat) node._cardChipScroll = cur.scrollLeft;
-          // Keep the live answer form, including picks, Other, and the id used for a retry.
+          // Keep the live answer form, including picks, Other, the draft edit and the id used for a retry.
           const answer = cur.querySelector("form[data-answer]");
           const nextAnswer = node.querySelector("form[data-answer]");
           if (answer && nextAnswer) {
             const focused = answer.contains(document.activeElement) ? document.activeElement : null;
+            // The draft can arrive just after its card, and its signature can change with the grant.
+            const draft = answer.querySelector(".question-draft");
+            const nextDraft = nextAnswer.querySelector(".question-draft");
+            if (draft && nextDraft) {
+              draft.querySelector(".draft-signature").replaceWith(nextDraft.querySelector(".draft-signature"));
+            } else if (nextDraft) {
+              answer.querySelector("fieldset").before(nextDraft);
+            } else if (draft) {
+              draft.remove();
+            }
             nextAnswer.replaceWith(answer);
             node._answerFocus = focused;
           }
