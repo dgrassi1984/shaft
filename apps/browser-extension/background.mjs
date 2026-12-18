@@ -1,4 +1,4 @@
-import { googleExport, isHTML, textLimit, truncate } from "./core.mjs";
+import { codeVersion, googleExport, guardRules, isHTML, textLimit, truncate } from "./core.mjs";
 
 const allURLs = { origins: ["<all_urls>"] };
 const allowedURL = /^(https?|file):/i;
@@ -7,6 +7,9 @@ const downloadTimeout = 25_000;
 const loadTimeout = 25_000;
 // Background tabs SHAFT opened and the operator has not used yet: beyond this many, the oldest is closed.
 const openedLimit = 10;
+// How often the running code is compared with the one the SHAFT app last installed.
+const refreshEvery = 60_000;
+let answering = 0;
 let port;
 let reconnectDelay = 250;
 
@@ -20,6 +23,25 @@ chrome.runtime.onStartup.addListener(connect);
 chrome.tabs.onActivated.addListener(({ tabId }) => void forget(tabId));
 chrome.tabs.onRemoved.addListener(tabId => void forget(tabId));
 connect();
+void refresh();
+setInterval(() => void refresh(), refreshEvery);
+
+// The SHAFT app updates these files in place, and the browser keeps running the old worker, even after a restart.
+// The files are read from disk each time: when they are another version, the extension reloads itself, once for each
+// version, so a reload that does not help is not repeated for ever.
+async function refresh() {
+  const disk = await fetch(chrome.runtime.getURL("manifest.json"), { cache: "no-store" })
+    .then(response => response.json()).then(manifest => manifest.version, () => null);
+  if (!disk) return;
+  const { reloadedFor } = await chrome.storage.local.get("reloadedFor");
+  if (disk === codeVersion) {
+    if (reloadedFor) await chrome.storage.local.remove("reloadedFor");
+    return;
+  }
+  if (reloadedFor === disk || answering) return;
+  await chrome.storage.local.set({ reloadedFor: disk });
+  chrome.runtime.reload();
+}
 
 function connect() {
   if (port) return;
@@ -53,7 +75,7 @@ async function sendHello() {
   const browser = /Vivaldi\//.test(userAgent) ? "Vivaldi" :
     /Edg\//.test(userAgent) ? "Edge" : navigator.brave ? "Brave" :
     /Chromium\//.test(userAgent) ? "Chromium" : "Chrome";
-  native.postMessage({ hello: 1, browser, version: chrome.runtime.getManifest().version, all_sites: allSites });
+  native.postMessage({ hello: 1, browser, version: codeVersion, all_sites: allSites });
 }
 
 class TabError extends Error {
@@ -74,6 +96,7 @@ async function checkAccess() {
 
 async function answer(native, { id, op, args }) {
   let response;
+  answering += 1;
   try {
     await checkAccess();
     let result;
@@ -91,6 +114,8 @@ async function answer(native, { id, op, args }) {
     response = error instanceof TabError
       ? { id, ok: false, error: error.code, message: error.message }
       : { id, ok: false, error: "failed", message: "The browser could not complete the request." };
+  } finally {
+    answering -= 1;
   }
   if (port === native) native.postMessage(response);
 }
@@ -142,11 +167,21 @@ async function closeIfUnused(id) {
   return true;
 }
 
-// Local, private and tailnet addresses, by spelling. The supervisor also checks what names resolve to.
-const localHosts = "(?:localhost|[^/?#:]*\\.(?:local|localhost|internal|lan|home|home\\.arpa|intranet|corp|ts\\.net)|" +
-  "127\\.\\d+\\.\\d+\\.\\d+|10\\.\\d+\\.\\d+\\.\\d+|192\\.168\\.\\d+\\.\\d+|172\\.(?:1[6-9]|2\\d|3[01])\\.\\d+\\.\\d+|" +
-  "169\\.254\\.\\d+\\.\\d+|100\\.(?:6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\.\\d+\\.\\d+|0\\.\\d+\\.\\d+\\.\\d+|\\[[^\\]]*\\]|\\d+)";
-const localPattern = `^https?://(?:[^/?#@]*@)?${localHosts}\\.?(?::\\d+)?(?:[/?#]|$)`;
+// Adds a tab to the guard rules or takes one out. Changes run one after another, each from the rules in force.
+let guardQueue = Promise.resolve();
+function changeGuard(change) {
+  const next = guardQueue.then(async () => {
+    const rules = await chrome.declarativeNetRequest.getSessionRules();
+    const before = rules[0]?.condition.tabIds ?? [];
+    const after = change(before);
+    if (after === before) return;
+    await chrome.declarativeNetRequest.updateSessionRules({
+      removeRuleIds: rules.map(rule => rule.id), addRules: guardRules(after),
+    });
+  });
+  guardQueue = next.catch(() => {});
+  return next;
+}
 
 // Opens a page in a new background tab of a window that is already open. It never creates or focuses a window and
 // never selects the tab, so the browser stays behind whatever the operator is using. Before the page loads, the tab
@@ -176,11 +211,7 @@ async function openPage(url) {
   });
   for (const old of evicted) await closeIfUnused(old).catch(() => {});
   try {
-    await chrome.declarativeNetRequest.updateSessionRules({ addRules: [{
-      id: created.id, priority: 1, action: { type: "block" },
-      condition: { tabIds: [created.id], regexFilter: localPattern, isUrlFilterCaseSensitive: false,
-        resourceTypes: ["main_frame", "sub_frame"] },
-    }] });
+    await changeGuard(tabs => [...tabs, created.id]);
   } catch {
     await closeIfUnused(created.id).catch(() => {});
     throw new TabError("failed", "The browser could not guard the new tab.");
@@ -195,7 +226,7 @@ async function openPage(url) {
 }
 
 chrome.tabs.onRemoved.addListener(tabId =>
-  void chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [tabId] }).catch(() => {}));
+  void changeGuard(tabs => tabs.includes(tabId) ? tabs.filter(id => id !== tabId) : tabs).catch(() => {}));
 
 function ready(tab) {
   return tab.status === "complete" && Boolean(tab.url) && tab.url !== "about:blank" && !tab.pendingUrl;

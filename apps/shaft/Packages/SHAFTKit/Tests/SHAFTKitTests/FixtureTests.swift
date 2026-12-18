@@ -283,10 +283,10 @@ struct FixtureTests {
 
     @Test func linkedBrowserStatusUsesTheBrowserEndpoint() async throws {
         let server = StubServer { _ in
-            .json(200, #"{"browsers":[{"browser":"Vivaldi","version":"0.1.0","all_sites":true,"seen":1800000000}]}"#)
+            .json(200, #"{"browsers":[{"browser":"Vivaldi","version":"0.1.0","all_sites":true,"seen":1800000000,"outdated":true}]}"#)
         }
         let browsers = try await server.client.linkedBrowsers()
-        #expect(browsers == [.init(browser: "Vivaldi", version: "0.1.0", allSites: true, seen: 1_800_000_000)])
+        #expect(browsers == [.init(browser: "Vivaldi", version: "0.1.0", allSites: true, seen: 1_800_000_000, outdated: true)])
         #expect(server.requests.map(\.method) == ["GET"])
         #expect(server.requests.map(\.path) == ["/app/v1/browser"])
     }

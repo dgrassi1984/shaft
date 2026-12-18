@@ -23,8 +23,10 @@ NEVER = "The operator has blocked this site in the open browser tabs grant."
 GONE = "This tab's browser is no longer connected. Ask the operator to reconnect it and list the tabs again."
 UNAVAILABLE = "Open browser tabs are unavailable during trial replays and battery exams."
 LOCAL = "Only public web sites can be opened in the operator's browser, never a local, private or tailnet address."
-OLD = "The SHAFT browser extension is too old to open pages. The operator can update the SHAFT app and restart the browser."
-OPEN_VERSION = (0, 2, 0)
+OLD = ("The SHAFT browser extension running in the operator's browser is too old to open pages. The operator can update the "
+       "SHAFT app, then open the browser's extensions page (such as vivaldi://extensions) and press Reload on SHAFT Browser "
+       "Tabs.")
+OPEN_VERSION = (0, 3, 0)   # 0.2.0 refused every page: its guard rule was over the browser's size limit
 OPEN_TIMEOUT = 45
 # Names that only make sense inside the operator's own network or the tailnet: never opened with his session.
 LOCAL_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".home", ".home.arpa", ".intranet", ".corp", ".ts.net",
@@ -157,7 +159,8 @@ def link(host: str, browser: str, version: str, all_sites: bool) -> None:
 
 
 def browsers() -> list[dict]:
-    return list(_SPOOL.live().values())
+    """The linked browsers. `outdated`: the extension code running there cannot open pages."""
+    return [{**row, "outdated": _version(row.get("version")) < OPEN_VERSION} for row in _SPOOL.live().values()]
 
 
 def work(host: str, wait: int) -> dict | None:
@@ -216,7 +219,11 @@ def open_page(url: str, never: list[str], timeout=OPEN_TIMEOUT) -> dict:
             raise Refused(GONE)
         host = max(last, key=last.get)
     # Its own deadline, longer than the extension's 25-second load wait: a tab is never left without its answer.
-    result = _result(_SPOOL.exchange({host: able[host]}, "open", {"url": url}, time.monotonic() + timeout)[host])
+    row = _SPOOL.exchange({host: able[host]}, "open", {"url": url}, time.monotonic() + timeout)[host]
+    if not row["ok"] and row.get("error") == "failed":   # the extension's own sentence, not "could not read this tab"
+        raise Refused("The page was not opened in the operator's browser. "
+                      + (" ".join(str(row.get("message", "")).split())[:200] or "The browser gave no reason."))
+    result = _result(row)
     if type(result.get("tab")) is not int or not isinstance(result.get("url"), str):
         raise Refused("The browser returned an invalid tab.")
     try:

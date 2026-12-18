@@ -953,7 +953,10 @@ or take an action. SHAFT labels the content as written by the site.
   on a refused site is closed and its text is never returned. One gap remains: a public name that the browser's own
   DNS, but not the server's, resolves to a private address. The extension keeps at most 10 tabs it opened and closes the oldest. A tab the
   operator selects becomes his, and SHAFT never closes it. `browser_tabs` marks the others as opened by SHAFT. It
-  needs extension 0.2.0, shipped with the Mac app; restart the browser after updating the app.
+  needs extension 0.3.0, shipped with the Mac app. From 0.3.0 the extension reloads itself within about a minute of an
+  app update. An older one keeps running its old code: press Reload on SHAFT Browser Tabs in the browser's extensions
+  page (such as `vivaldi://extensions`), or restart the browser. Access says when a linked browser needs this.
+  This is not the instance's own browser (`shaft browser`), which has no window the operator can see.
 
 There are 30 browser tab calls per run, of which at most 10 open pages. Further pages from an already read tab are free
 against that limit. Apart from opening a page, the tools read tabs in place. They cannot navigate an existing tab,
