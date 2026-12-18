@@ -334,8 +334,10 @@ class SetConfigTest(unittest.TestCase):
         self.assertTrue(self.broker.call("set_config", {"key": "NEW_KEY", "value": "a b"})["ok"])
         self.assertEqual((self.root / "config.env").read_text(),
                          '# my model\nLLM_MODEL="claude-haiku-5-5"  # wisp\nX=1\nX="3"\n\nNEW_KEY="a b"\n')
-        self.assertEqual(self.broker.config_writes, [{"key": "X", "old": "X=2", "new": 'X="3"'},
-                                                     {"key": "NEW_KEY", "old": None, "new": 'NEW_KEY="a b"'}])
+        self.assertEqual([{k: v for k, v in w.items() if k != "sequence"} for w in self.broker.config_writes],
+                         [{"key": "X", "old": "X=2", "new": 'X="3"'},
+                          {"key": "NEW_KEY", "old": None, "new": 'NEW_KEY="a b"'}])
+        self.assertLess(self.broker.config_writes[0]["sequence"], self.broker.config_writes[1]["sequence"])
         from supervisor.core import instance_config
         with mock.patch("supervisor.core.instance_root", return_value=self.root):
             self.assertEqual(instance_config("wisp"), {"LLM_MODEL": "claude-haiku-5-5", "X": "3", "NEW_KEY": "a b"})
@@ -346,6 +348,18 @@ class SetConfigTest(unittest.TestCase):
             self.assertTrue(self.broker.call("set_config", {"key": key, "value": "1"})["ok"])
         self.assertEqual(gate.revert_config(self.root, self.broker.config_writes), ["A", "B"])
         self.assertEqual((self.root / "config.env").read_bytes(), before)
+
+    def test_undo_uses_write_order_across_brokers_even_if_settled_in_reverse(self):
+        from supervisor.broker import Broker
+        other = Broker(self.broker.name, self.project, {}, self.project / "other.log")
+        before = (self.root / "config.env").read_text()
+        self.assertTrue(self.broker.call("set_config", {"key": "X", "value": "3"})["ok"])
+        self.assertTrue(other.call("set_config", {"key": "X", "value": "4"})["ok"])
+        writes = other.config_writes + self.broker.config_writes
+        text = (self.root / "config.env").read_text()
+        self.assertEqual(gate.config_without(text, writes), (before, ["X"]))
+        legacy = [{k: v for k, v in w.items() if k != "sequence"} for w in reversed(writes)]
+        self.assertEqual(gate.config_without(text, legacy), (before, ["X"]))
 
     def test_removal_cleans_a_separator_only_above_the_last_line_20261110(self):
         from supervisor.core import config_with

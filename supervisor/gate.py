@@ -272,10 +272,11 @@ def unrestored(instance_root: Path, approved: dict, paths: list[str]) -> list[st
 
 def config_without(text: str, writes: list[dict]) -> tuple[str, list[str]]:
     """config.env text with the instance's set_config writes undone, newest first, and the keys put back.
-    A line changed again after the instance set it (the operator's later edit) is left as it is."""
+    A line changed again after the instance set it (the operator's later edit) is left as it is.
+    Replies can settle out of write order. Older records without a sequence retain their relative order."""
     from .core import config_line, config_with
     back = set()
-    for w in reversed(writes):
+    for w in reversed(sorted(writes, key=lambda w: w.get("sequence", 0))):
         if config_line(text, w["key"]) == w["new"]:
             text = config_with(text, w["key"], w["old"])
             back.add(w["key"])
