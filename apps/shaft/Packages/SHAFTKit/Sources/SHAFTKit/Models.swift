@@ -875,6 +875,14 @@ public struct RetriedItem: Codable, Sendable, Equatable {
     public var ts: Date
 }
 
+public struct MessageDraft: Codable, Sendable, Equatable {
+    public var app: String
+    public var label: String
+    public var text: String
+    public var signature: String?
+    public var max: Int
+}
+
 /// A message or question the instance sent the operator (key `s<file>`).
 public struct SentItem: Codable, Sendable, Equatable {
     public var key: String
@@ -892,12 +900,13 @@ public struct SentItem: Codable, Sendable, Equatable {
     public var rating: Rating?
 
     public var choices: Choices?
+    public var draft: MessageDraft?
     public var answer: ChoiceAnswer?
     public var open: Bool
     public var reactions: [Reaction]
 
     private enum CodingKeys: String, CodingKey {
-        case key, file, ts, kind, fromCycle, re, read, text, attachments, rating, choices, answer, open, reactions
+        case key, file, ts, kind, fromCycle, re, read, text, attachments, rating, choices, draft, answer, open, reactions
     }
 
     /// Older servers omit thread links and structured questions. Missing `open` means false.
@@ -914,6 +923,7 @@ public struct SentItem: Codable, Sendable, Equatable {
         attachments = try container.decode([Attachment].self, forKey: .attachments)
         rating = try container.decodeIfPresent(Rating.self, forKey: .rating)
         choices = try container.decodeIfPresent(Choices.self, forKey: .choices)
+        draft = try container.decodeIfPresent(MessageDraft.self, forKey: .draft)
         answer = try container.decodeIfPresent(ChoiceAnswer.self, forKey: .answer)
         open = try container.decodeIfPresent(Bool.self, forKey: .open) ?? false
         reactions = try container.decodeIfPresent([Reaction].self, forKey: .reactions) ?? []

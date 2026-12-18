@@ -329,6 +329,9 @@ targets:
       - path: macOS/UpdateFeed.swift
       - path: macOS/Messages/MessagesReader.swift
       - path: macOS/Browser
+      - path: macOS/Cowork/CoworkHotKeys.swift
+      - path: macOS/Cowork/CoworkSession.swift
+      - path: Shared/Voice/VoiceSetup.swift
       - path: macOS/Meetings/MeetingMicrophones.swift
       - path: macOS/Meetings/MeetingCapture.swift
       - path: macOS/Setup/SetupGate.swift
@@ -504,6 +507,7 @@ targets:
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Meetings/MeetingSidecar.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Watch/WatchMeetingPending.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Watch/WatchProtocol.swift
+      - path: Packages/SHAFTKit/Sources/SHAFTKit/Watch/WatchTurnRecovery.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Voice/VoiceSpeed.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Mailbox/MailboxItem.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Mailbox/MailboxCrypto.swift

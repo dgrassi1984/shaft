@@ -266,11 +266,21 @@
         if (cur) {
           if (cur.dataset.cardId) node.hidden = cur.hidden;
           if (cur.dataset.cardChat) node._cardChipScroll = cur.scrollLeft;
-          // Keep the live answer form, including picks, Other, and the id used for a retry.
+          // Keep the live answer form, including picks, Other, the draft edit and the id used for a retry.
           const answer = cur.querySelector("form[data-answer]");
           const nextAnswer = node.querySelector("form[data-answer]");
           if (answer && nextAnswer) {
             const focused = answer.contains(document.activeElement) ? document.activeElement : null;
+            // The draft can arrive just after its card, and its signature can change with the grant.
+            const draft = answer.querySelector(".question-draft");
+            const nextDraft = nextAnswer.querySelector(".question-draft");
+            if (draft && nextDraft) {
+              draft.querySelector(".draft-signature").replaceWith(nextDraft.querySelector(".draft-signature"));
+            } else if (nextDraft) {
+              answer.querySelector("fieldset").before(nextDraft);
+            } else if (draft) {
+              draft.remove();
+            }
             nextAnswer.replaceWith(answer);
             node._answerFocus = focused;
           }
@@ -793,6 +803,12 @@
     form.dataset.busy = "1";
     const typed = exactDoc ?? (box ? box.value : null); // what this send carries
     const mid = chatSend(form) || form.dataset.answer ? form.querySelector("input[name=mid]") : null;
+    const draftText = form.querySelector(".question-draft textarea");
+    if (draftText && mid) {
+      // The same for a Chat draft edited after such a send: a new id, so the server says what was really sent.
+      if (form._draftText !== draftText.value) mid.value = "";
+      form._draftText = draftText.value;
+    }
     if (cycleQuote && mid) {
       // Edited words are a new message: under the id of a send whose answer was lost, the server keeps the old ones.
       if (form._cycleText !== typed.trim()) mid.value = "";

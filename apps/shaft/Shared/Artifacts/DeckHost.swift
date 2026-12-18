@@ -250,7 +250,7 @@ final class DeckHost {
         }
     }
 
-    /// Download PDF: what Print… would print, as a PDF file `saver` saves where the operator picks.
+    /// What Print… would print, as a PDF file `saver` saves where the operator picks.
     private(set) var makingPDF = false
 
     func downloadPDF(_ saver: DocumentSaver) {
@@ -356,19 +356,6 @@ struct ArtifactPrintButton: View {
             Label { Text("Print…", tableName: "Deck") } icon: { Image(systemName: "printer") }
         }
         .disabled(!loaded || !deck.canPrint)
-    }
-}
-
-struct ArtifactPDFButton: View {
-    let deck: DeckHost
-    let loaded: Bool
-    let saver: DocumentSaver
-
-    var body: some View {
-        Button { deck.downloadPDF(saver) } label: {
-            Label { Text("Download PDF…", tableName: "Deck") } icon: { Image(systemName: "arrow.down.doc") }
-        }
-        .disabled(!loaded || !deck.canPrint || deck.makingPDF)
     }
 }
 

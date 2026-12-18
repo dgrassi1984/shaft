@@ -30,6 +30,7 @@ final class WatchModel: NSObject {
     private(set) var listProblem: String?
     private(set) var loadingList = false
     private(set) var phase: [String: Phase] = [:]
+    private(set) var checkProblem: [String: String] = [:]
     private(set) var mailboxStatus: String?
     private var mailboxKey = WatchMailboxKeychain.read()
     private let mailbox = CloudMailbox()
@@ -50,7 +51,182 @@ final class WatchModel: NSObject {
     let meetings = WatchMeetings()
 
     /// The last message sent to each instance, kept for Retry: the same `mid`, so a retry never sends twice.
-    private var lastSent: [String: (text: String, mid: String)] = [:]
+    private var lastSent: [String: (text: String, mid: String, sent: Date)] = [:]
+    private var waiting: [String: WatchWaitingTurn] = [:]
+    private var checks: [String: WatchTurnRecovery] = [:]
+    private var delivered = UserDefaults.standard.stringArray(forKey: "watchDeliveredMids") ?? []
+    private var checkLoop: Task<Void, Never>?
+    private var foreground = false
+    private var sceneActive = false
+    private var openTalk: String?
+    private var deferredSpeech: [String: (reply: WatchReplyPayload, sent: Date)] = [:]
+    private static let waitingKey = "watchWaitingTurns"
+    private static let deferredSpeechKey = "watchDeferredSpeech"
+
+    override init() {
+        super.init()
+        if let data = UserDefaults.standard.data(forKey: Self.waitingKey),
+           let saved = try? JSONDecoder().decode([String: WatchWaitingTurn].self, from: data) {
+            for turn in saved.values where turn.isCurrent(at: Date()) {
+                waiting[turn.instance] = turn
+                lastSent[turn.instance] = (turn.text, turn.mid, turn.sent)
+                phase[turn.instance] = turn.said.map(Phase.waiting) ?? .sending(turn.text)
+            }
+        }
+        saveWaiting()
+        // A background delivery may finish the watch's background task before the screen becomes active.
+        if let saved = UserDefaults.standard.dictionary(forKey: Self.deferredSpeechKey) {
+            for (instance, raw) in saved {
+                guard waiting[instance] == nil, let value = raw as? [String: Any],
+                      let sent = value["sent"] as? Date, WatchTurnRecovery.canSpeak(sent: sent, now: Date()),
+                      let dictionary = value["reply"] as? [String: Any], let reply = WatchReplyPayload(dictionary)
+                else { continue }
+                deferredSpeech[instance] = (reply, sent)
+                phase[instance] = .reply(reply)
+            }
+        }
+        saveDeferredSpeech()
+    }
+
+    private func saveDeferredSpeech() {
+        let saved = deferredSpeech.mapValues { ["reply": $0.reply.dictionary, "sent": $0.sent] as [String: Any] }
+        UserDefaults.standard.set(saved, forKey: Self.deferredSpeechKey)
+    }
+
+    private func saveWaiting() {
+        UserDefaults.standard.set(try? JSONEncoder().encode(waiting), forKey: Self.waitingKey)
+    }
+
+    private func clearWaiting(_ instance: String) {
+        if let turn = waiting.removeValue(forKey: instance) {
+            for entry in pending.values where entry.target == .latestTurn(instance: instance, mid: turn.mid) {
+                forgetPending(entry.id)
+            }
+            saveWaiting()
+            updateMailboxStatus()
+        }
+        checks[instance] = nil
+        checkProblem[instance] = nil
+    }
+
+    func talkScene(active: Bool, foreground: Bool) {
+        let becameActive = active && !sceneActive
+        let becameForeground = foreground && !self.foreground
+        sceneActive = active
+        self.foreground = foreground
+        if !foreground {
+            checkLoop?.cancel()
+            checkLoop = nil
+            return                                  // a reply being read goes on (the audio background mode)
+        }
+        if becameActive || becameForeground { checkWaiting(immediately: true) }
+        if let openTalk { speakDeferred(openTalk) }
+        startChecks()
+    }
+
+    func talkOpened(_ instance: String) {
+        openTalk = instance
+        loadLatest(instance)
+        speakDeferred(instance)
+    }
+
+    func talkClosed(_ instance: String) {
+        if openTalk == instance { openTalk = nil }
+        speaker.stop()
+    }
+
+    func speakDeferred(_ instance: String) {
+        guard foreground, openTalk == instance, !meetings.recordingAudio,
+              let deferred = deferredSpeech.removeValue(forKey: instance) else { return }
+        saveDeferredSpeech()
+        guard WatchTurnRecovery.canSpeak(sent: deferred.sent, now: Date()) else { return }
+        speaker.speak(deferred.reply)
+    }
+
+    private func startChecks() {
+        guard foreground, checkLoop == nil, !waiting.isEmpty else { return }
+        checkLoop = Task {
+            defer { if !Task.isCancelled { checkLoop = nil } }
+            while !Task.isCancelled, !waiting.isEmpty {
+                checkWaiting()
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            }
+        }
+    }
+
+    private func checkWaiting(immediately: Bool = false) {
+        for instance in waiting.keys { checkTurn(instance, immediately: immediately) }
+    }
+
+    private func checkTurn(_ instance: String, immediately: Bool = false) {
+        guard foreground, let turn = waiting[instance] else { return }
+        let now = Date()
+        guard turn.isCurrent(at: now) else {
+            clearWaiting(instance)
+            phase[instance] = .idle
+            return
+        }
+        guard turn.isDue(at: now) else { return }
+        var recovery = checks[instance] ?? WatchTurnRecovery()
+        let expired = recovery.expire(at: now)
+        if expired { checkProblem[instance] = "Your iPhone didn't answer. Checking again…" }
+        checks[instance] = recovery
+        let session = WCSession.default
+        let request = WatchRequest.latestTurn(instance: instance, mid: turn.mid, chat: turn.chat)
+        guard session.activationState == .activated, session.isReachable else {
+            // With the mailbox set up the reply comes through iCloud, and `mailboxStatus` says so.
+            checkProblem[instance] = mailboxKey == nil
+                ? "Your iPhone is out of reach. The reply will show when it is back." : nil
+            if let key = mailboxKey, !pending.values.contains(where: {
+                $0.target == .latestTurn(instance: instance, mid: turn.mid)
+                    || $0.target == .send(instance: instance, mid: turn.mid)
+            }), let id = recovery.begin(sent: turn.sent, now: now, immediately: immediately || expired) {
+                // A mailbox request can take minutes. Its saved entry prevents duplicate uploads.
+                _ = recovery.finish(id)
+                checks[instance] = recovery
+                askMailbox(request, key: key) { [weak self] answer in
+                    self?.checked(answer, instance: instance, mid: turn.mid)
+                }
+            } else if immediately {
+                startMailboxPoll()
+            }
+            return
+        }
+        guard let id = recovery.begin(sent: turn.sent, now: now, immediately: immediately || expired) else { return }
+        checks[instance] = recovery
+        askPhone(request) { [weak self] answer in
+            guard let self, self.waiting[instance]?.mid == turn.mid,
+                  self.checks[instance]?.finish(id) == true else { return }
+            self.checked(answer, instance: instance, mid: turn.mid)
+        }
+    }
+
+    private func checked(_ answer: WatchAnswer, instance: String, mid: String) {
+        guard let turn = waiting[instance], turn.mid == mid else { return }
+        if let reply = answer.reply, reply.instance == instance, reply.mid == mid {
+            received(reply)
+            return
+        }
+        checkProblem[instance] = answer.error
+        if answer.running, turn.said == nil {
+            // The message arrived; only its confirmation was lost.
+            accepted(WatchWaitingTurn(instance: instance, mid: mid, chat: turn.chat, text: turn.text, sent: turn.sent,
+                                      said: "Sent."))
+        }
+        let sendPending = pending.values.contains { $0.target == .send(instance: instance, mid: mid) }
+        if checks[instance, default: WatchTurnRecovery()].missing(answer), turn.canEnd(at: Date()), !sendPending {
+            clearWaiting(instance)
+            phase[instance] = turn.said == nil
+                ? .failed("Your iPhone didn't confirm the message was sent.", retry: true)
+                : .failed("\(instance) wrote no reply.", retry: false)
+        }
+    }
+
+    private func accepted(_ turn: WatchWaitingTurn) {
+        waiting[turn.instance] = turn
+        saveWaiting()
+        phase[turn.instance] = .waiting(turn.said ?? "Sent.")
+    }
 
     func activate() {
         meetings.scan()
@@ -132,39 +308,38 @@ final class WatchModel: NSObject {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         let mid = "watch-" + UUID().uuidString.lowercased()
-        lastSent[instance] = (text, mid)
+        lastSent[instance] = (text, mid, Date())
         transmit(text, mid: mid, to: instance)
     }
 
     func retry(_ instance: String) {
         guard let last = lastSent[instance] else { return }
+        lastSent[instance] = (last.text, last.mid, Date())
         transmit(last.text, mid: last.mid, to: instance)
     }
 
-    /// The reply still running, or the last message the instance wrote: when the screen opens with nothing to show,
-    /// or still waiting for a reply the iPhone may never have been able to push (it ran out of background time, the
-    /// watch app was not running).
+    /// On opening an idle screen, show the latest reply. Waiting turns have their own checks.
     func loadLatest(_ instance: String) {
-        let before = phase(of: instance)
-        switch before {
-        case .idle, .waiting: break
-        default: return
+        if phase(of: instance).isWaiting {
+            checkTurn(instance, immediately: true)
+            return
         }
+        guard phase(of: instance) == .idle else { return }
         if !WCSession.default.isReachable, pending.values.contains(where: {
             if case .send(let target, _) = $0.target { return target == instance }
             return false
         }) { return }
-        let mid = before.isWaiting ? lastSent[instance]?.mid : nil
-        let request = mid.map { WatchRequest.latestTurn(instance: instance, mid: $0) } ?? .latest(instance: instance)
-        ask(request) { [weak self] answer in
-            guard let self, self.phase(of: instance) == before, let reply = answer.reply,
-                  mid == nil || reply.mid == mid else { return }
+        ask(.latest(instance: instance)) { [weak self] answer in
+            guard let self, self.phase(of: instance) == .idle, let reply = answer.reply else { return }
             self.phase[instance] = .reply(reply)
         }
     }
 
     private func transmit(_ text: String, mid: String, to instance: String) {
         speaker.stop()
+        clearWaiting(instance)
+        deferredSpeech[instance] = nil
+        saveDeferredSpeech()
         for entry in pending.values {
             if case .send(let target, let previousMid) = entry.target, target == instance, previousMid != mid {
                 forgetPending(entry.id)
@@ -172,31 +347,46 @@ final class WatchModel: NSObject {
         }
         updateMailboxStatus()
         phase[instance] = .sending(text)
+        let sent = lastSent[instance]?.sent ?? Date()
+        waiting[instance] = WatchWaitingTurn(instance: instance, mid: mid, chat: nil, text: text, sent: sent)
+        saveWaiting()
+        startChecks()
         ask(.send(instance: instance, text: text, mid: mid)) { [weak self] answer in
-            guard let self, self.lastSent[instance]?.mid == mid else { return }
-            // The reply may have been pushed before this answer (or its error) arrived: keep it then.
-            switch self.phase(of: instance) {
-            case .sending, .failed: break
-            default: return
-            }
+            // The reply may have come before this answer (or its error): keep it then.
+            guard let self, self.lastSent[instance]?.mid == mid, !self.delivered.contains(mid) else { return }
             if let error = answer.error {
+                if self.phase(of: instance).isWaiting { return }        // a check found it was sent
+                self.clearWaiting(instance)
                 self.phase[instance] = .failed(error, retry: true)
             } else {
-                self.phase[instance] = .waiting(answer.said ?? "Sent.")
+                self.accepted(WatchWaitingTurn(instance: instance, mid: mid, chat: answer.chat, text: text, sent: sent,
+                                               said: answer.said ?? "Sent."))
+                self.checkTurn(instance, immediately: true)
+                self.startChecks()
             }
         }
     }
 
-    /// A reply the iPhone pushed: shown and spoken unless a newer turn with that instance is known. After a restart
-    /// nothing is known, and a reply queued for the watch (`transferUserInfo`) is still shown.
+    /// Both pushed and checked replies settle the same turn, once.
     private func received(_ reply: WatchReplyPayload) {
-        if let mid = reply.mid, let last = lastSent[reply.instance]?.mid, last != mid { return }   // an older turn
+        let instance = reply.instance
+        if let mid = reply.mid, let last = lastSent[instance]?.mid, last != mid { return }
+        guard WatchTurnRecovery.firstDelivery(reply.mid, seen: &delivered) else { return }
+        clearWaiting(instance)
+        UserDefaults.standard.set(delivered, forKey: "watchDeliveredMids")
         if reply.text.isEmpty, let failure = reply.failure {
-            phase[reply.instance] = .failed(failure, retry: false)
+            phase[instance] = .failed(failure, retry: false)
             return
         }
-        phase[reply.instance] = .reply(reply)
-        if !meetings.recordingAudio { speaker.speak(reply) }
+        phase[instance] = .reply(reply)
+        guard let sent = lastSent[instance]?.sent, reply.mid == lastSent[instance]?.mid,
+              WatchTurnRecovery.canSpeak(sent: sent, now: Date()) else { return }
+        if foreground, openTalk == instance, !meetings.recordingAudio {
+            speaker.speak(reply)
+        } else {
+            deferredSpeech[instance] = (reply, sent)
+            saveDeferredSpeech()
+        }
     }
 
     private func ask(_ request: WatchRequest, then: @escaping @MainActor (WatchAnswer) -> Void) {
@@ -211,9 +401,13 @@ final class WatchModel: NSObject {
             }
             return
         }
+        askPhone(request, then: then)
+    }
+
+    private func askPhone(_ request: WatchRequest, then: @escaping @MainActor (WatchAnswer) -> Void) {
         // WatchConnectivity calls both handlers on its own queue: they must not be main-actor closures (Swift 6 traps
         // when one runs off the main actor), so they are @Sendable and hop to the main actor themselves.
-        session.sendMessage(request.dictionary, replyHandler: { @Sendable reply in
+        WCSession.default.sendMessage(request.dictionary, replyHandler: { @Sendable reply in
             let answer = WatchAnswer(reply)
             Task { @MainActor in then(answer) }
         }, errorHandler: { @Sendable error in
@@ -339,7 +533,7 @@ final class WatchModel: NSObject {
         mailboxPoll = Task {
             defer { if !Task.isCancelled { mailboxPoll = nil } }
             repeat {
-                var delay: TimeInterval = 2
+                var backoff: TimeInterval = 0
                 do {
                     mailboxProblem = nil
                     try await uploadPending(mailbox, key: key)
@@ -352,12 +546,13 @@ final class WatchModel: NSObject {
                     if Task.isCancelled { return }
                     mailboxProblem = error.localizedDescription
                     mailboxSignIn.record(error)
-                    delay = max(delay, (error as? MailboxUnavailable)?.retryAfter ?? 0)
+                    backoff = (error as? MailboxUnavailable)?.retryAfter ?? 0
                 }
                 updateMailboxStatus()
                 guard mailboxSignIn.canPoll else { return }
                 if !uploads.isEmpty { continue }
                 guard let deadline = WatchMailboxPending.pollDeadline(pending.values, after: Date()) else { return }
+                let delay = max(backoff, WatchMailboxPending.pollInterval(pending.values, after: Date()))
                 do { try await Task.sleep(for: .seconds(min(delay, max(0, deadline.timeIntervalSinceNow)))) }
                 catch { return }
                 if uploads.isEmpty, WatchMailboxPending.pollDeadline(pending.values, after: Date()) == nil {
@@ -411,9 +606,7 @@ final class WatchModel: NSObject {
             case .latest(let instance):
                 if case .idle = phase(of: instance), let reply = value.reply { phase[instance] = .reply(reply) }
             case .latestTurn(let instance, let mid):
-                if lastSent[instance]?.mid == mid, phase(of: instance).isWaiting, let reply = value.reply {
-                    phase[instance] = .reply(reply)
-                }
+                checked(value, instance: instance, mid: mid)
             case .send(let instance, let mid):
                 if lastSent[instance] == nil || lastSent[instance]?.mid == mid, let error = value.error {
                     phase[instance] = .failed(error, retry: lastSent[instance] != nil)
@@ -471,6 +664,7 @@ extension WatchModel: WCSessionDelegate {
                 self.receiveMailboxKey(data)
                 self.meetings.scan()
                 self.refreshInstances()
+                self.checkWaiting(immediately: true)
             }
         }
     }
@@ -484,6 +678,7 @@ extension WatchModel: WCSessionDelegate {
         let reachable = session.isReachable
         Task { @MainActor in
             if reachable, self.instances.isEmpty { self.refreshInstances() }
+            self.checkWaiting(immediately: true)
         }
     }
 

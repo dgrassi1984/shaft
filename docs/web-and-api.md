@@ -797,12 +797,13 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   prints the current view, including its filters. A separate sandboxed frame opens the print dialog and blocks
   scripts in the snapshot.
   The live page keeps its original sandbox. Decks use their PDF export.
-  On the web, choose **Save as PDF** in the print window opened by **Download PDF**, while the native apps write the PDF directly.
-  **Download** saves the assembled artifact as an HTML file with its content security
-  policy. The Mac app's Open in New Window opens an
+  On the web, choose **Save as PDF** in the print window opened by **Download PDF**.
+  The web's **Download** saves the assembled artifact as an HTML file with its content security policy.
+  The native apps' **Download** menu offers **PDF…** to save the PDF directly and **Web Page (HTML)…** to save the
+  assembled page as `<slug>.html`, its policy first. The Mac app's Open in New Window opens an
   ordinary window per artifact, which enters and leaves full screen from its toolbar button, the green button or
   ⌃⌘F and stays open when it leaves it. The iPhone/iPad app's Pop Out opens a sheet over the app, whose Full Screen
-  opens a full-screen cover. Both have **Download**, which saves the page shown as `<slug>.html`, its policy first.
+  opens a full-screen cover.
   **Open in Browser** (the panel's ⋯ menu on every app, the Mac window's toolbar, the pop out's ⋯ menu) opens the
   same artifact in this web UI's Artifacts tab, `/i/<name>/artifacts?a=<slug>` at the paired address, in the default
   browser, which must itself be paired; a Mac paired at its own loopback (`SHAFT_WEB_LOCAL`) has no web page to open,

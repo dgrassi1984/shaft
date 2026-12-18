@@ -13,6 +13,24 @@ struct CoworkShortcutTests {
         #expect(CoworkShortcutSet.defaults.isDefault)
     }
 
+    @Test func cancelChordsFollowTalkModifiersWithoutConflicting() {
+        let bare = CoworkShortcut(keyCode: CoworkShortcut.escapeKeyCode, modifiers: 0)
+        let option = CoworkShortcut(keyCode: CoworkShortcut.escapeKeyCode, modifiers: CoworkShortcut.option)
+        #expect(CoworkShortcutSet.defaults.cancelChords == [bare, option])
+
+        var set = CoworkShortcutSet.defaults
+        for action in CoworkShortcutAction.allCases {
+            var conflicting = set
+            #expect(conflicting.set(option, for: action) == nil)
+            #expect(conflicting.cancelChords == [bare])
+        }
+        set.hold = CoworkShortcut(keyCode: 0x7A, modifiers: 0)
+        #expect(set.cancelChords == [bare])
+        set.hold = CoworkShortcut(keyCode: 0x7A, modifiers: CoworkShortcut.command | CoworkShortcut.shift)
+        #expect(set.cancelChords == [bare, CoworkShortcut(keyCode: CoworkShortcut.escapeKeyCode,
+                                                        modifiers: CoworkShortcut.command | CoworkShortcut.shift)])
+    }
+
     @Test func displayStringUsesCanonicalModifierOrderAndKeyTable() {
         let allMods = CoworkShortcut.command | CoworkShortcut.shift | CoworkShortcut.option | CoworkShortcut.control
         #expect(CoworkShortcut(keyCode: 0x00, modifiers: allMods).displayString == "⌃⌥⇧⌘A")

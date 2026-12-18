@@ -2178,7 +2178,10 @@ def _question_card(name: str, cid: str, it: dict) -> Html:
     if (answer := it.get("answer")) is not None:
         labels = "; ".join(choices["options"][i]["label"] for i in answer["picked"])
         other = ("; " if labels else "") + f"Other: {answer['other']}" if answer.get("other") else ""
-        return h('<p class="question-answer">You answered: {labels}{other}</p>', labels=labels, other=other)
+        edited = h('<p class="question-answer">You edited it before sending:</p>'
+                   '<p class="question-edited">{text}</p>', text=answer["text"]) if "text" in answer else Html("")
+        return h('<p class="question-answer">You answered: {labels}{other}</p>{edited}',
+                 labels=labels, other=other, edited=edited)
     if not it.get("open"):
         return h('<p class="dim question-answer">No longer waiting for an answer.</p>')
     options = join(h('<label class="question-option"><input type="{type}" name="{field}" value="{i}">'
@@ -2188,18 +2191,24 @@ def _question_card(name: str, cid: str, it: dict) -> Html:
                      detail=h('<span class="dim question-detail">{t}</span>', t=option["detail"])
                      if option.get("detail") else Html(""))
                    for i, option in enumerate(choices["options"]))
+    editor = Html("")
+    if draft := it.get("draft"):
+        signature = h('<div class="draft-signature">{text}</div>', text=draft["signature"] or "")
+        editor = h('<div class="question-draft"><label for="draft-{file}">Message to send</label>{signature}'
+                   '<textarea id="draft-{file}" name="text" maxlength="{max}" rows="5">{text}</textarea></div>',
+                   file=it["file"], max=draft["max"], text=draft["text"], signature=signature)
     return h('<form class="question-card" method="post" action="/chat/{n}/answer" '
              'data-post="/chat/{n}/answer" data-answer="1">'
              '<input type="hidden" name="cid" value="{cid}"><input type="hidden" name="file" value="{file}">'
              # the page's JS gives it an id at the first Send and keeps it for a retry: no random value here, which
              # would change the feed's HTML at every poll
              '<input type="hidden" name="mid" value="">'
-             '<fieldset><legend class="sr">Choose an answer</legend>{options}</fieldset>'
+             '{editor}<fieldset><legend class="sr">Choose an answer</legend>{options}</fieldset>'
              '<div class="question-other"><label for="other-{file}">Other…</label>'
              '<div class="dictation-field"><input id="other-{file}" type="text" name="other" maxlength="2000">'
              '{mic}</div></div>'
              '<button type="submit">Send</button></form>',
-             n=q(name), cid=cid, file=it["file"], options=options, mic=_DICTATE)
+             n=q(name), cid=cid, file=it["file"], options=options, mic=_DICTATE, editor=editor)
 
 
 def _message_item(name: str, it: dict, archived: bool, key: str | None = None, gid: str = "") -> Html:

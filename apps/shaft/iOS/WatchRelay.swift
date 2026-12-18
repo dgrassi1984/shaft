@@ -8,8 +8,7 @@ import WatchConnectivity
 /// through the iCloud mailbox (SHAFTKit MailboxCourier.swift).
 ///
 /// iOS wakes this app in the background for a watch message and gives it a short while: the follow of a `send` runs
-/// inside a background task, and a reply that outlasts it still reaches the watch as the usual notification and through
-/// `latest`.
+/// inside a background task. The watch checks its saved turn with `latestTurn` if the reply outlasts that task.
 @MainActor
 final class WatchRelay: NSObject {
     private let model: AppModel
@@ -30,6 +29,8 @@ final class WatchRelay: NSObject {
     }
 
     private var keyUpdate: Task<Void, Never>?
+    // A check after iOS ends this process must be able to render the clips again.
+    private var renderedMids: [String] = []
 
     func updateMailboxKey() {
         keyUpdate?.cancel()
@@ -62,26 +63,45 @@ final class WatchRelay: NSObject {
             return
         }
         let task: BackgroundTask?
-        if case .send = request { task = BackgroundTask(name: "Watch turn") }
-        else { task = nil }
+        switch request {
+        case .instances: task = nil
+        case .send, .latest, .latestTurn: task = BackgroundTask(name: "Watch turn")
+        }
         Task {
             defer { task?.end() }
+            var clips: WatchReplyPayload?
             if var reply = await WatchDesk.handle(request, client: client,
                                                  language: { VoicePreferences.language(for: $0) },
-                                                 answer: { answer($0) }) {
-                // A voice of the server's reaches the watch as clips, sentence by sentence after the reply, so it
-                // speaks in the same voice as this iPhone and the Mac.
-                reply.speechFollows = reply.hasServerVoice && !reply.spoken.isEmpty
+                                                 answer: { value in
+                var value = value
+                if var reply = value.reply {
+                    reply = reply.fittingMessage()
+                    if case .latestTurn = request, self.prepareClips(&reply) { clips = reply }
+                    value.reply = reply
+                }
+                answer(value)
+            }) {
+                reply = reply.fittingMessage()
+                if prepareClips(&reply) { clips = reply }
                 Self.push(.reply(reply), over: .default)
-                if reply.speechFollows { await Self.sendClips(of: reply, client: client, within: task) }
             }
+            if let clips { await Self.sendClips(of: clips, client: client) }
         }
+    }
+
+    /// Both a recovered reply and a push advertise the same clips, but only the first starts rendering.
+    private func prepareClips(_ reply: inout WatchReplyPayload) -> Bool {
+        reply.speechFollows = reply.hasServerVoice && !reply.spoken.isEmpty
+        guard reply.speechFollows, WatchTurnRecovery.firstDelivery(reply.mid, seen: &renderedMids) else { return false }
+        return true
     }
 
     /// The reply's sentences in the server voice, each pushed as it is made. When iOS ends the app's background time
     /// first, the sentences not yet made go as empty clips, so the watch says them in its own voice at once instead of
     /// waiting for clips that will not come.
-    private static func sendClips(of reply: WatchReplyPayload, client: APIClient, within task: BackgroundTask?) async {
+    private static func sendClips(of reply: WatchReplyPayload, client: APIClient) async {
+        let task = BackgroundTask(name: "Watch speech")
+        defer { task.end() }
         let next = ClipProgress()
         let render = Task { @MainActor in
             await WatchSpeech.clips(for: reply, client: client) { index, audio in
@@ -100,9 +120,10 @@ final class WatchRelay: NSObject {
             }
             next.index = reply.spoken.count
         }
-        task?.onExpiration = giveUp
+        // The main-actor render task cannot start until this method suspends.
+        task.onExpiration = giveUp
         await render.value
-        task?.onExpiration = nil
+        task.onExpiration = nil
         if next.index < reply.spoken.count { giveUp() }
     }
 

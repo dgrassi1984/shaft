@@ -509,7 +509,7 @@ struct ArtifactWebView {
             _ = try await printArtifact(toPDF: false)
         }
 
-        /// Download PDF: the pages Print… would print (a deck: its slides), as a PDF file, with no print panel.
+        /// The pages Print… would print (a deck: its slides), as a PDF file, with no print panel.
         func artifactPDF() async throws -> DeckExport {
             guard let file = try await printArtifact(toPDF: true) else { throw ArtifactPrintError.failed }
             return file

@@ -73,6 +73,7 @@ final class CoworkHotKeys {
         let mode: CoworkSession.Mode
         let shortcuts: CoworkShortcutSet
         let isRecording: Bool
+        let canCancelTalk: Bool
     }
 
     private nonisolated static let signature: OSType = "SHCW".utf8.reduce(0) { $0 << 8 | OSType($1) }
@@ -80,6 +81,8 @@ final class CoworkHotKeys {
     private let session: CoworkSession
     private var handler: EventHandlerRef?
     private var registrations: [CoworkShortcutAction: (shortcut: CoworkShortcut, ref: EventHotKeyRef)] = [:]
+    private var cancelRegistrations: [UInt32: EventHotKeyRef] = [:]
+    private var cancelKeysDown: Set<UInt32> = []
     private var probed: [CoworkShortcutAction: CoworkShortcut] = [:]
     private var wasRecording = false
     private var observing = false
@@ -98,15 +101,22 @@ final class CoworkHotKeys {
             var id = EventHotKeyID()
             let status = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
                                            nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
-            guard status == noErr, id.signature == CoworkHotKeys.signature,
-                  let action = CoworkHotKeys.action(for: id.id) else {
+            guard status == noErr, id.signature == CoworkHotKeys.signature else {
                 return OSStatus(eventNotHandledErr)
             }
             let pressed = GetEventKind(event) == UInt32(kEventHotKeyPressed)
-            MainActor.assumeIsolated {
-                Unmanaged<CoworkHotKeys>.fromOpaque(context).takeUnretainedValue().handle(action, pressed: pressed)
+            let keyID = id.id
+            return MainActor.assumeIsolated {
+                let hotKeys = Unmanaged<CoworkHotKeys>.fromOpaque(context).takeUnretainedValue()
+                if let action = CoworkHotKeys.action(for: keyID) {
+                    hotKeys.handle(action, pressed: pressed)
+                } else if hotKeys.cancelRegistrations[keyID] != nil {
+                    hotKeys.handleCancel(keyID, pressed: pressed)
+                } else {
+                    return OSStatus(eventNotHandledErr)
+                }
+                return noErr
             }
-            return noErr
         }, types.count, types, Unmanaged.passUnretained(self).toOpaque(), &handler)
         guard result == noErr else {
             NSLog("SHAFT Co-work: hotkey handler registration failed (%d)", result)
@@ -119,6 +129,7 @@ final class CoworkHotKeys {
     func stop() {
         observing = false
         for action in Array(registrations.keys) { unregister(action) }
+        unregisterCancelChords()
         probed.removeAll()
         wasRecording = false
         if let handler { RemoveEventHandler(handler) }
@@ -132,7 +143,8 @@ final class CoworkHotKeys {
                 enabled: session.enabled,
                 mode: session.mode,
                 shortcuts: session.shortcuts.current,
-                isRecording: session.shortcuts.isRecording
+                isRecording: session.shortcuts.isRecording,
+                canCancelTalk: session.canCancelTalk
             )
         } onChange: { [weak self] in
             Task { @MainActor in self?.observe() }
@@ -143,6 +155,7 @@ final class CoworkHotKeys {
     private func apply(_ snapshot: Snapshot) {
         if snapshot.isRecording {
             for action in CoworkShortcutAction.allCases { unregister(action) }
+            unregisterCancelChords()
             wasRecording = true
             return
         }
@@ -168,6 +181,8 @@ final class CoworkHotKeys {
             }
         }
 
+        applyCancelChords(snapshot.canCancelTalk && session.canCancelTalk ? snapshot.shortcuts.cancelChords : [])
+
         for action in CoworkShortcutAction.allCases {
             let desired = snapshot.shortcuts[action]
             if active.contains(action) {
@@ -179,6 +194,74 @@ final class CoworkHotKeys {
             }
         }
     }
+
+    private func applyCancelChords(_ chords: [CoworkShortcut]) {
+        let desired = Set(chords.map(Self.cancelID))
+        // Keep a fired Esc registered through key-up so repeat events stay with SHAFT.
+        for id in Array(cancelRegistrations.keys) where !desired.contains(id) && !cancelKeysDown.contains(id) {
+            if let ref = cancelRegistrations.removeValue(forKey: id) { UnregisterEventHotKey(ref) }
+        }
+        for chord in chords {
+            let id = Self.cancelID(chord)
+            guard cancelRegistrations[id] == nil else { continue }
+            var registration: EventHotKeyRef?
+            let hotKeyID = EventHotKeyID(signature: Self.signature, id: id)
+            let result = RegisterEventHotKey(chord.keyCode, chord.modifiers, hotKeyID, GetApplicationEventTarget(), 0, &registration)
+            if let registration, result == noErr {
+                cancelRegistrations[id] = registration
+            } else {
+                NSLog("SHAFT Co-work: cancel hotkey %@ registration failed (%d)", chord.displayString, result)
+            }
+        }
+    }
+
+    private func unregisterCancelChords() {
+        for ref in cancelRegistrations.values { UnregisterEventHotKey(ref) }
+        cancelRegistrations.removeAll()
+        cancelKeysDown.removeAll()
+    }
+
+    private func updateCancelChords() {
+        if session.shortcuts.isRecording {
+            unregisterCancelChords()
+        } else {
+            applyCancelChords(session.canCancelTalk ? session.shortcuts.current.cancelChords : [])
+        }
+    }
+
+    private func handleCancel(_ id: UInt32, pressed: Bool) {
+        if pressed {
+            guard cancelKeysDown.insert(id).inserted else { return }
+            session.cancelTalk()
+        } else {
+            cancelKeysDown.remove(id)
+        }
+        updateCancelChords()
+    }
+
+    private nonisolated static func cancelID(_ chord: CoworkShortcut) -> UInt32 { 100 + chord.modifiers }
+
+    #if DEBUG
+    func devCancelTalk() -> String {
+        guard let id = session.shortcuts.current.cancelChords.map(Self.cancelID)
+            .first(where: { cancelRegistrations[$0] != nil }) else { return "not registered" }
+        var hotKeyID = EventHotKeyID(signature: Self.signature, id: id)
+        for kind in [kEventHotKeyPressed, kEventHotKeyReleased] {
+            var event: EventRef?
+            guard CreateEvent(nil, OSType(kEventClassKeyboard), UInt32(kind), GetCurrentEventTime(),
+                              EventAttributes(kEventAttributeNone), &event) == noErr, let event else {
+                return "registered, event creation failed"
+            }
+            defer { ReleaseEvent(event) }
+            guard SetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                                    MemoryLayout<EventHotKeyID>.size, &hotKeyID) == noErr,
+                  SendEventToEventTarget(event, GetApplicationEventTarget()) == noErr else {
+                return "registered, event delivery failed"
+            }
+        }
+        return "registered and fired"
+    }
+    #endif
 
     private func register(_ action: CoworkShortcutAction, shortcut: CoworkShortcut) {
         if registrations[action]?.shortcut == shortcut {
@@ -238,6 +321,7 @@ final class CoworkHotKeys {
         case .hold: session.hold(pressed)
         case .send: if pressed { session.sendNow() }
         }
+        updateCancelChords()
     }
 
     private static func hotKeyID(for action: CoworkShortcutAction) -> UInt32 {

@@ -926,9 +926,25 @@ struct SentItemView: View {
         }
     }
 
+    private var activeDraft: MessageDraft? {
+        guard message.open, message.answer == nil, let draft = message.draft,
+              let file = message.file, let choices = message.choices, choices.options.count >= 2,
+              screen.chat.questionAnswers.pending[file]?.answer == nil else { return nil }
+        return draft
+    }
+
     var body: some View {
+        let draft = activeDraft
+        let source = draft.map { draft in
+            message.file.flatMap { screen.chat.questionAnswers.edits[$0] } ?? draft.text
+        } ?? message.text
         VStack(alignment: .leading, spacing: Design.Space.inTurn) {
-            if message.text.isEmpty {
+            if let draft, let file = message.file, let choices = message.choices {
+                // The menu stays off the card: a long press in its field selects text.
+                header.messageMenu(source, rating: message.rating, file: file, rateable: true,
+                                   key: message.key, reactionItem: .sent(message))
+                DraftCard(draft: draft, file: file, choices: choices)
+            } else if message.text.isEmpty {
                 header.messageMenu("", reactionItem: .sent(message))
             } else {
                 header
@@ -937,11 +953,11 @@ struct SentItemView: View {
                     .messageMenu(message.text, rating: message.rating, file: message.file, rateable: true,
                                  key: message.key, reactionItem: .sent(message))
             }
-            if let choices = message.choices {
+            if draft == nil, let choices = message.choices {
                 QuestionCard(message: message, choices: choices)
             }
             AttachmentsView(attachments: message.attachments)
-            AnswerFooter(id: screen.readAloudID(message.key), ts: message.ts, source: message.text,
+            AnswerFooter(id: screen.readAloudID(message.key), ts: message.ts, source: source,
                          rating: message.rating, k: nil, file: message.file,
                          keepActions: asking, key: message.key, hovering: hovering, asksReply: !screen.archived,
                          reactionItem: .sent(message))

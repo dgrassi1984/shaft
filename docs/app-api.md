@@ -665,7 +665,8 @@ else `confirm` is set (ask first) and the failed try is kept.
 | `ts` | timestamp | |
 | `kind` | str | `"message"` or `"question"` |
 | `choices` | object or null | `{options: [{label, detail}], multiple}`; 2–6 options, `detail` is text or null, `multiple` defaults to false. Other free text is always offered by the UI. |
-| `answer` | object or null | `{picked: [int], other: str or null, ts: timestamp}`; sorted zero-based option indices and the operator's answer time. |
+| `answer` | object or null | `{picked: [int], other: str or null, ts: timestamp}`; sorted zero-based option indices and the operator's answer time. Optional `text` is the unsigned text sent when the operator changed a Google Chat draft. |
+| `draft` | object or null | `{app: "gchat", label: str, text: str, signature: str or null, max: int}` for an open choice card with a pending Google Chat draft. The text excludes the added signature, which follows the current grant. `max` is 4000 Unicode code points. |
 | `open` | bool | question still waiting in the operator inbox, neither answered nor archived; always false for a message. |
 | `from_cycle` | bool | written later, in a cycle, for work queued in this thread: part of the thread (shown "⏾ from its cycle") |
 | `re` | object or null | in From: `{"cid", "title"}` of the archived thread it answers (shown as a link to that archived thread) |
@@ -915,9 +916,17 @@ card, or `"from"`; `file` is the raw `sent.file`. `mid` follows `/send`'s rules.
 option indices, default `[]`; `other` is optional text, at most 2000 characters. Pick at least one option or supply
 non-blank Other text. Single-choice questions accept at most one pick. Repeated or out-of-range indices are refused.
 
-Returns `200 {said, answer: {picked, other, ts}}`. The same question and `mid` return the original result.
+A Google Chat draft card also accepts optional `text`. With Send as me (`picked: [0]`), absent or null text sends
+the original draft. Supplied text must be a string, with CRLF and CR normalized to LF and surrounding whitespace
+trimmed, containing 1–4000 Unicode code points. Invalid text returns `400 bad_answer` before sending. Don't send
+ignores text. Non-null text on other questions returns `400 bad_answer`. A send that fails leaves the card open.
+A retry after a successful send accepts absent/null text or the text actually sent; different text returns
+`409 not_sent`. The draft's request ID stays the same across retries, even when the text changes.
+
+Returns `200 {said, answer: {picked, other, ts}}` with optional `answer.text` as described above. The same question and `mid` return the original result.
 A different `mid` after an answer returns `409 {error: {code: "answered", message, answer}}`. A question answered or
-closed another way (a quoted Reply, Telegram) returns `409 closed`: a late card or notification adds nothing.
+closed another way (a quoted Reply, Telegram) returns `409 closed`. Send as me can also acknowledge a draft already
+sent in words.
 Invalid answers, including a question without choices, return `400 bad_answer`. An unknown question or a question
 from another instance returns `404 not_found`.
 
@@ -928,7 +937,7 @@ Open threads receive a normal operator turn. From and ended threads receive an i
 which wakes the instance. The question leaves the operator inbox and its `open` becomes false. Structured answers
 persist in `.supervisor/question-answers.json`, keyed by question file, under a lock with atomic replacement.
 The web form posts to `/chat/<n>/answer` and calls the same answer logic. It uses `picked` for a radio button or
-repeated `picked[]` fields for checkboxes, plus `cid`, `file`, `other`, and `mid`.
+repeated `picked[]` fields for checkboxes, plus `cid`, `file`, `other`, and `mid`. Google Chat draft cards also post `text`.
 
 ### `POST /app/v1/chat/<n>/send`
 
@@ -3189,15 +3198,15 @@ instances' shared Chromium.
 | `POST /browser/link` | `{host, browser, version, all_sites}`. The host is 32 hexadecimal digits. `browser` and `version` are strings and `all_sites` is a boolean. | `{ok: true}`. A host is live for 40 seconds after its last link or work call. |
 | `GET /browser/work` | Query `host` and `wait` (0 to 25 seconds, default 0). | `{request: null}` or `{request: {id, op, args}}`. Each request is handed out once. The ID is 32 hexadecimal digits. A host that is not linked, or was dropped after two minutes without a call, gets `409 conflict` and links again. |
 | `POST /browser/answer` | `{host, id, ok: true, result}` or `{host, id, ok: false, error, message}`. The body limit is 30 MB on this route. | `{ok: true}`. An unknown, expired or answered ID, or one handed to another host, returns `409 conflict`. |
-| `GET /browser` | No fields. | `{browsers: [{browser, version, all_sites, seen}]}` for live hosts. `seen` is Unix time in seconds. |
+| `GET /browser` | No fields. | `{browsers: [{browser, version, all_sites, seen, outdated}]}` for live hosts. `seen` is Unix time in seconds. `outdated` is true when the extension running there is too old to open pages. |
 
 The operation `tabs` takes empty arguments and returns `{tabs: [{tab, window, title, url, active, focused, last_used,
 asleep, shaft}]}`. The `last_used` timestamp is Unix time in milliseconds or null. Both `read` and `image` take
 `{tab}`, the browser's integer tab ID. A read returns `{url, title, kind, text, selection, truncated}` and, for a page, `frames`: `[{url, text}]`. The read
 kinds are `page`, `gdoc`, `gsheet`, `gslides` and `pdf`. The native host sends PDF text after extraction.
-An image returns `{url, title, jpeg, frames}` with base64 JPEG data and the frame addresses. From extension 0.2.0,
+An image returns `{url, title, jpeg, frames}` with base64 JPEG data and the frame addresses. From extension 0.3.0,
 `open` takes `{url}` (http or https, already checked by the supervisor), creates a background tab that is never
-selected in the last focused normal window, adds a session rule that blocks local, private and tailnet frames in that
+selected in the last focused normal window, adds it to the session rules that block local, private and tailnet frames in that
 tab, waits up to 25 seconds for it to load and returns `{tab, window, url, title, loading}`. `close` takes `{tab}`,
 closes only a tab the extension opened that the operator is not looking at, and returns `{closed: true}`. Rows from
 `tabs` carry `shaft: true` for those tabs. Errors are `no-tab`, `no-access`, `asleep`, `not-visible`,
