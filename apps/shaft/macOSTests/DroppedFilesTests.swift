@@ -52,4 +52,16 @@ struct DroppedFilesTests {
         board.setString("a caption", forType: .string)
         #expect(ComposerNSTextView.dropAttachments(on: board).isEmpty, "text with a picture stays text")
     }
+
+    @Test func nothingDroppedIsLeftOut() throws {
+        defer { try? FileManager.default.removeItem(at: folder); board.releaseGlobally() }
+        let url = folder.appending(path: "a.pdf")
+        try Data([1]).write(to: url)
+        _ = try dropped(url)
+        let one = [NSItemProvider()], two = [NSItemProvider(), NSItemProvider()]
+        #expect(ComposerNSTextView.dropAttachments(on: board, offered: one).first !== one[0], "the file itself")
+        #expect(ComposerNSTextView.dropAttachments(on: board, offered: two) == two, "a promised file beside it")
+        board.clearContents()
+        #expect(ComposerNSTextView.dropAttachments(on: board, offered: one) == one)
+    }
 }

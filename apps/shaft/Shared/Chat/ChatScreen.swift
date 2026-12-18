@@ -243,10 +243,7 @@ struct ChatScreen: View {
         .onDrop(of: pageChrome == .hidden ? [] : [.item], isTargeted: $dropTargeted) { providers in
             guard !screen.archived else { return false }
             #if os(macOS)
-            // Read as the message field reads a drop: for a picture from a web page SwiftUI offers only a file that
-            // cannot be loaded. What the field does not know (a file promised by Mail or Photos) stays SwiftUI's.
-            let dropped = ComposerNSTextView.dropAttachments(on: NSPasteboard(name: .drag))
-            let files = dropped.isEmpty ? providers : dropped
+            let files = ComposerNSTextView.dropAttachments(on: NSPasteboard(name: .drag), offered: providers)
             #else
             let files = providers
             #endif
