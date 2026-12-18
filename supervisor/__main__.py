@@ -1569,15 +1569,15 @@ def cmd_shortcuts(target: str | None, action: str | None, shortcut: str | None, 
 
 
 def cmd_gchat(target: str | None, action: str | None, alias: str | None) -> int:
-    """Show or change the operator's read-only Google Chat grants."""
+    """Show or change the operator's Google Chat grants."""
     from . import google
     from .core import gchat_grants, gchat_lock, remove_gchat_copies, secrets_env, set_gchat_grants, UnsafePath
 
     def show(name: str) -> None:
         grants = gchat_grants(name)
         print(f"{name} may read: " + (", ".join(g["account"] + (" (+ drafts sent on your request)" if g.get("send")
-                                                                else "") for g in grants)
-                                     if grants else "no Google Chat"))
+                                                                else "") + (" (signed)" if g.get("signed") else "")
+                                     for g in grants) if grants else "no Google Chat"))
 
     if not target:
         accts = google.accounts()
@@ -1590,9 +1590,10 @@ def cmd_gchat(target: str | None, action: str | None, alias: str | None) -> int:
     if not action:
         show(target)
         return 0
-    if action not in ("grant", "revoke", "grant-send", "revoke-send", "off") or (action != "off" and not alias):
+    if (action not in ("grant", "revoke", "grant-send", "revoke-send", "sign", "unsign", "off")
+            or (action != "off" and not alias)):
         print(f"usage: shaft gchat {target} grant <alias> | revoke <alias> | grant-send <alias> | revoke-send <alias> "
-              "| off", file=sys.stderr)
+              "| sign <alias> | unsign <alias> | off", file=sys.stderr)
         return 2
     if action == "off" and alias is not None:
         print("gchat off takes no account; use revoke <alias>", file=sys.stderr)
@@ -1624,14 +1625,26 @@ def cmd_gchat(target: str | None, action: str | None, alias: str | None) -> int:
             set_gchat_grants(target, rest + [old or {"account": alias}])
             log(f"{target}: gchat grant {alias} added by the operator")
         elif action == "grant-send":   # drafts the operator sends: reading comes with it
-            set_gchat_grants(target, rest + [{"account": alias, "send": True}])
+            set_gchat_grants(target, rest + [{**(old or {"account": alias}), "send": True}])
             log(f"{target}: gchat send grant {alias} added by the operator")
         elif action == "revoke-send":   # back to reading only; its pending drafts can no longer be sent
             if not (old and old.get("send")):
                 print(f"{target} has no gchat send grant {alias}", file=sys.stderr)
                 return 1
-            set_gchat_grants(target, rest + [{"account": alias}])
+            set_gchat_grants(target, rest + [{k: v for k, v in old.items() if k != "send"}])
             log(f"{target}: gchat send grant {alias} revoked by the operator (reading stays)")
+        elif action == "sign":
+            if not (old and old.get("send")):
+                print(f"{target} has no gchat send grant {alias}", file=sys.stderr)
+                return 1
+            set_gchat_grants(target, rest + [{**old, "signed": True}])
+            log(f"{target}: gchat signature {alias} enabled by the operator")
+        elif action == "unsign":
+            if not (old and old.get("signed")):
+                print(f"{target} has no signed gchat grant {alias}", file=sys.stderr)
+                return 1
+            set_gchat_grants(target, rest + [{k: v for k, v in old.items() if k != "signed"}])
+            log(f"{target}: gchat signature {alias} disabled by the operator")
         else:
             if action == "revoke" and rest == grants:
                 print(f"{target} has no gchat grant {alias}", file=sys.stderr)
@@ -2708,9 +2721,10 @@ def main(argv: list[str]) -> int:
     p.add_argument("--all", dest="all_reach", action="store_true", help="include everything shared from outside")
     p = sub.add_parser("gchat", help="your Google Chat an instance may read: '<name> grant|revoke <alias>', "
                                      "'<name> grant-send|revoke-send <alias>' (drafts it sends only when you ask), "
+                                     "'<name> sign|unsign <alias>' (sign its messages), "
                                      "'<name> off'; alone lists accounts and grants")
     p.add_argument("target", nargs="?", help="an instance")
-    p.add_argument("action", nargs="?", choices=("grant", "revoke", "grant-send", "revoke-send", "off"))
+    p.add_argument("action", nargs="?", choices=("grant", "revoke", "grant-send", "revoke-send", "sign", "unsign", "off"))
     p.add_argument("alias", nargs="?", help="the Google account alias")
     p = sub.add_parser("messenger", help="your Signal and WhatsApp conversations an instance may read: '<name> grant "
                                          "signal|whatsapp <conversation>|--all', '<name> revoke <app> [<conversation>|"

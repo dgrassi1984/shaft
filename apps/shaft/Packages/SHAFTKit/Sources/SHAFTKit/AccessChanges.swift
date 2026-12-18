@@ -88,6 +88,15 @@ public enum AccessChanges {
         return [.chat(alias: alias, action: on ? "grant" : "revoke", writable: true)]
     }
 
+    public static func chatSignedOn(alias: String, current: AccessResponse) -> Bool {
+        current.chat.contains { $0.account == alias && $0.signed == true }
+    }
+
+    public static func chatSigned(alias: String, on: Bool, current: AccessResponse) -> [AccessGrant] {
+        guard chatSignedOn(alias: alias, current: current) != on else { return [] }
+        return [.chatSigned(alias: alias, action: on ? "grant" : "revoke")]
+    }
+
     /// The accounts to show: those signed in, then any alias that still holds a grant though it is no longer signed in
     /// (address empty), so that grant stays visible and can be revoked.
     public static func accounts(current: AccessResponse) -> [AccessResponse.GoogleAccount] {

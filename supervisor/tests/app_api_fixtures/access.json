@@ -34,7 +34,8 @@
   "chat": [
     {
       "account": "work",
-      "send": false
+      "send": false,
+      "signed": false
     }
   ],
   "meetings_unfiled": false,

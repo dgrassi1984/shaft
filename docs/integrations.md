@@ -556,6 +556,12 @@ shaft gchat example revoke-send work    # back to reading only
 Add `https://www.googleapis.com/auth/chat.messages.create` in Data Access and log in again first (`shaft google login
 work …`); the grant refuses without it. In the apps: Access → the account → **Chat drafts you send**.
 
+Under that toggle, **Say who sent it** opens each message with `[Sent by Example]` (for an instance named
+`example`), followed by a newline and the message. The option is off by default, per instance and account.
+The card shows the signed text when signing is on at draft time; the setting at send time decides what is posted.
+The 4,000-character draft limit excludes the added signature. In the CLI, use
+`shaft gchat example sign work` and `shaft gchat example unsign work`.
+
 | Tool | What it does |
 |---|---|
 | `gchat_draft` | Writes a draft for a conversation handle (`<alias>/<spaceId>`), at most 4,000 characters. The supervisor keeps it (`.supervisor/drafts/<instance>.json`) and shows you a card with the text and **Send as me** / **Don't send**: in the thread of the conversation you are having, else in From. Nothing is sent. |

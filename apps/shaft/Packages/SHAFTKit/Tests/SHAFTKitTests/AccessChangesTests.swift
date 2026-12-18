@@ -63,6 +63,21 @@ struct AccessChangesTests {
         #expect((body as? [String: Any])?["writable"] as? Bool == true)
     }
 
+    @Test func chatSigningChangesIndependentlyOfDrafts() throws {
+        let off = try access(chat: #"[{"account":"work","send":true,"signed":false}]"#)
+        #expect(!AccessChanges.chatSignedOn(alias: alias, current: off))
+        #expect(AccessChanges.chatSigned(alias: alias, on: false, current: off).isEmpty)
+        #expect(AccessChanges.chatSigned(alias: alias, on: true, current: off) == [.chatSigned(alias: alias)])
+        let on = try access(chat: #"[{"account":"work","send":true,"signed":true}]"#)
+        #expect(AccessChanges.chatSignedOn(alias: alias, current: on))
+        #expect(AccessChanges.chatSigned(alias: alias, on: true, current: on).isEmpty)
+        #expect(AccessChanges.chatSigned(alias: alias, on: false, current: on) ==
+                [.chatSigned(alias: alias, action: "revoke")])
+        let old = try access(chat: #"[{"account":"work","send":true}]"#)
+        #expect(old.chat.first?.signed == nil)
+        #expect(!AccessChanges.chatSignedOn(alias: alias, current: old))
+    }
+
     @Test func summaryCountsLabelsAndCalendarsOfThatAccountOnly() throws {
         let current = try access(
             mail: #"[{"account":"work","label":"Receipts","draft":false},{"account":"work","label":"Travel","draft":false},{"account":"personal","label":"Kids","draft":true}]"#,

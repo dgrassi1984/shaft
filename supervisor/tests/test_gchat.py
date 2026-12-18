@@ -765,6 +765,34 @@ class ChatGrantsTest(unittest.TestCase):
         self.core.set_gchat_grants('wisp', [])
         self.assertEqual(self.core._tool_settings('wisp'), before)
 
+    def test_signature_grant_lifecycle(self):
+        signed = {"account": "work", "send": True, "signed": True}
+        self.assertEqual(self.cli("wisp", "sign", "work")[0], 1)
+        self.assertEqual(self.cli("wisp", "unsign", "work")[0], 1)
+        self.core.set_gchat_grants("wisp", [{"account": "work", "signed": False}])
+        self.assertEqual(self.core.gchat_grants("wisp"), [{"account": "work"}])
+        self.assertEqual(self.cli("wisp", "sign", "work")[0], 1)
+        self.core.set_gchat_grants("wisp", [{"account": "work", "send": True}])
+        code, shown = self.cli("wisp", "sign", "work")
+        self.assertEqual(code, 0)
+        self.assertIn("(signed)", shown)
+        self.assertEqual(self.core.gchat_grants("wisp"), [signed])
+        self.assertEqual(self.requests, [])
+        google._save_account("work", {"address": "operator@work.example", "refresh_token": "rt",
+                                      "scope": CHAT_SCOPES + " " + google.CHAT_SEND})
+        with mock.patch.object(google.Account, "get", return_value={"spaces": []}):
+            for op in ("grant", "grant-send", "revoke-send", "grant-send"):
+                self.assertEqual(self.cli("wisp", op, "work")[0], 0)
+                expected = {**signed} if op != "revoke-send" else {"account": "work", "signed": True}
+                self.assertEqual(self.core.gchat_grants("wisp"), [expected])
+        self.assertEqual(self.cli("wisp", "unsign", "work")[0], 0)
+        self.assertEqual(self.core.gchat_grants("wisp"), [{"account": "work", "send": True}])
+        self.assertEqual(self.cli("wisp", "unsign", "work")[0], 1)
+        for op, args in (("revoke", ("work",)), ("off", ())):
+            self.core.set_gchat_grants("wisp", [signed])
+            self.assertEqual(self.cli("wisp", op, *args)[0], 0)
+            self.assertEqual(self.core.gchat_grants("wisp"), [])
+
     def test_grant_refuses_unknown_alias(self):
         code, out = self.cli('wisp', 'grant', 'missing')
         self.assertEqual(code, 2)
@@ -868,7 +896,7 @@ class ChatGrantsTest(unittest.TestCase):
         self.assertIn('gchat', web_config.VERBS)
         self.assertEqual(web_actions.CHECK['gchat'], 'Access')
         with mock.patch.object(web_config, '_ran', return_value=(200, 'ok')) as ran:
-            for op in ('grant', 'revoke', 'off'):
+            for op in ('grant', 'revoke', 'off', 'sign', 'unsign'):
                 form = {'op': op, 'name': 'wisp'}
                 if op != 'off':
                     form['alias'] = 'work'
@@ -901,6 +929,12 @@ class ChatGrantsTest(unittest.TestCase):
         self.assertIn('name="op" value="revoke"', page)
         self.assertNotIn('name="op" value="off"', page)
         self.assertNotIn('type="checkbox"', page)
+        self.assertNotIn("Sign its Chat messages", page)
+        for signed in (False, True):
+            page = str(web_config.access_page(
+                'wisp', dict(ACCESS, gchat=[{'account': 'work', 'send': True, 'signed': signed}]),
+                'gchat', alias='work'))
+            self.assertIn('name="op" value="unsign"' if signed else 'name="op" value="sign"', page)
 
     def test_show_and_list_grants(self):
         self.grant()
