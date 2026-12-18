@@ -83,6 +83,12 @@ class SummariesTest(unittest.TestCase):
         self.assertEqual(web_alerts.event({"from": "wisp", "file": "m.md", "text": "- [ ] **check** this"})["body"],
                          "☐ check this")
 
+    def test_a_file_only_push_says_a_file(self):
+        attachments = [{"name": "x.png", "path": "some/x.png", "bytes": 72}]
+        row = {"from": "wisp", "file": "m.md", "text": messages.attachment_lines(attachments, "path").strip(),
+               "attachments": attachments}
+        self.assertEqual(web_alerts.event(row)["body"], "(a file)")
+
     def test_the_overview_and_messages_lists_show_text(self):
         m = {"ts": "2026-10-25T11:00:00", "from": "wisp", "to": "operator", "file": "m.md", "read": True,
              "kind": "note", "text": "**Heads up**: `deploy` *now*"}

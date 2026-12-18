@@ -585,7 +585,7 @@ else `confirm` is set (ask first) and the failed try is kept.
 | `from_cycle` | bool | written later, in a cycle, for work queued in this thread: part of the thread (shown "⏾ from its cycle") |
 | `re` | object or null | in From: `{"cid", "title"}` of the ended thread it answers (shown as a link to that earlier chat) |
 | `read` | bool | it has left the operator's inbox, by reply or archive; `open` distinguishes questions still waiting. |
-| `text` | str | Markdown |
+| `text` | str | Markdown, with the logged attachment list removed when it exactly matches the message's files at the end. |
 | `attachments` | list | `{name, bytes, image, text, url}` |
 | `rating` | object or null | §4.5 |
 
@@ -617,7 +617,7 @@ requested. Your next message starts a new conversation."; an archived one "This 
 from 0). Field: `ts`. Shown as a quiet line, "Cleared <time>: <n> starts fresh from here."; the feed starts with
 the last one (what came before is `earlier`).
 
-**Attachments** (`user`, `sent`, `later`):
+**Attachments** (`user`, `assistant`, `sent`, `later`):
 
 | Field | Type | |
 |---|---|---|
@@ -2842,14 +2842,15 @@ The top-level `replies` is the total number of unread replies, including those o
 | `title` | str or null | Thread title, or null for Main. |
 | `kind` | str | `main`, `topic`, `meeting`, or `reminder`. |
 | `last` | timestamp | Newest unread reply's timestamp. |
-| `replies` | array | The newest 20 unread replies at most, oldest first. Empty when what made the conversation unread has no text, such as a failed answer's placeholder: the conversation is still listed, as `/instances` counts it. |
+| `replies` | array | The newest 20 unread replies at most, oldest first. Empty when only a failed answer's placeholder made the conversation unread: the conversation is still listed, as `/instances` counts it. |
 | `more` | int | Number of older unread replies omitted from this conversation. |
 
 | Reply field | Type | Meaning |
 |---|---|---|
 | `key` | str | Feed item key. |
 | `ts` | timestamp | Reply timestamp. |
-| `text` | str | Full reply text as Markdown from the feed. |
+| `text` | str | Full reply text as Markdown from the feed. Empty for a file-only reply. |
+| `attachments` | array | The reply's files, each `{name, bytes, image, text, url}` as in §4.4. Empty when none. |
 
 Timestamps use §1.6.
 

@@ -8,6 +8,7 @@ public struct UnreadReply: Codable, Sendable, Equatable, Identifiable {
     public let ts: Date?
     /// The reply as the chat shows it (Markdown).
     public let text: String
+    public let attachments: [Attachment]
 
     public var id: String { key }
 
@@ -15,6 +16,17 @@ public struct UnreadReply: Codable, Sendable, Equatable, Identifiable {
         self.key = key
         self.ts = ts
         self.text = text
+        self.attachments = []
+    }
+
+    private enum CodingKeys: String, CodingKey { case key, ts, text, attachments }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        key = try container.decode(String.self, forKey: .key)
+        ts = try container.decodeIfPresent(Date.self, forKey: .ts)
+        text = try container.decode(String.self, forKey: .text)
+        attachments = try container.decodeIfPresent([Attachment].self, forKey: .attachments) ?? []
     }
 }
 

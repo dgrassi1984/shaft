@@ -107,6 +107,10 @@ def file_url(path: str) -> str:
     return f"{PREFIX}/file/{kind}/{rest}"
 
 
+def _attachment_json(attachment: dict) -> dict:
+    return {**{k: v for k, v in attachment.items() if k != "path"}, "url": file_url(attachment["path"])}
+
+
 def _reply(reply: dict | None) -> dict | None:
     return reply and {**reply, "started": stamp(reply["started"])}
 
@@ -137,8 +141,8 @@ def to_json(model: dict) -> dict:
             it["cancelled"] = stamp(it["cancelled"])
         if it.get("edited"):                # a next-cycle note's last edit
             it["edited"] = stamp(it["edited"])
-        for a in it.get("attachments", []):
-            a["url"] = file_url(a.pop("path"))
+        if "attachments" in it:
+            it["attachments"] = [_attachment_json(a) for a in it["attachments"]]
         if (r := it.get("rating")) and r["sent"]:
             r["sent"]["ts"] = stamp(r["sent"]["ts"])
     for p in out["pending_feedback"]:
@@ -396,7 +400,8 @@ def _unread(req: Request) -> Response:
                 "instance": name, "cid": cid, "title": web_chat.title(chat) if chat else None,
                 "kind": _thread_kind(cid, bool(chat.get("event")), reminder_ids) if chat else "main",
                 "last": stamp(items[-1]["ts"] if items else feeds[cid]["last"]),
-                "replies": [{"key": i["key"], "ts": stamp(i["ts"]), "text": i.get("text", i.get("content", ""))}
+                "replies": [{"key": i["key"], "ts": stamp(i["ts"]), "text": i.get("text", i.get("content", "")),
+                             "attachments": [_attachment_json(a) for a in i.get("attachments", [])]}
                             for i in items[-20:]],
                 "more": max(0, len(items) - 20),
             })
@@ -689,8 +694,9 @@ def _threads(req: Request, n: str) -> Response:
 
     def preview(cid):
         model = feeds[cid]
-        item = next((i for i in reversed(model["items"]) if i.get("text") or i.get("content")), {})
-        return {"line": first_line(item.get("text", item.get("content", "")))[:80], "last": stamp(model["last"]),
+        item = next((i for i in reversed(model["items"]) if i.get("text") or i.get("content") or i.get("attachments")), {})
+        line = first_line(item.get("text", item.get("content", "")))
+        return {"line": (line or ("(a file)" if item.get("attachments") else ""))[:80], "last": stamp(model["last"]),
                 "unread": unread[cid]}
 
     return _json(200, {"threads_rev": _threads_rev(n, chats), "order": "hand" if order.hand_ordered(n) else "updated",

@@ -107,7 +107,7 @@ function page(mids=[], touch=false, feed=[], bubble=false, speech=false) {   // 
     drop:(...fs)=>emit('drop',box,{dataTransfer:{types:['Files'],files:fs}}),
     remove:k=>emit('click',{closest:q=>q==='[data-unpick]'?{dataset:{unpick:String(k)},closest:()=>form}:null}),
     replyCard:card=>emit('click',{closest:q=>q==='[data-card-reply]'?{closest:()=>({dataset:card})}:null}),
-    reply:()=>emit('click',{closest:q=>q==='[data-reply-message]'?{closest:()=>({dataset:{raw:'whole quote'}})}:null}),
+    reply:(raw='whole quote',file)=>emit('click',{closest:q=>q==='[data-reply-message]'?{dataset:{replyMessage:file},closest:()=>({dataset:{raw}})}:null}),
     async quote(text){if(text) selection.text=text;const n=timers.length;await emit('selectionchange');
       timers.splice(n).forEach(fn=>fn());   // the button placed once the selection settles
       await emit('scroll',{});elements['quote-reply'].click();},
@@ -227,6 +227,13 @@ for(const kind of ['reply','quote']) {
  const nl=String.fromCharCode(10),t=q.payload().text;assert.ok(/^> (whole|selected) quote/.test(t)&&t.endsWith('quote'+nl+nl+'my answer'),t);q.answer();await sending;
  assert.equal(storage.get('shaft.quote.wisp'),undefined);
 }
+""")
+
+    def test_reply_to_a_file_only_message_keeps_its_identity(self):
+        self.run_composer(r"""
+const p=page();await p.reply('', 'picture.md');
+assert.equal(p.form._quotes[0].q, '> (a file)');
+assert.equal(p.form._quotes[0].in_reply_to, 'picture.md');
 """)
 
     def test_dictating_a_reply_answer_updates_only_the_quote_and_sends_its_words(self):

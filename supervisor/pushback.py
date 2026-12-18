@@ -124,7 +124,7 @@ def annoyance(name: str, judgments: list[dict], now: datetime) -> int:
                     texts.add(str(args.get("text", "")).strip())
         for row in sent:
             at = pushes._time(row["ts"])
-            text = row.get("text", "").removesuffix(messages.attachment_lines(row.get("attachments"), "path")).strip()
+            text = messages.text_without_attachments(row).strip()
             if start <= at <= end and text in texts and any(
                     timedelta(0) <= dismissed - at <= timedelta(seconds=60)
                     for dismissed in archives.get(row["file"], [])):

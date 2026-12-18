@@ -143,6 +143,22 @@ def attachment_lines(atts: list[dict], key: str = "rel") -> str:
     return "\n\nAttachments:\n" + "\n".join(f"- {a[key]} ({size_text(a['bytes'])})" for a in atts)
 
 
+def text_without_attachments(row: dict) -> str:
+    """The logged words without the file list appended at delivery.
+    record strips the leading blank lines of a file-only message."""
+    text = row.get("text", "")
+    atts = row.get("attachments") or []
+    if atts:
+        for key in ("path", "rel"):
+            if all(key in a and "bytes" in a for a in atts):
+                suffix = attachment_lines(atts, key)
+                if text == suffix.strip():
+                    return ""
+                if text.endswith(suffix):
+                    return text.removesuffix(suffix)
+    return text
+
+
 _cache: dict = {"key": None, "rows": []}
 _cache_lock = threading.Lock()
 

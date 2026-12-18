@@ -356,7 +356,8 @@ private final class DemoState: @unchecked Sendable {
                 conversations.append(["instance": name, "cid": cid,
                                       "title": cid == "from" ? NSNull() : (chat(id)["title"] ?? "New thread"),
                                       "kind": cid == "from" ? "main" : "topic", "last": ts,
-                                      "replies": [["key": reply["key"] ?? "a0", "ts": ts, "text": text]], "more": 0])
+                                      "replies": [["key": reply["key"] ?? "a0", "ts": ts, "text": text,
+                                                   "attachments": reply["attachments"] ?? []]], "more": 0])
             }
         }
         return ["conversations": conversations, "count": conversations.count,

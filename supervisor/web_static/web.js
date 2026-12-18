@@ -2078,7 +2078,10 @@
     const box = document.querySelector("form.composer textarea[name=text]");
     const card = ev.target.closest?.("[data-card-reply]")?.closest("[data-card-id]");
     if (card && box) quoteText(card.dataset.raw, box, "", !touchOnly(), null, card.dataset);
-    if (b && box) quoteText(b.closest("[data-raw]").dataset.raw, box, "", true, b.dataset?.replyMessage);   // one tap to answer it: the keyboard comes, on a phone too
+    if (b && box) {   // one tap to answer it: the keyboard comes, on a phone too
+      const raw = b.closest("[data-raw]").dataset.raw;
+      quoteText(raw || (b.dataset?.replyMessage ? "(a file)" : ""), box, "", true, b.dataset?.replyMessage);
+    }
   });
   // Retry sends the message that failed again, in one tap when the failed request cannot have run anything
   // (classify_reply: no tools ran); Retry then Send was two taps for one intent (iPhone review I14). When it may have

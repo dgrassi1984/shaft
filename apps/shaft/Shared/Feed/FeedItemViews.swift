@@ -486,8 +486,8 @@ struct AnswerFooter: View {
                 #endif
             }
             Spacer(minLength: 0)
-            if asksReply && !source.isEmpty && !screen.archived {
-                Button { screen.reply(with: source, file: file) } label: {
+            if asksReply && (!source.isEmpty || file != nil) && !screen.archived {
+                Button { screen.reply(with: source.isEmpty ? "(a file)" : source, file: file) } label: {
                     Label("Reply", systemImage: "arrowshape.turn.up.left")
                         .font(Design.Text.pill)
                         .foregroundStyle(Color.brand)
