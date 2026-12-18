@@ -10,9 +10,9 @@ import UIKit
 #endif
 
 /// The composer (web-and-api.md, "The web UI"): one glass surface holding the ↩ Reply cards, each with its own answer,
-/// the files attached as chips, and the capsule of + (photos, the camera on iPhone and iPad, files, a folder to share,
-/// paste, and the ways to send), the main field ("Anything else…" once a card waits) and Send, or Stop while a reply
-/// runs and nothing waits to be sent (`ComposerAction`). With something to send, a chevron beside Send opens "More
+/// the files attached as chips, the main field at its whole width ("Anything else…" once a card waits) and, on a row
+/// under it, + (photos, the camera on iPhone and iPad, files, a folder to share, paste, the model and the ways to send),
+/// the model that answers, 🎙 and Send, or Stop while a reply runs and nothing waits to be sent (`ComposerAction`). With something to send, a chevron beside Send opens "More
 /// ways to send", as on the web: Queue after reply (only while replying) and Next cycle with when that is. On iOS, a
 /// long press on Send also opens these choices.
 /// 🎙 (`DictateButton`) beside Send dictates into the field, and each card's own into its answer.
@@ -30,7 +30,6 @@ struct ComposerView: View {
     @State private var textHeight: CGFloat = 40
     @State private var picking = false
     @State private var pickingModel = false
-    @State private var composerWidth: CGFloat = 0
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
@@ -52,20 +51,9 @@ struct ComposerView: View {
     /// Floor for the Send refinement budget, which includes the 300 ms audio tail.
     private static let sendRefinementTimeout: Duration = .seconds(4)
 
-    /// The button's disc grows with the text, up to what the capsule can hold beside the field at the largest sizes.
+    /// The button's disc grows with the text, up to what the row under the field can hold at the largest sizes.
     private var disc: CGFloat { min(scaledDisc, 48) }
     private var control: CGFloat { max(44, disc + 12) }
-    #if os(iOS)
-    /// What keeps one line centred in the capsule: the field's distance from the capsule, and, at the largest text where
-    /// a line is taller than the buttons, how far they stand off the capsule's foot to centre on the last line.
-    private var lineBox: CGFloat {
-        UIFont.preferredFont(forTextStyle: .body).lineHeight + 2 * Design.Composer.textInset
-    }
-    private var fieldInset: CGFloat { max(Design.Composer.clipInset, (control - lineBox) / 2) }
-    private var controlLift: CGFloat { max(0, (lineBox + 2 * fieldInset - control) / 2) }
-    #else
-    private let controlLift: CGFloat = 0
-    #endif
     private var cameraCovering: Bool {
         #if os(iOS)
         shooting
@@ -91,23 +79,24 @@ struct ComposerView: View {
 
     private var modelSupported: Bool { chat.content?.canReopen != nil }
 
-    /// The model that answers next, by name, where the field leaves it room; + → Model… is there at every width.
+    /// The model that answers next, by name, under the field: it takes what the other controls leave it, up to 150 pt.
     @ViewBuilder
     private var modelButton: some View {
-        if modelSupported && composerWidth >= 440 {
+        if modelSupported {
             Button { pickingModel = true } label: {
                 Text(modelName)
                     .font(.footnote)
                     .foregroundStyle(Color.textSecondary)
                     .lineLimit(1)
-                    .frame(maxWidth: 150)
-                    .frame(minHeight: control)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 150, minHeight: control, alignment: .trailing)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help("Choose the model for this chat")
             .accessibilityLabel("Choose the model for this chat")
             .accessibilityValue(modelName)
-            .padding(.bottom, controlLift)
+            .padding(.trailing, Design.Space.s4)
         }
     }
 
@@ -220,22 +209,23 @@ struct ComposerView: View {
                     .frame(maxHeight: maxHeight)
                     .fixedSize(horizontal: false, vertical: true)
                 }
-                HStack(alignment: .bottom, spacing: 0) {
-                    attachMenu.padding(.bottom, controlLift)
-                    field(draftText)
+                // The text has the composer's whole width, the controls a row of their own under it: beside it they
+                // wrapped a long message early and left an empty band over themselves (2026-12-18).
+                field(draftText)
+                HStack(spacing: 0) {
+                    attachMenu
+                    Spacer(minLength: 0)
                     modelButton
                     DictateButton(dictation, text: draftText, instance: screen.instance, side: control)
                         .id(ObjectIdentifier(dictation))         // another chat's is another button
                         .disabled(sending)
-                        .padding(.bottom, controlLift)
                     if !chat.draft.isEmpty {
-                        moreWaysToSend.padding(.bottom, controlLift)
+                        moreWaysToSend
                     }
-                    primaryButton.padding(.bottom, controlLift)
+                    primaryButton
                 }
                 .motion(Design.Motion.spring, value: chat.draft.isEmpty, reduce: reduceMotion)
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { composerWidth = $0 }
             .motion(Design.Motion.spring, value: chat.draft.quotes.count, reduce: reduceMotion)
             // Behind the controls, not around them: a menu opens by morphing the glass it sits in, which took the
             // whole composer with it.
@@ -337,7 +327,7 @@ struct ComposerView: View {
             .frame(height: textHeight)
             #if os(iOS)
             .composerFieldEdges()
-            .padding(.vertical, fieldInset)
+            .padding(.top, Design.Space.s8)
             #else
             .clipped()
             #endif
