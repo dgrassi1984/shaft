@@ -470,6 +470,8 @@ struct InstancesList: View {
     var sidebarVisible = true
     /// The Mac's Open in New Tab on a thread.
     var openInTab: ((ChatSelection) -> Void)? = nil
+    /// The same on a section's row (Unread, Calendar…).
+    var openPlaceInTab: ((SidebarPlace) -> Void)? = nil
     @Environment(InstancesStore.self) private var store
     @Environment(ContactsStore.self) private var contactsStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -614,6 +616,7 @@ struct InstancesList: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(rowFill(selected: place == .unread))
                     .accessibilityAddTraits(place == .unread ? .isSelected : [])
+                    .modifier(PlaceRowMenu(place: .unread, openInTab: openPlaceInTab))
             }
             if let waiting, store.waiting != nil {
                 WaitingRow(counts: store.waiting, open: waiting)
@@ -621,6 +624,7 @@ struct InstancesList: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(rowFill(selected: place == .waiting))
                     .accessibilityAddTraits(place == .waiting ? .isSelected : [])
+                    .modifier(PlaceRowMenu(place: .waiting, openInTab: openPlaceInTab))
             }
             if let approvals, place == .approvals || (store.approvals?.pending ?? 0) > 0 {
                 ApprovalsRow(pending: store.approvals?.pending ?? 0, open: approvals)
@@ -628,6 +632,7 @@ struct InstancesList: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(rowFill(selected: place == .approvals))
                     .accessibilityAddTraits(place == .approvals ? .isSelected : [])
+                    .modifier(PlaceRowMenu(place: .approvals, openInTab: openPlaceInTab))
             }
             if let contacts, contactsStore.hasConversations {
                 ContactsRow(waiting: contactsStore.waiting, open: contacts)
@@ -635,6 +640,7 @@ struct InstancesList: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(rowFill(selected: place == .contacts))
                     .accessibilityAddTraits(place == .contacts ? .isSelected : [])
+                    .modifier(PlaceRowMenu(place: .contacts, openInTab: openPlaceInTab))
             }
             if let calendar {
                 CalendarRow(open: calendar)
@@ -642,6 +648,7 @@ struct InstancesList: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(rowFill(selected: place == .calendar))
                     .accessibilityAddTraits(place == .calendar ? .isSelected : [])
+                    .modifier(PlaceRowMenu(place: .calendar, openInTab: openPlaceInTab))
             }
             if let reminders, let counts = store.reminders, counts.shown {
                 RemindersRow(counts: counts, open: reminders)
@@ -649,6 +656,7 @@ struct InstancesList: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(rowFill(selected: place == .reminders))
                     .accessibilityAddTraits(place == .reminders ? .isSelected : [])
+                    .modifier(PlaceRowMenu(place: .reminders, openInTab: openPlaceInTab))
             }
             if let meetings {
                 MeetingsRow(recordingSince: recordingSince, counts: store.meetings, open: meetings)
@@ -658,6 +666,7 @@ struct InstancesList: View {
                     .accessibilityAddTraits(place == .meetings ? .isSelected : [])
                     .contextMenu {
                         Button("Open") { meetings() }
+                        if let openPlaceInTab { Button("Open in New Tab") { openPlaceInTab(.meetings) } }
                         if let meetingsWindow { Button("Open in New Window", action: meetingsWindow) }
                     }
             }
@@ -1119,6 +1128,20 @@ struct InstancesList: View {
             .fill(selected ? Color.rowSelected : Color.clear)
             .padding(.horizontal, Design.Space.s8)
         #endif
+    }
+}
+
+/// The Mac's Open in New Tab on a section's row; elsewhere the row has no menu.
+private struct PlaceRowMenu: ViewModifier {
+    let place: SidebarPlace
+    let openInTab: ((SidebarPlace) -> Void)?
+
+    func body(content: Content) -> some View {
+        if let openInTab {
+            content.contextMenu { Button("Open in New Tab") { openInTab(place) } }
+        } else {
+            content
+        }
     }
 }
 

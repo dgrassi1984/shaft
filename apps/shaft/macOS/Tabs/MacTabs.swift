@@ -20,6 +20,10 @@ final class TabWorkspace {
     var docking = false
     /// ⌘T's picker is open.
     var picking = false
+    /// The tab under the pointer: the strip says its title.
+    var hovered: String?
+    /// The tab whose icon is being chosen.
+    var iconFor: String?
     /// The comment thread a tab was opened for, until its page has shown it.
     var threads: [String: String] = [:]
     /// What was opened, the latest first: the picker's order before anything is typed.
@@ -137,6 +141,7 @@ extension MacState {
     /// What the sidebar draws as chosen: the page of the tab shown alone, else what the chat's tab holds.
     var sidebarPlace: SidebarPlace {
         if tabs.model.current?.content.thread != nil { return .chat }
+        if let chosen = tabs.model.current?.content.place { return chosen }
         guard !tabs.model.homeVisible, let tab = tabs.model.current else { return place }
         return tab.content.pin.map { .page($0) } ?? .meetings
     }
@@ -190,6 +195,7 @@ extension MacState {
 
     func reopenTab() {
         guard let content = tabs.model.reopens else { return }
+        if let section = content.place, section == place { place = .chat }
         // Another tab closed meanwhile is not the one asked for.
         vacate(content) { [self] in if tabs.model.reopens == content { tabs.model.reopen() } }
     }
@@ -250,7 +256,7 @@ extension MacState {
     /// The tab in a window of its own, at `point` when it was dragged there.
     func popOut(_ id: String, at point: NSPoint? = nil) {
         guard let tab = tabs.model.tabs.first(where: { $0.id == id }), let openWindow,
-              tab.content.thread == nil else { return }          // a chat has no window of its own
+              tab.content.hasWindow else { return }
         tabs.pageGuard(id).ask { [self] in
             tabs.popOutPoint = point
             let readOnly = readOnly(tab)
@@ -264,6 +270,8 @@ extension MacState {
                            value: ArtifactWindowRef(instance: instance, slug: slug, readOnly: readOnly ? true : nil))
             case .meeting(let meeting):
                 openWindow(id: MeetingPage.windowID, value: meeting)
+            case .place:
+                openMeetingsWindow()
             case .chat:
                 return
             }

@@ -5,10 +5,12 @@ import SwiftUI
 /// What the strip's tabs show: the chat's own pane, a tab's page alone, or the two side by side. A page keeps its place
 /// (what is scrolled, typed, open) while another tab shows, so the last few stay in memory, drawn behind with no
 /// toolbar and no polling.
-struct TabArea<Home: View>: View {
+struct TabArea<Home: View, Section: View>: View {
     let state: MacState
     let store: InstancesStore
     let model: AppModel
+    /// A section of the sidebar in a tab.
+    @ViewBuilder let section: (SidebarPlace) -> Section
     @ViewBuilder let home: () -> Home
     @Environment(\.scenePhase) private var scenePhase
     /// The pages kept, the latest shown last.
@@ -33,24 +35,19 @@ struct TabArea<Home: View>: View {
             let leading = split && tabs.besideSide == .leading
             ZStack(alignment: .topLeading) {
                 if homeKept {
-                    home()
-                        .environment(\.pageChrome, tabs.homeVisible ? .window : .hidden)
-                        .environment(\.scenePhase, tabs.homeVisible ? scenePhase : .background)
-                        .frame(width: max(0, chat), height: size.height)
-                        .offset(x: leading ? page + 1 : 0)
-                        .behind(!tabs.homeVisible)
+                    home().modifier(Pane(shown: tabs.homeVisible, chrome: tabs.homeVisible ? .window : .hidden,
+                                         size: CGSize(width: max(0, chat), height: size.height),
+                                         x: leading ? page + 1 : 0, scenePhase: scenePhase))
                 }
                 ForEach(pages) { tab in
                     let shown = tabs.visible.contains(tab.id)
-                    TabPage(state: state, store: store, model: model, tab: tab)
-                        .environment(\.pageChrome, !shown ? .hidden : split ? .bar : .window)
-                        .environment(\.scenePhase, shown ? scenePhase : .background)
+                    self.page(tab)
                         .environment(\.pageGuard, state.tabs.pageGuard(tab.id))
-                        .frame(width: max(0, page), height: size.height)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(Color.canvas)
-                        .clipped()
-                        .offset(x: split && !leading ? chat + 1 : 0)
-                        .behind(!shown)
+                        .modifier(Pane(shown: shown, chrome: !shown ? .hidden : split ? .bar : .window,
+                                       size: CGSize(width: max(0, page), height: size.height),
+                                       x: split && !leading ? chat + 1 : 0, scenePhase: scenePhase, clips: true))
                 }
                 if split { divider(at: leading ? page : chat, size: size, leading: leading) }
                 if let drop = state.tabs.drag?.drop, drop == .leading || drop == .trailing {
@@ -77,13 +74,18 @@ struct TabArea<Home: View>: View {
         .onChange(of: tabs.tabs.map(\.id)) { _, ids in kept.removeAll { !ids.contains($0) } }
     }
 
+    @ViewBuilder
+    private func page(_ tab: WorkspaceTab) -> some View {
+        if let place = tab.content.place { section(place) }
+        else { TabPage(state: state, store: store, model: model, tab: tab) }
+    }
+
     private var pages: [WorkspaceTab] {
         // In the strip's order whatever was shown last: a page moved in the list would be built again.
         let visible = tabs.visible
         guard state.tabs.server == store.client.credential.baseURL else { return [] }      // not yet this server's
         return tabs.tabs.filter { tab in
             if visible.contains(tab.id) { return true }
-            if case .meeting = tab.content { return false }       // its toolbar is the window's: nothing hides it
             return kept.contains(tab.id)
         }.sorted { $0.id < $1.id }
     }
@@ -113,10 +115,32 @@ struct TabArea<Home: View>: View {
     }
 }
 
-private extension View {
-    /// Kept in memory but out of sight, reach and VoiceOver.
-    func behind(_ behind: Bool) -> some View {
-        opacity(behind ? 0 : 1).allowsHitTesting(!behind).accessibilityHidden(behind)
+/// One of the pages that share the window: its place, and what it may do there. One not shown stays in memory out of
+/// sight, reach and VoiceOver.
+private struct Pane: ViewModifier {
+    let shown: Bool
+    let chrome: PageChrome
+    let size: CGSize
+    let x: CGFloat
+    let scenePhase: ScenePhase
+    /// The chat's pane is not: it draws under the toolbar.
+    var clips = false
+
+    private struct Clip: ViewModifier {
+        let on: Bool
+        func body(content: Content) -> some View { if on { content.clipped() } else { content } }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.pageChrome, chrome)
+            .environment(\.scenePhase, shown ? scenePhase : .background)
+            .frame(width: size.width, height: size.height)
+            .modifier(Clip(on: clips))
+            .offset(x: x)
+            .opacity(shown ? 1 : 0)
+            .allowsHitTesting(shown)
+            .accessibilityHidden(!shown)
     }
 }
 
@@ -134,6 +158,8 @@ private struct TabPage: View {
             MeetingPage(client: store.client, id: id) { state.tabs.model.setTitle(tab.id, $0) }
         case .chat(let instance, let cid):
             thread(ChatSelection(instance, .thread(cid)), cid: cid)
+        case .place:
+            EmptyView()                                      // TabArea's `section`
         case .document, .artifact:
             if let pin = tab.content.pin {
                 PinnedPage(pin: pin, reply: { text, path in

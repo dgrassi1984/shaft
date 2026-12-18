@@ -15,6 +15,10 @@ struct UnreadScreen: View {
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
     #endif
+    @Environment(\.pageChrome) private var pageChrome
+    #if os(macOS)
+    @Environment(\.windowTitle) private var windowTitle
+    #endif
     @State private var store: UnreadStore?
     @State private var preview = FilePreview()
     /// Mark All as Read asked for: the conversations on screen when it was, so a reply that arrives while the
@@ -31,33 +35,22 @@ struct UnreadScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.canvas)
-        .navigationTitle("Unread")
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-        .toolbar {
+        #if os(macOS)
+        .navigationTitle(windowTitle ?? String(localized: "Unread"))
+        .pageActions(title: String(localized: "Unread")) {
             if let store, !store.conversations.isEmpty {
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        confirmingAll = store.conversations
-                    } label: {
-                        Label("Mark All as Read", systemImage: "checkmark.circle")
-                    }
-                    .help("Mark every reply shown here as read")
-                    .confirmationDialog(UnreadLabels.markAllTitle((confirmingAll ?? []).reduce(0) { $0 + $1.count }),
-                                        isPresented: Binding(get: { confirmingAll != nil },
-                                                             set: { if !$0 { confirmingAll = nil } }),
-                                        titleVisibility: .visible) {
-                        Button("Mark All as Read") {
-                            if let shown = confirmingAll { markRead(shown) }
-                            confirmingAll = nil
-                        }
-                    } message: {
-                        Text("Replies that arrive after this stay unread.")
-                    }
-                }
+                bulkAction(store)
             }
         }
+        #else
+        .navigationTitle("Unread")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let store, !store.conversations.isEmpty {
+                ToolbarItem(placement: .primaryAction) { bulkAction(store) }
+            }
+        }
+        #endif
         .environment(preview)
         .filePreview(preview)
         .alert(preview.error ?? "", isPresented: Binding(get: { preview.error != nil },
@@ -65,12 +58,35 @@ struct UnreadScreen: View {
             Button("OK", role: .cancel) {}
         }
         .task(id: ObjectIdentifier(client)) {
-            let store = UnreadStore(client: client)
-            self.store = store
+            store = UnreadStore(client: client)
+        }
+        // Keep the loaded store while another tab shows.
+        .task(id: pageChrome == .hidden ? nil : store.map(ObjectIdentifier.init)) {
+            guard pageChrome != .hidden, let store else { return }
             while !Task.isCancelled {
                 await store.refresh()
                 try? await Task.sleep(for: .seconds(10))
             }
+        }
+    }
+
+    private func bulkAction(_ store: UnreadStore) -> some View {
+        Button {
+            confirmingAll = store.conversations
+        } label: {
+            Label("Mark All as Read", systemImage: "checkmark.circle")
+        }
+        .help("Mark every reply shown here as read")
+        .confirmationDialog(UnreadLabels.markAllTitle((confirmingAll ?? []).reduce(0) { $0 + $1.count }),
+                            isPresented: Binding(get: { confirmingAll != nil },
+                                                 set: { if !$0 { confirmingAll = nil } }),
+                            titleVisibility: .visible) {
+            Button("Mark All as Read") {
+                if let shown = confirmingAll { markRead(shown) }
+                confirmingAll = nil
+            }
+        } message: {
+            Text("Replies that arrive after this stay unread.")
         }
     }
 

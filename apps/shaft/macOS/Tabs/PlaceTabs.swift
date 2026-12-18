@@ -1,0 +1,100 @@
+import SHAFTKit
+import SwiftUI
+
+extension SidebarPlace {
+    /// The sections that can have a tab, by the name kept for them.
+    private static let named: [(name: String, place: SidebarPlace)] = [
+        ("unread", .unread), ("waiting", .waiting), ("approvals", .approvals), ("contacts", .contacts),
+        ("calendar", .calendar), ("reminders", .reminders), ("meetings", .meetings),
+    ]
+
+    init?(tabName: String) {
+        guard let place = Self.named.first(where: { $0.name == tabName })?.place else { return nil }
+        self = place
+    }
+
+    var content: TabPageContent? { Self.named.first { $0.place == self }.map { .place($0.name) } }
+
+    var title: String {
+        switch self {
+        case .chat, .page: String(localized: "Chat")
+        case .meetings: String(localized: "Meetings")
+        case .reminders: String(localized: "Reminders")
+        case .approvals: String(localized: "Approvals")
+        case .contacts: String(localized: "Contacts")
+        case .waiting: String(localized: "Waiting for You")
+        case .unread: String(localized: "Unread")
+        case .calendar: String(localized: "Calendar")
+        }
+    }
+
+    /// As its sidebar row draws it.
+    var symbol: String {
+        switch self {
+        case .chat, .page: "bubble.left.and.bubble.right"
+        case .meetings: "waveform"
+        case .reminders: "bell"
+        case .approvals: "checkmark.seal"
+        case .contacts: "person.2"
+        case .waiting: "hourglass"
+        case .unread: "tray"
+        case .calendar: "calendar"
+        }
+    }
+}
+
+extension TabPageContent {
+    /// The sidebar's section it shows.
+    var place: SidebarPlace? {
+        if case .place(let name) = self { return SidebarPlace(tabName: name) }
+        return nil
+    }
+
+    /// Whether it can leave for a window of its own: chats and the sidebar's other sections have none.
+    var hasWindow: Bool { thread == nil && (place == nil || place == .meetings) }
+}
+
+extension MacState {
+    /// Show a section: in its tab when it has one, else in the first tab, as a row of the sidebar does.
+    func reveal(_ chosen: SidebarPlace) {
+        if let content = chosen.content, tabs.model.tabs.contains(where: { $0.id == content.id }) {
+            tabs.model.select(content.id)
+        } else {
+            place = chosen
+        }
+    }
+
+    /// A sidebar row's click: with Command held, a tab behind.
+    func choose(_ chosen: SidebarPlace) {
+        if LinkWindows.click == .background { openInTab(chosen, background: true) } else { show(chosen) }
+    }
+
+    func openInTab(_ chosen: SidebarPlace, background: Bool = false) {
+        guard let content = chosen.content else { return }
+        // One screen for each section: the first tab goes back to its chat before the section it shows gets a tab.
+        if place == chosen {
+            let selected = tabs.model.selected
+            place = .chat                                    // which also goes to the first tab
+            if background { tabs.model.select(selected) }
+        }
+        openTab(content, title: chosen.title, background: background)
+    }
+}
+
+/// Contacts in a tab: the conversation opened over the list is this tab's, not the first tab's.
+struct ContactsTab: View {
+    let instances: InstancesStore
+    let isDemo: Bool
+    @Environment(ContactsStore.self) private var contacts
+    @State private var opened: String?
+
+    var body: some View {
+        NavigationStack {
+            ContactsScreen(instances: instances, isDemo: isDemo, opened: $opened)
+                .navigationDestination(item: $opened) { id in
+                    ContactDestination(id: id, instances: instances, isDemo: isDemo)
+                        .environment(contacts)
+                }
+        }
+    }
+}

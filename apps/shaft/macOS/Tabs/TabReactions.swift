@@ -55,6 +55,7 @@ struct TabReactions: ViewModifier {
                         switch choice {
                         // ⌘T is for a new tab: a thread opens in one. Main is the first tab's.
                         case .chat(let chosen): state.openInTab(chosen, background: background)
+                        case .place(let place): state.openInTab(place, background: background)
                         case .content(let content, let title): state.openTab(content, title: title, background: background)
                         }
                     }, close: { state.tabs.picking = false })

@@ -8,6 +8,10 @@ struct ApprovalsScreen: View {
     let client: APIClient
     @Environment(AppModel.self) private var model
     @Environment(InstancesStore.self) private var instances
+    @Environment(\.pageChrome) private var pageChrome
+    #if os(macOS)
+    @Environment(\.windowTitle) private var windowTitle
+    #endif
     @State private var store: ApprovalsStore?
     @State private var focus: String?
 
@@ -21,13 +25,19 @@ struct ApprovalsScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.canvas)
+        #if os(macOS)
+        .navigationTitle(windowTitle ?? String(localized: "Approvals"))
+        .pageActions(title: String(localized: "Approvals")) { EmptyView() }
+        #else
         .navigationTitle("Approvals")
-        #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .task(id: ObjectIdentifier(client)) {
-            let store = ApprovalsStore(client: client)
-            self.store = store
+            store = ApprovalsStore(client: client)
+        }
+        // Keep the loaded store while another tab shows.
+        .task(id: pageChrome == .hidden ? nil : store.map(ObjectIdentifier.init)) {
+            guard pageChrome != .hidden, let store else { return }
             while !Task.isCancelled {
                 await store.refresh()
                 try? await Task.sleep(for: .seconds(10))

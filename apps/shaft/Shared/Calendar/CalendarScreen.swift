@@ -22,6 +22,9 @@ struct CalendarScreen: View {
     let joinAndRecord: (URL) async throws -> Void
     let recording: Bool
     @Environment(InstancesStore.self) private var instances
+    #if os(macOS)
+    @Environment(\.windowTitle) private var windowTitle
+    #endif
 
     var body: some View {
         Group {
@@ -30,17 +33,26 @@ struct CalendarScreen: View {
                                      openThread: openThread, openMeeting: openMeeting,
                                      joinAndRecord: joinAndRecord, recording: recording)
                     .id(Identity(client: ObjectIdentifier(client), instance: instance))
-            } else if instances.loaded {
-                ContentUnavailableView("Choose an Instance", systemImage: "calendar",
-                                       description: Text("Select an instance in the sidebar to use Calendar."))
             } else {
-                ProgressView()
+                Group {
+                    if instances.loaded {
+                        ContentUnavailableView("Choose an Instance", systemImage: "calendar",
+                                               description: Text("Select an instance in the sidebar to use Calendar."))
+                    } else {
+                        ProgressView()
+                    }
+                }
+                #if os(macOS)
+                .pageActions(title: String(localized: "Calendar")) { EmptyView() }
+                #endif
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.canvas)
+        #if os(macOS)
+        .navigationTitle(windowTitle ?? String(localized: "Calendar"))
+        #else
         .navigationTitle("Calendar")
-        #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
     }
@@ -61,6 +73,7 @@ private struct CalendarAgendaScreen: View {
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
+    @Environment(\.pageChrome) private var pageChrome
     @AppStorage(CalendarViewMode.storageKey) private var storedView = ""
     @State private var date = CalendarDate.calendar.startOfDay(for: .now)
     @State private var pickingDate = false
@@ -120,15 +133,13 @@ private struct CalendarAgendaScreen: View {
             content
         }
         .task(id: window) { await store.refresh(window) }
+        #if os(macOS)
+        .pageActions(title: String(localized: "Calendar")) { refreshButton }
+        #else
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    Task { await store.refresh(window) }
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
-            }
+            ToolbarItem(placement: .primaryAction) { refreshButton }
         }
+        #endif
         .sheet(isPresented: $access, onDismiss: { Task { await store.refresh(window) } }) {
             InstanceSettingsView(store: instances.settings(store.instance), services: instances.services)
                 .environment(instances)
@@ -168,10 +179,19 @@ private struct CalendarAgendaScreen: View {
                     .background(Color.elevated)
             }
         }
-        .task(id: store.notice) {
-            guard store.notice != nil else { return }
+        // Pause the notice's expiry while the page is behind another tab.
+        .task(id: pageChrome == .hidden ? nil : store.notice) {
+            guard pageChrome != .hidden, store.notice != nil else { return }
             try? await Task.sleep(for: .seconds(4))
             if !Task.isCancelled { store.notice = nil }
+        }
+    }
+
+    private var refreshButton: some View {
+        Button {
+            Task { await store.refresh(window) }
+        } label: {
+            Label("Refresh", systemImage: "arrow.clockwise")
         }
     }
 

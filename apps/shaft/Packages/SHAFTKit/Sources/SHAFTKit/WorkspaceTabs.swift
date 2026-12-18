@@ -7,6 +7,8 @@ public enum TabPageContent: Codable, Hashable, Sendable {
     case meeting(id: String)
     /// A thread of an instance, by its id.
     case chat(instance: String, cid: String)
+    /// A section of the sidebar (Calendar, Unread…), by the app's name for it.
+    case place(String)
 
     public var id: String {
         switch self {
@@ -14,13 +16,14 @@ public enum TabPageContent: Codable, Hashable, Sendable {
         case let .artifact(instance, slug): "\(instance)/\(slug)"
         case let .meeting(id): "meeting:\(id)"
         case let .chat(instance, cid): "\(instance)/chat:\(cid)"
+        case let .place(name): "place:\(name)"
         }
     }
 
     public var instance: String? {
         switch self {
         case let .document(instance, _), let .artifact(instance, _), let .chat(instance, _): instance
-        case .meeting: nil
+        case .meeting, .place: nil
         }
     }
 
@@ -28,7 +31,7 @@ public enum TabPageContent: Codable, Hashable, Sendable {
         switch self {
         case let .document(instance, path): SidebarPin(instance: instance, document: path)
         case let .artifact(instance, slug): SidebarPin(instance: instance, slug: slug, title: slug, version: "")
-        case .meeting, .chat: nil
+        case .meeting, .chat, .place: nil
         }
     }
 
@@ -45,6 +48,7 @@ public enum TabPageContent: Codable, Hashable, Sendable {
         case let .artifact(_, slug): slug
         case .meeting: "Meeting"
         case .chat: "Thread"
+        case let .place(name): name.capitalized
         }
     }
 }
@@ -55,6 +59,8 @@ public struct WorkspaceTab: Codable, Identifiable, Equatable, Sendable {
     public var pinned: Bool
     public var cid: String?
     public var archived: Bool
+    /// Chosen by the operator; nil: the one its kind of page has.
+    public var icon: TabIcon? = nil
 
     public var id: String { content.id }
 }
@@ -222,6 +228,12 @@ public final class WorkspaceTabs {
     public func setTitle(_ id: String, _ title: String) {
         guard let index = index(of: id), tabs[index].title != title else { return }
         tabs[index].title = title
+        save()
+    }
+
+    public func setIcon(_ id: String, _ icon: TabIcon?) {
+        guard let index = index(of: id), tabs[index].icon != icon else { return }
+        tabs[index].icon = icon
         save()
     }
 

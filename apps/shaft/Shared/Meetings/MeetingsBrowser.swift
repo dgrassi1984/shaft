@@ -47,9 +47,34 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
     @State private var filter = ""
     @State private var showingIconLegend = false
     @State private var saver = DocumentSaver()
-    #if os(iOS)
+    #if os(macOS)
+    @Environment(\.pageChrome) private var chrome
+    @Environment(\.windowTitle) private var windowTitle
+    @Environment(MeetingRecorder.self) private var recorder: MeetingRecorder?
+    @State private var vocabularyMeeting: Meeting?
+    @State private var manualRefresh: Task<Void, Never>?
+    @State private var narrowPane = false
+    @FocusState private var filterFocused: Bool
+    #else
     @State private var editMode: EditMode = .inactive
     #endif
+
+    private var usesPageActions: Bool {
+        #if os(macOS)
+        if case .single = layout { return true }
+        return layout == .pane
+        #else
+        return false
+        #endif
+    }
+
+    private var active: Bool {
+        #if os(macOS)
+        !usesPageActions || chrome != .hidden
+        #else
+        true
+        #endif
+    }
 
     init(client: APIClient, layout: MeetingsLayout, refreshID: RefreshID, clipPlaybackAllowed: Bool = true,
          requested: String? = nil, opened: ((String) -> Void)? = nil, stopRecording: (() -> Void)? = nil,
@@ -98,7 +123,19 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
                     }
                 }
             }
-            #if os(iOS)
+            #if os(macOS)
+            .sheet(item: $vocabularyMeeting) { meeting in
+                MeetingWordsEditor(meeting: meeting, store: store)
+            }
+            .onChange(of: active) {
+                if !active {
+                    manualRefresh?.cancel()
+                    manualRefresh = nil
+                    filterFocused = false
+                    showingIconLegend = false
+                }
+            }
+            #else
             // The toolbar menu closes after selection, so the browser owns the sheet.
             .sheet(isPresented: $showingIconLegend) {
                 NavigationStack {
@@ -114,19 +151,25 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
                 .presentationDetents([.medium, .large])
             }
             #endif
-            .task { await loadAccounts() }
-            .task(id: refreshID) { await refresh() }
-            .task(id: store.needsPolling) { await store.poll() }
-            .task(id: requested) {
+            .task(id: active) {
+                if active { await loadAccounts() }
+            }
+            .task(id: active ? refreshID : nil) {
+                if active { await refresh() }
+            }
+            .task(id: active && store.needsPolling) {
+                if active { await store.poll() }
+            }
+            .task(id: active ? requested : nil) {
                 if case .single = layout { return }
-                guard let requested else { return }
+                guard active, let requested else { return }
                 await store.refresh()
                 guard !Task.isCancelled, store.listError == nil else { return }
                 if store.meetings.contains(where: { $0.id == requested }) {
                     open(requested)
                     await store.loadProposals()          // a proposal's tap: the meeting may already be on screen
                 }
-                opened?(requested)
+                if !usesPageActions || !Task.isCancelled { opened?(requested) }
             }
             .onChange(of: store.meetings.map(\.id)) { _, ids in
                 if case .single = layout { return }
@@ -149,6 +192,16 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
                     .toolbar { stopToolbar }
             }
         case .pane:
+            #if os(macOS)
+            meetingsPane
+                .navigationTitle(windowTitle ?? "Meetings")
+                .pageActions(title: "Meetings") {
+                    listButtons
+                    stopButton
+                    selectedMeetingButtons
+                    if let recorder { MeetingRecordButton(recorder: recorder) }
+                }
+            #else
             HStack(spacing: 0) {
                 listColumn
                     .frame(width: 300)
@@ -157,13 +210,12 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .navigationTitle("Meetings")
-            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)   // Select's edit mode drew a large title over the list
-            #endif
             .toolbar {
                 listToolbar
                 stopToolbar
             }
+            #endif
         case .stack:
             listColumn
                 .navigationTitle("Meetings")
@@ -180,16 +232,74 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
                 }
         case .single(let id):
             singleColumn(id)
+                #if os(macOS)
+                .navigationTitle(windowTitle ?? singleTitle(id))
+                .pageActions(title: singleTitle(id)) {
+                    stopButton
+                    selectedMeetingButtons
+                    if let recorder { MeetingRecordButton(recorder: recorder) }
+                }
+                #else
                 .toolbar { stopToolbar }
+                #endif
         }
     }
+
+    #if os(macOS)
+    private var meetingsPane: some View {
+        let showList = !narrowPane || shown == nil
+        let showDetail = !narrowPane || shown != nil
+        // Change only the layout so the list's scroll and the meeting's editing and playback survive a resize.
+        let pane = narrowPane ? AnyLayout(ZStackLayout()) : AnyLayout(HStackLayout(spacing: 0))
+        return pane {
+            listColumn
+                .frame(minWidth: narrowPane ? 0 : 300, maxWidth: narrowPane ? .infinity : 300)
+                .opacity(showList ? 1 : 0)
+                .allowsHitTesting(showList)
+                .accessibilityHidden(!showList)
+            Divider()
+                .frame(width: narrowPane ? 0 : nil, height: narrowPane ? 0 : nil)
+                .opacity(narrowPane ? 0 : 1)
+            VStack(spacing: 0) {
+                if narrowPane && showDetail {
+                    Button("Meetings", systemImage: "chevron.left") { selection.removeAll() }
+                        .buttonStyle(.borderless)
+                        .padding(Design.Space.s12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                detailColumn
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .opacity(showDetail ? 1 : 0)
+            .allowsHitTesting(showDetail)
+            .accessibilityHidden(!showDetail)
+        }
+        // Measure the space offered to the page, regardless of which column is visible.
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 620 } action: { narrowPane = $0 }
+        .onChange(of: showList) { if !showList { filterFocused = false } }
+    }
+
+    private func singleTitle(_ id: String) -> String {
+        store.meetings.first { $0.id == id }?.displayTitle ?? "Meetings"
+    }
+
+    @ViewBuilder
+    private var selectedMeetingButtons: some View {
+        if let shown, let meeting = store.meetings.first(where: { $0.id == shown }) {
+            MeetingActions(meeting: meeting, store: store, saver: saver,
+                           editWords: { vocabularyMeeting = meeting },
+                           delete: { askDelete([shown]) }).buttons
+        }
+    }
+    #endif
 
     private func singleColumn(_ id: String) -> some View {
         let meeting = store.meetings.first { $0.id == id }
         return VStack(spacing: 0) {
             if let error = store.listError {
                 MeetingNotice(icon: "exclamationmark.circle.fill", tint: .danger, text: error, actionTitle: "Retry") {
-                    Task { await refresh() }
+                    startRefresh { await refresh() }
                 }
                 .disabled(store.loading)
                 .padding(Design.Space.s12)
@@ -222,7 +332,21 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
             controls()
             if let error = store.listError { errorLine(error) }
             if let error = store.actionError { errorLine(error) }
+            #if os(macOS)
+            if layout == .pane {
+                // Keep the list's identity when its tab is hidden or moves beside the chat.
+                TextField("Filter Meetings", text: $filter)
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.small)
+                    .focused($filterFocused)
+                    .padding(Design.Space.s8)
+                list
+            } else {
+                list.searchable(text: $filter, placement: .toolbar, prompt: "Filter Meetings")
+            }
+            #else
             list
+            #endif
         }
         .background(Color.canvas)
     }
@@ -255,7 +379,6 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
         // The sidebar style painted the chosen row a black slab on the dark canvas: the app's own quiet fill instead,
         // as in the main sidebar.
         .background(QuietListSelection())
-        .searchable(text: $filter, placement: .toolbar, prompt: "Filter Meetings")
         #endif
         .contextMenu(forSelectionType: String.self) { ids in
             if ids.count == 1, let id = ids.first, let meeting = store.meetings.first(where: { $0.id == id }) {
@@ -302,7 +425,7 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
             }
         }
         #if os(macOS)
-        .onDeleteCommand { if !selection.isEmpty, !store.mutating { askDelete(selection) } }
+        .onDeleteCommand { if active, !selection.isEmpty, !store.mutating { askDelete(selection) } }
         #else
         .environment(\.editMode, $editMode)
         #endif
@@ -343,53 +466,83 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
         #endif
     }
 
+    #if os(macOS)
+    @ViewBuilder
+    private var listButtons: some View {
+        refreshButton
+        oldMeetingsButton
+        iconLegendButton
+    }
+    #endif
+
+    /// A refresh started by a button also stops when its tab goes behind another.
+    private func startRefresh(_ operation: @escaping @MainActor () async -> Void) {
+        #if os(macOS)
+        if usesPageActions {
+            guard active else { return }
+            manualRefresh?.cancel()
+            manualRefresh = Task { await operation() }
+            return
+        }
+        #endif
+        Task { await operation() }
+    }
+
+    private var refreshButton: some View {
+        Button {
+            startRefresh {
+                await store.refresh()
+                guard !Task.isCancelled else { return }
+                if let shown, store.meetings.contains(where: { $0.id == shown }) {
+                    await store.load(shown)
+                }
+                guard !Task.isCancelled else { return }
+                await store.loadProposals()
+                guard !Task.isCancelled else { return }
+                await loadAccounts()
+            }
+        } label: {
+            Label("Refresh Meetings", systemImage: "arrow.clockwise")
+        }
+        .disabled(store.loading || store.mutating)
+    }
+
+    private var oldMeetingsButton: some View {
+        Menu {
+            ForEach(MeetingPresentation.deleteAges, id: \.label) { age in
+                let old = MeetingPresentation.olderThan(age, store.meetings)
+                Button("\(age.label)… (\(old.count))", role: .destructive) { askDelete(old.map(\.id), whole: true) }
+                    .disabled(old.isEmpty)
+            }
+        } label: {
+            Label("Delete Old Meetings", systemImage: "trash")
+        }
+        .menuOrder(.fixed)
+        .help("Delete Old Meetings")
+        .disabled(store.meetings.isEmpty || store.mutating)
+    }
+
+    private var iconLegendButton: some View {
+        Button("What the Icons Mean", systemImage: "questionmark.circle") { showingIconLegend = true }
+            #if os(macOS)
+            .help("What the Icons Mean")
+            .popover(isPresented: $showingIconLegend, arrowEdge: .bottom) {
+                iconLegend.frame(width: 340)
+            }
+            #endif
+    }
+
     @ToolbarContentBuilder
     private var listToolbar: some ToolbarContent {
-        ToolbarItem(placement: .primaryAction) {
-            Button {
-                Task {
-                    await store.refresh()
-                    if let shown, store.meetings.contains(where: { $0.id == shown }) {
-                        await store.load(shown)
-                    }
-                    await store.loadProposals()
-                    await loadAccounts()
-                }
-            } label: {
-                Label("Refresh Meetings", systemImage: "arrow.clockwise")
-            }
-            .disabled(store.loading || store.mutating)
-        }
-        // Old meetings by age, done ones only: the same confirmation, starting at the whole meeting. Beside Refresh on
-        // the Mac; in the toolbar's ⋯ menu on iPhone and iPad.
+        ToolbarItem(placement: .primaryAction) { refreshButton }
+        // Old meetings by age and the icon legend go in the toolbar's ⋯ menu on iPhone and iPad.
         #if os(macOS)
         let placement = ToolbarItemPlacement.primaryAction
         #else
         let placement = ToolbarItemPlacement.secondaryAction
         #endif
-        ToolbarItem(placement: placement) {
-            Menu {
-                ForEach(MeetingPresentation.deleteAges, id: \.label) { age in
-                    let old = MeetingPresentation.olderThan(age, store.meetings)
-                    Button("\(age.label)… (\(old.count))", role: .destructive) { askDelete(old.map(\.id), whole: true) }
-                        .disabled(old.isEmpty)
-                }
-            } label: {
-                Label("Delete Old Meetings", systemImage: "trash")
-            }
-            .menuOrder(.fixed)
-            .help("Delete Old Meetings")
-            .disabled(store.meetings.isEmpty || store.mutating)
-        }
-        ToolbarItem(placement: placement) {
-            Button("What the Icons Mean", systemImage: "questionmark.circle") { showingIconLegend = true }
-                #if os(macOS)
-                .help("What the Icons Mean")
-                .popover(isPresented: $showingIconLegend, arrowEdge: .bottom) {
-                    iconLegend.frame(width: 340)
-                }
-                #endif
-        }
+        ToolbarItem(placement: placement) { oldMeetingsButton }
+        ToolbarItem(placement: placement) { iconLegendButton }
         #if os(iOS)
         ToolbarItem(placement: .primaryAction) {
             Button(editing ? "Done" : "Select") {
@@ -411,13 +564,18 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
         #endif
     }
 
+    @ViewBuilder
+    private var stopButton: some View {
+        if let stopRecording {
+            Button("Stop Recording", systemImage: "stop.fill", action: stopRecording)
+                .tint(Color.danger)
+        }
+    }
+
     @ToolbarContentBuilder
     private var stopToolbar: some ToolbarContent {
-        if let stopRecording {
-            ToolbarItem(placement: .primaryAction) {
-                Button("Stop Recording", systemImage: "stop.fill", action: stopRecording)
-                    .tint(Color.danger)
-            }
+        if stopRecording != nil {
+            ToolbarItem(placement: .primaryAction) { stopButton }
         }
     }
 
@@ -439,7 +597,8 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
 
     private func detail(_ id: String) -> some View {
         MeetingDetailLookup(id: id, store: store, saver: saver, aliases: aliases, accountError: accountError,
-                            clipPlaybackAllowed: clipPlaybackAllowed, delete: { askDelete([id]) })
+                            clipPlaybackAllowed: clipPlaybackAllowed, usesPageActions: usesPageActions,
+                            delete: { askDelete([id]) })
     }
 
     /// Show `id`: beside the list, or pushed over it on a phone.
@@ -468,10 +627,12 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
 
     private func loadAccounts() async {
         do {
-            aliases = try await client.meetingAccountAliases()
+            let result = try await client.meetingAccountAliases()
+            guard !usesPageActions || !Task.isCancelled else { return }
+            aliases = result
             accountError = nil
         } catch {
-            accountError = APIError.from(error)?.message
+            if !usesPageActions || !Task.isCancelled { accountError = APIError.from(error)?.message }
         }
     }
 
@@ -644,12 +805,13 @@ private struct MeetingDetailLookup: View {
     let aliases: [String]?
     let accountError: String?
     let clipPlaybackAllowed: Bool
+    let usesPageActions: Bool
     let delete: () -> Void
 
     var body: some View {
         if let meeting = store.meetings.first(where: { $0.id == id }) {
             MeetingDetail(meeting: meeting, store: store, saver: saver, aliases: aliases, accountError: accountError,
-                          clipPlaybackAllowed: clipPlaybackAllowed, delete: delete)
+                          clipPlaybackAllowed: clipPlaybackAllowed, usesPageActions: usesPageActions, delete: delete)
                 .id(meeting.id)
         } else {
             ContentUnavailableView("This meeting is no longer here", systemImage: "waveform")
@@ -667,6 +829,10 @@ private struct MeetingDetail: View {
     let aliases: [String]?
     let accountError: String?
     let clipPlaybackAllowed: Bool
+    let usesPageActions: Bool
+    #if os(macOS)
+    @Environment(\.pageChrome) private var chrome
+    #endif
     /// Ask to delete this meeting (MeetingsDeleteSheet: its audio only, or all of it).
     let delete: () -> Void
     @State private var draftTitle: String?
@@ -676,6 +842,14 @@ private struct MeetingDetail: View {
     @State private var others = ""
     @State private var clipLabel: String?
     @State private var playbackError: String?
+
+    private var active: Bool {
+        #if os(macOS)
+        !usesPageActions || chrome != .hidden
+        #else
+        true
+        #endif
+    }
 
     private var transcript: MeetingTranscript? {
         guard store.detail?.id == meeting.id else { return nil }
@@ -702,14 +876,25 @@ private struct MeetingDetail: View {
             .frame(maxWidth: .infinity)
         }
         .background(Color.canvas)
-        .toolbar { actions }
-        .task(id: meeting.state) { await store.load(meeting.id) }
-        .task(id: clipLabel) {
-            if let clipLabel { await play(clipLabel) }
+        .toolbar {
+            if !usesPageActions { actions.toolbar }
+        }
+        .task(id: active ? meeting.state : nil) {
+            if active { await store.load(meeting.id) }
+        }
+        .task(id: active ? clipLabel : nil) {
+            if active, let clipLabel { await play(clipLabel) }
         }
         .onDisappear {
             stopClip()
             saveTitle()
+        }
+        .onChange(of: active) {
+            if !active {
+                stopClip()
+                // Losing the keyboard to another tab must leave the title draft here.
+                titleFocused = false
+            }
         }
         .onChange(of: clipPlaybackAllowed) { if !clipPlaybackAllowed { stopClip() } }
         .onChange(of: meeting.state) { stopClip() }
@@ -724,51 +909,15 @@ private struct MeetingDetail: View {
         }
     }
 
-    @ToolbarContentBuilder
-    private var actions: some ToolbarContent {
-        ToolbarItem(placement: .primaryAction) {
-            CopyMeetingReference(meeting: meeting)
-        }
-        ToolbarItem(placement: .primaryAction) {
-            CopyMeetingTranscript(id: meeting.id, available: meeting.state == "ready" && transcript != nil, store: store)
-        }
-        #if os(macOS)
-        ToolbarItem(placement: .primaryAction) {
-            DownloadMeetingTranscript(meeting: meeting, available: meeting.state == "ready" && transcript != nil,
-                                      store: store, saver: saver)
-        }
-        #endif
-        ToolbarItem(placement: .primaryAction) {
-            Menu {
-                #if !os(macOS)
-                DownloadMeetingTranscript(meeting: meeting, available: meeting.state == "ready" && transcript != nil,
-                                          store: store, saver: saver)
-                Divider()
-                #endif
-                Button("Reprocess", systemImage: "arrow.trianglehead.2.clockwise") {
-                    Task { await store.reprocess(meeting.id) }
-                }
-                .disabled(store.mutating || !canReprocess)
-                Button("Words and People…", systemImage: "text.book.closed") {
-                    vocabulary = meeting.vocabulary ?? ""
-                    others = meeting.others.map(String.init) ?? ""
-                    editingVocabulary = true
-                }
-                .disabled(store.mutating || !canReprocess)
-                Divider()
-                Button("Delete…", systemImage: "trash", role: .destructive, action: delete)
-                    .disabled(store.mutating)
-            } label: {
-                Label("More", systemImage: "ellipsis.circle")
-            }
-            .help("Reprocess, words and people, delete")
-        }
+    private var actions: MeetingActions {
+        MeetingActions(meeting: meeting, store: store, saver: saver, editWords: {
+            vocabulary = meeting.vocabulary ?? ""
+            others = meeting.others.map(String.init) ?? ""
+            editingVocabulary = true
+        }, delete: delete)
     }
 
-    /// Processing again needs the audio.
-    private var canReprocess: Bool {
-        ["ready", "failed"].contains(meeting.state) && meeting.audioDeleted == nil
-    }
+    private var canReprocess: Bool { actions.canReprocess }
 
     // MARK: Header
 
@@ -781,10 +930,11 @@ private struct MeetingDetail: View {
                 .font(.title2.bold())
                 .foregroundStyle(Color.textPrimary)
                 .focused($titleFocused)
-                .onSubmit { saveTitle() }
-                .onChange(of: titleFocused) { _, focused in if !focused { saveTitle() } }
+                .onSubmit { if active { saveTitle() } }
+                .onChange(of: titleFocused) { _, focused in if active, !focused { saveTitle() } }
                 #if os(macOS)
                 .onExitCommand {
+                    guard active else { return }
                     draftTitle = nil
                     titleFocused = false
                 }
@@ -978,8 +1128,10 @@ private struct MeetingDetail: View {
             .overlay(RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous)
                 .strokeBorder(Color.hairline, lineWidth: 0.5))
         }
-        .task {
+        .task(id: active) {
+            guard active else { return }
             await store.loadPeople()
+            guard !usesPageActions || !Task.isCancelled else { return }
             await store.loadProposals()
         }
     }
@@ -1066,6 +1218,7 @@ private struct MeetingDetail: View {
     private func clipID(_ label: String) -> String { clipIDPrefix + label }
 
     private func toggleClip(_ label: String) {
+        guard active else { return }
         if ReadAloudPlayer.shared.playing == clipID(label) {
             stopClip()
         } else {
@@ -1107,6 +1260,100 @@ private struct MeetingDetail: View {
         }
     }
 }
+
+/// The same meeting actions in its own toolbar or the browser's page bar.
+@MainActor
+private struct MeetingActions {
+    let meeting: Meeting
+    let store: MeetingsStore
+    let saver: DocumentSaver
+    let editWords: () -> Void
+    let delete: () -> Void
+
+    private var available: Bool {
+        meeting.state == "ready" && store.detail?.id == meeting.id && store.detail?.transcript != nil
+    }
+
+    /// Processing again needs the audio.
+    var canReprocess: Bool {
+        ["ready", "failed"].contains(meeting.state) && meeting.audioDeleted == nil
+    }
+
+    private var reference: some View { CopyMeetingReference(meeting: meeting) }
+
+    private var copy: some View {
+        CopyMeetingTranscript(id: meeting.id, available: available, store: store)
+    }
+
+    private var download: some View {
+        DownloadMeetingTranscript(meeting: meeting, available: available, store: store, saver: saver)
+    }
+
+    private var more: some View {
+        Menu {
+            #if !os(macOS)
+            download
+            Divider()
+            #endif
+            Button("Reprocess", systemImage: "arrow.trianglehead.2.clockwise") {
+                Task { await store.reprocess(meeting.id) }
+            }
+            .disabled(store.mutating || !canReprocess)
+            Button("Words and People…", systemImage: "text.book.closed", action: editWords)
+                .disabled(store.mutating || !canReprocess)
+            Divider()
+            Button("Delete…", systemImage: "trash", role: .destructive, action: delete)
+                .disabled(store.mutating)
+        } label: {
+            Label("More", systemImage: "ellipsis.circle")
+        }
+        .help("Reprocess, words and people, delete")
+    }
+
+    #if os(macOS)
+    @ViewBuilder
+    var buttons: some View {
+        reference
+        copy
+        download
+        more
+    }
+    #endif
+
+    @ToolbarContentBuilder
+    var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .primaryAction) { reference }
+        ToolbarItem(placement: .primaryAction) { copy }
+        #if os(macOS)
+        ToolbarItem(placement: .primaryAction) { download }
+        #endif
+        ToolbarItem(placement: .primaryAction) { more }
+    }
+}
+
+#if os(macOS)
+/// The tab owns the sheet so moving its actions between bars does not dismiss it.
+private struct MeetingWordsEditor: View {
+    let meeting: Meeting
+    let store: MeetingsStore
+    @State private var vocabulary: String
+    @State private var others: String
+
+    init(meeting: Meeting, store: MeetingsStore) {
+        self.meeting = meeting
+        self.store = store
+        _vocabulary = State(initialValue: meeting.vocabulary ?? "")
+        _others = State(initialValue: meeting.others.map(String.init) ?? "")
+    }
+
+    var body: some View {
+        WordsAndPeopleSheet(vocabulary: $vocabulary, others: $others) {
+            let count = Int(others.trimmingCharacters(in: .whitespaces))
+            Task { await store.reprocess(meeting.id, vocabulary: vocabulary, others: count) }
+        }
+    }
+}
+#endif
 
 /// A notice above the transcript: an icon in its tint, the text (selectable), and an action when one helps.
 private struct MeetingNotice: View {
