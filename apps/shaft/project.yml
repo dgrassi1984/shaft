@@ -328,6 +328,7 @@ targets:
       - path: macOS/Setup/GoogleSetup.swift
       - path: Shared/Settings/GoogleFixViews.swift
       - path: Shared/Attachments/AttachmentViews.swift
+      - path: macOS/FileDragSource.swift
     dependencies:
       - package: SHAFTKit
     settings:
