@@ -50,6 +50,8 @@ LEDGER_CALLS_CHARS = 600   # the list of other calls is cut from its oldest end
 # sleep); each one left out is still in its own tool result, or in the reference that result shrank to.
 LEDGER_WRITES_CHARS = 800
 NOT_RUN = "(repeat: not run)"
+OVERTAKEN = ("(not run) The operator talked with me before this call's turn came, and my files may have changed since I "
+             "chose it. Call it again if it is still right.")
 
 
 def _arg(entry: dict, key: str) -> str:
@@ -237,8 +239,9 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
 
     `on_resume` (live cycles): called after a pause before or during a step's model call, so the caller may bring its
     messages up to date with what the conversation changed (#200: a cycle still preparing when a reply came waits here,
-    at its first step, and rebuilds its opening prompt with that conversation in it). Between tool calls the run waits
-    and resumes the same batch without calling `on_resume`.
+    at its first step, and rebuilds its opening prompt with that conversation in it). A pause between
+    the tool calls of one step waits there, without `on_resume`; the calls left are not run, and the next step chooses
+    again (OVERTAKEN), except in the last turn.
 
     `interjections` (conversations): messages the operator sent while I am still replying. Each step starts by adding
     the new ones after my last tool result, so the next model call already has them (PLAN-interject.md).
@@ -360,10 +363,15 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
         if not reply.tool_calls:
             return ended("answer")
         stop = False
+        overtaken = False
         for c in reply.tool_calls:
-            if pausing.requested():
+            if pausing.requested():   # 2026-12-18: seven calls of one step ran on for six minutes, the operator waiting
                 pausing.activity(keep=True, phase="paused")
                 pausing.wait_while_paused()
+                overtaken = not last  # the last turn's calls (finish_cycle) have no later step to be asked again in
+            if overtaken:             # chosen before the conversation, which may have changed what they act on
+                messages.append({"role": "tool", "tool_call_id": c["id"], "content": OVERTAKEN})
+                continue
             call_key = (c["name"], _canonical(c["arguments"]))
             if c["name"] in controls and controls[c["name"]].repeatable:
                 call_key = None   # and the guard never compares across it: the next call starts a fresh count
