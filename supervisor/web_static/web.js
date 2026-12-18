@@ -803,6 +803,12 @@
     form.dataset.busy = "1";
     const typed = exactDoc ?? (box ? box.value : null); // what this send carries
     const mid = chatSend(form) || form.dataset.answer ? form.querySelector("input[name=mid]") : null;
+    const draftText = form.querySelector(".question-draft textarea");
+    if (draftText && mid) {
+      // The same for a Chat draft edited after such a send: a new id, so the server says what was really sent.
+      if (form._draftText !== draftText.value) mid.value = "";
+      form._draftText = draftText.value;
+    }
     if (cycleQuote && mid) {
       // Edited words are a new message: under the id of a send whose answer was lost, the server keeps the old ones.
       if (form._cycleText !== typed.trim()) mid.value = "";

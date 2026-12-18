@@ -173,7 +173,7 @@ def send_gchat(name: str, draft: dict, acct, how: str, text: str | None = None) 
     """Post a pending Chat draft as the operator and mark it sent. `how`: "card" or "words". The send grant is read
     again under the lock, just before the post: a revoke that lands after the caller's check still holds. Chat's
     requestId is the draft's id: a retry after a lost answer returns the message already posted, never a second one."""
-    from . import gchat
+    from . import gchat, google
     with _locked(name):
         drafts = _load(name)
         current = next((d for d in drafts if d["id"] == draft["id"]), None)
@@ -184,21 +184,30 @@ def send_gchat(name: str, draft: dict, acct, how: str, text: str | None = None) 
             raise Refused(f"Google Chat drafts on {current['account']} are no longer granted")
         text = current["text"] if text is None else text
         tried = current.setdefault("tried", [])
-        if text not in tried:
+        fresh = text not in tried
+        if fresh:
             tried.append(text)
         _save(name, drafts)   # the post may reach Google even when its answer never reaches us
         signed = bool(grant.get("signed"))
-        posted = gchat.send(acct, current["space"], signed_text(name, text) if signed else text,
-                            request_id=f"shaft-{current['id']}")
+        try:
+            posted = gchat.send(acct, current["space"], signed_text(name, text) if signed else text,
+                                request_id=f"shaft-{current['id']}")
+        except google.ApiError as e:
+            if fresh and 400 <= e.status < 500:   # refused: this text never reached the conversation
+                tried.remove(text)
+                _save(name, drafts)
+            raise
         # A retry returns the first message posted, which may have had different text or signing.
         if isinstance(posted.get("text"), str):
-            # As written first, then by its words only: Chat may drop markup. Edits of an emoji or a comma still tell apart.
-            versions = [(c, s) for c in [text, *tried] for s in (signed, not signed)]
-            for bare in (str.strip, lambda t: re.sub(r"\W", "", t)):
-                if found := next(((c, s) for c, s in versions
+            # As written first, then by its words only (Chat may drop markup), the oldest attempt first.
+            for bare, texts in ((str.strip, [text, *tried]), (lambda t: re.sub(r"\W", "", t), tried)):
+                if found := next(((c, s) for c in texts for s in (signed, not signed)
                                   if bare(signed_text(name, c) if s else c) == bare(posted["text"])), None):
                     text, signed = found
                     break
+            else:
+                if len(tried) > 1:   # which attempt it was is unknown: what Chat has is the record
+                    text, signed = posted["text"].strip(), False
         if text != current["text"]:
             current.update(original=current["text"], text=text)
         current.update(state="sent", sent=datetime.now().isoformat(timespec="seconds"), how=how, signed=signed,

@@ -990,12 +990,14 @@ def _draft_answered(n: str, draft: dict | None, answer: dict, text=None) -> str:
     Google refuses is the answer's refusal: nothing is kept."""
     from . import google, outbox
     from .core import gchat_grants, secrets_env
+    from .dashboard import clean
     if not draft:
         return ""
 
     def edited_note(sent: dict) -> str:
         if note := outbox.edited_note(n, sent):
-            answer["text"] = sent["text"]
+            if answer["picked"] == [0]:
+                answer["text"] = sent["text"]
             return "\n\n" + note
         return ""
 
@@ -1019,6 +1021,8 @@ def _draft_answered(n: str, draft: dict | None, answer: dict, text=None) -> str:
         text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
         if not 1 <= len(text) <= outbox.TEXT_MAX:
             raise Refusal(400, "bad_answer", f"text must be 1–{outbox.TEXT_MAX} characters.")
+        if text == clean(draft["text"]).strip():   # the web page shows tabs as spaces: not an edit
+            text = draft["text"]
     if draft["state"] == "sent":
         return already_sent(draft)
     if draft["state"] != "pending":

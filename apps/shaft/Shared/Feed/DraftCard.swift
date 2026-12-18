@@ -103,6 +103,7 @@ struct DraftCard: View {
             .foregroundStyle(Color.textPrimary)
             .lineLimit(3...16)
             .focused($focused)
+            .accessibilityLabel("Message text")       // prefilled, its prompt is never read
         #endif
     }
 

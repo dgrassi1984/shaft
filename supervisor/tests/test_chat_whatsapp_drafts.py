@@ -234,6 +234,19 @@ class DraftBrokerTest(MailCase):
         self.assertIn("> SECRET-EDIT", self.refused(b, "gchat_send", {"id": draft["id"]}))
         self.assertNotIn("SECRET-EDIT", (self.sup / "broker.log").read_text())
 
+    def test_words_send_losing_to_an_edited_card_send_says_what_went_out(self):
+        b = self.broker()
+        b.talk_id = "api-1"
+        draft = outbox.new("wisp", "gchat", conversation="work/room", label="Project room", text="Original",
+                           account="work", space="room", talk=b.talk_id, turn="old")
+
+        def card_won(*a, **kw):
+            outbox.update("wisp", draft["id"], state="sent", sent="2026-12-15T09:01:00", text="Edited",
+                          original="Original")
+            raise outbox.Refused("this draft was sent already")
+        with mock.patch.object(outbox, "send_gchat", card_won):
+            self.assertIn("> Edited", self.refused(b, "gchat_send", {"id": draft["id"]}))
+
     def test_signed_draft_preview_and_send_in_words(self):
         self.capture_cards()
         core.set_gchat_grants("wisp", [{"account": "work", "send": True, "signed": True}])
@@ -470,6 +483,50 @@ class DraftCardAnswerTest(AppTest):
                         outbox.send_gchat("wisp", draft, None, "card", text=first)
                     sent = outbox.send_gchat("wisp", draft, None, "card", text=second)
                 self.assertEqual((sent["text"], sent["original"]), (first, "Bozza"))
+
+    def retried(self, *attempts):
+        """Sends of a new draft in turn, each (text, what Chat answers or raises): the draft after the last."""
+        draft = outbox.new("wisp", "gchat", conversation="work/room", label="Project room", text="Bozza",
+                           account="work", space="room")
+        sent = None
+        for text, answered in attempts:
+            with mock.patch.object(self.gchat, "send", side_effect=[answered]):
+                if isinstance(answered, Exception):
+                    with self.assertRaises(type(answered)):
+                        outbox.send_gchat("wisp", draft, None, "card", text=text)
+                else:
+                    sent = outbox.send_gchat("wisp", draft, None, "card", text=text)
+        return sent
+
+    def test_lost_answer_without_its_punctuation_is_the_first_attempt(self):
+        """Review 2026-12-18: words-only matching preferred the retry, so "OK!" was recorded for a posted "OK."."""
+        sent = self.retried(("OK.", OSError("lost")), ("OK!", {"text": "OK"}))
+        self.assertEqual(sent["text"], "OK.")
+
+    def test_a_refused_text_is_never_taken_for_the_one_posted(self):
+        refused = google.ApiError(403, "PERMISSION_DENIED")
+        sent = self.retried(("OK.", refused), ("OK!", {"text": "OK"}))
+        self.assertEqual((sent["text"], sent["tried"]), ("OK!", ["OK!"]))
+        sent = self.retried(("OK.", OSError("lost")), ("OK.", refused), ("No", {"text": "OK."}))
+        self.assertEqual(sent["text"], "OK.", "the lost one may have arrived, whatever its retry was told")
+
+    def test_an_unknown_version_is_recorded_as_chat_has_it(self):
+        sent = self.retried(("Uno", OSError("lost")), ("Due", {"text": "Tre"}))
+        self.assertEqual(sent["text"], "Tre")
+
+    def test_dont_send_after_a_sent_edit_is_not_shown_as_edited(self):
+        outbox.update("wisp", self.draft["id"], state="sent", sent="2026-12-15T09:01:00", text="Dopodomani",
+                      original="A domani")
+        answer = json.loads(self.press([1]).body)["answer"]
+        self.assertNotIn("text", answer)
+        self.assertIn("> Dopodomani", self.delivered())
+
+    def test_tabs_shown_as_spaces_are_not_an_edit(self):
+        outbox.update("wisp", self.draft["id"], text="a\tb")
+        with mock.patch.object(self.gchat, "send", return_value={"name": "m"}) as send:
+            response = self.press([0], text="a   b")
+        self.assertEqual(send.call_args.args[2], "a\tb")
+        self.assertNotIn("text", json.loads(response.body)["answer"])
 
     def test_already_sent_with_different_text_is_refused(self):
         outbox.update("wisp", self.draft["id"], state="sent", sent="2026-12-15T09:01:00")

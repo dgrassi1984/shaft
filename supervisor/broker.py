@@ -5032,7 +5032,12 @@ class Broker:
             raise gchat.NotVisible(f"not sent: Google Chat account {alias!r} is no longer granted to you for drafts")
         acct = self._google_account(alias, google.CHAT_SEND)
         self._draft_route("gchat_send")
-        sent = self._outbox_send(draft, acct)
+        try:
+            sent = self._outbox_send(draft, acct)
+        except outbox.Refused as e:   # the card's Send won: say what went out, as above
+            now = self._outbox_get(id)
+            note = outbox.edited_note(self.name, now) if now["state"] == "sent" else ""
+            raise outbox.Refused(f"not sent: {e}" + ("\n\n" + note if note else "")) from None
         if self.as_of is None and sent.get("card"):   # its card has nothing left to ask
             with contextlib.suppress(OSError):
                 messages._archive(messages.OPERATOR_INBOX / sent["card"], "reply")
