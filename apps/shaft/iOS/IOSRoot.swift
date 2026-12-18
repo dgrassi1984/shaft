@@ -488,8 +488,13 @@ struct ChatsLayout: View {
             model.openChat = nil
             return
         }
-        guard selection == nil, !store.instances.isEmpty else { return }
         let names = store.instances.map(\.name)
+        // Chosen from the list kept on the phone, then gone from the server's: deleted meanwhile, or paused.
+        if let chosen = selection, store.loaded, !names.contains(chosen.instance),
+           !store.paused.contains(where: { $0.name == chosen.instance }) {
+            selection = nil
+        }
+        guard selection == nil, !store.instances.isEmpty else { return }
         open(ChatSelection(names.contains(last) ? last : names[0]), showing: false)
     }
 }

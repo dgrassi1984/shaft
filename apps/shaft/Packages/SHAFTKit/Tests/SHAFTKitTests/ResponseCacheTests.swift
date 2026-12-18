@@ -232,6 +232,24 @@ struct ResponseCacheStoresTests {
         #expect(store.resolve("example", .thread("new")) == .earlier("new"))
     }
 
+    /// A send on a chat drawn from the disk reads the threads of an instance deleted meanwhile: its 404 is not a
+    /// server before threads, which would move Main's draft to the legacy chat for good (Grok review, 2026-12-18).
+    @Test func aDeletedInstancesThreadsAreNotAServerBeforeThreads() async throws {
+        let folder = try temporaryFolder("cached-deleted")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = ResponseCache(directory: folder.appending(path: "cache"))
+        await cache.store(Data(NavigationTests.instances.utf8), etag: "list", for: "/app/v1/instances")
+        await cache.store(Data(NavigationTests.threads.utf8), etag: nil, for: "/app/v1/threads/example")
+        let server = StubServer { _ in
+            .json(404, #"{"error":{"code":"not_found","message":"No instance named example."}}"#)
+        }
+        let store = try makeStore(server, folder: folder, cache: cache)
+        await store.restoreResponses()
+        await store.refreshThreads("example")
+        #expect(store.threadsState("example") != .unsupported)
+        #expect(store.threadsError["example"]?.status == 404)
+    }
+
     @Test func instanceAnswersRefreshTheSharedUnreadStoreWhenCountsMove() async throws {
         let folder = try temporaryFolder("cached-unread-refresh")
         defer { try? FileManager.default.removeItem(at: folder) }

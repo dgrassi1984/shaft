@@ -70,7 +70,10 @@ public final class InstancesStore {
     @ObservationIgnored private var seenGeneration = 0
     @ObservationIgnored private var settingsStores: [String: InstanceSettingsStore] = [:]
     public let unread: UnreadStore
+    /// Threads read from the disk, until the server lists them: one missing from them may be new.
     private var provisionalThreads: Set<String> = []
+    /// The server has answered for the instances shown, which may have come from the disk.
+    @ObservationIgnored private var listConfirmed = false
     @ObservationIgnored private var cachedBadge: Int?
     @ObservationIgnored private var unreadAt: [String: UnreadSignature]?
     @ObservationIgnored private var backgroundEnabled = true
@@ -170,6 +173,7 @@ public final class InstancesStore {
                 reportBadge(answer.badge)
             }
             loaded = true
+            listConfirmed = true
             error = nil
         } catch {
             guard let error = APIError.from(error) else { return }
@@ -570,7 +574,9 @@ public final class InstancesStore {
             schedulePrefetch(name, answer: answer)
         } catch {
             guard let apiError = APIError.from(error), threadsGeneration[name] == generation else { return }
-            if apiError.status == 404, apiError.code == "not_found", row != nil, threads(name) == nil || provisionalThreads.contains(name) {
+            if apiError.status == 404, apiError.code == "not_found", row != nil, listConfirmed,
+               threads(name) == nil || provisionalThreads.contains(name) {
+                // An instance only the disk still lists was deleted: its 404 says nothing of the server's age.
                 provisionalThreads.remove(name)
                 restoreLegacyCurrent(name)
                 threadStates[name] = .unsupported
