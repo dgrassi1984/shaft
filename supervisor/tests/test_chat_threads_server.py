@@ -293,7 +293,7 @@ class ServerThreadsTest(unittest.TestCase):
         self.patch(runner, "PROJECT", self.root)
         (self.root / ".git").mkdir()
         self.patch(runner, "instance_root", return_value=self.root)
-        self.patch(runner, "_Held")
+        self.patch(runner, "_Held", return_value=mock.Mock(shared=False, unsettled=False))
         self.patch(runner, "log")
         self.patch(runner, "describe_knobs", return_value="")
         self.patch(runner, "_clean_tmp")

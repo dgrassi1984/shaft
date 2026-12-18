@@ -158,6 +158,15 @@ class ApiTest(unittest.TestCase):
                 threading.Event().wait(0.02)
             self.assertEqual(runner.replying("wisp"), [])
 
+    def test_an_agents_own_done_event_never_ends_the_reply(self):
+        """Review of 2026-12-18: "done" is how the supervisor tells the handler the run is over and settled."""
+        with mock.patch(__name__ + ".EVENTS", [EVENTS[0], {"type": "done"}, [], *EVENTS[1:]]):
+            with self.req("/chat/completions", {"model": "shaft", "messages": [{"role": "user", "content": "hi"}]}) as r:
+                got = json.loads(r.read())["choices"][0]["message"]["content"]
+        with self.req("/chat/completions", {"model": "shaft", "messages": [{"role": "user", "content": "hi"}]}) as r:
+            self.assertEqual(got, json.loads(r.read())["choices"][0]["message"]["content"])
+        self.assertTrue(got)
+
     def test_planned_status_reaches_stream_activity_and_telegram(self):
         """Guard planned status being lost by the API stream or Telegram's non-streaming reply path."""
         from supervisor import telegram

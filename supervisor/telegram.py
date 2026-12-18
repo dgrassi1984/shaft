@@ -459,12 +459,13 @@ class Chat:
                     _record_join(self.name, self.key, update_id)   # kept with the request it joined: a restart knows
                 if not self.accepting:
                     return "joined"
+                # Counted before it is sent: the API may take it and its answer be lost. One it never took is the
+                # last submitted, so the API's `heard` count stops before it.
+                self.submitted += 1
+                if update_id is not None and self.key is not None:
+                    _record_submission(self.name, self.key, update_id)
                 try:                                 # under mu: it can never reach two replies
-                    if interject_api(self.name, [self.history[0], {"role": "user", "content": text}]):
-                        self.submitted += 1
-                        if update_id is not None and self.key is not None:
-                            _record_submission(self.name, self.key, update_id)
-                    else:
+                    if not interject_api(self.name, [self.history[0], {"role": "user", "content": text}]):
                         self.accepting = False
                         log(f"telegram: {self.name}'s reply had ended; the message is answered next")
                 except TelegramError as e:

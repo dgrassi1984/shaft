@@ -102,14 +102,15 @@ def _unsettled_reply(name: str, held, before: dict) -> None:
 
 
 def _leave_unsettled(name: str, root: Path, held) -> None:
-    """A shared reply ends without a settle of its own (its launch was refused, it failed). The last of them still
-    settles what the others left to the last one."""
+    """A shared reply ends without a settle of its own (its launch was refused, its driver failed): what it and the
+    others wrote is settled all the same, whole by the last of them, against what the first one started from."""
     with settling(name):
-        group = _reply_group.get(name)
-        if getattr(held, "unsettled", False) and group and group["deferred"] and _unsettled.get(name) == 1:
-            _settle_shared(name, held, partial(_settle, name, root, "api", group["before"], []), [])
-        else:
-            _settled_reply(name, held)
+        if name not in _reply_group or not getattr(held, "unsettled", False):
+            return
+        if getattr(held, "writes", None) is None and not _reply_group[name]["deferred"]:
+            return _settled_reply(name, held)            # its agent never ran, and nothing was left to it
+        _settle_shared(name, held, partial(_settle, name, root, "api", _reply_group[name]["before"], []),
+                       held.writes() if getattr(held, "writes", None) else [])
 
 
 def _settle_shared(name: str, held, settle, writes: list[dict]) -> bool:
@@ -716,6 +717,7 @@ class _Held:
     def __init__(self, name: str, kind: str, shared: bool = False):
         self.name, self.kind, self.stack, self.shared = name, kind, None, shared
         self.unsettled = False      # a shared reply started and not settled yet (_unsettled)
+        self.writes = None          # () -> the config lines it set, once its agent was launched (_leave_unsettled)
 
     def acquire(self, wait: bool) -> None:
         stack = ExitStack()
@@ -1523,6 +1525,8 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
         _distinct_second(name)
         broker, cmd, env = _launch(name, root, kind, agent_args, budget, run["before"].get("code"), talk_id=talk_id,
                                    **({"shared": True} if shared else {}), **({"model": model} if model else {}))
+    if shared:
+        held.writes = lambda: list(broker.config_writes)     # what it set, should it end without its settle
     run["deadline"] = float(env["SHAFT_DEADLINE"]) if env.get("SHAFT_DEADLINE") else None
     # In a conversation Ctrl-C belongs to the agent (it ends the talk and writes its journal
     # entry). If the supervisor took it too, subprocess.run would kill the agent mid-entry.

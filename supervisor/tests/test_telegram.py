@@ -271,6 +271,23 @@ class InterjectionRetryTest(unittest.TestCase):
         self.assertEqual(submitted, [])
         self.assertEqual(telegram._pending(telegram.load(), self.chat.name), {})
 
+    def test_an_interjection_taken_whose_answer_was_lost_is_not_sent_again(self):
+        """Review of 2026-12-18: the API had it and the reply heard it; counted as never sent, it was asked again."""
+        a, b = [_msg(ME, text, mid=i) for i, text in enumerate(("A", "B"), 20)]
+        for upd in (a, b):
+            telegram._take(self.chat.name, upd)
+        asks = []
+
+        def ask(name, history, request_id=""):
+            asks.append(history[-1]["content"])
+            self.handle(b)
+            return "answer AB", 1
+        with mock.patch.object(telegram, "ask_api", ask), \
+                mock.patch.object(telegram, "interject_api", side_effect=telegram.TelegramError("connection reset")):
+            self.handle(a)
+        self.assertEqual(asks, ["A"])
+        self.assertEqual(telegram._pending(telegram.load(), self.chat.name), {})
+
     def test_replay_preserves_submitted_prefix_and_queues_the_rest(self):
         a, b, c, d = [_msg(ME, text, mid=i) for i, text in enumerate(("A", "B", "C", "D"), 20)]
         for upd in (a, b, c, d):
@@ -289,7 +306,7 @@ class InterjectionRetryTest(unittest.TestCase):
             self.assertEqual(interject.call_count, 2)
         record = telegram._request(self.chat.name, 20)
         self.assertEqual(record["joined"], [21, 22, 23])
-        self.assertEqual(record["submitted"], [21])
+        self.assertEqual(record["submitted"], [21, 22])      # 22 was tried: the API's count tells whether it was taken
         self.chat = telegram.Chat(self.chat.name, "token")
         asks = []
 

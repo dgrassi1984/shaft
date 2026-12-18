@@ -947,6 +947,8 @@ class Handler(BaseHTTPRequestHandler):
                 log(f"api: could not pass held messages to {model}: {e}")
 
         def on_event(ev: dict) -> None:
+            if ev.get("type") == "done":          # the supervisor's own word
+                return
             if ev.get("type") in ("content", "turn_end"):
                 answered.set()
             if ev.get("type") == "error":
@@ -1035,6 +1037,8 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     ev = json.loads(line)
                 except ValueError:
+                    continue
+                if not isinstance(ev, dict) or ev.get("type") == "done":   # "done" is the supervisor's own word
                     continue
                 if ev.get("type") in ("content", "turn_end"):
                     answered.set()
