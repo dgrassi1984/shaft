@@ -861,6 +861,42 @@ def _post(req: Request, dev: str) -> Response:
         except order.Refused as e:
             return _html(400, web_pages.h("<p>{t}</p>", t=str(e)))
         return _html(200, web_pages.h("<p>{t}</p>", t="Pinned to the top." if on else "Unpinned."))
+    if m := re.fullmatch(r"/chat/([A-Za-z0-9_-]+)/groups/(create|rename|move|delete|assign)", req.path):
+        from . import thread_groups
+        if m[1] not in _names():
+            return _not_found(req.path)
+        name, op, form = m[1], m[2], req.form()
+        try:
+            if op == "create":
+                if "name" not in form:
+                    return _html(400, web_pages.h("<p>name is required.</p>"))
+                g = thread_groups.create(name, form["name"], cid=form.get("cid") or None)
+                return _html(200, web_pages.h('<p data-group-id="{id}">Group “{title}” created.</p>',
+                                              id=g["id"], title=g["name"]))
+            if op == "rename":
+                if not form.get("id") or "name" not in form:
+                    return _html(400, web_pages.h("<p>id and name are required.</p>"))
+                thread_groups.rename(name, form["id"], form["name"])
+                return _html(200, web_pages.h("<p>Group renamed.</p>"))
+            if op == "move":
+                if not form.get("id"):
+                    return _html(400, web_pages.h("<p>id is required.</p>"))
+                thread_groups.move(name, form["id"], form.get("after") or None)
+                return _html(200, web_pages.h("<p>Order saved.</p>"))
+            if op == "delete":
+                if not form.get("id"):
+                    return _html(400, web_pages.h("<p>id is required.</p>"))
+                thread_groups.delete(name, form["id"])
+                return _html(200, web_pages.h("<p>Group deleted.</p>"))
+            if not form.get("cid"):
+                return _html(400, web_pages.h("<p>cid is required.</p>"))
+            gid = form.get("group_id") or None
+            thread_groups.assign(name, form["cid"], gid)
+            return _html(200, web_pages.h("<p>{t}</p>", t="Moved to group." if gid else "Removed from group."))
+        except thread_groups.Missing as e:
+            return _html(404, web_pages.h("<p>{t}</p>", t=str(e)))
+        except thread_groups.Refused as e:
+            return _html(409, web_pages.h("<p>{t}</p>", t=str(e)))
     if m := re.fullmatch(r"/chat/([A-Za-z0-9_-]+)/(move|sort)", req.path):
         from . import order
         if m[1] not in _names():
@@ -904,7 +940,7 @@ def _post(req: Request, dev: str) -> Response:
         try:
             if m[2] == "new":
                 chat = web_chat.new_thread(m[1], (req.headers.get("tailscale-user-login") or "").lower(),
-                                           title=form.get("title", ""))
+                                           title=form.get("title", ""), group=form.get("group_id") or None)
                 return _html(200, web_pages.h('<p data-cid="{cid}"><a href="/i/{n}/chat?id={cid}">New thread</a></p>',
                                               cid=chat["id"], n=m[1]))
             said = web_chat.rename(m[1], form.get("cid", ""), form.get("title", ""))
@@ -2007,22 +2043,33 @@ def _rail_chats(names: list[str]) -> dict[str, dict]:
     waiting, waiting's words, and `last`: when the instance last wrote in it, as the thread's feed computes it) and
     when it last wrote in its From feed (`from_last`): the browser's unread marks per thread compare these with what
     it saw in each feed (web.js markRail)."""
-    from . import messages, order, web_chat
+    from . import messages, order, reminder_threads, thread_groups, web_chat
     history = messages.history()
     out = {}
     for n in names:
+        groups = thread_groups.groups(n)
+        group_ids = {g["id"] for g in groups}
+        reminder_ids = reminder_threads.thread_ids(n)
         threads = []
         for c in web_chat.threads(n):
             waiting = (c.get("reply") or {}).get("waiting") if c.get("state") == "replying" else None
+            ev = c.get("event")
+            gid = c.get("group_id")
+            if gid not in group_ids:
+                gid = None
+            kind = "meeting" if ev else "reminder" if c["id"] in reminder_ids else "topic"
             threads.append({"id": c["id"], "title": web_chat.title(c), "waiting": waiting, "pinned": c["pinned"],
                             "movable": c["movable"],
                             "updated": c["updated"], "created": c.get("created", ""),
                             "state": "waiting" if waiting else "replying" if c.get("state") == "replying" else "idle",
                             "failed": web_chat.failed(c),
+                            **({"event": ev} if ev else {}),
+                            "kind": kind,
+                            "group_id": gid,
                             "last": web_chat.last_from(c, web_chat.sent_during(n, c)) or ""})
         fc = web_chat.from_chat(n)               # a reply in From pulses its dot, as a thread's does
         waiting = (fc.get("reply") or {}).get("waiting") if fc and fc.get("state") == "replying" else None
-        out[n] = {**web_chat.summary(n, history), "threads": threads, "hand": order.hand_ordered(n), "from_last": web_chat.from_feed(n)["last"] or "",
+        out[n] = {**web_chat.summary(n, history), "threads": threads, "groups": groups, "hand": order.hand_ordered(n), "from_last": web_chat.from_feed(n)["last"] or "",
                   "from_state": ("waiting" if waiting else "replying" if fc and fc.get("state") == "replying"
                                  else "idle"), "from_waiting": waiting, "from_failed": web_chat.failed(fc),
                   "notes": web_chat.pending_notes(n)}

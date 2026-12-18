@@ -95,6 +95,31 @@ update; `POST /instances/move` accepts `name` and
 unknown anchor; a self-anchor does nothing; an unknown instance returns 409. A move returns a small HTML paragraph
 with `data-rev` and `data-ids`.
 
+`supervisor.thread_groups` stores the custom groups of each instance in
+`SUP_DIR/web/thread-groups/<name>.json` with `{rev, groups, of}`. The group list holds `{id, name}` in display
+order, and `of` maps each member thread id to its group id. Writes replace the file atomically with mode 0600.
+An unreadable or malformed file lists no groups and refuses changes until the file is repaired.
+
+The operator can create, rename, reorder and delete groups, and assign each thread to one group (or remove its
+membership). Names have 1–60 characters after whitespace is collapsed and trimmed, and are unique per instance
+ignoring case with NFC and casefold comparison. Main, Pinned, Topics, Meetings, Reminders, Older, Archive,
+Archived and Archived threads are reserved. Main cannot belong to a group. New groups go last. Groups are
+visible after Pinned and before Topics. A grouped topic leaves Topics and Older, while a pinned, meeting or
+reminder thread also appears in its automatic section. Within each group threads retain their flat list order.
+Membership leaves kind, last update, pin, hand order and auto-archive behavior intact. Group unread counts count
+unread threads, and instance totals count each thread once. Folding is local to each device. Selecting a grouped
+thread unfolds its group without changing the read state. Archived threads keep membership when archived and
+return to their group when reopened. Deleting a group removes its memberships, including archived ones, and
+leaves every thread intact. A group created again with the same name starts empty with a new id.
+
+The paired-browser POST forms with CSRF protection are `/chat/<n>/groups/create` (`name`, optional `cid`),
+`/chat/<n>/groups/rename` (`id`, `name`), `/chat/<n>/groups/move` (`id`, `after`, empty for first),
+`/chat/<n>/groups/delete` (`id`) and `/chat/<n>/groups/assign` (`cid`, `group_id`, empty to remove).
+An unknown or foreign thread, Main or a missing group to rename, move or delete returns 404. Invalid or
+duplicate names and missing destination groups or move anchors return 409. Malformed requests return 400.
+`POST /chat/<n>/new` accepts `group_id` (empty for no group). If the group has been deleted the server
+returns 409 and creates no thread. See app-api.md §3.2 for the native app routes.
+
 `supervisor.api.ReplyQueue` gives API replies for each instance first-come tickets within a thread (one conversation,
 its talk id): a reply waits for the earlier ones of its thread. Replies to different threads run at once, up to
 `SHAFT_PARALLEL_REPLIES` an instance (2; 1 is one reply at a time). They hold the run lock together (`runner.run_lock`

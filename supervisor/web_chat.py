@@ -287,9 +287,11 @@ def updated(name: str, chat: dict) -> str:
 def threads(name: str) -> list[dict]:
     """An instance's open threads, as every device lists them (order.threads): pinned first, then upcoming calendar
     events by start (event_threads), the rest by last update."""
-    from . import event_threads, order
+    from . import event_threads, order, thread_groups
     open_ = [c for c in chats(name) if c.get("state") != "ended"]
-    return order.threads(name, open_, {c["id"]: updated(name, c) for c in open_}, event_threads.index(name))
+    rows = order.threads(name, open_, {c["id"]: updated(name, c) for c in open_}, event_threads.index(name))
+    membership = thread_groups.of(name)
+    return [{**c, "group_id": membership.get(c["id"])} for c in rows]
 
 
 def target(name: str, cid: str | None, login: str = "", *, writing: bool = True) -> dict | None:
@@ -973,8 +975,8 @@ def _window_cleared(model: dict, chat: dict, whole: bool) -> dict:
     return model
 
 
-def new_thread(name: str, login: str, title: str = "") -> dict:
-    return _new_thread(name, login, title)
+def new_thread(name: str, login: str, title: str = "", group: str | None = None) -> dict:
+    return _new_thread(name, login, title, group=group)
 
 
 def _fork_message(item: dict) -> tuple[str, str] | None:
@@ -998,7 +1000,8 @@ def _fork_title(text: str) -> str:
     return line
 
 
-def fork_thread(name: str, login: str, source_cid: str, key: str, title: str = "") -> dict:
+def fork_thread(name: str, login: str, source_cid: str, key: str, title: str = "",
+                group: str | None = None) -> dict:
     """Start an open thread with a snapshot of a feed message and the messages just before it."""
     model = from_feed(name, whole=True) if source_cid == FROM else feed(name, source_cid, whole=True)
     if model is None:
@@ -1017,12 +1020,19 @@ def fork_thread(name: str, login: str, source_cid: str, key: str, title: str = "
             context.append({"by": previous[0], "text": previous[1][:600]})
             if len(context) == 6:
                 break
-    source = model["chat"]
-    if source is None:  # Main can already have messages from cycles before its first conversation turn.
-        source = from_chat(name, login, create=True)
-    fork = {"cid": source["id"], "title": source["title"], "key": key, "ts": item["ts"],
-            "by": by, "text": text[:4000], "context": context[::-1]}
-    return _new_thread(name, login, title.strip() or _fork_title(text), extra={"forked_from": fork})
+    from . import thread_groups
+    with _inst_lock(name):
+        if group is not None:
+            try:
+                thread_groups._require_group(name, group)
+            except thread_groups.Refused as e:
+                raise Refused(str(e)) from None
+        source = model["chat"]
+        if source is None:  # Main can already have messages from cycles before its first conversation turn.
+            source = from_chat(name, login, create=True)
+        fork = {"cid": source["id"], "title": source["title"], "key": key, "ts": item["ts"],
+                "by": by, "text": text[:4000], "context": context[::-1]}
+        return _new_thread(name, login, title.strip() or _fork_title(text), extra={"forked_from": fork}, group=group)
 
 
 def artifact_thread(name: str, login: str, slug: str) -> dict:
@@ -1079,12 +1089,19 @@ def _speakable(text: str) -> bool:
     return len(re.findall(r"[.!?…](\s|$)", text)) <= 3
 
 
-def _new_thread(name: str, login: str, title: str, before_save=None, extra: dict | None = None) -> dict:
+def _new_thread(name: str, login: str, title: str, before_save=None, extra: dict | None = None,
+                group: str | None = None) -> dict:
+    from . import thread_groups
     chat = {"id": f"web-{secrets.token_hex(8)}", "instance": name, "login": login, "created": _now(), "state": "idle",
             "turns": [], "reply": None, **(extra or {})}
     if value := _title(title):
         chat["title"] = value
     with _inst_lock(name):
+        if group is not None:
+            try:
+                thread_groups._assign_new(name, chat["id"], group)
+            except thread_groups.Refused as e:
+                raise Refused(str(e)) from None
         _adopt_edits(name, chat)
         if before_save:
             before_save(chat["id"])
