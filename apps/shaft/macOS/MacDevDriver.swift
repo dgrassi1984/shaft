@@ -703,6 +703,27 @@ enum MacDevDriver {
             let url = dir.appending(path: "window-\(rest).png")
             try? rep.representation(using: .png, properties: [:])?.write(to: url)
             log("shot \(url.path)")
+        case "tab":
+            tab(rest, state: state)
+        case "tabs":
+            logTabs(state)
+        case "tabdrag":
+            // A tab dragged by the mouse: `tabdrag <n> <x> <y>`, the nth tab (from 1, the chat's aside) let go at that
+            // point of the window, from its top left corner.
+            let parts = rest.split(separator: " ").compactMap { Double($0) }
+            guard parts.count == 3, let window, let from = tabCentre(Int(parts[0]), state: state) else { return log("tabdrag <n> <x> <y>") }
+            let height = window.contentView?.superview?.bounds.height ?? window.frame.height
+            // Straight to the window: one behind others takes no posted click.
+            let (start, end) = (NSPoint(x: from.x, y: height - from.y), NSPoint(x: parts[1], y: height - parts[2]))
+            send(.leftMouseDown, at: start, in: window)
+            for step in 1...10 {
+                let t = CGFloat(step) / 10
+                send(.leftMouseDragged, at: NSPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t),
+                     in: window)
+                try? await Task.sleep(for: .milliseconds(30))
+            }
+            log("tabdrag over \(state.tabs.drag.map { "\($0.drop)" } ?? "nothing")")
+            send(.leftMouseUp, at: end, in: window)
         case "docs":
             // The documents toggled with no animation (a locked screen runs none).
             var transaction = Transaction()
@@ -1067,6 +1088,7 @@ enum MacDevDriver {
         "return": (36, "\r"), "down": (125, "\u{F701}"), "up": (126, "\u{F700}"), ".": (47, "."), "slash": (44, "/"),
         "escape": (53, "\u{1B}"), "a": (0, "a"), "n": (45, "n"), "N": (45, "N"), "d": (2, "d"), "r": (15, "r"),
         "e": (14, "e"), "E": (14, "E"), "y": (16, "y"), "Y": (16, "Y"), "delete": (51, "\u{7F}"),
+        "tab": (48, "\t"), "w": (13, "w"), "t": (17, "t"),
     ]
 
     private static func key(_ combo: String, literal: Bool = false) {
@@ -1197,6 +1219,14 @@ enum MacDevDriver {
         NSApp.postEvent(event, atStart: false)
     }
 
+    private static func send(_ type: NSEvent.EventType, at point: NSPoint, in window: NSWindow) {
+        guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                             timestamp: ProcessInfo.processInfo.systemUptime,
+                                             windowNumber: window.windowNumber, context: nil,
+                                             eventNumber: 0, clickCount: 1, pressure: 1) else { return }
+        window.sendEvent(event)
+    }
+
     private static func select(_ view: NSTextView, _ range: NSRange) {
         view.scrollRangeToVisible(range)
         view.window?.makeFirstResponder(view)
@@ -1262,6 +1292,56 @@ enum MacDevDriver {
     }
 
     // MARK: Menus, buttons, screenshots
+
+    /// What a click on a link, a tab or its menu does (the strip is SwiftUI, which a script cannot press):
+    /// `tab open|behind|window <path>`, `tab show <n>` (1 is the chat's), `tab close|pin|popout|split|splitleft`
+    /// on the tab in use, `tab unsplit`, `tab reopen`, `tab pick`.
+    private static func tab(_ rest: String, state: MacState) {
+        let (verb, what) = split(rest)
+        let model = state.tabs.model
+        switch verb {
+        case "open", "behind", "window":
+            guard let chat = state.shell.screen, let openWindow = state.openWindow else { return log("no chat") }
+            LinkWindows.follow(what, instance: chat.instance, cid: chat.chat.ref.cid, archived: chat.archived,
+                               click: verb == "open" ? .tab : verb == "behind" ? .background : .window,
+                               fromChat: true, using: openWindow)
+        case "meeting": state.openTab(.meeting(id: what))
+        case "show": model.select(position: Int(what) ?? 1)
+        case "reopen": model.reopen()
+        case "unsplit": model.unsplit()
+        case "pick": state.tabs.picking = true
+        default:
+            guard let target = state.tabs.target else { return log("no tab in use") }
+            switch verb {
+            case "close": state.tabs.close(target.id)
+            case "pin": model.setPinned(target.id, !target.pinned)
+            case "popout": state.popOut(target.id)
+            case "split": model.split(target.id, side: .trailing)
+            case "splitleft": model.split(target.id, side: .leading)
+            default: return log("tab: no \(verb)")
+            }
+        }
+        logTabs(state)
+    }
+
+    private static func logTabs(_ state: MacState) {
+        let model = state.tabs.model
+        let row = model.tabs.map { tab in
+            (model.visible.contains(tab.id) ? "[" : "") + (tab.pinned ? "*" : "") + tab.title
+                + (model.changed.contains(tab.id) ? "•" : "") + (model.visible.contains(tab.id) ? "]" : "")
+        }
+        log("tabs: \(model.homeVisible ? "[home]" : "home") \(row.joined(separator: " ")) | split "
+            + "\(state.tabs.splitShown ? "\(model.besideSide) \(model.besideFraction)" : "no") sidebar \(state.sidebarPlace) "
+            + "polling \(state.shell.screen?.chat.isPolling ?? false) first "
+            + "\(window?.firstResponder.map { String(describing: type(of: $0)) } ?? "-")")
+    }
+
+    /// The nth tab's centre in the window, from its top left corner.
+    private static func tabCentre(_ n: Int, state: MacState) -> CGPoint? {
+        let layout = state.tabs.layout
+        guard state.tabs.model.tabs.indices.contains(n - 1) else { return nil }
+        return CGPoint(x: state.tabs.origin + layout.x(at: n - 1) + layout.width(at: n - 1) / 2, y: state.tabs.strip.midY)
+    }
 
     private static func menuItem(_ title: String, in menu: NSMenu?) -> NSMenuItem? {
         for item in menu?.items ?? [] {

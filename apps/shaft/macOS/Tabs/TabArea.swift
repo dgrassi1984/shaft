@@ -1,0 +1,177 @@
+import AppKit
+import SHAFTKit
+import SwiftUI
+
+/// What the strip's tabs show: the chat's own pane, a tab's page alone, or the two side by side. A page keeps its place
+/// (what is scrolled, typed, open) while another tab shows, so the last few stay in memory, drawn behind with no
+/// toolbar and no polling.
+struct TabArea<Home: View>: View {
+    let state: MacState
+    let store: InstancesStore
+    let model: AppModel
+    @ViewBuilder let home: () -> Home
+    @Environment(\.scenePhase) private var scenePhase
+    /// The pages kept, the latest shown last.
+    @State private var kept: [String] = []
+    @State private var resizing: Double?
+
+    /// An artifact's page is a web view of its own: more than these and the Mac pays for pages nobody looks at.
+    static var keptPages: Int { 6 }
+    static var pageMinimum: CGFloat { 340 }
+
+    private var tabs: WorkspaceTabs { state.tabs.model }
+
+    /// The chat waits behind a tab as the pages do. What else its tab can hold (Meetings, Reminders, an earlier chat)
+    /// has toolbars of its own that nothing hides, and is built again as it was before tabs.
+    private var homeKept: Bool {
+        tabs.homeVisible || (state.place == .chat && state.path.isEmpty)
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let size = geometry.size
+            let split = state.tabs.splitShown
+            let page = split ? Self.pageWidth(resizing ?? tabs.besideFraction, in: size.width) : size.width
+            let chat = split ? size.width - page - 1 : size.width
+            let leading = split && tabs.besideSide == .leading
+            ZStack(alignment: .topLeading) {
+                if homeKept {
+                    home()
+                        .environment(\.pageChrome, tabs.homeVisible ? .window : .hidden)
+                        .environment(\.scenePhase, tabs.homeVisible ? scenePhase : .background)
+                        .frame(width: max(0, chat), height: size.height)
+                        .offset(x: leading ? page + 1 : 0)
+                        .behind(!tabs.homeVisible)
+                }
+                ForEach(pages) { tab in
+                    let shown = tabs.visible.contains(tab.id)
+                    TabPage(state: state, store: store, model: model, tab: tab)
+                        .environment(\.pageChrome, !shown ? .hidden : split ? .bar : .window)
+                        .environment(\.scenePhase, shown ? scenePhase : .background)
+                        .environment(\.pageGuard, state.tabs.pageGuard(tab.id))
+                        .frame(width: max(0, page), height: size.height)
+                        .background(Color.canvas)
+                        .offset(x: split && !leading ? chat + 1 : 0)
+                        .behind(!shown)
+                }
+                if split { divider(at: leading ? page : chat, size: size, leading: leading) }
+                if let drop = state.tabs.drag?.drop, drop == .leading || drop == .trailing {
+                    RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous)
+                        .fill(Color.brand.opacity(0.14))
+                        .strokeBorder(Color.brand, lineWidth: 2)
+                        .padding(Design.Space.s8)
+                        .frame(width: size.width / 2, height: size.height)
+                        .offset(x: drop == .trailing ? size.width / 2 : 0)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { state.tabs.area = $0 }
+        .onChange(of: tabs.visible, initial: true) { old, new in
+            // Left as it was on screen: the next listing is what later changes are told from.
+            for id in old where !new.contains(id) { tabs.noteSeen(id, mark: nil) }
+            kept = Self.keeping(new, in: kept)
+        }
+        .onChange(of: tabs.tabs.map(\.id)) { _, ids in kept.removeAll { !ids.contains($0) } }
+    }
+
+    private var pages: [WorkspaceTab] {
+        // In the strip's order whatever was shown last: a page moved in the list would be built again.
+        let visible = tabs.visible
+        return tabs.tabs.filter { tab in
+            if visible.contains(tab.id) { return true }
+            if case .meeting = tab.content { return false }       // its toolbar is the window's: nothing hides it
+            return kept.contains(tab.id)
+        }.sorted { $0.id < $1.id }
+    }
+
+    static func keeping(_ shown: [String], in kept: [String]) -> [String] {
+        Array((kept.filter { !shown.contains($0) } + shown).suffix(keptPages))
+    }
+
+    /// The page's width beside the chat: the share asked for, leaving the chat its least.
+    static func pageWidth(_ fraction: Double, in width: CGFloat) -> CGFloat {
+        let most = max(0, width - ChatShell.chatMinimum - 1)
+        return min(most, max(min(pageMinimum, most), (width * fraction).rounded()))
+    }
+
+    private func divider(at x: CGFloat, size: CGSize, leading: Bool) -> some View {
+        Rectangle().fill(Color.hairline).frame(width: 1, height: size.height)
+            .overlay {
+                Color.clear.frame(width: 9).contentShape(Rectangle())
+                    .pointerStyle(.columnResize)
+                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                        .onChanged { value in
+                            let at = (value.location.x - state.tabs.area.minX) / max(1, size.width)
+                            resizing = min(0.75, max(0.25, leading ? at : 1 - at))
+                        }
+                        .onEnded { _ in
+                            if let resizing { tabs.resizeSplit(resizing) }
+                            resizing = nil
+                        })
+                    .onTapGesture(count: 2) { tabs.resizeSplit(0.5) }
+            }
+            .offset(x: x)
+            .accessibilityLabel("Split view divider")
+            .accessibilityValue("\(Int((tabs.besideFraction * 100).rounded())) percent")
+            .accessibilityAdjustableAction { direction in
+                tabs.resizeSplit(tabs.besideFraction + (direction == .increment ? 0.05 : -0.05))
+            }
+    }
+}
+
+private extension View {
+    /// Kept in memory but out of sight, reach and VoiceOver.
+    func behind(_ behind: Bool) -> some View {
+        opacity(behind ? 0 : 1).allowsHitTesting(!behind).accessibilityHidden(behind)
+    }
+}
+
+/// One tab's page.
+private struct TabPage: View {
+    let state: MacState
+    let store: InstancesStore
+    let model: AppModel
+    let tab: WorkspaceTab
+
+    var body: some View {
+        switch tab.content {
+        case .meeting(let id):
+            MeetingPage(client: store.client, id: id) { state.tabs.model.setTitle(tab.id, $0) }
+        case .document, .artifact:
+            if let pin = tab.content.pin {
+                PinnedPage(pin: pin, reply: { text, path in
+                    state.replyFromDocument(text, path: path, instance: pin.instance, store: store)
+                }, open: { other in
+                    state.openTab(TabPageContent(other), cid: tab.cid, archived: tab.archived)
+                }, close: { state.tabs.close(tab.id) }, cid: tab.cid,
+                   archived: tab.archived || store.resolve(pin.instance, ChatRef(cid: tab.cid)).isEarlier,
+                   thread: Binding(get: { state.tabs.threads[tab.id] }, set: { state.tabs.threads[tab.id] = $0 }),
+                   titled: { state.tabs.model.setTitle(tab.id, $0) },
+                   popOut: { state.popOut(tab.id) })
+                    .environment(store)
+            }
+        }
+    }
+}
+
+extension TabPageContent {
+    init(_ pin: SidebarPin) {
+        if let path = pin.path { self = .document(instance: pin.instance, path: path) }
+        else { self = .artifact(instance: pin.instance, slug: pin.slug) }
+    }
+}
+
+/// One meeting with no list beside it: a tab, or the window the tab was dragged out to.
+struct MeetingPage: View {
+    static let windowID = "meeting-page"
+    let client: APIClient
+    let id: String
+    var titled: (String) -> Void = { _ in }
+
+    var body: some View {
+        MeetingsBrowser(client: client, layout: .single(id), refreshID: 0, titled: titled) { EmptyView() }
+            .id(id)
+    }
+}

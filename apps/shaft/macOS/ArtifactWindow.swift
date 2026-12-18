@@ -14,6 +14,7 @@ struct ArtifactWindowRef: Codable, Hashable {
 /// The detached artifact editor and the two windows used when presenting a deck.
 struct ArtifactWindow: View {
     let ref: ArtifactWindowRef
+    let main: MacState
     @Environment(\.openWindow) private var openWindow
     @Environment(InstancesStore.self) private var store
     @State private var renameTarget: ArtifactRenameTarget?
@@ -28,8 +29,9 @@ struct ArtifactWindow: View {
     @State private var handledRequest: UUID?
     @State private var source = UUID()
 
-    init(client: APIClient, ref: ArtifactWindowRef) {
+    init(client: APIClient, ref: ArtifactWindowRef, main: MacState) {
         self.ref = ref
+        self.main = main
         _artifacts = State(initialValue: ArtifactsStore(client: client, instance: ref.instance))
         _session = State(initialValue: DeckPresentation.shared(instance: ref.instance, slug: ref.slug, readOnly: ref.readOnly == true))
         if ref.notes {
@@ -122,6 +124,9 @@ struct ArtifactWindow: View {
                 }
             }
         }
+        .docksAsTab(presenting || fullScreen ? nil : main, {
+            $0.openTab(.artifact(instance: ref.instance, slug: ref.slug), archived: ref.readOnly == true)
+        })
         .toolbarVisibility(deck.mode == .present ? .hidden : .automatic, for: .windowToolbar)
         .onExitCommand {
             if presenting { presentDeck(false, false) }

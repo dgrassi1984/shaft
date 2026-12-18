@@ -25,6 +25,7 @@ struct ChatScreen: View {
     @Environment(InstancesStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.chatCovered) private var externallyCovered
+    @Environment(\.pageChrome) private var pageChrome
     @Environment(\.openApprovals) private var openApprovals
     @Environment(\.openReminders) private var openReminders
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -175,7 +176,7 @@ struct ChatScreen: View {
             }
         }
         .background(Color.canvas.ignoresSafeArea())
-        .toolbar { header }
+        .toolbar { if pageChrome != .hidden { header } }     // behind another tab the window's toolbar is that tab's
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #else
@@ -277,7 +278,7 @@ struct ChatScreen: View {
             }
             guard visible, model.openDocument == focus else { return }
             model.openDocument = nil
-            screen.openDocument(focus.path)
+            screen.openLinked(focus.path)
         }
         .task(id: screen.justClosedCard) {
             guard let id = screen.justClosedCard else { return }

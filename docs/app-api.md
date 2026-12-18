@@ -1356,8 +1356,8 @@ is not a bool. A star whose document is gone is not listed.
 Pin one document to the sidebar, or unpin it: body `{"path": str, "pinned": bool}` (`pinned` defaults to true). It
 joins the artifacts' pins (§10.9) in one list for every device, the last pinned first: `GET /app/v1/instances` lists
 both in `sidebar_pins` (§3), and the answer is `{"pins": [...], "sidebar_pins": [...]}` as there. Every client shows a
-pinned document under **Pinned**. The apps open it over the whole detail pane, in place of the chat, as its pop out
-shows it (editor, modes, comments beside it); its Reply quotes the passage in the instance's Main. The web opens it in
+pinned document under **Pinned**. The apps open it over the whole detail pane, in place of the chat (on the Mac in a
+tab), as its pop out shows it (editor, modes, comments beside it); its Reply quotes the passage in the instance's Main. The web opens it in
 its instance's chat (the chat already open when it is that instance's), in the Documents panel. A pin is not a favorite (§10.5.1): the star marks a document in its instance's
 Documents, the pin puts it in the sidebar.
 
@@ -1495,7 +1495,7 @@ list for every device, kept in `.supervisor/web/artifact-pins.json` (`supervisor
 web rail shows the same pins. A new pin goes to the top. Both are idempotent. The answer is `{"pins": [...],
 "sidebar_pins": [...]}`, as `GET /app/v1/instances` lists them (§3), documents pinned (§10.5.2) included in
 `sidebar_pins`. Every client shows a pinned artifact under **Pinned**, above the chats. The apps open it over the
-whole detail pane, in place of the chat, with what its pop out offers (comments, zoom, print, PDF, download, open in
+whole detail pane, in place of the chat (on the Mac in a tab), with what its pop out offers (comments, zoom, print, PDF, download, open in
 the browser, a deck presented); the row is drawn selected while it shows. A link in a pinned document to an artifact
 or another document opens that one there. The web opens it in its instance's chat (the chat already open when it is that
 instance's), in the Artifacts panel.

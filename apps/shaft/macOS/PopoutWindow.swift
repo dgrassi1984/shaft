@@ -14,6 +14,7 @@ private struct PopoutFullScreen: ViewModifier {
     let present: (() -> Void)?
     @State private var window: NSWindow?
     @State private var fullScreen = false
+    @Environment(\.pageChrome) private var chrome
 
     func body(content: Content) -> some View {
         content
@@ -23,7 +24,7 @@ private struct PopoutFullScreen: ViewModifier {
                 fullScreen = found.styleMask.contains(.fullScreen)
             })
             .toolbar {
-                ToolbarItem(placement: .primaryAction) {
+                if chrome == .window { ToolbarItem(placement: .primaryAction) {
                     Button {
                         if let present, !fullScreen { present() } else { window?.toggleFullScreen(nil) }
                     } label: {
@@ -32,7 +33,7 @@ private struct PopoutFullScreen: ViewModifier {
                                                       : "arrow.up.left.and.arrow.down.right")
                     }
                     .help(fullScreen ? "Exit Full Screen" : "Enter Full Screen")
-                }
+                } }
             }
             .onExitCommand {
                 if let window, window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }

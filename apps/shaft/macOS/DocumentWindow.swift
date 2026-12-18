@@ -74,6 +74,10 @@ struct DocumentWindow: View {
             .environment(store)
             .documentSaver(saver)
             .popoutFullScreen()
+            .docksAsTab(main) {
+                let origin = DocumentWindowOrigins.shared.origin(of: ref)
+                $0.openTab(.document(instance: ref.instance, path: ref.path), cid: origin.cid, archived: origin.archived)
+            }
             .onChange(of: origin.cid, initial: true) { _, cid in docs.cid = cid }
     }
 }

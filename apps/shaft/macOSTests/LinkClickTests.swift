@@ -2,16 +2,19 @@ import AppKit
 import Testing
 
 struct LinkClickTests {
-    @Test func commandOpensInAWindow() {
-        #expect(LinkClick.popsOut(.command))
-        #expect(LinkClick.popsOut([.command, .shift]))
-        #expect(!LinkClick.popsOut([]))
-        #expect(!LinkClick.popsOut(.option))
-        #expect(!LinkClick.popsOut(.control))
+    @Test func aPlainClickOpensATab() {
+        #expect(LinkClick.of([]) == .tab)
+        #expect(LinkClick.of(.shift) == .tab)
+        #expect(LinkClick.of(.control) == .tab)
     }
 
-    @Test func mapsDocumentAndArtifactTargets() {
-        #expect(LinkClick.target("plans/outline.md") == .document("plans/outline.md"))
-        #expect(LinkClick.target("notes/artifacts/example/") == .artifact("example"))
+    @Test func commandOpensATabBehind() {
+        #expect(LinkClick.of(.command) == .background)
+        #expect(LinkClick.of([.command, .shift]) == .background)
+    }
+
+    @Test func optionOpensAWindow() {
+        #expect(LinkClick.of(.option) == .window)
+        #expect(LinkClick.of([.option, .command]) == .window)
     }
 }

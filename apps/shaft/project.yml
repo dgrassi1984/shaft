@@ -291,6 +291,7 @@ targets:
     sources:
       - path: macOSTests
       - path: macOS/LinkClick.swift
+      - path: macOS/Tabs/TabStripLayout.swift
       - path: macOS/MacTextViews.swift
       - path: Shared/Platform/TextViews.swift
       - path: Shared/Attachments/ItemImport.swift

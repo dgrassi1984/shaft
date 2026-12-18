@@ -252,7 +252,7 @@ final class ChatScreenModel {
         guard !archived, card.openTarget == nil, let cardChat,
               let confirmed = await chat.makeCardArtifact(card.id), self.cardChat == cardChat,
               let target = confirmed.openTarget else { return }
-        openDocument(target)
+        openLinked(target)
     }
 
     func reopenPinnedCard(_ id: String) async {
@@ -317,6 +317,16 @@ final class ChatScreenModel {
             self.openArtifactRequest = slug
             self.showDocuments = true
         }
+    }
+
+    /// What the conversation points at (a link, a card, a comment's chip): a tab on the Mac, else the side panel.
+    func openLinked(_ path: String, thread: String? = nil) {
+        #if os(macOS)
+        LinkWindows.main?.openTab(.target(path, instance: instance), cid: chat.ref.cid, archived: archived,
+                                  thread: thread, fromChat: true)
+        #else
+        openDocument(path, thread: thread)
+        #endif
     }
 
     func openDocument(_ path: String, thread: String? = nil) {

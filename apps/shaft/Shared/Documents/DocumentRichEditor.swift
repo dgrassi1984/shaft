@@ -532,15 +532,23 @@ struct DocumentSurface: View {
                 bridge.onThreads = opened
                 bridge.onDecide = { id, accept in decide(id, accept: accept) }
                 bridge.onLink = { href in
-                    if let target = linkTarget(href) { openDocument(target) }
+                    guard let target = linkTarget(href) else { return }
+                    #if os(macOS)
+                    if LinkWindows.click == .window {
+                        LinkWindows.open(target, instance: docs.instance, cid: docs.cid, archived: archived,
+                                         using: openWindow)
+                        return
+                    }
+                    #endif
+                    openDocument(target)
                 }
             }
             #if os(macOS)
             .onChange(of: archived, initial: true) { _, archived in
                 bridge.onCommandLink = { href in
                     if let target = linkTarget(href) {
-                        LinkWindows.open(target, instance: docs.instance, cid: docs.cid, archived: archived,
-                                         using: openWindow)
+                        LinkWindows.follow(target, instance: docs.instance, cid: docs.cid, archived: archived,
+                                           click: .background, using: openWindow)
                     }
                 }
             }

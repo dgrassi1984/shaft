@@ -150,8 +150,8 @@ struct MessageTextView: NSViewRepresentable {
             follow(link, flags: NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags)
         }
 
-        /// A click on a link: a document or an artifact opens in the app, in a window of its own when Command is held
-        /// (`LinkClick`); a web link goes on to the system. False only for a link AppKit should open itself.
+        /// A click on a link: a document or an artifact opens in the app, in a tab, a tab behind or a window of its own
+        /// by the keys held (`LinkClick`); a web link goes on to the system. False only for a link AppKit should open itself.
         func follow(_ link: Any, flags: NSEvent.ModifierFlags) -> Bool {
             let url = (link as? URL) ?? (link as? String).flatMap { URL(string: $0) }
             guard let url else { return true }
@@ -162,9 +162,10 @@ struct MessageTextView: NSViewRepresentable {
             if let path = ChatLink.document(url, instance: document != nil ? document?.instance : screen?.instance,
                                             from: document?.path) {
                 if let document {
-                    if LinkClick.popsOut(flags), let instance = document.instance {
-                        LinkWindows.open(path, instance: instance, cid: docs?.cid, archived: document.actions.archived,
-                                         using: openWindow)
+                    let click = LinkClick.of(flags)
+                    if click != .tab, let instance = document.instance {
+                        LinkWindows.follow(path, instance: instance, cid: docs?.cid, archived: document.actions.archived,
+                                           click: click, using: openWindow)
                     } else {
                         document.actions.openDocument(path)
                     }
@@ -886,10 +887,10 @@ final class MessageNSTextView: NSTextView {
         return text.isEmpty ? nil : text
     }
 
-    /// Command-click on a link opens it in a window of its own: NSTextView takes a Command-click for a selection and
-    /// never asks its delegate about the link. A web link held with Command still opens in the browser.
+    /// Command-click on a link opens it in a tab behind, Option-click in a window of its own: NSTextView takes both for
+    /// a selection and never asks its delegate about the link. A web link held with Command still opens in the browser.
     override func mouseDown(with event: NSEvent) {
-        if LinkClick.popsOut(event.modifierFlags), let (link, index) = link(at: event),
+        if LinkClick.of(event.modifierFlags) != .tab, let (link, index) = link(at: event),
            let coordinator = message?.coordinator {
             // Followed when the button comes up on the same link, as a plain click is: a drag off it opens nothing
             while let next = window?.nextEvent(matching: [.leftMouseUp, .leftMouseDragged]) {

@@ -30,11 +30,11 @@ struct HelloStepView: View {
                 tip("plus.circle", "The composer's + attaches files, and + → Folder… shares a folder of this Mac "
                     + "with \(name), read-only.")
                 tip("mic", "The microphone beside Send dictates into the message (⇧⌘D). Turn voice mode on in the Voice "
-                    + "pane of its settings to talk with \(name) (⇧⌘T), on iPhone in CarPlay too.")
+                    + "pane of its settings to talk with \(name) (⌥⌘T), on iPhone in CarPlay too.")
                 tip("applewatch", "On Apple Watch, SHAFT records in-person meetings, even away from the iPhone. Open it "
                     + "there once and allow the microphone before your first meeting. Turn on Apple Watch without iPhone in Server settings to send messages over iCloud.")
-                tip("square.on.square", "Pages \(name) makes open in Artifacts beside the chat (⌥⌘A); Open in New "
-                    + "Window gives one a window of its own. Each chat reopens the page it last showed.")
+                tip("square.on.square", "Documents and pages \(name) links open in tabs (⌘-click: behind, ⌥-click: in a "
+                    + "window). Drag a tab onto a side of the page to keep it beside the chat; ⌘T finds anything by name.")
                 tip("gearshape", "Settings for \(name), in the chat header's menu: Access grants more (folders, the "
                     + "whole mailbox, Reminders, Shortcuts), and Model → Usage shows what its model used and, "
                     + "where the provider reports it, how much of your plan or credit is used.")
