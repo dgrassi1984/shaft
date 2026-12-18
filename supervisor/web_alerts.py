@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import threading
 
-from . import core
+from . import core, messages
 from .core import log
 
 EVERY_S = 5
@@ -51,7 +51,7 @@ def event(m: dict) -> dict:
     """What the notification shows: who, whether it asks, its first line; it opens the instance's From feed."""
     name, cid = m["from"], _cid_of_message(m)
     from .web_md import first_line
-    first = first_line(m["text"]) or "(a file)"                       # the text, not its Markdown
+    first = first_line(messages.text_without_attachments(m)) or "(a file)"   # the text, not its Markdown
     out = {"title": f"{name} {'asks' if m.get('kind') == 'question' else 'says'}", "body": first[:160],
             "url": f"/i/{name}/chat" if cid == "from" else f"/i/{name}/chat?id={cid}",
             "cid": cid, "tag": f"{name}-{m['file']}"}   # its own: a second never replaces it

@@ -3,6 +3,7 @@ import io
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -64,6 +65,30 @@ class ReplyTargetTest(unittest.TestCase):
                 text = f"> Should I keep the old plan?\n\n{answer}\n\n> Should I start the new plan?\n\nYes, start."
                 self.assertEqual([m["path"] for m in messages.quoted_questions("a", text)],
                                  [self.older, self.newer])
+
+    def test_short_question_with_attachment_matches_its_quoted_words(self):
+        """Bug: Reply quoted the short question without its file list, so it stayed open."""
+        atts = [{"name": "picture.png", "path": "attachments/picture.png", "bytes": 12}]
+        body = "See this." + messages.attachment_lines(atts, "path")
+        self.newer.write_text(f"From: a\nKind: question\n\n{body}\n")
+        messages.record(self.sup, self.newer, "a", "operator", "question", datetime.now(), body, atts)
+        old_quote = "\n".join("> " + line for line in body.splitlines())
+        self.assertEqual([m["path"] for m in messages.quoted_questions("a", old_quote)], [self.newer])
+        self.assertEqual(messages.quoted_questions("a", "> See"), [])
+        self.assertEqual(messages.answer_quoted("a", "> See this.\n\nYes."), [self.newer.name])
+        self.assertEqual([m["path"] for m in messages.pending()], [self.older])
+
+    def test_file_only_quote_answers_only_a_unique_open_file_only_question(self):
+        """Bug: Reply to a file-only question quotes a placeholder absent from the stored body."""
+        atts = [{"name": "picture.png", "path": "attachments/picture.png", "bytes": 12}]
+        body = messages.attachment_lines(atts, "path")
+        for path in (self.older, self.newer):
+            path.write_text(f"From: a\nKind: question\n\n{body}\n")
+            messages.record(self.sup, path, "a", "operator", "question", datetime.now(), body, atts)
+        text = "> (a file)\n\nYes."
+        self.assertEqual(messages.answer_quoted("a", text), [])
+        messages._archive(self.older)
+        self.assertEqual(messages.answer_quoted("a", text), [self.newer.name])
 
     def test_explicit_newer_question_leaves_older_pending(self):
         self.assertEqual(messages.reply("a", "Yes, go ahead.", question=self.newer.name), 0)

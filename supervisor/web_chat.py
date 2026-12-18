@@ -455,7 +455,7 @@ def summary(name: str, history: list[dict] = ()) -> dict:
     is replying. Main's model holds its turns and every message from the instance outside a thread, so it reads them
     whether or not its record exists yet. `history`: kept for callers; Main reads the message log itself."""
     model = from_feed(name)
-    item = next((i for i in reversed(model["items"]) if i.get("text") or i.get("content")), None)
+    item = next((i for i in reversed(model["items"]) if i.get("text") or i.get("content") or i.get("attachments")), None)
     out = {"replying": True} if any(x.get("state") == "replying" for x in open_chats(name)) else {}
     if not item:
         return out
@@ -464,6 +464,8 @@ def summary(name: str, history: list[dict] = ()) -> dict:
     # The instance's reply as the page shows it, not its Markdown; the operator's own text without the lines they quoted
     first = (next((l.strip() for l in text.splitlines() if l.strip() and not l.lstrip().startswith(">")), "") if mine
              else first_line(text, quotes=False))
+    if not first and item.get("attachments"):
+        first = "(a file)"
     return {**out, "line": _short_line(("you: " if mine else "") + first), "last": model["last"] or "",
             "last_count": model["last_count"]}
 
@@ -680,7 +682,7 @@ def message_item(name: str, m: dict, ratings: dict, pending: set[str] = frozense
     cycle (`later`, messages.BACKGROUND). `ratings`: feedback.by_target(name); `reacted`: reactions.by_target(name),
     looked up when not given."""
     from urllib.parse import quote
-    from . import feedback, reactions
+    from . import feedback, messages, reactions
     f = quote(m["file"], safe="")
     held = (reactions.by_target(name) if reacted is None else reacted).get(
         reactions.key({"kind": "message", "file": m["file"]}))
@@ -701,7 +703,7 @@ def message_item(name: str, m: dict, ratings: dict, pending: set[str] = frozense
     re_chat = load(m["re"]) if m.get("re") else None
     return {"key": f"s{f}", "type": "sent", "file": m["file"], "ts": m["ts"],
             "kind": "question" if m.get("kind") == "question" else "message", "read": bool(m.get("read")),
-            "text": m["text"], "attachments": atts,
+            "text": messages.text_without_attachments(m), "attachments": atts,
             "choices": m.get("choices"), "answer": answer,
             "open": m.get("kind") == "question" and not m.get("read") and answer is None,
             # an answer from a cycle to work queued in this thread; in From, the ended thread it was for

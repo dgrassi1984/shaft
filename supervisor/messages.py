@@ -143,6 +143,22 @@ def attachment_lines(atts: list[dict], key: str = "rel") -> str:
     return "\n\nAttachments:\n" + "\n".join(f"- {a[key]} ({size_text(a['bytes'])})" for a in atts)
 
 
+def text_without_attachments(row: dict) -> str:
+    """The logged words without the file list appended at delivery.
+    record strips the leading blank lines of a file-only message."""
+    text = row.get("text", "")
+    atts = row.get("attachments") or []
+    if atts:
+        for key in ("path", "rel"):
+            if all(key in a and "bytes" in a for a in atts):
+                suffix = attachment_lines(atts, key)
+                if text == suffix.strip():
+                    return ""
+                if text.endswith(suffix):
+                    return text.removesuffix(suffix)
+    return text
+
+
 _cache: dict = {"key": None, "rows": []}
 _cache_lock = threading.Lock()
 
@@ -493,12 +509,27 @@ def quoted_questions(name: str, text: str) -> list[dict]:
         elif block:
             blocks.append(" ".join(" ".join(block).split()))
             block = []
+    if not any(blocks):
+        return []
+    questions = [m for m in pending() if m["from"] == name and m["kind"] == "question"]
+    if not questions:
+        return []
+    try:
+        rows = logged_rows(SUP_DIR / LOG_NAME)
+    except FileNotFoundError:
+        rows = []
+    words = {r["file"]: " ".join(text_without_attachments(r).split())
+             for r in rows if r.get("from") == name and r.get("to") == "operator"}
+    # The placeholder identifies a file-only question only when there is one open from this instance.
+    file_only = [m for m in questions if words.get(m["path"].name) == ""]
     found = []
-    for m in pending():
-        if m["from"] != name or m["kind"] != "question":
-            continue
+    for m in questions:
         body = " ".join(m["body"].split())
-        if any(b and b in body and len(b) >= min(len(body), QUOTE_MIN) for b in blocks):
+        own_words = words.get(m["path"].name, body)
+        # Clients quote the words alone now. Older replies may still quote the stored body.
+        if (any(b and ((b in own_words and len(b) >= min(len(own_words), QUOTE_MIN))
+                       or (b in body and len(b) >= min(len(body), QUOTE_MIN))) for b in blocks)
+                or (file_only == [m] and "(a file)" in blocks)):
             found.append(m)
     return found
 

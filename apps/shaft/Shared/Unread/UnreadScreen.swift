@@ -16,6 +16,7 @@ struct UnreadScreen: View {
     @Environment(\.openWindow) private var openWindow
     #endif
     @State private var store: UnreadStore?
+    @State private var preview = FilePreview()
     /// Mark All as Read asked for: the conversations on screen when it was, so a reply that arrives while the
     /// confirmation is open stays unread.
     @State private var confirmingAll: [UnreadConversation]?
@@ -56,6 +57,12 @@ struct UnreadScreen: View {
                     }
                 }
             }
+        }
+        .environment(preview)
+        .filePreview(preview)
+        .alert(preview.error ?? "", isPresented: Binding(get: { preview.error != nil },
+                                                         set: { if !$0 { preview.error = nil } })) {
+            Button("OK", role: .cancel) {}
         }
         .task(id: ObjectIdentifier(client)) {
             let store = UnreadStore(client: client)
@@ -222,10 +229,13 @@ private struct UnreadConversationCard: View {
                             .font(Design.Text.metadata)
                             .foregroundStyle(Color.textSecondary)
                     }
-                    MarkdownText(source: reply.text)
-                        .environment(\.openURL, ChatLink.action(instance: conversation.instance, open: openDocument))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if !reply.text.isEmpty {
+                        MarkdownText(source: reply.text)
+                            .environment(\.openURL, ChatLink.action(instance: conversation.instance, open: openDocument))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    AttachmentsView(attachments: reply.attachments)
                 }
                 .padding(Design.Space.s12)
                 if reply.id != conversation.replies.last?.id { Divider().padding(.leading, Design.Space.s12) }

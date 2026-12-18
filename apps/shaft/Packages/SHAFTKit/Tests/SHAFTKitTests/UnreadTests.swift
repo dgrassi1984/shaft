@@ -10,9 +10,10 @@ struct UnreadTests {
      {"instance":"wisp","cid":"web-bbbb000000000002","title":"October close","kind":"topic",
       "last":"2026-12-16T09:05:00+01:00","more":2,
       "replies":[{"key":"a3","ts":"2026-12-16T09:00:00+01:00","text":"Reconciled **214** accounts."},
-                 {"key":"a4","ts":"2026-12-16T09:05:00+01:00","text":"Two left."}]},
+                 {"key":"a4","ts":"2026-12-16T09:05:00+01:00","text":"Two left.","attachments":[]}]},
      {"instance":"ada","cid":"from","title":null,"kind":"main","last":"2026-12-16T08:00:00+01:00","more":0,
-      "replies":[{"key":"s2026","ts":"2026-12-16T08:00:00+01:00","text":"Nightly report sent."}]}
+      "replies":[{"key":"s2026","ts":"2026-12-16T08:00:00+01:00","text":"Nightly report sent.",
+                  "attachments":[{"name":"x.png","bytes":72,"image":true,"text":false,"url":"/app/v1/file/message/2026/0"}]}]}
     ],"count":2,"replies":5}
     """#
 
@@ -46,6 +47,9 @@ struct UnreadTests {
         #expect(thread.lastDate == SHAFTJSON.parseStamp("2026-12-16T09:05:00+01:00"))
         let main = answer.conversations[1]
         #expect(main.isMain && main.title == nil && main.chat.ref == .from)
+        #expect(thread.replies.allSatisfy { $0.attachments.isEmpty })
+        #expect(main.replies[0].attachments == [Attachment(name: "x.png", bytes: 72, image: true, text: false,
+                                                           url: "/app/v1/file/message/2026/0")])
     }
 
     @Test func markingReadEchoesTheServersOwnStampSoALaterReplyStaysUnread() throws {

@@ -1597,10 +1597,12 @@ def seed(base: Path, web, web_chat, messages) -> None:
         choices={"options": [{"label": "Keep them", "detail": "Show each account in the report"},
                              {"label": "Totals only", "detail": None}], "multiple": False})
     # Spaces distinguish the raw sent.file identity from the URL-encoded feed key.
-    msg(ts(14), "seed from tundra m.md", "The totals, as a file:", "tundra", "operator", True,
-        attachments=[{"name": "totals.csv", "path": "instances/tundra/attachments/totals.csv", "bytes": 51},
-                     {"name": "report.md", "path": "instances/tundra/attachments/report.md", "bytes": len(report)},
-                     {"name": "ci-run.png", "path": "instances/tundra/attachments/ci-run.png", "bytes": size}])
+    files = [{"name": "totals.csv", "path": "instances/tundra/attachments/totals.csv", "bytes": 51},
+             {"name": "report.md", "path": "instances/tundra/attachments/report.md", "bytes": len(report)},
+             {"name": "ci-run.png", "path": "instances/tundra/attachments/ci-run.png", "bytes": size}]
+    # The broker logs the text with its file list appended: no client may show those paths.
+    msg(ts(14), "seed from tundra m.md", "The totals, as a file:" + messages.attachment_lines(files, "path"), "tundra",
+        "operator", True, attachments=files)
     # The real feed derives cancellable/cancelled from the inbox file and cancellation ledger.
     msg(ts(12), "seed-from-operator-b.md", "Look at the March reconciliation when you have time.", "operator",
         "tundra", False, via=messages.BACKGROUND, mid="seed-b")

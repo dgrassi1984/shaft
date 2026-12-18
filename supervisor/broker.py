@@ -2832,7 +2832,8 @@ class Broker:
             row = next((r for r in pushes.records(self.project / ".supervisor") if r["file"] == path.name), {})
             held = (row["push_due"], row.get("push_held") or "held") if row.get("push_due") else None
             if not held:
-                notify(f"SHAFT · {self.name} {'asks' if kind == 'question' else 'says'}", text)
+                shown = messages.text_without_attachments({"text": text, "attachments": attachments})
+                notify(f"SHAFT · {self.name} {'asks' if kind == 'question' else 'says'}", shown or "(a file)")
             self._answer_comments(path.name, text)
             return held
         from .core import safe_write   # the recipient's folder is instance-controlled: no symlinks followed

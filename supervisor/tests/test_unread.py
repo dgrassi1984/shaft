@@ -3,7 +3,7 @@ import json
 from unittest import mock
 
 from supervisor import app_api, messages, web, web_chat, web_seen
-from supervisor.tests.test_app_api import AppTest, CID, turn
+from supervisor.tests.test_app_api import AppTest, CID, PNG, turn
 
 NAME = "wisp"
 PAIRED = "2026-11-03T14:00:00"
@@ -44,9 +44,9 @@ class UnreadTest(AppTest):
             {"instance": NAME, "cid": "web-retried", "title": web_chat.title(web_chat.load("web-retried")),
              "kind": "topic", "last": app_api.stamp(LATER), "replies": [], "more": 0},
             {"instance": NAME, "cid": "from", "title": None, "kind": "main", "last": app_api.stamp(LAST),
-             "replies": [{"key": "scycle.md", "ts": app_api.stamp(LAST), "text": "Main reply"}], "more": 0},
+             "replies": [{"key": "scycle.md", "ts": app_api.stamp(LAST), "text": "Main reply", "attachments": []}], "more": 0},
             {"instance": NAME, "cid": CID, "title": "Plans", "kind": "topic", "last": app_api.stamp(FIRST),
-             "replies": [{"key": "a1", "ts": app_api.stamp(FIRST), "text": "**Thread reply**\n\nFull text."}],
+             "replies": [{"key": "a1", "ts": app_api.stamp(FIRST), "text": "**Thread reply**\n\nFull text.", "attachments": []}],
              "more": 0},
         ], "count": 3, "replies": 2})
         self.assertEqual(self.api(ROUTE, headers={"if-none-match": response.headers["ETag"]}).status, 304)
@@ -56,6 +56,48 @@ class UnreadTest(AppTest):
         self.assertEqual(sidebar["unread_threads"], len(unread_threads))
         sidebar_keys = unread_threads | ({(NAME, "from")} if sidebar["unread_main"] else set())
         self.assertEqual({(row["instance"], row["cid"]) for row in result["conversations"]}, sidebar_keys)
+
+    def test_unread_attachments_match_the_feed_and_open_by_url(self):
+        path = self.sup / "operator-inbox" / "attachments" / "example" / "x.png"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(PNG)
+        att = {"name": "x.png", "path": ".supervisor/operator-inbox/attachments/example/x.png",
+               "rel": "attachments/example/x.png", "bytes": len(PNG)}
+        text = "Here it is.\n\nAttachments: see above."
+        self.message(FIRST, "picture.md", text + messages.attachment_lines([att], "path"),
+                     attachments=[att], talk=None)
+        self.message(LAST, "only-file.md", messages.attachment_lines([att], "rel").strip(),
+                     attachments=[att], talk=None)
+        self.chat([turn("assistant", LATER, "Screenshot", attachments=[att])])
+
+        conversations = {c["cid"]: c["replies"] for c in self.get(ROUTE)["conversations"]}
+        self.assertEqual([r["text"] for r in conversations["from"]], [text, ""])
+        self.assertEqual([r["text"] for r in conversations[CID]], ["Screenshot"])
+        self.assertEqual(web_chat.summary(NAME)["line"], "(a file)")
+        self.assertEqual(self.get(f"/app/v1/threads/{NAME}")["from"]["line"], "(a file)")
+        for cid, replies in conversations.items():
+            route = f"/app/v1/chat/{NAME}" if cid == "from" else f"/app/v1/chat/{NAME}/{cid}"
+            feed = self.get(route)["items"]
+            for reply in replies:
+                item = next(i for i in feed if i["key"] == reply["key"])
+                self.assertEqual(reply["text"], item.get("text", item.get("content")))
+                url = (f"/app/v1/file/chat/{CID}/0/0" if cid == CID else
+                       f"/app/v1/file/message/{item['file']}/0")
+                self.assertEqual(reply["attachments"], [{"name": "x.png", "bytes": len(PNG), "image": True,
+                                                        "text": False, "url": url}])
+                self.assertEqual(reply["attachments"], item["attachments"])
+                response = self.api(url)
+                self.assertEqual((response.status, response.body), (200, PNG))
+
+    def test_only_the_exact_final_attachment_lines_are_removed(self):
+        att = {"name": "x.png", "path": "some/x.png", "bytes": 72}
+        suffix = messages.attachment_lines([att], "path")
+        for text, expected in (("Attachments: my list", "Attachments: my list"),
+                               ("Text" + suffix + "\nMore", "Text" + suffix + "\nMore"),
+                               ("Text" + suffix + suffix, "Text" + suffix)):
+            with self.subTest(text=text):
+                row = {"from": NAME, "file": "picture.md", "ts": FIRST, "text": text, "attachments": [att]}
+                self.assertEqual(web_chat.message_item(NAME, row, {})["text"], expected)
 
     def test_same_stamp_respects_last_count_and_seen_conversations_disappear(self):
         chat = self.chat([turn("assistant", LAST, "Read first")])
@@ -69,7 +111,7 @@ class UnreadTest(AppTest):
         chat["turns"].extend([turn("user", LAST, "Operator"), turn("assistant", LAST, "New second")])
         web_chat.save(chat)
         row, = self.get(ROUTE)["conversations"]
-        self.assertEqual(row["replies"], [{"key": "a2", "ts": app_api.stamp(LAST), "text": "New second"}])
+        self.assertEqual(row["replies"], [{"key": "a2", "ts": app_api.stamp(LAST), "text": "New second", "attachments": []}])
 
     def test_returns_newest_twenty_and_counts_all_unread_from_whole_feed(self):
         count = web_chat.CHAT_WINDOW + 21
@@ -92,7 +134,7 @@ class UnreadTest(AppTest):
         self.assertEqual(result, {"marked": 1, "skipped": ["foreign/from", "wisp/web-foreign", "wisp/invalid"],
                                   "badge": 1})
         row, = self.get(ROUTE)["conversations"]
-        self.assertEqual(row["replies"], [{"key": "snew.md", "ts": app_api.stamp(next_second), "text": "New"}])
+        self.assertEqual(row["replies"], [{"key": "snew.md", "ts": app_api.stamp(next_second), "text": "New", "attachments": []}])
 
     def test_skips_unparseable_stamp_and_marks_other_targets(self):
         self.chat([turn("assistant", LAST, "Keep unread")])

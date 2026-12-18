@@ -100,6 +100,27 @@ class RouteTest(Sandbox):
 
 
 class DeliverTest(Sandbox):
+    def test_desktop_notification_omits_attachment_paths(self):
+        """Bug: the macOS notification exposed the file list appended to the delivered words."""
+        from supervisor import broker
+        project = self.sup / "project"
+        b = broker.Broker.__new__(broker.Broker)
+        b.name, b.project, b.talk_id = "wisp", project, None
+        atts = [{"name": "picture.png", "path": "attachments/picture.png", "bytes": 12}]
+        for i, words in enumerate(("See this.", "")):
+            with self.subTest(words=words):
+                body = words + messages.attachment_lines(atts, "path")
+                file = f"20991231-000000-00000{i}-from-wisp.md"
+                content = f"From: wisp\nKind: question\n\n{body}\n"
+                with mock.patch.object(broker, "notify") as notify, \
+                     mock.patch.object(b, "_answer_comments") as answer_comments:
+                    b._deliver("operator", file, content, "question", datetime(2099, 12, 31), body, atts)
+                notify.assert_called_once_with("SHAFT · wisp asks", words or "(a file)")
+                answer_comments.assert_called_once_with(file, body)
+                self.assertEqual((project / ".supervisor" / "operator-inbox" / file).read_text(), content)
+                row = next(r for r in pushes.records(project / ".supervisor") if r["file"] == file)
+                self.assertEqual(row["text"], body.strip())
+
     def test_the_broker_records_where_the_message_alerts_you(self):
         from supervisor import broker
         project = self.sup.parent / f"{self.sup.name}-project"
