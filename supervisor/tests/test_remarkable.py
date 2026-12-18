@@ -232,9 +232,12 @@ class ModuleTest(test_app_api.AppTest):
 
     def test_a_listing_that_lags_is_not_a_deleted_upload(self):
         cloud = self.cloud()
-        nodes, lag = remarkable._nodes.side_effect, [False, True, False]   # the plan's, then one without the upload
-        remarkable._nodes.side_effect = lambda path="/": [
-            n for n in nodes() if not (lag and lag.pop(0) and n["id"] == "new-1")] if lag else nodes()
+        nodes, lagging = remarkable._nodes.side_effect, [False, True]   # the first plan's listing, then the commit's
+
+        def listing(path="/"):
+            hide = lagging.pop(0) if lagging else False
+            return [n for n in nodes() if not (hide and n["id"] == "new-1")]
+        remarkable._nodes.side_effect = listing
         sent = remarkable.send(b"%PDF-1.4", ".pdf", "", replaces="d1")
         self.assertEqual((sent["problem"], self.where(cloud)["d1"][0]), (None, "trash"))
 
