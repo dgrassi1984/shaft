@@ -341,7 +341,7 @@ struct MacChats: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }
                 .navigationSplitViewColumnWidth(min: ChatShell.sidebarMinimum, ideal: 260, max: 360)
         } detail: {
-            TabArea(state: state, store: store, model: model, section: { section($0, inTab: true) }) {
+            TabArea(state: state, store: store, model: model, homeTitle: homeTitle, section: { section($0, inTab: true) }) {
             NavigationStack(path: $state.path) {
                 detail
                     // Registered here, not in Contacts: a destination left behind by a screen that went stayed on top.
@@ -367,7 +367,7 @@ struct MacChats: View {
                 if !state.tabs.model.tabs.isEmpty {
                     TabStrip(state: state, homeTitle: homeTitle, homeSymbol: homeSymbol)
                 }
-                if case .recording(let started, let online) = recorder.phase, state.sidebarPlace != .meetings {
+                if case .recording(let started, let online) = recorder.phase, !state.onScreen(.meetings) {
                     RecordingPill(title: online ? "Recording the call" : "Recording in person", since: started,
                                   open: { state.show(.meetings) }, stop: { Task { await recorder.stop() } })
                 } else if let dictation = DictationUnderWay.shared.dictation, !dictation.onShow, let chat = dictation.chat {
@@ -436,7 +436,7 @@ struct MacChats: View {
             if place != .chat { state.path.removeAll() }
             fitColumns()
         }
-        .onChange(of: state.sidebarPlace) { _, place in if place != .reminders { model.openReminder = nil } }
+        .onChange(of: state.onScreen(.reminders)) { _, shown in if !shown { model.openReminder = nil } }
         .onChange(of: columns) { sidebarAsked() }
         .onAppear {
             state.store = store

@@ -64,6 +64,11 @@ extension MacState {
         }
     }
 
+    /// Whether a section is in sight, in the first tab, a tab of its own or beside the chat.
+    func onScreen(_ section: SidebarPlace) -> Bool {
+        (tabs.model.homeVisible && place == section) || section.content.map { tabs.model.visible.contains($0.id) } == true
+    }
+
     /// A sidebar row's click: with Command held, a tab behind.
     func choose(_ chosen: SidebarPlace) {
         if LinkWindows.click == .background { openInTab(chosen, background: true) } else { show(chosen) }
@@ -72,6 +77,8 @@ extension MacState {
     func openInTab(_ chosen: SidebarPlace, background: Bool = false) {
         guard let content = chosen.content else { return }
         // One screen for each section: the first tab goes back to its chat before the section it shows gets a tab.
+        // The section being looked at becomes the tab in front: sent behind, it would go from under the operator.
+        let background = background && !(place == chosen && tabs.model.homeVisible)
         if place == chosen {
             let selected = tabs.model.selected
             place = .chat                                    // which also goes to the first tab

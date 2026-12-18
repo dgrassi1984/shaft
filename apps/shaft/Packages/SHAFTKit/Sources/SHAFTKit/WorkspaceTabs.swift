@@ -77,8 +77,16 @@ public final class WorkspaceTabs {
     public private(set) var besideFraction: Double = 0.5
     public private(set) var changed: Set<String> = []
 
+    /// One tab as saved: nil when this version cannot read it (a kind added later), so the others still come back.
+    private struct SavedTab: Codable {
+        let tab: WorkspaceTab?
+        init(_ tab: WorkspaceTab) { self.tab = tab }
+        init(from decoder: any Decoder) { tab = try? WorkspaceTab(from: decoder) }
+        func encode(to encoder: any Encoder) throws { try tab?.encode(to: encoder) }
+    }
+
     private struct Saved: Codable {
-        var tabs: [WorkspaceTab]
+        var tabs: [SavedTab]
         var selected: String?
         var beside: String?
         var besideSide: Side
@@ -98,7 +106,7 @@ public final class WorkspaceTabs {
         guard let data = defaults.data(forKey: key),
               let saved = try? JSONDecoder().decode(Saved.self, from: data) else { return }
         var ids: Set<String> = []
-        let unique = saved.tabs.filter { ids.insert($0.id).inserted }
+        let unique = saved.tabs.compactMap(\.tab).filter { ids.insert($0.id).inserted }
         tabs = unique.filter(\.pinned) + unique.filter { !$0.pinned }
         selected = saved.selected.flatMap { ids.contains($0) ? $0 : nil }
         beside = saved.beside.flatMap { ids.contains($0) ? $0 : nil }
@@ -321,7 +329,7 @@ public final class WorkspaceTabs {
 
     /// Keep a single snapshot so a relaunch cannot restore a selection from a different tab list.
     private func save() {
-        let saved = Saved(tabs: tabs, selected: selected, beside: beside, besideSide: besideSide,
+        let saved = Saved(tabs: tabs.map(SavedTab.init), selected: selected, beside: beside, besideSide: besideSide,
                           besideFraction: besideFraction, marks: marks)
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys

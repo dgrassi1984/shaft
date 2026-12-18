@@ -98,6 +98,12 @@ private struct CalendarAgendaScreen: View {
         Binding(get: { mode }, set: { storedView = $0.rawValue })
     }
 
+    /// What the agenda is asked for: these days, while they are on screen.
+    private struct Asked: Equatable {
+        let window: AgendaWindow
+        let shown: Bool
+    }
+
     private var window: AgendaWindow {
         switch mode {
         case .agenda: AgendaWindow.agenda(from: date)
@@ -132,7 +138,10 @@ private struct CalendarAgendaScreen: View {
             }
             content
         }
-        .task(id: window) { await store.refresh(window) }
+        // Shown again from behind another tab, it asks again: events move while nobody looks.
+        .task(id: Asked(window: window, shown: pageChrome != .hidden)) {
+            if pageChrome != .hidden { await store.refresh(window) }
+        }
         #if os(macOS)
         .pageActions(title: String(localized: "Calendar")) { refreshButton }
         #else

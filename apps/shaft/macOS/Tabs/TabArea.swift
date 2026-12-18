@@ -9,6 +9,8 @@ struct TabArea<Home: View, Section: View>: View {
     let state: MacState
     let store: InstancesStore
     let model: AppModel
+    /// What the first tab is called.
+    let homeTitle: String
     /// A section of the sidebar in a tab.
     @ViewBuilder let section: (SidebarPlace) -> Section
     @ViewBuilder let home: () -> Home
@@ -35,7 +37,7 @@ struct TabArea<Home: View, Section: View>: View {
             let leading = split && tabs.besideSide == .leading
             ZStack(alignment: .topLeading) {
                 if homeKept {
-                    home().modifier(Pane(shown: tabs.homeVisible, chrome: tabs.homeVisible ? .window : .hidden,
+                    home().environment(\.windowTitle, title).modifier(Pane(shown: tabs.homeVisible, chrome: tabs.homeVisible ? .window : .hidden,
                                          size: CGSize(width: max(0, chat), height: size.height),
                                          x: leading ? page + 1 : 0, scenePhase: scenePhase))
                 }
@@ -43,6 +45,7 @@ struct TabArea<Home: View, Section: View>: View {
                     let shown = tabs.visible.contains(tab.id)
                     self.page(tab)
                         .environment(\.pageGuard, state.tabs.pageGuard(tab.id))
+                        .environment(\.windowTitle, title ?? homeTitle)      // never names the window behind the chat
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(Color.canvas)
                         .modifier(Pane(shown: shown, chrome: !shown ? .hidden : split ? .bar : .window,
@@ -62,9 +65,6 @@ struct TabArea<Home: View, Section: View>: View {
                 }
             }
         }
-        .environment(\.windowTitle, tabs.homeVisible ? nil : tabs.current.map { tab in
-            tab.content.instance.map { "\(tab.title) · \($0)" } ?? tab.title
-        })
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { state.tabs.area = $0 }
         .onChange(of: tabs.visible, initial: true) { old, new in
             // Left as it was on screen: the next listing is what later changes are told from.
@@ -72,6 +72,13 @@ struct TabArea<Home: View, Section: View>: View {
             kept = KeptPages.after(new, in: kept) { state.tabs.pageGuard($0).holds() }
         }
         .onChange(of: tabs.tabs.map(\.id)) { _, ids in kept.removeAll { !ids.contains($0) } }
+    }
+
+    /// The window's title while a tab shows alone; nil: what the first tab shows says it.
+    private var title: String? {
+        tabs.homeVisible ? nil : tabs.current.map { tab in
+            tab.content.instance.map { "\(tab.title) · \($0)" } ?? tab.title
+        }
     }
 
     @ViewBuilder
