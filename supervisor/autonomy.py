@@ -52,8 +52,9 @@ NOTHING_TO_DO = "nothing to do"         # how a timed wake the gate skipped is s
 
 
 # Long-running services (KeepAlive): SHAFT's own model server, the OpenAI-compatible API, the web UI, …. The model
-# server runs only while used (localmodel.py): not at login, restarted after a crash but not after its own idle exit
-# (code 0). The watchdog is the exception: a timed job (every 5 min) that deploys and restarts never stop (#103).
+# server starts on demand (localmodel.py). launchd restarts it after a crash. It exits with code 0 when idle or
+# when required model files are missing, so launchd leaves it stopped. The watchdog is the exception: a timed job
+# (every 5 min) that deploys and restarts never stop (#103).
 SERVICES = {
     "model": {"label": localmodel.LABEL,
               "args": [str(PROJECT / ".venv-bonsai" / "bin" / "python"), "-E", "-s", "-m", "supervisor.bonsai_server"],
