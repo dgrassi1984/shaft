@@ -170,7 +170,9 @@ private struct TabItem: View {
                 if changed { Circle().fill(Color.brand).frame(width: 6, height: 6).offset(x: 3, y: -2) }
             }
             if !tab.pinned {
-                Text(tab.title).font(.callout).lineLimit(1).truncationMode(.middle)
+                // A file's end tells files apart, a thread's beginning threads.
+                Text(tab.title).font(.callout).lineLimit(1)
+                    .truncationMode(tab.content.thread == nil ? .middle : .tail)
                 Spacer(minLength: 0)
             }
         }

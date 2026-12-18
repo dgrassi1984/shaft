@@ -101,7 +101,7 @@ final class TabWorkspace {
         let made = ChatShell()
         made.width = home.width
         made.sidebarWidth = home.sidebarWidth
-        made.sharesWindow = home.sharesWindow
+        made.sharesWindow = splitShown && model.beside == id
         shells[id] = made
         return made
     }
@@ -190,7 +190,8 @@ extension MacState {
 
     func reopenTab() {
         guard let content = tabs.model.reopens else { return }
-        vacate(content) { [self] in tabs.model.reopen() }
+        // Another tab closed meanwhile is not the one asked for.
+        vacate(content) { [self] in if tabs.model.reopens == content { tabs.model.reopen() } }
     }
 
     /// One screen per conversation: two would both follow it, and the one that goes would stop the other. The first tab
@@ -201,17 +202,19 @@ extension MacState {
         selection = ChatSelection(thread.instance, store.defaultRef(thread.instance))
         Task {
             try? await Task.sleep(for: .milliseconds(60))
-            open()
+            vacate(content, then: open)                      // gone back to meanwhile, by a notification say
         }
     }
 
-    /// Threads renamed, or ended elsewhere: a tab on screen stays to be read, as the first tab's chat does.
+    /// Threads renamed, or ended: the tab in use stays to be read until it is left, as the first tab's chat does.
     func followThreadTabs() {
         guard let store else { return }
         for tab in tabs.model.tabs {
             guard let thread = tab.content.thread else { continue }
             if let row = threadRow(tab.content) { tabs.model.setTitle(tab.id, row.title) }
-            else if store.resolve(thread).isEarlier, !tabs.model.visible.contains(tab.id) { tabs.close(tab.id) }
+            let now = store.resolve(thread)
+            // `.current`: the server has no threads (any more), and every one of these would show its one chat.
+            if now == .current || (now.isEarlier && tabs.model.selected != tab.id) { tabs.close(tab.id) }
         }
     }
 
@@ -222,10 +225,26 @@ extension MacState {
         let height = window.contentView?.superview?.bounds.height ?? window.frame.height
         let point = CGPoint(x: event.locationInWindow.x, y: height - event.locationInWindow.y)
         guard tabs.area.contains(point) else { return }
-        let page = SplitLayout.onPage(point.x - tabs.area.minX, fraction: tabs.model.besideFraction,
-                                      leading: tabs.model.besideSide == .leading, in: tabs.area.width)
-        let side = page ? beside : nil
+        let side = onPage(point.x) ? beside : nil
         if tabs.model.selected != side { tabs.model.select(side) }
+    }
+
+    private func onPage(_ x: CGFloat) -> Bool {
+        SplitLayout.onPage(x - tabs.area.minX, fraction: tabs.model.besideFraction,
+                           leading: tabs.model.besideSide == .leading, in: tabs.area.width)
+    }
+
+    /// The keyboard goes with the side in use: typed into one chat while Send and the menus are for the other, a message
+    /// reached the wrong one. A click has already put it where it landed; left on the other side, it comes over.
+    func settlePaneFocus() {
+        DispatchQueue.main.async { [self] in
+            guard tabs.splitShown, let window = NSApp.windows.first(where: MacRoot.isMain),
+                  let view = window.firstResponder as? NSView, view !== window.contentView else { return }
+            let x = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil).x
+            guard x >= tabs.area.minX, onPage(x) != (tabs.model.selected != nil) else { return }
+            window.makeFirstResponder(nil)
+            focusComposer()
+        }
     }
 
     /// The tab in a window of its own, at `point` when it was dragged there.

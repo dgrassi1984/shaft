@@ -758,6 +758,19 @@ enum MacDevDriver {
             }
             log("tabdrag over \(state.tabs.drag.map { "\($0.drop)" } ?? "nothing")")
             send(.leftMouseUp, at: end, in: window)
+        case "siderow", "cmdsiderow":
+            // The nth row of the sidebar (from 0) chosen, as a click or a Command-click chooses it: its table takes no
+            // scripted click in a window behind others, so the row is selected in the table itself.
+            guard let table = descendants(of: window?.contentView).compactMap({ $0 as? NSTableView })
+                    .min(by: { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }),
+                  let row = Int(rest), row < table.numberOfRows else { return log("no sidebar row \(rest)") }
+            let before = table.selectedRow
+            LinkWindows.scripted = verb == "cmdsiderow" ? .background : .tab
+            table.selectRowIndexes([row], byExtendingSelection: false)
+            try? await Task.sleep(for: .milliseconds(600))
+            LinkWindows.scripted = nil
+            log("\(verb) \(row) of \(table.numberOfRows): table row \(before) -> \(table.selectedRow)")
+            logTabs(state)
         case "tabmiddle":
             guard let n = Int(rest), n > 0, let window, let point = tabCentre(n, state: state),
                   let screen = NSScreen.screens.first else { return log("tabmiddle <n>") }

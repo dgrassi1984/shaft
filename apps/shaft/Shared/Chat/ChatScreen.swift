@@ -332,6 +332,10 @@ struct ChatScreen: View {
             visible = false
             follow()
         }
+        #if os(macOS)
+        // Talking goes on only with the chat in sight: behind another tab, what is said would go to a chat nobody sees.
+        .onChange(of: pageChrome) { _, chrome in if chrome == .hidden { screen.showVoice = false } }
+        #endif
         .onChange(of: screen.showVoice) { _, shown in
             if shown { screen.stopReadAloudForVoice() }
         }

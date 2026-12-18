@@ -129,11 +129,13 @@ final class MacState {
     /// `cid`: the conversation the document was opened from; its thread's tab takes the quote, when it has one.
     func replyFromDocument(_ text: String, path document: String, instance: String, cid: String? = nil,
                            store: InstancesStore) {
+        // The thread's own chat, whether or not its tab has been shown since launch.
         if let cid, let tab = tabs.model.tabs.first(where: { $0.content == .chat(instance: instance, cid: cid) }),
-           let screen = tabs.shells[tab.id]?.screen,
-           store.addDocumentQuote(text, path: document, instance: instance, visible: screen.chat) == screen.chat.ref {
+           case let chat = store.chat(instance, store.resolve(instance, .thread(cid))), !chat.isEarlier,
+           chat.content?.archived != true {
+            guard store.addDocumentQuote(text, path: document, instance: instance, visible: chat) != nil else { return }
             tabs.model.select(tab.id)
-            screen.focusQuoteRequest = screen.chat.draft.quotes.indices.last
+            tabs.shells[tab.id]?.screen?.focusQuoteRequest = chat.draft.quotes.indices.last
             return bringForward()
         }
         // The chat in the first tab, also while the document's own tab hides it.
@@ -428,46 +430,7 @@ struct MacChats: View {
             }
             fitColumns()
         }
-        .onChange(of: state.tabs.splitShown, initial: true) { _, split in
-            for shell in [state.shell] + state.tabs.shells.values {
-                shell.sharesWindow = split
-                if split { shell.screen?.showDocuments = false }
-            }
-            fitColumns()
-        }
-        .onChange(of: state.tabs.model.visible) {
-            // The page left behind may have held the keyboard.
-            guard !state.tabs.model.homeVisible else { return }
-            NSApp.windows.first(where: MacRoot.isMain)?.makeFirstResponder(nil)
-            state.focusComposer()                            // a thread's tab
-        }
-        .onChange(of: state.tabs.model.homeVisible) { _, visible in
-            fitColumns()
-            // What is typed goes to the tab on screen, never to the chat's composer behind it.
-            if visible { state.focusComposer() }
-        }
-        // Asked again at each change of tab: what the one left behind looked like is what its dot is told from.
-        .task(id: followsTabs ? state.tabs.model.visible + [""] : []) {
-            guard followsTabs else { return }
-            while !Task.isCancelled {
-                await state.followTabs()
-                do { try await Task.sleep(for: .seconds(10)) } catch { return }
-            }
-        }
-        .overlay {
-            if state.tabs.picking {
-                // A click anywhere else closes it, as Spotlight.
-                Color.black.opacity(0.001).onTapGesture { state.tabs.picking = false }.accessibilityHidden(true)
-                QuickOpenPanel(store: store, recent: state.tabs.recent, open: { choice, background in
-                    state.tabs.picking = false
-                    switch choice {
-                    // ⌘T is for a new tab: a thread opens in one. Main is the first tab's.
-                    case .chat(let chosen): state.openInTab(chosen, background: background)
-                    case .content(let content, let title): state.openTab(content, title: title, background: background)
-                    }
-                }, close: { state.tabs.picking = false })
-            }
-        }
+        .modifier(TabReactions(state: state, store: store, follows: followsTabs, fitColumns: fitColumns))
         .onChange(of: state.place) { _, place in
             // Whatever set it (the sidebar, a notification, a menu): an earlier chat pushed over the last one goes.
             if place != .chat { state.path.removeAll() }
