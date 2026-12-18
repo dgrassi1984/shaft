@@ -358,8 +358,8 @@ def thread_of(name: str, cid: str, *, writing: bool = True) -> dict:
     chat = load(cid)
     if not chat or chat.get("instance") != name:
         raise Refused(f"not a chat of {name}")
-    if writing and chat.get("state") == "ended":
-        raise Refused("that thread has ended: start a new one")
+    if writing and chat.get("state") == "ended":     # its first words are matched by the Mac app (CoworkAPI.swift)
+        raise Refused("that thread has ended: reopen it from Archived threads to go on")
     return chat
 
 
@@ -557,7 +557,7 @@ def from_feed(name: str, whole: bool = False) -> dict:
 
 def excerpt(chat: dict) -> tuple[str, int]:
     """(the first line of the operator's first message, at most 80 characters; how many messages they sent in it): how
-    Earlier chats lists a chat."""
+    Archived threads lists a chat."""
     users = [t for t in chat.get("turns") or [] if t["role"] == "user" and not t.get("hidden")]   # never the opening
     text = users[0].get("shown", users[0].get("content", "")) if users else ""
     first = (text or "").splitlines()
@@ -1302,7 +1302,7 @@ def set_model(name: str, login: str, cid: str, model: str, effort: str | None = 
             raise Refused(str(e)) from None
         chat = target(name, cid, login)
         if chat.get("state") == "ended":
-            raise Refused("that thread is in the Archive: reopen it first")
+            raise Refused("that thread has ended: reopen it from Archived threads first")
         with _lock(chat["id"]):
             chat = load(chat["id"])
             chat.pop("model_once", None)            # the last pick stands alone
@@ -3006,7 +3006,7 @@ def clear(name: str, cid: str) -> str:
     with _inst_lock(name):
         chat = thread_of(name, cid, writing=False)
         if chat.get("state") == "ended":
-            raise Refused("that thread has ended: it is in Earlier chats")
+            raise Refused("that thread has ended: reopen it from Archived threads first")
         if replying(chat["id"]) or chat.get("state") == "replying":
             raise Refused("it is still replying: stop the reply first")
         model = build(name, chat, sent_during(name, chat), whole=True)

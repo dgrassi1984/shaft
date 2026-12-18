@@ -259,6 +259,9 @@ The template loader uses environment > nonempty config value > built-in default.
 environment holds none of these: the sandbox passes on only `PATH`, `HOME`, `USER`, `LANG`, `TERM`,
 `COLUMNS`, `LINES`, `TZ` and `LC_*` (`sandbox.ENV_ALLOW`), so an `LLM_*` variable exported in your shell or
 launchd never reaches an instance; `config.env` is what sets them (a trial names its own model).
+In the native apps, the operator can also pick a model and reasoning effort for the next message or for one
+conversation without changing `config.env` ([model picker](web-and-api.md#the-native-chat-apps-api-appv1)); cycles,
+sleep, and other conversations keep the instance's own setting.
 An empty `OPERATOR_NAME` resolves to `the operator`; setting your name is recommended,
 not required. `LLM_BASE_URL` and `LLM_MODEL` are required. Leave `LLM_API_KEY` empty:
 cloud credentials belong to the broker. Config is versioned with instance code.

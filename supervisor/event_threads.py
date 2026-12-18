@@ -465,7 +465,7 @@ def sync(name: str, now: datetime | None = None) -> None:
                     and datetime.fromisoformat(entry["end"]) > now:
                 _prepare(name, entry)
             _tidy(name, entry, now)
-            # A hidden archive still needs its id suppressed in Earlier chats.
+            # A hidden archive still needs its id suppressed in Archived threads.
             if not entry.get("hidden") and _over(entry) < now - timedelta(days=FORGET_DAYS):
                 del events[k]
 
