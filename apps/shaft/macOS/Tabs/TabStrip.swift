@@ -50,7 +50,8 @@ struct TabStrip: View {
         .frame(height: TabStripLayout.height)
         .background(state.tabs.docking ? Color.brand.opacity(0.18) : Color.canvas)
         .overlay(alignment: .bottom) { Rectangle().fill(Color.hairline).frame(height: 1) }
-        .overlay(alignment: .topLeading) { title }
+        .overlay(alignment: titleTrails ? .topTrailing : .topLeading) { title }
+        .onHover { if !$0 { state.tabs.hovered = nil } }      // out of the window, a tab is not always told
         .task(id: hovered) {
             // At rest over one tab first; once a title shows, the next tab's follows at once, so they can be read along.
             guard hovered != nil else {
@@ -65,6 +66,19 @@ struct TabStrip: View {
         .onDisappear { state.tabs.strip = .zero }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Tabs")
+    }
+
+    /// Past the middle of the strip the title ends where its tab does, so it never runs off the window.
+    private var titleTrails: Bool {
+        guard let index = model.tabs.firstIndex(where: { $0.id == hovered }) else { return false }
+        return state.tabs.origin + layout.x(at: index) + layout.width(at: index) / 2 > state.tabs.strip.midX
+    }
+
+    private func titleOffset(_ index: Int) -> CGFloat {
+        let tabs = state.tabs
+        let left = max(tabs.visibleOrigin, tabs.origin + layout.x(at: index))
+        let right = min(tabs.visibleOrigin + tabs.room, tabs.origin + layout.x(at: index) + layout.width(at: index))
+        return titleTrails ? right - tabs.strip.maxX : left - tabs.strip.minX
     }
 
     private func hover(_ id: String, _ over: Bool) {
@@ -91,8 +105,7 @@ struct TabStrip: View {
             .background(Color.elevated, in: RoundedRectangle(cornerRadius: Design.Radius.pill, style: .continuous))
             .overlay { RoundedRectangle(cornerRadius: Design.Radius.pill, style: .continuous).strokeBorder(Color.hairline) }
             .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
-            .offset(x: max(Design.Space.s8, state.tabs.origin - state.tabs.strip.minX + layout.x(at: index)),
-                    y: TabStripLayout.height + 4)
+            .offset(x: titleOffset(index), y: TabStripLayout.height + 4)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
