@@ -138,7 +138,7 @@ class JudgmentTest(unittest.TestCase):
         """#137: the judgment writer computes 80% * 50% = 40%, ignoring an instance's aggregate."""
         ep = {"ts": "2026-10-28T10:00:00", "intent": {"goal": "output", "confidence": 99,
               "confidence_of": metrics.CONFIDENCE_V4, "clauses": CLAUSES}, "finish": {"criterion_met": "yes"}}
-        for name, value in (("judgments", []), ("unsampled", set()), ("live_episodes", [ep]),
+        for name, value in (("judgments", []), ("unsampled", set()), ("indexed_live_episodes", [ep]),
                             ("judge_sampled", True), ("second_sampled", False), ("_written_files", ""),
                             ("_provenance_evidence", ""), ("_prior_goals", ""), ("_followed_surprise", ""),
                             ("own_models", []), ("cycle_model", "m")):

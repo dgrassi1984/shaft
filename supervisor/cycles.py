@@ -267,7 +267,7 @@ def plan(name: str, live: dict, now: datetime | None = None) -> dict:
 
     root = core.instance_root(name)
     commitments_error = ""
-    with metrics.shared_episodes():
+    with metrics.shared_episodes(full=True):
         try:
             ledger = commitments.ledger(name, now)
         except Exception as e:

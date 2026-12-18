@@ -260,7 +260,7 @@ def _checked_rows(name: str) -> list[dict]:
         return bool(operator_message(name, file))
 
     rows = _rows(safe_read(root, FILE, "", errors="replace"))
-    checked = _source_rows(rows, _episodes(name), delivered, name, _received(name))
+    checked = _source_rows(rows, metrics.indexed_episodes(metrics.INSTANCES / name), delivered, name, _received(name))
     _SOURCE_MEMO[name] = (key, deliveries, checked)
     return checked
 
@@ -271,7 +271,7 @@ def ledger(name: str, now: datetime | None = None, rows: list[dict] | None = Non
         return {}
     if rows is None:
         return deepcopy(_fold(_checked_rows(name), now if now is not None else datetime.now()))
-    checked = _source_rows(rows, _episodes(name), lambda file: bool(operator_message(name, file)), name,
+    checked = _source_rows(rows, metrics.indexed_episodes(metrics.INSTANCES / name), lambda file: bool(operator_message(name, file)), name,
                            _received(name))
     return _fold(checked, now if now is not None else datetime.now())
 

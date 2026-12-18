@@ -43,7 +43,7 @@ class AnticipatedStorageTest(measurement.InstanceDirCase):
               "tools": [{"tool": "send_message", "args": '{"to": "operator"}', "result": "sent"}]}
         with mock.patch.object(judge, "available", return_value=True), \
              mock.patch.object(judge, "ask", return_value={**measurement.JudgingTest.VERDICT, "anticipated": "true"}), \
-             mock.patch.object(metrics, "live_episodes", return_value=[ep]), \
+             mock.patch.object(metrics, "indexed_live_episodes", return_value=[ep]), \
              mock.patch.object(metrics, "judgments", return_value=[{"episode_ts": ep["ts"], "delivery_supported": "yes"}]), \
              mock.patch.object(metrics, "_written_files", return_value=""), \
              mock.patch.object(metrics, "_provenance_evidence", return_value=""):

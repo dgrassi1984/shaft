@@ -129,7 +129,7 @@ class ValueJudgmentTest(unittest.TestCase):
             self.assertIn("no matching successful call", system)
             self.assertIn("send_message with to=operator", system)
             return dict(VERDICT)
-        with mock.patch.object(metrics, "live_episodes", return_value=[ep]), \
+        with mock.patch.object(metrics, "indexed_live_episodes", return_value=[ep]), \
              mock.patch.object(metrics, "judge_sampled", return_value=True), \
              mock.patch.object(metrics, "second_sampled", return_value=False), \
              mock.patch.object(metrics, "cycle_model", return_value="own-model"), \

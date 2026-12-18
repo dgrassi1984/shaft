@@ -260,7 +260,7 @@ class DeclareStepTest(unittest.TestCase):
             "confidence_of": metrics.CONFIDENCE_V3, "base_rate_error": "self/calibration.json: Expecting value"}}
         with tempfile.TemporaryDirectory(prefix="shaft-confidence-") as tmp, ExitStack() as stack:
             path = Path(tmp) / "judgments.jsonl"
-            for name, value in (("judgments", []), ("unsampled", set()), ("live_episodes", [ep]),
+            for name, value in (("judgments", []), ("unsampled", set()), ("indexed_live_episodes", [ep]),
                                 ("judge_sampled", True), ("second_sampled", False), ("_written_files", ""),
                                 ("_provenance_evidence", ""), ("own_models", []), ("cycle_model", "m"),
                                 ("_judgments_path", path)):
@@ -283,7 +283,7 @@ class DeclareStepTest(unittest.TestCase):
             path = root / "judgments" / "x.jsonl"
             path.write_text(json.dumps(row) + "\n")
             with mock.patch.object(metrics, "SUP_DIR", root), mock.patch.object(
-                    metrics, "live_episodes", return_value=[{"ts": row["episode_ts"], "intent": intent}]):
+                    metrics, "indexed_live_episodes", return_value=[{"ts": row["episode_ts"], "intent": intent}]):
                 got = metrics.judgments("x", root)[0]
                 other = metrics.judgments("x", Path(tmp) / "elsewhere")
             self.assertEqual(other, [])

@@ -49,7 +49,7 @@ Assistant stay manual (below).
 | Instance working files: `memory/`, `notes/`, `logs/`, `self/`, `secrets/` (its own keys), `.browser/` (its browser sessions), `attachments/` | `instances/<name>/`, gitignored | copied with the folder |
 | Instance Python environment | `instances/<name>/.venv`, `.uv` | copied; rebuilt at the next wake if you delete it |
 | Supervisor credentials | `.env` (mode 600) | copied with the folder |
-| Supervisor state: settings, ledgers, judgments, schedule, jobs, trials, Google OAuth tokens (`google/`), paired browsers and native apps, push tokens and APNs signing key (`web/`), Telegram pairing, meeting recordings (`meetings/`), speaker voiceprints (`speakers/`) | `.supervisor/` | copied with the folder |
+| Supervisor state: settings, ledgers, judgments, schedule, jobs, trials, episode indexes (`episode-index/`), Google OAuth tokens (`google/`), paired browsers and native apps, push tokens and APNs signing key (`web/`), Telegram pairing, meeting recordings (`meetings/`), speaker voiceprints (`speakers/`) | `.supervisor/` | copied with the folder |
 | Capability battery's held-out backup | `~/Library/Application Support/SHAFT/` | **copy separately** |
 | Push guard for `instance/*` | `.git/hooks/pre-push` | copied; `bin/shaft setup` reinstalls it |
 | launchd services | `~/Library/LaunchAgents/com.shaft.*.plist` | **reinstall** with each service's `on` command |

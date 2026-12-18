@@ -66,7 +66,7 @@ def _written_up(name: str, now: datetime) -> dict[str, str]:
     """Keep the latest write-up of each closed conversation; an older one cannot describe a resumed talk."""
     opened = runner.open_conversations(name)
     found = {}
-    for ep in metrics._parsed_episodes(core.INSTANCES / name):
+    for ep in metrics.indexed_episodes(core.INSTANCES / name):
         tid, at = ep.get("talk_id"), commitments._at(ep.get("ts"))
         if (ep.get("kind") == "talk_recovered" and isinstance(tid, str) and tid and tid not in opened
                 and at is not None and at <= now
@@ -111,7 +111,7 @@ def _transcript(name: str, tid: str, written_up: str) -> tuple[str, list[str], l
     operator span, its quote-reply lines: the instance's own message the operator quoted back (#248). A turn the cut
     splits loses its partial first line: cut inside a "> " line, the rest would read as his own words."""
     text, spans = "", []
-    for ep in metrics._parsed_episodes(core.INSTANCES / name):
+    for ep in metrics.indexed_episodes(core.INSTANCES / name):
         if ep.get("kind") != "talk" or ep.get("talk_id") != tid:
             continue
         at = commitments._at(ep.get("ts"))
@@ -165,7 +165,9 @@ def _cites_conversation(name: str, ref: str, tid: str, cycle_end: datetime) -> b
         return True
     # Cycle intents also cite conversations by date. Resolve a date or timestamp only if it names one talk.
     cited = set()
-    for ep in metrics._episodes(name, "talk"):
+    for ep in metrics.indexed_episodes(core.INSTANCES / name):
+        if ep.get("kind") != "talk":
+            continue
         stamp = ep.get("ts")
         at = commitments._at(stamp)
         talk_id = ep.get("talk_id")
@@ -181,7 +183,7 @@ def _conversation_commitments(name: str, tid: str, written_up: str, now: datetim
     events, _ = commitments.recorded(name, as_of=now)
     items = commitments.ledger(name, now, rows=events).values()
     written_at, cutoff = commitments._at(written_up), commitments._local(now)
-    cycles = sorted((ep for ep in metrics.live_episodes(name)
+    cycles = sorted((ep for ep in metrics.indexed_live_episodes(name)
                      if (at := commitments._at(ep.get("ts"))) is not None and at <= cutoff),
                     key=lambda ep: commitments._at(ep["ts"]))
     queued_ids = set()
@@ -267,7 +269,7 @@ def run(name: str, now=None) -> int:
     local_now = commitments._local(now)
     target = path(name)
     target.parent.mkdir(parents=True, exist_ok=True)
-    with target.with_suffix(".lock").open("a") as lock:
+    with target.with_suffix(".lock").open("a") as lock, metrics.shared_episodes():
         fcntl.flock(lock, fcntl.LOCK_EX)
         events = _events(name)
         started = next((commitments._at(row["at"]) for row in events if row.get("started") is True), None)

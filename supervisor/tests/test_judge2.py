@@ -225,7 +225,7 @@ class JudgePendingTest(unittest.TestCase):
 
     def test_the_second_judge_grades_the_same_case_after_the_run_and_its_verdict_is_merged(self):
         cases = []
-        with mock.patch.object(metrics, "live_episodes", return_value=[self.ep]), \
+        with mock.patch.object(metrics, "indexed_live_episodes", return_value=[self.ep]), \
                 mock.patch.object(metrics, "_written_files", return_value=""), \
                 mock.patch.object(metrics, "_provenance_evidence", return_value=""), \
                 mock.patch.object(metrics, "cycle_model", return_value="mimo"), \
@@ -309,7 +309,7 @@ class JudgeLessOftenTest(unittest.TestCase):
         self.asked = []
         for p in (mock.patch.object(metrics, "SUP_DIR", self.sup), mock.patch.object(metrics, "log"),
                   mock.patch.object(metrics, "write_stats"), mock.patch.object(metrics, "INSTANCES", instances),
-                  mock.patch.object(metrics, "live_episodes", side_effect=lambda name: list(self.eps)),
+                  mock.patch.object(metrics, "indexed_live_episodes", side_effect=lambda name: list(self.eps)),
                   mock.patch.object(metrics, "_written_files", return_value=""),
                   mock.patch.object(metrics, "_provenance_evidence", return_value=""),
                   mock.patch.object(metrics, "cycle_model", return_value=MIMO),
