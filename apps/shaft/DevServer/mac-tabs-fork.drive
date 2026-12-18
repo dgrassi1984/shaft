@@ -1,0 +1,18 @@
+# New Thread From Here opens the new thread in a tab of its own and leaves the chat it came from in the first; asked for and
+# left at once, it opens behind. Starts with no tabs left from another run.
+wait 4
+open tundra
+wait 2
+thread 1
+wait 3
+fork And November?
+wait 4
+tabs
+shot fork-tab
+tab show 1
+wait 2
+fork And November?
+tab open ledger.md
+wait 4
+tabs
+quit
