@@ -28,9 +28,7 @@ struct ScreenCacheTests {
         let view = try screen(client, folder)
         let first = Task { await view.refresh() }
         defer { first.cancel(); Task { await gate.release() } }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while !(await gate.entered), ContinuousClock.now < deadline { await Task.yield() }
-        try #require(await gate.entered)
+        try #require(await eventually { await gate.entered })
         #expect(view.value() == before)
         if etag {
             #expect(server.requests.first { $0.path == path }?.header("If-None-Match") == "old")
@@ -50,9 +48,7 @@ struct ScreenCacheTests {
         }
         let second = Task { await view.refresh() }
         defer { second.cancel(); Task { await later.release() } }
-        let secondDeadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while !(await later.entered), ContinuousClock.now < secondDeadline { await Task.yield() }
-        try #require(await later.entered)
+        try #require(await eventually { await later.entered })
         #expect(view.value() == after)
         if etag {
             #expect(server.requests.last { $0.path == path }?.header("If-None-Match") == "new")
@@ -228,9 +224,7 @@ struct ScreenCacheTests {
         let store = DocumentsStore(client: client, instance: "example")
         let loading = Task { await store.load("ledger.md") }
         defer { loading.cancel(); Task { await gate.release() } }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while !(await gate.entered), ContinuousClock.now < deadline { await Task.yield() }
-        try #require(await gate.entered)
+        try #require(await eventually { await gate.entered })
         #expect(store.open == nil)
         #expect(!(await store.comment(anchor: nil, text: "Draft", send: .now)))
         #expect(server.requests.count == 1)

@@ -354,15 +354,6 @@ struct ResponseCacheStoresTests {
         #expect(await reopened.load("key") == nil)
         #expect(!session.isPaired)
     }
-
-    private func eventually(_ condition: @MainActor () async -> Bool) async -> Bool {
-        let end = ContinuousClock.now.advanced(by: .seconds(2))
-        while ContinuousClock.now < end {
-            if await condition() { return true }
-            await Task.yield()
-        }
-        return false
-    }
 }
 
 private actor CacheGate {

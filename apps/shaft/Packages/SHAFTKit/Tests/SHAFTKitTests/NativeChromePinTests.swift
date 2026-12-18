@@ -198,7 +198,7 @@ struct NativeChromePinTests {
         let chat = try shared("Shared/Chat/ChatScreen.swift")
         let markSeen = try #require(chat.range(of: "private func markSeen()"))
         let guardLine = chat[markSeen.upperBound...].prefix(200)
-        #expect(guardLine.contains("guard !chat.isEarlier, watched, newestOnScreen,"), "\(guardLine)")
+        #expect(guardLine.contains("guard chat.confirmed, !chat.isEarlier, watched, newestOnScreen,"), "\(guardLine)")
         #expect(!chat.contains("inFront"), "seen must not wait for the window to be in front")
         let mac = try shared("macOS/MacRoot.swift")
         #expect(!mac.contains("chatInFront"))
