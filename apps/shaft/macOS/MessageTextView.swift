@@ -245,6 +245,12 @@ struct MessageTextView: NSViewRepresentable {
                     [weak self] in self?.screen?.fork(key: key)
                 })
             }
+            if let source = self.menu?.source, !source.isEmpty, screen?.archived == false, screen?.contextGroup != nil {
+                let selected = self.view?.selectedBeforeMenu == true ? self.view?.selectedText : nil
+                bottom.append(MenuAction.item(String(localized: "Confirm as Decision…"), symbol: "checkmark.circle") {
+                    [weak self] in self?.screen?.decide(selected ?? source)
+                })
+            }
             if let cancel = self.menu?.cancel {
                 bottom.append(MenuAction.item(String(localized: "Cancel"), symbol: "xmark", cancel))
             }

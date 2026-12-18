@@ -77,7 +77,7 @@ struct ChatScreen: View {
             || screen.showEarlierChats || screen.showInstanceSettings || preview.showing || preview.error != nil
             || screen.confirmRetry != nil || screen.confirmingNewChat || screen.confirmingEnd || screen.confirmingClear
             || screen.composerCovered
-            || renaming || groupActions.asking || (screen.showVoice && Self.voiceCovers)
+            || renaming || screen.deciding != nil || groupActions.asking || (screen.showVoice && Self.voiceCovers)
     }
     /// Voice mode covers the chat on an iPhone or iPad (a full-screen cover); on the Mac it takes the composer's place
     /// and the feed stays in view.
@@ -144,6 +144,11 @@ struct ChatScreen: View {
                             approvalsWaiting
                             remindersDue
                             questionsWaiting
+                            if !screen.archived, !chat.isEarlier, let group = screen.contextGroup {
+                                GroupContextLine(group: group) {
+                                    groupActions.context = .init(instance: chat.instance, group: group.id)
+                                }
+                            }
                             if !chat.activeCards.isEmpty {
                                 PinnedCardsBar(cards: chat.activeCards, shown: screen.cardsShown,
                                                bodyLimit: geometry.size.height * 0.4)
@@ -202,6 +207,17 @@ struct ChatScreen: View {
         }
         .sheet(isPresented: $screen.showInstanceSettings) {
             InstanceSettingsView(store: store.settings(chat.instance), services: store.services)
+        }
+        #if os(macOS) && DEBUG
+        .onChange(of: screen.devContext) { _, target in groupActions.context = target }
+        #endif
+        .sheet(item: $screen.deciding) { deciding in
+            DecisionSheet(title: "Confirm a Decision", group: deciding.group.name, text: deciding.text) { text in
+                let context = GroupContextStore(client: store.client, instance: chat.instance, group: deciding.group.id)
+                let saved = await context.addDecision(text, cid: deciding.cid)
+                await store.refreshThreads(chat.instance)
+                return saved ? nil : context.error
+            }
         }
         .sheet(item: $screen.selecting) { selecting in SelectTextSheet(selecting: selecting) }
         .sheet(item: $screen.rating) { target in RatingSheet(target: target, instance: screen.instance) }
@@ -984,7 +1000,7 @@ struct NewThreadIcon: View {
     }
 }
 
-private extension View {
+extension View {
     /// A strip over the feed (approvals, reminders, questions): on iOS in the feed's own column, its words where the
     /// messages' start; on a wide iPad they sat at the window's edges (2026-12-15).
     func stripColumn() -> some View {

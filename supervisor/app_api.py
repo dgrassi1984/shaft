@@ -42,7 +42,7 @@ import time
 import urllib.parse
 from datetime import datetime
 
-from . import apns, meetings, order, screen, speakers, tabs, thread_groups, web
+from . import apns, group_context, meetings, order, screen, speakers, tabs, thread_groups, web
 from .core import NAME_RE, log
 from .web import Request, Response
 from .watch import CONFIG_KEYS, MODES
@@ -630,7 +630,7 @@ def _thread_kind(cid: str, is_meeting: bool, reminder_ids: set[str]) -> str:
     return "topic"
 
 
-def _threads_rev(n: str, chats: list[dict]) -> str:
+def _threads_rev(n: str, chats: list[dict], context=None) -> str:
     """Refetch rows when titles, kinds, lifecycle, waiting state, pins, a thread's last update (its time and place) or
     its calendar event (and whether it is still upcoming, which moves it), or custom groups change."""
     from . import event_threads, reminder_threads, web_chat
@@ -642,6 +642,7 @@ def _threads_rev(n: str, chats: list[dict]) -> str:
              web_chat.failed(c), c.get("artifact"), c.get("group_id")) for c in chats]
     state = [order.thread_pins_rev(n), order.thread_order_rev(n), thread_groups.rev(n), rows,
              web_chat.failed(web_chat.from_chat(n))]
+    state.append(group_context.snapshot(n) if context is None else context)
     return hashlib.sha256(json.dumps(state).encode()).hexdigest()[:16]
 
 
@@ -717,6 +718,46 @@ def _thread_group(req: Request, n: str, op: str) -> Response:
     return _threads(req, n, group=group)
 
 
+def _group_context(req: Request, n: str, gid: str, op: str | None = None) -> Response:
+    from . import web_chat
+    try:
+        if op == "file":
+            try:
+                _, files = web_chat.parse_multipart(req.headers.get("content-type", ""), req.body)
+            except web_chat.Refused as e:
+                raise Refusal(400, "bad_request", str(e)) from None
+            if len(files) != 1:
+                raise Refusal(400, "bad_request", "Upload exactly one file.")
+            group_context.add_file(n, gid, *files[0])
+        elif op is not None:
+            data = _body(req)
+            if op == "instructions":
+                rev = data.get("rev")
+                if type(rev) is not int or rev < 0:
+                    raise Refusal(400, "bad_request", "rev must be a non-negative integer.")
+                group_context.set_instructions(n, gid, _str(data, "text"), rev)
+            elif op == "source":
+                group_context.add_source(n, gid, _str(data, "kind"), _str(data, "ref"), _str(data, "title", ""))
+            elif op == "source-remove":
+                group_context.remove_source(n, gid, _str(data, "id"))
+            elif op == "decision":
+                cid = _str(data, "cid") if "cid" in data else None
+                group_context.add_decision(n, gid, _str(data, "text"), cid)
+            elif op == "decision-edit":
+                group_context.edit_decision(n, gid, _str(data, "id"), _str(data, "text"))
+            elif op == "decision-remove":
+                group_context.remove_decision(n, gid, _str(data, "id"))
+        context = group_context.get(n, gid)
+        return _json(200, {**context, "sources": [{**s, "added": stamp(s["added"])} for s in context["sources"]],
+                           "decisions": [{**d, "confirmed": stamp(d["confirmed"])} for d in context["decisions"]]})
+    except group_context.Stale as e:
+        raise Refusal(409, "stale", str(e), rev=e.rev) from None
+    except group_context.Missing as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except group_context.Refused as e:
+        raise Refusal(409, "refused", str(e)) from None
+
+
 def _threads(req: Request, n: str, group: dict | None = None) -> Response:
     """§3.1: the flat list of open threads, their custom groups and Main."""
     from . import reminder_threads, web_chat, web_seen
@@ -724,8 +765,9 @@ def _threads(req: Request, n: str, group: dict | None = None) -> Response:
     # No instance lock: ending a thread holds it while the API answers. A change that lands in between leaves the older
     # revision with the answer, so the next poll reads again.
     chats = web_chat.threads(n)
-    revision = _threads_rev(n, chats)
-    groups = thread_groups.groups(n)
+    context = group_context.snapshot(n)
+    revision = _threads_rev(n, chats, context)
+    groups = [{**g, "context": context[1].get(g["id"])} for g in thread_groups.groups(n)]
     reminder_ids = reminder_threads.thread_ids(n)
     feeds = {c["id"]: web_chat.feed(n, c["id"]) for c in chats}
     feeds["from"] = web_chat.from_feed(n)
@@ -3610,6 +3652,9 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/threads/{N}/move", {"POST": _thread_move}),
     (rf"/threads/{N}/sort", {"POST": _thread_sort}),
     (rf"/threads/{N}/groups/(?P<op>create|rename|move|delete|assign)", {"POST": _thread_group}),
+    (rf"/threads/{N}/groups/(?P<gid>[^/]+)/context", {"GET": _group_context}),
+    (rf"/threads/{N}/groups/(?P<gid>[^/]+)/context/"
+     r"(?P<op>instructions|source|source-remove|decision|decision-edit|decision-remove|file)", {"POST": _group_context}),
     (rf"/from/{N}", {"GET": _from}),
     (rf"/file/chat/{CID}/(?P<k>\d+)/(?P<j>\d+)", {"GET": _chat_file}),
     (r"/file/message/(?P<file>[^/]+)/(?P<j>\d+)", {"GET": _message_file}),

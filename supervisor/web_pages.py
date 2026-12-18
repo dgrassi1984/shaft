@@ -259,7 +259,8 @@ def thread_rows(n: str, threads: list[dict], from_last: str, on: str = "", from_
                     '<span class="sr">, {u} unread {word}</span>',
                     u=u, word="thread" if u == 1 else "threads") if u else Html("")
         sections.append(h(
-            '<div class="railgroup" data-group-id="{gid}" data-group-name="{gname}" data-name="{n}">'
+            '<div class="railgroup" data-group-id="{gid}" data-group-name="{gname}" data-name="{n}" '
+            'data-context-url="/i/{nq}/group/{gidq}">'
             '<div class="railgroup-head">'
             '<button type="button" class="railgroup-toggle" data-group-disclose="{n}/{gid}" '
             'data-focus="gexpand-{n}/{gid}" aria-expanded="true" aria-controls="group-{n}-{gid}" title="{gname}">'
@@ -271,8 +272,8 @@ def thread_rows(n: str, threads: list[dict], from_last: str, on: str = "", from_
             '<button type="button" class="railmore railgroup-more" data-group-menu data-focus="gmenu-{n}/{gid}" '
             'aria-label="Actions for {gname}" aria-haspopup="menu">{more}</button></div>'
             '<div class="railgroup-rows" id="group-{n}-{gid}" data-group-id="{gid}">{rows}</div></div>',
-            n=n, gid=gid, gname=gname, chevron=icon("back", 11), u_badge=u_badge, a=attrs,
-            plus=icon("plus", 13), more=icon("more", 14),
+            n=n, nq=quote(n, safe=""), gid=gid, gidq=quote(gid, safe=""), gname=gname, chevron=icon("back", 11),
+            u_badge=u_badge, a=attrs, plus=icon("plus", 13), more=icon("more", 14),
             rows=join(_thread_row(n, t, unread, on, scope=gid, gid=gid) for t in members)))
     rest_list = [t for t in threads if not t.get("pinned") and (gid_of(t) is None or kind_of(t) in ("meeting", "reminder"))]
     if rest_list:

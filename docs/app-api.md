@@ -305,7 +305,7 @@ place), its calendar event (when it moves, is cancelled, or ends, which moves it
 Threads are the open conversations, pinned first (the last pinned on top), then the threads of upcoming calendar
 events by start, then by `updated`, newest first, or in the operator's hand order once he moved one (§3.2). The list's
 `order` is `"hand"` then, `"updated"` otherwise (absent from a server before hand order). The response also has
-`groups: [{id, name}]` in display order, an empty list when there are no custom groups (§3.2). The flat thread list
+`groups: [{id, name, context}]` in display order, an empty list when there are no custom groups (§3.2). The flat thread list
 contains each visible open thread once. Each row has:
 
 | Field | Type | Meaning |
@@ -428,6 +428,37 @@ Even one custom group makes the app show section headers. Under Settings → App
 the operator can hide Topics, Meetings and Reminders on this device. Threads of a hidden section appear under
 Other threads if ungrouped, or only in their custom group if grouped. Pinned and Older keep their sections.
 On the web, ungrouped threads appear under Other threads below the custom groups.
+
+#### Group context
+
+Each group has a `context` field, null when empty, or `{instructions: bool, sources: int, unavailable: int, decisions: int}`.
+Clients hide context commands if the field is absent. `threads_rev` changes on context edits and changes in the
+count of unavailable sources.
+
+`GET /app/v1/threads/<n>/groups/<gid>/context` returns `{group: {id, name}, rev, instructions, sources, decisions}`.
+Instructions are up to 8000 characters. Up to 30 sources each have `{id, kind, ref, title, added, available, why}`.
+References are up to 2000 characters. The server checks availability on each read. Links are always considered
+available and are never checked over
+the network. Titles are one line, up to 200 characters. Up to 50 decisions each have
+`{id, text, confirmed, from}`, where `from` is null or `{cid, title}` and text is up to 1000 characters.
+
+Each POST under `/app/v1/threads/<n>/groups/<gid>/context/` returns the same object as GET.
+
+| Operation | Body |
+|---|---|
+| `instructions` | `{text, rev}` |
+| `source` | `{kind, ref, title?}` |
+| `source-remove` | `{id}` |
+| `decision` | `{text, cid?}` |
+| `decision-edit` | `{id, text}` |
+| `decision-remove` | `{id}` |
+| `file` | Multipart form with one file, using the chat upload limits |
+
+Source kinds are `document` (path in notes/docs), `artifact` (slug), `shared` (shared/<label>/<path>),
+`link` (HTTP or HTTPS URL without credentials), and `file` (created by the upload route).
+A source grants no access. Deleting a group deletes its context and leaves its source files intact.
+An unknown group or item returns `404 not_found`. A stale instruction revision returns `409 stale`
+with the current `rev` in the error object. Refused changes return `409 refused`, malformed fields `400 bad_request`.
 
 ### 3.3 `POST /app/v1/instances/<n>/delete`
 

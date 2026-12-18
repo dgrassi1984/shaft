@@ -122,6 +122,12 @@ duplicate names and missing destination groups or move anchors return 409. Malfo
 `POST /chat/<n>/new` accepts `group_id` (empty for no group). If the group has been deleted the server
 returns 409 and creates no thread. See app-api.md §3.2 for the native app routes.
 
+A group's context holds instructions, source references and confirmed decisions written by the operator.
+It is shown to the instance from the next reply in any open thread in that group. Moving the thread changes the
+context at its next reply. Main and cycles have none. A source gives no access and the instance reads it with its
+own tools under its current grants. Unavailable sources are marked. HTTP and HTTPS links are always treated as
+available without checking them. Deleting a group deletes its context and keeps the source files.
+
 `supervisor.api.ReplyQueue` gives API replies for each instance first-come tickets within a thread (one conversation,
 its talk id): a reply waits for the earlier ones of its thread. Replies to different threads run at once, up to
 `SHAFT_PARALLEL_REPLIES` an instance (2; 1 is one reply at a time). They hold the run lock together (`runner.run_lock`

@@ -628,6 +628,11 @@ struct InstancesList: View {
         let instance: String
         let thread: String
         let group: ThreadGroup
+
+        /// By the group's id: one renamed, or whose context changed, is the same place.
+        static func == (a: Self, b: Self) -> Bool {
+            (a.instance, a.thread, a.group.id) == (b.instance, b.thread, b.group.id)
+        }
     }
 
     private var selectedPlace: SelectedPlace? {

@@ -133,7 +133,7 @@ import WebKit
 @MainActor
 enum MacDevDriver {
     /// `group new <name>`, `group with <n> <name>` (a new group holding the nth thread), `group put <n> <g>` (the nth
-    /// thread in the gth group, 0 for none), `group up|down|delete|fold|thread <g>`, `group rename <g> <name>`: what the
+    /// thread in the gth group, 0 for none), `group up|down|delete|fold|thread|context <g>`, `group rename <g> <name>`, `group decide <text>`: what the
     /// sidebar's commands do, on the shown instance, counting from 1.
     private static func group(_ rest: String, state: MacState) async {
         guard let store = state.store, let name = state.selection?.instance, let list = store.threads(name) else {
@@ -161,6 +161,8 @@ enum MacDevDriver {
                 ThreadGroupFolding.set(name, .custom(chosen), folded: !folded)
             }
         case "thread": if let chosen { await store.newThread(name, group: chosen.id) { state.open(ChatSelection(name, $0)) } }
+        case "context": if let chosen { state.screen?.devContext = .init(instance: name, group: chosen.id) }
+        case "decide": state.screen?.decide(args)
         default: log("group: unknown \(verb)")
         }
         if let refused { log("group: refused: \(refused.message)") }

@@ -26,6 +26,19 @@ final class ChatScreenModel {
     let preview = FilePreview()
 
     var selecting: Selecting?
+    /// A message being made a decision of the thread's group (Confirm as Decision…).
+    var deciding: Deciding?
+    #if os(macOS) && DEBUG
+    /// The driver's `group context`: the sheet the group's Context… opens.
+    var devContext: GroupContextTarget?
+    #endif
+
+    struct Deciding: Identifiable {
+        let group: CustomThreadGroup
+        let cid: String
+        let text: String
+        var id: String { cid }
+    }
     var justClosedCard: String?
     var cardChat: CardsShownStore.Chat? {
         (chat.chatID ?? chat.ref.cid).map { CardsShownStore.Chat(instance: instance, id: $0) }
@@ -143,6 +156,7 @@ final class ChatScreenModel {
     /// Return to the chat for notification and link navigation.
     func dismissPresentations() {
         selecting = nil
+        deciding = nil
         rating = nil
         showDocuments = false
         showEarlierChats = false
@@ -196,6 +210,20 @@ final class ChatScreenModel {
     private var ending = false
 
     // MARK: Message actions
+
+    /// The operator's group this thread is in, on a server whose groups carry a context.
+    var contextGroup: CustomThreadGroup? {
+        guard case .thread(let id) = chat.ref, let list = threadStore?.threads(instance),
+              let gid = list.threads.first(where: { $0.id == id })?.groupID,
+              let group = list.groups?.first(where: { $0.id == gid }), group.takesContext else { return nil }
+        return group
+    }
+
+    /// Confirm as Decision…: `text` is what the message says, or what is selected of it.
+    func decide(_ text: String) {
+        guard !archived, let group = contextGroup, case .thread(let cid) = chat.ref else { return }
+        deciding = Deciding(group: group, cid: cid, text: RenderedText.plain(text))
+    }
 
     func fork(key: String) {
         guard chat.confirmed, !archived, let store = threadStore, let cid = chat.ref.seenID ?? chat.chatID else { return }

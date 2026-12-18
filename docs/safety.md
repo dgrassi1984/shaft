@@ -39,6 +39,12 @@ calendar cap. Approval rechecks class entitlement and write grants. A durable cl
 Demoted reversible calendar actions approved later still use `sendUpdates=none`.
 The broker call log includes the class, action id and disposition for classified calls.
 
+## Thread group context
+
+A group's context holds instructions, source references and decisions confirmed by the operator. It grants no
+access and is not a confidentiality boundary. Instances read referenced files through their own tools under
+their current grants.
+
 ## Sandbox
 
 The macOS `sandbox-exec` profile ensures that an instance writes inside its own folder,

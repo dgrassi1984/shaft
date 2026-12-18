@@ -1470,6 +1470,18 @@ def _pinned_note(chat: dict) -> str:
         return ""
 
 
+def _group_note(chat: dict) -> str:
+    from . import group_context, thread_groups
+    if chat.get("state") == "ended" or is_from(chat):
+        return ""
+    try:
+        gid = thread_groups.of(chat["instance"]).get(chat["id"])
+        return group_context.prompt_block(chat["instance"], gid) if gid else ""
+    except (OSError, ValueError) as e:
+        log(f"{chat['instance']}: group context of {chat['id']} not given to the reply ({e})")
+        return ""
+
+
 def _api_messages(chat: dict) -> list[dict]:
     """The conversation for the API — without a try that failed and was retried (mark_retried): the model would read the
     question twice and a failed answer between. A short digest names the other open threads."""
@@ -1493,6 +1505,8 @@ def _api_messages(chat: dict) -> list[dict]:
         prefix += [{"role": "system", "content":
                     f"This thread is dedicated to the artifact notes/artifacts/{slug}/ («{title(chat)}»). "
                     "The operator's comments on it are sent here. Do the work on that artifact here."}]
+    if context := _group_note(chat):
+        prefix += [{"role": "system", "content": context}]
     if pinned := _pinned_note(chat):
         prefix += [{"role": "system", "content": pinned}]
     if is_from(chat):

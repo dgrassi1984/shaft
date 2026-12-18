@@ -1588,3 +1588,54 @@ html.artfull { overflow: hidden; }
   .docpopout .docview > details.threads { grid-column: 2; grid-row: 2 / span 40; position: sticky; top: 1rem;
                                           max-height: calc(100vh - 2rem); overflow: auto; margin-top: 0; }
 }
+
+/* Thread group shared context */
+.context-strip { margin: 0 0 .35rem; font-size: .82rem; color: var(--dim); }
+.context-strip a { display: inline-flex; align-items: center; gap: .25rem; flex-wrap: wrap; color: var(--dim);
+                   padding: .15rem .35rem; border-radius: 6px; }
+.context-strip a:hover { color: var(--text); background: var(--hover); }
+.context-strip .warn svg { vertical-align: -2px; }
+
+.groupctx { max-width: 52rem; display: flex; flex-direction: column; gap: 1rem; }
+.groupctx-head { margin-bottom: 0; }
+.groupctx-head h1 { margin: .15rem 0 .3rem; }
+.groupctx-crumb { margin: 0; font-size: .85rem; }
+.groupctx-instructions-form textarea, .groupctx-add-decision textarea, .groupctx-edit textarea {
+  width: 100%; font: inherit; resize: vertical;
+}
+.groupctx-instructions-form .actions, .groupctx-add-decision .actions, .groupctx-edit .actions {
+  margin-top: .45rem;
+}
+.groupctx-list { list-style: none; padding: 0; margin: 0 0 .85rem; }
+.groupctx-row { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between;
+                gap: .5rem .8rem; padding: .6rem 0; border-top: 1px solid var(--line); }
+.groupctx-row:first-child { border-top: 0; padding-top: .2rem; }
+.groupctx-info { flex: 1 1 16rem; min-width: 0; overflow-wrap: anywhere; }
+.groupctx-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem; }
+.groupctx-sub { font-size: .85rem; margin-top: .15rem; }
+.groupctx-unavail { margin: .25rem 0 0; font-size: .85rem; display: flex; align-items: center; gap: .3rem; }
+.groupctx-text { margin: .25rem 0 0; }
+.groupctx-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: .4rem; flex: none; }
+.groupctx-edit summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center;
+                         padding: .25rem .6rem; border: 1px solid var(--line); border-radius: 6px;
+                         background: var(--panel); color: var(--text); }
+.groupctx-edit summary::-webkit-details-marker { display: none; }
+.groupctx-edit[open] { width: min(26rem, 100%); }
+.groupctx-edit[open] form { margin-top: .45rem; }
+.groupctx-forms { display: grid; gap: .75rem; border-top: 1px solid var(--line); padding-top: .75rem; }
+.groupctx-add-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .45rem .6rem; }
+.groupctx-add-form label { display: flex; flex-direction: column; gap: .2rem; font-size: .85rem;
+                           color: var(--dim); flex: 1 1 13rem; min-width: 0; }
+.groupctx-add-form input, .groupctx-add-form select { width: 100%; }
+.groupctx-add-form [data-refusal] { flex-basis: 100%; }
+.groupctx-add-decision { border-top: 1px solid var(--line); padding-top: .75rem; }
+.groupctx-add-decision label { display: flex; flex-direction: column; gap: .3rem; font-size: .85rem; color: var(--dim); }
+
+@media (pointer: coarse), (max-width: 720px) {
+  .context-strip a { min-height: 44px; }
+  .groupctx button, .groupctx-edit summary, .groupctx-add-form input, .groupctx-add-form select,
+  .groupctx-from, .groupctx-crumb a, .sentactions button.icon {
+    min-height: 44px; min-width: 44px; display: inline-flex; align-items: center;
+  }
+  .groupctx-add-form button, .groupctx-actions button, .groupctx-edit summary { justify-content: center; }
+}
