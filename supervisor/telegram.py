@@ -385,6 +385,8 @@ class Chat:
         self.mu = threading.Lock()                   # the history and the in-flight list; never held for a reply
         self.inflight: list[str] | None = None       # while a reply runs (one at a time): messages sent to it, in order
         self.inflight_ids: list[int | None] = []     # their updates: done once a reply heard or answered them (_ack)
+        self.submitted = 0                           # prefix of inflight submitted to the current API attempt
+        self.accepting = False                       # only while an attempt can take interjections in order
         self.key: int | None = None                  # the update whose request is running (its request id)
         self.owner: object | None = None             # the worker that owns inflight and key: only it clears them
 
@@ -455,16 +457,25 @@ class Chat:
                 self.inflight_ids.append(update_id)
                 if update_id is not None and self.key is not None:
                     _record_join(self.name, self.key, update_id)   # kept with the request it joined: a restart knows
+                if not self.accepting:
+                    return "joined"
                 try:                                 # under mu: it can never reach two replies
-                    if not interject_api(self.name, [self.history[0], {"role": "user", "content": text}]):
+                    if interject_api(self.name, [self.history[0], {"role": "user", "content": text}]):
+                        self.submitted += 1
+                        if update_id is not None and self.key is not None:
+                            _record_submission(self.name, self.key, update_id)
+                    else:
+                        self.accepting = False
                         log(f"telegram: {self.name}'s reply had ended; the message is answered next")
                 except TelegramError as e:
+                    self.accepting = False
                     log(f"telegram: could not add a message to {self.name}'s reply ({e}); it is answered next")
                 return "joined"
             self.reset_if_idle()
             self.history.append({"role": "user", "content": text})
             self.last = time.time()
             self.inflight, self.inflight_ids = [], []
+            self.key, self.accepting = update_id, False
             token = self.owner = object()
         try:
             delivered = self._converse(chat_id, msg["message_id"], update_id, token)
@@ -536,19 +547,27 @@ class Chat:
                         self.inflight, self.inflight_ids = [], []
                     payload = [dict(m) for m in self.history]
                     self.key = key
-                if key is not None:
-                    _record_request(self.name, batch, payload)   # the exact request: a replay sends the same
-                    mine.add(key)
-                record = _request(self.name, key) if key is not None else None
-                before = list(record["joined"]) if record else []   # joined before this ask: only a kept answer heard
-                waiting = set(map(int, _pending(load(), self.name)))   # of those, the ones not done yet
+                    if key is not None:
+                        _record_request(self.name, batch, payload)   # the exact request: a replay sends the same
+                        mine.add(key)
                 try:
                     deadline = None
                     while True:
+                        with self.mu:
+                            record = _request(self.name, key) if key is not None else None
+                            before = list(record["joined"]) if record else []
+                            submitted_before = list(record.get("submitted", before)) if record else []
+                            waiting = set(map(int, _pending(load(), self.name)))
+                            # A kept answer may have heard the previous submissions. A new attempt starts empty,
+                            # and must not accept later messages ahead of those still queued for the follow-up.
+                            self.submitted = 0
+                            self.accepting = not before and not self.inflight
                         try:
                             got_back = ask_api(self.name, payload, request_id=self._request_id(key))
                             break
                         except TelegramError as e:
+                            with self.mu:
+                                self.accepting = False
                             if not _restart_refusal(e, deadline is not None):
                                 raise
                             if self.stop.is_set():
@@ -562,9 +581,6 @@ class Chat:
                                 return False        # the request and its updates stay pending
                             if time.monotonic() >= deadline:
                                 raise
-                            record = _request(self.name, key) if key is not None else None
-                            before = list(record["joined"]) if record else []
-                            waiting = set(map(int, _pending(load(), self.name)))
                     reply, heard, replayed = got_back[0], got_back[1], len(got_back) > 2 and bool(got_back[2])
                 except TelegramError as e:
                     with self.mu:
@@ -579,16 +595,17 @@ class Chat:
                         _drop_request(self.name, key)
                     return said
                 with self.mu:
+                    self.accepting = False
                     got, ids = self.inflight or [], self.inflight_ids
                     if replayed:                     # the kept answer heard those that joined before the restart
-                        late = [i for i in before[heard:] if i in waiting and i not in ids]
-                        heard_ids = before[:heard]
+                        heard_ids = submitted_before[:heard]
+                        late = [i for i in before if i not in heard_ids and i in waiting and i not in ids]
                         unheard = [(t, i) for t, i in zip(got, ids) if i not in heard_ids]
                         rest_ids = late + [i for _, i in unheard]
                         rest = [_text_of(self.name, i) for i in late] + [t for t, _ in unheard]
                         heard_texts = [got[ids.index(i)] if i in ids else _text_of(self.name, i) for i in heard_ids]
                     else:
-                        heard = min(heard, len(got))
+                        heard = min(heard, self.submitted)
                         late = [i for i in before if i in waiting and i not in ids]   # joined a run never back
                         heard_ids, rest_ids = ids[:heard], late + ids[heard:]
                         rest = [_text_of(self.name, i) for i in late] + got[heard:]
@@ -620,6 +637,7 @@ class Chat:
             with self.mu:                            # however it ends, it owns the conversation no more — if it still
                 if self.owner is token:              # does: a newer worker's state is the newer worker's (Codex on
                     self.inflight, self.inflight_ids, self.key, self.owner = None, [], None, None   # 8c84f11)
+                    self.accepting = False
 
     def receive(self, files: list[tuple[str, str]]) -> str:
         """Save the operator's files in the instance's attachments/ folder; returns the lines that tell it where."""
@@ -878,8 +896,9 @@ def _done(name: str, update_id: int) -> None:
 
 
 # A request's record (Chat._converse): the updates it answers ("batch", its id first) and those that joined it while
-# it ran ("joined", in the order sent), kept until its answer is delivered. After a restart only a request's first
-# update is answered again (the API gives its kept answer); the others are done or answered with it.
+# it ran ("joined", in order, and "submitted", the ones accepted by the API), kept until its answer is delivered.
+# After a restart only a request's first update is answered again (the API gives its kept answer); the others are
+# done or answered with it.
 def _requests(st: dict, name: str) -> dict[str, dict]:
     return (st.get("requests") or {}).get(name) or {}
 
@@ -897,8 +916,10 @@ def _record_request(name: str, batch: list, payload: list[dict] | None = None) -
         return
 
     def fn(s: dict) -> None:
-        r = s.setdefault("requests", {}).setdefault(name, {}).setdefault(str(ids[0]), {"batch": ids, "joined": []})
+        r = s.setdefault("requests", {}).setdefault(name, {}).setdefault(
+            str(ids[0]), {"batch": ids, "joined": [], "submitted": []})
         r["batch"] = ids
+        r["submitted"] = [u for u in r.get("submitted", r["joined"]) if u not in ids]
         r["joined"] = [u for u in r["joined"] if u not in ids]   # merged into it: now part of what it answers
         if payload is not None:
             r["payload"] = payload
@@ -907,9 +928,19 @@ def _record_request(name: str, batch: list, payload: list[dict] | None = None) -
 
 def _record_join(name: str, key: int, update_id: int) -> None:
     def fn(s: dict) -> None:
-        r = s.setdefault("requests", {}).setdefault(name, {}).setdefault(str(key), {"batch": [key], "joined": []})
+        r = s.setdefault("requests", {}).setdefault(name, {}).setdefault(
+            str(key), {"batch": [key], "joined": [], "submitted": []})
+        r.setdefault("submitted", list(r["joined"]))
         if update_id not in r["joined"]:
             r["joined"].append(update_id)
+    update(fn)
+
+
+def _record_submission(name: str, key: int, update_id: int) -> None:
+    def fn(s: dict) -> None:
+        submitted = _requests(s, name)[str(key)]["submitted"]
+        if update_id not in submitted:
+            submitted.append(update_id)
     update(fn)
 
 
