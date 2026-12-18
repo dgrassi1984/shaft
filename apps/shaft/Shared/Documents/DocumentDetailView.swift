@@ -34,6 +34,7 @@ struct DocumentDetailView: View {
     var onDelete: (() -> Void)?
     /// A tab's Open in New Window, which takes the tab along; nil opens one more window on the document.
     var popOut: (() -> Void)?
+    var titled: (String) -> Void = { _ in }
     @Environment(\.pageChrome) private var pageChrome
     @Environment(\.pageGuard) private var pageGuard
     @Environment(\.windowTitle) private var windowTitle
@@ -42,6 +43,8 @@ struct DocumentDetailView: View {
     @Environment(InstancesStore.self) private var instances
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var renameTarget: PageRenameTarget?
+    @State private var renameProblem: String?
     @State private var editing = false
     @State private var retries = 0
     @State private var selecting = false
@@ -85,7 +88,7 @@ struct DocumentDetailView: View {
 
     /// A Mac window of its own also says whose document it is.
     private var title: String {
-        let name = (path as NSString).lastPathComponent
+        let name = docs.title(of: path)
         #if os(macOS)
         return popout ? "\(name) · \(docs.instance)" : name
         #else
@@ -94,6 +97,7 @@ struct DocumentDetailView: View {
     }
 
     private var doc: DocumentDetail? { docs.open?.path == path ? docs.open : nil }
+    private var canRename: Bool { docs.list?.canRename == true && !actions.archived }
     private var canEdit: Bool { !actions.archived && doc != nil }
 
     private var polling: Bool {
@@ -283,7 +287,7 @@ struct DocumentDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         #if os(macOS)
-        .modifier(DocumentToolbar(popout: popout, title: (path as NSString).lastPathComponent, page: { toolbarActions },
+        .modifier(DocumentToolbar(popout: popout, title: docs.title(of: path), page: { toolbarActions },
                                   toolbar: { toolbar }))
         .onAppear {
             pageGuard?.leave = leave
@@ -317,8 +321,27 @@ struct DocumentDetailView: View {
         #else
         .toolbar { toolbar }
         #endif
+        .promptPageRename($renameTarget) { target, title in
+            guard canRename, let path = target.path else { return }
+            Task {
+                if !(await docs.rename(path, title: title, updating: instances)) {
+                    renameProblem = docs.error?.message
+                    if doc == nil { await docs.load(path) }
+                }
+            }
+        }
+        .alert("Could not rename document", isPresented: Binding(
+            get: { renameProblem != nil }, set: { if !$0 { renameProblem = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(renameProblem ?? "") }
+        .onChange(of: docs.knownTitle(of: path), initial: true) { _, title in
+            if let title { titled(title) }
+        }
         .task(id: path) {
+            instances.trackDocumentTitles(in: docs)
             if doc == nil { await docs.load(path) }
+            if docs.list == nil { await docs.refreshList() }
             #if DEBUG
             // A dev run opens a pop out straight into editing in place: a script cannot press the pencil.
             if popout, ProcessInfo.processInfo.environment["SHAFT_DEV_DOC_EDIT"] == "1", canEdit { mode = .edit }
@@ -329,6 +352,7 @@ struct DocumentDetailView: View {
             guard polling else { return }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                if popout && docs.list == nil { await docs.refreshList() }
                 await docs.followDocument(path)
             }
         }
@@ -425,9 +449,9 @@ struct DocumentDetailView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         #if os(macOS)
-        InspectorHeader(title: (path as NSString).lastPathComponent, width: pageWidth,
+        InspectorHeader(title: docs.title(of: path), width: pageWidth,
                             buttons: 1 + (canEdit ? 1 : 0) + (showsHistory ? 1 : 0),
-                            menus: 1, symbol: "chevron.left", label: "Back", action: { dismiss() }) { toolbarActions }
+                            menus: 1, symbol: "chevron.left", label: "Back", action: { dismiss() }, filePath: path) { toolbarActions }
         #else
         ToolbarItemGroup(placement: .primaryAction) { toolbarActions }
         #endif
@@ -499,6 +523,11 @@ struct DocumentDetailView: View {
             #endif
         }
         Menu {
+            if canRename {
+                PageRenameButton {
+                    renameTarget = PageRenameTarget(instance: docs.instance, path: path, title: docs.title(of: path))
+                }
+            }
             if let doc {
                 Button { selecting = true } label: { Label("Select text", systemImage: "selection.pin.in.out") }
                 // As the web's copy button: the document's Markdown as it is on disk

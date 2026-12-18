@@ -185,7 +185,8 @@ private struct TabItem: View {
         .padding(.horizontal, 2)
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
-        .help(tab.content.instance.map { "\(tab.title) · \($0)" } ?? tab.title)
+        .help(tab.content.pin?.path.map { "\(tab.title) · \($0)" }
+              ?? tab.content.instance.map { "\(tab.title) · \($0)" } ?? tab.title)
     }
 }
 

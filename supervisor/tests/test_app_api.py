@@ -1479,6 +1479,98 @@ class DocsTest(AppTest):
                                                                              "text/markdown; charset=utf-8"))
         self.assertIn("attachment; filename*=UTF-8''big.md", r.headers["Content-Disposition"])
 
+    def rename(self, title, path="plan.md"):
+        return self.api("/app/v1/docs/wisp/rename", "POST", {"path": path, "title": title})
+
+    def test_operator_renames_a_document_everywhere_and_the_name_outlives_a_rewrite(self):
+        from supervisor import deck_history, display_names, web_views
+        sha = self.doc("plan.md", "one")
+        url = "/app/v1/docs/wisp"
+        self.get(url + "/pin", method="POST", data={"path": "plan.md"})
+        self.get(url + "/favorite", method="POST", data={"path": "plan.md"})
+        original = self.get(url)
+        self.assertIs(original["can_rename"], True)
+        [before] = original["docs"]
+        self.assertEqual(before["title"], "plan.md")
+        r = self.rename("  Q4   <plan> ")
+        self.assertEqual(r.status, 200, r.body)
+        answer = json.loads(r.body)
+        self.assertEqual((answer["said"], answer["path"], answer["title"]),
+                         ("Renamed to Q4 <plan>.", "plan.md", "Q4 <plan>"))
+        self.assertEqual(answer["pins"], [])
+        self.assertEqual([p["title"] for p in answer["sidebar_pins"]], ["Q4 <plan>"])
+        self.assertEqual(self.get("/app/v1/instances")["sidebar_pins"], answer["sidebar_pins"])
+        [row] = self.get(url)["docs"]
+        self.assertEqual(row, {**before, "title": "Q4 <plan>"})
+        detail = self.get(url + "/doc?path=plan.md")
+        self.assertEqual((detail["title"], detail["sha"]), ("Q4 <plan>", sha))
+        listing = docs.listing("wisp")
+        html = str(web_views.docs_panel("wisp", listing, "", None, "none", set()))
+        self.assertIn('<span title="plan.md">Q4 &lt;plan&gt;', html)
+        self.doc("plan.md", "instance rewrite")
+        self.assertEqual(self.get(url + "/doc?path=plan.md")["title"], "Q4 <plan>")
+        self.assertEqual(deck_history.take_notices("wisp")[0], [
+            '[The operator renamed the document notes/docs/plan.md: "plan.md" → "Q4 <plan>". Every device shows '
+            'it by that name now; its file and path did not change. Call it that when you talk about it.]'])
+        self.assertEqual(deck_history.take_notices("wisp"), ([], {}))
+        self.assertEqual(json.loads(self.rename("").body)["title"], "plan.md")
+        self.assertEqual(self.get(url + "/doc?path=plan.md")["title"], "plan.md")
+        self.assertEqual(display_names.names(), {})
+
+    def test_rename_refuses_bad_titles_and_missing_documents(self):
+        self.doc("plan.md", "one")
+        url = "/app/v1/docs/wisp/rename"
+        self.error(self.api(url, "POST", {"path": "plan.md", "title": "x"}, bearer=False), 401, "unpaired")
+        for title in ("two\nlines", "bell\x07", "x" * 121, 3, None):
+            with self.subTest(title=title):
+                self.error(self.rename(title), 400, "bad_request")
+        for data in ({}, {"path": "", "title": "x"}, {"path": [], "title": "x"}, {"path": "plan.md"}):
+            self.error(self.api(url, "POST", data), 400, "bad_request")
+        self.error(self.rename("Ghost", path="gone.md"), 404, "not_found")
+        self.error(self.rename("Escape", path="../x.md"), 409, "refused")
+
+    def test_rename_large_and_nested_documents(self):
+        self.doc("big.md", "x" * (docs.MAX_BYTES + 1))
+        self.doc("plan.md", "one")
+        self.doc("notes/docs/plan.md", "two")
+        url = "/app/v1/docs/wisp"
+        self.assertEqual(self.rename("Big", path="big.md").status, 200)
+        self.get(url + "/pin", method="POST", data={"path": "notes/docs/plan.md"})
+        self.assertEqual(self.rename("Nested", path="notes/docs/plan.md").status, 200)
+        self.assertEqual({d["path"]: d["title"] for d in self.get(url)["docs"]},
+                         {"big.md": "Big", "plan.md": "plan.md", "notes/docs/plan.md": "Nested"})
+        self.assertEqual(self.get("/app/v1/instances")["sidebar_pins"][0]["title"], "Nested")
+
+    def test_prefixed_document_path_still_opens_the_document_with_its_given_title(self):
+        self.doc("plan.md", "one")
+        self.assertEqual(self.rename("Plan").status, 200)
+        detail = self.get("/app/v1/docs/wisp/doc?path=notes/docs/plan.md")
+        self.assertEqual((detail["path"], detail["title"], detail["text"]), ("plan.md", "Plan", "one"))
+
+    def test_rename_notices_merge_put_back_and_go_with_deletion(self):
+        from supervisor import deck_history, display_names
+        sha = self.doc("plan.md", "one")
+        self.assertEqual(self.rename("Other").status, 200)
+        self.assertEqual(self.rename("plan.md").status, 200)
+        self.assertEqual(display_names.names(), {})
+        self.assertEqual(deck_history.take_notices("wisp"), ([], {}))
+        self.assertEqual(self.rename("First").status, 200)
+        _, taken = deck_history.take_notices("wisp")
+        self.assertEqual(taken, {"doc:plan.md": ["plan.md", "First"]})
+        self.assertEqual(self.rename("Last").status, 200)
+        deck_history.put_back_notices("wisp", taken)
+        notices, taken = deck_history.take_notices("wisp")
+        self.assertEqual(taken, {"doc:plan.md": ["plan.md", "Last"]})
+        self.assertIn('"plan.md" → "Last"', notices[0])
+        deck_history.put_back_notices("wisp", taken)
+        self.get("/app/v1/docs/wisp/delete", method="POST", data={"path": "plan.md", "sha": sha})
+        self.assertEqual(deck_history.take_notices("wisp"), ([], {}))
+        deck_history.put_back_notices("wisp", taken)
+        self.assertEqual(deck_history.take_notices("wisp"), ([], {}))
+        self.assertEqual(display_names.names(), {})
+        self.doc("plan.md", "again")
+        self.assertEqual(self.get("/app/v1/docs/wisp/doc?path=plan.md")["title"], "plan.md")
+
     def test_ignore_overwritten_until_a_later_save(self):
         url = "/app/v1/docs/wisp"
         path = {"path": "plan.md"}

@@ -1,5 +1,6 @@
 {
   "path": "ledger.md",
+  "title": "ledger.md",
   "text": "# Ledger\n\nNet daily totals are rounded once, at the end.\n",
   "sha": "a908cc49a51a6a211a039ce1b714143309243f85de04db75bd772338dcd019e3",
   "in_chat": true,

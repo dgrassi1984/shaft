@@ -1251,8 +1251,8 @@ def _docs(req: Request, n: str) -> Response:
         log(f"app api: {n}'s comments: {type(e).__name__}: {e}")
         counts, revs = {}, {}
     starred, pinned = set(doc_favorites.favorites(n)), order.pinned_docs(n)
-    return _json(200, {"dir": docs.DIR, "max_bytes": docs.MAX_BYTES, "docs": [
-        {"path": d["path"], "bytes": d["bytes"], "mtime": stamp(d["mtime"]), "sha": d["sha"],
+    return _json(200, {"dir": docs.DIR, "max_bytes": docs.MAX_BYTES, "can_rename": True, "docs": [
+        {"path": d["path"], "title": d["title"], "bytes": d["bytes"], "mtime": stamp(d["mtime"]), "sha": d["sha"],
          "too_big": d["sha"] == "too-big", "open_comments": counts.get(d["path"], 0), "in_chat": d["path"] in marked,
          "comments_rev": revs.get(d["path"], ""), "favorite": d["path"] in starred, "pinned": d["path"] in pinned}
         for d in listing]})
@@ -1299,12 +1299,13 @@ def _read_doc(n: str, rel: str) -> tuple[str, str]:
 
 
 def _doc(req: Request, n: str) -> Response:
-    from . import doc_comments, doc_history, web_views
+    from . import doc_comments, doc_history, docs, web_views
     chat, rel = _doc_chat(req, n), _doc_path(req.query.get("path", ""))
     text, sha = _read_doc(n, rel)
     doc_history.observe(n, {rel: sha})                # a version they saw is one they can go back to
     over = web_views.overwritten(((chat or {}).get("saved_docs") or {}).get(rel), sha, text)
-    return _json(200, {"path": rel, "text": text, "sha": sha, "in_chat": rel in web_views.in_chat(chat),
+    return _json(200, {"path": rel, "title": docs.shown_title(n, rel), "text": text, "sha": sha,
+                       "in_chat": rel in web_views.in_chat(chat),
                        "overwritten": over and {**over, "ts": stamp(over["ts"])}, "history": True,
                        "threads": [_thread(t, sha, text) for t in doc_comments.threads(n, rel)]})
 
@@ -1417,6 +1418,28 @@ def _doc_pin(req: Request, n: str) -> Response:
     except order.Refused as e:
         raise Refusal(409, "refused", str(e)) from None
     return _pins_now()
+
+
+def _rename_doc(req: Request, n: str) -> Response:
+    """§10.5.3: name a document as the operator wants it shown everywhere ("" gives back its file name)."""
+    from . import artifacts, docs
+    data = _body(req)
+    path, title = _str(data, "path", ""), data.get("title")
+    if not path.strip():
+        raise Refusal(400, "bad_request", "Name the document: path, inside notes/docs/.")
+    try:
+        done = docs.rename(n, path, title)
+    except docs.Missing as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except docs.Refused as e:
+        raise Refusal(409, "refused", str(e)) from None
+    except artifacts.Refused as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    if done["title"] != done["old"]:
+        log(f"{_who(req)}: operator renamed {n}'s document {done['path']}")
+    side = order.sidebar(_visible_names())
+    return _json(200, {"said": f"Renamed to {done['title']}.", "path": done["path"], "title": done["title"],
+                       "pins": order.artifact_pins(side), "sidebar_pins": side})
 
 
 def _delete_artifact(req: Request, n: str) -> Response:
@@ -3513,6 +3536,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/docs/{N}/delete", {"POST": _delete}),
     (rf"/docs/{N}/favorite", {"POST": _favorite}),
     (rf"/docs/{N}/pin", {"POST": _doc_pin}),
+    (rf"/docs/{N}/rename", {"POST": _rename_doc}),
     (rf"/docs/{N}/versions", {"GET": _doc_versions}),
     (rf"/docs/{N}/version", {"GET": _doc_version}),
     (rf"/docs/{N}/restore", {"POST": _doc_restore}),

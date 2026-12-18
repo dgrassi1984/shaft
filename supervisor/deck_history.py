@@ -1,4 +1,4 @@
-"""Private, bounded deck history and pending notices for deck edits and artifact deletions."""
+"""Private, bounded deck history and pending notices for deck edits, artifact deletions and display names."""
 from __future__ import annotations
 
 import contextlib
@@ -302,6 +302,42 @@ def renamed(name, slug, old, new):
     _write(path, json.dumps(_merge(pending, {RENAMED: [old, new]})).encode())
 
 
+def _document_notices(name):
+    # A subfolder keeps these out of the artifact slug glob.
+    return _notice_root(name) / "documents" / "renames.json"
+
+
+def document_renamed(name, rel, old, new):
+    from . import order
+    path = _document_notices(name)
+    with core.config_lock(path):
+        _write(path, json.dumps(_merge(_json(path, {}), {order.DOC + rel: [old, new]})).encode())
+
+
+def forget_document(name, rel):
+    from . import order
+    path = _document_notices(name)
+    with core.config_lock(path):
+        pending = _json(path, {})
+        if pending.pop(order.DOC + rel, None) is not None:
+            _write(path, json.dumps(pending).encode())
+
+
+def _take_document_notices(name):
+    from . import docs, order
+    path = _document_notices(name)
+    with core.config_lock(path):
+        changes = _json(path, {})
+        notices = []
+        for key, (old, new) in changes.items():
+            rel = key.removeprefix(order.DOC)
+            notices.append(f"[The operator renamed the document {docs.DIR}/{rel}: "
+                           f"{prompt_text.one_line(old)} → {prompt_text.one_line(new)}. Every device shows it by that "
+                           "name now; its file and path did not change. Call it that when you talk about it.]")
+        path.unlink(missing_ok=True)
+        return notices, changes
+
+
 def _renamed_notice(slug, old, new):
     folder = f"notes/artifacts/{slug}/"
     return (f"[The operator renamed the artifact {folder}: {prompt_text.one_line(old)} → {prompt_text.one_line(new)}. "
@@ -386,16 +422,33 @@ def take_notices(name):
                 taken[slug] = changes
         except (OSError, ValueError, deck.Refused) as e:
             core.log(f"{name}: could not take notices for deck {slug}: {e}")
+    try:
+        rendered, changes = _take_document_notices(name)
+        notices.extend(rendered)
+        taken.update(changes)
+    except (OSError, ValueError) as e:
+        core.log(f"{name}: could not take document rename notices: {e}")
     return notices, taken
 
 
 def put_back_notices(name, taken):
+    from . import order
+    documents = {}
     for slug, changes in taken.items():
+        if slug.startswith(order.DOC):
+            documents[slug] = changes
+            continue
         with lock(name, slug):
             if "deleted" not in changes and deck.artifacts.summary(name, slug) is None:
                 continue                          # deleted since, and the instance may have heard: its edits are moot
             path = _notice_path(name, slug)
             _write(path, json.dumps(_merge(changes, _json(path, {}))).encode())
+    if documents:
+        path = _document_notices(name)
+        with core.config_lock(path):
+            live = {k: v for k, v in documents.items() if order._doc_there(name, k.removeprefix(order.DOC))}
+            if live:
+                _write(path, json.dumps(_merge(live, _json(path, {}))).encode())
 
 
 def deliver_cycle(name, root):

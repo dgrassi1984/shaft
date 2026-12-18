@@ -127,6 +127,7 @@ struct InspectorHeader<Actions: View>: ToolbarContent {
     let symbol: String
     let label: LocalizedStringKey
     var action: () -> Void
+    var filePath: String? = nil
     @ViewBuilder var actions: () -> Actions
 
     var body: some ToolbarContent {
@@ -135,6 +136,7 @@ struct InspectorHeader<Actions: View>: ToolbarContent {
         }
         ToolbarItem(placement: .primaryAction) {
             Text(title)
+                .help(filePath ?? title)
                 .font(.headline)
                 .foregroundStyle(Color.textPrimary)
                 .lineLimit(1)

@@ -1759,7 +1759,8 @@ def docs_panel(name: str, listing: list[dict], open_path: str, text: str | None,
             s["bytes"] += d["bytes"]
             s["mtime"] = max(s["mtime"], d["mtime"])
             continue
-        here_docs.append((rest, d, n))
+        parent, slash, filename = rest.rpartition("/")
+        here_docs.append((parent + slash + d.get("title", filename), d, n))
     sort = doc_sort(sort)
     key, reverse = DOC_SORTS[sort]
     # By name first, then by the key: sorted() is stable (reversed too), so equal sizes or times stay A→Z.
@@ -1768,12 +1769,14 @@ def docs_panel(name: str, listing: list[dict], open_path: str, text: str | None,
     folder_rows = sorted(sorted(subs.items(), key=lambda x: x[0].casefold()), key=lambda x: by(x[0], x[1]),
                          reverse=reverse)
     items = []
-    for rest, d, n in here_docs:
+    for shown, d, n in here_docs:
         path = d["path"]
         big = d["sha"] == "too-big"
-        items.append(h('<div class="docrow"><a href="?doc={u}{keep}" data-open-doc="{p}"><span>{dot}{f}{ccount}{big}</span>'
+        items.append(h('<div class="docrow"><a href="?doc={u}{keep}" data-open-doc="{p}">'
+                       '<span{tip}>{dot}{f}{ccount}{big}</span>'
                        '<span class="dim docsize" title="{b} bytes">{size}</span>{when}</a>{star}</div>',
-                       u=q(path), keep=keep + ("&fav=1" if favorites_only else ""), p=path, f=rest,
+                       u=q(path), keep=keep + ("&fav=1" if favorites_only else ""), p=path, f=shown,
+                       tip=_document_title_tip(path, d.get("title")),
                        b=f"{d['bytes']:,}", size=size_label(d["bytes"]), when=when_label(d["mtime"]),
                        dot=_DOT if path in marked else "", star=_doc_star(name, path, path in starred, archived),
                        ccount=h(' <span class="ccount" title="open comments">💬 {n}</span>', n=n) if n > 0 else "",
@@ -1835,7 +1838,8 @@ def docs_panel(name: str, listing: list[dict], open_path: str, text: str | None,
     too_big = open_path and problem and any(d["path"] == open_path and d["sha"] == "too-big" for d in listing)
     view = _document_view(name, open_path, text, sha, problem, too_big=too_big, saved=saved,
                           threads=threads, counts=counts, thread=thread, archived=archived, chat_id=chat_id,
-                          history=history)
+                          history=history,
+                          title=next((d.get("title") for d in listing if d["path"] == open_path), None))
     if archived:
         return join([_archived_docs_notice(name, open_path, folder), head, view])
     return join([head, view])
@@ -1847,7 +1851,7 @@ def _doc_url(name: str, path: str, cid: str, popout: bool) -> str:
     return f"/i/{q(name)}/chat?doc={q(path)}" + (f"&id={q(cid)}" if cid else "")
 
 
-def _document_history(name: str, path: str, url: str, history: dict, zoom: Html) -> Html:
+def _document_history(name: str, path: str, url: str, history: dict, zoom: Html, heading: Html) -> Html:
     from . import actions
     from .web_actions import post_attrs
 
@@ -1884,9 +1888,9 @@ def _document_history(name: str, path: str, url: str, history: dict, zoom: Html)
               u=url, id=row["id"], label=label(row, i == 0)) for i, row in enumerate(history["versions"])))
         if not history["versions"]:
             body = Html('<p class="dim">No versions are available.</p>')
-    return h('<section class="docview doc-history"{hold}><div class="doctitle"><b>{p}</b>{zoom}{back}</div>'
+    return h('<section class="docview doc-history"{hold}><div class="doctitle">{heading}{zoom}{back}</div>'
              '<h2 tabindex="-1">History</h2>{body}</section>',
-             hold=Html(' data-doc-version="1"') if selected else "", p=path, zoom=zoom, back=back, body=body)
+             hold=Html(' data-doc-version="1"') if selected else "", heading=heading, zoom=zoom, back=back, body=body)
 
 
 def _archived_docs_notice(name: str, path: str, folder: str = "") -> Html:
@@ -1904,14 +1908,20 @@ _DOC_ZOOM = Html('<div class="doczoom">'
                  'title="Larger text" aria-label="Larger text">A+</button></div>')
 
 
+def _document_title_tip(path: str, title: str | None) -> Html:
+    return h(' title="{p}"', p=path) if title and title != path.rpartition("/")[2] else Html("")
+
+
 def _document_view(name: str, open_path: str, text: str | None, sha: str, problem: str = "", *,
                    too_big: bool = False, saved: dict | None = None, threads: list[dict] | None = None,
                    counts: dict | None = None, thread: str = "", archived: bool = False, chat_id: str = "",
-                   popout: bool = False, history: dict | None = None) -> Html:
+                   popout: bool = False, history: dict | None = None, title: str | None = None) -> Html:
     """Render the open document in the drawer or in its own window."""
     from . import actions
     from .docs import DIR
     from .web_actions import post_attrs
+    tip = _document_title_tip(open_path, title)
+    heading = h('<b{tip}>{title}</b>', tip=tip, title=title if tip else open_path)
     download_url = f"/i/{q(name)}/file?path={q(DIR + '/' + open_path)}"
     download = download_icon(download_url)
     notice = _archived_docs_notice(name, open_path) if archived and popout else Html("")
@@ -1931,11 +1941,13 @@ def _document_view(name: str, open_path: str, text: str | None, sha: str, proble
                 '<button type="button" class="small" data-doc-google="/docs/{n}/google" '
                 'data-path="{p}">Google Docs</button>', n=q(name), path=q(open_path), p=open_path) if popout else Html("")
     if archived:
-        return join([notice, h('<div class="docview" data-read-only="1"><div class="doctitle"><b>{p}</b>{zoom}{copy}{d}{exports}</div>'
+        return join([notice, h('<div class="docview" data-read-only="1">'
+                               '<div class="doctitle">{heading}{zoom}{copy}{d}{exports}</div>'
                                '<div class="docmd">{md}</div><textarea class="raw" hidden readonly>\n{raw}</textarea></div>',
-                               p=open_path, zoom=zoom, copy=copy, d=download, exports=exports, md=markdown(text), raw=text)])
+                               heading=heading, zoom=zoom, copy=copy, d=download, exports=exports,
+                               md=markdown(text), raw=text)])
     if history is not None:
-        return _document_history(name, open_path, _doc_url(name, open_path, chat_id, popout), history, zoom)
+        return _document_history(name, open_path, _doc_url(name, open_path, chat_id, popout), history, zoom, heading)
     if saved:
         saved = {**saved, "name": name, "path": open_path}
     commenting = threads is not None or counts is not None
@@ -1966,7 +1978,7 @@ def _document_view(name: str, open_path: str, text: str | None, sha: str, proble
     suggest_actions = Html('<div class="actions" data-doc-suggest-actions hidden>'
                            '<button type="button" data-send-suggestions>Send suggestions</button>'
                            '<button type="button" data-discard-suggestions>Discard</button></div>') if popout else Html("")
-    return h('<div class="docview" data-doc="{p}" data-sha="{s}"{tattr}><div class="doctitle"><b>{p}</b>'
+    return h('<div class="docview" data-doc="{p}" data-sha="{s}"{tattr}><div class="doctitle">{heading}'
              '{edit}{cbtn}'
              '<a class="small icon" href="{history_url}" data-doc-history="list" title="History" aria-label="History">{hist}</a>'
              '{zoom}{copy}{pin}'
@@ -1985,7 +1997,8 @@ def _document_view(name: str, open_path: str, text: str | None, sha: str, proble
              '<span class="dim">{n} hears of your change: with your next message, or now if it is replying</span>'
              '</div>{suggest_actions}<div class="bad wrap" data-refusal></div></form></div>',
              edit_actions=Html(" data-doc-edit-actions") if popout else "", suggest_actions=suggest_actions,
-             p=open_path, s=sha, n=q(name), tattr=tattr, cbtn=cbtn, tlist=tlist, edit=edit, zoom=zoom, copy=copy,
+             p=open_path, heading=heading, s=sha, n=q(name), tattr=tattr, cbtn=cbtn, tlist=tlist, edit=edit,
+             zoom=zoom, copy=copy,
              pin=doc_pin_button(name, open_path),
              hist=icon("history", 16),
              delete=ICONS["delete"], history_url=_doc_url(name, open_path, chat_id, popout) + "&history=list",

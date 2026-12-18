@@ -217,12 +217,17 @@ app offers Resume from Settings. Pause-all hides nothing.
   | `instances_rev` | int | saved instance order revision |
   | `badge` | int | listed instances with something the operator has not seen (`web_seen.badge`, §12) |
   | `paused` | list | instances paused on their own, in the saved order: `{"name": str, "since": str \| null}` (§1.6 stamp of the pause flag; absent from an older server) |
-  | `sidebar_pins` | list | artifacts (§10.9) and documents (§10.5.2) pinned to the sidebar, the last pinned first: `{"kind": "artifact", "instance", "slug", "title", "version"}` or `{"kind": "document", "instance", "path", "title"}` (`title`: the file name); only those of listed instances that exist now (absent from a server before document pins: read `pins` then) |
+  | `sidebar_pins` | list | artifacts (§10.9) and documents (§10.5.2) pinned to the sidebar, the last pinned first |
   | `pins` | list | the artifacts of `sidebar_pins` alone, `{"instance", "slug", "title", "version"}`, for apps before document pins (absent from a server before pins) |
   | `approvals` | object | `{pending, by_instance}`. Counts proposals awaiting a decision before expiry. `by_instance` maps instance names to nonzero pending counts. Reading the counts does not lock or change the approval journal. |
   | `waiting` | object | `{count, by_instance}` from [Waiting for you](#241-waiting-for-you), including individually paused instances. |
   | `reminders` | object | `{due, open, undated_open, kept, enabled}`. `due` counts active reminders at or past their fire time. `open` counts active reminders with a fire time. `undated_open` counts active reminders without one. `kept` counts every reminder the server still keeps, including those finished in the last 30 days. `enabled` is true when at least one instance has the Reminders grant. The apps show Reminders when `enabled` or `kept` is set. |
   | `meetings` | object | `{processing, unfiled}`: meetings queued for or in transcription, and transcribed (`ready`) meetings no account holds yet. Uploading and failed meetings count for neither. The apps mark the Meetings row with a spinner and a count to file (absent from a server before them). |
+
+  The entries of `sidebar_pins` are `{"kind": "artifact", "instance", "slug", "title", "version"}` or
+  `{"kind": "document", "instance", "path", "title"}` (a document's title is the operator's name, else its file
+  name). Only pins of listed instances that exist now are included. On a server before document pins,
+  read `pins` instead.
 
   Each row:
 
@@ -1215,8 +1220,10 @@ Every document, flat; the app groups them into folders, sorts and sizes them (th
 |---|---|---|
 | `dir` | str | `"notes/docs"` |
 | `max_bytes` | int | 262144: a larger document can only be downloaded (§10.3) |
-| `docs` | list | `{path, bytes, mtime, sha, too_big, open_comments, in_chat, comments_rev, favorite}` |
+| `can_rename` | bool | true: the operator can name a document (§10.5.3); absent from an older server |
+| `docs` | list | `{path, title, bytes, mtime, sha, too_big, open_comments, in_chat, comments_rev, favorite, pinned}` |
 | `path` | str | |
+| `title` | str | the operator's name, else the file name with its extension; absent on an older server |
 | `bytes` | int | |
 | `mtime` | timestamp | |
 | `sha` | str | its content's SHA-256 (hex); `"too-big"` when `too_big` |
@@ -1236,6 +1243,7 @@ One document, with its comment threads.
 | Field | Type | |
 |---|---|---|
 | `path` | str | |
+| `title` | str | the operator's name, else the file name with its extension; absent on an older server |
 | `text` | str | its Markdown |
 | `sha` | str | what a save or delete must send back |
 | `in_chat` | bool | as in the list |
@@ -1344,7 +1352,8 @@ and document.
 ### 10.5 `POST /app/v1/docs/<n>/delete`
 
 `{"path": str, "sha": str}` → `{"said": str}` ("deleted · …"). `409 stale` when the sha is not current; `409 refused`
-when it is not there any more. Deleting a document takes its star (§10.5.1) off and unpins it (§10.5.2).
+when it is not there any more. Deleting a document takes its star (§10.5.1) off, unpins it (§10.5.2) and forgets
+its name (§10.5.3).
 
 ### 10.5.1 `POST /app/v1/docs/<n>/favorite`
 
@@ -1367,6 +1376,18 @@ Documents, the pin puts it in the sidebar.
 A pin is hidden while its document is missing and comes back with it; deletion by the operator (§10.5) forgets it.
 `404 not_found` when pinning a document that is not there, `409 refused` for a bad path, `400 bad_request` for a
 `pinned` that is not a boolean.
+
+### 10.5.3 `POST /app/v1/docs/<n>/rename`
+
+Body `{"path": str, "title": str}`. Name the document as the operator wants it shown in the list, the sidebar pins,
+its page and every pop out, on every device. The supervisor keeps the name apart from the document's file. Its path,
+links, comments, pins, favorites, history, sha and mtime stay the same. An empty title or the file name gives the
+document back its file name. A document too big to show can still be renamed. The title is one line of at most
+120 characters (runs of spaces become one).
+Returns `200 {"said": "Renamed to <title>.", "path": str, "title": "<title shown now>", "pins": [...],
+"sidebar_pins": [...]}`. The instance receives a notice with the next operator message or at its next cycle.
+`400 bad_request` for a missing path or invalid title, `409 refused` for a bad path, `404 not_found` for a missing
+document.
 
 ### 10.6 Comments
 

@@ -104,6 +104,14 @@ struct DocsTreeTests {
         #expect(DocsTree.favorites(docs).docs == Array(names.docs.reversed()))
     }
 
+    @Test func namesSortByTheShownTitle() {
+        var renamed = entry("plans/z.md", bytes: 10, minutes: 1, favorite: true)
+        renamed.title = "Alpha"
+        let docs = [entry("plans/b.md", bytes: 10, minutes: 1, favorite: true), renamed]
+        #expect(DocsTree.level(docs, in: "plans", sort: .name, ascending: true).docs.first?.path == renamed.path)
+        #expect(DocsTree.favorites(docs, sort: .name, ascending: true).docs.first?.favoriteTitle == "plans/Alpha")
+    }
+
     @Test func aLevelListsItsFoldersWithTheirTotalsThenItsDocuments() {
         let docs = [entry("ledger.md", bytes: 100, minutes: 5), entry("plans/q4.md", bytes: 50, minutes: 9, inChat: true),
                     entry("plans/deep/x.md", bytes: 10, minutes: 1, comments: 2), entry("zeta.md", bytes: 900, minutes: 2)]
@@ -293,6 +301,112 @@ struct CommentRoutingTests {
 
 @MainActor
 struct DocumentsStoreTests {
+    nonisolated private static let renameList = #"{"dir":"notes/docs","max_bytes":262144,"docs":[{"path":"plan.md","bytes":10,"mtime":"2026-11-28T18:00:00+01:00","sha":"v1","too_big":false,"open_comments":0,"in_chat":false}]}"#
+    nonisolated private static let renamePage = #"{"path":"plan.md","text":"Plan","sha":"v1","in_chat":false,"threads":[]}"#
+
+    @Test func renameCapabilityAndOldServerTitles() throws {
+        let decoder = SHAFTJSON.decoder()
+        let old = try decoder.decode(DocsList.self, from: Data(Self.renameList.utf8))
+        #expect(!old.canRename)
+        #expect(old.docs.first?.title == "plan.md")
+        let enabled = #"{"dir":"notes/docs","max_bytes":262144,"can_rename":true,"docs":[]}"#
+        #expect(try decoder.decode(DocsList.self, from: Data(enabled.utf8)).canRename)
+        #expect(try decoder.decode(DocumentDetail.self, from: Data(Self.renamePage.utf8)).title == "plan.md")
+    }
+
+    @Test func aRefusedRenameKeepsTheTitle() async {
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/docs/example": return .json(200, Self.renameList)
+            case "/app/v1/docs/example/doc": return .json(200, Self.renamePage)
+            default: return .json(404, #"{"error":{"code":"not_found","message":"Document not found."}}"#)
+            }
+        }
+        let store = DocumentsStore(client: server.client, instance: "example")
+        await store.refresh()
+        await store.load("plan.md")
+        #expect(!(await store.rename("plan.md", title: "New plan")))
+        #expect(store.error?.status == 404)
+        #expect(store.error?.code == "not_found")
+        #expect(store.list?.docs.first?.title == "plan.md")
+        #expect(store.open?.title == "plan.md")
+    }
+
+    @Test(arguments: [true, false])
+    func renameSurvivesOlderListAndDocumentReads(load: Bool) async throws {
+        let release = AsyncStream<Void>.makeStream()
+        let releasePage = AsyncStream<Void>.makeStream()
+        defer {
+            release.continuation.finish()
+            releasePage.continuation.finish()
+        }
+        let hold = Atomic(false)
+        let pending = Atomic(0)
+        let server = StubServer { request in
+            let body: String
+            switch request.path {
+            case "/app/v1/docs/example": body = Self.renameList
+            case "/app/v1/docs/example/doc": body = Self.renamePage
+            case "/app/v1/docs/example/rename":
+                return .json(200, #"{"said":"Renamed to Plan.","path":"plan.md","title":"Plan","pins":[],"sidebar_pins":[]}"#)
+            default: return .json(404, "{}")
+            }
+            var response = StubServer.Response.json(200, body)
+            if hold.load(ordering: .relaxed) {
+                let stream = request.path.hasSuffix("/doc") ? releasePage.stream : release.stream
+                response.beforeReply = {
+                    _ = pending.wrappingAdd(1, ordering: .relaxed)
+                    for await _ in stream { break }
+                }
+            }
+            return response
+        }
+        let store = DocumentsStore(client: server.client, instance: "example")
+        await store.refresh()
+        await store.load("plan.md")
+        hold.store(true, ordering: .relaxed)
+        let list = Task { await store.refreshList() }
+        let page = Task {
+            if load { await store.load("plan.md") }
+            else { await store.followDocument("plan.md") }
+        }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while pending.load(ordering: .relaxed) < 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(pending.load(ordering: .relaxed) == 2)
+        #expect(await store.rename("plan.md", title: "Plan"))
+        release.continuation.finish()
+        releasePage.continuation.finish()
+        await list.value
+        await page.value
+        #expect(store.list?.docs.first?.title == "Plan")
+        #expect(store.open?.title == "Plan")
+        #expect(store.open?.sha == "v1")
+    }
+
+    @Test func aTooBigDocumentCanBeRenamed() async {
+        let listing = Self.renameList.replacingOccurrences(of: #""too_big":false"#, with: #""too_big":true"#)
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/docs/example": return .json(200, listing)
+            case "/app/v1/docs/example/doc":
+                return .json(409, #"{"error":{"code":"too_big","message":"Too big to show."}}"#)
+            case "/app/v1/docs/example/rename":
+                return .json(200, #"{"said":"Renamed to Plan.","path":"plan.md","title":"Plan","pins":[],"sidebar_pins":[]}"#)
+            default: return .json(404, "{}")
+            }
+        }
+        let store = DocumentsStore(client: server.client, instance: "example")
+        await store.refresh()
+        await store.load("plan.md")
+        #expect(store.error?.code == "too_big")
+        #expect(await store.rename("plan.md", title: "Plan"))
+        #expect(store.list?.docs.first?.title == "Plan")
+        #expect(store.open == nil)
+        #expect(store.error?.code == "too_big")
+    }
+
     @Test func aFavoriteSurvivesPollingAndARefusalRollsBackOnlyItsRow() async throws {
         let released = Atomic(false)
         defer { released.store(true, ordering: .relaxed) }
