@@ -22,6 +22,14 @@ struct QuestionCard: View {
             if let answer = message.answer ?? pending?.answer {
                 Text("You answered: \(answer.summary(in: choices))")
                     .font(.callout).foregroundStyle(Color.textSecondary)
+                if let text = answer.text {
+                    Text("You edited it before sending:")
+                        .font(.callout).foregroundStyle(Color.textSecondary)
+                    Text(verbatim: text)
+                        .font(.body)
+                        .foregroundStyle(Color.textPrimary)
+                        .textSelection(.enabled)
+                }
                 if let error = pending?.error {
                     Text(error.message).font(.footnote).foregroundStyle(Color.textSecondary)
                 }

@@ -1,26 +1,36 @@
 import SHAFTKit
 import SwiftUI
 
-/// Download in an artifact's pop out: the page as it is shown, one self-contained HTML file whose own policy lets it
-/// load and send nothing (artifacts.py), saved as `<slug>.html`.
-struct ArtifactDownloadButton: View {
+/// Download an artifact as a PDF or a self-contained `<slug>.html` file whose own policy lets it load and send nothing
+/// (artifacts.py).
+struct ArtifactDownloadMenu: View {
     let slug: String
     let artifacts: ArtifactsStore
+    let deck: DeckHost
     let saver: DocumentSaver
 
     var body: some View {
-        let page = artifacts.open.flatMap { $0.slug == slug ? $0 : nil }
-        Button {
-            Task {
-                if let html = await artifacts.downloadHTML(slug: slug) {
-                    saver.save(Data(html.utf8), name: "\(slug).html")
-                }
+        let loaded = artifacts.open?.slug == slug
+        Menu {
+            Button { deck.downloadPDF(saver) } label: {
+                Text("PDF…", tableName: "Deck")
             }
+            .disabled(!loaded || !deck.canPrint || deck.makingPDF)
+            Button {
+                Task {
+                    if let html = await artifacts.downloadHTML(slug: slug) {
+                        saver.save(Data(html.utf8), name: "\(slug).html")
+                    }
+                }
+            } label: {
+                Text("Web Page (HTML)…", tableName: "Deck")
+            }
+            .disabled(!loaded)
         } label: {
-            Label("Download…", systemImage: "arrow.down.doc")
+            Label { Text("Download", tableName: "Deck") } icon: { Image(systemName: "arrow.down.doc") }
         }
-        .help("Download")
-        .disabled(page == nil)
+        .menuOrder(.fixed)
+        .help(Text("Download", tableName: "Deck"))
     }
 }
 

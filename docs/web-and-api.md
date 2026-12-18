@@ -95,6 +95,33 @@ update; `POST /instances/move` accepts `name` and
 unknown anchor; a self-anchor does nothing; an unknown instance returns 409. A move returns a small HTML paragraph
 with `data-rev` and `data-ids`.
 
+`supervisor.thread_groups` stores the custom groups of each instance in
+`SUP_DIR/web/thread-groups/<name>.json` with `{rev, groups, of}`. The group list holds `{id, name}` in display
+order, and `of` maps each member thread id to its group id. Writes replace the file atomically with mode 0600.
+An unreadable or malformed file lists no groups and refuses changes until the file is repaired.
+
+The operator can create, rename, reorder and delete groups, and assign each thread to one group (or remove its
+membership). Names have 1–60 characters after whitespace is collapsed and trimmed, must be valid UTF-8 without
+control characters, and are unique per instance
+ignoring case with NFC and casefold comparison. Main, Pinned, Topics, Meetings, Reminders, Older, Archive,
+Archived and Archived threads are reserved. Main cannot belong to a group. New groups go last. Groups are
+visible after Pinned and before Topics. A grouped topic leaves Topics and Older, while a pinned, meeting or
+reminder thread also appears in its automatic section. Within each group threads retain their flat list order.
+Membership leaves kind, last update, pin, hand order and auto-archive behavior intact. Group unread counts count
+unread threads, and instance totals count each thread once. Folding is local to each device. Selecting a grouped
+thread unfolds its group without changing the read state. Archived threads keep membership when archived and
+return to their group when reopened. Deleting a group removes its memberships, including archived ones, and
+leaves every thread intact. A group created again with the same name starts empty with a new id.
+The web lists ungrouped threads under **Other threads** below the custom groups.
+
+The paired-browser POST forms with CSRF protection are `/chat/<n>/groups/create` (`name`, optional `cid`),
+`/chat/<n>/groups/rename` (`id`, `name`), `/chat/<n>/groups/move` (`id`, `after`, empty for first),
+`/chat/<n>/groups/delete` (`id`) and `/chat/<n>/groups/assign` (`cid`, `group_id`, empty to remove).
+An unknown, hidden or foreign thread, Main or a missing group to rename, move or delete returns 404. Invalid or
+duplicate names and missing destination groups or move anchors return 409. Malformed requests return 400.
+`POST /chat/<n>/new` accepts `group_id` (empty for no group). If the group has been deleted the server
+returns 409 and creates no thread. See app-api.md §3.2 for the native app routes.
+
 `supervisor.api.ReplyQueue` gives API replies for each instance first-come tickets within a thread (one conversation,
 its talk id): a reply waits for the earlier ones of its thread. Replies to different threads run at once, up to
 `SHAFT_PARALLEL_REPLIES` an instance (2; 1 is one reply at a time). They hold the run lock together (`runner.run_lock`
@@ -763,12 +790,13 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   prints the current view, including its filters. A separate sandboxed frame opens the print dialog and blocks
   scripts in the snapshot.
   The live page keeps its original sandbox. Decks use their PDF export.
-  On the web, choose **Save as PDF** in the print window opened by **Download PDF**, while the native apps write the PDF directly.
-  **Download** saves the assembled artifact as an HTML file with its content security
-  policy. The Mac app's Open in New Window opens an
+  On the web, choose **Save as PDF** in the print window opened by **Download PDF**.
+  The web's **Download** saves the assembled artifact as an HTML file with its content security policy.
+  The native apps' **Download** menu offers **PDF…** to save the PDF directly and **Web Page (HTML)…** to save the
+  assembled page as `<slug>.html`, its policy first. The Mac app's Open in New Window opens an
   ordinary window per artifact, which enters and leaves full screen from its toolbar button, the green button or
   ⌃⌘F and stays open when it leaves it. The iPhone/iPad app's Pop Out opens a sheet over the app, whose Full Screen
-  opens a full-screen cover. Both have **Download**, which saves the page shown as `<slug>.html`, its policy first.
+  opens a full-screen cover.
   **Open in Browser** (the panel's ⋯ menu on every app, the Mac window's toolbar, the pop out's ⋯ menu) opens the
   same artifact in this web UI's Artifacts tab, `/i/<name>/artifacts?a=<slug>` at the paired address, in the default
   browser, which must itself be paired; a Mac paired at its own loopback (`SHAFT_WEB_LOCAL`) has no web page to open,
@@ -1095,14 +1123,17 @@ set by `SHAFT_APP_API_FIXTURES`.
   paragraphs, tables and code, with **↩ Reply** (**+ Quote** once a card waits) beside the selection and in its
   right-click menu, which also has Copy and Reply for the whole message, Copy code and the thumbs. Enter sends,
   Shift-Enter and Option-Enter insert a new line, Cmd-Enter queues (sends now when idle); `/` focuses the composer;
-  files pasted or dropped are attached. Use **+** → **Folder…** to share a folder read-only or insert its existing `shared/<label>/` reference.
+  files pasted or dropped are attached, also when dropped anywhere on the chat; a folder is refused with a message. Use **+** → **Folder…** to share a folder read-only or insert its existing `shared/<label>/` reference.
   On the server Mac, this opens the folder picker. On iPhone, iPad and remote Mac pairings, choose a shared folder
   or enter a new path on the server Mac. SHAFT uses the grant's returned label and holds Send while sharing.
   On iPhone and iPad, **+** → **Take Photo** opens the camera and attaches the photo to the draft as a JPEG. The
   first time, iOS asks for camera access; if it is off, SHAFT offers to open Settings.
   In the apps' sidebar an instance's threads come in groups, each under a header that folds it (on this device):
   **Pinned**, **Topics**, **Meetings** (calendar events' threads), **Reminders**, and **Older**, the topics quiet for
-  two weeks and neither unread, replying nor failed, folded until opened (the thread on screen stays shown). Headers show only when there is more than one group;
+  two weeks and neither unread, replying nor failed, folded until opened (the thread on screen stays shown). Headers show when there is more than one section or at least one custom group.
+  Under **Settings → Appearance → Sidebar sections**, the operator can hide Topics, Meetings and Reminders on this device.
+  Threads of a hidden section appear under **Other threads** if ungrouped, or only in their custom group if grouped.
+  Pinned and Older keep their sections.
   moves (drag, Move Up/Down/to Top) stay within a group. Each instance ends with an **Archived threads** row: its archived threads,
   searchable, read-only until reopened. **Search threads** at the top of the sidebar finds open threads by title or last line across
   instances, and archived ones by title or first line. Reminder threads archive themselves once done and quiet; meeting

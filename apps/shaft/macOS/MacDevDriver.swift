@@ -37,6 +37,10 @@ import WebKit
 ///     focusat <x> <y>               give the keyboard to the view at that point, logging both (a click cannot, while the
 ///                                   window is not in front)
 ///     pastefile <path>              paste that file into the composer, as a file copied in Finder
+///     dropfile <x> <y> <path>       drop that file at that point of the window (points from its bottom-left) as a drag from
+///                                   Finder does: logs every view there that takes drags, front first, and what the
+///                                   one AppKit picks answered; no pointer moves, nothing comes to the front. dropimage
+///                                   drops a .png's bytes and an address instead, as a browser does
 ///     archived <cid>                open that earlier chat of the chat shown
 ///     windows / shotwindow <title>  log the visible windows / draw the one with that title
 ///     in <title> / in main          act on the visible window whose title starts so (a pop out) from here on: button,
@@ -57,6 +61,9 @@ import WebKit
 ///     threads                       log the shown instance's threads in sidebar order (pinned / movable) and its order
 ///     selecttext <doc> | <text>     open Select text over <text> (<doc>: the document it is from, or "")
 ///     cardopen <id>                 expand that pinned card
+///     rowdrag <a> <b> [0…1]         drop row a of the sidebar (from 0) on row b, that far down it
+///     sections                      log the shown instance's sidebar sections, their unread threads and their rows
+///     group new|with|put|up|down|rename|delete|fold|thread …  the groups' commands (`group(_:state:)`)
 ///     cardfold                      fold the expanded card
 ///     cardclose <id>                close that pinned card
 ///     cardartifact <id>             make that pinned card an artifact and open it
@@ -94,7 +101,7 @@ import WebKit
 ///     nofocus                       take the keyboard from whatever has it
 ///     capture <name>                the window as the screen shows it (with a terminal that answers, see the step)
 ///     capturewindow <title> | <name>  the same for another window (Settings)
-///     cowork on|off|state|tap      toggle Co-work, log its state (queue, recent deliveries), or tap the Talk key
+///     cowork on|off|state|tap|esc  toggle Co-work, log its state, tap Talk, or fire the registered cancel hotkey
 ///     appearance light|dark         draw the app in that appearance (the system's stays as it is)
 ///     pref <key> <value>            a preference (an @AppStorage key, such as appearance.font serif) for this run only:
 ///                                   in memory, never written to the app's saved preferences
@@ -125,6 +132,40 @@ import WebKit
 ///     quit
 @MainActor
 enum MacDevDriver {
+    /// `group new <name>`, `group with <n> <name>` (a new group holding the nth thread), `group put <n> <g>` (the nth
+    /// thread in the gth group, 0 for none), `group up|down|delete|fold|thread <g>`, `group rename <g> <name>`: what the
+    /// sidebar's commands do, on the shown instance, counting from 1.
+    private static func group(_ rest: String, state: MacState) async {
+        guard let store = state.store, let name = state.selection?.instance, let list = store.threads(name) else {
+            return log("group: no instance shown")
+        }
+        let (verb, args) = split(rest)
+        let (first, second) = split(args)
+        let groups = list.groups ?? [], n = (Int(first) ?? 0) - 1
+        let chosen = groups.indices.contains(n) ? groups[n] : nil
+        let thread = list.threads.indices.contains(n) ? list.threads[n].id : nil
+        var refused: APIError?
+        switch verb {
+        case "new": refused = await store.createGroup(name, title: args)
+        case "with": if let thread { refused = await store.createGroup(name, title: second, assigning: thread) }
+        case "put":
+            let target = (Int(second) ?? 0) - 1
+            if let thread { refused = await store.assignThread(name, id: thread, group: groups.indices.contains(target) ? groups[target].id : nil) }
+        case "up": if let chosen { refused = await store.moveGroup(name, id: chosen.id, by: -1) }
+        case "down": if let chosen { refused = await store.moveGroup(name, id: chosen.id, by: 1) }
+        case "rename": if let chosen { refused = await store.renameGroup(name, id: chosen.id, title: second) }
+        case "delete": if let chosen { refused = await store.deleteGroup(name, id: chosen.id) }
+        case "fold":
+            if let chosen {
+                let folded = ThreadGroupFolding.folded(name, .custom(chosen))
+                ThreadGroupFolding.set(name, .custom(chosen), folded: !folded)
+            }
+        case "thread": if let chosen { await store.newThread(name, group: chosen.id) { state.open(ChatSelection(name, $0)) } }
+        default: log("group: unknown \(verb)")
+        }
+        if let refused { log("group: refused: \(refused.message)") }
+    }
+
     /// The app's own key monitor ("/"), run before a combo is routed, as AppKit runs it for a queued event.
     static var delegateMonitor: ((NSEvent) -> NSEvent??)?
 
@@ -388,7 +429,7 @@ enum MacDevDriver {
             drag(from: NSPoint(x: xy[0], y: xy[1]), to: NSPoint(x: xy[2], y: xy[3]))
         case "state":
             let chat = state.screen?.chat
-            log("place=\(state.place) chat=\(state.selection.map { [$0.instance, state.store?.resolve($0).seenID].compactMap { $0 }.joined(separator: "/") } ?? "-") archived=\(state.screen?.archived ?? false) draft=\(String(reflecting: chat?.draft.text ?? "")) quotes=\(chat?.draft.quotes.map(\.quote) ?? []) answers=\(chat?.draft.quotes.map(\.answer) ?? []) files=\(chat?.draft.attachments.map(\.name) ?? []) first=\(window?.firstResponder.map { String(describing: type(of: $0)) } ?? "-") said=\(chat?.said ?? "-") error=\(chat?.actionError?.message ?? "-") visibleChat=\(model.visibleChat.map { [$0.instance, $0.cid].compactMap { $0 }.joined(separator: "/") } ?? "-") docs=\(state.screen?.showDocuments ?? false) dock=\(NSApp.dockTile.badgeLabel ?? "-") window=[key \(window?.isKeyWindow ?? false) occluded \(!(window?.occlusionState.contains(.visible) ?? false)) active \(NSApp.isActive)] replying=\(chat?.feed?.reply != nil) feed=\(chat?.feed != nil) polling=\(chat?.isPolling ?? false) connection=\(String(describing: chat?.connection)) queued=\(chat?.content?.queued.count ?? -1) unsent=\(chat?.unsent.count ?? -1)")
+            log("place=\(state.place) chat=\(state.selection.map { [$0.instance, state.store?.resolve($0).seenID].compactMap { $0 }.joined(separator: "/") } ?? "-") archived=\(state.screen?.archived ?? false) draft=\(String(reflecting: chat?.draft.text ?? "")) quotes=\(chat?.draft.quotes.map(\.quote) ?? []) answers=\(chat?.draft.quotes.map(\.answer) ?? []) files=\(chat?.draft.attachments.map(\.name) ?? []) bytes=\(chat?.draft.attachments.map(\.bytes) ?? []) first=\(window?.firstResponder.map { String(describing: type(of: $0)) } ?? "-") said=\(chat?.said ?? "-") error=\(chat?.actionError?.message ?? "-") visibleChat=\(model.visibleChat.map { [$0.instance, $0.cid].compactMap { $0 }.joined(separator: "/") } ?? "-") docs=\(state.screen?.showDocuments ?? false) dock=\(NSApp.dockTile.badgeLabel ?? "-") window=[key \(window?.isKeyWindow ?? false) occluded \(!(window?.occlusionState.contains(.visible) ?? false)) active \(NSApp.isActive)] replying=\(chat?.feed?.reply != nil) feed=\(chat?.feed != nil) polling=\(chat?.isPolling ?? false) connection=\(String(describing: chat?.connection)) queued=\(chat?.content?.queued.count ?? -1) unsent=\(chat?.unsent.count ?? -1)")
         case "shot":
             shot(rest, dir: dir)
         case "addinstance":
@@ -799,6 +840,42 @@ enum MacDevDriver {
             LinkWindows.scripted = nil
             log("\(verb) \(row) of \(table.numberOfRows): table row \(before) -> \(table.selectedRow)")
             logTabs(state)
+        case "rowdrag":
+            // `rowdrag <a> <b> [0…1]`: row a of the sidebar (from 0) dropped on row b, that far down it (0.5). What the
+            // row puts on the pasteboard and what takes it are AppKit's own; only the pointer is made up.
+            let parts = rest.split(separator: " ").compactMap { Double($0) }
+            guard parts.count >= 2, let window, let table = descendants(of: window.contentView).compactMap({ $0 as? NSTableView })
+                    .min(by: { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }) else {
+                return log("rowdrag <a> <b> [0…1]")
+            }
+            let (from, to) = (Int(parts[0]), Int(parts[1]))
+            let outline = table as? NSOutlineView       // what a sidebar list is
+            guard let writer = outline.map({ outline in
+                outline.item(atRow: from).flatMap { outline.dataSource?.outlineView?(outline, pasteboardWriterForItem: $0) }
+            }) ?? table.dataSource?.tableView?(table, pasteboardWriterForRow: from) else {
+                return log("rowdrag: row \(from) of \(type(of: table)) is not dragged")
+            }
+            let board = NSPasteboard(name: .init("dev.shaft.rowdrag"))
+            board.clearContents()
+            board.writeObjects([writer])
+            let rect = table.rect(ofRow: to)
+            let point = table.convert(NSPoint(x: rect.midX, y: rect.minY + rect.height * (parts.count > 2 ? parts[2] : 0.5)), to: nil)
+            let drag = ScriptedDrag(window: window, point: point, board: board, source: table)
+            var target = window.contentView?.superview?.hitTest(point)
+            var op: NSDragOperation = []
+            while let view = target {
+                if !view.registeredDraggedTypes.isEmpty {
+                    op = view.draggingEntered(drag)
+                    op = view.draggingUpdated(drag)
+                    log("rowdrag: \(type(of: view)) takes \(board.types?.map(\.rawValue) ?? []) as \(op.rawValue)")
+                    if op != [] { break }
+                    view.draggingExited(drag)
+                }
+                target = view.superview
+            }
+            guard let target, op != [] else { return log("rowdrag: nothing takes it") }
+            log("rowdrag: dropped \(target.prepareForDragOperation(drag) && target.performDragOperation(drag))")
+            target.concludeDragOperation(drag)
         case "tabmiddle":
             // The wheel pressed over the nth tab (from 1), through the app's own event queue, so the monitor that takes
             // it in real use takes it here: handed straight to its method, a click that never got there passed
@@ -877,6 +954,16 @@ enum MacDevDriver {
             guard let name = state.selection?.instance, let list = state.store?.threads(name) else { return log("threads: none") }
             log("threads: " + list.threads.map { "\($0.title)\($0.isPinned ? "*" : "")\($0.movable == true ? "~" : "")" }
                 .joined(separator: ", ") + " order \(list.order ?? "-")")
+        case "sections":
+            // The shown instance's threads by section, as the sidebar draws them: a folded section in brackets.
+            guard let name = state.selection?.instance, let list = state.store?.threads(name) else { return log("sections: none") }
+            log("sections: " + ThreadGroups.shown(list).sections.map { section in
+                let title = "\(section.group.title)(\(section.unreadCount))"
+                return (ThreadGroupFolding.folded(name, section.group) ? "[\(title)]" : title) + ": "
+                    + section.threads.map { $0.title + ($0.unread ? "!" : "") }.joined(separator: ", ")
+            }.joined(separator: " | "))
+        case "group":
+            await group(rest, state: state)
         case "rows":
             // The chat list as drawn: name, unread, replying.
             log("rows: " + (state.store?.instances.map { "\($0.name)\($0.unread ? " (unread)" : "")\($0.replying ? " (replying)" : "")" } ?? []).joined(separator: ", ") + " badge \(state.store?.badge ?? -1)")
@@ -972,6 +1059,12 @@ enum MacDevDriver {
             log("selection: \(view.map { String(reflecting: $0.selectedText ?? "") } ?? "no message has the keyboard")")
         case "cleardraft":
             state.screen?.chat.draft = Draft()
+        case "dropfile", "dropimage":
+            let words = rest.split(separator: " ", maxSplits: 2).map(String.init)
+            guard words.count == 3, let x = Double(words[0]), let y = Double(words[1]), let window else {
+                return log("\(verb) needs <x> <y> <path>")
+            }
+            await MacDevDrop.drop(URL(fileURLWithPath: words[2]), asImage: verb == "dropimage", at: NSPoint(x: x, y: y), in: window, log: log)
         case "pastefile":
             // A file copied in Finder, pasted into the composer (a private pasteboard: the operator's stays as it is).
             let board = NSPasteboard(name: .init("io.github.dgrassi1984.shaft.dev"))
@@ -1021,7 +1114,8 @@ enum MacDevDriver {
             case "tap":
                 cowork.hold(true)
                 cowork.hold(false)
-            default: return log("cowork: expected on, off, state, hold on, hold off or tap")
+            case "esc": log("cowork esc: \(delegate.devCancelCoworkTalk())")
+            default: return log("cowork: expected on, off, state, hold on, hold off, tap or esc")
             }
             log("cowork: \(cowork.debugStatus) mode=\(cowork.mode.rawValue) cues=\(delegate.coworkSystem?.cues.map { "\($0)" }.joined(separator: ",") ?? "-") spoken=\(delegate.coworkSystem?.spoken.count ?? 0) audio=\(String(describing: IOSAudioUse.shared.owner)) reading=\(IOSAudioUse.shared.isReadingAloud)")
             for request in cowork.queue.active + cowork.queue.finished {
@@ -1550,5 +1644,32 @@ enum MacDevDriver {
 /// in): `settingsshot` draws Settings there without showing anything to the operator.
 private final class OffscreenWindow: NSWindow {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+}
+/// The pointer of `rowdrag`: a drag over the window that no mouse makes.
+@MainActor
+private final class ScriptedDrag: NSObject, NSDraggingInfo {
+    let draggingDestinationWindow: NSWindow?
+    let draggingLocation: NSPoint
+    let draggingPasteboard: NSPasteboard
+    let draggingSource: Any?
+    let draggingSourceOperationMask: NSDragOperation = [.move, .copy, .generic]
+    let draggedImageLocation = NSPoint.zero
+    let draggedImage: NSImage? = nil
+    let draggingSequenceNumber = 4_711
+    var draggingFormation = NSDraggingFormation.default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+    let springLoadingHighlight = NSSpringLoadingHighlight.none
+
+    init(window: NSWindow, point: NSPoint, board: NSPasteboard, source: Any?) {
+        (draggingDestinationWindow, draggingLocation, draggingPasteboard, draggingSource) = (window, point, board, source)
+    }
+
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func resetSpringLoading() {}
+    func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions = [], for view: NSView?,
+                                classes classArray: [AnyClass],
+                                searchOptions: [NSPasteboard.ReadingOptionKey: Any] = [:],
+                                using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
 }
 #endif

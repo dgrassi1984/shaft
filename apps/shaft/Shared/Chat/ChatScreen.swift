@@ -46,6 +46,7 @@ struct ChatScreen: View {
     @State private var dropTargeted = false
     /// Rename… asks for the thread's new title.
     @State private var renaming = false
+    @State private var groupActions = ThreadGroupActions()
     @State private var newTitle = ""
     @State private var columnWidth: CGFloat = 700
 
@@ -76,7 +77,7 @@ struct ChatScreen: View {
             || screen.showEarlierChats || screen.showInstanceSettings || preview.showing || preview.error != nil
             || screen.confirmRetry != nil || screen.confirmingNewChat || screen.confirmingEnd || screen.confirmingClear
             || screen.composerCovered
-            || renaming || (screen.showVoice && Self.voiceCovers)
+            || renaming || groupActions.asking || (screen.showVoice && Self.voiceCovers)
     }
     /// Voice mode covers the chat on an iPhone or iPad (a full-screen cover); on the Mac it takes the composer's place
     /// and the feed stays in view.
@@ -230,6 +231,7 @@ struct ChatScreen: View {
                                                          set: { if !$0 { preview.error = nil } })) {
             Button("OK", role: .cancel) {}
         }
+        .threadGroupPrompts(groupActions)
         .alert("Rename the thread", isPresented: $renaming) {
             TextField("Title", text: $newTitle)
             Button("Rename") {
@@ -239,9 +241,15 @@ struct ChatScreen: View {
             .disabled(newTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Button("Cancel", role: .cancel) {}
         }
-        .onDrop(of: [.item], isTargeted: $dropTargeted) { providers in
+        // Behind another tab it takes nothing: a file dropped on that tab's page is not for this chat.
+        .onDrop(of: pageChrome == .hidden ? [] : [.item], isTargeted: $dropTargeted) { providers in
             guard !screen.archived else { return false }
-            Task { _ = await ItemImport.attach(providers, to: chat) }
+            #if os(macOS)
+            let files = ComposerNSTextView.dropAttachments(on: NSPasteboard(name: .drag), offered: providers)
+            #else
+            let files = providers
+            #endif
+            Task { _ = await ItemImport.attach(files, to: chat) }
             return true
         }
         .overlay {
@@ -613,6 +621,9 @@ struct ChatScreen: View {
                 } label: {
                     Label("Rename thread…", systemImage: "pencil")
                 }
+            }
+            if case .thread(let id) = chat.ref, !screen.archived {
+                MoveToGroupMenu(instance: chat.instance, thread: id, actions: groupActions)
             }
             Button { screen.showEarlierChats = true } label: { Label("Archived threads…", systemImage: "tray.full") }
             if !screen.archived && !chat.closedCards.isEmpty {

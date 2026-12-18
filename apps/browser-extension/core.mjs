@@ -46,3 +46,27 @@ export function isHTML(contentType, text) {
   }
   return /^(?:<!doctype\s+html\b|<(?:html|head|body|title|meta|script|form)\b)/i.test(start);
 }
+
+// The version of the code that is running, sent to SHAFT. The manifest's own can be newer: after an app update the
+// browser may show the new manifest and still run the old worker. Keep it equal to the manifest's (a test checks).
+export const codeVersion = "0.3.0";
+
+// Local, private and tailnet addresses, by spelling. The supervisor also checks what names resolve to.
+// One pattern each: Chromium refuses a rule whose regex compiles to more than 2 KB, as all of them in one did.
+export const localPatterns = [
+  "(?:[^/?#:]*\\.)?(?:local|localhost|internal|lan|home|home\\.arpa|intranet|corp|ts\\.net)",
+  "(?:127|10|0)\\.\\d+\\.\\d+\\.\\d+",
+  "(?:192\\.168|169\\.254)\\.\\d+\\.\\d+",
+  "172\\.(?:1[6-9]|2\\d|3[01])\\.\\d+\\.\\d+",
+  "100\\.(?:6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\.\\d+\\.\\d+",
+  "\\[[^\\]]*\\]",
+  "\\d+",
+].map(host => `^https?://(?:[^/?#@]*@)?${host}\\.?(?::\\d+)?(?:[/?#]|$)`);
+
+// The session rules that keep these tabs away from local addresses.
+export function guardRules(tabIds) {
+  return tabIds.length ? localPatterns.map((regexFilter, index) => ({
+    id: index + 1, priority: 1, action: { type: "block" },
+    condition: { tabIds, regexFilter, isUrlFilterCaseSensitive: false, resourceTypes: ["main_frame", "sub_frame"] },
+  })) : [];
+}

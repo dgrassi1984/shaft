@@ -125,6 +125,16 @@ struct CoworkSettingsPane: View {
                         }
                     }
                 }
+                LabeledContent("Cancel While Talking") {
+                    HStack(spacing: Design.Space.s8) {
+                        Text("Fixed")
+                            .font(.footnote)
+                            .foregroundStyle(Color.textSecondary)
+                        Text("Esc")
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(Color.textSecondary)
+                    }
+                }
                 LabeledContent("Clear Manual Request in SHAFT") {
                     HStack(spacing: Design.Space.s8) {
                         Text("Fixed")
@@ -144,7 +154,7 @@ struct CoworkSettingsPane: View {
             } header: {
                 Text("Shortcuts")
             } footer: {
-                Text("Click a shortcut to change it; press Esc to cancel. The Talk shortcut works in every mode. Hold it and let go to send, or tap it once to start and again to send. No name needed. A short sound and a note at the top of the screen confirm when \(name) hears its name and when your request is sent.")
+                Text("Click a shortcut to change it; press Esc to cancel. The Talk shortcut works in every mode. Hold it and let go to send, or tap it once to start and again to send. No name needed. Press Esc while it listens to cancel without sending. A short sound and a note at the top of the screen confirm when \(name) hears its name and when your request is sent.")
                     .font(.footnote).foregroundStyle(Color.textSecondary)
             }
         }

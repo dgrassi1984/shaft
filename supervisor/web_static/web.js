@@ -266,11 +266,21 @@
         if (cur) {
           if (cur.dataset.cardId) node.hidden = cur.hidden;
           if (cur.dataset.cardChat) node._cardChipScroll = cur.scrollLeft;
-          // Keep the live answer form, including picks, Other, and the id used for a retry.
+          // Keep the live answer form, including picks, Other, the draft edit and the id used for a retry.
           const answer = cur.querySelector("form[data-answer]");
           const nextAnswer = node.querySelector("form[data-answer]");
           if (answer && nextAnswer) {
             const focused = answer.contains(document.activeElement) ? document.activeElement : null;
+            // The draft can arrive just after its card, and its signature can change with the grant.
+            const draft = answer.querySelector(".question-draft");
+            const nextDraft = nextAnswer.querySelector(".question-draft");
+            if (draft && nextDraft) {
+              draft.querySelector(".draft-signature").replaceWith(nextDraft.querySelector(".draft-signature"));
+            } else if (nextDraft) {
+              answer.querySelector("fieldset").before(nextDraft);
+            } else if (draft) {
+              draft.remove();
+            }
             nextAnswer.replaceWith(answer);
             node._answerFocus = focused;
           }
@@ -793,6 +803,12 @@
     form.dataset.busy = "1";
     const typed = exactDoc ?? (box ? box.value : null); // what this send carries
     const mid = chatSend(form) || form.dataset.answer ? form.querySelector("input[name=mid]") : null;
+    const draftText = form.querySelector(".question-draft textarea");
+    if (draftText && mid) {
+      // The same for a Chat draft edited after such a send: a new id, so the server says what was really sent.
+      if (form._draftText !== draftText.value) mid.value = "";
+      form._draftText = draftText.value;
+    }
     if (cycleQuote && mid) {
       // Edited words are a new message: under the id of a send whose answer was lost, the server keeps the old ones.
       if (form._cycleText !== typed.trim()) mid.value = "";
@@ -1697,14 +1713,21 @@
       if (!ev.metaKey && !ev.ctrlKey && !ev.shiftKey && typing && ev.target.matches("form.composer textarea") && ev.target.value) return;
       const step = ev.key === "ArrowUp" ? -1 : 1;
       if (ev.metaKey || ev.ctrlKey) {            // ⌥⌘↑/↓ moves the open thread among the movable ones
-        const row = document.querySelector(".thread.on")?.closest(".threadrow");
+        const activeRow = document.activeElement?.closest?.(".threadrow");
+        const row = (activeRow?.querySelector(".thread.on") ? activeRow : null)
+          || [...document.querySelectorAll("nav .rail .thread.on")].find(a => !a.closest("[hidden]"))?.closest(".threadrow");
         if (row?.dataset.movable === "1" && !railMoving) { ev.preventDefault(); railStep(row, step); }
         return;
       }
-      const chats = [...document.querySelectorAll(ev.shiftKey ? "nav .rail a[data-inst]" :
+      const visible = [...document.querySelectorAll(ev.shiftKey ? "nav .rail a[data-inst]" :
         "nav .rail a[data-inst], nav .rail a[data-seen-key]")].filter(a => !a.closest("[hidden]"));
-      const selected = document.querySelector("nav .rail [aria-current=page]");
-      const anchor = ev.shiftKey ? selected?.closest(".railinstance")?.querySelector("a[data-inst]") : selected;
+      const seen = new Set();
+      const chats = visible.filter(a => !seen.has(a.href) && (seen.add(a.href), true));
+      const selected = [...document.querySelectorAll("nav .rail [aria-current=page]")]
+        .find(a => !a.closest("[hidden]")) || document.querySelector("nav .rail [aria-current=page]");
+      const anchor = ev.shiftKey
+        ? selected?.closest(".railinstance")?.querySelector("a[data-inst]")
+        : chats.find(a => a.href === selected?.href);
       const at = chats.indexOf(anchor), to = chats[at + step];
       if (at >= 0 && to) { ev.preventDefault(); leaveDeck(() => { location.href = to.href; }); }
     }
@@ -2433,7 +2456,7 @@
     });
     visible.forEach(m => queueSeen(m.inst, m.key, m.last, `${m.last}:${m.count}`, m.count));
   }
-  const railCollapsed = new Map();
+  const railCollapsed = new Map(), groupCollapsed = new Map(), groupNavigationExpanded = new Set();
   let railNavigationExpanded = false, railEditing = false;
   function railDisclosure(rail) {
     rail.classList.toggle("rail-editing", railEditing);
@@ -2455,6 +2478,31 @@
       const closed = railCollapsed.get(name);
       group.querySelector(".railthreads").hidden = closed;
       group.classList.toggle("collapsed", closed);
+      button.setAttribute("aria-expanded", String(!closed));
+    });
+  }
+  // The operator's groups, folded per device; the one holding the thread on screen opens once as it comes on screen.
+  function railGroupDisclosure(rail) {
+    rail.querySelectorAll(".railgroup").forEach(section => {
+      const inst = section.dataset.name, gid = section.dataset.groupId, key = `${inst}/${gid}`;
+      const button = section.querySelector("[data-group-disclose]"), rows = section.querySelector(".railgroup-rows");
+      if (!button || !rows) return;
+      if (!groupCollapsed.has(key)) {
+        let closed = false;
+        try { const saved = localStorage.getItem(`shaft.rail.group.closed.${inst}.${gid}`); if (saved !== null) closed = saved === "1"; }
+        catch (e) { /* no storage */ }
+        groupCollapsed.set(key, closed);
+      }
+      const hasCurrent = !!rows.querySelector('[aria-current="page"]');
+      if (hasCurrent && !groupNavigationExpanded.has(key)) {
+        groupCollapsed.set(key, false);
+        groupNavigationExpanded.add(key);
+      } else if (!hasCurrent) {
+        groupNavigationExpanded.delete(key);
+      }
+      const closed = groupCollapsed.get(key);
+      rows.hidden = closed;
+      section.classList.toggle("collapsed", closed);
       button.setAttribute("aria-expanded", String(!closed));
     });
   }
@@ -2538,8 +2586,20 @@
     railMoving = true;
     railGeneration++;
     const items = railItems(row), at = items.indexOf(row), thread = row.classList.contains("threadrow");
-    const body = new URLSearchParams({ [thread ? "id" : "name"]: row.dataset.orderId,
-      after: at > 0 ? items[at - 1].dataset.orderId : "" });
+    let after = at > 0 ? items[at - 1].dataset.orderId : "";
+    // Inside a grouped container, index 0 still needs a global predecessor so the server places it before items[1]
+    // without disturbing threads in other groups above items[1].
+    if (thread && at === 0 && items.length > 1) {
+      const raw = row.closest(".railthreads")?.dataset.orderIds;
+      if (raw) {
+        try {
+          const globalIds = JSON.parse(raw).filter(id => id !== row.dataset.orderId);
+          const nextIdx = globalIds.indexOf(items[1].dataset.orderId);
+          after = nextIdx > 0 ? globalIds[nextIdx - 1] : "";
+        } catch (e) { /* fall back to top */ }
+      }
+    }
+    const body = new URLSearchParams({ [thread ? "id" : "name"]: row.dataset.orderId, after });
     try {
       const response = await fetch(thread ? `/chat/${encodeURIComponent(row.dataset.name)}/move` : "/instances/move", {
         method: "POST", credentials: "same-origin", headers: { "X-CSRF-Token": csrf(),
@@ -2582,13 +2642,15 @@
     clearInterval(timer);
     row.classList.remove("rail-dragging"); grip.setAttribute("aria-pressed", "false");
     document.querySelectorAll(".rail-insert").forEach(el => el.classList.remove("rail-insert"));
+    document.querySelectorAll(".rail-drop-target").forEach(el => el.classList.remove("rail-drop-target"));
     railInteraction = null;
     railGeneration++;
     grip.focus({ preventScroll: true });
   }
   function railLift(row, grip, pointer = null) {
     if (railMoving || railInteraction) return;
-    railInteraction = { row, grip, original: railItems(row).indexOf(row), pointer, active: !pointer };
+    railInteraction = { row, grip, original: railItems(row).indexOf(row), pointer, active: !pointer,
+      dropGroup: null, x: pointer?.x ?? 0, y: pointer?.y ?? 0 };
     railGeneration++;
     grip.setAttribute("aria-pressed", "true");
     if (!pointer) { row.classList.add("rail-dragging"); region("announce", "status").textContent = `Lifted ${row.dataset.title}. Use arrow keys, Space to drop, Escape to cancel.`; }
@@ -2618,15 +2680,32 @@
   document.addEventListener("pointermove", ev => {
     const move = railInteraction;
     if (!move?.pointer || move.pointer.id !== ev.pointerId) return;
+    move.x = ev.clientX; move.y = ev.clientY;
     if (!move.active && Math.hypot(ev.clientX - move.pointer.x, ev.clientY - move.pointer.y) < 4) return;
     ev.preventDefault(); move.active = true; move.row.classList.add("rail-dragging");
     const rail = document.querySelector("nav");
     const position = () => {
       const bounds = rail.getBoundingClientRect();
-      const speed = ev.clientY < bounds.top + 40 ? -12 : ev.clientY > bounds.bottom - 40 ? 12 : 0;
+      const speed = move.y < bounds.top + 40 ? -12 : move.y > bounds.bottom - 40 ? 12 : 0;
       rail.scrollTop += speed;
+      document.querySelectorAll(".rail-drop-target").forEach(el => el.classList.remove("rail-drop-target"));
+      const inst = move.row.classList.contains("threadrow") ? move.row.closest(".railinstance") : null;
+      const head = inst && [...inst.querySelectorAll(".railgroup-head")]
+        .filter(h => !h.closest("[hidden]"))
+        .find(h => {
+          const r = h.getBoundingClientRect();
+          return move.x >= r.left && move.x <= r.right && move.y >= r.top && move.y <= r.bottom;
+        });
+      if (head) {
+        move.dropGroup = head.closest(".railgroup");
+        head.classList.add("rail-drop-target");
+        document.querySelectorAll(".rail-insert").forEach(el => el.classList.remove("rail-insert"));
+        railPlace(move.row, move.original);
+        return;
+      }
+      move.dropGroup = null;
       const items = railItems(move.row).filter(el => el !== move.row);
-      const anchor = items.find(el => ev.clientY < el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2);
+      const anchor = items.find(el => move.y < el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2);
       move.row.parentElement.insertBefore(move.row, anchor || (items.at(-1)?.nextSibling || null));
       document.querySelectorAll(".rail-insert").forEach(el => el.classList.remove("rail-insert"));
       move.row.classList.add("rail-insert");
@@ -2636,7 +2715,14 @@
   document.addEventListener("pointerup", ev => {
     const move = railInteraction;
     if (!move?.pointer || move.pointer.id !== ev.pointerId) return;
-    const { row, original, active } = move;
+    const { row, original, active, dropGroup } = move;
+    if (active && dropGroup) {
+      railPlace(row, original);
+      railEnd();
+      const gid = dropGroup.dataset.groupId;
+      if (row.dataset.groupId !== gid) railGroupAction(row.dataset.name, "assign", { cid: row.dataset.orderId, group_id: gid });
+      return;
+    }
     railEnd(); if (active && railItems(row).indexOf(row) !== original) railSave(row, original);
   });
   document.addEventListener("pointercancel", () => railCancel());
@@ -2647,6 +2733,14 @@
       railCollapsed.set(name, toggle.getAttribute("aria-expanded") === "true");
       try { localStorage.setItem(`shaft.rail.closed.${name}`, railCollapsed.get(name) ? "1" : "0"); } catch (e) { /* no storage */ }
       railDisclosure(toggle.closest(".rail"));
+    }
+    const gtoggle = ev.target.closest && ev.target.closest("[data-group-disclose]");
+    if (gtoggle) {
+      const section = gtoggle.closest(".railgroup"), inst = section.dataset.name, gid = section.dataset.groupId;
+      const key = `${inst}/${gid}`, closed = gtoggle.getAttribute("aria-expanded") === "true";
+      groupCollapsed.set(key, closed);
+      try { localStorage.setItem(`shaft.rail.group.closed.${inst}.${gid}`, closed ? "1" : "0"); } catch (e) { /* no storage */ }
+      railGroupDisclosure(gtoggle.closest(".rail"));
     }
     const edit = ev.target.closest && ev.target.closest("[data-rail-edit]");
     if (edit) { const on = edit.getAttribute("aria-pressed") !== "true"; railEditing = on; edit.setAttribute("aria-pressed", String(on));
@@ -2664,20 +2758,52 @@
       const response = await fetch(url, { method: "POST", credentials: "same-origin",
         headers: { "X-CSRF-Token": csrf(), "Content-Type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({ cid: row.dataset.orderId, ...fields }) });
-      if (!response.ok) toast(textOf(await response.text()), true);
-      else if (action === "end" && row.querySelector("[aria-current=page]")) location.href = `/i/${encodeURIComponent(row.dataset.name)}/chat`;
+      if (!response.ok) { toast(textOf(await response.text()), true); railRefresh(); return; }
+      if (action === "end" && row.querySelector("[aria-current=page]")) location.href = `/i/${encodeURIComponent(row.dataset.name)}/chat`;
       document.dispatchEvent(new Event("shaft:refresh"));
+    } catch (e) { toast("Could not confirm the action. Refreshing.", true); railRefresh(); }
+  }
+  async function railGroupAction(inst, op, fields = {}) {
+    try {
+      const response = await fetch(`/chat/${encodeURIComponent(inst)}/groups/${op}`, {
+        method: "POST", credentials: "same-origin",
+        headers: { "X-CSRF-Token": csrf(), "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams(fields),
+      });
+      if (pairAgain(response)) return;
+      if (!response.ok) {
+        toast(textOf(await response.text()) || "Could not update the group.", true);
+        railRefresh();
+        return;
+      }
+      if (op === "delete" && fields.id) {
+        const key = `${inst}/${fields.id}`;
+        groupCollapsed.delete(key);
+        groupNavigationExpanded.delete(key);
+        try { localStorage.removeItem(`shaft.rail.group.closed.${inst}.${fields.id}`); } catch (e) { /* no storage */ }
+      }
+      railRefresh();
     } catch (e) { toast("Could not confirm the action. Refreshing.", true); railRefresh(); }
   }
   function openRailMenu(row, opener) {
     closeRailMenu(); railMenuOpener = opener;
     const menu = document.createElement("div"); menu.className = "railmenu"; menu.setAttribute("role", "menu");
-    const title = document.createElement("p"); title.textContent = row.dataset.title; menu.appendChild(title);
+    const title = document.createElement("p"); title.textContent = row.dataset.groupName || row.dataset.title; menu.appendChild(title);
     const add = (label, run, disabled = false) => {
       const button = document.createElement("button"); button.type = "button"; button.textContent = label;
       button.setAttribute("role", "menuitem"); button.disabled = disabled;
       button.addEventListener("click", () => { closeRailMenu(); run(); }); menu.appendChild(button);
     };
+    const addRadio = (label, checked, run) => {
+      const button = document.createElement("button"); button.type = "button";
+      button.setAttribute("role", "menuitemradio"); button.setAttribute("aria-checked", String(checked));
+      const mark = document.createElement("span"); mark.className = "railmenu-check"; mark.setAttribute("aria-hidden", "true");
+      mark.textContent = checked ? "✓" : "";
+      const text = document.createElement("span"); text.className = "railmenu-text"; text.textContent = label;
+      button.append(mark, text);
+      button.addEventListener("click", () => { closeRailMenu(); run(); }); menu.appendChild(button);
+    };
+    const addSep = () => { const hr = document.createElement("hr"); hr.setAttribute("role", "separator"); menu.appendChild(hr); };
     // A pinned artifact: its one action is Unpin, by the row's own form (its answer and refresh are a form's), found
     // again at the click: a rail refresh may have replaced the row since the menu opened
     const pin = row.classList.contains("pinrow") ? row.querySelector("a[data-pin]")?.dataset.pin : null;
@@ -2686,7 +2812,23 @@
       const form = live?.closest(".pinrow").querySelector("form.railunpin");
       if (form) form.requestSubmit ? form.requestSubmit() : form.querySelector("button").click();
     });
-    else if (row.classList.contains("threadrow")) {
+    else if (row.classList.contains("railgroup")) {
+      const inst = row.dataset.name, gid = row.dataset.groupId, name = row.dataset.groupName;
+      const groups = [...row.parentElement.querySelectorAll(":scope > .railgroup")];
+      const at = groups.indexOf(row), last = groups.length - 1;
+      add("Rename…", () => {
+        const next = window.prompt("Group name", name);
+        if (next?.trim()) railGroupAction(inst, "rename", { id: gid, name: next.trim() });
+      });
+      add("Move up", () => railGroupAction(inst, "move", { id: gid, after: at > 1 ? groups[at - 2].dataset.groupId : "" }), at <= 0);
+      add("Move down", () => railGroupAction(inst, "move", { id: gid, after: groups[at + 1].dataset.groupId }), at >= last);
+      add("Delete…", () => {
+        if (window.confirm(`Delete the group “${name}”? Its conversations stay available.`)) {
+          railGroupAction(inst, "delete", { id: gid });
+        }
+      });
+    } else if (row.classList.contains("threadrow")) {
+      const inst = row.dataset.name, cid = row.dataset.orderId, currentGid = row.dataset.groupId || "";
       const pinned = row.dataset.pinned === "1";
       add(pinned ? "Unpin" : "Pin to top", () => railAction(row, "pin", { pinned: pinned ? "0" : "1" }));
       add("Rename…", () => {
@@ -2699,9 +2841,30 @@
         add("Move up", () => railStep(row, -1), at === 0 || railMoving);
         add("Move down", () => railStep(row, 1), at === last || railMoving);
       }
-      if (row.parentElement.dataset.hand === "1") add("Sort by last update", () => railAction(row, "sort"));
+      if (row.closest(".railthreads")?.dataset.hand === "1") add("Sort by last update", () => railAction(row, "sort"));
+      addSep();
+      const label = document.createElement("div"); label.className = "railmenu-label"; label.textContent = "Move to group";
+      menu.appendChild(label);
+      const groups = [...(row.closest(".railinstance")?.querySelectorAll(".railgroup") || [])];
+      groups.forEach(g => {
+        const gid = g.dataset.groupId, gname = g.dataset.groupName;
+        addRadio(gname, currentGid === gid, () => {
+          if (currentGid !== gid) railGroupAction(inst, "assign", { cid, group_id: gid });
+        });
+      });
+      add("New group…", () => {
+        const name = window.prompt("Group name");
+        if (name?.trim()) railGroupAction(inst, "create", { name: name.trim(), cid });
+      });
+      if (currentGid) add("Remove from group", () => railGroupAction(inst, "assign", { cid, group_id: "" }));
+      addSep();
       add("Archive thread", () => railAction(row, "end"));
     } else {
+      const inst = row.dataset.name;
+      add("New group…", () => {
+        const name = window.prompt("Group name");
+        if (name?.trim()) railGroupAction(inst, "create", { name: name.trim() });
+      });
       const at = railItems(row).indexOf(row), last = railItems(row).length - 1;
       add("Move to top", () => railStep(row, -at), at === 0 || railMoving);
       add("Move up", () => railStep(row, -1), at === 0 || railMoving);
@@ -2715,12 +2878,16 @@
   }
   document.addEventListener("click", ev => {
     const button = ev.target.closest && ev.target.closest("[data-row-menu]");
+    const gbutton = ev.target.closest && ev.target.closest("[data-group-menu]");
     if (button) openRailMenu(button.closest(".threadrow, .railinstance"), button);
+    else if (gbutton) openRailMenu(gbutton.closest(".railgroup"), gbutton);
     else if (railMenu && !railMenu.contains(ev.target)) closeRailMenu();
   });
   document.addEventListener("contextmenu", ev => {
     const link = ev.target.closest && ev.target.closest(".railrow a");
-    if (link) { ev.preventDefault(); openRailMenu(link.closest(".threadrow, .railinstance, .pinrow"), link); }
+    if (link) { ev.preventDefault(); openRailMenu(link.closest(".threadrow, .railinstance, .pinrow"), link); return; }
+    const gtoggle = ev.target.closest && ev.target.closest(".railgroup-toggle");
+    if (gtoggle) { ev.preventDefault(); openRailMenu(gtoggle.closest(".railgroup"), gtoggle); }
   });
   let railPress = null;
   document.addEventListener("pointerdown", ev => {
@@ -2748,6 +2915,7 @@
   });
   function markRail(rail) {
     railDisclosure(rail);
+    railGroupDisclosure(rail);
     migrateSeen(rail);
     rail.querySelectorAll("a[data-seen-key]").forEach(a => {
       a.classList.toggle("unread", a.dataset.unread === "1");

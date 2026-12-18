@@ -214,7 +214,26 @@ final class ComposerNSTextView: NSTextView {
                 return provider
             }
         }
-        guard board.string(forType: .string) == nil else { return [] }
+        return board.string(forType: .string) == nil ? picture(on: board) : []
+    }
+
+    /// What a drop attaches: also a picture dragged out of a web page, which comes with its address as text.
+    static func dropAttachments(on board: NSPasteboard) -> [NSItemProvider] {
+        let files = attachments(on: board)
+        if !files.isEmpty { return files }
+        guard let text = board.string(forType: .string), text == board.string(forType: .URL) else { return [] }
+        return picture(on: board)
+    }
+
+    /// What a drop on the chat attaches: read here when that accounts for everything dragged, as SwiftUI's `offered` hold
+    /// a web page's picture as a file that cannot be loaded. Otherwise (files promised by Mail or Photos, alone or among
+    /// others) `offered`, so nothing is left out.
+    static func dropAttachments(on board: NSPasteboard, offered: [NSItemProvider]) -> [NSItemProvider] {
+        let read = dropAttachments(on: board)
+        return read.isEmpty || read.count < offered.count ? offered : read
+    }
+
+    private static func picture(on board: NSPasteboard) -> [NSItemProvider] {
         for (type, uti) in [(NSPasteboard.PasteboardType.png, UTType.png), (.tiff, .tiff)] {
             if let data = board.data(forType: type) {
                 return [ItemImport.fileProvider(data: data, type: uti, name: "pasted")]
@@ -257,16 +276,19 @@ final class ComposerNSTextView: NSTextView {
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        Self.attachments(on: sender.draggingPasteboard).isEmpty ? super.draggingEntered(sender) : .copy
+        if behindTab { return [] }
+        return Self.dropAttachments(on: sender.draggingPasteboard).isEmpty ? super.draggingEntered(sender) : .copy
     }
 
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        Self.attachments(on: sender.draggingPasteboard).isEmpty ? super.draggingUpdated(sender) : .copy
+        if behindTab { return [] }
+        return Self.dropAttachments(on: sender.draggingPasteboard).isEmpty ? super.draggingUpdated(sender) : .copy
     }
 
     // A file dropped on the field is attached, not typed in as its path.
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        let files = Self.attachments(on: sender.draggingPasteboard)
+        guard !behindTab else { return false }
+        let files = Self.dropAttachments(on: sender.draggingPasteboard)
         guard !files.isEmpty else { return super.performDragOperation(sender) }
         coordinator?.paste(files)
         return true

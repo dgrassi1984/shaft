@@ -30,7 +30,8 @@ struct WatchTurnTests {
 
     @Test func everyRequestSurvivesTheTripAsAPropertyList() throws {
         for request in [WatchRequest.instances, .send(instance: "tundra", text: "Com'è andata?", mid: "m-1"),
-                        .latest(instance: "tundra"), .latestTurn(instance: "tundra", mid: "m-1")] {
+                        .latest(instance: "tundra"), .latestTurn(instance: "tundra", mid: "m-1"),
+                        .latestTurn(instance: "tundra", mid: "m-1", chat: "web-1")] {
             // Through a real property-list encoding, as WatchConnectivity carries it.
             let data = try PropertyListSerialization.data(fromPropertyList: request.dictionary, format: .binary,
                                                           options: 0)
@@ -51,13 +52,51 @@ struct WatchTurnTests {
         let reply = WatchReplyPayload(instance: "tundra", mid: "m-1", text: "**Done.** 214 accounts.",
                                       spoken: ["Done.", "214 accounts."], language: "en-US",
                                       voice: "com.example.voice.ava", failure: "cut short")
-        let answer = WatchAnswer(instances: ["tundra", "wisp"], said: "sent", reply: reply, error: "offline")
+        let answer = WatchAnswer(instances: ["tundra", "wisp"], said: "sent", reply: reply, error: "offline",
+                                 chat: "web-1", running: true)
         let data = try PropertyListSerialization.data(fromPropertyList: answer.dictionary, format: .binary, options: 0)
         let back = try #require(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
         #expect(WatchAnswer(back) == answer)
         #expect(WatchReplyPayload(reply.dictionary) == reply)
         #expect(WatchReplyPayload(["instance": "tundra", "text": "x", "language": "en-US"]) == nil,
                 "a dictionary that is not a reply (no kind) is not taken for one")
+    }
+
+    @Test func oversizedWatchRepliesFitBothMessageAndCheckAnswerWithoutLosingTheirBeginning() throws {
+        let sentences = (1...3000).map { "Passage \($0) résumé 👩🏽‍💻." }
+        let reply = WatchReplyPayload(instance: "tundra", mid: "m", text: sentences.joined(separator: " "),
+                                      spoken: sentences, language: "en-US", voice: "server:example", speed: 1.1)
+        let shortened = reply.fittingMessage()
+        let suffix = "… The rest is in SHAFT on your iPhone."
+        #expect(shortened.text.hasSuffix(suffix))
+        let shown = String(shortened.text.dropLast(suffix.count))
+        #expect(!shown.isEmpty && reply.text.hasPrefix(shown + " "))
+        let spoken = shortened.spoken.joined(separator: " ")
+        #expect(!spoken.isEmpty && reply.text.hasPrefix(spoken))
+        #expect(abs(shown.count - spoken.count) < shown.count / 10)
+        #expect(shortened.mid == reply.mid && shortened.voice == reply.voice && shortened.speed == reply.speed)
+        var withClips = shortened
+        withClips.speechFollows = true
+        for dictionary in [withClips.dictionary, WatchAnswer(reply: withClips).dictionary] {
+            let data = try PropertyListSerialization.data(fromPropertyList: dictionary, format: .binary, options: 0)
+            #expect(data.count <= WatchSpeechClip.messageLimit)
+        }
+        let small = WatchReplyPayload(instance: "tundra", mid: "m", text: "Done.", spoken: ["Done."],
+                                      language: "en-US", voice: nil)
+        #expect(small.fittingMessage() == small)
+    }
+
+    @Test func oversizedSingleWordDoesNotLeaveAnEmptyWatchReplyOrSplitAGrapheme() throws {
+        let word = String(repeating: "👩🏽‍💻", count: 10_000)
+        let reply = WatchReplyPayload(instance: "tundra", mid: "m", text: word, spoken: [word],
+                                      language: "en-US", voice: nil)
+        let shortened = reply.fittingMessage()
+        let shown = String(shortened.text.dropLast("… The rest is in SHAFT on your iPhone.".count))
+        #expect(!shown.isEmpty && shown.count < word.count && word.hasPrefix(shown))
+        #expect(shortened.spoken == [shown])
+        let data = try PropertyListSerialization.data(fromPropertyList: WatchAnswer(reply: shortened).dictionary,
+                                                        format: .binary, options: 0)
+        #expect(data.count <= WatchSpeechClip.messageLimit)
     }
 
     // MARK: The turn
@@ -184,6 +223,116 @@ struct WatchTurnTests {
         return reply
     }
 
+    @Test @MainActor func waitingCheckReturnsRunningImmediatelyWithoutOpeningAStream() async throws {
+        let feed = try Self.runningFeed(mid: "watch-7")
+        let server = StubServer { _ in .json(200, feed) }
+        var answer = WatchAnswer()
+        let pushed = await WatchDesk.handle(.latestTurn(instance: "tundra", mid: "watch-7", chat: "web-1"),
+                                            client: server.client, language: { _ in .en }) { answer = $0 }
+        #expect(pushed == nil)
+        #expect(answer == WatchAnswer(running: true))
+        #expect(server.requests.map(\.path) == ["/app/v1/chat/tundra/web-1"])
+    }
+
+    @Test @MainActor func waitingCheckFindsFinishedReplyInTheSentChat() async throws {
+        let feed = String(decoding: try DecodingTests.fixture("idle"), as: UTF8.self)
+        var object = try #require(JSONSerialization.jsonObject(with: Data(feed.utf8)) as? [String: Any])
+        var items = try #require(object["items"] as? [[String: Any]])
+        items[1]["watch_mids"] = ["watch-7"]
+        object["items"] = items
+        let body = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        let server = StubServer { request in
+            request.path == "/app/v1/chat/tundra/web-1" ? .json(200, body)
+                : .json(200, #"{"voices": {}, "proposals": [], "available": {}}"#)
+        }
+        var answer = WatchAnswer()
+        _ = await WatchDesk.handle(.latestTurn(instance: "tundra", mid: "watch-7", chat: "web-1"),
+                                   client: server.client, language: { _ in .en }) { answer = $0 }
+        // The reply marked with this message's id, not the chat's latest one ("October is done: …").
+        #expect(answer.reply?.text == items[1]["content"] as? String)
+        #expect(answer.reply?.text != "October is done: 214 accounts.")
+        #expect(answer.reply?.mid == "watch-7")
+        #expect(!answer.running)
+        #expect(server.requests.filter { $0.path.hasPrefix("/app/v1/chat/") }.map(\.path)
+                == ["/app/v1/chat/tundra/web-1"])
+    }
+
+    @Test @MainActor func waitingCheckStillShowsTheServersReportedFailure() async throws {
+        var feed = try #require(JSONSerialization.jsonObject(with: DecodingTests.fixture("idle")) as? [String: Any])
+        var items = try #require(feed["items"] as? [[String: Any]])
+        items[1]["watch_mids"] = ["watch-7"]
+        items[1]["content"] = ""
+        items[1]["failure"] = ["kind": "model", "why": "Failed", "detail": "The model stopped.", "links": []]
+        feed["items"] = items
+        let body = String(decoding: try JSONSerialization.data(withJSONObject: feed), as: UTF8.self)
+        let server = StubServer { request in
+            request.path.hasPrefix("/app/v1/chat/") ? .json(200, body)
+                : .json(200, #"{"voices": {}, "proposals": [], "available": {}}"#)
+        }
+        var answer = WatchAnswer()
+        _ = await WatchDesk.handle(.latestTurn(instance: "tundra", mid: "watch-7"), client: server.client,
+                                   language: { _ in .en }) { answer = $0 }
+        #expect(answer.reply?.failure == "The model stopped.")
+        #expect(answer.reply?.text == "")
+        #expect(answer.error == nil)
+        #expect(!answer.running)
+    }
+
+    @Test @MainActor func waitingCheckReportsNothingWhenTheMidHasNoReply() async throws {
+        let feed = String(decoding: try DecodingTests.fixture("idle"), as: UTF8.self)
+        let server = StubServer { _ in .json(200, feed) }
+        var answer = WatchAnswer(running: true)
+        _ = await WatchDesk.handle(.latestTurn(instance: "tundra", mid: "absent"),
+                                   client: server.client, language: { _ in .en }) { answer = $0 }
+        #expect(answer == WatchAnswer())
+        #expect(server.requests.map(\.path) == ["/app/v1/chat/tundra"])
+    }
+
+    @Test @MainActor func reactionOnlyWatchTurnDoesNotBorrowTheNextUsersUntaggedReply() async throws {
+        var feed = try #require(JSONSerialization.jsonObject(with: DecodingTests.fixture("idle")) as? [String: Any])
+        var items = try #require(feed["items"] as? [[String: Any]])
+        items[0]["mid"] = "watch-reaction"
+        items[0]["reactions"] = [["by": "instance", "emoji": "👍"]]
+        items.remove(at: 1) // The instance reacted without writing an assistant item.
+        items[items.count - 1]["watch_mids"] = nil
+        feed["items"] = items
+        let body = String(decoding: try JSONSerialization.data(withJSONObject: feed), as: UTF8.self)
+        let server = StubServer { _ in .json(200, body) }
+        var answer = WatchAnswer(running: true)
+        _ = await WatchDesk.handle(.latestTurn(instance: "tundra", mid: "watch-reaction"),
+                                   client: server.client, language: { _ in .en }) { answer = $0 }
+        #expect(answer == WatchAnswer())
+        #expect(server.requests.map(\.path) == ["/app/v1/chat/tundra"])
+    }
+
+    @Test func waitingChecksCarryChatAndRunningAndDecodeOlderMessages() {
+        let request = WatchRequest.latestTurn(instance: "tundra", mid: "m", chat: "web-1")
+        #expect(WatchRequest(request.dictionary) == request)
+        #expect(WatchRequest(["op": "latest", "instance": "tundra", "mid": "m"])
+                == .latestTurn(instance: "tundra", mid: "m"))
+        let answer = WatchAnswer(said: "Sent.", chat: "web-1", running: true)
+        #expect(WatchAnswer(answer.dictionary) == answer)
+        #expect(WatchAnswer(["said": "Sent."]) == WatchAnswer(said: "Sent."))
+        #expect(WatchAnswer().dictionary["running"] == nil)
+    }
+
+    @Test @MainActor func aTransportErrorFollowingAnAcceptedPhoneSendDoesNotPushFailure() async throws {
+        let feed = try Self.runningFeed(mid: "m")
+        let server = StubServer { request in
+            if request.path.hasSuffix("/send") {
+                return .json(200, #"{"said":"Sent.","chat":"web-1","file":null}"#)
+            }
+            if request.path == "/app/v1/chat/tundra/web-1" { return .json(200, feed) }
+            throw StubServer.NetworkDown()
+        }
+        var answer = WatchAnswer()
+        let reply = await WatchDesk.handle(.send(instance: "tundra", text: "Hello.", mid: "m"),
+                                           client: server.client, language: { _ in .en }) { answer = $0 }
+        #expect(answer == WatchAnswer(said: "Sent.", chat: "web-1"))
+        #expect(reply == nil)
+        #expect(server.requests.contains { $0.path == "/app/v1/chat/tundra/stream" })
+    }
+
     @Test func aChatWithNoReplyAtAllIsNil() async throws {
         let server = StubServer { request in
             request.path.hasSuffix("/stream") ? Self.notReplying
@@ -208,6 +357,24 @@ struct WatchTurnTests {
                                                              fallback: .en))
         #expect(payload.voice == nil)
         #expect(Date().timeIntervalSince(start) < 5, "the reply went out after the 2 s lookup limit")
+    }
+
+    @Test @MainActor func phoneLatestDoesNotFollowARunningStreamInsideTheReplyHandler() async throws {
+        let feed = try Self.runningFeed(mid: "watch-new")
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/chat/tundra": .json(200, feed)
+            case "/app/v1/chat/tundra/stream": .events(Self.stream("A newer answer."))
+            default: .json(200, #"{"voices": {}, "proposals": [], "available": {}}"#)
+            }
+        }
+        var answer = WatchAnswer()
+        _ = await WatchDesk.handle(.latest(instance: "tundra"), client: server.client,
+                                   language: { _ in .en }) { answer = $0 }
+        #expect(answer.reply?.text == "October is done: 214 accounts.")
+        #expect(answer.reply?.mid == nil)
+        #expect(server.requests.filter { $0.path.hasPrefix("/app/v1/chat/") }.map(\.path)
+                == ["/app/v1/chat/tundra"])
     }
 
     @Test func latestFollowsAReplyStillRunning() async throws {

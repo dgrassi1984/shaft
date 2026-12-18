@@ -23,6 +23,7 @@ struct QuestionAnswerTests {
         #expect(item.choices == Self.choices)
         #expect(item.answer?.picked == [0])
         #expect(item.answer?.other == "Later")
+        #expect(item.answer?.text == nil)
         #expect(item.answer?.ts == SHAFTJSON.parseStamp("2026-11-03T13:02:11Z"))
         #expect(item.open)
         #expect(item.answer?.summary(in: Self.choices) == "Now; Other: Later")
@@ -30,14 +31,32 @@ struct QuestionAnswerTests {
 
     @Test func anOlderServerAndNullFieldsStillDecode() throws {
         var object = try sentObject()
-        for key in ["choices", "answer", "open"] { object.removeValue(forKey: key) }
+        for key in ["choices", "answer", "open", "draft"] { object.removeValue(forKey: key) }
         let old = try SHAFTJSON.decoder().decode(SentItem.self, from: JSONSerialization.data(withJSONObject: object))
-        #expect(old.choices == nil && old.answer == nil && !old.open)
+        #expect(old.choices == nil && old.answer == nil && !old.open && old.draft == nil)
         object["choices"] = NSNull()
         object["answer"] = NSNull()
+        object["draft"] = NSNull()
         object["open"] = false
         let current = try SHAFTJSON.decoder().decode(SentItem.self, from: JSONSerialization.data(withJSONObject: object))
-        #expect(current.choices == nil && current.answer == nil && !current.open)
+        #expect(current.choices == nil && current.answer == nil && !current.open && current.draft == nil)
+    }
+
+    @Test func messageDraftAndEditedAnswerDecode() throws {
+        var object = try sentObject()
+        object["draft"] = ["app": "gchat", "label": "Project room", "text": "Draft\nmessage",
+                           "signature": "[Sent by Wisp]", "max": 4000]
+        object["answer"] = try JSONSerialization.jsonObject(with: Data(
+            #"{"picked":[0],"text":"Edited\nmessage","ts":"2026-11-03T14:02:11+01:00"}"#.utf8))
+        let item = try SHAFTJSON.decoder().decode(SentItem.self, from: JSONSerialization.data(withJSONObject: object))
+        #expect(item.draft == MessageDraft(app: "gchat", label: "Project room", text: "Draft\nmessage",
+                                           signature: "[Sent by Wisp]", max: 4000))
+        #expect(item.answer?.text == "Edited\nmessage")
+        var draft = try #require(object["draft"] as? [String: Any])
+        draft["signature"] = NSNull()
+        object["draft"] = draft
+        let unsigned = try SHAFTJSON.decoder().decode(SentItem.self, from: JSONSerialization.data(withJSONObject: object))
+        #expect(unsigned.draft?.signature == nil)
     }
 
     @Test func answerPostsJSONToTheInstanceWithTheDisplayedCID() async throws {
@@ -52,11 +71,21 @@ struct QuestionAnswerTests {
         #expect(request.header("Content-Type") == "application/json")
         let body = try #require(request.json)
         #expect(body.count == 5)
+        #expect(body["text"] == nil)
         #expect(body["cid"] as? String == "from")
         #expect(body["file"] as? String == "question one.md")
         #expect(body["picked"] as? [Int] == [0, 1])
         #expect(body["other"] as? String == "Later")
         #expect(body["mid"] as? String == "answer-1")
+    }
+
+    @Test func draftAnswerPostsText() async throws {
+        let server = StubServer { _ in .json(200, Self.responseJSON) }
+        _ = try await server.client.answer("tundra", ChoiceAnswerRequest(
+            cid: "from", file: "q.md", picked: [0], other: nil, text: "My edit\n", mid: "answer-1"))
+        let body = try #require(server.requests.first?.json)
+        #expect(body["text"] as? String == "My edit\n")
+        #expect(body["picked"] as? [Int] == [0])
     }
 
     @Test(arguments: [(409, "answered"), (400, "bad_answer"), (404, "not_found")])
@@ -82,6 +111,9 @@ struct QuestionAnswerTests {
         #expect(!failed.sending)
         #expect(failed.error != nil)
         #expect(!failed.request.mid.isEmpty)
+        await model.send(file: "q.md", cid: "web-1", picked: [1], other: "Changed", instance: "tundra", client: server.client)
+        #expect(server.requests.count == 1)
+        #expect(model.pending["q.md"] == failed)
         server.setAnswer { _ in .json(200, Self.responseJSON) }
         await model.retry(file: "q.md", instance: "tundra", client: server.client)
         #expect(server.requests.count == 2)
@@ -91,6 +123,76 @@ struct QuestionAnswerTests {
         #expect(model.pending["q.md"]?.sending == false)
         await model.retry(file: "q.md", instance: "tundra", client: server.client)
         #expect(server.requests.count == 2)
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func failedDraftCanBeSentAgainWithEditedText(firstSend: Bool) async throws {
+        let server = StubServer { _ in throw StubServer.NetworkDown() }
+        let model = QuestionAnswers()
+        model.edits["q.md"] = "First edit"
+        await model.send(file: "q.md", cid: "from", picked: [firstSend ? 0 : 1], other: nil,
+                         text: firstSend ? "First edit" : nil, isDraft: true, instance: "tundra", client: server.client)
+        let failed = try #require(model.pending["q.md"])
+        #expect(failed.error != nil)
+        #expect(model.edits["q.md"] == "First edit")
+        #expect(server.requests.first?.json?["text"] as? String == (firstSend ? "First edit" : nil))
+
+        let gate = AnswerGate()
+        server.setAnswer { _ in
+            var response = StubServer.Response.json(200, #"{"said":"answered","answer":{"picked":[0],"text":"Second edit","ts":"2026-11-03T14:02:11+01:00"}}"#)
+            response.beforeReply = { await gate.wait() }
+            return response
+        }
+        model.edits["q.md"] = "Second edit"
+        var finished = false
+        let task = Task {
+            await model.send(file: "q.md", cid: "from", picked: [0], other: nil,
+                             text: "Second edit", instance: "tundra", client: server.client)
+            finished = true
+        }
+        while model.pending["q.md"]?.sending != true && !finished { await Task.yield() }
+        let sending = try #require(model.pending["q.md"])
+        #expect(sending.sending)
+        #expect(sending.request.mid != failed.request.mid)
+        #expect(sending.request.text == "Second edit")
+
+        await model.send(file: "q.md", cid: "from", picked: [1], other: nil,
+                         isDraft: true, instance: "tundra", client: server.client)
+        #expect(model.pending["q.md"]?.request == sending.request)
+        await gate.release()
+        await task.value
+        #expect(server.requests.count == 2)
+        #expect(server.requests.last?.json?["text"] as? String == "Second edit")
+        #expect(model.pending["q.md"]?.answer?.text == "Second edit")
+        #expect(model.edits["q.md"] == nil)
+        await model.send(file: "q.md", cid: "from", picked: [0], other: nil,
+                         text: "Third edit", instance: "tundra", client: server.client)
+        #expect(server.requests.count == 2)
+    }
+
+    @Test @MainActor func answerFromFeedClearsEdits() throws {
+        let folder = try temporaryFolder("question-edits")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let server = StubServer { _ in .notModified }
+        let store = try StoresTests().makeStore(server, folder: folder)
+        let chat = store.chat("tundra")
+        chat.questionAnswers.edits = ["q.md": "An edit", "other.md": "Keep this"]
+        var feed = try SHAFTJSON.decoder().decode(Feed.self, from: DecodingTests.fixture("sent"))
+        var item = try SHAFTJSON.decoder().decode(SentItem.self, from: JSONSerialization.data(withJSONObject: sentObject()))
+        item.file = "q.md"
+        item.answer = try SHAFTJSON.decoder().decode(ChoiceAnswer.self, from: Data(Self.answerJSON.utf8))
+        feed.content?.items = [.sent(item)]
+        chat.apply(.feed(feed))
+        #expect(chat.questionAnswers.edits == ["other.md": "Keep this"])
+    }
+
+    @Test func draftValidityCountsUnicodeScalars() {
+        #expect(!QuestionAnswers.validDraft(text: " \n", max: 4000))
+        #expect(QuestionAnswers.validDraft(text: " 🇮🇹 ", max: 4))
+        #expect(!QuestionAnswers.validDraft(text: "🇮🇹", max: 1))
+        #expect(QuestionAnswers.validDraft(text: "🇮🇹", max: 2))
+        #expect(QuestionAnswers.validDraft(text: String(repeating: "a", count: 4000), max: 4000))
+        #expect(!QuestionAnswers.validDraft(text: String(repeating: "a", count: 4001), max: 4000))
     }
 
     @Test @MainActor func pendingShowsSendingAndPreventsDuplicateSubmissions() async throws {

@@ -301,6 +301,18 @@ struct StoresTests {
         #expect(server.requests.count == 1)
     }
 
+    /// A folder dropped, then its .zip: the first one's error stayed over the attached file.
+    @Test func anAttachErrorLastsUntilTheNextAttachment() throws {
+        let folder = try temporaryFolder("stores")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try makeStore(StubServer { _ in throw StubServer.NetworkDown() }, folder: folder)
+        let chat = store.chat("tundra", .from)
+        chat.attachFailed("A folder cannot be attached.")
+        #expect(chat.actionError?.message == "A folder cannot be attached.")
+        chat.attachStarted()
+        #expect(chat.actionError == nil)
+    }
+
     @Test func aSendClearsTheDraftAndAFailureStaysInTheChatAsNotSent() async throws {
         let folder = try temporaryFolder("stores")
         defer { try? FileManager.default.removeItem(at: folder) }

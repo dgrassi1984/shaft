@@ -1,0 +1,19 @@
+# Co-work Talk key: Esc cancels a latched request globally, then Talk can start a fresh request.
+# Record speech: say -o <dev dir>/talk.aiff "Please remind me to water the garden tomorrow morning"
+# Run with SHAFT_DEV_DIR=<dev dir> SHAFT_DEV_VOICE_FILES=talk.aiff@6,talk.aiff@20 SHAFT_DEV_VOICE_SILENT=1.
+# Expect: after Esc, "registered and fired", cues heard,ended and no queue line.
+# The next two taps should send a new request, with cues heard,ended,heard,ended,sent.
+wait 3
+cowork on
+wait 4
+cowork tap
+wait 9
+cowork esc
+cowork state
+wait 1
+cowork tap
+wait 9
+cowork tap
+wait 5
+cowork state
+quit

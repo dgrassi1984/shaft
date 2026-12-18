@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
-from supervisor import api, battery, core, delete, jobs, kill, metrics, mind, reminders, telegram, trial
+from supervisor import api, battery, core, delete, jobs, kill, metrics, mind, order, reminders, telegram, thread_groups, trial
 from supervisor.kill import Proc
 from supervisor.runner import run_lock
 
@@ -509,6 +509,25 @@ class DeleteTest(unittest.TestCase):
         self.addCleanup(pins.unlink, missing_ok=True)
         self.assertEqual(delete.delete("kdx", keep_archive=False, say=lambda s: None), 0)
         self.assertEqual(json.loads(pins.read_text()), {"rev": 4, "ids": ["kdx-2/board"]})
+
+    def test_recreated_instance_has_no_old_thread_groups_pins_or_order(self):
+        for name, paths in (("kdx", self.mine), ("kdx-2", self.theirs)):
+            thread_groups.create(name, "Example")
+            paths.extend([thread_groups._path(name), order._thread_pins_path(name), order._thread_order_path(name)])
+            for path in paths[-2:]:
+                order._write(path, {"rev": 1, "ids": ["web-old"]})
+
+        self.assertEqual(delete.delete("kdx", keep_archive=False, say=lambda s: None), 0)
+        (self.root / "shaft").mkdir(parents=True)
+        self.assertEqual(thread_groups.groups("kdx"), [])
+        self.assertEqual(thread_groups.rev("kdx"), 0)
+        self.assertEqual(order.pinned_threads("kdx"), [])
+        self.assertFalse(order.hand_ordered("kdx"))
+        self.assertEqual(order.thread_pins_rev("kdx"), 0)
+        self.assertEqual(order.thread_order_rev("kdx"), 0)
+        self.assertEqual([g["name"] for g in thread_groups.groups("kdx-2")], ["Example"])
+        self.assertEqual(order.pinned_threads("kdx-2"), ["web-old"])
+        self.assertTrue(order.hand_ordered("kdx-2"))
 
     def test_delete_takes_its_reminders_so_a_new_instance_of_that_name_never_gets_them(self):
         """Review 2026-11-30: a deleted instance's reminders stayed in .supervisor/reminders/, and one falling due was

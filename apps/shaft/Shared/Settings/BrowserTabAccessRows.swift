@@ -90,6 +90,11 @@ private struct BrowserTabsStatus: View {
             if linked.contains(where: { !$0.allSites }) {
                 AccessNote("Connected, but not allowed to see all tabs yet")
             }
+            ForEach(Set(linked.filter { $0.outdated == true }.map(\.browser)).sorted(), id: \.self) { browser in
+                Text("\(browser) is still running an older SHAFT extension, so it can't open pages. Update the SHAFT app on the Mac, then open \(browser)'s extensions page and press Reload on SHAFT Browser Tabs, or restart \(browser).")
+                    .foregroundStyle(Color.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }

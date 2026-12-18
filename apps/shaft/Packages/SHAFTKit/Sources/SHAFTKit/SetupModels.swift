@@ -212,6 +212,8 @@ public struct AccessResponse: Codable, Sendable, Equatable {
             public var version: String
             public var allSites: Bool
             public var seen: Double
+            /// The extension running there is too old to open pages; nil from an older server.
+            public var outdated: Bool?
         }
     }
 
