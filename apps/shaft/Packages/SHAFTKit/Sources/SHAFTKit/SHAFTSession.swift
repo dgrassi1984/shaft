@@ -50,13 +50,17 @@ public final class SHAFTSession {
 
     /// Open a fresh offline demo without saving a pairing or using the paired server's stores.
     public func startDemo() {
+        startDemo(replyNow: { Date() })
+    }
+
+    func startDemo(replyNow: @escaping @Sendable () -> Date) {
         guard !isPaired else { return }
         let directory = FileManager.default.temporaryDirectory.appending(path: "shaft-demo-\(UUID().uuidString)")
         do {
             let outbox = try Outbox(directory: directory.appending(path: "outbox"))
             let drafts = DraftStore(directory: directory.appending(path: "drafts"))
             try FileManager.default.createDirectory(at: drafts.directory, withIntermediateDirectories: true)
-            let run = DemoServer.start()
+            let run = DemoServer.start(replyNow: replyNow)
             let credential = ServerCredential(baseURL: DemoServer.baseURL, device: "demo", secret: "demo",
                                               name: "demo", login: "demo")
             demoRun = run

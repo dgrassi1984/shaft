@@ -257,8 +257,8 @@ extension APIClient {
     }
 
     /// Refresh the assignment, with a deadline for starting a voice session.
-    func voiceForSession(_ instance: String, language: VoiceLanguage) async -> VoicesResponse.Voice? {
-        _ = await voices(instance, within: .seconds(3))
+    func voiceForSession(_ instance: String, language: VoiceLanguage, within limit: Duration) async -> VoicesResponse.Voice? {
+        _ = await voices(instance, within: limit)
         return cachedVoice(instance, language: language)
     }
 

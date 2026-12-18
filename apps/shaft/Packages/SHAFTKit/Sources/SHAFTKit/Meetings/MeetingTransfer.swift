@@ -15,6 +15,7 @@ public final class MeetingTransfer: NSObject {
 
     private let folder: URL
     private let directTime: Duration
+    var directNow: () -> ContinuousClock.Instant = { ContinuousClock.now }
     private var directUntil = ContinuousClock.now
     private var batch: Batch?
     private var bodies: [Int: Data] = [:]
@@ -75,11 +76,11 @@ public final class MeetingTransfer: NSObject {
     }
 
     /// An upload pass starts: from the background, the app sends by itself from now for `directTime`.
-    public func passStarted() { directUntil = ContinuousClock.now + directTime }
+    public func passStarted() { directUntil = directNow() + directTime }
 
     /// How long the app should still send by itself before it leaves the rest to the system. Nil: queue at once.
     var sendsDirectly: Duration? {
-        let left = directUntil - ContinuousClock.now
+        let left = directUntil - directNow()
         return !active && left > .zero ? left : nil
     }
 
@@ -120,6 +121,9 @@ public final class MeetingTransfer: NSObject {
             try start(outcome.index, of: meeting, client: client, data: read(outcome.index))
         }
     }
+
+    /// Tests use this to know when a new pass has adopted the tasks already on their way.
+    var waitingChunks: Set<Int> { Set(batch?.waiting.keys.map { $0 } ?? []) }
 
     /// Give up everything on its way: the app was unpaired, or paired with another server.
     public func cancelAll() async {

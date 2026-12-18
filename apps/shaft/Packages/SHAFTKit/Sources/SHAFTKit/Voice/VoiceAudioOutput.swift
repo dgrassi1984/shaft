@@ -30,7 +30,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     private let callbacks = DispatchQueue(label: "shaft.voice.speech.callbacks")
     private var items: [Item] = []
     /// Ids of the buffers on the player, in play order; each buffer's completion pops the first.
-    private var onPlayer: [Int] = []
+    private var onPlayer: [(id: Int, frames: AVAudioFrameCount)] = []
     private var converter: PCMStreamConverter?
     private var voice: AVSpeechSynthesisVoice?
     private var generation = 0
@@ -58,6 +58,8 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     static let ahead = 4
     /// Runs after each piece of speech played.
     var onPlayed: (@Sendable () -> Void)?
+    /// Reports the utterance and frame count of a buffer whose playback completed.
+    var onPlayedFrames: (@Sendable (Int, AVAudioFrameCount) -> Void)?
     /// Runs once when the first buffer is queued, including while speech is held.
     var onFirstBuffer: (@Sendable () -> Void)?
     var hasPlayedBuffer: Bool { queue.sync { playedBuffer } }
@@ -286,7 +288,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
             items[index].played += 1
             return
         }
-        onPlayer.append(items[index].id)
+        onPlayer.append((items[index].id, pcm.frameLength))
         let player = graph.speechPlayer
         player.scheduleBuffer(pcm, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             guard let self else { return }
@@ -320,9 +322,10 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     private func played(generation: Int) {
         guard generation == self.generation, !onPlayer.isEmpty else { return }
         playedBuffer = true
-        let id = onPlayer.removeFirst()
-        if let index = items.firstIndex(where: { $0.id == id }) { items[index].played += 1 }
+        let buffer = onPlayer.removeFirst()
+        if let index = items.firstIndex(where: { $0.id == buffer.id }) { items[index].played += 1 }
         if let onPlayed { callbacks.async { onPlayed() } }
+        if let onPlayedFrames { callbacks.async { onPlayedFrames(buffer.id, buffer.frames) } }
         settle()
     }
 
@@ -331,7 +334,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     private func settle() {
         while let head = items.first {
             if !head.started {
-                let firstOnPlayer = onPlayer.first == head.id
+                let firstOnPlayer = onPlayer.first?.id == head.id
                 // Rendered to nothing, or while the engine was down: there is nothing of it left to play.
                 let empty = head.rendered && head.played == head.scheduled
                 guard (firstOnPlayer && !held) || empty else { return }

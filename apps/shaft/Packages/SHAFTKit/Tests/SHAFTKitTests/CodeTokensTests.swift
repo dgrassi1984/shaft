@@ -1,3 +1,4 @@
+import Darwin
 import Testing
 @testable import SHAFTKit
 
@@ -76,15 +77,21 @@ struct CodeTokensTests {
 
     @Test func aLongBlockStaysLinear() {
         let line = "const answer = \"# string\"; /* comment */ 42;\n"
-        let text = String(repeating: line, count: 200_000 / line.utf8.count + 1)
-        let clock = ContinuousClock()
-        let start = clock.now
-        let tokens = CodeTokens.tokens(in: text, language: "ts")
-        let elapsed = start.duration(to: clock.now)
-        #expect(text.utf8.count >= 200_000)
-        #expect(tokens.last?.range.upperBound == text.endIndex)
-        #expect(elapsed < .milliseconds(750))
-        print("CodeTokens: \(text.utf8.count) bytes in \(elapsed)")
+        let lines = 200_000 / line.utf8.count + 1
+        func measure(_ count: Int) -> UInt64 {
+            let text = String(repeating: line, count: count)
+            // Thread CPU time excludes time spent waiting for a core on a busy Mac.
+            let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            let tokens = CodeTokens.tokens(in: text, language: "ts")
+            let elapsed = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start
+            #expect(text.utf8.count >= 200_000)
+            #expect(tokens.last?.range.upperBound == text.endIndex)
+            return elapsed
+        }
+        let small = measure(lines)
+        let large = measure(lines * 4)
+        #expect(small > 0)
+        #expect(large < small * 8)
     }
 
     @Test func aliasesAndCaseAreRecognised() {
