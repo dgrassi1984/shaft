@@ -227,7 +227,7 @@ def _availability(name, source, shares):
             if root is None:
                 return "the folder is no longer shared"
             if not root.is_absolute() or ".." in root.parts:
-                return "the source is no longer accessible"
+                return "it is not there any more"
             # A grant names a resolved directory. A replacement link on its way cannot redirect it.
             info = _stat_below(root, parts[2:], links=True)
             valid = stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)
@@ -241,7 +241,7 @@ def _availability(name, source, shares):
             return None
     except (OSError, ValueError, core.UnsafePath, SystemExit):
         pass
-    return "the source is no longer accessible"
+    return "it is not there any more"
 
 
 def _shares(name, sources):

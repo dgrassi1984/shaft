@@ -1,5 +1,6 @@
 """The operator's group context is separate from conversations and grants."""
 import json
+from datetime import datetime
 import tempfile
 import unittest
 from pathlib import Path
@@ -258,6 +259,15 @@ class GroupContextTest(app.AppTest):
         self.assertEqual(file.read_bytes(), b"1234")
         self.change("source-remove", id=source["id"])
         self.assertTrue(file.exists())
+
+    def test_times_carry_their_offset(self):
+        """Bug (2026-12-18): the stored local times went out as they are, and the apps refused the whole answer."""
+        r = self.api(self.path + "/source", "POST", {"kind": "link", "ref": "https://example.com/plan"})
+        self.assertEqual(r.status, 200)
+        r = self.api(self.path + "/decision", "POST", {"text": "Version 3"})
+        body = json.loads(r.body)
+        for at in (body["sources"][0]["added"], body["decisions"][0]["confirmed"]):
+            self.assertIsNotNone(datetime.fromisoformat(at).tzinfo, at)
 
     def test_malformed_and_unpaired_requests(self):
         self.error(self.api(self.path, bearer=False), 401, "unpaired")

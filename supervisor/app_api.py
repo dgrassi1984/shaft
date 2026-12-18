@@ -747,7 +747,9 @@ def _group_context(req: Request, n: str, gid: str, op: str | None = None) -> Res
                 group_context.edit_decision(n, gid, _str(data, "id"), _str(data, "text"))
             elif op == "decision-remove":
                 group_context.remove_decision(n, gid, _str(data, "id"))
-        return _json(200, group_context.get(n, gid))
+        context = group_context.get(n, gid)
+        return _json(200, {**context, "sources": [{**s, "added": stamp(s["added"])} for s in context["sources"]],
+                           "decisions": [{**d, "confirmed": stamp(d["confirmed"])} for d in context["decisions"]]})
     except group_context.Stale as e:
         raise Refusal(409, "stale", str(e), rev=e.rev) from None
     except group_context.Missing as e:

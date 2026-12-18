@@ -2344,8 +2344,8 @@
   }
   document.addEventListener("pointerdown", (ev) => {
     const btn = ev.target.closest && ev.target.closest("[data-confirm-decision]");
-    const turn = btn && btn.closest(".turn");
-    if (btn && turn) btn._decisionSelection = selectedInTurn(turn);
+    const turn = btn?.closest?.(".turn");
+    if (turn) btn._decisionSelection = selectedInTurn(turn);
   });
   document.addEventListener("click", (ev) => {
     const btn = ev.target.closest && ev.target.closest("[data-confirm-decision]");
