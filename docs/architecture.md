@@ -221,6 +221,17 @@ After `nothing_to_do`, `autonomy.record("idle_exit")` marks the schedule. `decid
 wait by `IDLE_BACKOFF=2`, once, without compounding. The next cycle clears the mark. Messages, due commitments
 and job results retain their wake paths; the longer idle wait does not delay them.
 
+### Instance notices
+
+Release notices in `supervisor/instance_notices/` tell instances about changes that concern them.
+The scheduler loads them once when it starts (`supervisor/notices.py`, `Delivery`). It checks the instance's
+grants and settings when a notice can go out, and joins the relevant notices in one inbox message. Notices
+about template changes wait until the instance is idle and has merged the template. Even paused instances
+receive notices and read them after resuming. Decisions are kept in `.supervisor/instance-notices/<name>.json`.
+Decisions include notices that do not concern the instance. The scheduler retries a failed record write without
+sending the message again. A crash between inbox delivery and recording can repeat a notice. New instances
+start with the current notices marked as predating their creation.
+
 ### Scheduled jobs
 
 A plugin can declare a schedule in `plugin.json`. The supervisor runs due scripts with

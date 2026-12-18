@@ -31,6 +31,8 @@ import secrets
 import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Callable
 
 from . import core
 
@@ -520,13 +522,16 @@ def _instance_note(row: dict, *, threaded: bool = False) -> str:
     return "\n\n".join(lines)
 
 
-def _to_inbox(name: str, text: str) -> None:
-    """The supervisor's note in the instance's inbox (from: supervisor (reminders), not the operator), logged."""
+def _to_inbox(name: str, text: str, *, topic: str = "reminders",
+              on_written: Callable[[Path], None] | None = None) -> None:
+    """Write and log a supervisor note. Let the caller remember delivery before logging it."""
     from . import messages
     stamp = datetime.now()
-    sender = "supervisor (reminders)"
-    path = core.safe_write(core.INSTANCES / name, f"inbox/{stamp:%Y%m%d-%H%M%S-%f}-from-supervisor-reminders.md",
+    sender = f"supervisor ({topic})"
+    path = core.safe_write(core.INSTANCES / name, f"inbox/{stamp:%Y%m%d-%H%M%S-%f}-from-supervisor-{topic}.md",
                            f"From: {sender}\nTo: {name}\nKind: note\nDate: {stamp:%Y-%m-%d %H:%M}\n\n{text}\n")
+    if on_written is not None:
+        on_written(path)
     messages.record(core.SUP_DIR, path, sender, name, "note", stamp, text)
 
 
