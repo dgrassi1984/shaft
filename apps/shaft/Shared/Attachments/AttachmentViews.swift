@@ -49,6 +49,14 @@ final class AttachmentLoader {
         return fetched
     }
 
+    /// The thumbnail's frame: the picture's own shape within `side`, never narrower or lower than a finger. A square
+    /// frame around a portrait screenshot left margins beside it where a tap did nothing.
+    static func thumbnailSize(width: Int, height: Int, side: CGFloat) -> CGSize {
+        guard width > 0, height > 0 else { return CGSize(width: side, height: side) }
+        let scale = side / CGFloat(max(width, height))
+        return CGSize(width: max(44, CGFloat(width) * scale), height: max(44, CGFloat(height) * scale))
+    }
+
     /// A picture at most `side` points wide or tall, decoded off the main thread.
     func thumbnail(_ url: String, client: APIClient, side: CGFloat, scale: CGFloat) async throws -> CGImage {
         let generation = generation
