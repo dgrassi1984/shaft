@@ -2,7 +2,7 @@
 import json
 from unittest import mock
 
-from supervisor import artifacts, delete, docs, order
+from supervisor import artifacts, delete, docs, order, page_seen
 from supervisor.tests import test_app_api
 
 
@@ -10,6 +10,7 @@ class PageSeenTest(test_app_api.AppTest):
     def setUp(self):
         super().setUp()
         self.addCleanup(artifacts._cache.clear)
+        self.addCleanup(page_seen._baseline_retry.clear)
         self.root = self.inst / "wisp" / "notes"
         self.path = self.root / "docs" / "plan.md"
         self.board = self.root / "artifacts" / "board" / "index.html"
@@ -62,14 +63,33 @@ class PageSeenTest(test_app_api.AppTest):
     def test_existing_pages_and_failed_or_corrupt_baseline(self):
         self.path.write_text("first")
         self.put_board("<title>Board</title>")
-        with mock.patch.object(artifacts, "listing", side_effect=OSError("unreadable")):
+        with mock.patch.object(page_seen, "time") as clock:
+            clock.monotonic.return_value = 100
+            with mock.patch.object(artifacts, "snapshot", side_effect=OSError("unreadable")) as snapshot:
+                self.assertFalse(self.doc_row()["changed"])
+                self.assertFalse(self.marks.exists())
+                self.assertFalse(self.doc_row()["changed"])
+                snapshot.assert_called_once_with("wisp")
+                self.assertIsNone(page_seen.baseline("other"))
+                self.assertEqual(snapshot.call_count, 2)
+            clock.monotonic.return_value = 159
             self.assertFalse(self.doc_row()["changed"])
             self.assertFalse(self.marks.exists())
-        self.assertFalse(self.doc_row()["changed"])
-        self.assertFalse(self.art_row()["changed"])
-        self.marks.write_text("corrupt")
-        self.assertFalse(self.art_row()["changed"])
-        self.assertEqual(json.loads(self.marks.read_text())["docs"]["plan.md"], docs.sha(b"first"))
+            clock.monotonic.return_value = 160
+            self.assertFalse(self.doc_row()["changed"])
+            self.assertFalse(self.art_row()["changed"])
+            self.marks.write_text("corrupt")
+            self.assertFalse(self.art_row()["changed"])
+            self.assertEqual(json.loads(self.marks.read_text())["docs"]["plan.md"], docs.sha(b"first"))
+
+    def test_valid_baseline_is_read_during_backoff(self):
+        with mock.patch.object(artifacts, "snapshot", side_effect=OSError("unreadable")) as snapshot:
+            self.assertIsNone(page_seen.baseline("wisp"))
+            self.marks.parent.mkdir(parents=True, exist_ok=True)
+            marks = {"artifacts": {}, "docs": {"plan.md": "sha"}}
+            self.marks.write_text(json.dumps(marks))
+            self.assertEqual(page_seen.baseline("wisp"), marks)
+            snapshot.assert_called_once_with("wisp")
 
     def test_operator_write_and_delete_forget_but_instance_write_lights(self):
         self.get("/app/v1/instances")

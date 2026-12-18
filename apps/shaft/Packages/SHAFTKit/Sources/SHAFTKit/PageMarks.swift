@@ -20,7 +20,6 @@ public final class PageMarks {
     @ObservationIgnored private let client: APIClient
     /// Observed so views hide the dot at once and ignore stale list responses at the same version.
     private var hidden: [String: String] = [:]
-    @ObservationIgnored private var acknowledged: [String: String] = [:]
     @ObservationIgnored private var inFlight: [String: String] = [:]
     @ObservationIgnored private var pending: [String: Pending] = [:]
     @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
@@ -57,17 +56,13 @@ public final class PageMarks {
               version: doc.sha, changed: doc.changed)
     }
 
-    /// Report `page` read at `version`. Hides the dot immediately; sends at most one POST per `id`+`version` once
-    /// acknowledged; retries network failures on the next successful `InstancesStore.refresh()`; drops `seen: false`
-    /// and `404` without surfacing an error.
+    /// Report `page` read at `version`. Hides the dot immediately and deduplicates in-flight POSTs.
+    /// Retries failures on the next successful `InstancesStore.refresh()`; drops `seen: false` and permanent
+    /// client errors without surfacing an error.
     @discardableResult
     public func read(instance: String, page: Page, version: String) -> Task<Void, Never>? {
         guard !version.isEmpty else { return nil }
         let id = Self.id(instance: instance, page: page)
-        if acknowledged[id] == version {
-            if hidden[id] != version { hidden[id] = version }
-            return nil
-        }
         if inFlight[id] == version { return tasks[id] }
 
         tasks[id]?.cancel()
@@ -99,7 +94,7 @@ public final class PageMarks {
         var launched: [Task<Void, Never>] = []
         for item in items {
             let id = Self.id(instance: item.instance, page: item.page)
-            guard inFlight[id] == nil, acknowledged[id] != item.version else { continue }
+            guard inFlight[id] == nil else { continue }
             if let task = read(instance: item.instance, page: item.page, version: item.version) {
                 launched.append(task)
             }
@@ -120,16 +115,15 @@ public final class PageMarks {
             inFlight.removeValue(forKey: id)
             tasks.removeValue(forKey: id)
             pending.removeValue(forKey: id)
-            if answer.seen {
-                acknowledged[id] = version
-            } else if hidden[id] == version {
+            if !answer.seen, hidden[id] == version {
                 hidden.removeValue(forKey: id)
             }
         } catch {
             guard !Task.isCancelled, inFlight[id] == version else { return }
             inFlight.removeValue(forKey: id)
             tasks.removeValue(forKey: id)
-            if let apiError = APIError.from(error), apiError.status == 404 {
+            if let status = APIError.from(error)?.status, (400..<500).contains(status),
+               ![401, 408, 429].contains(status) {
                 pending.removeValue(forKey: id)
                 if hidden[id] == version { hidden.removeValue(forKey: id) }
             } else {

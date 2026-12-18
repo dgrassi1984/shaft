@@ -3119,7 +3119,10 @@
     const r = await fetch(url, { method: "POST", credentials: "same-origin", body,
                                  headers: { "X-CSRF-Token": csrf(), "Content-Type": "application/json" } });
     if (pairAgain(r)) return false;
-    if (quiet) return r.ok ? r.json() : null;
+    if (quiet) {
+      if (r.status >= 500) throw new Error(`HTTP ${r.status}`);
+      return r.ok ? r.json() : null;
+    }
     toast(textOf(await r.text()) || `HTTP ${r.status}`, !r.ok);
     return r.ok;
   }
@@ -4280,17 +4283,23 @@
   }
   window.addEventListener("message", deckMessage);
 
-  function clearPageDot(kind, name, id, version) {
+  function pageDot(kind, name, id, version, clear = false) {
+    let found = false;
     for (const dot of document.querySelectorAll("[data-new-instance]")) {
       const d = dot.dataset;
-      if (d.newKind === kind && d.newInstance === name && d.newId === id && d.newVersion === version)
+      if (d.newKind === kind && d.newInstance === name && d.newId === id && d.newVersion === version) {
+        if (!clear) return true;
+        found = true;
         dot.remove();
+      }
     }
-    if (kind !== "artifacts") return;
+    if (kind !== "artifacts") return found;
     for (const select of document.querySelectorAll("[data-art-picker]")) {
       if (select.dataset.artPicker !== name) continue;
       for (const option of select.querySelectorAll("[data-art-new]")) {
         if (option.value === id && option.dataset.artVersion === version) {
+          if (!clear) return true;
+          found = true;
           option.textContent = option.dataset.artTitle;
           delete option.dataset.artNew;
           option.removeAttribute("aria-label");
@@ -4301,22 +4310,26 @@
       if (dot.dataset.artInstance !== name) continue;
       const catalog = JSON.parse(dot.dataset.artCatalog);
       if (catalog[id] !== version) continue;
+      if (!clear) return true;
+      found = true;
       delete catalog[id];
       dot.dataset.artCatalog = JSON.stringify(catalog);
       dot.hidden = !Object.keys(catalog).length;
     }
+    return found;
   }
 
   async function markPageSeen(kind, name, id, version) {
+    if (!version) return;
     const key = JSON.stringify([kind, name, id]), pending = JSON.stringify([key, version]);
-    if (pageSeen.get(key) === version || pageSeeing.has(pending)) return;
+    if (pageSeeing.has(pending) || (pageSeen.get(key) === version && !pageDot(kind, name, id, version))) return;
     pageSeeing.add(pending);
     try {
       const body = kind === "docs" ? {path: id, sha: version} : {slug: id, version};
       const result = await post(`/${kind}/${encodeURIComponent(name)}/seen`, JSON.stringify(body), true);
-      if (typeof result?.seen === "boolean") {
+      if (result === null || typeof result?.seen === "boolean") {
         pageSeen.set(key, version);
-        if (result.seen) clearPageDot(kind, name, id, version);
+        if (result?.seen) pageDot(kind, name, id, version, true);
       }
     } catch (e) { /* retry on the next poll */ }
     finally { pageSeeing.delete(pending); }

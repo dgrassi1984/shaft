@@ -83,7 +83,7 @@ struct PageMarksTests {
         #expect(redrawn)
     }
 
-    @Test func hidesLocallyAtOncePostsOncePerVersionAndIgnoresStaleListAnswers() async throws {
+    @Test func hidesLocallyAtOnceDeduplicatesInFlightAndReportsEveryRead() async throws {
         let gate = AsyncStream<Void>.makeStream()
         let server = StubServer { request in
             switch request.path {
@@ -119,15 +119,17 @@ struct PageMarksTests {
         // A stale list answer still reporting v1 with changed: true does not flash the dot back.
         #expect(!marks.isNew(id: id, version: "v1", changed: true))
 
-        // Once acknowledged, reading v1 again sends no POST.
-        #expect(marks.read(instance: "wisp", slug: "board", version: "v1") == nil)
-        #expect(server.requests.count == 1)
+        // The page may have been deleted and recreated with the same version.
+        let reopened = try #require(marks.read(instance: "wisp", slug: "board", version: "v1"))
+        await reopened.value
+        #expect(server.requests.count == 2)
+        #expect(server.requests.last?.json?["version"] as? String == "v1")
 
         // A newer version shows the dot again and reports once read.
         #expect(marks.isNew(id: id, version: "v2", changed: true))
         let secondTask = try #require(marks.read(instance: "wisp", slug: "board", version: "v2"))
         await secondTask.value
-        #expect(server.requests.count == 2)
+        #expect(server.requests.count == 3)
         #expect(server.requests.last?.json?["version"] as? String == "v2")
     }
 
@@ -208,6 +210,37 @@ struct PageMarksTests {
         await store.pageMarks.read(instance: "wisp", slug: "board", version: "v2")?.value
         #expect(server.requests.filter { $0.path == "/app/v1/artifacts/wisp/seen" }.count == 2)
         #expect(!store.pageMarks.isNew(id: artID, version: "v2", changed: true))
+    }
+
+    @Test(arguments: [400, 401, 403, 408, 409, 429, 503])
+    func httpFailuresRetryAfterRefreshOnlyWhenTransient(status: Int) async throws {
+        let folder = try temporaryFolder("page-marks-http")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let failed = Atomic(true)
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/docs/wisp/seen":
+                if failed.load(ordering: .relaxed) {
+                    return .json(status, #"{"error":{"code":"failure","message":"failed"}}"#)
+                }
+                return .json(200, #"{"seen":true}"#)
+            case "/app/v1/instances":
+                return .json(200, #"{"instances":[],"badge":0,"pins":[],"sidebar_pins":[]}"#)
+            default:
+                return .json(404, #"{"error":{"code":"not_found","message":"not found"}}"#)
+            }
+        }
+        let store = InstancesStore(client: server.client, outbox: try Outbox(directory: folder),
+                                   drafts: DraftStore(directory: folder))
+        let id = PageMarks.id(instance: "wisp", page: .document(path: "plan.md"))
+        let retry = [401, 408, 429, 503].contains(status)
+        await store.pageMarks.read(instance: "wisp", path: "plan.md", sha: "v1")?.value
+        #expect(store.pageMarks.isNew(id: id, version: "v1", changed: true) == !retry)
+        #expect(server.requests.filter { $0.path == "/app/v1/docs/wisp/seen" }.count == 1)
+        failed.store(false, ordering: .relaxed)
+        await store.refresh()
+        #expect(server.requests.filter { $0.path == "/app/v1/docs/wisp/seen" }.count == (retry ? 2 : 1))
+        #expect(store.pageMarks.isNew(id: id, version: "v1", changed: true) == !retry)
     }
 
     @Test func tooBigDocumentMarkClearsAndDocumentsStoreTracksTooBigPath() async throws {

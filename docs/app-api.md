@@ -1355,7 +1355,7 @@ Every document, flat; the app groups them into folders, sorts and sizes them (th
 | `too_big` | bool | over `max_bytes` |
 | `changed` | bool | the current version has not been seen by the operator on any device (§10.13) |
 | `open_comments` | int | open comment threads on it ("💬 2") |
-| `in_chat` | bool | a reply of the chat (`cid`, else the current one) created or changed it (the ● mark) |
+| `in_chat` | bool | a reply of the chat (`cid`, else the current one) created or changed the document (the "changed in this chat" mark, separate from the shared "new" dot `changed` in §10.13) |
 | `comments_rev` | str | revision of its comment threads: moves at every post, edit or resolve. `""` when it has none |
 | `favorite` | bool | starred by the operator (§10.5.1), on every device; absent from a server before favorites, which offers no star |
 | `pinned` | bool | pinned to the sidebar (§10.5.2); absent from a server before document pins, which offers no Pin |
@@ -1710,9 +1710,13 @@ requested file was refused. `400 bad_request` means a missing slug or a missing 
 - `POST /app/v1/artifacts/<n>/seen` takes `{slug, version}`.
 - `POST /app/v1/docs/<n>/seen` takes `{path, sha}`, with the path as listed inside notes/docs/.
 
-Both return `200 {"seen": true}` when the version is current, or `200 {"seen": false}` when it is stale.
+Both return `200 {"seen": true}` when the current version is marked, or `200 {"seen": false}` when it is stale
+or the baseline is unavailable.
 Send this when the current page is visible to the operator. Fetching the page or viewing its history does not
-mark it. The first inventory of each instance is the baseline, including an empty inventory. Later instance
+mark it. The POST is idempotent and can be repeated if a page reappears at the same version or a list
+again shows its version as new.
+The first inventory of each instance is the baseline, including an empty inventory. A failed baseline is
+retried on the next request after 60 seconds. An existing valid marks file is read immediately. Later instance
 writes light the new dot on every device. Operator edits and restores count as seen. Deleting a page forgets
 its mark. Invalid fields return `400 bad_request`, missing pages return `404 not_found`, and refused document
 paths return `409 refused`. The legacy `pins` rows keep their four fields.

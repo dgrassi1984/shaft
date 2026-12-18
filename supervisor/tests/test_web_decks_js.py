@@ -124,7 +124,9 @@ function page(path = "/i/example/chat?art=board", drawer = true, accounts = [], 
       assert.equal(options.headers["X-CSRF-Token"], "token");
       seen.push(JSON.parse(options.body));
       if (seen.length <= (overrides.seenFailures || 0)) return Promise.reject(new Error("offline"));
-      return Promise.resolve({ok: true, status: 200, json: async () => ({seen: true})});
+      const status = overrides.seenStatuses?.[seen.length - 1] || 200;
+      if (status !== 200) return Promise.resolve({ok: false, status});
+      return Promise.resolve({ok: true, status: 200, json: async () => ({seen: overrides.seenAnswer ?? true})});
     }
     if (url.startsWith("/i/example/deck/google?") && firstAccountList) {
       firstAccountList = false;
@@ -411,6 +413,69 @@ await turn();
 assert.equal(p.seen.length, 2);
 await p.poll();
 assert.equal(p.seen.length, 2);
+
+// A stale poll can restore the same dot after the POST has settled.
+const query = p.document.querySelectorAll;
+const dot = {dataset: {newKind: "artifacts", newInstance: "example", newId: "board", newVersion: "v1"},
+  remove() { this.removed = true; }};
+const other = {...dot, dataset: {...dot.dataset, newVersion: "v2"}};
+const option = {value: "board", dataset: {artNew: "1", artTitle: "Board", artVersion: "v1"},
+  textContent: "● Board", removeAttribute() {}};
+const picker = {dataset: {artPicker: "example"}, querySelectorAll: () => option.dataset.artNew ? [option] : []};
+const catalog = {dataset: {artInstance: "example", artCatalog: JSON.stringify({board: "v1", other: "v2"})}};
+p.document.querySelectorAll = q => ({
+  "[data-new-instance]": [dot, other].filter(d => !d.removed),
+  "[data-art-picker]": [picker], "[data-art-catalog]": [catalog]
+})[q] || query(q);
+p.swapped();
+p.swapped();
+await turn();
+assert.equal(p.seen.length, 3);
+assert.equal(dot.removed, true);
+assert.equal(other.removed, undefined);
+assert.equal(option.dataset.artNew, undefined);
+assert.equal(option.textContent, "Board");
+assert.deepEqual(JSON.parse(catalog.dataset.artCatalog), {other: "v2"});
+await p.poll();
+assert.equal(p.seen.length, 3);
+
+// Each type of dot is sufficient on its own.
+dot.removed = false;
+await p.poll();
+await turn();
+assert.equal(p.seen.length, 4);
+assert.equal(dot.removed, true);
+option.dataset.artNew = "1";
+await p.poll();
+await turn();
+assert.equal(p.seen.length, 5);
+assert.equal(option.dataset.artNew, undefined);
+catalog.dataset.artCatalog = JSON.stringify({board: "v1"});
+await p.poll();
+await turn();
+assert.equal(p.seen.length, 6);
+assert.equal(catalog.hidden, true);
+
+// Client errors settle the attempt; server errors and missing network answers retry.
+for (const status of [400, 503]) {
+  const q = page(undefined, true, [], false, {seenStatuses: [status]});
+  q.swapped();
+  await turn();
+  assert.equal(q.seen.length, 1);
+  await q.poll();
+  await turn();
+  assert.equal(q.seen.length, status === 400 ? 1 : 2);
+}
+const stale = page(undefined, true, [], false, {seenAnswer: false});
+stale.swapped();
+await turn();
+await stale.poll();
+assert.equal(stale.seen.length, 1);
+const missing = page(undefined, true, [], false, {plain: true});
+delete missing.frame.dataset.artVersion;
+missing.swapped();
+await turn();
+assert.equal(missing.seen.length, 0);
 """)
 
     def test_saves_win_over_a_poll_already_reading_state(self):
