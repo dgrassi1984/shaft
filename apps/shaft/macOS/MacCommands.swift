@@ -3,7 +3,7 @@ import SHAFTKit
 import SwiftUI
 
 /// The menu bar's commands: File → New Message and New Thread (New Chat on a server before threads); a Chat menu with Stop, End,
-/// Queue after reply, Next cycle, Dictate (the composer's 🎙, ⇧⌘D), Talk (voice mode, ⇧⌘T), Documents, Earlier chats, the next and previous chat
+/// Queue after reply, Next cycle, Dictate (the composer's 🎙, ⇧⌘D), Talk (voice mode, ⌥⌘T), Documents, Earlier chats, the next and previous chat
 /// (Option-↓/↑) and Reload. Each acts on the chat on display and is off when it cannot (an earlier chat, nothing to
 /// send, no reply to stop, voice mode off for the instance).
 struct MacCommands: Commands {
@@ -83,9 +83,10 @@ struct MacCommands: Commands {
             Button("Dictate") { screen?.dictateRequest += 1 }
                 .keyboardShortcut("d", modifiers: [.command, .shift])
                 .disabled(!now.canDictate)
-            // The voice panel in the chat window. "Talk" is what the scripted driver's `menu Talk` picks.
+            // The voice panel in the chat window. "Talk" is what the scripted driver's `menu Talk` picks. ⇧⌘T, its key
+            // before tabs, reopens the last tab closed, as in every browser.
             Button("Talk") { screen?.showVoice = true }
-                .keyboardShortcut("t", modifiers: [.command, .shift])
+                .keyboardShortcut("t", modifiers: [.command, .option])
                 .disabled(!now.canTalk)
             Button("Documents") { state.screen?.togglePanel(.documents) }
                 .keyboardShortcut("d", modifiers: [.command, .option])
@@ -126,6 +127,37 @@ struct MacCommands: Commands {
             Button("Reload") { state.reload() }
                 .keyboardShortcut("r")
                 .disabled(!now.paired)
+        }
+        // ⌘W, ⌘1…⌘9 and ⌃Tab are taken before the menus (`MacState.takesTabKey`): ⌘W still closes a window without tabs.
+        CommandMenu("Tab") {
+            Button("New Tab…") { state.tabs.picking = true }
+                .keyboardShortcut("t")
+                .disabled(!now.paired)
+            Button("Reopen Closed Tab") { state.tabs.model.reopen() }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
+                .disabled(!now.canReopenTab)
+            Divider()
+            Button("Close Tab") { if let tab = state.tabs.target { state.tabs.close(tab.id) } }
+                .disabled(!now.tab)
+            Button(now.tabPinned ? "Unpin Tab" : "Pin Tab") {
+                if let tab = state.tabs.target { state.tabs.model.setPinned(tab.id, !tab.pinned) }
+            }
+            .disabled(!now.tab)
+            Button("Move Tab to New Window") { if let tab = state.tabs.target { state.popOut(tab.id) } }
+                .disabled(!now.tab)
+            Button(now.split ? "Close Split View" : "Show Beside Chat") {
+                if state.tabs.splitShown { state.tabs.model.unsplit() }
+                else if let tab = state.tabs.target { state.tabs.model.split(tab.id, side: state.tabs.model.besideSide) }
+            }
+            .keyboardShortcut("\\", modifiers: [.command, .option])
+            .disabled(!now.tab)
+            Divider()
+            Button("Show Next Tab") { state.tabs.model.step(1) }
+                .keyboardShortcut(.tab, modifiers: .control)
+                .disabled(!now.tabs)
+            Button("Show Previous Tab") { state.tabs.model.step(-1) }
+                .keyboardShortcut(.tab, modifiers: [.control, .shift])
+                .disabled(!now.tabs)
         }
         CommandGroup(after: .sidebar) {
             ArtifactZoomButtons(page: artifact.current?.page, factor: artifact.current?.zoom ?? 1)
@@ -170,6 +202,12 @@ final class MacMenu: ObservableObject {
         var canMoveDown = false
         /// The instance's unpinned threads are in hand order: Sort by Last Update goes back.
         var canSortByUpdate = false
+        /// The window has tabs beside the chat's / one the tab commands act on, pinned or not / the split view shows.
+        var tabs = false
+        var tab = false
+        var tabPinned = false
+        var split = false
+        var canReopenTab = false
     }
 
     @Published private(set) var snapshot = Snapshot()
@@ -180,7 +218,7 @@ final class MacMenu: ObservableObject {
         let content = screen?.chat.content
         // The thread commands act on the thread on screen: none while Meetings or a pinned page covers the chat (they
         // moved or pinned the hidden chat's thread).
-        let shown = state.place == .chat ? state.selection : nil
+        let shown = state.sidebarPlace == .chat ? state.selection : nil
         let selectedThread: String?
         if case .thread(let id) = shown?.ref { selectedThread = id } else { selectedThread = nil }
         let list = shown.flatMap { state.store?.threads($0.instance) }
@@ -198,7 +236,10 @@ final class MacMenu: ObservableObject {
                         canPin: !moving && row != nil, threadPinned: row?.isPinned == true,
                         canMoveUp: !moving && row.flatMap { list?.move($0.id, by: -1) } != nil,
                         canMoveDown: !moving && row.flatMap { list?.move($0.id, by: 1) } != nil,
-                        canSortByUpdate: !moving && list?.isHandOrdered == true)
+                        canSortByUpdate: !moving && list?.isHandOrdered == true,
+                        tabs: !state.tabs.model.tabs.isEmpty, tab: state.tabs.target != nil,
+                        tabPinned: state.tabs.target?.pinned == true, split: state.tabs.splitShown,
+                        canReopenTab: state.tabs.model.canReopen)
     }
 
     func publish(_ snapshot: Snapshot) {
@@ -274,15 +315,21 @@ final class ArtifactMenu: ObservableObject {
 private struct MenuArtifact: ViewModifier {
     let shown: ArtifactMenu.Shown
     @State private var window: NSWindow?
+    @Environment(\.pageChrome) private var chrome
 
     func body(content: Content) -> some View {
         content
             .background(WindowReader { found in
                 guard let found, window !== found else { return }
                 window = found
-                ArtifactMenu.shared.show(shown, in: found)
+                if chrome != .hidden { ArtifactMenu.shared.show(shown, in: found) }
             })
-            .onChange(of: shown) { if let window { ArtifactMenu.shared.show(shown, in: window) } }
+            .onChange(of: shown) { if let window, chrome != .hidden { ArtifactMenu.shared.show(shown, in: window) } }
+            .onChange(of: chrome) {
+                guard let window else { return }
+                if chrome == .hidden { ArtifactMenu.shared.leave(shown.deck, window: window) }
+                else { ArtifactMenu.shared.show(shown, in: window) }
+            }
             .onDisappear { if let window { ArtifactMenu.shared.leave(shown.deck, window: window) } }
     }
 }

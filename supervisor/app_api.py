@@ -1233,15 +1233,15 @@ def _docs(req: Request, n: str) -> Response:
         log(f"app api: {n}'s documents: {type(e).__name__}: {e}")
         raise Refusal(500, "internal", f"documents not readable: {e}") from None
     try:
-        counts = doc_comments.open_counts(n)
+        counts, revs = doc_comments.open_counts(n), doc_comments.revisions(n)
     except (Exception, SystemExit) as e:          # comments never take the documents down with them
         log(f"app api: {n}'s comments: {type(e).__name__}: {e}")
-        counts = {}
+        counts, revs = {}, {}
     starred, pinned = set(doc_favorites.favorites(n)), order.pinned_docs(n)
     return _json(200, {"dir": docs.DIR, "max_bytes": docs.MAX_BYTES, "docs": [
         {"path": d["path"], "bytes": d["bytes"], "mtime": stamp(d["mtime"]), "sha": d["sha"],
          "too_big": d["sha"] == "too-big", "open_comments": counts.get(d["path"], 0), "in_chat": d["path"] in marked,
-         "favorite": d["path"] in starred, "pinned": d["path"] in pinned}
+         "comments_rev": revs.get(d["path"], ""), "favorite": d["path"] in starred, "pinned": d["path"] in pinned}
         for d in listing]})
 
 

@@ -1599,7 +1599,8 @@ def seed(base: Path, web, web_chat, messages) -> None:
     # Spaces distinguish the raw sent.file identity from the URL-encoded feed key.
     msg(ts(14), "seed from tundra m.md", "The totals, as a file:", "tundra", "operator", True,
         attachments=[{"name": "totals.csv", "path": "instances/tundra/attachments/totals.csv", "bytes": 51},
-                     {"name": "report.md", "path": "instances/tundra/attachments/report.md", "bytes": len(report)}])
+                     {"name": "report.md", "path": "instances/tundra/attachments/report.md", "bytes": len(report)},
+                     {"name": "ci-run.png", "path": "instances/tundra/attachments/ci-run.png", "bytes": size}])
     # The real feed derives cancellable/cancelled from the inbox file and cancellation ledger.
     msg(ts(12), "seed-from-operator-b.md", "Look at the March reconciliation when you have time.", "operator",
         "tundra", False, via=messages.BACKGROUND, mid="seed-b")

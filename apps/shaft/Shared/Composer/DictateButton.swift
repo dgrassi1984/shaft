@@ -16,6 +16,7 @@ struct DictateButton: View {
     @Environment(InstancesStore.self) private var store: InstancesStore?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
+    @Environment(\.pageChrome) private var pageChrome
     #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
     #endif
@@ -67,12 +68,14 @@ struct DictateButton: View {
         }
         #endif
         .onAppear {
-            dictation.shown()
+            if pageChrome != .hidden { dictation.shown() }
             guard !appeared else { return }
             appeared = true
             if startsAtOnce, dictation.phase == .idle { toggle() }
         }
-        .onDisappear { dictation.gone() }
+        .onDisappear { if pageChrome != .hidden { dictation.gone() } }
+        // The chat behind another tab keeps its place but not its button on screen: the window's capsule stops it then.
+        .onChange(of: pageChrome) { _, chrome in if chrome == .hidden { dictation.gone() } else { dictation.shown() } }
         .alert("Dictation", isPresented: problemShown, presenting: dictation.problem) { problem in
             switch problem.fix {
             case .openSettings:

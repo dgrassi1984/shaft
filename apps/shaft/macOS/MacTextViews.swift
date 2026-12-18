@@ -63,12 +63,14 @@ struct ComposerTextView: NSViewRepresentable {
         scroll.borderType = .noBorder
         scroll.documentView = textView
         context.coordinator.textView = textView
+        textView.behindTab = context.environment.pageChrome == .hidden
         return scroll
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let textView = context.coordinator.textView else { return }
+        textView.behindTab = context.environment.pageChrome == .hidden
         if textView.string != text && !textView.hasMarkedText() {
             textView.string = text
         }
@@ -153,8 +155,14 @@ final class ComposerNSTextView: NSTextView {
     weak var coordinator: ComposerTextView.Coordinator?
     var focusWhenInWindow = false
     var placeholder = ""
+    /// The chat is behind another tab: what is typed there must never land here, whoever offers the keyboard (the window
+    /// gives it to its first text field as it opens).
+    var behindTab = false
     /// The modifiers of the key being handled: Return's command arrives without its event.
     private(set) var keyFlags: NSEvent.ModifierFlags = []
+
+    override var acceptsFirstResponder: Bool { !behindTab && super.acceptsFirstResponder }
+    override func becomeFirstResponder() -> Bool { !behindTab && super.becomeFirstResponder() }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()

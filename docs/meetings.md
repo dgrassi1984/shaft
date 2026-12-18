@@ -79,7 +79,8 @@ centered below the header in chats and Reminders shows **Recording**, a red mark
 **Stop** button. Click the status to open Meetings. The menu bar icon turns into a red dot with the time recorded,
 and the sidebar's Meetings row shows a red mark and its time.
 **Open in New Window** in that row's menu (or **Open Meetings in New Window** in the Meeting menu) puts them in a window
-of their own, beside a chat.
+of their own, beside a chat. **Open in New Tab** in a meeting's own menu gives it a tab of the main window, as a
+notification about it does.
 The same Siri phrases and Shortcuts actions work on Mac. **Record Meeting** defaults to **Online**.
 Choose **In Person** in Shortcuts to record only the microphone.
 

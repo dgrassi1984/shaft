@@ -354,14 +354,20 @@ final class FindMenu {
 private struct FindMenuEntry: ViewModifier {
     let find: PageFind
     @State private var window: NSWindow?
+    @Environment(\.pageChrome) private var chrome
 
     func body(content: Content) -> some View {
         content
             .background(WindowReader { found in
                 guard let found, window !== found else { return }
                 window = found
-                FindMenu.shared.add(find, in: found)
+                if chrome != .hidden { FindMenu.shared.add(find, in: found) }
             })
+            // Behind another tab: ⌘F is for the page on screen.
+            .onChange(of: chrome) {
+                if chrome == .hidden { FindMenu.shared.remove(find) }
+                else if let window { FindMenu.shared.add(find, in: window) }
+            }
             .onDisappear { FindMenu.shared.remove(find) }
     }
 }

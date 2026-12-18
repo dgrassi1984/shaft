@@ -291,6 +291,7 @@ targets:
     sources:
       - path: macOSTests
       - path: macOS/LinkClick.swift
+      - path: macOS/Tabs/TabStripLayout.swift
       - path: macOS/MacTextViews.swift
       - path: Shared/Platform/TextViews.swift
       - path: Shared/Attachments/ItemImport.swift
@@ -303,6 +304,7 @@ targets:
       - path: Shared/Documents/PageFind.swift
       - path: Shared/Contacts/ContactsStore.swift
       - path: Shared/Root/SidebarPlace.swift
+      - path: Shared/Root/PageChrome.swift
       - path: Shared/Cards/CardsShown.swift
       - path: Shared/Settings/LabelChecklist.swift
       - path: Shared/Design/Design.swift

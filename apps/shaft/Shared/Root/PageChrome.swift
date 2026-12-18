@@ -1,0 +1,90 @@
+import SwiftUI
+
+/// Where a page over the detail pane puts its title and actions. On the Mac several pages live in one window (its tabs):
+/// only the one on screen may fill the window's toolbar and the menus, and one beside the chat carries its own bar, as
+/// the toolbar then holds the chat's.
+enum PageChrome {
+    /// The window's (or the navigation bar's) toolbar.
+    case window
+    /// A bar at the top of the page itself: the Mac's split view.
+    case bar
+    /// Kept in memory behind another tab: no toolbar, no menus, no shortcuts.
+    case hidden
+}
+
+/// What a page asks before its tab closes or leaves the window (a deck's last edits saved, suggestions not sent yet).
+@MainActor
+final class PageGuard {
+    var leave: ((@escaping () -> Void) -> Void)?
+    /// The page holds something that goes with it (text being edited, suggestions not sent, a deck): it stays in memory
+    /// whatever else is opened, and quitting asks it first.
+    var holds: () -> Bool = { false }
+
+    func ask(_ action: @escaping () -> Void) {
+        if let leave { leave(action) } else { action() }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var pageChrome: PageChrome = .window
+    @Entry var pageGuard: PageGuard? = nil
+    /// The window's title while a tab shows alone, said by every page kept in it: the system takes the first it finds,
+    /// a hidden one's too.
+    @Entry var windowTitle: String? = nil
+}
+
+#if os(macOS)
+extension View {
+    /// A page's actions where `pageChrome` says.
+    func pageActions<Actions: View>(title: String, @ViewBuilder _ actions: @escaping () -> Actions) -> some View {
+        modifier(PageActions(title: title, actions: actions))
+    }
+}
+
+private struct PageActions<Actions: View>: ViewModifier {
+    let title: String
+    @ViewBuilder let actions: () -> Actions
+    @Environment(\.pageChrome) private var chrome
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if chrome == .bar {
+                    // The tab already says the title: in a narrow pane it gives way, then the actions scroll, rather than
+                    // run over the chat beside them.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: Design.Space.s12) {
+                            Text(title)
+                                .font(.headline)
+                                .foregroundStyle(Color.textPrimary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .frame(minWidth: 80, idealWidth: 80, maxWidth: .infinity, alignment: .leading)
+                                .accessibilityAddTraits(.isHeader)
+                            buttons
+                        }
+                        buttons.frame(maxWidth: .infinity, alignment: .trailing)
+                        ScrollView(.horizontal) { buttons }.scrollIndicators(.never)
+                    }
+                    .padding(.horizontal, Design.Space.s12)
+                    .frame(height: 40)
+                    .background(Color.canvas)
+                    .overlay(alignment: .bottom) { Rectangle().fill(Color.hairline).frame(height: 1) }
+                }
+            }
+            .toolbar {
+                if chrome == .window {
+                    ToolbarItemGroup(placement: .primaryAction) { actions() }
+                }
+            }
+    }
+
+    private var buttons: some View {
+        HStack(spacing: Design.Space.s8) { actions() }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+    }
+}
+#endif
