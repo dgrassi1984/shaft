@@ -296,6 +296,7 @@ targets:
       - path: Shared/Attachments/ItemImport.swift
       - path: Shared/Artifacts/ThreadArtifacts.swift
       - path: Shared/Artifacts/ArtifactWebView.swift
+      - path: Shared/Documents/PageFind.swift
       - path: Shared/Documents/SelectionCommentButton.swift
       - path: Shared/Artifacts/DeckHost.swift
       - path: Shared/Artifacts/ArtifactZoom.swift
@@ -329,6 +330,7 @@ targets:
       - path: Shared/Settings/GoogleFixViews.swift
       - path: Shared/Attachments/AttachmentViews.swift
       - path: macOS/FileDragSource.swift
+      - path: macOS/WindowReader.swift
     dependencies:
       - package: SHAFTKit
     settings:
