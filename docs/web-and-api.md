@@ -596,7 +596,8 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   A click on a link, a card or a comment's chip opens a tab, or goes to the one already open on it; ⌘-click opens it
   behind, ⌥-click in a window of its own. A dot marks a tab whose page or comments changed while another was on screen.
   A thread can have a tab too: ⌘-click it in the sidebar for a tab behind, choose **Open in New Tab** in its menu, or
-  pick it with ⌘T. Going to a thread that has a tab shows that tab, and its dot marks a reply not read. In split view two
+  pick it with ⌘T. **New Thread From Here** opens the new thread in a tab on the Mac.
+  Going to a thread that has a tab shows that tab, and its dot marks a reply not read. In split view two
   chats stand side by side, and the menus, the sidebar and the ⌘ keys follow the one clicked last. An instance's Main
   stays in the first tab, and a thread has no window of its own. A thread ended in its tab closes the tab.
   ⌘T finds a chat, a document, an artifact or a meeting by name; ⌘W closes the tab, a middle

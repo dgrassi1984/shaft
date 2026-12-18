@@ -50,6 +50,7 @@ import WebKit
 ///     artifact <slug>               open that artifact in the side panel, as its card in the feed does
 ///     artifactdelete <slug>         delete that artifact from the open Artifacts panel, as after confirmation
 ///     contextpick <text> | <item>   pick an item of the right-click menu on <text>
+///     fork <text>                  pick New Thread From Here on the message that shows <text>
 ///     retryunsent                   what Retry on the first not-sent message does
 ///     quicklook <path>              open a file as a file chip does (file preview sheet)
 ///     rows                          log the chat list's unread marks and the badge
@@ -820,9 +821,10 @@ enum MacDevDriver {
             guard let delete = state.screen?.devDeleteArtifact else { return log("no Artifacts panel") }
             let deleted = await delete(rest)
             log("artifactdelete \(rest): \(deleted)")
-        case "contextpick":
-            // `<text> | <item>`: pick that item of the right-click menu on <text> in a message.
-            let parts = rest.components(separatedBy: " | ")
+        case "contextpick", "fork":
+            // Fork through the same message menu action as a context pick.
+            let parts = verb == "fork" ? [rest, String(localized: "New Thread From Here")]
+                : rest.components(separatedBy: " | ")
             guard parts.count == 2, let (view, range) = find(parts[0]) else { return log("no message shows \"\(rest)\"") }
             guard let menu = contextMenuOf(view, range),
                   let item = menu.items.first(where: { $0.title == parts[1] }), let action = item.action else {
