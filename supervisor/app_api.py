@@ -2969,7 +2969,7 @@ def _setup_hello(req: Request, n: str) -> Response:
 # -- access (§18.6) ---------------------------------------------------------------------------------------------------
 GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", "all", "writable"},
                 "mail_watch": {"alias", "what"},
-                "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "chat": {"alias", "writable"},
+                "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "chat": {"alias", "writable", "signed"},
                 "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
                 "messenger": {"app", "what", "all"}, "reminders": set(), "event_threads": set(),
                 "event_threads_quiet": set(), "location": set(), "printing": set(), "printer": {"what"}, "remarkable": set(), "browser_tabs": set(), "browser_tabs_alone": set(),
@@ -2989,10 +2989,10 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
     if not isinstance(grant, str) or grant not in GRANT_FIELDS or action not in ("grant", "revoke"):
         raise Refusal(400, "bad_request", f"grant must be one of {', '.join(GRANT_FIELDS)}; action grant or revoke.")
     fields = GRANT_FIELDS[grant]
-    if set(data) - fields - {"grant", "action"} or any(type(data[k]) is not bool for k in ("writable", "all")
+    if set(data) - fields - {"grant", "action"} or any(type(data[k]) is not bool for k in ("writable", "all", "signed")
                                                         if k in data):
         raise Refusal(400, "bad_request", f"{grant} takes {', '.join(sorted(fields)) or 'no other field'} "
-                                          "(writable and all are true or false).")
+                                          "(writable, all and signed are true or false).")
     if grant == "folder":
         if action == "revoke":   # one folder (what: its path or shared/ label), or every one
             return [["share", n, "off", *([_text(data, "what", 4096)] if "what" in data else [])]]
@@ -3083,6 +3083,10 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
     if grant == "meetings":
         return [[verb, action, n, alias]]
     if grant == "chat":   # writable: drafts it sends on the operator's request; revoking that keeps reading
+        if "signed" in data and "writable" in data:
+            raise Refusal(400, "bad_request", "signed and writable cannot be combined.")
+        if data.get("signed"):
+            return [[verb, n, "sign" if action == "grant" else "unsign", alias]]
         return [[verb, n, action + ("-send" if data.get("writable") else ""), alias]]
     if grant == "drive":
         return [[verb, n, action, alias] + (["--all"] if action == "grant" and data.get("all") else [])]

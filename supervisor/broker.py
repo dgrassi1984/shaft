@@ -4905,7 +4905,8 @@ class Broker:
         alias, sid, mid = self._gchat_handle(conversation)
         if mid:
             raise ValueError("conversation is a conversation handle (account/space), not a message's")
-        if not any(g["account"] == alias and g.get("send") for g in self.gchat_grants()):
+        grant = next((g for g in self.gchat_grants() if g["account"] == alias), {})
+        if not grant.get("send"):
             raise gchat.NotVisible(f"Google Chat account {alias!r} is not granted to you for drafts; yours: "
                                    + ", ".join(g["account"] for g in self.gchat_grants() if g.get("send")))
         self._google_account(alias, google.CHAT_SEND)   # before he is shown a card whose Send could not work
@@ -4913,16 +4914,19 @@ class Broker:
         self._draft_route("gchat_draft")
         draft = self._outbox_new("gchat", conversation=f"{alias}/{sid}", label=label, text=text, account=alias,
                                  space=sid)
+        preview = {**draft, "text": outbox.signed_text(self.name, draft["text"])} if grant.get("signed") else draft
         try:
-            card = self._draft_card(draft, outbox.card_text(draft), {"options": [{"label": outbox.SEND},
-                                                                               {"label": outbox.DISCARD}]})
+            card = self._draft_card(draft, outbox.card_text(preview), {"options": [{"label": outbox.SEND},
+                                                                                 {"label": outbox.DISCARD}]})
         except BaseException:
             self._outbox_update(draft["id"], state="failed")
             raise
         self._outbox_update(draft["id"], card=card)
+        signature = (f" With signing on, it goes out opening with {outbox.signed_text(self.name, '').strip()}. "
+                     "Do not write that tag yourself." if grant.get("signed") else "")
         return (f"draft {draft['id']} to {label} is on a card in front of the operator, with Send as me and Don't send. It is "
                 "sent as him only if he presses Send as me, or asks you to send it in a later message: then "
-                f"gchat_send(id='{draft['id']}'). Tell him it is waiting; nothing is sent yet.")
+                f"gchat_send(id='{draft['id']}'). Tell him it is waiting; nothing is sent yet." + signature)
 
     def _gchat_send(self, id: str) -> str:   # noqa: A002
         from . import gchat, google, messages, outbox

@@ -763,6 +763,10 @@ class AccessTest(SetupTest):
                  ({"grant": "drive", "action": "revoke", "alias": "work"}, [["gdrive", "wisp", "revoke", "work"]]),
                  ({"grant": "chat", "action": "grant", "alias": "work"}, [["gchat", "wisp", "grant", "work"]]),
                  ({"grant": "chat", "action": "revoke", "alias": "work"}, [["gchat", "wisp", "revoke", "work"]]),
+                 ({"grant": "chat", "action": "grant", "alias": "work", "signed": True},
+                  [["gchat", "wisp", "sign", "work"]]),
+                 ({"grant": "chat", "action": "revoke", "alias": "work", "signed": True},
+                  [["gchat", "wisp", "unsign", "work"]]),
                  ({"grant": "claude", "action": "grant"}, [["claude-notes", "wisp", "on"]]),
                  ({"grant": "claude", "action": "revoke"}, [["claude-notes", "wisp", "off"]])]
         for body, want in cases:
@@ -924,12 +928,21 @@ class AccessTest(SetupTest):
         err = self.error(self.grant(grant="chat", action="grant", alias="work"), 409, "refused")
         self.assertIn("chat.messages.readonly", err["message"])
 
+    def test_chat_signature_access_rows(self):
+        core.set_gchat_grants("wisp", [{"account": "work", "send": True},
+                                       {"account": "home", "send": True, "signed": True}])
+        self.assertEqual(self.get("/app/v1/access/wisp")["chat"],
+                         [{"account": "work", "send": True, "signed": False},
+                          {"account": "home", "send": True, "signed": True}])
+
     def test_bad_access_bodies(self):
         for body in ({"grant": "everything", "action": "grant"}, {"grant": [], "action": "grant"},
                      {"grant": {}, "action": "grant"}, {"grant": "drive", "action": [], "alias": "work"}, {"grant": "mail", "action": "grant", "alias": "work"},
                      {"grant": "mail", "action": "grant", "alias": "Bad Alias", "what": "x"},
                      {"grant": "folder", "action": "grant"}, {"grant": "drive", "action": "maybe", "alias": "work"},
                      {"grant": "drive", "action": "grant", "alias": "work", "all": "yes"},
+                     {"grant": "chat", "action": "grant", "alias": "work", "signed": "yes"},
+                     {"grant": "chat", "action": "grant", "alias": "work", "signed": True, "writable": False},
                      {"grant": "claude", "action": "grant", "alias": "work"}):
             with self.subTest(body=body):
                 self.error(self.grant(**body), 400, "bad_request")

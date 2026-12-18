@@ -1191,7 +1191,7 @@ def remove_gdrive_copies(name: str, alias: str = "") -> None:
 def gchat_grants(name: str) -> list[dict]:
     from . import google
     raw = _tool_settings(name).get("gchat")
-    return [{"account": g["account"], **({"send": True} if g.get("send") is True else {})} for g in raw
+    return [{"account": g["account"], **{k: True for k in ("send", "signed") if g.get(k) is True}} for g in raw
             if isinstance(g, dict) and isinstance(g.get("account"), str)
             and google.ALIAS_RE.fullmatch(g["account"])] if isinstance(raw, list) else []
 
@@ -1202,7 +1202,7 @@ def set_gchat_grants(name: str, grants: list[dict]) -> list[dict]:
     for g in grants:
         if not google.ALIAS_RE.fullmatch(g["account"]):
             raise ValueError("a Chat grant needs a Google account alias")
-        keep[g["account"]] = {"account": g["account"], **({"send": True} if g.get("send") is True else {})}
+        keep[g["account"]] = {"account": g["account"], **{k: True for k in ("send", "signed") if g.get(k) is True}}
     result = list(keep.values())
     _update_tool_settings(name, gchat=result or None)
     return result

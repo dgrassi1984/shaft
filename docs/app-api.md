@@ -2134,7 +2134,7 @@ verb's **stdin**, never into its arguments, a log line or an answer.
 | POST | `/setup/telegram/pair/<n>` | (empty) | 200, the status with `code` and `minutes` (§18.5) |
 | POST | `/setup/telegram/service` | (empty) | 200, `{"said": <the verb's line>}` (§18.5) |
 | GET | `/access/<n>` | | 200, the access object (§18.6) |
-| POST | `/access/<n>` | `{grant, action, alias?, what?, all?, writable?, unfiled?}` | 200, the fresh access object, with `granted` after a folder grant (§18.6) |
+| POST | `/access/<n>` | `{grant, action, alias?, what?, all?, writable?, signed?, unfiled?}` | 200, the fresh access object, with `granted` after a folder grant (§18.6) |
 | GET | `/google/<alias>/labels` | | 200, `{"alias", "labels": [str]}` (§18.7) |
 | GET | `/google/<alias>/calendars` | | 200, `{"alias", "calendars": [{id, title, primary, access}]}` (§18.7) |
 | POST | `/setup/hello/<n>` | (empty) | 200, `{"said", "chat": {"id", "title"}}` (§18.8) |
@@ -2299,7 +2299,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `mail_watch` | [{`account`, `label`}] | labels chosen for the mail watch (`WATCH_MAIL`): an account listed is watched under these alone, one not listed under every label it reads |
 | `calendar` | [{`account`, `calendar`, `name`, `write`: bool}] | calendars by id, with their title when granted |
 | `drive` | [{`account`, `reach`}] | `reach` `own` or `all` |
-| `chat` | [{`account`, `send`: bool}] | Google Chat accounts; `send`: it may write drafts the operator sends as himself (`gchat_draft`) |
+| `chat` | [{`account`, `send`: bool, `signed`: bool}] | Google Chat accounts; `send`: it may write drafts the operator sends as himself (`gchat_draft`); `signed`: posts open with the instance's signature |
 | `messengers` | [{`app`, `name`, `state`, `problem`: str or null, `all`: bool, `chats`: [{`id`, `name`}]}] | Signal and WhatsApp on the server's Mac. `app`: `signal` or `whatsapp`; `state`: `ready`, `absent` (not set up there), `needs-app`, `needs-disk-access`, `needs-keychain`, `timeout` or `failed`; `problem`: what to do, in words, null when ready; `all`: every conversation is granted; `chats`: the conversations granted one by one, as named then |
 | `meetings` | [{`account`}] (optional) | Accounts whose published meeting transcripts the instance may read. Omitted when there are no filed-account grants. |
 | `meetings_unfiled` | boolean | Whether the instance may read published unfiled meetings. |
@@ -2331,7 +2331,7 @@ object:
 | `mail_watch` | `alias`, `what` (a label it reads; revoke: optional) | `mail <n> watch <alias> <what>` for grant, `mail <n> unwatch <alias> [<what>]` for revoke (without `what`: every label it reads is watched again); `what: "*"` or a grant without `what`: `400 bad_request`; a label it cannot read: `409 refused` |
 | `calendar` | `alias`, `what` (`primary`, a title or an id), `writable` | `calendar <n> grant|revoke <alias> <what>`; a writable grant first resolves `what` to the calendar's id once (`calendar.grant_id`; unresolvable: `409 refused`, nothing granted), then runs `grant` and `grant-write` with that id, so a concurrent grant on the same account never receives this request's write; `writable` revoke: `revoke-write` |
 | `drive` | `alias`, `all` | `gdrive <n> grant <alias> [--all]` / `revoke <alias>` |
-| `chat` | `alias`, `writable` | `gchat <n> grant|revoke <alias>`; `writable: true`: `grant-send|revoke-send` (drafts the operator sends; revoking them keeps reading) |
+| `chat` | `alias`, `writable`, `signed` | `gchat <n> grant|revoke <alias>`; `writable: true`: `grant-send|revoke-send` (drafts the operator sends; revoking them keeps reading); `signed: true`: `sign|unsign` (requires drafts to enable; cannot be combined with `writable`, 400) |
 | `messenger` | `app`, and either `what` (a conversation's id, §18.7) or `all` (`true`) | `messenger <n> grant|revoke <app> <what>|--all`; an archive that cannot be read: `409 refused` with what to do |
 | `meetings` | Either `alias` or `"unfiled": true` | `meetings grant` or `meetings revoke` uses the alias or `--unfiled`. |
 | `claude` | | `claude-notes <n> on`; revoke: `claude-notes <n> off` |

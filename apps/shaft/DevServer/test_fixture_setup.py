@@ -306,7 +306,7 @@ class FixtureSetupTest(unittest.TestCase):
                                                                 "all": True})
                 self.assertEqual(granted["drive"], [{"account": "google", "reach": "all"}])
                 granted = api("/app/v1/access/ledger", "POST", {"grant": "chat", "action": "grant", "alias": "google"})
-                self.assertEqual(granted["chat"], [{"account": "google", "send": False}])   # Chat drafts sent: off
+                self.assertEqual(granted["chat"], [{"account": "google", "send": False, "signed": False}])   # Chat drafts sent, signature: off
                 # The wizard's downgrades and revocations: write off keeps the read; Drive back to its own files.
                 granted = api("/app/v1/access/ledger", "POST", {"grant": "calendar", "action": "revoke",
                                                                 "alias": "google", "what": fixture.ME, "writable": True})

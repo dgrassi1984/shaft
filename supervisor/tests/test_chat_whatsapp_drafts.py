@@ -96,6 +96,10 @@ class OutboxTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(outbox.Refused):
                 outbox.get("wisp", bad)
 
+    def test_signature_preserves_name_and_existing_tag(self):
+        self.assertEqual(outbox.signed_text("wisp-2", "hi"), "[Sent by Wisp-2]\nhi")
+        self.assertEqual(outbox.signed_text("wisp", "[Sent by Wisp]\nhi"), "[Sent by Wisp]\nhi")
+
     def test_whatsapp_link_writes_the_text_and_opens_the_person(self):
         self.assertEqual(outbox.whatsapp_link("393331234567", "Ciao & a domani?"),
                          "https://wa.me/393331234567?text=Ciao%20%26%20a%20domani%3F")
@@ -215,6 +219,57 @@ class DraftBrokerTest(MailCase):
         self.assertIn("already", self.refused(b, 'gchat_send', {'id': did}))
         self.assertEqual(len(self.fake.posted), 1)
 
+    def test_signed_draft_preview_and_send_in_words(self):
+        self.capture_cards()
+        core.set_gchat_grants("wisp", [{"account": "work", "send": True, "signed": True}])
+        b = self.broker()
+        b.talk_id = "api-1"
+        text = "x" * outbox.TEXT_MAX
+        out = self.ok(b, "gchat_draft", {"conversation": "work/room", "text": text})
+        self.assertIn("[Sent by Wisp]", out)
+        self.assertIn("Do not write that tag yourself", out)
+        self.assertIn("> [Sent by Wisp]\n> " + text, self.cards[-1]["text"])
+        [draft] = json.loads((self.sup / "drafts" / "wisp.json").read_text())
+        self.assertEqual(draft["text"], text)
+        b.turn = "next-reply"
+        self.ok(b, "gchat_send", {"id": draft["id"]})
+        self.assertEqual(self.fake.posted[-1][2], {"text": "[Sent by Wisp]\n" + text})
+        self.assertEqual(outbox.get("wisp", draft["id"])["text"], text)
+
+    def test_already_signed_draft_is_sent_once_with_the_tag(self):
+        self.capture_cards()
+        core.set_gchat_grants("wisp", [{"account": "work", "send": True, "signed": True}])
+        b = self.broker()
+        b.talk_id = "api-1"
+        text = "[Sent by Wisp]\nhi"
+        self.ok(b, "gchat_draft", {"conversation": "work/room", "text": text})
+        self.assertEqual(self.cards[-1]["text"].count("[Sent by Wisp]"), 1)
+        [draft] = json.loads((self.sup / "drafts" / "wisp.json").read_text())
+        b.turn = "next-reply"
+        self.ok(b, "gchat_send", {"id": draft["id"]})
+        self.assertEqual(self.fake.posted[-1][2], {"text": text})
+
+    def test_signature_removed_before_send_in_words(self):
+        self.capture_cards()
+        core.set_gchat_grants("wisp", [{"account": "work", "send": True, "signed": True}])
+        b = self.broker()
+        b.talk_id = "api-1"
+        self.ok(b, "gchat_draft", {"conversation": "work/room", "text": "hi"})
+        self.assertIn("> [Sent by Wisp]", self.cards[-1]["text"])
+        [draft] = json.loads((self.sup / "drafts" / "wisp.json").read_text())
+        core.set_gchat_grants("wisp", [{"account": "work", "send": True}])
+        b.turn = "next-reply"
+        self.ok(b, "gchat_send", {"id": draft["id"]})
+        self.assertEqual(self.fake.posted[-1][2], {"text": "hi"})
+
+    def test_instance_cannot_change_signature(self):
+        b = self.broker()
+        before = core.gchat_grants("wisp")
+        self.assertNotIn("gchat_sign", self.names(b))
+        self.refused(b, "gchat_sign", {"alias": "work"})
+        self.ok(b, "set_config", {"key": "GCHAT_SIGNED", "value": "true"})
+        self.assertEqual(core.gchat_grants("wisp"), before)
+
     def test_send_404_reaches_the_instance_20261217(self):
         b = self.broker()
         b.talk_id = "api-1"
@@ -327,6 +382,13 @@ class DraftCardAnswerTest(AppTest):
         d = outbox.get("wisp", self.draft["id"])
         self.assertEqual((d["state"], d["how"], d["message"]), ("sent", "card", "spaces/room/messages/m9"))
         self.assertIn("(Sent to Project room in Google Chat", self.delivered())
+
+    def test_signing_enabled_after_card_was_written(self):
+        core.set_gchat_grants("wisp", [{"account": "work", "send": True, "signed": True}])
+        with mock.patch.object(self.gchat, "send", return_value={"name": "spaces/room/messages/m9"}) as send:
+            self.assertEqual(self.press([0]).status, 200)
+        self.assertEqual(send.call_args.args[1:], ("room", "[Sent by Wisp]\nA domani"))
+        self.assertEqual(outbox.get("wisp", self.draft["id"])["text"], "A domani")
 
     def test_dont_send_discards(self):
         with mock.patch.object(self.gchat, "send") as send:

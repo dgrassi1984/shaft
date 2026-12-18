@@ -793,6 +793,8 @@ def setup(base: Path, port: int):
             return True, f"{args[1]} may read: no mail"
         if verb == "mail" and len(args) >= 4 and args[2] in ("watch", "unwatch"):
             return mail_watch_choice(args)
+        if verb == "gchat" and len(args) == 4 and args[2] in ("sign", "unsign"):
+            return google_grant(args)
         if verb in ("mail", "calendar", "gdrive", "gchat") and len(args) >= 4 and args[2].startswith(("grant", "revoke")):
             return google_grant(args)
         if args[:2] == ["telegram", "token"] and len(args) == 3:
@@ -861,6 +863,14 @@ def setup(base: Path, port: int):
         what = args[4] if len(args) > 4 else ""
         if name not in names():
             return False, f"no instance named {name!r}"
+        if verb == "gchat" and op in ("sign", "unsign"):
+            grants = core.gchat_grants(name)
+            prior = next((g for g in grants if g["account"] == alias), {})
+            if not prior.get("send" if op == "sign" else "signed"):
+                return False, f"{name} cannot {op} Chat messages on {alias}"
+            core.set_gchat_grants(name, [g for g in grants if g["account"] != alias]
+                                  + [{**prior, "signed": op == "sign"}])
+            return True, f"{name}: Chat {op} {alias}"
         if not google_mod.account(alias):
             return False, f"no Google account {alias!r} (logged in: {', '.join(google_mod.accounts()) or 'none'})"
         if op.startswith("revoke"):                     # never contacts Google: the stored grant only
@@ -892,7 +902,7 @@ def setup(base: Path, port: int):
             return True, f"{name}: Drive {alias}"
         prior = next((g for g in core.gchat_grants(name) if g["account"] == alias), {})
         core.set_gchat_grants(name, [g for g in core.gchat_grants(name) if g["account"] != alias]
-                              + [{"account": alias, **({"send": True} if op == "grant-send" or prior.get("send") else {})}])
+                              + [{**prior, "account": alias, "send": op == "grant-send" or bool(prior.get("send"))}])
         return True, f"{name}: Chat {op} {alias}"
 
     def mail_watch_choice(args):
@@ -936,8 +946,12 @@ def setup(base: Path, port: int):
         elif verb == "gdrive":
             core.set_gdrive_grants(name, [g for g in core.gdrive_grants(name) if g["account"] != alias])
         elif op == "revoke-send":                       # back to reading only
-            core.set_gchat_grants(name, [g for g in core.gchat_grants(name) if g["account"] != alias]
-                                  + [{"account": alias}])
+            grants = core.gchat_grants(name)
+            prior = next((g for g in grants if g["account"] == alias), {})
+            if not prior.get("send"):
+                return False, f"{name} has no Chat send grant {alias}"
+            core.set_gchat_grants(name, [g for g in grants if g["account"] != alias]
+                                  + [{**prior, "send": False}])
         else:
             core.set_gchat_grants(name, [g for g in core.gchat_grants(name) if g["account"] != alias])
         return True, f"{name}: {verb} {op} {alias} {what}".strip()
@@ -1775,12 +1789,15 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
     elif what in ("chatdraft", "whatsappdraft"):        # a draft the instance wrote, as its broker shows it (outbox.py)
         from supervisor import core as core_mod, outbox, questions
         if what == "chatdraft":
-            core_mod.set_gchat_grants(name, [g for g in core_mod.gchat_grants(name) if g["account"] != "google"]
-                                      + [{"account": "google", "send": True}])
+            grants = core_mod.gchat_grants(name)
+            prior = next((g for g in grants if g["account"] == "google"), {})
+            core_mod.set_gchat_grants(name, [g for g in grants if g["account"] != "google"]
+                                      + [{**prior, "account": "google", "send": True}])
             draft = outbox.new(name, "gchat", conversation="google/AAAAroom", label="Project room",
                                text=text or "Ciao a tutti, confermo la riunione di domani alle 10.",
                                account="google", space="AAAAroom")
-            body, choices = outbox.card_text(draft), questions.validate_choices(
+            preview = {**draft, "text": outbox.signed_text(name, draft["text"])} if prior.get("signed") else draft
+            body, choices = outbox.card_text(preview), questions.validate_choices(
                 {"options": [{"label": outbox.SEND}, {"label": outbox.DISCARD}]})
         else:
             draft = outbox.new(name, "whatsapp", conversation="whatsapp/0123456789abcdef", label="Anna",

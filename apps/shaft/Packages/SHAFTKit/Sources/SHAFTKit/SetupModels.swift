@@ -260,6 +260,8 @@ public struct AccessResponse: Codable, Sendable, Equatable {
         public var account: String
         /// Drafts it may write for the operator to send as himself, sent only on his request; nil on older servers.
         public var send: Bool?
+        /// Sign its Chat messages; nil on older servers.
+        public var signed: Bool? = nil
 
         public init(account: String, send: Bool? = nil) {
             self.account = account
@@ -337,6 +339,7 @@ public struct AccessGrant: Codable, Sendable, Equatable {
     public var what: String?
     public var all: Bool?
     public var writable: Bool?
+    public var signed: Bool? = nil
     public private(set) var app: String?
     public private(set) var unfiled: Bool?
 
@@ -415,6 +418,13 @@ public struct AccessGrant: Codable, Sendable, Equatable {
     /// reading.
     public static func chat(alias: String, action: String = "grant", writable: Bool = false) -> AccessGrant {
         AccessGrant(grant: "chat", action: action, alias: alias, writable: writable ? true : nil)
+    }
+
+    /// `gchat <n> sign|unsign <alias>`.
+    public static func chatSigned(alias: String, action: String = "grant") -> AccessGrant {
+        var request = AccessGrant(grant: "chat", action: action, alias: alias)
+        request.signed = true
+        return request
     }
 
     /// `shortcuts <n> grant|revoke <id>`: the instance may run that one shortcut on the server Mac.
