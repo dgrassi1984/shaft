@@ -3,9 +3,11 @@ events on voice requests only, and a judge reading a spoken turn is told it is t
 from __future__ import annotations
 
 import json
+import tempfile
 import unittest
 import urllib.request
 from datetime import datetime, timedelta
+from pathlib import Path
 from unittest import mock
 
 from supervisor import api, judge, metrics
@@ -224,14 +226,20 @@ class SpokenTurnJudgeTest(unittest.TestCase):
         turns = [{"kind": "talk", "role": "user", "ts": (at - timedelta(hours=1)).isoformat(), "content": "fix the music",
                   "voice": True},
                  {"kind": "talk", "role": "user", "ts": (at - timedelta(minutes=30)).isoformat(), "content": "typed"}]
-        with mock.patch.object(metrics, "_episodes", return_value=turns), \
-                mock.patch.object(metrics, "list_beneath", return_value=[]), \
-                mock.patch.object(metrics, "_instance_text", return_value=""):
-            text = metrics._provenance_evidence("wisp", {"ts": at.isoformat()})
-        lines = [l for l in text.splitlines() if l.startswith("- ")]
-        self.assertEqual(len(lines), 2)
-        self.assertIn(f"operator ({judge.SPOKEN}): fix the music", lines[0])
-        self.assertIn("operator: typed", lines[1])
+        base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        days = base / "instances/wisp/memory/episodes"
+        days.mkdir(parents=True)
+        (days / "2026-11-09.jsonl").write_text("".join(json.dumps(t) + "\n" for t in turns))
+        with mock.patch.object(metrics, "INSTANCES", base / "instances"), mock.patch.object(metrics, "SUP_DIR", base / "sup"):
+            for read in ("the day itself", "its index"):     # the index must keep that the turn was spoken
+                with self.subTest(read=read), mock.patch.object(metrics, "_parse_episode_file",
+                                                                wraps=metrics._parse_episode_file) as parse:
+                    text = metrics._provenance_evidence("wisp", {"ts": at.isoformat()})
+                    self.assertEqual(parse.call_count, read == "the day itself")
+                    lines = [l for l in text.splitlines() if l.startswith("- ")]
+                    self.assertEqual(len(lines), 2)
+                    self.assertIn(f"operator ({judge.SPOKEN}): fix the music", lines[0])
+                    self.assertIn("operator: typed", lines[1])
         self.assertIn("recognition errors", judge.SPOKEN)
 
 

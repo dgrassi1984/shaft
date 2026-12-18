@@ -566,19 +566,22 @@ _REBUILD = threading.local()   # Parsed logs are dropped at scope exit. In the w
 
 
 @contextmanager
-def shared_episodes():
-    """Share parsed episode files for one operation, reusing any enclosing scope."""
+def shared_episodes(full: bool = False):
+    """Share parsed episode files for one operation, reusing any enclosing scope. `full`: it reads the whole records
+    anyway, so a day parsed to build its index is kept for that too; otherwise only the small rows are."""
     if getattr(_REBUILD, "episodes", None) is not None:
         yield
         return
     _REBUILD.episodes = {}
     _REBUILD.index = {}
+    _REBUILD.full = full
     _REBUILD.changed = set()
     try:
         yield
     finally:
         del _REBUILD.episodes
         del _REBUILD.index
+        del _REBUILD.full
         del _REBUILD.changed
 
 
@@ -743,7 +746,7 @@ def _read_index_rows(root: Path, stamp: tuple, path: Path) -> list[dict]:
     if _frozen(root) and not (hit is not None and hit[0] == stamp):
         if not _frozen_stamp_matches(stamp, before):
             raise OSError(f"episode changed before reading {stamp[0]}")
-    rows = [_index_row(r) for r in _parse_episode_file(root, stamp, retain=False)]
+    rows = [_index_row(r) for r in _parse_episode_file(root, stamp, retain=getattr(_REBUILD, "full", False))]
     if stored is not None:
         if rows != stored:
             raise OSError(f"episode prefix changed in {stamp[0]}")
@@ -2459,7 +2462,7 @@ def _base_rate_lines(rows: list[dict]) -> list[str]:
 
 def stats_text(name: str) -> str:
     """Build self/stats.md with one shared parse of the episode logs."""
-    with shared_episodes():
+    with shared_episodes(full=True):
         return _stats_text(name)
 
 
@@ -2727,7 +2730,7 @@ def _write_calibration(name: str) -> bool:
 def _rebuild_stats(name: str) -> str:
     """The digest of the report written, or "" when a part of the rebuild failed."""
     from . import learning_progress, surprise
-    with shared_episodes():
+    with shared_episodes(full=True):
         snapshot = surprise._Snapshot(name)
         text = _stats_text(name, snapshot)
         stats_ok = _write_feedback(name, STATS_FILE, text)
