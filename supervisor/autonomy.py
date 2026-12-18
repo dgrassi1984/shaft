@@ -523,13 +523,16 @@ def commitment_wakes(now: datetime, st: dict, names: list[str], children: dict, 
 
 def update_jobs(children: dict, names: list[str], awake_of) -> list[str]:
     """Instances whose queued `shaft update` to start now: queued, not updating or waking already, and idle."""
+    from . import gate_held
     return [n for n in names if update_queued(n) and f"update {n}" not in children
-            and f"wake {n}" not in children and not awake_of(n)]
+            and f"gate regate {n}" not in children and f"wake {n}" not in children and not awake_of(n)
+            and not (update_retry.waiting_held(n) and gate_held.only_held_dirty(n, INSTANCES / n))]
 
 
 def updating(name: str, children: dict) -> bool:
-    """A queued or running update holds the instance's wakes back: its next cycle runs the new code."""
-    return f"update {name}" in children or update_queued(name) is not None
+    """A running re-gate or update, or an update ready to run, holds the instance's wakes back."""
+    return (f"update {name}" in children or f"gate regate {name}" in children
+            or (update_queued(name) is not None and not update_retry.waiting_held(name)))
 
 
 def update_ended(name: str, returncode: int, request: str | None = None) -> None:
@@ -540,6 +543,7 @@ def update_ended(name: str, returncode: int, request: str | None = None) -> None
     queued = update_queued(name)
     if returncode != 0 and queued is not None and request in (None, queued):
         set_update_queued(name, False)
+        update_retry.forget_held(name)
         log(f"scheduler: {name}'s queued update failed before it could run (exit {returncode}); dropped — "
             f"run `shaft update {name}` to see why")
 
@@ -602,6 +606,10 @@ def serve(poll_s: int = 30) -> int:
                     record("sleep")
                 if job.startswith("update "):
                     update_ended(job.removeprefix("update "), proc.returncode, requests.pop(job, None))
+                if job.startswith("gate regate ") and proc.returncode == 3:   # busy or paused before taking the lock
+                    name = job.removeprefix("gate regate ")
+                    warm.regated_pass.pop(name, None)
+                    warm.regated_at.pop(name, None)
                 del children[job]
         drain, what = drain_tick(children, drain)
         if what == "drained":
@@ -611,9 +619,11 @@ def serve(poll_s: int = 30) -> int:
             calendar_proposals.expire()   # not a child: the supervisor's own, as while paused
             time.sleep(poll_s)
             continue
-        # Before the pause check, as `shaft update` itself runs while paused.
+        # A re-gate takes precedence over queued updates and wakes; updates themselves also run while paused.
         for name in update_retry.requeue(instance_names()):
             log(f"scheduler: {name}'s update queued again: its checks ran out of time before")
+        if not (SUP_DIR / "paused").exists():
+            regate_recorded(children, warm, _start)
         for name in update_jobs(children, instance_names(), _awake):
             requests[f"update {name}"] = update_queued(name) or ""
             children[f"update {name}"] = (_start(["update", name]), time.monotonic())
@@ -668,7 +678,6 @@ def serve(poll_s: int = 30) -> int:
                 watch.tick(children, now, names)
             except Exception as e:
                 log(f"scheduler: the mail and calendar watch did not start — {type(e).__name__}: {e}")
-            regate_recorded(children, warm, _start)
             gate_warm(children, warm, _start)   # the shared supervisor tests of a new commit, before a gate needs them
             if "trials" not in children:   # trials of proposed changes; on the local model only in its idle time
                 from . import trial
@@ -996,7 +1005,8 @@ def battery_jobs(children: dict, now: datetime, sleeping_due: bool, names: list[
 def _batteries(children: dict, now: datetime, sleeping_due: bool) -> None:
     from . import battery
     names = [n for n in instance_names() if not paused(n)]
-    stop, start = battery_jobs(children, now, sleeping_due, names, battery.due, _awake)
+    stop, start = battery_jobs(children, now, sleeping_due, names, battery.due,
+                               lambda n: "re-gating" if f"gate regate {n}" in children else _awake(n))
     for job in stop:
         proc, _ = children[job]
         if proc.poll() is None and not getattr(proc, "stopping", False):
@@ -1026,7 +1036,8 @@ def night_replay_jobs(children: dict, now: datetime, sleeping_due: bool, names: 
 def _night_replays(children: dict, now: datetime, sleeping_due: bool) -> None:
     from . import battery, nightreplay
     names = [n for n in instance_names() if not paused(n)]
-    stop, start = night_replay_jobs(children, now, sleeping_due, names, nightreplay.due, battery.due, _awake)
+    stop, start = night_replay_jobs(children, now, sleeping_due, names, nightreplay.due, battery.due,
+                                    lambda n: "re-gating" if f"gate regate {n}" in children else _awake(n))
     for job in stop:
         proc, _ = children[job]
         if proc.poll() is None and not getattr(proc, "stopping", False):
@@ -1052,8 +1063,8 @@ class WarmState:
     unreadable: bool = False
     timed_out: bool = False
     ended: float = float("-inf")
-    regated_pass: str | None = None
-    regated_at: float = float("-inf")
+    regated_pass: dict[str, str] = field(default_factory=dict)
+    regated_at: dict[str, float] = field(default_factory=dict)
     failures: int = 0
     retry_failed: bool = False
 
@@ -1122,39 +1133,36 @@ def warm_ended(st: WarmState, returncode: int, seconds: float = 0.0) -> None:
 
 
 def regate_recorded(children: dict, st: WarmState, start) -> None:
-    """A gate's shared pass also releases held work, once per pass newer than the last re-gate attempt."""
-    if "gate regate" in children:
-        return
+    """A shared pass releases each idle instance's held work, once per pass or an hour after its last attempt."""
     try:
         if (req := restart_request()) and req["pid"] == os.getpid():
             return
         from . import gate_held
-        if not gate_held.waiting():
+        names = [n for n in gate_held.waiting() if not paused(n) and not _awake(n)
+                 and all(f"{job} {n}" not in children for job in ("wake", "update", "gate regate",
+                                                                  "battery", "night-replay"))]
+        if not names:
             return
         tree = PROJECT / gate.TREES / gate.commits_id() / PROJECT.name
         env = {k: v for k, v in os.environ.items() if k != "SHAFT_UNDER_TEST"}
         rec = gate.recorded_pass(tree, gate.shared_key(tree, env))
-        # Hourly too: a re-gate that found the instance busy has nothing newer to wait for.
-        if rec and (rec["passed_at"] != st.regated_pass
-                    or time.monotonic() - st.regated_at >= WARM_RETRY_S):
-            regate_after_warm(children, start)
-            if "gate regate" in children:
-                st.regated_pass, st.regated_at = rec["passed_at"], time.monotonic()
+        for name in names:
+            if rec and (rec["passed_at"] != st.regated_pass.get(name)
+                        or time.monotonic() - st.regated_at.get(name, float("-inf")) >= WARM_RETRY_S):
+                regate_after_warm(children, start, name)
+                if f"gate regate {name}" in children:
+                    st.regated_pass[name], st.regated_at[name] = rec["passed_at"], time.monotonic()
     except Exception as e:
         with contextlib.suppress(Exception):
             log(f"scheduler: the gate's recorded pass could not be read: {type(e).__name__}: {e}")
 
 
-def regate_after_warm(children: dict, start) -> None:
-    """A warm-up found the gate's baseline green: start `shaft gate regate` (runner.regate_held) when an instance has a
-    code change held while it was red. One at a time; nothing here raises into
-    the scheduler's loop."""
-    if "gate regate" in children:
+def regate_after_warm(children: dict, start, name: str) -> None:
+    """Start the re-gate of an idle instance; reserve its next wake before the child takes its run lock."""
+    if f"gate regate {name}" in children:
         return
     try:
-        from . import gate_held
-        if gate_held.waiting():
-            children["gate regate"] = (start(["gate", "regate"]), time.monotonic())
+        children[f"gate regate {name}"] = (start(["gate", "regate", "--instance", name]), time.monotonic())
     except Exception as e:
         try:
             log(f"scheduler: the held code changes' re-gate could not start: {type(e).__name__}: {e}")

@@ -96,7 +96,7 @@ class WakeReviewFollowupsTest(unittest.TestCase):
         rec = {'passed_at': '2026-11-06T12:00:00'}
         child = object()
         with mock.patch.object(autonomy, 'restart_request', return_value=None), \
-                mock.patch.object(gate_held, 'waiting', return_value=True), \
+                mock.patch.object(gate_held, 'waiting', return_value=['example']), \
                 mock.patch.object(autonomy.gate, 'commits_id', return_value='pair'), \
                 mock.patch.object(autonomy.gate, 'shared_key', return_value='key'), \
                 mock.patch.object(autonomy.gate, 'recorded_pass', return_value=rec), \
@@ -104,21 +104,21 @@ class WakeReviewFollowupsTest(unittest.TestCase):
                 mock.patch.object(autonomy.time, 'time', side_effect=AssertionError('wall clock')), \
                 mock.patch.object(autonomy, 'log'):
             autonomy.regate_recorded(children, st, mock.Mock(side_effect=OSError('fork failed')))
-            self.assertEqual((st.regated_pass, st.regated_at), (None, float('-inf')))
+            self.assertEqual((st.regated_pass, st.regated_at), ({}, {}))
             autonomy.regate_recorded(children, st, lambda args: child)
-            self.assertEqual((st.regated_pass, st.regated_at, children['gate regate'][0]), (rec['passed_at'], 10, child))
+            self.assertEqual((st.regated_pass, st.regated_at, children['gate regate example'][0]), ({'example': rec['passed_at']}, {'example': 10}, child))
             children.clear()
             clock.return_value = 10.5
             rec['passed_at'] = '2026-11-06T12:00:01'
             autonomy.regate_recorded(children, st, lambda args: child)
-            self.assertEqual((st.regated_pass, st.regated_at), ('2026-11-06T12:00:01', 10.5))
+            self.assertEqual((st.regated_pass, st.regated_at), ({'example': '2026-11-06T12:00:01'}, {'example': 10.5}))
             children.clear()
             clock.return_value = 11
             autonomy.regate_recorded(children, st, lambda args: child)
             self.assertEqual(children, {})
             clock.return_value = 10.5 + autonomy.WARM_RETRY_S
             autonomy.regate_recorded(children, st, lambda args: child)
-            self.assertEqual(children['gate regate'][0], child)
+            self.assertEqual(children['gate regate example'][0], child)
 
 
 class CitedGradeReviewFollowupsTest(unittest.TestCase):

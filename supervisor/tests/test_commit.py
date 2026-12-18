@@ -493,6 +493,100 @@ class QueuedUpdateTest(UpdateCase):
         self.assertEqual(code, 1, out)
         self.assertIsNone(core.update_queued("x"))
 
+    def hold_code(self):
+        from unittest import mock
+        self.scheduler = self.enterContext(mock.patch.object(self.cli.autonomy, "scheduler_installed", return_value=True))
+        from supervisor import gate_held
+        path = "shaft/held file.py"
+        (self.root / path).write_text("v = 1\n")
+        git(self.root, "add", path)
+        git(self.root, "commit", "-q", "-m", "add file")
+        head = git(self.root, "rev-parse", "HEAD").strip()
+        (self.root / path).write_text("v = 2\n")
+        gate_held.save("x", head, {path: b"v = 1\n"}, {path: b"v = 2\n"}, [path], "timeout", [], on_code=True)
+        self.template_change("template: next")
+        return path
+
+    def test_held_code_defers_the_update_until_regated_and_leaves_wakes_running(self):
+        import contextlib
+        import io
+        from unittest import mock
+        from supervisor import autonomy, core, gate, gate_held, runner
+        path = self.hold_code()
+        with mock.patch.object(self.cli, "log") as log, \
+                mock.patch.object(autonomy, "INSTANCES", self.project / "instances"):
+            code, out = self.update()
+            self.assertEqual(code, 0, out)
+            self.assertIn("update queued — waiting for held code", out)
+            queued = core.update_queued("x")
+            self.assertIsNotNone(queued)
+            self.assertFalse(autonomy.updating("x", {}))
+            self.assertEqual(autonomy.update_jobs({}, ["x"], lambda n: ""), [])
+            with mock.patch.object(gate, "recorded_pass", return_value=None), \
+                    mock.patch.object(gate, "commits_id", return_value="current"), \
+                    mock.patch.object(gate, "shared_key", return_value={}), \
+                    mock.patch.object(autonomy, "_awake", return_value=""):
+                start = mock.Mock()
+                autonomy.regate_recorded({}, autonomy.WarmState(), start)
+                start.assert_not_called()
+            with contextlib.redirect_stdout(io.StringIO()) as status:
+                self.cli.cmd_status(["x"])
+            self.assertIn("update queued since", status.getvalue())
+            self.assertEqual(self.update()[0], 0)
+            self.assertEqual(core.update_queued("x"), queued)
+            log.assert_called_once()
+            with mock.patch.object(runner, "SUP_DIR", self.project / ".supervisor"), \
+                    mock.patch("supervisor.metrics.start_probation"):
+                runner.regate_held("x")
+            self.assertEqual(gate_held.pending("x"), [])
+            self.assertEqual((self.root / path).read_text(), "v = 2\n")
+            self.assertEqual(autonomy.update_jobs({}, ["x"], lambda n: ""), ["x"])
+            self.assertTrue(autonomy.updating("x", {}))
+            code, out = self.update()
+            self.assertEqual(code, 0, out)
+            self.assertIn("updated from template", out)
+            self.assertIsNone(core.update_queued("x"))
+
+    def test_held_code_with_another_dirty_file_is_refused(self):
+        from unittest import mock
+        from supervisor import autonomy, core
+        self.hold_code()
+        self.assertEqual(self.update()[0], 0)
+        (self.root / "shaft" / "agent.py").write_text("v = 3\n")
+        with mock.patch.object(autonomy, "INSTANCES", self.project / "instances"):
+            self.assertEqual(autonomy.update_jobs({}, ["x"], lambda n: ""), ["x"])
+        code, out = self.update()
+        self.assertEqual(code, 1, out)
+        self.assertIn("uncommitted changes in its worktree, not updated", out)
+        self.assertIn("shaft/agent.py", out)
+        self.assertIsNone(core.update_queued("x"))
+
+    def test_held_code_without_a_scheduler_is_refused(self):
+        """Nothing would ever run the queued update."""
+        from supervisor import core
+        self.hold_code()
+        self.scheduler.return_value = False
+        code, out = self.update()
+        self.assertEqual(code, 1, out)
+        self.assertIn("uncommitted changes in its worktree, not updated", out)
+        self.assertIsNone(core.update_queued("x"))
+
+    def test_update_runs_after_held_code_is_reverted(self):
+        from unittest import mock
+        from supervisor import autonomy, core, gate, gate_held, runner
+        path = self.hold_code()
+        self.assertEqual(self.update()[0], 0)
+        with mock.patch.object(runner, "SUP_DIR", self.project / ".supervisor"), \
+                mock.patch.object(gate, "run_tests", return_value=(False, gate.Output("failed", "candidate"))):
+            runner.regate_held("x")
+        self.assertEqual(gate_held.pending("x"), [])
+        self.assertEqual((self.root / path).read_text(), "v = 1\n")
+        self.assertEqual(autonomy.update_jobs({}, ["x"], lambda n: ""), ["x"])
+        code, out = self.update()
+        self.assertEqual(code, 0, out)
+        self.assertIn("updated from template", out)
+        self.assertIsNone(core.update_queued("x"))
+
 
 class LateUpdateTest(UpdateCase):
     """2026-12-11: under a heavy load an instance's own tests passed 300 s (they took 100 s that night), twice. Each time

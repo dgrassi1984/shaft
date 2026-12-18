@@ -37,9 +37,10 @@ instances' genes with judge selection and starts a fresh mind.
 `shaft update` merges template fixes into instances and runs the gate. A failure rolls the merge back, unless the
 instance's own tests are the only failing check and fail the same way on its code before the merge. Busy instances are queued only when the
 scheduler is installed. Otherwise it refuses the busy update with exit status 3. The scheduler applies queued
-updates when the instance is idle, before its next wake. When no check failed but one ran out of time, the merge is
-rolled back and the scheduler tries it again an hour later, three times in all, with more time at each try; `shaft
-status` says when. Without the scheduler it counts as a failure.
+updates when the instance is idle, before its next wake. An update blocked only by code held on the worktree
+stays queued until those changes settle, and wakes continue while it waits. When no check failed but one ran out
+of time, the merge is rolled back and the scheduler tries it again an hour later, three times in all, with more
+time at each try; `shaft status` says when. Without the scheduler it counts as a failure.
 
 The examples use `shaft` after installing the symlink. From the repository root, `bin/shaft` works without it.
 Commands with an omitted single instance name often default to `shaft`, which is not created automatically.
@@ -435,7 +436,8 @@ window is still open.
 
 `shaft gate warm` runs the shared supervisor tests unless a pass for the current commit is recorded and under
 12 hours old. The scheduler runs it after merges. `regate` retries code changes held while the baseline was
-red; busy or paused instances wait. `budget` runs both test parts on committed supervisor and template code.
+red; busy or paused instances wait. Given a recorded shared pass, the scheduler starts each re-gate when its
+instance is idle, before its next wake. `budget` runs both test parts on committed supervisor and template code.
 It prints the shared part's derived limit and the runs it came from. It fails on a failing part, an instance part
 exceeding half the gate timeout, a shared part exceeding its derived limit, a test over 10 seconds, or a duplicate
 test. It excludes uncommitted changes.
