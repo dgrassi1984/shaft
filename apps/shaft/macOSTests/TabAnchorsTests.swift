@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import Testing
 
-/// The tab under the mouse, in a window off screen and never shown.
+/// The tab under the mouse, in a window off screen and never shown: the strip along its top, the page under it.
 @MainActor
 struct TabAnchorsTests {
     @Observable final class Row {
@@ -13,6 +13,7 @@ struct TabAnchorsTests {
     private struct Strip: View {
         let row: Row
         let anchors: TabAnchors
+        let room: CGFloat
         var body: some View {
             ScrollView(.horizontal) {
                 HStack(spacing: 0) {
@@ -22,6 +23,8 @@ struct TabAnchorsTests {
                 }
             }
             .id(row.build)
+            .frame(width: room, height: 36)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
     }
 
@@ -32,11 +35,11 @@ struct TabAnchorsTests {
         }
     }
 
-    private func window(_ row: Row, _ anchors: TabAnchors, width: CGFloat = 800) async -> NSWindow {
-        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: width, height: 36),
+    private func window(_ row: Row, _ anchors: TabAnchors, room: CGFloat = 800) async -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 800, height: 100),
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: Strip(row: row, anchors: anchors))
+        window.contentView = NSHostingView(rootView: Strip(row: row, anchors: anchors, room: room))
         await settle(window)
         return window
     }
@@ -46,12 +49,12 @@ struct TabAnchorsTests {
     @Test func aTabIsFoundAfterTheStripIsBuiltAgain() async {
         let (row, anchors) = (Row(), TabAnchors())
         let window = await window(row, anchors)
-        #expect(anchors.tab(at: NSPoint(x: 150, y: 18), in: window) == "b")
+        #expect(anchors.tab(at: NSPoint(x: 150, y: 82), in: window) == "b")
         row.build += 1
         await settle(window)
-        #expect(anchors.tab(at: NSPoint(x: 150, y: 18), in: window) == "b")
-        #expect(anchors.middle(of: "c", in: window) == NSPoint(x: 250, y: 18))
-        #expect(anchors.tab(at: NSPoint(x: 550, y: 18), in: window) == nil)
+        #expect(anchors.tab(at: NSPoint(x: 150, y: 82), in: window) == "b")
+        #expect(anchors.middle(of: "c", in: window) == NSPoint(x: 250, y: 82))
+        #expect(anchors.tab(at: NSPoint(x: 550, y: 82), in: window) == nil)
     }
 
     /// Each tab answers for its own place only: one's visible part reached over its neighbours, and the wheel on a tab
@@ -61,7 +64,8 @@ struct TabAnchorsTests {
         let window = await window(row, anchors)
         for (index, tab) in row.tabs.enumerated() {
             for x in [1, 50, 99] {
-                #expect(anchors.tab(at: NSPoint(x: index * 100 + x, y: 18), in: window) == tab)
+                #expect(anchors.tab(at: NSPoint(x: index * 100 + x, y: 82), in: window) == tab)
+                #expect(anchors.tab(at: NSPoint(x: index * 100 + x, y: 18), in: window) == nil)      // the page under it
             }
         }
     }
@@ -71,18 +75,18 @@ struct TabAnchorsTests {
         let window = await window(row, anchors)
         row.tabs = ["c", "a"]
         await settle(window)
-        #expect(anchors.tab(at: NSPoint(x: 50, y: 18), in: window) == "c")
-        #expect(anchors.tab(at: NSPoint(x: 150, y: 18), in: window) == "a")
-        #expect(anchors.tab(at: NSPoint(x: 250, y: 18), in: window) == nil)
+        #expect(anchors.tab(at: NSPoint(x: 50, y: 82), in: window) == "c")
+        #expect(anchors.tab(at: NSPoint(x: 150, y: 82), in: window) == "a")
+        #expect(anchors.tab(at: NSPoint(x: 250, y: 82), in: window) == nil)
     }
 
     /// Past the strip's edge a tab is cut: the + button there is not on it. Nor is another window's point.
     @Test func onlyWhatShowsOfATabInItsOwnWindowCounts() async {
         let (row, anchors) = (Row(), TabAnchors())
-        let window = await window(row, anchors, width: 120)
-        #expect(anchors.tab(at: NSPoint(x: 110, y: 18), in: window) == "b")
-        #expect(anchors.tab(at: NSPoint(x: 150, y: 18), in: window) == nil)
+        let window = await window(row, anchors, room: 120)
+        #expect(anchors.tab(at: NSPoint(x: 110, y: 82), in: window) == "b")
+        #expect(anchors.tab(at: NSPoint(x: 150, y: 82), in: window) == nil)
         let other = await self.window(Row(), TabAnchors())
-        #expect(anchors.tab(at: NSPoint(x: 50, y: 18), in: other) == nil)
+        #expect(anchors.tab(at: NSPoint(x: 50, y: 82), in: other) == nil)
     }
 }

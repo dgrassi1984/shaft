@@ -12,6 +12,8 @@ struct TabStrip: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The title of the tab under the pointer shows.
     @State private var titled = false
+    /// This strip, not one built again in its place.
+    @State private var build = UUID()
     private var hovered: String? { state.tabs.hovered }
 
     private var model: WorkspaceTabs { state.tabs.model }
@@ -62,9 +64,12 @@ struct TabStrip: View {
             if !titled { try? await Task.sleep(for: .milliseconds(350)) }
             if !Task.isCancelled { titled = true }
         }
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { state.tabs.strip = $0 }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+            state.tabs.strip = $0
+            state.tabs.stripShown = build
+        }
         // Not when another strip has taken its place: that one measured itself before this one went.
-        .onDisappear { if model.tabs.isEmpty { state.tabs.strip = .zero } }
+        .onDisappear { if state.tabs.stripShown == build { state.tabs.strip = .zero } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Tabs")
     }

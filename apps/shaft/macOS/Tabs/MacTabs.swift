@@ -34,6 +34,8 @@ final class TabWorkspace {
     /// The pages' area and the strip, in the window's coordinates.
     @ObservationIgnored var area: CGRect = .zero
     @ObservationIgnored var strip: CGRect = .zero
+    /// The strip `strip` was measured on.
+    @ObservationIgnored var stripShown: UUID?
     /// Each tab's own place in the window, for the mouse.
     @ObservationIgnored let anchors = TabAnchors()
     /// The room the strip gives the tabs, and where their row starts (it scrolls): a drag is told in the window's
@@ -333,7 +335,8 @@ extension MacState {
         guard event.buttonNumber == 2 else { return false }
         let pressed = tabs.middlePressed
         tabs.middlePressed = nil
-        guard let window, MacRoot.isMain(window), window.attachedSheet == nil, !tabs.picking else { return false }
+        guard let window, MacRoot.isMain(window), window.attachedSheet == nil, !tabs.picking,
+              tabs.drag == nil else { return false }
         if event.type == .otherMouseDown {
             tabs.middlePressed = tab
             return tab != nil
