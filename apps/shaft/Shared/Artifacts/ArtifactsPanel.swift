@@ -15,7 +15,7 @@ struct ArtifactsPanel: View {
     @State private var seen = ArtifactsSeen.shared
     @State private var deleteTarget: ArtifactDeleteTarget?
     @State private var deleting = false
-    @State private var renameTarget: ArtifactRenameTarget?
+    @State private var renameTarget: PageRenameTarget?
 
     private var canRename: Bool { artifacts.list?.canRename == true && !screen.archived }
 
@@ -78,7 +78,7 @@ struct ArtifactsPanel: View {
                 }
             }
             .confirmArtifactDeletion($deleteTarget, instance: screen.instance, delete: confirmDelete)
-            .promptArtifactRename($renameTarget) { target, title in
+            .promptPageRename($renameTarget) { target, title in
                 guard canRename else { return }
                 Task { _ = await artifacts.rename(target.slug, title: title, updating: store) }
             }
@@ -120,8 +120,8 @@ struct ArtifactsPanel: View {
     }
 
     private func renameButton(_ entry: ArtifactEntry) -> some View {
-        ArtifactRenameButton {
-            renameTarget = ArtifactRenameTarget(instance: artifacts.instance, slug: entry.slug, title: entry.title)
+        PageRenameButton {
+            renameTarget = PageRenameTarget(instance: artifacts.instance, slug: entry.slug, title: entry.title)
         }
     }
 
@@ -147,28 +147,40 @@ struct ArtifactsPanel: View {
     }
 }
 
-struct ArtifactRenameTarget {
+struct PageRenameTarget {
     let instance: String
     let slug: String
+    let path: String?
     let title: String
     var draft: String
 
     init(instance: String, slug: String, title: String) {
         self.instance = instance
         self.slug = slug
+        self.path = nil
+        self.title = title
+        draft = title
+    }
+
+    init(instance: String, path: String, title: String) {
+        self.instance = instance
+        self.slug = ""
+        self.path = path
         self.title = title
         draft = title
     }
 
     var changedTitle: String? {
-        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed != title.trimmingCharacters(in: .whitespacesAndNewlines),
-              trimmed.unicodeScalars.count <= 120, trimmed.rangeOfCharacter(from: .newlines) == nil else { return nil }
-        return trimmed
+        guard !draft.unicodeScalars.contains(where: { ($0.value < 32 && $0.value != 9) || $0.value == 127 }) else {
+            return nil
+        }
+        let cleaned = draft.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard cleaned != title, cleaned.unicodeScalars.count <= 120 else { return nil }
+        return cleaned
     }
 }
 
-struct ArtifactRenameButton: View {
+struct PageRenameButton: View {
     let action: () -> Void
 
     var body: some View {
@@ -177,23 +189,27 @@ struct ArtifactRenameButton: View {
 }
 
 extension View {
-    func promptArtifactRename(_ target: Binding<ArtifactRenameTarget?>,
-                              rename: @escaping (ArtifactRenameTarget, String) -> Void) -> some View {
-        alert("Rename artifact", isPresented: Binding(
+    func promptPageRename(_ target: Binding<PageRenameTarget?>,
+                          rename: @escaping (PageRenameTarget, String) -> Void) -> some View {
+        alert(target.wrappedValue?.path != nil ? "Rename document" : "Rename artifact", isPresented: Binding(
             get: { target.wrappedValue != nil }, set: { if !$0 { target.wrappedValue = nil } }
         )) {
             TextField("Title", text: Binding(
                 get: { target.wrappedValue?.draft ?? "" }, set: { target.wrappedValue?.draft = $0 }
             ))
             Button("Rename") {
-                if let artifact = target.wrappedValue, let title = artifact.changedTitle {
-                    rename(artifact, title)
+                if let page = target.wrappedValue, let title = page.changedTitle {
+                    rename(page, title)
                 }
             }
             .disabled(target.wrappedValue?.changedTitle == nil)
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Leave the title blank to restore the instance’s title.")
+            if target.wrappedValue?.path != nil {
+                Text("Leave the title blank to show the file name.")
+            } else {
+                Text("Leave the title blank to restore the instance’s title.")
+            }
         }
     }
 }
@@ -364,7 +380,7 @@ private struct ArtifactDetail: View {
     @State private var deck = DeckHost()
     @State private var saver = DocumentSaver()
     @State private var deleteTarget: ArtifactDeleteTarget?
-    @State private var renameTarget: ArtifactRenameTarget?
+    @State private var renameTarget: PageRenameTarget?
 
     private var canRename: Bool { artifacts.list?.canRename == true && !screen.archived }
     #if os(iOS)
@@ -387,8 +403,8 @@ private struct ArtifactDetail: View {
             }
             if canRename || canDelete { Divider() }
             if canRename {
-                ArtifactRenameButton {
-                    renameTarget = ArtifactRenameTarget(instance: artifacts.instance, slug: slug, title: title)
+                PageRenameButton {
+                    renameTarget = PageRenameTarget(instance: artifacts.instance, slug: slug, title: title)
                 }
             }
             if canDelete {
@@ -422,7 +438,7 @@ private struct ArtifactDetail: View {
             .artifactPrintAlert(deck)
             .documentSaver(saver)
             .confirmArtifactDeletion($deleteTarget, instance: artifacts.instance, delete: confirmDelete)
-            .promptArtifactRename($renameTarget) { target, title in
+            .promptPageRename($renameTarget) { target, title in
                 guard canRename else { return }
                 Task { _ = await artifacts.rename(target.slug, title: title, updating: store) }
             }
@@ -517,7 +533,7 @@ struct ArtifactPopout: View {
     var embedded = false
     @Environment(\.dismiss) private var dismiss
     @Environment(InstancesStore.self) private var store
-    @State private var renameTarget: ArtifactRenameTarget?
+    @State private var renameTarget: PageRenameTarget?
 
     private var canRename: Bool { artifacts.list?.canRename == true && !readOnly }
     @State private var fullScreen = false
@@ -571,9 +587,9 @@ struct ArtifactPopout: View {
                         if artifacts.zoomPage(slug) != nil { PrintTextSizePicker() }
                         ArtifactDownloadButton(slug: slug, artifacts: artifacts, saver: saver)
                         if canRename {
-                            ArtifactRenameButton {
-                                renameTarget = ArtifactRenameTarget(instance: artifacts.instance, slug: slug,
-                                                                  title: ArtifactPageView.title(of: slug, in: artifacts))
+                            PageRenameButton {
+                                renameTarget = PageRenameTarget(instance: artifacts.instance, slug: slug,
+                                                                title: ArtifactPageView.title(of: slug, in: artifacts))
                             }
                         }
                         if let page = artifacts.zoomPage(slug) {
@@ -592,7 +608,7 @@ struct ArtifactPopout: View {
                     }
                 }
             }
-            .promptArtifactRename($renameTarget) { target, title in
+            .promptPageRename($renameTarget) { target, title in
                 guard canRename else { return }
                 Task { _ = await artifacts.rename(target.slug, title: title, updating: store) }
             }

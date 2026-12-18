@@ -1147,6 +1147,27 @@ public struct DocsList: Codable, Sendable, Equatable {
     public var dir: String
     public var maxBytes: Int
     public var docs: [DocEntry]
+    public var canRename = false
+
+    private enum CodingKeys: String, CodingKey { case dir, maxBytes, docs, canRename }
+}
+
+extension DocsList {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        dir = try c.decode(String.self, forKey: .dir)
+        maxBytes = try c.decode(Int.self, forKey: .maxBytes)
+        docs = try c.decode([DocEntry].self, forKey: .docs)
+        canRename = try c.decodeIfPresent(Bool.self, forKey: .canRename) ?? false
+    }
+}
+
+public struct DocumentRename: Codable, Sendable, Equatable {
+    public var said: String
+    public var path: String
+    public var title: String
+    public var pins: [SidebarPin]
+    public var sidebarPins: [SidebarPin]? = nil
 }
 
 public struct ArtifactsList: Codable, Sendable, Equatable {
@@ -1413,6 +1434,15 @@ public struct DeckImage: Codable, Sendable, Equatable {
 
 public struct DocEntry: Codable, Sendable, Equatable, Identifiable {
     public var path: String
+    private var titleValue: String?
+    public var title: String {
+        get { titleValue ?? (path as NSString).lastPathComponent }
+        set { titleValue = newValue }
+    }
+    public var favoriteTitle: String {
+        let folder = (path as NSString).deletingLastPathComponent
+        return folder.isEmpty ? title : "\(folder)/\(title)"
+    }
     public var bytes: Int
     public var mtime: Date
     /// SHA-256 hex, `"too-big"` when `tooBig`.
@@ -1438,6 +1468,7 @@ public struct DocEntry: Codable, Sendable, Equatable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case path, bytes, mtime, sha, tooBig, openComments, inChat, commentsRev, pinned
         case favoriteValue = "favorite"
+        case titleValue = "title"
     }
 
     init(path: String, bytes: Int, mtime: Date, sha: String, tooBig: Bool, openComments: Int, inChat: Bool,
@@ -1460,6 +1491,7 @@ public struct DocFavoriteResponse: Codable, Sendable, Equatable {
 
 public struct DocumentDetail: Codable, Sendable, Equatable {
     public var path: String
+    public var title: String
     public var text: String
     public var sha: String
     public var inChat: Bool
@@ -1468,12 +1500,13 @@ public struct DocumentDetail: Codable, Sendable, Equatable {
     public var history: Bool
 
     private enum CodingKeys: String, CodingKey {
-        case path, text, sha, inChat, threads, overwritten, history
+        case path, title, text, sha, inChat, threads, overwritten, history
     }
 
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         path = try fields.decode(String.self, forKey: .path)
+        title = try fields.decodeIfPresent(String.self, forKey: .title) ?? (path as NSString).lastPathComponent
         text = try fields.decode(String.self, forKey: .text)
         sha = try fields.decode(String.self, forKey: .sha)
         inChat = try fields.decode(Bool.self, forKey: .inChat)

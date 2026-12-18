@@ -230,9 +230,10 @@ struct QuickOpenPanel: View {
             contents += docs.map { doc in
                 let content = TabPageContent.document(instance: name, path: doc.path)
                 let path = doc.path as NSString
-                let title = path.lastPathComponent
+                let title = doc.title
                 let folder = path.deletingLastPathComponent
-                let detail = folder.isEmpty ? name : "\(name) / \(folder)"
+                let detail = title != path.lastPathComponent ? "\(name) / \(doc.path)"
+                    : folder.isEmpty ? name : "\(name) / \(folder)"
                 let item = QuickOpenItem(id: content.id, kind: .document, title: title, detail: detail, date: doc.mtime)
                 return Entry(item: item, choice: .content(content, title: title))
             }

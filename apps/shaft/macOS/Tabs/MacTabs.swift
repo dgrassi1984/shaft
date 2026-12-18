@@ -157,9 +157,15 @@ extension MacState {
         tab.archived || tab.content.instance.map { store?.resolve($0, ChatRef(cid: tab.cid)).isEarlier == true } == true
     }
 
-    /// An artifact's title as a sidebar pin names it, before its page has loaded.
+    /// A page's title as a sidebar pin names it, before its page has loaded.
     private func knownTitle(_ content: TabPageContent) -> String? {
-        threadRow(content)?.title ?? store?.pins.first { $0.id == content.id }?.title
+        if let title = threadRow(content)?.title ?? store?.pins.first(where: { $0.id == content.id })?.title {
+            return title
+        }
+        if case .document(let instance, let path) = content {
+            return store?.knownDocumentTitle(instance, path: path)
+        }
+        return nil
     }
 
     private func threadRow(_ content: TabPageContent) -> ThreadRow? {
@@ -332,10 +338,14 @@ extension MacState {
         for instance in Set(contents.compactMap(\.instance)) {
             var marks: [String: String] = [:]
             let mine = contents.filter { $0.instance == instance }
-            if mine.contains(where: { if case .document = $0 { true } else { false } }),
-               let list = try? await client.docs(instance) {
-                for doc in list.docs {
-                    marks[TabPageContent.document(instance: instance, path: doc.path).id] = "\(doc.sha)|\(doc.commentsRev ?? String(doc.openComments))"
+            if mine.contains(where: { if case .document = $0 { true } else { false } }) {
+                let docs = DocumentsStore(client: client, instance: instance)
+                store?.trackDocumentTitles(in: docs)
+                let current = await docs.refreshList()
+                for doc in current ? docs.list?.docs ?? [] : [] {
+                    let id = TabPageContent.document(instance: instance, path: doc.path).id
+                    marks[id] = "\(doc.sha)|\(doc.commentsRev ?? String(doc.openComments))"
+                    tabs.model.setTitle(id, doc.title)
                 }
             }
             if mine.contains(where: { if case .artifact = $0 { true } else { false } }),

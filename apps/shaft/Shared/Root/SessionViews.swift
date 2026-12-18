@@ -483,9 +483,11 @@ struct InstancesList: View {
     @State private var renaming: ChatSelection?
     @State private var newTitle = ""
     @State private var hovering: String?
+    @State private var documentRenameInstances: Set<String> = []
     @State private var artifactRenameInstances: Set<String> = []
-    @State private var artifactRenameTarget: ArtifactRenameTarget?
-    @State private var artifactRenameError: String?
+    @State private var pageRenameTarget: PageRenameTarget?
+    @State private var pageRenameError: String?
+    @State private var documentRenameFailed = false
     @Environment(ChatScreenModel.self) private var screen: ChatScreenModel?
     #if os(macOS)
     @Environment(\.serverUpdater) private var serverUpdater
@@ -514,13 +516,14 @@ struct InstancesList: View {
         #endif
         .task(id: searching) { if searching { await loadArchived() } }
         .task(id: pinnedArtifactInstances) { await loadArtifactRenameCapabilities() }
-        .promptArtifactRename($artifactRenameTarget, rename: renamePinnedArtifact)
-        .alert("Could not rename artifact", isPresented: Binding(
-            get: { artifactRenameError != nil }, set: { if !$0 { artifactRenameError = nil } }
+        .task(id: pinnedDocumentInstances) { await loadDocumentRenameCapabilities() }
+        .promptPageRename($pageRenameTarget, rename: renamePinnedPage)
+        .alert(documentRenameFailed ? "Could not rename document" : "Could not rename artifact", isPresented: Binding(
+            get: { pageRenameError != nil }, set: { if !$0 { pageRenameError = nil } }
         )) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(artifactRenameError ?? "")
+            Text(pageRenameError ?? "")
         }
         .sheet(item: $archiveSheet) { sheet in
             EarlierChatsSheet(instance: sheet.instance) { cid in
@@ -564,6 +567,7 @@ struct InstancesList: View {
         .refreshable {
             await store.refresh()
             await loadArtifactRenameCapabilities()
+            await loadDocumentRenameCapabilities()
             await store.refreshMovedThreads(all: true)
             await contactsStore.refresh()
         }
@@ -796,7 +800,7 @@ struct InstancesList: View {
                           && ArtifactsSeen.shared.changed(pin.instance, slug: pin.slug, version: pin.version))
         }
         .buttonStyle(.plain)
-        .help("\(pin.title) (\(pin.instance))")
+        .help(pin.path.map { "\(pin.title) (\(pin.instance)/\($0))" } ?? "\(pin.title) (\(pin.instance))")
         .listRowInsets(SidebarMetrics.rowInsets)
         .listRowSeparator(.hidden)
         .listRowBackground(rowFill(selected: !switcher && place.shows(pin)))
@@ -805,8 +809,13 @@ struct InstancesList: View {
             Text(pin.title)
             Button("Open") { openArtifact?(pin) }
             if pin.kind == .artifact, artifactRenameInstances.contains(pin.instance), screen?.archived != true {
-                ArtifactRenameButton {
-                    artifactRenameTarget = ArtifactRenameTarget(instance: pin.instance, slug: pin.slug, title: pin.title)
+                PageRenameButton {
+                    pageRenameTarget = PageRenameTarget(instance: pin.instance, slug: pin.slug, title: pin.title)
+                }
+            }
+            if let path = pin.path, documentRenameInstances.contains(pin.instance), screen?.archived != true {
+                PageRenameButton {
+                    pageRenameTarget = PageRenameTarget(instance: pin.instance, path: path, title: pin.title)
                 }
             }
             Button("Unpin from Sidebar") { unpin(pin) }
@@ -839,12 +848,40 @@ struct InstancesList: View {
         }
     }
 
-    private func renamePinnedArtifact(_ target: ArtifactRenameTarget, _ title: String) {
-        guard screen?.archived != true, artifactRenameInstances.contains(target.instance) else { return }
+    private var pinnedDocumentInstances: Set<String> {
+        Set(store.pins.filter { $0.kind == .document }.map(\.instance))
+    }
+
+    private func loadDocumentRenameCapabilities() async {
+        let names = pinnedDocumentInstances
+        documentRenameInstances.formIntersection(names)
+        for instance in names {
+            guard let list = try? await store.client.docs(instance) else { continue }
+            guard !Task.isCancelled, pinnedDocumentInstances.contains(instance) else { continue }
+            if list.canRename { documentRenameInstances.insert(instance) }
+            else { documentRenameInstances.remove(instance) }
+        }
+    }
+
+    private func renamePinnedPage(_ target: PageRenameTarget, _ title: String) {
+        guard screen?.archived != true else { return }
+        if let path = target.path {
+            guard documentRenameInstances.contains(target.instance) else { return }
+            let docs = DocumentsStore(client: store.client, instance: target.instance)
+            Task {
+                if !(await docs.rename(path, title: title, updating: store)) {
+                    documentRenameFailed = true
+                    pageRenameError = docs.error?.message
+                }
+            }
+            return
+        }
+        guard artifactRenameInstances.contains(target.instance) else { return }
         let artifacts = ArtifactsStore(client: store.client, instance: target.instance)
         Task {
             if !(await artifacts.rename(target.slug, title: title, updating: store)) {
-                artifactRenameError = artifacts.error?.message
+                documentRenameFailed = false
+                pageRenameError = artifacts.error?.message
             }
         }
     }

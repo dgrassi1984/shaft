@@ -586,6 +586,10 @@ public final class APIClient: Sendable {
         return try await get("/app/v1/docs/\(instance)/doc", query: query)
     }
 
+    public func renameDoc(_ instance: String, path: String, title: String) async throws -> DocumentRename {
+        try await post("/app/v1/docs/\(instance)/rename", json: ["path": path, "title": title])
+    }
+
     public func rawDoc(_ instance: String, path: String) async throws -> DownloadedFile {
         let route = "/app/v1/docs/\(instance)/raw"
         let request = makeRequest("GET", route, query: [URLQueryItem(name: "path", value: path)])
