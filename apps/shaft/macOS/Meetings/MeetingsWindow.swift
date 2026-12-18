@@ -22,9 +22,12 @@ struct MeetingsWindow: View {
                         openInTab: openInTab) {
             MeetingRecordStatus(recorder: recorder)
         }
+        .environment(recorder)
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                MeetingRecordButton(recorder: recorder)
+            if layout == .window {
+                ToolbarItem(placement: .primaryAction) {
+                    MeetingRecordButton(recorder: recorder)
+                }
             }
         }
         .frame(minWidth: layout == .window ? 760 : nil, minHeight: layout == .window ? 460 : nil)

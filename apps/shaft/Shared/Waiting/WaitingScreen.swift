@@ -9,6 +9,10 @@ struct WaitingScreen: View {
     let client: APIClient
     @Environment(AppModel.self) private var model
     @Environment(InstancesStore.self) private var instances
+    @Environment(\.pageChrome) private var pageChrome
+    #if os(macOS)
+    @Environment(\.windowTitle) private var windowTitle
+    #endif
     @State private var store: WaitingStore?
     /// The bulk Ignore asked for, waiting for its confirmation: days (0: every question).
     @State private var ignoringOlder: Int?
@@ -23,47 +27,63 @@ struct WaitingScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.canvas)
-        .navigationTitle("Waiting for You")
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-        .toolbar {
+        #if os(macOS)
+        .navigationTitle(windowTitle ?? String(localized: "Waiting for You"))
+        .pageActions(title: String(localized: "Waiting for You")) {
             if let store, !store.items(.question).isEmpty {
-                ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        Button("Ignore Questions Older Than a Day") { ignoringOlder = 1 }
-                        Button("Ignore Questions Older Than a Week") { ignoringOlder = 7 }
-                        Divider()
-                        Button("Ignore All Questions", role: .destructive) { ignoringOlder = 0 }
-                    } label: {
-                        Label("Ignore Questions", systemImage: "xmark.circle")
-                    }
-                    .help("Ignore questions you will not answer")
-                    // On the menu, so an iPad shows the confirmation beside it
-                    .confirmationDialog(WaitingLabels.ignoreTitle(ignoringOlder ?? 0),
-                                        isPresented: Binding(get: { ignoringOlder != nil }, set: { if !$0 { ignoringOlder = nil } }),
-                                        titleVisibility: .visible) {
-                        Button("Ignore", role: .destructive) {
-                            guard let days = ignoringOlder else { return }
-                            ignoringOlder = nil
-                            Task {
-                                await store.ignore(.olderThan(days: days))
-                                await instances.refresh()
-                            }
-                        }
-                    } message: {
-                        Text("They leave this list and their chats. The instance is not told; the questions stay in the chat history.")
-                    }
-                }
+                bulkAction(store)
             }
         }
+        #else
+        .navigationTitle("Waiting for You")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let store, !store.items(.question).isEmpty {
+                ToolbarItem(placement: .primaryAction) { bulkAction(store) }
+            }
+        }
+        #endif
         .task(id: ObjectIdentifier(client)) {
-            let store = WaitingStore(client: client)
-            self.store = store
+            store = WaitingStore(client: client)
+        }
+        // Keep the loaded store while another tab shows.
+        .task(id: pageChrome == .hidden ? nil : store.map(ObjectIdentifier.init)) {
+            guard pageChrome != .hidden, let store else { return }
             while !Task.isCancelled {
                 await store.refresh()
                 try? await Task.sleep(for: .seconds(10))
             }
+        }
+    }
+
+    private func bulkAction(_ store: WaitingStore) -> some View {
+        Menu {
+            Button("Ignore Questions Older Than a Day") { ignoringOlder = 1 }
+            Button("Ignore Questions Older Than a Week") { ignoringOlder = 7 }
+            Divider()
+            Button("Ignore All Questions", role: .destructive) { ignoringOlder = 0 }
+        } label: {
+            Label("Ignore Questions", systemImage: "xmark.circle")
+        }
+        .help("Ignore questions you will not answer")
+        // On the menu, so an iPad shows the confirmation beside it
+        .confirmationDialog(WaitingLabels.ignoreTitle(ignoringOlder ?? 0),
+                            isPresented: Binding(get: { ignoringOlder != nil },
+                                                 set: { if !$0 { ignoringOlder = nil } }),
+                            titleVisibility: .visible) {
+            Button("Ignore", role: .destructive) {
+                guard let days = ignoringOlder else { return }
+                ignoringOlder = nil
+                Task {
+                    await store.ignore(.olderThan(days: days))
+                    await instances.refresh()
+                }
+            }
+        } message: {
+            Text("""
+                They leave this list and their chats. The instance is not told; \
+                the questions stay in the chat history.
+                """)
         }
     }
 

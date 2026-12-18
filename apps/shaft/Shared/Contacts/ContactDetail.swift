@@ -14,6 +14,7 @@ struct ContactDetail: View {
     @State private var limits: ContactMessageLimits?
     @State private var limitsError: String?
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.pageChrome) private var pageChrome
 
     init(contact: Contact, store: ContactsStore, instances: [String], isDemo: Bool,
          show: @escaping (ContactSheetRoute?) -> Void, initialTopic: String? = nil) {
@@ -121,8 +122,9 @@ struct ContactDetail: View {
                                store: store, isDemo: isDemo)
                 .id(contact.instance)
         }
-        .task(id: scenePhase) {
-            guard contact.level != nil, scenePhase != .background else { return }
+        // Retain the form and its limits while a tab is hidden.
+        .task(id: pageChrome == .hidden ? nil : scenePhase) {
+            guard contact.level != nil, scenePhase != .background, pageChrome != .hidden else { return }
             while !Task.isCancelled {
                 do {
                     if case let .value(answer, _) = try await store.client.contactMessages(contact.id) {

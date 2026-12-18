@@ -360,4 +360,45 @@ struct WorkspaceTabsTests {
             #expect(tabs.reopens == nil)
         }
     }
+
+    @Test func aSectionAndAChosenIconAreKept() throws {
+        try withTabs { tabs, defaults in
+            let calendar = TabPageContent.place("calendar")
+            #expect(calendar.id == "place:calendar" && calendar.instance == nil && calendar.pin == nil)
+            tabs.open(calendar, title: "Calendar")
+            tabs.setPinned(calendar.id, true)
+            tabs.setIcon(calendar.id, TabIcon(symbol: "star.fill", tint: .orange))
+            tabs.keepInstances([])                               // no instance's: it stays
+            let kept = WorkspaceTabs(defaults: defaults).tabs
+            #expect(kept.first?.content == calendar && kept.first?.icon == TabIcon(symbol: "star.fill", tint: .orange))
+            tabs.open(calendar)
+            #expect(tabs.tabs.count == 1 && tabs.tabs.first?.icon != nil)
+            tabs.setIcon(calendar.id, nil)
+            #expect(WorkspaceTabs(defaults: defaults).tabs.first?.icon == nil)
+        }
+    }
+
+    /// Tabs saved by the version before icons come back.
+    @Test func tabsSavedBeforeIconsAreRead() throws {
+        try withTabs { tabs, defaults in
+            tabs.open(doc("a.md"))
+            let data = try #require(defaults.data(forKey: "workspace.tabs"))
+            #expect(!String(decoding: data, as: UTF8.self).contains("icon"))
+            #expect(WorkspaceTabs(defaults: defaults).tabs.count == 1)
+        }
+    }
+
+    /// Review finding (2026-12-18): one tab of a kind an app does not know dropped every tab.
+    @Test func aTabOfAnUnknownKindLeavesTheOthers() throws {
+        try withTabs { tabs, defaults in
+            tabs.open(doc("a.md"))
+            tabs.open(.place("calendar"))
+            let data = try #require(defaults.data(forKey: "workspace.tabs"))
+            let text = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "\"place\"", with: "\"hologram\"")
+            #expect(text.contains("hologram"))
+            defaults.set(Data(text.utf8), forKey: "workspace.tabs")
+            let read = WorkspaceTabs(defaults: defaults)
+            #expect(read.tabs.map(\.content) == [doc("a.md")] && read.selected == nil)
+        }
+    }
 }

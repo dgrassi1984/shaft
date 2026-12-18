@@ -214,7 +214,7 @@ final class MacMenu: ObservableObject {
         var tabPinned = false
         var split = false
         var canReopenTab = false
-        /// The first tab shows a thread, which can have a tab of its own / the tab in use is no chat, which has no window.
+        /// The first tab shows a thread, which can have a tab of its own / the tab in use can have a window.
         var canTabThread = false
         var canPopOut = false
     }
@@ -251,7 +251,7 @@ final class MacMenu: ObservableObject {
                         tabPinned: state.tabs.target?.pinned == true, split: state.tabs.splitShown,
                         canReopenTab: state.tabs.model.canReopen,
                         canTabThread: state.screen === state.shell.screen && selectedThread != nil,
-                        canPopOut: state.tabs.target.map { $0.content.thread == nil } ?? false)
+                        canPopOut: state.tabs.target?.content.hasWindow == true)
     }
 
     func publish(_ snapshot: Snapshot) {

@@ -1,4 +1,5 @@
 import AppKit
+import os
 import SHAFTKit
 import SwiftUI
 
@@ -20,6 +21,10 @@ final class TabWorkspace {
     var docking = false
     /// ⌘T's picker is open.
     var picking = false
+    /// The tab under the pointer: the strip says its title.
+    var hovered: String?
+    /// The tab whose icon is being chosen.
+    var iconFor: String?
     /// The comment thread a tab was opened for, until its page has shown it.
     var threads: [String: String] = [:]
     /// What was opened, the latest first: the picker's order before anything is typed.
@@ -42,7 +47,11 @@ final class TabWorkspace {
     /// Where a tab dragged out of the window was let go: its window opens there.
     @ObservationIgnored var popOutPoint: NSPoint?
 
-    init(defaults: UserDefaults = .standard) { model = WorkspaceTabs(defaults: defaults) }
+    init(defaults: UserDefaults = .standard) {
+        model = WorkspaceTabs(defaults: defaults)
+        // A section this version does not have (saved by a later one) would be an empty page.
+        for tab in model.tabs { if case .place = tab.content, tab.content.place == nil { model.close(tab.id) } }
+    }
 
     var layout: TabStripLayout {
         let pinned = model.tabs.filter(\.pinned).count
@@ -116,6 +125,8 @@ final class TabWorkspace {
     func close(_ id: String) {
         pageGuard(id).ask { [self] in
             model.close(id)
+            if hovered == id { hovered = nil }
+            if iconFor == id { iconFor = nil }
             guards[id] = nil
             shells[id] = nil
             threads[id] = nil
@@ -137,6 +148,7 @@ extension MacState {
     /// What the sidebar draws as chosen: the page of the tab shown alone, else what the chat's tab holds.
     var sidebarPlace: SidebarPlace {
         if tabs.model.current?.content.thread != nil { return .chat }
+        if let chosen = tabs.model.current?.content.place { return chosen }
         guard !tabs.model.homeVisible, let tab = tabs.model.current else { return place }
         return tab.content.pin.map { .page($0) } ?? .meetings
     }
@@ -196,6 +208,7 @@ extension MacState {
 
     func reopenTab() {
         guard let content = tabs.model.reopens else { return }
+        if let section = content.place, section == place { place = .chat }
         // Another tab closed meanwhile is not the one asked for.
         vacate(content) { [self] in if tabs.model.reopens == content { tabs.model.reopen() } }
     }
@@ -256,7 +269,7 @@ extension MacState {
     /// The tab in a window of its own, at `point` when it was dragged there.
     func popOut(_ id: String, at point: NSPoint? = nil) {
         guard let tab = tabs.model.tabs.first(where: { $0.id == id }), let openWindow,
-              tab.content.thread == nil else { return }          // a chat has no window of its own
+              tab.content.hasWindow else { return }
         tabs.pageGuard(id).ask { [self] in
             tabs.popOutPoint = point
             let readOnly = readOnly(tab)
@@ -270,6 +283,8 @@ extension MacState {
                            value: ArtifactWindowRef(instance: instance, slug: slug, readOnly: readOnly ? true : nil))
             case .meeting(let meeting):
                 openWindow(id: MeetingPage.windowID, value: meeting)
+            case .place:
+                openMeetingsWindow()
             case .chat:
                 return
             }
@@ -309,10 +324,27 @@ extension MacState {
         return false
     }
 
+    private static let mouseLog = Logger(subsystem: "SHAFT", category: "Tabs")
+
+    private func overTab(_ event: NSEvent, in window: NSWindow?) -> Bool {
+        guard let window else { return false }
+        let location = event.window == nil ? window.convertPoint(fromScreen: event.locationInWindow)
+                                           : event.locationInWindow
+        let height = window.contentView?.superview?.bounds.height ?? window.frame.height
+        return tabs.tab(at: CGPoint(x: location.x, y: height - location.y)) != nil
+    }
+
     /// Middle clicks close the tab pressed only if the mouse is let go over it again.
     func takesTabMouse(_ event: NSEvent, in target: NSWindow? = nil) -> Bool {
-        guard event.type == .otherMouseDown || event.type == .otherMouseUp,
-              event.buttonNumber == 2 else { return false }
+        guard event.type == .otherMouseDown || event.type == .otherMouseUp else { return false }
+        // Mouse software re-sends the wheel's press in its own way, and one never closed a tab (MX Master, 2026-12-18):
+        // what came is in the Mac's log. No title and no position, only the button and whether it was over a tab.
+        let seen = event.window ?? target
+        let place = seen.map { MacRoot.isMain($0) ? "main" : "other" } ?? "none"
+        let said = "\(event.type == .otherMouseDown ? "down" : "up") button \(event.buttonNumber) "
+            + "clicks \(event.clickCount) window \(place) tab \(overTab(event, in: seen))"
+        Self.mouseLog.notice("\(said, privacy: .public)")
+        guard event.buttonNumber == 2 else { return false }
         let pressed = tabs.middlePressed
         tabs.middlePressed = nil
         guard let window = event.window ?? target, MacRoot.isMain(window), window.attachedSheet == nil,

@@ -1,7 +1,7 @@
 import Foundation
 
 public struct QuickOpenItem: Identifiable, Equatable, Sendable {
-    public enum Kind: String, Sendable { case chat, document, artifact, meeting }
+    public enum Kind: String, Sendable { case chat, document, artifact, meeting, place }
 
     public let id: String
     public let kind: Kind

@@ -12,6 +12,10 @@ struct RemindersScreen: View {
     var focus: String? = nil
     let openThread: (ChatSelection) -> Void
     @Environment(InstancesStore.self) private var instances
+    @Environment(\.pageChrome) private var pageChrome
+    #if os(macOS)
+    @Environment(\.windowTitle) private var windowTitle
+    #endif
     @State private var store: RemindersStore?
     @State private var composing = false
 
@@ -25,31 +29,35 @@ struct RemindersScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.canvas)
+        #if os(macOS)
+        .navigationTitle(windowTitle ?? String(localized: "Reminders"))
+        .navigationSubtitle(pageChrome == .window ? subtitle : "")
+        .pageActions(title: String(localized: "Reminders")) {
+            Button {
+                if let store { Task { await store.refresh() } }
+            } label: {
+                Label("Refresh", systemImage: "arrow.clockwise")
+            }
+            .disabled(store == nil)
+            Button { composing = true } label: { Label("New Reminder", systemImage: "plus") }
+        }
+        #else
         .navigationTitle("Reminders")
-        #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
-        #elseif os(macOS)
-        .navigationSubtitle(subtitle)
-        #endif
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                #if os(macOS)
-                Button {
-                    if let store { Task { await store.refresh() } }
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
-                .disabled(store == nil)
-                #endif
                 Button { composing = true } label: { Label("New Reminder", systemImage: "plus") }
             }
         }
+        #endif
         .sheet(isPresented: $composing) {
             if let store {
                 NewReminderForm(store: store) { composing = false }
             }
         }
-        .task {
+        // Resume polling with the same store when the tab comes back.
+        .task(id: pageChrome == .hidden) {
+            guard pageChrome != .hidden else { return }
             let store = self.store ?? RemindersStore(client: client)
             self.store = store
             while !Task.isCancelled {   // a reminder falls due or an instance sets one while this is open

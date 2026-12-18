@@ -5,6 +5,7 @@ import SwiftUI
 enum QuickOpenChoice: Equatable {
     case chat(ChatSelection)
     case content(TabPageContent, title: String)
+    case place(SidebarPlace)
 }
 
 /// An overlay in the main window, with the same keyboard focus for searching and picking a result.
@@ -21,6 +22,7 @@ struct QuickOpenPanel: View {
     @State private var loading = true
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(ContactsStore.self) private var contacts
 
     private struct Entry {
         let item: QuickOpenItem
@@ -42,8 +44,22 @@ struct QuickOpenPanel: View {
         }
     }
 
+    /// The sidebar's sections, those it shows now.
+    private var places: [Entry] {
+        var shown: [SidebarPlace] = [.unread, .calendar, .meetings]
+        if store.waiting != nil { shown.append(.waiting) }
+        if (store.approvals?.pending ?? 0) > 0 { shown.append(.approvals) }
+        if store.reminders?.shown == true { shown.append(.reminders) }
+        if contacts.hasConversations { shown.append(.contacts) }
+        return shown.compactMap { place in
+            guard let id = place.content?.id else { return nil }
+            return Entry(item: QuickOpenItem(id: id, kind: .place, title: place.title, detail: "Section", date: nil),
+                         choice: .place(place))
+        }
+    }
+
     var body: some View {
-        let entries = chats + contents
+        let entries = chats + places + contents
         let hits = QuickOpen.matches(query, in: entries.map(\.item), recent: recent)
         let selected = hits.first { $0.id == selectedID } ?? hits.first
         let shape = RoundedRectangle(cornerRadius: Design.Radius.bubble, style: .continuous)
@@ -167,6 +183,7 @@ struct QuickOpenPanel: View {
         case .document: "doc.text"
         case .artifact: "rectangle.on.rectangle"
         case .meeting: "waveform"
+        case .place: "sidebar.left"
         }
     }
 
