@@ -294,8 +294,8 @@ struct NativeChromePinTests {
     /// (dictation stops, its last words kept, before the send reads the draft).
     @Test func dictationSitsBesideSendAndStopsBeforeASend() throws {
         let source = try shared("Shared/Composer/ComposerView.swift")
-        let field = try #require(source.range(of: "field(draftText)\n                    modelButton\n                    DictateButton(dictation, text: draftText,"))
-        let ways = try #require(source.range(of: "moreWaysToSend.padding(.bottom, controlLift)"))
+        let field = try #require(source.range(of: "modelButton\n                    DictateButton(dictation, text: draftText,"))
+        let ways = try #require(source.range(of: "                        moreWaysToSend\n"))
         #expect(field.upperBound < ways.lowerBound)
         #expect(source.contains("await FieldDictation.stop(in: chat)\n                await chat.send(mode: mode, looking: looking)"))
         #expect(source.contains("await FieldDictation.finishForSend(in: chat, timeout: Self.sendRefinementTimeout)"))
@@ -347,10 +347,18 @@ struct NativeChromePinTests {
         }
     }
 
+    /// Bug 2026-12-18: the model's name, 🎙 and Send stood beside the field and narrowed it, so a long message wrapped
+    /// early beside an empty band. The field is a row of its own, over the controls'.
+    @Test func theComposersTextHasItsWholeWidth() throws {
+        let source = try shared("Shared/Composer/ComposerView.swift")
+        #expect(source.contains("field(draftText)\n                HStack(spacing: 0) {\n                    attachMenu\n"))
+        #expect(source.components(separatedBy: "field(draftText)").count == 2)
+    }
+
     /// Bug: Queue after reply and Next cycle were hidden behind a long press on Send and the + menu.
     @Test func theWaysToSendAreVisibleBesideSendNotOnlyBehindALongPress() throws {
         let source = try shared("Shared/Composer/ComposerView.swift")
-        #expect(source.contains("if !chat.draft.isEmpty {\n                        moreWaysToSend.padding(.bottom, controlLift)\n                    }\n                    primaryButton"))
+        #expect(source.contains("if !chat.draft.isEmpty {\n                        moreWaysToSend\n                    }\n                    primaryButton"))
         let menuStart = try #require(source.range(of: "private var moreWaysToSend: some View {"))
         let primaryStart = try #require(source.range(of: "private var primaryButton: some View {"))
         let menu = source[menuStart.lowerBound..<primaryStart.lowerBound]
