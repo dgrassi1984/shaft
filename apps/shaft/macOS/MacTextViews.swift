@@ -225,6 +225,14 @@ final class ComposerNSTextView: NSTextView {
         return picture(on: board)
     }
 
+    /// What a drop on the chat attaches: read here when that accounts for everything dragged, as SwiftUI's `offered` hold
+    /// a web page's picture as a file that cannot be loaded. Otherwise (files promised by Mail or Photos, alone or among
+    /// others) `offered`, so nothing is left out.
+    static func dropAttachments(on board: NSPasteboard, offered: [NSItemProvider]) -> [NSItemProvider] {
+        let read = dropAttachments(on: board)
+        return read.isEmpty || read.count < offered.count ? offered : read
+    }
+
     private static func picture(on board: NSPasteboard) -> [NSItemProvider] {
         for (type, uti) in [(NSPasteboard.PasteboardType.png, UTType.png), (.tiff, .tiff)] {
             if let data = board.data(forType: type) {

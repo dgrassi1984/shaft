@@ -37,6 +37,7 @@ enum ItemImport {
     @MainActor
     static func attach(_ providers: [NSItemProvider], to chat: ChatStore) async -> Int {
         var count = 0
+        chat.attachStarted()
         var failure: String?
         for (index, provider) in providers.enumerated() {
             if await isFolder(provider) {

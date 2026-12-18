@@ -1096,7 +1096,7 @@ set by `SHAFT_APP_API_FIXTURES`.
   paragraphs, tables and code, with **↩ Reply** (**+ Quote** once a card waits) beside the selection and in its
   right-click menu, which also has Copy and Reply for the whole message, Copy code and the thumbs. Enter sends,
   Shift-Enter and Option-Enter insert a new line, Cmd-Enter queues (sends now when idle); `/` focuses the composer;
-  files pasted or dropped are attached. Use **+** → **Folder…** to share a folder read-only or insert its existing `shared/<label>/` reference.
+  files pasted or dropped are attached, also when dropped anywhere on the chat; a folder is refused with a message. Use **+** → **Folder…** to share a folder read-only or insert its existing `shared/<label>/` reference.
   On the server Mac, this opens the folder picker. On iPhone, iPad and remote Mac pairings, choose a shared folder
   or enter a new path on the server Mac. SHAFT uses the grant's returned label and holds Send while sharing.
   On iPhone and iPad, **+** → **Take Photo** opens the camera and attaches the photo to the draft as a JPEG. The
