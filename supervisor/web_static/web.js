@@ -2464,6 +2464,9 @@
       group.classList.toggle("collapsed", closed);
       button.setAttribute("aria-expanded", String(!closed));
     });
+  }
+  // The operator's groups, folded per device; the one holding the thread on screen opens once as it comes on screen.
+  function railGroupDisclosure(rail) {
     rail.querySelectorAll(".railgroup").forEach(section => {
       const inst = section.dataset.name, gid = section.dataset.groupId, key = `${inst}/${gid}`;
       const button = section.querySelector("[data-group-disclose]"), rows = section.querySelector(".railgroup-rows");
@@ -2721,7 +2724,7 @@
       const key = `${inst}/${gid}`, closed = gtoggle.getAttribute("aria-expanded") === "true";
       groupCollapsed.set(key, closed);
       try { localStorage.setItem(`shaft.rail.group.closed.${inst}.${gid}`, closed ? "1" : "0"); } catch (e) { /* no storage */ }
-      railDisclosure(gtoggle.closest(".rail"));
+      railGroupDisclosure(gtoggle.closest(".rail"));
     }
     const edit = ev.target.closest && ev.target.closest("[data-rail-edit]");
     if (edit) { const on = edit.getAttribute("aria-pressed") !== "true"; railEditing = on; edit.setAttribute("aria-pressed", String(on));
@@ -2896,6 +2899,7 @@
   });
   function markRail(rail) {
     railDisclosure(rail);
+    railGroupDisclosure(rail);
     migrateSeen(rail);
     rail.querySelectorAll("a[data-seen-key]").forEach(a => {
       a.classList.toggle("unread", a.dataset.unread === "1");
