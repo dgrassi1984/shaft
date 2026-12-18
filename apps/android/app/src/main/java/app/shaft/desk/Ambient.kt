@@ -62,7 +62,7 @@ import java.util.Locale
 import kotlinx.coroutines.delay
 
 private val CLOCK = DateTimeFormatter.ofPattern("HH:mm")
-private val DATE = DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.ITALIAN)
+private val DATE = DateTimeFormatter.ofPattern("EEEE\nd MMMM", Locale.ITALIAN)
 
 /** Idle this long, the screen dims; any touch brings it back. */
 private const val DIM_AFTER_MS = 5 * 60_000L
@@ -114,9 +114,13 @@ fun AmbientScreen(model: DeskModel, onSetup: () -> Unit, onBrightness: (Float?) 
             .offset(x = shift, y = shift / 2), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
             // -- left: time, meeting, push-to-talk
             Column(Modifier.weight(0.36f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(now.format(CLOCK), fontSize = 64.sp, fontWeight = FontWeight.Light, color = Palette.text,
-                    lineHeight = 64.sp)
-                Text(now.format(DATE).replaceFirstChar { it.uppercase() }, color = Palette.dim)
+                // the date beside the clock, not under it: the height goes to the day's meetings
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Text(now.format(CLOCK), fontSize = 64.sp, fontWeight = FontWeight.Light, color = Palette.text,
+                        lineHeight = 64.sp, maxLines = 1)
+                    Text(now.format(DATE).replaceFirstChar { it.uppercase() }, color = Palette.dim, maxLines = 2,
+                        overflow = TextOverflow.Ellipsis)
+                }
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     MeetingCard(recording, upcoming, now.toInstant(), pending, uploadError)
                 }
@@ -212,7 +216,8 @@ private fun MeetingRows(events: List<Upcoming>, today: Boolean, now: Instant, mo
                             append(start.atZone(ZoneId.systemDefault()).format(CLOCK))
                         }
                         append("  ${event.title}")
-                    }, color = Palette.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }, color = Palette.text, fontSize = 15.sp, lineHeight = 20.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
                 }
             }
         }.map { it.measure(rowConstraints) }
@@ -222,14 +227,13 @@ private fun MeetingRows(events: List<Upcoming>, today: Boolean, now: Instant, mo
             emptyList()
         } else {
             val more = subcompose("more") {
-                Text("+${events.size} more", color = Palette.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                MoreMeetings(events.size)
             }.single().measure(rowConstraints)
             val fit = fitMeetingRows(rows.map { it.height }, more.height, constraints.maxHeight)
             val shown = rows.take(fit.visible)
             if (!fit.showMore) shown else if (fit.visible == 0) listOf(more) else {
                 val remaining = subcompose("remaining") {
-                    Text("+${events.size - fit.visible} more", color = Palette.dim, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis)
+                    MoreMeetings(events.size - fit.visible)
                 }.single().measure(rowConstraints)
                 shown + remaining
             }
@@ -239,6 +243,11 @@ private fun MeetingRows(events: List<Upcoming>, today: Boolean, now: Instant, mo
             visible.forEach { row -> row.placeRelative(0, y); y += row.height }
         }
     }
+}
+
+@Composable
+private fun MoreMeetings(count: Int) {
+    Text("+$count more", color = Palette.dim, fontSize = 13.sp, lineHeight = 20.sp, maxLines = 1)
 }
 
 @Composable
