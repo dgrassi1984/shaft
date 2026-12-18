@@ -284,6 +284,7 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
         if pausing.requested():   # the operator opened a conversation: wait, then go on where I was
             pausing.activity(keep=True, phase="paused")
             pausing.wait_while_paused()
+            last_call, repeats = None, 0   # what the same call returns may have changed
             if on_resume:
                 on_resume()
         if interjections:   # before the mark: a step redone after a pause keeps them
@@ -331,6 +332,7 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
             step -= 1
             pausing.activity(keep=True, phase="paused")
             pausing.wait_while_paused()
+            last_call, repeats = None, 0   # what the same call returns may have changed
             if on_resume:
                 on_resume()
             continue
@@ -368,6 +370,7 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
             if pausing.requested():   # 2026-12-18: seven calls of one step ran on for six minutes, the operator waiting
                 pausing.activity(keep=True, phase="paused")
                 pausing.wait_while_paused()
+                last_call, repeats = None, 0   # what the same call returns may have changed
                 overtaken = not last  # the last turn's calls (finish_cycle) have no later step to be asked again in
             if overtaken:             # chosen before the conversation, which may have changed what they act on
                 messages.append({"role": "tool", "tool_call_id": c["id"], "content": OVERTAKEN})
