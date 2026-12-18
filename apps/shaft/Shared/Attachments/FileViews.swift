@@ -49,12 +49,14 @@ struct Thumbnail: View {
     var body: some View {
         Group {
             if let image {
+                let size = AttachmentLoader.thumbnailSize(width: image.width, height: image.height, side: Self.side)
                 Image(decorative: image, scale: scale)
                     .resizable()
                     .scaledToFit()
-                    .frame(maxWidth: Self.side, maxHeight: Self.side)
+                    .frame(width: size.width, height: size.height)
                     .clipShape(shape)
                     .overlay { shape.strokeBorder(Color.hairline) }
+                    .contentShape(shape)        // a sliver's margins, or a clear pixel, open it too
             } else if let failed {
                 FileChip(name: attachment.name, bytes: attachment.bytes, busy: false, note: failed)
             } else {
