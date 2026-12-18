@@ -608,6 +608,11 @@ form.docedit textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monosp
 .md blockquote { margin: .4rem 0; }
 form.clearbtn { display: inline; margin: 0; }
 
+/* Document tables fit the text column, with room for words even on a phone. */
+.docview > .docmd table.md:not(:has(> colgroup[data-widths])) { width: auto; max-width: 100%; min-width: 0; }
+.docview > .docmd table.md:not(:has(> colgroup[data-widths])) :is(td, th) { overflow-wrap: break-word; min-width: 4em; }
+.docview > .docmd table.md :is(td, th) :is(a, code) { overflow-wrap: anywhere; }     /* a path breaks, so the words beside it stay whole */
+
 /* Touch. The phone rules above also apply to a phone held sideways (a touch screen under 520 px tall:
    it was given the desktop's three columns). */
 /* Long words, links and file names wrap instead of widening the chat. */

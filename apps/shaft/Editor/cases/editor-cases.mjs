@@ -850,7 +850,7 @@ test('bridge load with keep restores scroll, focus, and caret when text is inser
 
 // Table column widths (tables.js): an HTML comment on the line before the table, read into the table and written back
 // with it; every other block stays byte-identical.
-const { dragged, parseWidths, rounded } = await import('../src/tables.js');
+const { dragged, fitted, parseWidths, rounded } = await import('../src/tables.js');
 const sizedTable = '<!-- columns: 30% 50% 20% -->\n| a | b | c |\n| --- | --- | --- |\n| x | y | z |\n';
 const plainTable = '| a | b | c |\n| --- | --- | --- |\n| x | y | z |\n';
 // A table the editor writes again: the GFM writer's own delimiter row and padding (as for any edited table).
@@ -887,7 +887,7 @@ test('a widths comment becomes the table’s widths, shown as its columns and no
     assert.equal(view.dom.querySelectorAll('.shaft-table-handle').length, 3);
   }));
 
-test('a comment that does not fit its table stays a visible HTML block and the table keeps its natural width', () =>
+test('a comment that does not fit its table stays a visible HTML block and the table keeps its automatic width', () =>
   edit('<!-- columns: 50% 50% -->\n' + plainTable, (editor, view) => {
     assert.equal(tableAt(view).node.attrs.widths, null);
     assert.match(view.dom.textContent, /columns: 50% 50%/);
@@ -940,7 +940,7 @@ test('dragging a column border in Edit mode saves its new width; View mode has n
     assert.deepEqual(tableAt(view).node.attrs.widths, [40, 40, 20]);
     editor.setMode('edit');
     view.dom.querySelectorAll('.shaft-table-handle')[0].dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }));
-    assert.equal(output(editor), tableAround[0] + writtenTable + tableAround[1]);   // natural width: no comment
+    assert.equal(output(editor), tableAround[0] + writtenTable + tableAround[1]);   // automatic width: no comment
   }));
 
 test('widths: parse, drag arithmetic and rounding', () => {
@@ -1059,20 +1059,104 @@ test('the active table offers options in Edit and closes the menu on toggle, Esc
     assert.equal(output(editor), 'Intro\n\n' + plainTable);
   }));
 
-test('an untouched natural-width table round-trips byte for byte', () => unchanged(plainTable));
+test('an untouched automatic-width table round-trips byte for byte', () => unchanged(plainTable));
+
+test('automatic fitting protects short columns and shares the remaining width by natural size', () => {
+  assert.deepEqual(fitted([160, 100, 40], [100, 50, 40], 180, 40), [80, 60, 40]);
+  assert.deepEqual(fitted([160, 100, 40], [100, 50, 40], 120, 40), [40, 40, 40]);
+  assert.deepEqual(fitted([40, 40], [40, 40], 80, 40), [40, 40]);
+});
+
+test('automatic table CSS starts with auto layout and a capped width', async () => {
+  const css = await readFile(new URL('../src/editor.css', import.meta.url), 'utf8');
+  const rule = css.match(/\.ProseMirror table\s*\{([^}]*)\}/)[1];
+  assert.match(rule, /\bwidth: auto;/);
+  assert.match(rule, /max-width: 100%;/);
+  assert.doesNotMatch(rule, /max-content|table-layout: fixed/);
+});
+
+test('fitting an overflowing table is view-only in every mode and reruns on width or content changes', async () => {
+  let resize;
+  globalThis.ResizeObserver = class {
+    constructor(callback) { resize = callback; }
+    observe() {}
+    disconnect() {}
+  };
+  const style = document.createElement('style');
+  style.textContent = 'table {font-size: 10px} th {min-width: 30px; padding: 4px; border: 1px solid}';
+  document.head.append(style);
+  try {
+    await edit(plainTable, async (editor, view, changes) => {
+      const table = view.dom.querySelector('table');
+      const scroll = table.parentElement;
+      let width = 180, passes = 0;
+      Object.defineProperty(scroll, 'clientWidth', { get: () => width });
+      Object.defineProperty(scroll, 'scrollWidth', { get: () => Math.max(width, table.offsetWidth) });
+      Object.defineProperty(table, 'offsetWidth', { get: () => table.classList.contains('shaft-fitted') ? width : 190 });
+      [...table.rows[0].cells].forEach((cell, i) => {
+        cell.getBoundingClientRect = () => {
+          const natural = table.style.width === 'max-content';
+          if (natural) passes++;
+          return { width: (natural ? [160, 100, 40] : [100, 50, 40])[i], right: 0 };
+        };
+      });
+      const place = async () => { resize(); await new Promise(resolve => setTimeout(resolve, 10)); };
+      const check = () => {
+        assert.equal(tableAt(view).node.attrs.widths, null);
+        assert.equal(output(editor), plainTable);
+        assert.equal(editor.isDirty(), false);
+        assert.deepEqual(changes, []);
+      };
+      scroll.scrollLeft = 7;
+      for (const mode of ['edit', 'view', 'suggest']) {
+        editor.setMode(mode);
+        await place();
+        assert.equal(table.className, 'shaft-tight shaft-fitted');
+        assert.deepEqual([...table.querySelectorAll('col')].map(col => parseFloat(col.style.width)),
+          fitted([161, 101, 41], [101, 51, 41], 180, 40).map(size => size / 180 * 100));
+        assert.equal(passes, 3);
+        assert.equal(scroll.scrollLeft, 7);
+        check();
+      }
+      width = 100;
+      await place();
+      assert.equal(table.style.minWidth, '12em');
+      assert.equal(passes, 6);
+      check();
+      width = 220;
+      await place();
+      assert.equal(table.className, '');
+      assert.equal(table.querySelectorAll('col').length, 0);
+      assert.equal(passes, 6);
+      check();
+      width = 180;
+      await place();
+      assert.equal(passes, 9);
+      editor.setMode('edit');
+      view.dispatch(view.state.tr.insertText('new ', position(view, 'y')));
+      await place();
+      assert.equal(passes, 12);
+      assert.equal(tableAt(view).node.attrs.widths, null);
+      assert.doesNotMatch(output(editor), /<!-- columns:/);
+    });
+  } finally {
+    style.remove();
+    delete globalThis.ResizeObserver;
+  }
+});
 
 const narrowComment = '<!-- columns: 30% 50% 10% -->';
 const withWidths = (comment, markdown) => comment ? comment + '\n\n' + markdown : markdown;
 
 for (const comment of ['', narrowComment]) {
-  const name = comment ? 'sized' : 'natural-width';
+  const name = comment ? 'sized' : 'automatic-width';
   const source = withWidths(comment, plainTable);
 
-  test('fit and restore natural widths for a ' + name + ' table', () =>
+  test('fit and restore automatic widths for a ' + name + ' table', () =>
     edit(source, (editor, view) => {
       const { item, menu } = tableOptions(view, 'y');
       if (!comment) {
-        assert.equal(item('Natural widths').disabled, true);
+        assert.equal(item('Automatic widths').disabled, true);
         Object.defineProperty(view.dom.querySelector('.shaft-table'), 'clientWidth', { value: 100 });
         [...view.dom.querySelectorAll('th')].forEach((cell, i) => {
           cell.getBoundingClientRect = () => ({ width: [30, 50, 10][i] });
@@ -1082,7 +1166,7 @@ for (const comment of ['', narrowComment]) {
       assert.equal(menu.hidden, true);
       assert.deepEqual(tableAt(view).node.attrs.widths, [33, 56, 11]);
       assert.equal(output(editor), withWidths('<!-- columns: 33% 56% 11% -->', writtenTable));
-      tableOptions(view, 'y').item('Natural widths').click();
+      tableOptions(view, 'y').item('Automatic widths').click();
       assert.equal(output(editor), comment ? writtenTable : plainTable);
     }));
 

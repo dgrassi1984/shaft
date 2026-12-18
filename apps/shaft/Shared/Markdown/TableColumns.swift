@@ -5,6 +5,48 @@ import Foundation
 /// inside a code fence is left alone. Empty cells are drawn as a no-break space because Foundation's Markdown parser
 /// drops empty cells, which shifted the Mac's columns. Only what is drawn changes, never the source Copy and Reply use.
 enum TableColumns {
+    /// Keep a small table at its natural width. Give a wide one room for words before sharing the rest.
+    static func fitted(natural: [CGFloat], least: [CGFloat], floor: CGFloat, width: CGFloat) -> [CGFloat] {
+        let natural = natural.map { $0.isFinite && $0 > 0 ? $0 : 1 }
+        guard !natural.isEmpty else { return [] }
+        let total = natural.reduce(0, +)
+        let floor = floor.isFinite && floor > 0 ? floor : 1
+        let available = width.isFinite ? max(width, 0) : (width == .infinity ? total : 0)
+        if total <= available { return natural }
+        let budget = max(available, floor * CGFloat(natural.count))
+        if total <= budget { return natural }
+        let share = budget / CGFloat(natural.count)
+        let minimum = natural.enumerated().map { index, value in
+            let word = least.indices.contains(index) && least[index].isFinite && least[index] > 0 ? least[index] : 1
+            return min(value, word, share)
+        }
+        let reserved = minimum.reduce(0, +)
+        let remaining = max(0, budget - reserved)
+        let excess = total - reserved
+        guard excess > 0 else { return minimum }
+        return zip(natural, minimum).map { value, low in
+            low + remaining * ((value - low) / excess)
+        }
+    }
+
+    /// The ranges of words, in the UTF-16 coordinates of an attributed string.
+    static func words(in text: String) -> [NSRange] {
+        var offset = 0
+        var start: Int?
+        var words: [NSRange] = []
+        for character in text {
+            if character.isWhitespace {
+                if let beginning = start { words.append(NSRange(location: beginning, length: offset - beginning)) }
+                start = nil
+            } else if start == nil {
+                start = offset
+            }
+            offset += character.utf16.count
+        }
+        if let start { words.append(NSRange(location: start, length: offset - start)) }
+        return words
+    }
+
     static func aligned(_ source: String) -> String {
         guard source.contains("|") else { return source }
         var lines = source.components(separatedBy: "\n")

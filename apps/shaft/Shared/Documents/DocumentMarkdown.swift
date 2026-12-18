@@ -74,6 +74,7 @@ struct DocumentMarkdown: View {
         }
         #else
         MarkdownText(source: source, theme: .document)
+            .environment(\.fitDocumentTables, true)
             .environment(\.openURL, OpenURLAction { url in
                 if let threads = CommentHighlight.threads(in: url) {
                     opens(threads)
