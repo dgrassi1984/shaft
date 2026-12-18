@@ -63,7 +63,8 @@ struct TabStrip: View {
             if !Task.isCancelled { titled = true }
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { state.tabs.strip = $0 }
-        .onDisappear { state.tabs.strip = .zero }
+        // Not when another strip has taken its place: that one measured itself before this one went.
+        .onDisappear { if model.tabs.isEmpty { state.tabs.strip = .zero } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Tabs")
     }
@@ -126,6 +127,7 @@ struct TabStrip: View {
         return TabItem(tab: tab, shown: shown, beside: model.beside == tab.id, changed: state.changed(tab),
                        close: { state.tabs.close(tab.id) }, over: { hover(tab.id, $0) })
             .frame(width: width, height: TabStripLayout.height)
+            .background(TabAnchor(tab: tab.id, anchors: state.tabs.anchors))
             .opacity(drag.map { $0.drop == .strip ? 1 : 0.4 } ?? 1)
             .offset(x: drag.map { $0.drop == .strip ? $0.point.x - state.tabs.origin - layout.x(at: index) - width / 2 : 0 } ?? 0)
             .zIndex(drag == nil ? 0 : 1)

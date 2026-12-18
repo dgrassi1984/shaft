@@ -34,6 +34,8 @@ final class TabWorkspace {
     /// The pages' area and the strip, in the window's coordinates.
     @ObservationIgnored var area: CGRect = .zero
     @ObservationIgnored var strip: CGRect = .zero
+    /// Each tab's own place in the window, for the mouse.
+    @ObservationIgnored let anchors = TabAnchors()
     /// The room the strip gives the tabs, and where their row starts (it scrolls): a drag is told in the window's
     /// coordinates.
     var room: CGFloat = 600
@@ -56,14 +58,6 @@ final class TabWorkspace {
     var layout: TabStripLayout {
         let pinned = model.tabs.filter(\.pinned).count
         return TabStripLayout(room: room, pinned: pinned, others: model.tabs.count - pinned)
-    }
-
-    /// Only the visible part of the scrolling row can be clicked.
-    func tab(at point: CGPoint) -> WorkspaceTab? {
-        guard point.y >= strip.minY, point.y < strip.maxY,
-              point.x >= visibleOrigin, point.x < visibleOrigin + room,
-              let index = layout.tab(at: point.x - origin) else { return nil }
-        return model.tabs[index]
     }
 
     /// The chat and a page are side by side on screen now.
@@ -326,40 +320,26 @@ extension MacState {
 
     private static let mouseLog = Logger(subsystem: "SHAFT", category: "Tabs")
 
-    private func overTab(_ event: NSEvent, in window: NSWindow?) -> Bool {
-        guard let window else { return false }
-        let location = event.window == nil ? window.convertPoint(fromScreen: event.locationInWindow)
-                                           : event.locationInWindow
-        let height = window.contentView?.superview?.bounds.height ?? window.frame.height
-        return tabs.tab(at: CGPoint(x: location.x, y: height - location.y)) != nil
-    }
-
     /// Middle clicks close the tab pressed only if the mouse is let go over it again.
-    func takesTabMouse(_ event: NSEvent, in target: NSWindow? = nil) -> Bool {
+    func takesTabMouse(_ event: NSEvent) -> Bool {
         guard event.type == .otherMouseDown || event.type == .otherMouseUp else { return false }
-        // Mouse software re-sends the wheel's press in its own way, and one never closed a tab (MX Master, 2026-12-18):
-        // what came is in the Mac's log. No title and no position, only the button and whether it was over a tab.
-        let seen = event.window ?? target
-        let place = seen.map { MacRoot.isMain($0) ? "main" : "other" } ?? "none"
+        let window = event.window
+        let tab = window.flatMap { tabs.anchors.tab(at: event.locationInWindow, in: $0) }
+        // In the Mac's log, to tell why a press closed nothing: no title, only the button and whether it was on a tab.
+        let place = window.map { MacRoot.isMain($0) ? "main" : "other" } ?? "none"
         let said = "\(event.type == .otherMouseDown ? "down" : "up") button \(event.buttonNumber) "
-            + "clicks \(event.clickCount) window \(place) tab \(overTab(event, in: seen))"
+            + "clicks \(event.clickCount) window \(place) tab \(tab != nil)"
         Self.mouseLog.notice("\(said, privacy: .public)")
         guard event.buttonNumber == 2 else { return false }
         let pressed = tabs.middlePressed
         tabs.middlePressed = nil
-        guard let window = event.window ?? target, MacRoot.isMain(window), window.attachedSheet == nil,
-              !tabs.picking else { return false }
-        // The driver's CGEvent has screen coordinates and no window of its own.
-        let location = event.window == nil ? window.convertPoint(fromScreen: event.locationInWindow)
-                                           : event.locationInWindow
-        let height = window.contentView?.superview?.bounds.height ?? window.frame.height
-        let tab = tabs.tab(at: CGPoint(x: location.x, y: height - location.y))
+        guard let window, MacRoot.isMain(window), window.attachedSheet == nil, !tabs.picking else { return false }
         if event.type == .otherMouseDown {
-            tabs.middlePressed = tab?.id
+            tabs.middlePressed = tab
             return tab != nil
         }
         guard let pressed else { return false }
-        if let tab, tab.id == pressed { tabs.close(tab.id) }
+        if tab == pressed { tabs.close(pressed) }
         return true
     }
 
