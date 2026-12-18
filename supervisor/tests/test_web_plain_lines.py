@@ -30,7 +30,7 @@ class SummariesTest(unittest.TestCase):
         self.sup = Path(tempfile.mkdtemp(prefix="shaft-lines-"))
         self.addCleanup(shutil.rmtree, self.sup, True)
         self.rows = []
-        history = mock.patch.object(messages, "history", side_effect=lambda: self.rows)
+        history = mock.patch.object(messages, "shared", side_effect=lambda: self.rows)
         history.start()
         self.addCleanup(history.stop)
         p = mock.patch.object(web_chat, "SUP_DIR", self.sup)

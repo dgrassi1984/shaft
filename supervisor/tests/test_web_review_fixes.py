@@ -147,7 +147,7 @@ class RailTest(ChatRoutesTest):
         sent = {"ts": "2026-10-24T11:00:00", "from": "wisp", "to": "operator", "file": "m.md", "text": "A question?\nmore",
                 "read": False}
         older = {**sent, "ts": "2026-10-24T09:00:00", "file": "o.md", "text": "before the chat"}
-        history = mock.patch.object(messages, "history", return_value=[dict(older, talk=None), dict(sent, talk=None)])
+        history = mock.patch.object(messages, "shared", return_value=[dict(older, talk=None), dict(sent, talk=None)])
         reader = history.start()
         self.addCleanup(history.stop)
         s = web_chat.summary("wisp", [older, sent])
