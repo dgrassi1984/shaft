@@ -28,6 +28,13 @@ final class CalendarStore {
         requestedWindow = window
         generation += 1
         let request = generation
+        let query = [URLQueryItem(name: "from", value: window.from), URLQueryItem(name: "to", value: window.to)]
+        await client.restoreCached("/app/v1/calendar/\(instance)", query: query, as: CalendarListing.self,
+                                   if: { loadedWindow != window && generation == request }) { value, _ in
+            listing = value
+            loadedWindow = window
+        }
+        guard request == generation, !Task.isCancelled else { return }
         do {
             let answer = try await client.calendar(instance: instance, from: window.from, to: window.to)
             guard request == generation, !Task.isCancelled else { return }

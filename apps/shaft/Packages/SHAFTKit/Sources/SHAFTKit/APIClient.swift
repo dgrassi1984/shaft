@@ -477,7 +477,7 @@ public final class APIClient: Sendable {
     // MARK: Artifacts
 
     public func artifacts(_ instance: String) async throws -> ArtifactsList {
-        try await get("/app/v1/artifacts/\(instance)")
+        try await get("/app/v1/artifacts/\(instance)", caching: true)
     }
 
     public func deleteArtifact(_ instance: String, slug: String) async throws -> ArtifactDeletion {
@@ -577,7 +577,7 @@ public final class APIClient: Sendable {
     // MARK: Documents and comments (§10)
 
     public func docs(_ instance: String, cid: String? = nil) async throws -> DocsList {
-        try await get("/app/v1/docs/\(instance)", query: cid.map { [URLQueryItem(name: "cid", value: $0)] } ?? [])
+        try await get("/app/v1/docs/\(instance)", query: cid.map { [URLQueryItem(name: "cid", value: $0)] } ?? [], caching: true)
     }
 
     public func doc(_ instance: String, path: String, cid: String? = nil) async throws -> DocumentDetail {
@@ -774,12 +774,12 @@ public final class APIClient: Sendable {
     }
 
     public func approvals(etag: String? = nil) async throws -> Conditional<ApprovalsResponse> {
-        try await conditionalGet("/app/v1/approvals", etag: etag)
+        try await conditionalGet("/app/v1/approvals", etag: etag, caching: true)
     }
 
     /// Everything the instances wait on the operator for (docs/app-api.md, "Waiting for you").
     public func waiting(etag: String? = nil) async throws -> Conditional<WaitingResponse> {
-        try await conditionalGet("/app/v1/waiting", etag: etag)
+        try await conditionalGet("/app/v1/waiting", etag: etag, caching: true)
     }
 
     /// Archive questions as the operator's dismissal (docs/app-api.md, "Waiting for you").
@@ -805,18 +805,18 @@ public final class APIClient: Sendable {
     // MARK: Cycles (§16)
 
     public func plan(_ instance: String, etag: String? = nil) async throws -> Conditional<CyclePlan> {
-        try await conditionalGet("/app/v1/plan/\(instance)", etag: etag)
+        try await conditionalGet("/app/v1/plan/\(instance)", etag: etag, caching: true)
     }
 
     public func cycles(_ instance: String, before: String? = nil, filter: String = "",
                        etag: String? = nil) async throws -> Conditional<CycleDaysResponse> {
         var query = [URLQueryItem(name: "filter", value: filter)]
         if let before { query.append(URLQueryItem(name: "before", value: before)) }
-        return try await conditionalGet("/app/v1/cycles/\(instance)", etag: etag, query: query)
+        return try await conditionalGet("/app/v1/cycles/\(instance)", etag: etag, query: query, caching: before == nil)
     }
 
     public func cycle(_ instance: String, ts: String) async throws -> CycleDetail {
-        try await get("/app/v1/cycles/\(instance)/\(ts)")
+        try await get("/app/v1/cycles/\(instance)/\(ts)", caching: true)
     }
 
     // MARK: Settings and services (§15)
@@ -826,7 +826,7 @@ public final class APIClient: Sendable {
     }
 
     public func usage(_ instance: String) async throws -> InstanceUsage {
-        try await get("/app/v1/usage/\(instance)")
+        try await get("/app/v1/usage/\(instance)", caching: true)
     }
 
     public func saveSetting(_ instance: String, field: SettingField, value: SettingValue,
@@ -881,7 +881,7 @@ public final class APIClient: Sendable {
 
     /// What's new: the server's release notes, newest first (§19). A server older than the route answers `404 not_found`.
     public func changelog() async throws -> ChangelogResponse {
-        try await get("/app/v1/changelog")
+        try await get("/app/v1/changelog", caching: true)
     }
 
     /// The server's release and the `/app/v1` version it speaks (§19): what `ServerCompatibility` decides on. A server
@@ -1125,6 +1125,17 @@ public final class APIClient: Sendable {
         return (entry.value, entry.etag)
     }
 
+    /// Restore only while the caller still needs its first answer. A write or a newer read may finish during the lookup.
+    @MainActor
+    public func restoreCached<T: Decodable & Sendable>(
+        _ path: String, query: [URLQueryItem] = [], as: T.Type,
+        if needed: () -> Bool, apply: (T, String?) -> Void
+    ) async {
+        guard needed(), let cached = await cachedValue(path, query: query, as: T.self),
+              !Task.isCancelled, needed() else { return }
+        apply(cached.value, cached.etag)
+    }
+
     func get<T: Decodable>(_ path: String, query: [URLQueryItem] = [], caching: Bool = false) async throws -> T {
         let (data, response) = try await send(makeRequest("GET", path, query: query), path: path)
         let value: T = try Self.decode(data, path: path)
@@ -1161,7 +1172,16 @@ public final class APIClient: Sendable {
     }
 
     func send(_ request: URLRequest, path: String, upload: URL? = nil) async throws -> (Data, HTTPURLResponse) {
-        try await Self.perform(request, session: session, path: path, upload: upload)
+        do {
+            return try await Self.perform(request, session: session, path: path, upload: upload)
+        } catch {
+            if request.httpMethod == "GET", let failure = APIError.from(error),
+               failure.status == 401 || failure.status == 404 {
+                let query = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } ?? []
+                await cache?.remove(Self.cacheKey(path, query: query))
+            }
+            throw error
+        }
     }
 
     /// Run a request; an error status becomes `APIError` with the server's message (§1.5). `304` passes through.

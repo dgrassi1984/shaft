@@ -72,6 +72,13 @@ public final class ApprovalsStore {
     public var recent: [Approval] { approvals.filter { $0.state != .pending } }
 
     public func refresh() async {
+        await client.restoreCached("/app/v1/approvals", as: ApprovalsResponse.self,
+                                   if: { !loaded && generation == 0 }) { value, tag in
+            approvals = value.approvals
+            etag = tag
+            loaded = true
+        }
+        guard !Task.isCancelled else { return }
         generation += 1
         let request = generation
         do {
