@@ -34,27 +34,38 @@ public enum WatchDesk {
                 answer(.failed(WatchTurn.describe(error)))
                 return nil
             }
-            answer(WatchAnswer(said: sent.said))
+            answer(WatchAnswer(said: sent.said, chat: sent.chat))
             let fallback = language(instance)
             do {
                 if let reply = try await WatchTurn.reply(to: mid, in: instance, chat: sent.chat,
                                                           client: client, fallback: fallback) {
                     return reply
                 }
+                guard mailboxKeyID != nil else { return nil }
                 return failure("\(instance) wrote no reply.", instance: instance, mid: mid, language: fallback)
             } catch {
+                guard mailboxKeyID != nil else { return nil }
                 return failure(WatchTurn.describe(error), instance: instance, mid: mid, language: language(instance))
             }
-        case .latestTurn(let instance, let mid):
+        case .latestTurn(let instance, let mid, let chat):
             do {
-                answer(WatchAnswer(reply: try await WatchTurn.reply(to: mid, in: instance, chat: nil,
-                                                                    client: client, fallback: language(instance))))
+                if mailboxKeyID != nil {
+                    answer(WatchAnswer(reply: try await WatchTurn.reply(to: mid, in: instance, chat: chat,
+                                                                        client: client, fallback: language(instance))))
+                } else {
+                    answer(try await WatchTurn.check(to: mid, in: instance, chat: chat,
+                                                     client: client, fallback: language(instance)))
+                }
             } catch {
                 answer(.failed(WatchTurn.describe(error)))
             }
         case .latest(let instance):
             do {
-                let reply = try await WatchTurn.latest(instance, client: client, fallback: language(instance))
+                let reply = if mailboxKeyID == nil {
+                    try await WatchTurn.latestWritten(instance, client: client, fallback: language(instance))
+                } else {
+                    try await WatchTurn.latest(instance, client: client, fallback: language(instance))
+                }
                 answer(WatchAnswer(reply: reply))
             } catch {
                 answer(.failed(WatchTurn.describe(error)))

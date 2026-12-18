@@ -69,7 +69,7 @@ struct MailboxCourierTests {
                        answerDirectory: directory)
     }
 
-    @Test func deskListsInstancesAndReadsLatest() async throws {
+    @Test func deskListsInstancesAndReadsMailboxLatest() async throws {
         let list = String(decoding: try DecodingTests.fixture("instances"), as: UTF8.self)
         let server = StubServer { request in
             switch request.path {
@@ -82,7 +82,8 @@ struct MailboxCourierTests {
         let push = await WatchDesk.handle(.instances, client: server.client, language: { _ in .en }) { answer = $0 }
         #expect(push == nil)
         #expect(answer?.instances == ["wisp"])
-        _ = await WatchDesk.handle(.latest(instance: "tundra"), client: server.client, language: { _ in .en }) { answer = $0 }
+        _ = await WatchDesk.handle(.latest(instance: "tundra"), client: server.client, language: { _ in .en },
+                                   mailboxKeyID: Self.key.id) { answer = $0 }
         #expect(answer?.reply?.text == "It's ready.")
     }
 
@@ -181,6 +182,56 @@ struct MailboxCourierTests {
         #expect(server.requests.map(\.path) == ["/app/v1/mailbox/key"])
     }
 
+    @Test func mailboxLatestTurnStillFollowsTheRunningReplyToItsEnd() async throws {
+        let directory = newAnswerDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let feed = try WatchTurnTests.runningFeed(mid: "watch-example")
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/mailbox/key": Self.keyReply
+            case "/app/v1/chat/tundra/web-1": .json(200, feed)
+            case "/app/v1/chat/tundra/stream": .events(WatchTurnTests.stream("Finished."))
+            default: .json(200, #"{"voices": {}, "proposals": [], "available": {}}"#)
+            }
+        }
+        let request = try MailboxCrypto.seal(.request(.latestTurn(instance: "tundra", mid: "watch-example", chat: "web-1")),
+                                             with: Self.key, created: Self.now)
+        let zone = MemoryMailbox([request])
+        let courier = courier(zone, server, directory: directory)
+        _ = await courier.poll(now: { Self.now })
+        await courier.waitForRequests()
+        let changes = try await zone.changes(since: nil)
+        let envelope = try #require(changes.items.first)
+        guard case .answer(let id, .immediate(let answer)) = try MailboxCrypto.open(envelope, with: Self.key)
+        else { Issue.record("Expected a completed check answer."); return }
+        #expect(id == request.id)
+        #expect(answer.reply?.text == "Finished.")
+        #expect(!answer.running)
+        #expect(server.requests.contains { $0.path.hasSuffix("/stream") && $0.query("cid") == "web-1" })
+    }
+
+    @Test func watchMailboxDoesNotStopPollingWaitingTurnsAfterFifteenMinutes() throws {
+        for request in [Self.request, .latestTurn(instance: "tundra", mid: "watch-example")] {
+            let envelope = try MailboxCrypto.seal(.request(request), with: Self.key, created: Self.now)
+            let entry = WatchMailboxPending(envelope: envelope, request: request)
+            #expect(WatchMailboxPending.pollInterval([entry], after: Self.now.addingTimeInterval(119)) == 2)
+            #expect(WatchMailboxPending.pollInterval([entry], after: Self.now.addingTimeInterval(120)) == 10)
+            #expect(WatchMailboxPending.pollInterval([entry], after: Self.now.addingTimeInterval(899)) == 10)
+            #expect(WatchMailboxPending.pollInterval([entry], after: Self.now.addingTimeInterval(900)) == 60)
+            #expect(WatchMailboxPending.pollDeadline([entry], after: Self.now.addingTimeInterval(900))
+                    == Self.now.addingTimeInterval(86_400))
+            #expect(WatchMailboxPending.pollDeadline([entry], after: Self.now.addingTimeInterval(86_400)) == nil)
+        }
+        for request in [WatchRequest.instances, .latest(instance: "tundra")] {
+            let envelope = try MailboxCrypto.seal(.request(request), with: Self.key, created: Self.now)
+            let entry = WatchMailboxPending(envelope: envelope, request: request)
+            #expect(WatchMailboxPending.pollInterval([entry], after: Self.now.addingTimeInterval(899)) == 10)
+            #expect(WatchMailboxPending.pollDeadline([entry], after: Self.now.addingTimeInterval(899))
+                    == Self.now.addingTimeInterval(900))
+            #expect(WatchMailboxPending.pollDeadline([entry], after: Self.now.addingTimeInterval(900)) == nil)
+        }
+    }
+
     @Test func watchQuitBeforePutResendsTheOriginalSealedEnvelopeAndDate() async throws {
         let original = try MailboxCrypto.seal(.request(Self.request), with: Self.key,
                                               created: Self.now.addingTimeInterval(-3601))
@@ -193,18 +244,18 @@ struct MailboxCourierTests {
         try await restored.upload(using: zone)
         #expect(try await zone.changes(since: nil).items == [original])
         #expect(restored.envelope == nil)
-        #expect(restored.pollUntil == Self.now.addingTimeInterval(120))
+        #expect(restored.pollUntil == Self.now.addingTimeInterval(86_400))
     }
 
     @Test func pendingCreatedDuringTheLastWaitExtendsThePollingDeadline() throws {
-        let first = try MailboxCrypto.seal(.request(Self.request), with: Self.key, created: Self.now)
-        let secondTime = Self.now.addingTimeInterval(119)
-        let second = try MailboxCrypto.seal(.request(Self.request), with: Self.key, created: secondTime)
-        let before = WatchMailboxPending(envelope: first, request: Self.request)
-        let added = WatchMailboxPending(envelope: second, request: Self.request)
-        let wake = Self.now.addingTimeInterval(120)
+        let first = try MailboxCrypto.seal(.request(WatchRequest.instances), with: Self.key, created: Self.now)
+        let secondTime = Self.now.addingTimeInterval(899)
+        let second = try MailboxCrypto.seal(.request(WatchRequest.instances), with: Self.key, created: secondTime)
+        let before = WatchMailboxPending(envelope: first, request: WatchRequest.instances)
+        let added = WatchMailboxPending(envelope: second, request: WatchRequest.instances)
+        let wake = Self.now.addingTimeInterval(900)
         #expect(WatchMailboxPending.pollDeadline([before], after: wake) == nil)
-        #expect(WatchMailboxPending.pollDeadline([before, added], after: wake) == secondTime.addingTimeInterval(120))
+        #expect(WatchMailboxPending.pollDeadline([before, added], after: wake) == secondTime.addingTimeInterval(900))
     }
 
     @Test func watchStopsPollingAfterSignOutUntilTheNextActivation() {
@@ -225,7 +276,7 @@ struct MailboxCourierTests {
         let restored = try JSONDecoder().decode(WatchMailboxPending.self, from: JSONEncoder().encode(pending))
         var reply = WatchReplyPayload(instance: "tundra", mid: "watch-example", text: "A letter.",
                                       spoken: [], language: "en-US", voice: nil)
-        #expect(restored.pollUntil == Self.now.addingTimeInterval(120))
+        #expect(restored.pollUntil == Self.now.addingTimeInterval(86_400))
         #expect(restored.matches(.answer(requestID: item.id, .pushed(reply))))
         #expect(!restored.matches(.answer(requestID: UUID(), .pushed(reply))))
         reply.mid = "watch-older"

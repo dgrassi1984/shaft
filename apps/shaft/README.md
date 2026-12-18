@@ -398,22 +398,30 @@ SHAFT_DEV_DIR=/tmp/shaft-mac SHAFT_DEV_VOICE_FILES=dict.aiff@1 SHAFT_DEV_VOICE_S
 The watch holds no server credential. When the iPhone is reachable, it asks the iPhone app over WatchConnectivity (`iOS/WatchRelay.swift`; the messages are SHAFTKit's
 `Watch/WatchProtocol.swift`, which the watch target compiles as a file). The iPhone lists the instances, sends what was
 dictated as a voice message (`voice=1`, the watch's own `mid`), follows the reply to its end (`WatchTurn`) and pushes it
-back with its language, the instance's voice for it and the sentences to speak. The watch cannot ask the server for a
+back with its language, the instance's voice for it and the sentences to speak. For a reply too large for WatchConnectivity,
+the iPhone sends the beginning and points the operator to the full reply on the iPhone. The watch cannot ask the server for a
 voice of the server's (Pocket, ZONOS), so the iPhone has each sentence made after the reply and sends it as an AAC clip
 (`WatchSpeechClip`, SHAFTKit `Voice/WatchSpeech.swift`); through the mailbox the Mac puts the clips inside the answer.
 The watch says a sentence whose clip does not come in time in its own voice. Every device waits as long for the server
 before its own voice stands in (`ServerSpeech.patience`), so an instance sounds the same on the Mac, the iPhone (voice
 mode, CarPlay, ▶) and the watch. iOS wakes the iPhone app for a watch
-message and gives it a short while; a reply that outlasts it still comes as the usual notification, and opening the
-instance on the watch again fetches it (`latest`).
+message and gives it a short while. While waiting, the watch checks the saved message and chat about every three
+seconds for two minutes, then every ten seconds. Each check wakes the iPhone again and reads the feed once.
+Opening an idle talk screen reads the last written reply from the iPhone. Through the mailbox it can follow a running reply.
+The waiting turn survives the watch app being ended for up to 24 hours. Recent replies are read aloud once, even
+when recovered by a check. Automatic speech waits until the reply's talk screen is open, the app is in the foreground
+(including with the wrist lowered), and no meeting is recording. The send must be less than ten minutes old.
+Play is available for older replies.
 
 To send messages away from your iPhone, turn on **Apple Watch without iPhone** in the Mac app's Server settings.
 Keep SHAFT open on the paired Mac and sign in to the same iCloud account on the Mac and Apple Watch. After enabling
 it, open SHAFT on your iPhone with the Watch nearby so it can share the mailbox key. The Watch sends sealed
 requests through your private iCloud database. The Mac app picks them up, talks to the server and writes back
 sealed answers. The Watch retries unconfirmed uploads when SHAFT opens again, using the original request date.
-After two minutes the Watch pauses polling until SHAFT opens again. If you grant notification permission, a
-completed dictated reply can show the alert “SHAFT replied”. Opening a chat or refreshing the instance list
+While the app is in the foreground, the Watch polls every two seconds for two minutes, then every ten seconds for
+up to fifteen minutes. Dictated turns and checks for their replies continue every minute for up to 24 hours.
+If you grant notification permission, a completed dictated reply can show the alert “SHAFT replied”.
+Opening a chat or refreshing the instance list
 does not send an alert. The Mac refuses requests over an hour old. It leaves records for other keys alone
 until they are seven days old.
 
