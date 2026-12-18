@@ -121,11 +121,9 @@ private struct PinnedArtifact: View {
                 } label: { Label("Open in New Window", systemImage: "macwindow.badge.plus") }
                     .help("Open in New Window")
                 ArtifactBrowserButton(instance: artifacts.instance, slug: slug)
-                ArtifactDownloadButton(slug: slug, artifacts: artifacts, saver: saver)
+                ArtifactDownloadMenu(slug: slug, artifacts: artifacts, deck: deck, saver: saver)
                 ArtifactPrintButton(deck: deck, loaded: artifacts.open?.slug == slug)
                     .help(Text("Print…", tableName: "Deck"))
-                ArtifactPDFButton(deck: deck, loaded: artifacts.open?.slug == slug, saver: saver)
-                    .help(Text("Download PDF…", tableName: "Deck"))
                 if canRename || artifacts.zoomPage(slug) != nil {
                     Menu {
                         if canRename {

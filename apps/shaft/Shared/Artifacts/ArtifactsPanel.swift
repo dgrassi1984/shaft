@@ -395,7 +395,7 @@ private struct ArtifactDetail: View {
         Menu {
             ArtifactBrowserButton(instance: artifacts.instance, slug: slug)
             ArtifactPrintButton(deck: deck, loaded: artifacts.open?.slug == slug)
-            ArtifactPDFButton(deck: deck, loaded: artifacts.open?.slug == slug, saver: saver)
+            ArtifactDownloadMenu(slug: slug, artifacts: artifacts, deck: deck, saver: saver)
             if artifacts.zoomPage(slug) != nil { PrintTextSizePicker() }
             if let page = artifacts.zoomPage(slug) {
                 Divider()
@@ -583,9 +583,8 @@ struct ArtifactPopout: View {
                     Menu {
                         ArtifactBrowserButton(instance: artifacts.instance, slug: slug)
                         ArtifactPrintButton(deck: deck, loaded: artifacts.open?.slug == slug)
-                        ArtifactPDFButton(deck: deck, loaded: artifacts.open?.slug == slug, saver: saver)
+                        ArtifactDownloadMenu(slug: slug, artifacts: artifacts, deck: deck, saver: saver)
                         if artifacts.zoomPage(slug) != nil { PrintTextSizePicker() }
-                        ArtifactDownloadButton(slug: slug, artifacts: artifacts, saver: saver)
                         if canRename {
                             PageRenameButton {
                                 renameTarget = PageRenameTarget(instance: artifacts.instance, slug: slug,

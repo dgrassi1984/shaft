@@ -239,7 +239,7 @@ of the instance in use in a tab, `siderow <n>` and `cmdsiderow <n>` choose a row
 such a window straight into editing in place, `webjs` reaches its editor and `websnap <name>` draws a web view (a window's
 own snapshot leaves an out-of-process page blank).
 `artifactdelete <slug>` in the Mac dev driver runs the confirmed Delete action in the open Artifacts panel.
-`SHAFT_DEV_SAVE_DIR=<folder>` writes what an artifact's Download and a deck's Export make straight to that folder, with no
+`SHAFT_DEV_SAVE_DIR=<folder>` writes what an artifact's Download menu and a deck's Export make straight to that folder, with no
 save panel. File preview Download writes there too. Dragging a chat attachment copies its file or fulfils its file promise
 there instead of beginning a system drag. Print writes `<slug>-print.pdf` there without opening the print panel.
 The driver's `webjs <script>` step runs script in the window's web view (a window that is not in front gives
