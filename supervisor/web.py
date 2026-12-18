@@ -879,18 +879,18 @@ def _post(req: Request, dev: str) -> Response:
                 thread_groups.rename(name, form["id"], form["name"])
                 return _html(200, web_pages.h("<p>Group renamed.</p>"))
             if op == "move":
-                if not form.get("id"):
-                    return _html(400, web_pages.h("<p>id is required.</p>"))
-                thread_groups.move(name, form["id"], form.get("after") or None)
+                if not form.get("id") or "after" not in form:
+                    return _html(400, web_pages.h("<p>id and after are required.</p>"))
+                thread_groups.move(name, form["id"], form["after"] or None)
                 return _html(200, web_pages.h("<p>Order saved.</p>"))
             if op == "delete":
                 if not form.get("id"):
                     return _html(400, web_pages.h("<p>id is required.</p>"))
                 thread_groups.delete(name, form["id"])
                 return _html(200, web_pages.h("<p>Group deleted.</p>"))
-            if not form.get("cid"):
-                return _html(400, web_pages.h("<p>cid is required.</p>"))
-            gid = form.get("group_id") or None
+            if not form.get("cid") or "group_id" not in form:
+                return _html(400, web_pages.h("<p>cid and group_id are required.</p>"))
+            gid = form["group_id"] or None
             thread_groups.assign(name, form["cid"], gid)
             return _html(200, web_pages.h("<p>{t}</p>", t="Moved to group." if gid else "Removed from group."))
         except thread_groups.Missing as e:
@@ -2047,11 +2047,13 @@ def _rail_chats(names: list[str]) -> dict[str, dict]:
     history = messages.history()
     out = {}
     for n in names:
-        groups = thread_groups.groups(n)
+        groups = thread_groups.groups(n)        # no instance lock: ending a thread holds it while the API answers
+        chats = web_chat.threads(n)
+        hand = order.hand_ordered(n)
         group_ids = {g["id"] for g in groups}
         reminder_ids = reminder_threads.thread_ids(n)
         threads = []
-        for c in web_chat.threads(n):
+        for c in chats:
             waiting = (c.get("reply") or {}).get("waiting") if c.get("state") == "replying" else None
             ev = c.get("event")
             gid = c.get("group_id")
@@ -2069,7 +2071,7 @@ def _rail_chats(names: list[str]) -> dict[str, dict]:
                             "last": web_chat.last_from(c, web_chat.sent_during(n, c)) or ""})
         fc = web_chat.from_chat(n)               # a reply in From pulses its dot, as a thread's does
         waiting = (fc.get("reply") or {}).get("waiting") if fc and fc.get("state") == "replying" else None
-        out[n] = {**web_chat.summary(n, history), "threads": threads, "groups": groups, "hand": order.hand_ordered(n), "from_last": web_chat.from_feed(n)["last"] or "",
+        out[n] = {**web_chat.summary(n, history), "threads": threads, "groups": groups, "hand": hand, "from_last": web_chat.from_feed(n)["last"] or "",
                   "from_state": ("waiting" if waiting else "replying" if fc and fc.get("state") == "replying"
                                  else "idle"), "from_waiting": waiting, "from_failed": web_chat.failed(fc),
                   "notes": web_chat.pending_notes(n)}

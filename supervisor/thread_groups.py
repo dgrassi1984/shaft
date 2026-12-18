@@ -54,15 +54,19 @@ def _read(path: Path, *, strict: bool = False) -> dict:
 
 
 @contextmanager
-def _edit(name: str):
+def _edit(name: str, cid: str | None = None):
     path = _path(name)
-    with web_chat._inst_lock(name), _lock:
+    with web_chat._inst_lock(name):
         data = _read(path, strict=True)
-        before = json.dumps(data)
-        yield data
-        if json.dumps(data) != before:
-            data["rev"] += 1
-            _write(path, data)
+        # Visibility may read pins. Check before taking the group lock, since order.move_thread reads groups.
+        if cid is not None:
+            _own_thread(name, cid)
+        with _lock:
+            before = json.dumps(data)
+            yield data
+            if json.dumps(data) != before:
+                data["rev"] += 1
+                _write(path, data)
 
 
 def groups(name: str) -> list[dict]:
@@ -90,6 +94,12 @@ def _title(data: dict, title: str, gid: str | None = None) -> str:
     title = " ".join(title.split())
     if not 1 <= len(title) <= 60:
         raise Refused("A group name must have 1–60 characters.")
+    try:
+        title.encode("utf-8")
+    except UnicodeEncodeError:
+        raise Refused("A group name must be valid UTF-8.") from None
+    if any(unicodedata.category(c) == "Cc" for c in title):
+        raise Refused("A group name cannot contain control characters.")
     key = _key(title)
     if key in _RESERVED:
         raise Refused("That group name is reserved.")
@@ -108,15 +118,16 @@ def _group(data: dict, gid: str, *, destination: bool = False) -> dict:
 
 
 def _own_thread(name: str, cid: str) -> None:
+    from . import event_threads
     chat = web_chat.load(cid)
     if not chat or chat.get("instance") != name or web_chat.is_from(chat):
+        raise Missing(f"{name} has no thread {cid}.")
+    if cid in event_threads.hidden_threads(name, [chat]):
         raise Missing(f"{name} has no thread {cid}.")
 
 
 def create(name: str, title: str, cid: str | None = None) -> dict:
-    with _edit(name) as data:
-        if cid is not None:
-            _own_thread(name, cid)
+    with _edit(name, cid) as data:
         group = {"id": "grp-" + secrets.token_hex(8), "name": _title(data, title)}
         data["groups"].append(group)
         if cid is not None:
@@ -148,8 +159,7 @@ def delete(name: str, gid: str) -> None:
 
 
 def assign(name: str, cid: str, gid: str | None) -> None:
-    with _edit(name) as data:
-        _own_thread(name, cid)
+    with _edit(name, cid) as data:
         if gid is None:
             data["of"].pop(cid, None)
         else:
@@ -167,3 +177,9 @@ def _assign_new(name: str, cid: str, gid: str) -> None:
     with _edit(name) as data:
         _group(data, gid, destination=True)
         data["of"][cid] = gid
+
+
+def _unassign_new(name: str, cid: str) -> None:
+    """Undo the membership of a new thread that could not be saved."""
+    with _edit(name) as data:
+        data["of"].pop(cid, None)

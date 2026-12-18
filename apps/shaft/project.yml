@@ -222,6 +222,12 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: $(SHAFT_BUNDLE_PREFIX).shaft
             CFBundleURLSchemes: [shaft]
+        # A thread dragged in the sidebar onto a group's header (ThreadDrag). It conforms to nothing, so no drop target
+        # that takes files or text takes it.
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: app.shaft.sidebar-thread
+            UTTypeDescription: SHAFT thread
+            UTTypeConformsTo: []
         # Sparkle: checked once a day without asking first (an explicit SUEnableAutomaticChecks skips its prompt),
         # installed only when the user says so, no system profile sent. The archive's EdDSA signature is checked
         # before the DMG is even mounted, and the feed itself must be signed (both need the key above).

@@ -217,6 +217,12 @@ private final class DemoState: @unchecked Sendable {
     private var threadPins: [String: [String]] = [:]
     /// The unpinned threads in the order they were moved into by hand, per instance (none: by last update).
     private var threadOrder: [String: [String]] = [:]
+    private var threadGroups: [String: [CustomThreadGroup]] = [:]
+    // Membership outlives the open list, including while a thread is archived.
+    private var groupMembership: [String: String] = [:]
+    private var meetingThreads: Set<String> = []
+
+    private static let groupGone = "that group no longer exists: it may have been deleted on another device"
 
     init(replyNow: @escaping @Sendable () -> Date) {
         self.replyNow = replyNow
@@ -243,6 +249,10 @@ private final class DemoState: @unchecked Sendable {
             from["can_clear"] = (from["items"] as? [Any])?.isEmpty == false
             feeds["\(name)-from"] = from
         }
+        let group = CustomThreadGroup(id: "grp-0000000000000001", name: "Business plan")
+        threadGroups["tundra"] = [group]
+        groupMembership["tundra-chat"] = group.id
+        meetingThreads.insert(eventID)
         order["ada"]?.append(eventID)
         feeds[eventID] = DemoData.feed("ada", cid: eventID, title: "Quarterly review with Ann", at: now)
     }
@@ -319,6 +329,7 @@ private final class DemoState: @unchecked Sendable {
             feeds[thread] = feed
             order[name]?.insert(thread, at: 0)
             calendarThreads[association] = thread
+            meetingThreads.insert(thread)
             revision += 1
         }
         if prepare, var items = feeds[thread]?["items"] as? [[String: Any]] {
@@ -391,16 +402,107 @@ private final class DemoState: @unchecked Sendable {
             let info = chat(id)
             var row: [String: Any] = ["id": id, "title": info["title"] ?? "New thread", "created": info["created"]!,
                     "last": feeds[id]!["last"]!, "updated": feeds[id]!["last"]!, "pinned": pins.contains(id),
-                    "movable": rest.contains(id), "line": "Explore a sample conversation", "state": info["state"]!,
+                    "movable": rest.contains(id), "kind": meetingThreads.contains(id) ? "meeting" : "topic",
+                    "group_id": groupMembership[id] as Any? ?? NSNull(), "line": "Explore a sample conversation", "state": info["state"]!,
                     "unread": unread.contains(name), "waiting": NSNull()]
             if id == eventID {
                 row["event"] = ["start": DemoData.stamp(eventStart), "end": DemoData.stamp(eventEnd),
                                 "cancelled": false, "link": NSNull()] as [String: Any]
             }
             return row
-        }, "from": ["line": name == "wisp" ? "A question for you" : "", "last": DemoData.stamp(now),
+        }, "groups": (threadGroups[name] ?? []).map { ["id": $0.id, "name": $0.name] },
+                "from": ["line": name == "wisp" ? "A question for you" : "", "last": DemoData.stamp(now),
                      "unread": name == "wisp" && unread.contains(name)], "threads_rev": String(revision),
                 "order": threadOrder[name] == nil ? "updated" : "hand"]
+    }
+
+    private func ownsThread(_ name: String, _ cid: String) -> Bool {
+        cid != "from" && cid != "\(name)-from" && feeds[cid]?["instance"] as? String == name
+    }
+
+    private func changeGroup(_ name: String, op: String, json: [String: Any]) -> DemoResponse {
+        var groups = threadGroups[name] ?? []
+        var membership = groupMembership
+        var made: CustomThreadGroup?
+        let bad = DemoResponse.error(400, code: "bad_request", message: "Invalid group fields.")
+        let missing = DemoResponse.error(404, code: "not_found", message: Self.groupGone)
+        let gone = DemoResponse.error(409, code: "refused", message: Self.groupGone)
+
+        func key(_ title: String) -> String {
+            title.precomposedStringWithCanonicalMapping.folding(options: .caseInsensitive, locale: nil)
+        }
+
+        // Validate the name before mutating either the group list or membership.
+        if op == "create" || op == "rename" {
+            guard let raw = json["name"] as? String else { return bad }
+            let title = raw.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            let gid = json["id"] as? String
+            if op == "rename" {
+                guard let gid else { return bad }
+                guard groups.contains(where: { $0.id == gid }) else { return missing }
+            } else if let value = json["cid"] {
+                guard let cid = value as? String else { return bad }
+                guard ownsThread(name, cid) else {
+                    return .error(404, code: "not_found", message: "\(name) has no thread \(cid).")
+                }
+            }
+            let reserved = ["main", "pinned", "topics", "meetings", "reminders", "older", "archive", "archived", "archived threads"]
+            if !(1...60).contains(title.unicodeScalars.count) {
+                return .error(409, code: "refused", message: "A group name must have 1–60 characters.")
+            }
+            if reserved.contains(key(title)) {
+                return .error(409, code: "refused", message: "That group name is reserved.")
+            }
+            if groups.contains(where: { (op == "create" || $0.id != gid) && key($0.name) == key(title) }) {
+                return .error(409, code: "refused", message: "A group with that name already exists.")
+            }
+            if op == "create" {
+                let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(16)
+                let group = CustomThreadGroup(id: "grp-" + String(id), name: title)
+                groups.append(group)
+                if let cid = json["cid"] as? String { membership[cid] = group.id }
+                made = group
+            } else if let index = groups.firstIndex(where: { $0.id == gid }) {
+                groups[index].name = title
+            }
+        } else if op == "assign" {
+            guard let cid = json["cid"] as? String, let dest = json["group_id"],
+                  dest is NSNull || dest is String else { return bad }
+            guard ownsThread(name, cid) else {
+                return .error(404, code: "not_found", message: "\(name) has no thread \(cid).")
+            }
+            let gid = dest as? String
+            if let gid, !groups.contains(where: { $0.id == gid }) { return gone }
+            membership[cid] = gid
+        } else if op == "move" || op == "delete" {
+            guard let gid = json["id"] as? String else { return bad }
+            guard let index = groups.firstIndex(where: { $0.id == gid }) else { return missing }
+            let group = groups.remove(at: index)
+            if op == "delete" {
+                membership = membership.filter { $0.value != gid }
+            } else {
+                guard let dest = json["after"], dest is NSNull || dest is String else { return bad }
+                if let after = dest as? String {
+                    if after == gid { groups.insert(group, at: index) }
+                    else {
+                        guard let anchor = groups.firstIndex(where: { $0.id == after }) else { return gone }
+                        groups.insert(group, at: anchor + 1)
+                    }
+                } else {
+                    groups.insert(group, at: 0)
+                }
+            }
+        } else {
+            return .unavailable
+        }
+        if groups != (threadGroups[name] ?? []) || membership != groupMembership {
+            threadGroups[name] = groups
+            groupMembership = membership
+            revision += 1
+        }
+        var answer = threadsJSON(name, now: now)
+        if let made { answer["group"] = ["id": made.id, "name": made.name] }
+        return .json(answer)
     }
 
     private func accessJSON(_ name: String) -> [String: Any] {
@@ -671,6 +773,8 @@ private final class DemoState: @unchecked Sendable {
                 return .json(accessJSON(name))
             case ("GET", "threads") where parts.count == 2:
                 return .json(threadsJSON(name, now: now))
+            case ("POST", "threads") where parts.count == 4 && parts[2] == "groups":
+                return changeGroup(name, op: parts[3], json: json)
             case ("POST", "threads") where parts.count == 3 && action == "pin":
                 guard let id = json["id"] as? String, order[name]?.contains(id) == true else {
                     return .error(404, code: "not_found", message: "\(name) has no open thread.")
@@ -877,6 +981,14 @@ private final class DemoState: @unchecked Sendable {
                     return .json(["unread": false, "badge": unread.count])
                 case "away": return .json(["ok": true])
                 case "new":
+                    let destination = json["group_id"]
+                    guard destination == nil || destination is NSNull || destination is String else {
+                        return .error(400, code: "bad_request", message: "group_id must be a string.")
+                    }
+                    let group = destination as? String
+                    if let group, threadGroups[name]?.contains(where: { $0.id == group }) != true {
+                        return .error(409, code: "refused", message: Self.groupGone)
+                    }
                     let id = "demo-\(UUID().uuidString.lowercased())"
                     var title = json["title"] as? String ?? ""
                     var forked: [String: String]?
@@ -913,6 +1025,7 @@ private final class DemoState: @unchecked Sendable {
                     feed["mids"] = []
                     feed["can_clear"] = false
                     feeds[id] = feed
+                    groupMembership[id] = group
                     order[name]?.insert(id, at: 0)
                     revision += 1
                     return .json(["chat": ["id": id, "title": title], "said": "created"])

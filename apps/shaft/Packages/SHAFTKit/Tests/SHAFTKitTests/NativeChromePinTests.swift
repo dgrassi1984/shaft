@@ -126,7 +126,7 @@ struct NativeChromePinTests {
         #expect(!body.contains(".padding(.leading, SidebarMetrics.nameIndent)"))
         #expect(body.contains("ThreadRail"))
 
-        let rowStart = try #require(source.range(of: "private func threadRow("))
+        let rowStart = try #require(source.range(of: "private func threadRowBody("))
         let row = source[rowStart.upperBound...]
         let rowEnd = try #require(row.range(of: "\n    }\n"))
         #expect(row[..<rowEnd.lowerBound].contains(".listRowInsets(SidebarMetrics.threadInsets)"))

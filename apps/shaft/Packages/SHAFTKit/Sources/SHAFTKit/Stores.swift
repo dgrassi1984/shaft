@@ -764,14 +764,16 @@ public final class InstancesStore {
     /// or while one is already being started for `name` (a second tap). `opened` gets it as soon as the server made it,
     /// before the list is read again: the screen shows the thread after one round trip, not two (the read stays here,
     /// awaited, and `createdThreads` keeps the thread open until it lands).
+    /// `group`: the operator's group it starts in; gone meanwhile, no thread is made and `refused` gets why.
     @discardableResult
-    public func newThread(_ name: String, title: String? = nil, fork: ThreadFork? = nil,
-                          opened: @MainActor (ChatRef) -> Void = { _ in }) async -> ChatRef? {
+    public func newThread(_ name: String, title: String? = nil, fork: ThreadFork? = nil, group: String? = nil,
+                          opened: @MainActor (ChatRef) -> Void = { _ in },
+                          refused: @MainActor (APIError) -> Void = { _ in }) async -> ChatRef? {
         guard !creatingThread.contains(name) else { return nil }
         TransitionClock.begin("new thread")
         creatingThread.insert(name)
         do {
-            let answer = try await client.newThread(name, title: title, fork: fork)
+            let answer = try await client.newThread(name, title: title, fork: fork, group: group)
             creatingThread.remove(name)
             createdThreads[name, default: []].insert(answer.chat.id)
             threadsGeneration[name, default: 0] += 1
@@ -783,7 +785,12 @@ public final class InstancesStore {
             creatingThread.remove(name)
             TransitionClock.cancel()
             guard let apiError = APIError.from(error) else { return nil }
-            report(apiError)
+            guard group != nil, !apiError.isUnpaired else {
+                report(apiError)
+                return nil
+            }
+            refused(apiError)
+            await refreshThreads(name)
             return nil
         }
     }
@@ -843,9 +850,9 @@ public final class InstancesStore {
         item.movable = !pinned && item.event?.upcoming() != true
         answer.threads.insert(item, at: pinned ? 0 : ThreadsResponse.unpinnedPlace(of: item, in: answer.threads,
                                                                                    handOrdered: answer.isHandOrdered))
-        await changeThreads(name, optimistic: answer, previous: previous) {
+        if let error = await changeThreads(name, optimistic: answer, previous: previous, {
             try await self.client.pinThread(name, id: id, pinned: pinned)
-        }
+        }) { report(error) }
     }
 
     /// Move an unpinned thread right below `after` (nil: to the top of the unpinned ones), for every device (§3.1). The
@@ -863,23 +870,101 @@ public final class InstancesStore {
         } ?? top
         answer.threads.insert(item, at: target)
         answer.order = "hand"
-        await changeThreads(name, optimistic: answer, previous: previous) {
+        if let error = await changeThreads(name, optimistic: answer, previous: previous, {
             try await self.client.moveThread(name, id: id, after: after)
-        }
+        }) { report(error) }
     }
 
     /// Sort by Last Update: the unpinned threads follow their last update again, on every device (§3.1).
     public func sortThreadsByUpdate(_ name: String) async {
         guard case .loaded(let answer) = threadsState(name), answer.isHandOrdered, !moving.contains(name) else { return }
-        await changeThreads(name, optimistic: answer, previous: answer) {
+        if let error = await changeThreads(name, optimistic: answer, previous: answer, {
             try await self.client.sortThreadsByUpdate(name)
+        }) { report(error) }
+    }
+
+    // MARK: The operator's groups of threads (§3.2)
+
+    /// The server has groups: their commands show.
+    public func supportsGroups(_ name: String) -> Bool { threads(name)?.groups != nil }
+
+    /// A new group, last of the instance's, with the thread `cid` in it when one is given. Shown once the server made
+    /// it: its id is the server's. This and the changes below answer why the server refused, nil when it did not: for
+    /// an alert where the change was asked, since the next poll clears `error`.
+    @discardableResult
+    public func createGroup(_ name: String, title: String, assigning cid: String? = nil) async -> APIError? {
+        await changeGroups(name, { _ in true }) {
+            try await self.client.createGroup(name, name: title, cid: cid).threads
         }
     }
 
+    @discardableResult
+    public func renameGroup(_ name: String, id: String, title: String) async -> APIError? {
+        await changeGroups(name, { answer in
+            guard let index = answer.groups?.firstIndex(where: { $0.id == id }) else { return true }
+            answer.groups?[index].name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return true
+        }) { try await self.client.renameGroup(name, id: id, name: title) }
+    }
+
+    /// `offset` −1 up, 1 down; nothing at either end.
+    @discardableResult
+    public func moveGroup(_ name: String, id: String, by offset: Int) async -> APIError? {
+        var after: String?
+        return await changeGroups(name, { answer in
+            guard var groups = answer.groups, let index = groups.firstIndex(where: { $0.id == id }),
+                  offset != 0, groups.indices.contains(index + offset) else { return false }
+            groups.insert(groups.remove(at: index), at: index + offset)
+            after = index + offset == 0 ? nil : groups[index + offset - 1].id
+            answer.groups = groups
+            return true
+        }) { try await self.client.moveGroup(name, id: id, after: after) }
+    }
+
+    /// The group goes; its threads stay, in their own sections.
+    @discardableResult
+    public func deleteGroup(_ name: String, id: String) async -> APIError? {
+        await changeGroups(name, { answer in
+            answer.groups?.removeAll { $0.id == id }
+            for index in answer.threads.indices where answer.threads[index].groupID == id {
+                answer.threads[index].groupID = nil
+            }
+            return true
+        }) { try await self.client.deleteGroup(name, id: id) }
+    }
+
+    /// Put a thread in a group, instead of the one it was in (nil: in none). Nothing else of it changes.
+    @discardableResult
+    public func assignThread(_ name: String, id: String, group: String?) async -> APIError? {
+        await changeGroups(name, { answer in
+            guard let index = answer.threads.firstIndex(where: { $0.id == id }) else { return true }
+            guard answer.threads[index].groupID != group else { return false }
+            answer.threads[index].groupID = group
+            return true
+        }) { try await self.client.assignThread(name, id: id, group: group) }
+    }
+
+    /// `edit` draws the change at once; it answers false when there is nothing to change. A change of the same list
+    /// under way (a pin, another move) is waited for: what the operator typed is never dropped.
+    private func changeGroups(_ name: String, _ edit: (inout ThreadsResponse) -> Bool,
+                              _ request: @escaping () async throws -> ThreadsResponse) async -> APIError? {
+        while moving.contains(name) {
+            guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return nil }
+        }
+        guard case .loaded(let previous) = threadsState(name), previous.groups != nil else { return nil }
+        var answer = previous
+        guard edit(&answer) else { return nil }
+        let failure = await changeThreads(name, optimistic: answer, previous: previous, request)
+        if let failure, failure.isUnpaired { report(failure) }
+        return failure
+    }
+
     /// One change of an instance's threads list at a time: shown at once (`optimistic`), replaced by the server's
-    /// answer, put back (`previous`) when it fails; then read once more, as a pin change does.
+    /// answer, put back (`previous`) when it fails; then read once more, as a pin change does. Answers why it failed, for the
+    /// caller to show.
     private func changeThreads(_ name: String, optimistic: ThreadsResponse, previous: ThreadsResponse,
-                               _ request: @escaping () async throws -> ThreadsResponse) async {
+                               _ request: @escaping () async throws -> ThreadsResponse) async -> APIError? {
+        var failure: APIError?
         moving.insert(name)
         threadsGeneration[name, default: 0] += 1
         threadStates[name] = .loaded(optimistic)
@@ -891,11 +976,12 @@ public final class InstancesStore {
         } catch {
             moving.remove(name)
             threadStates[name] = .loaded(previous)
-            if let error = APIError.from(error) { report(error) }
+            failure = APIError.from(error)
         }
         // Read once more: a poll held off meanwhile (another device's change) may hold a newer list than this answer,
         // and recording the instance row as read would keep it from ever being fetched.
         await refreshThreads(name)
+        return failure
     }
 
     public func moveInstance(_ name: String, after: String?) async {

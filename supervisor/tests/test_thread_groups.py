@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from supervisor import core, order, thread_groups as groups, web_chat
+from supervisor import core, event_threads, order, thread_groups as groups, web_chat
 from supervisor.tests import test_app_api as app
 
 
@@ -58,6 +58,57 @@ class ThreadGroupsTest(unittest.TestCase):
                 groups.delete("wisp", "gone")
         self.assertEqual(groups.rev("wisp"), 3)
         self.assertEqual(groups.groups("wisp"), [b, a])
+
+    def test_invalid_unicode_names_leave_storage_readable_and_unchanged(self):
+        group = groups.create("wisp", "Valid")
+        before = self.path.read_bytes()
+        for title in ("bad\ud800", "bad\x00", "bad\x1b", "bad\x7f", "bad\x9f"):
+            with self.subTest(title=repr(title)):
+                with self.assertRaises(groups.Refused):
+                    groups.create("wisp", title)
+                with self.assertRaises(groups.Refused):
+                    groups.rename("wisp", group["id"], title)
+                self.assertEqual(self.path.read_bytes(), before)
+                self.assertEqual(groups.groups("wisp"), [group])
+
+    def test_hidden_event_threads_are_missing_but_visible_archives_can_be_assigned(self):
+        quiet = web_chat.new_thread("wisp", "")["id"]
+        closed = web_chat.new_thread("wisp", "")
+        closed["state"] = "ended"
+        web_chat.save(closed)
+        archive = web_chat.new_thread("wisp", "")
+        archive["state"] = "ended"
+        web_chat.save(archive)
+        with event_threads._locked("wisp") as state:
+            state["events"] = {"quiet": {"cid": quiet, "hidden": True},
+                               "closed": {"cid": closed["id"], "hidden": True, "closed": True}}
+        self.assertEqual([c["id"] for c in web_chat.chats("wisp")], [archive["id"]])
+        group = groups.create("wisp", "Valid")
+        before = self.path.read_bytes()
+        for cid in (quiet, closed["id"]):
+            with self.assertRaises(groups.Missing):
+                groups.assign("wisp", cid, group["id"])
+            with self.assertRaises(groups.Missing):
+                groups.create("wisp", "Hidden", cid=cid)
+        self.assertEqual(self.path.read_bytes(), before)
+        groups.assign("wisp", archive["id"], group["id"])
+        self.assertEqual(groups.of("wisp"), {archive["id"]: group["id"]})
+
+    def test_failed_new_thread_save_removes_membership(self):
+        group = groups.create("wisp", "Valid")["id"]
+        existing = web_chat.new_thread("wisp", "", group=group)
+        failure = OSError("save failed")
+
+        def fail(chat):
+            self.assertEqual(groups.of("wisp")[chat["id"]], group)
+            raise failure
+
+        with mock.patch.object(web_chat, "save", side_effect=fail):
+            with self.assertRaises(OSError) as exc:
+                web_chat.new_thread("wisp", "", group=group)
+            self.assertIs(exc.exception, failure)
+        self.assertEqual(groups.of("wisp"), {existing["id"]: group})
+        self.assertEqual([c["id"] for c in web_chat.chats("wisp")], [existing["id"]])
 
     def test_corrupt_storage_is_empty_on_read_and_refuses_every_write(self):
         self.path.parent.mkdir(parents=True)

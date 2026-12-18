@@ -13,19 +13,53 @@ public enum ThreadKind: String, Codable, Sendable, CaseIterable {
     }
 }
 
+/// A group the operator named. One thread is in at most one; the id is the server's, and a group made again with the
+/// same name is a new id (nothing is restored).
+public struct CustomThreadGroup: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    public var name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+}
+
 /// The groups an instance's open threads are shown in, top to bottom (2026-12-15: about thirty threads of three kinds
-/// were one list; the operator asked for it to be manageable).
-public enum ThreadGroup: String, Codable, Sendable, CaseIterable, Identifiable {
-    case pinned, topics, meetings, reminders, older
+/// were one list; the operator asked for it to be manageable). A custom group sits after Pinned and before Topics.
+/// Its `id` is the key folding is stored under, on this device only: the automatic groups keep the ids they had
+/// before custom groups (`pinned`, `topics`, …), and a custom group uses its own id.
+public enum ThreadGroup: Sendable, Hashable, Identifiable {
+    case pinned
+    case custom(CustomThreadGroup)
+    /// `other`: the threads of the sections this device does without (`ThreadGroups.init`'s `hidden`), in one list.
+    case topics, meetings, reminders, other, older
 
-    public var id: String { rawValue }
+    public var id: String {
+        switch self {
+        case .pinned: "pinned"
+        case .custom(let group): group.id
+        case .topics: "topics"
+        case .meetings: "meetings"
+        case .reminders: "reminders"
+        case .other: "other"
+        case .older: "older"
+        }
+    }
 
-    /// Folded until the operator opens it: only Older.
+    /// Folded until the operator opens it: only Older. A custom group starts open, like every automatic one but Older.
     public var foldedByDefault: Bool { self == .older }
+
+    /// The operator's group, when this is one of theirs.
+    public var custom: CustomThreadGroup? {
+        if case .custom(let group) = self { return group }
+        return nil
+    }
 }
 
 /// An instance's open threads sorted into their groups, each in the server's order (pins, upcoming events by start,
-/// the rest by last update or the operator's hand order).
+/// the rest by last update or the operator's hand order). A thread the server lists is never dropped: a `groupID`
+/// that names no group here counts as none.
 public struct ThreadGroups: Equatable, Sendable {
     /// A topic quiet for this long goes to Older (unless it is unread, replying or failed).
     public static let olderAfter: TimeInterval = 14 * 24 * 3600
@@ -33,49 +67,97 @@ public struct ThreadGroups: Equatable, Sendable {
     public struct Section: Equatable, Sendable, Identifiable {
         public var group: ThreadGroup
         public var threads: [ThreadRow]
-        public var id: String { group.rawValue }
+        /// The folding key: an automatic group's fixed id, or the custom group's own.
+        public var id: String { group.id }
         public var unread: Bool { threads.contains { $0.unread } }
+        /// Threads here with unread messages (the number beside a group; hidden at 0), not the messages themselves.
+        public var unreadCount: Int { threads.filter(\.unread).count }
     }
 
     public var sections: [Section]
+    /// Every movable thread in the server's one order, which a move is a place in.
+    private let movable: [String]
 
-    public init(_ threads: [ThreadRow], now: Date = Date()) {
-        var rows: [ThreadGroup: [ThreadRow]] = [:]
-        for thread in threads { rows[Self.group(of: thread, now: now), default: []].append(thread) }
-        sections = ThreadGroup.allCases.compactMap { group in
-            rows[group].map { Section(group: group, threads: $0) }
+    /// `hidden`: the kinds whose section is off: their threads are in Other, or only in their custom group.
+    public init(_ threads: [ThreadRow], groups: [CustomThreadGroup] = [], hidden: Set<ThreadKind> = [],
+                now: Date = Date()) {
+        movable = threads.filter { $0.movable == true }.map(\.id)
+        let known = Dictionary(groups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var pinned: [ThreadRow] = []
+        var meetings: [ThreadRow] = []
+        var reminders: [ThreadRow] = []
+        var topics: [ThreadRow] = []
+        var other: [ThreadRow] = []
+        var older: [ThreadRow] = []
+        var byGroup: [String: [ThreadRow]] = [:]
+        for thread in threads {
+            // A group id the list does not have is none: the thread stays in its automatic section.
+            let group = thread.groupID.flatMap { known[$0] }
+            if let group { byGroup[group.id, default: []].append(thread) }
+            if thread.isPinned {
+                pinned.append(thread)                 // and, when grouped, in that group too; not in Topics or Meetings
+                continue
+            }
+            let off = hidden.contains(thread.kind)
+            // A topic in a group is listed there only; a meeting or a reminder also in its own section, while that shows.
+            if group != nil, off || thread.kind == .topic { continue }
+            switch thread.kind {
+            case .meeting where !off: meetings.append(thread)
+            case .reminder where !off: reminders.append(thread)
+            case .meeting, .reminder: other.append(thread)
+            case .topic:
+                let moved = thread.updated ?? thread.last ?? thread.created
+                let busy = thread.unread || thread.replying || thread.failed == true
+                if !busy && now.timeIntervalSince(moved) > Self.olderAfter { older.append(thread) }
+                else if off { other.append(thread) } else { topics.append(thread) }
+            }
         }
-    }
-
-    /// Group headers are worth their room only when the threads fall in more than one group.
-    public var showsHeaders: Bool { sections.count > 1 }
-
-    public static func group(of thread: ThreadRow, now: Date = Date()) -> ThreadGroup {
-        if thread.isPinned { return .pinned }
-        switch thread.kind {
-        case .meeting: return .meetings
-        case .reminder: return .reminders
-        case .topic:
-            let moved = thread.updated ?? thread.last ?? thread.created
-            let busy = thread.unread || thread.replying || thread.failed == true
-            return !busy && now.timeIntervalSince(moved) > olderAfter ? .older : .topics
+        var built: [Section] = []
+        if !pinned.isEmpty { built.append(Section(group: .pinned, threads: pinned)) }
+        for group in groups {                          // empty ones too, in the server's order
+            built.append(Section(group: .custom(group), threads: byGroup[group.id] ?? []))
         }
+        if !topics.isEmpty { built.append(Section(group: .topics, threads: topics)) }
+        if !meetings.isEmpty { built.append(Section(group: .meetings, threads: meetings)) }
+        if !reminders.isEmpty { built.append(Section(group: .reminders, threads: reminders)) }
+        if !other.isEmpty { built.append(Section(group: .other, threads: other)) }
+        if !older.isEmpty { built.append(Section(group: .older, threads: older)) }
+        sections = built
     }
 
-    public func section(of id: String) -> ThreadGroup? {
-        sections.first { $0.threads.contains { $0.id == id } }?.group
+    /// `groups` nil (a server before them) is no custom group: the list is as it was.
+    public init(_ answer: ThreadsResponse, hidden: Set<ThreadKind> = [], now: Date = Date()) {
+        self.init(answer.threads, groups: answer.groups ?? [], hidden: hidden, now: now)
     }
 
-    /// Move to Top / Up / Down within the thread's own group (only movable rows count): the server places it right
-    /// below `after`, a movable thread (nil: on top of all movable ones).
-    public func move(_ id: String, by offset: Int?) -> ThreadsResponse.Move? {
-        guard let section = sections.first(where: { $0.threads.contains { $0.id == id } }) else { return nil }
+    /// Group headers are worth their room when the threads fall in more than one section, or when the operator has a
+    /// group of their own (its name is the header, even while it is the only section).
+    public var showsHeaders: Bool { sections.count > 1 || sections.contains { $0.group.custom != nil } }
+
+    /// The one section whose row carries the selection: the thread's custom group, else Pinned, else its automatic
+    /// section. The same thread can be listed twice (a pinned topic in a group, a meeting in a group); a list has one
+    /// selectable row per id, and that row is this one.
+    public func home(of id: String) -> ThreadGroup? {
+        if let custom = sections.first(where: { $0.group.custom != nil && $0.threads.contains { $0.id == id } }) {
+            return custom.group
+        }
+        return sections.first { $0.threads.contains { $0.id == id } }?.group
+    }
+
+    /// The same as `home(of:)`, kept for callers that already ask for the section.
+    public func section(of id: String) -> ThreadGroup? { home(of: id) }
+
+    /// Move to Top / Up / Down within one group (only movable rows count): the server places it right below `after`
+    /// (nil: on top of that group's movable threads). `group` nil is the thread's home.
+    public func move(_ id: String, by offset: Int?, in group: ThreadGroup? = nil) -> ThreadsResponse.Move? {
+        let group = group ?? home(of: id)
+        guard let group, let section = sections.first(where: { $0.group == group }) else { return nil }
         let ids = section.threads.filter { $0.movable == true }.map(\.id)
         guard let index = ids.firstIndex(of: id) else { return nil }
         let target = offset.map { index + $0 } ?? 0
         guard ids.indices.contains(target), target != index else { return nil }
         let remaining = ids.filter { $0 != id }
-        return .init(id: id, after: target == 0 ? nil : remaining[target - 1])
+        return .init(id: id, after: target == 0 ? above(remaining[0], moving: id) : remaining[target - 1])
     }
 
     /// A drag within one group's rows (a List's onMove indices over `group`'s threads): the movable row it then sits
@@ -86,8 +168,15 @@ public struct ThreadGroups: Equatable, Sendable {
         let row = rows.remove(at: source)
         let target = min(max(0, destination > source ? destination - 1 : destination), rows.count)
         guard target != source else { return nil }
-        let above = rows[..<target].last { $0.movable == true }
-        return .init(id: row.id, after: above?.id)
+        if let last = rows[..<target].last(where: { $0.movable == true }) { return .init(id: row.id, after: last.id) }
+        return .init(id: row.id, after: rows.first { $0.movable == true }.flatMap { above($0.id, moving: row.id) })
+    }
+
+    /// What a thread taken to the top of its section sits right below in the one order: what is above the section's
+    /// first thread, so the threads of the other sections keep their places.
+    private func above(_ first: String, moving id: String) -> String? {
+        let others = movable.filter { $0 != id }
+        return others.firstIndex(of: first).flatMap { $0 > 0 ? others[$0 - 1] : nil }
     }
 }
 

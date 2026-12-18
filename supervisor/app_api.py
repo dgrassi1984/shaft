@@ -721,10 +721,11 @@ def _threads(req: Request, n: str, group: dict | None = None) -> Response:
     """§3.1: the flat list of open threads, their custom groups and Main."""
     from . import reminder_threads, web_chat, web_seen
     from .web_md import first_line
-    with web_chat._inst_lock(n):
-        chats = web_chat.threads(n)
-        groups = thread_groups.groups(n)
-        revision = _threads_rev(n, chats)
+    # No instance lock: ending a thread holds it while the API answers. A change that lands in between leaves the older
+    # revision with the answer, so the next poll reads again.
+    chats = web_chat.threads(n)
+    revision = _threads_rev(n, chats)
+    groups = thread_groups.groups(n)
     reminder_ids = reminder_threads.thread_ids(n)
     feeds = {c["id"]: web_chat.feed(n, c["id"]) for c in chats}
     feeds["from"] = web_chat.from_feed(n)

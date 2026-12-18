@@ -81,8 +81,8 @@ final class MacState {
         for row in store.instances {
             rows.append(ChatSelection(row.name, store.defaultRef(row.name)))
             if SidebarDisclosure.expanded(row.name) {
-                rows += ThreadGroupFolding.visible(row.name, store.threads(row.name)?.threads ?? [])
-                    .map { ChatSelection(row.name, .thread($0.id)) }
+                rows += store.threads(row.name).map { ThreadGroupFolding.visible(row.name, $0) }?
+                    .map { ChatSelection(row.name, .thread($0.id)) } ?? []
             }
         }
         guard !rows.isEmpty else { return }
@@ -109,7 +109,7 @@ final class MacState {
     /// Move Thread Up / Down (⌥⌘↑/↓) / to Top: the thread on screen among its instance's unpinned threads.
     func moveThread(_ offset: Int?) {
         guard let store, let chosen = shownSelection, case .thread(let id) = chosen.ref,
-              let move = store.threads(chosen.instance)?.move(id, by: offset) else { return }
+              let move = store.threads(chosen.instance).flatMap({ ThreadGroups.shown($0).move(id, by: offset) }) else { return }
         Task { await store.moveThread(chosen.instance, id: move.id, after: move.after) }
     }
 

@@ -1102,10 +1102,15 @@ def _new_thread(name: str, login: str, title: str, before_save=None, extra: dict
                 thread_groups._assign_new(name, chat["id"], group)
             except thread_groups.Refused as e:
                 raise Refused(str(e)) from None
-        _adopt_edits(name, chat)
-        if before_save:
-            before_save(chat["id"])
-        save(chat)
+        try:
+            _adopt_edits(name, chat)
+            if before_save:
+                before_save(chat["id"])
+            save(chat)
+        except Exception:
+            if group is not None:
+                thread_groups._unassign_new(name, chat["id"])
+            raise
     return chat
 
 

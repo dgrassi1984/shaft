@@ -1,10 +1,11 @@
 """Web sidebar rendering and POST routes for custom thread groups."""
 import re
+import threading
 import unittest
 from unittest import mock
 from urllib.parse import urlencode
 
-from supervisor import messages, reminder_threads, thread_groups, web_chat, web_pages
+from supervisor import messages, reminder_threads, thread_groups, web, web_chat, web_pages
 from supervisor.tests import test_web_chat
 
 
@@ -85,6 +86,7 @@ class WebGroupsTest(test_web_chat.ChatRoutesCase):
         sec_a = rendered[idx_a:idx_b]
         sec_b = rendered[idx_b:idx_rest]
         sec_rest = rendered[idx_rest:]
+        self.assertIn("Other threads", sec_rest)
 
         # Pinned: both pinned threads, in order
         self.assertEqual(re.findall(r'data-order-id="([^"]+)"', sec_pin), ["c-pin-g", "c-pin-only"])
@@ -229,6 +231,8 @@ class WebGroupsTest(test_web_chat.ChatRoutesCase):
     def test_post_group_routes_400_404_409(self):
         c = self.chat_with([])
         g = thread_groups.create("wisp", "Alpha")
+        other = thread_groups.create("wisp", "Beta", cid=c["id"])
+        before = thread_groups.rev("wisp")
 
         # 400 malformed / missing required fields
         for path, fields in [
@@ -236,11 +240,16 @@ class WebGroupsTest(test_web_chat.ChatRoutesCase):
             ("/chat/wisp/groups/rename", {"id": g["id"]}),
             ("/chat/wisp/groups/rename", {"name": "New"}),
             ("/chat/wisp/groups/move", {}),
+            ("/chat/wisp/groups/move", {"id": other["id"]}),
             ("/chat/wisp/groups/delete", {}),
             ("/chat/wisp/groups/assign", {"group_id": g["id"]}),
+            ("/chat/wisp/groups/assign", {"cid": c["id"]}),
         ]:
             r = self.post(path, fields)
             self.assertEqual(r.status, 400, (path, fields, r.body))
+        self.assertEqual(thread_groups.rev("wisp"), before)
+        self.assertEqual(thread_groups.groups("wisp"), [g, other])
+        self.assertEqual(thread_groups.of("wisp"), {c["id"]: other["id"]})
 
         # 404 unknown instance, unknown op, or thread_groups.Missing
         self.assertEqual(self.post("/chat/nope/groups/create", {"name": "X"}).status, 404)
@@ -283,6 +292,19 @@ class WebGroupsTest(test_web_chat.ChatRoutesCase):
         self.assertEqual(r.status, 409)
         self.assertIn(b"no longer exists", r.body)
         self.assertEqual(len(web_chat.threads("wisp")), before)
+
+    def test_lists_do_not_wait_for_a_thread_being_ended(self):
+        """Ending a thread holds the instance's lock while the API answers (up to 15 s): the sidebar is read meanwhile."""
+        c = self.chat_with([])
+        group = thread_groups.create("wisp", "Alpha", cid=c["id"])
+        got = []
+        with web_chat._inst_lock("wisp"), mock.patch.object(web_chat, "summary", return_value={}):
+            reader = threading.Thread(target=lambda: got.append(web._rail_chats(["wisp"])["wisp"]), daemon=True)
+            reader.start()
+            reader.join(5)
+            self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["groups"], [group])
+        self.assertEqual(got[0]["threads"][0]["group_id"], group["id"])
 
 
 if __name__ == "__main__":

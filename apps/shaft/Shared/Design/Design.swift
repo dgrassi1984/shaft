@@ -468,6 +468,12 @@ enum SidebarRowLabels {
         return "\(group.title), \(threads), \(folded ? String(localized: "folded") : String(localized: "open"))"
     }
 
+    static func custom(_ name: String, count: Int, unread: Int, folded: Bool) -> String {
+        let label = group(.custom(CustomThreadGroup(id: "", name: name)), count: count, folded: folded)
+        guard unread > 0 else { return label }
+        return label + ", " + (unread == 1 ? String(localized: "1 unread thread") : String(localized: "\(unread) unread threads"))
+    }
+
     static func thread(_ thread: ThreadRow) -> String {
         let status: String
         if let waiting = thread.waiting, !waiting.isEmpty { status = "waiting: \(waiting)" }
@@ -512,9 +518,11 @@ extension ThreadGroup {
     var title: String {
         switch self {
         case .pinned: String(localized: "Pinned")
+        case .custom(let group): group.name
         case .topics: String(localized: "Topics")
         case .meetings: String(localized: "Meetings")
         case .reminders: String(localized: "Reminders")
+        case .other: String(localized: "Other threads")
         case .older: String(localized: "Older")
         }
     }

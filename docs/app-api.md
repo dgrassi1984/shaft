@@ -403,7 +403,8 @@ Each route requires the paired bearer and answers the threads as §3.1 does.
 | `/app/v1/threads/<n>/groups/assign` | `{"cid": str, "group_id": str or null}` |
 
 Create also returns `group: {id, name}`, appends the group, and assigns the optional thread in the same write.
-Group names have 1–60 characters after whitespace is collapsed and trimmed. Names are unique within each instance
+Group names have 1–60 characters after whitespace is collapsed and trimmed, and must be valid UTF-8 without control
+characters. Names are unique within each instance
 using NFC and casefold comparison. Main, Pinned, Topics, Meetings, Reminders, Older, Archive, Archived and
 Archived threads are reserved under that comparison. Move puts a group below `after` (null moves it to the top).
 Assign replaces any previous membership. Null removes membership. Main cannot be assigned.
@@ -411,7 +412,7 @@ An archived thread can be assigned and retains membership when archived or reope
 removes all its memberships and leaves every thread intact. Recreating the name creates a new group id.
 A change applies to the latest saved data. A no-op keeps the revision unchanged.
 
-An unknown or foreign thread, Main, or an unknown group to rename, move or delete returns
+An unknown, hidden or foreign thread, Main, or an unknown group to rename, move or delete returns
 `404 not_found`. Invalid or duplicate names, a missing destination group or a missing move anchor return
 `409 refused`. Malformed fields return `400 bad_request`.
 
@@ -422,6 +423,11 @@ its unread threads, hidden at zero. Instance totals count each thread once. Assi
 last update and hand order intact. Group folding is local to the device and has no effect on read state.
 Selecting a grouped thread unfolds its group. Clients hide group commands if `groups` is absent, restore the
 previous list on refusal, show the error and fetch the list again.
+
+Even one custom group makes the app show section headers. Under Settings → Appearance → Sidebar sections,
+the operator can hide Topics, Meetings and Reminders on this device. Threads of a hidden section appear under
+Other threads if ungrouped, or only in their custom group if grouped. Pinned and Older keep their sections.
+On the web, ungrouped threads appear under Other threads below the custom groups.
 
 ### 3.3 `POST /app/v1/instances/<n>/delete`
 
