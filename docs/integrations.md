@@ -386,10 +386,10 @@ still to end. Turning Event threads off keeps the quiet setting for the next tim
 The sidebar lists the upcoming event threads right after the pinned ones, by start, with a calendar mark and the
 start time; once over, a thread joins the rest (by its last update, or on top of them while they are in hand order). A moved event shows its new time and the
 instance is told in the thread; a cancelled or declined one is marked cancelled, and told. `SHAFT_EVENT_THREADS_KEEP_H`
-(12) hours after the event, a thread you never wrote in nor pinned closes; one you wrote in closes once it has been
-quiet for `SHAFT_EVENT_THREADS_ARCHIVE_DAYS` (7) days after the event. A pinned thread never closes on its own. Closed
-threads stay readable and searchable in the apps' Archive. A thread you
-closed is not opened again for that event. When Listen names a meeting recording after the event (see
+(12) hours after the event, a thread you never wrote in nor pinned archives itself; one you wrote in archives itself once it has been
+quiet for `SHAFT_EVENT_THREADS_ARCHIVE_DAYS` (7) days after the event. A pinned thread never archives on its own. Archived
+threads stay readable, searchable, and reopenable in Archive (and Archived threads on the web). A thread you
+archived is not opened again for that event, and a reopened thread is not archived on its own again. When Listen names a meeting recording after the event (see
 [meetings](meetings.md)) and the instance may read that meeting, the instance is asked in the same thread, once the
 transcript is ready, for what was decided and who owes what.
 
@@ -876,10 +876,11 @@ server leaves delivery unclaimed for ten minutes, SHAFT pushes the reminder when
 Older reminders can retain their opt-out from operator notifications.
 
 The web server checks for due reminders every `SHAFT_REMINDER_THREADS_EVERY_S` seconds (30 by default). A snoozed
-reminder uses the same open thread when it fires again. If the thread has ended, the next firing opens a new one.
+reminder uses the same open thread when it fires again. If the thread is archived, the next firing opens a new one.
 After a reminder is done or cancelled, SHAFT leaves the thread open for `SHAFT_REMINDER_THREADS_KEEP_H` hours
-(12 by default). It then closes the thread if it is idle, unpinned, and has no queued messages; a thread the operator
-wrote in also waits until it has been quiet for those hours. Closed threads stay in the apps' Archive.
+(12 by default). It then archives the thread if it is idle, unpinned, and has no queued messages; a thread the operator
+wrote in also waits until it has been quiet for those hours. Archived threads stay in Archive (and Archived threads on
+the web), where they can be reopened; a reopened thread is not archived on its own again.
 Turning the switch off leaves existing reminders due at their scheduled times.
 
 Instances keep their own follow-ups in goals or notes, or record promised work with `commit_to`.

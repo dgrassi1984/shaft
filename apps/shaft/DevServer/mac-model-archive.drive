@@ -1,0 +1,24 @@
+# The model picked in a chat (the picker, the chip over the field, the line under the answer) and an archived thread
+# reopened. Runs behind other apps' windows. Run on a fresh fixture: `fixture_server.py act ... crowd <name>` first
+# gives the Archived threads something to hold.
+wait 5
+open tundra
+wait 3
+modelpicker picker
+setmodel claudecode/claude-opus-5-5 | high | once
+wait 2
+shot picked-once
+type Compare the two options
+key return
+wait 8
+shot answered
+setmodel codex/gpt-6.2-sol |  | chat
+wait 2
+shot picked-chat
+modelpicker picker-chat
+thread 1
+wait 3
+endit
+wait 3
+shot after-archive
+quit

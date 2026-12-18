@@ -306,7 +306,7 @@ def earlier_chats(name: str, past: list[dict]) -> Html:
         line, n = excerpt(c)
         label = f"{c['created'][:16].replace('T', ' ')} · {line or 'No message text'} · {n} message(s)"
         items.append(link(f"/i/{q(name)}/chat?id={q(c['id'])}", label))
-    return lines(items, "No earlier chats yet.")
+    return lines(items, "No archived threads yet.")
 
 
 def busy_note(name: str, state: str) -> str | None:
@@ -409,7 +409,7 @@ def chat_header(name: str, live: dict, chat: dict | None, past: list[dict], read
         facts.append(f"${live['usd_today']:.2f} today")
     buttons, danger = instance_buttons(live, split=True) if live.get("name") else (Html(""), Html(""))
     earlier = join([h('<p class="dim">latest {limit} of {total}</p>', limit=min(20, len(past)), total=len(past)),
-                    earlier_chats(name, past[:20]), link(f"/i/{q(name)}/chats", "All earlier chats")])
+                    earlier_chats(name, past[:20]), link(f"/i/{q(name)}/chats", "All archived threads")])
     from . import cycles
     told = brief_lines(cycles.brief(name, live)) if live.get("name") else []
     told_html = join(h('<p class="brief"><span class="dim">{k}:</span> {v}</p>', k=k, v=v) for k, v in told)
@@ -445,11 +445,11 @@ def chat_header(name: str, live: dict, chat: dict | None, past: list[dict], read
                              n=q(name), id=q(thread["id"]), title=web_chat.title(thread), state=status,
                              current=Html(' aria-current="page"') if chat and chat["id"] == thread["id"] else "",
                              unread=h('<span class="switch-unread"> unread</span>') if unread.get(thread["id"]) else Html("")))
-    # An empty thread closes unasked; the server refuses it then if something came in since (if_empty).
+    # An empty thread archives unasked; the server refuses it then if something came in since (if_empty).
     blank = bool(chat) and not from_feed and web_chat.empty(name, chat)
-    close = (button("chat-end", "Close thread", "" if blank else
-                    f"close this thread with {name}? Its messages stay in Earlier chats. "
-                    "Your next message starts a new conversation. A journal write-up is requested.",
+    close = (button("chat-end", "Archive thread", "" if blank else
+                    f"archive this thread with {name}? It leaves the sidebar and stays in Archived threads, "
+                    f"where you can read it or reopen it. Nothing is deleted. {name} writes up what matters in its journal.",
                     {"cid": chat["id"], **({"if_empty": "1"} if blank else {})}, after="thread-ended")
              if chat and not from_feed and not read_only else Html(""))
     switcher = join(switch_rows) + h('<hr><button type="button" data-switch-new>New thread</button>{rename}{close}',
@@ -493,7 +493,7 @@ def chat_header(name: str, live: dict, chat: dict | None, past: list[dict], read
              'title="{name}: pages and actions" aria-label="{name}: pages and actions">{more}</summary>'
              '<div class="menubody"><p class="dim menufacts">{facts}</p>'
              '<div class="menupages">{pages}</div>'
-             '<details class="earliermenu" data-key="earlier-chats"><summary data-focus="earlier">{hist} Earlier chats'
+             '<details class="earliermenu" data-key="earlier-chats"><summary data-focus="earlier">{hist} Archived threads'
              '</summary>{earlier}</details>{rename}{close}{clear}{closed_cards}'
              '{buttons}<div class="actions menuapp">'
              '<button type="button" class="small" data-notify data-focus="notify">Notify me on this device</button>'
@@ -2215,7 +2215,7 @@ def _message_item(name: str, it: dict, archived: bool, key: str | None = None) -
     # An answer from its cycle to what was left in this thread; in From, the ended thread it answers
     origin = (h(' <span class="laterchip" title="Written later, in its cycle, for what was left in this thread">'
                 '⏾ from its cycle</span>') if it.get("from_cycle") else
-              h(' <a class="laterchip reply-chip" href="/i/{n}/chat?id={c}" title="It answers this ended thread">re: «{t}»</a>',
+              h(' <a class="laterchip reply-chip" href="/i/{n}/chat?id={c}" title="It answers this archived thread">re: «{t}»</a>',
                 n=q(name), c=it["re"]["cid"], t=it["re"]["title"]) if it.get("re") else Html(""))
     return h('<div class="turn sent" data-k="{key}" data-raw="{raw}"{at}><div class="who">{n} sent you '
              '{what}{origin} <span class="dim">{ts}</span></div>{t}{question}<div class="atts">{a}</div><div class="sentactions"><button type="button" '
@@ -2395,6 +2395,17 @@ def _own_buttons() -> Html:
              'aria-label="Reply to the message">{reply}</button>', copy=ICONS["copy"], reply=ICONS["reply"])
 
 
+def _answer_model(model: dict | None) -> Html:
+    """Quiet model line under an assistant answer that ran on a picked model."""
+    if not isinstance(model, dict) or not model.get("name"):
+        return Html("")
+    if model.get("fallback"):
+        text = f"{model['name']} was not available: answered by {model['fallback']}"
+    else:
+        text = f"Answered by {model['name']}" + (f" · {model['effort']}" if model.get("effort") else "")
+    return h('<p class="dim answer-model">{t}</p>', t=text)
+
+
 def _answer_item(name: str, cid: str, it: dict, archived: bool, seen: str | None = None) -> Html:
     """`seen`: the feed it is marked seen under, when not its chat's id ("from": the From conversation)."""
     k = it["k"]
@@ -2413,11 +2424,11 @@ def _answer_item(name: str, cid: str, it: dict, archived: bool, seen: str | None
                   _comment_chips(it["opened"], "opened", current)])
     seen = _seen_attrs(name, seen or cid, "seen-reply", it["ts"]) if not archived else Html("")
     return h('<div class="turn it" data-k="{key}" data-raw="{raw}"{seen}{last}><div class="who">{n} '
-             '<span class="dim">{ts}</span>{mark}</div>{act}{spent}{body}{cards}{recovery}{copy}</div>',
+             '<span class="dim">{ts}</span>{mark}</div>{act}{spent}{body}{cards}{recovery}{model}{copy}</div>',
              key=it["key"], raw=it["content"], n=name, ts=_turn_time(it["ts"]), seen=seen,
              last=Html(" data-last") if it["last"] else "",
              mark=mark, copy=controls, act=_activity(it["activity"], f"t{k}"), spent=_timing(it.get("timing"), f"w{k}"),
-             body=body, cards=cards, recovery=_reply_failure(it["failure"]))
+             body=body, cards=cards, recovery=_reply_failure(it["failure"]), model=_answer_model(it.get("model")))
 
 
 def _timing(t: dict | None, key: str) -> Html:
@@ -2440,7 +2451,7 @@ def feed_html(model: dict, from_feed: bool = False) -> Html:
     if not chat:
         return join([*(_message_item(name, it, archived) for it in model["items"]),
                      h('<div class="emptychat" data-k="empty"><p class="big">Chat with {n}</p><p class="dim">No chat open '
-                       'with {n}. Write below to start one; earlier chats are in ⋯.</p></div>', n=name)])
+                       'with {n}. Write below to start one; archived threads are in ⋯.</p></div>', n=name)])
     feed = ([_from_html(model)] if from_feed and not model["items"] and not model["reply"] else [])
     if model["earlier"] and from_feed:
         feed.append(h('<p class="earliermsgs" data-k="more"><a class="button" href="?all=1">Show the {n} earlier '
@@ -2463,12 +2474,9 @@ def feed_html(model: dict, from_feed: bool = False) -> Html:
         elif kind == "cleared":                  # the conversation started fresh here (web_chat.clear)
             feed.append(h('<p class="dim ended cleared" data-k="{key}">Cleared {e}: {n} starts fresh from here.</p>',
                           key=it["key"], e=it["ts"][:16].replace("T", " "), n=name))
-        elif kind == "ended":                    # a past chat: when it ended, nothing about a next message
+        elif kind == "ended":                    # an archived thread: when it was archived
             when = it["ts"][:16].replace("T", " ")
-            feed.append(h('<p class="dim ended" data-k="ended">This conversation ended on {e}.</p>', e=when)
-                        if archived else
-                        h('<p class="dim ended" data-k="ended">Ended {e}: journal write-up requested. Your next '
-                          'message starts a new conversation.</p>', e=when))
+            feed.append(h('<p class="dim ended" data-k="ended">Archived {e}. Reopen it to go on here.</p>', e=when))
         else:
             feed.append(_message_item(name, it, archived, seen))
     if (r := model["reply"]) is not None:
@@ -2620,6 +2628,7 @@ def chat_page(name: str, chat: dict | None, sent: list[dict], past: list[dict], 
     `folder` (?dir=): with no document open, the panel lists that folder of notes/docs/.
     `later`: when its next cycle is (autonomy.next_cycle), the Next cycle button's title."""
     from . import messages, web_chat
+    from .web_actions import post_attrs
     # An explicitly selected thread stays selected when another thread becomes current.
     thread_query = f"?id={q(chat['id'])}" if (selected or read_only) and chat else ""
     pinned = bool(selected and chat and chat.get("state") != "ended")
@@ -2629,9 +2638,21 @@ def chat_page(name: str, chat: dict | None, sent: list[dict], past: list[dict], 
     composer = Html("") if read_only else _composer(
         name, cid=chat["id"] if pinned else "", draft=f"{name}/{chat['id']}" if pinned else name,
         replying=(chat or {}).get("state") == "replying", mids=web_chat.sent_mids(chat, sent), later=later)
-    banner = (h('<p class="panel">Earlier chat, {date}. <a href="/i/{n}/chat">Back to the current chat</a></p>',
-                date=chat['created'][:16].replace('T', ' '), n=q(name)) if read_only and chat else Html(""))
     model = web_chat.build(name, chat, sent, archived=read_only, whole=whole)
+    if read_only and chat:
+        archived_at = (chat.get("ended") or chat.get("created", ""))[:16].replace("T", " ")
+        why = (f" on its own, after its {chat['ended_why']}"
+               if chat.get("ended_why") in ("meeting", "reminder") else "")
+        reopen = (h('<form class="act" data-post="/chat/{n}/reopen" data-after="open-thread"{a}>'
+                    '<input type="hidden" name="cid" value="{cid}">'
+                    '<button type="submit" class="act">Reopen</button></form> ',
+                    n=q(name), cid=chat["id"], a=post_attrs("this chat"))
+                  if model["can_reopen"] else Html(""))
+        banner = h('<div class="panel">Archived {date}{why}. {reopen}'
+                   '<a href="/i/{n}/chat">Back to the current chat</a></div>',
+                   date=archived_at, why=why, reopen=reopen, n=q(name))
+    else:
+        banner = Html("")
     body = join([banner, _chat_panel(model, feed_url), composer,
                  Html('<div class="dropzone" data-dropzone hidden>Drop to attach</div>') if not read_only else Html("")])
     aside = _docs_aside(name, panel, doc=doc, att=att, folder=folder, listing_only=listing_only, sort=sort,

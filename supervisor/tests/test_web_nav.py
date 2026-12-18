@@ -195,7 +195,7 @@ class HeaderPolishTest(test_web_chat.ChatRoutesCase):
         self.assertIn('class="dim switch-state"> · idle</span>', menu)
         self.assertNotIn('Main (', menu)
         self.assertIn(f'href="/i/wisp/chat?id={first["id"]}" aria-current="page"', menu)
-        self.assertIn('data-post="/action/chat-end" data-confirm="Close this thread with wisp?', menu)
+        self.assertIn('data-post="/action/chat-end" data-confirm="Archive this thread with wisp?', menu)
         self.assertIn(f'name="cid" value="{first["id"]}"', menu)
         self.assertIn('data-switch-new>New thread</button>', menu)
         self.assertIn('data-switch-rename>Rename…</button>', menu)

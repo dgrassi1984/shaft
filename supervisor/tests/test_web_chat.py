@@ -546,7 +546,7 @@ class RelayTest(ChatTest):
         self.api.hold.clear()
         self.wait_idle(chat["id"], 15)
         self.api.end_status = 404                                 # the API's idle write-up came first
-        self.assertEqual(web_chat.end(chat["id"]), "ended")
+        self.assertEqual(web_chat.end(chat["id"]), "archived")
 
     def test_a_relay_the_web_server_lost_is_marked_interrupted(self):
         chat = web_chat.new_thread("wisp", ME)
@@ -880,7 +880,7 @@ class ChatCentricTest(ChatRoutesCase):
 
     def test_an_ended_thread_is_in_earlier_chats_and_the_instance_page_keeps_a_composer(self):
         """It showed "No chat open" over an empty box, though the conversation had just ended. Since 2026-11-11 the
-        instance's page is Main, which never ends: a thread that ended is one tap away in Earlier chats."""
+        instance's page is Main, which never ends: a thread that ended is one tap away in Archived threads."""
         old = self.chat_with([{"role": "user", "content": "earlier question", "ts": "2026-10-19T12:00:00"},
                               {"role": "assistant", "content": "earlier answer", "ts": "2026-10-19T12:00:05"}], "ended")
         old["ended"] = "2026-10-19T12:30:00"
@@ -890,11 +890,11 @@ class ChatCentricTest(ChatRoutesCase):
         self.assertIn('data-post="/chat/wisp/send"', body)
         # #8: in the ⋯ menu, with the instance's pages (the header keeps three controls)
         self.assertRegex(body, r'data-key="chat-menu">.*<details class="earliermenu" data-key="earlier-chats"><summary '
-                               r'data-focus="earlier"><svg[^>]*>.*?</svg> Earlier chats</summary>')
+                               r'data-focus="earlier"><svg[^>]*>.*?</svg> Archived threads</summary>')
         self.assertIn(f"/i/wisp/chat?id={old['id']}", body)
         past = self.req(f"/i/wisp/chat?id={old['id']}", cookie=self.cookie).body.decode()
         self.assertIn("earlier answer", past)
-        self.assertIn("This conversation ended on", past)
+        self.assertIn("Archived 2026-10-19 12:30. Reopen it to go on here.", past)
 
     def test_the_chat_page_carries_what_its_script_needs(self):
         """Copy an answer as written, the reply's clock, a draft per instance, drop anywhere."""
@@ -1584,7 +1584,7 @@ class ClearTest(DocsChatCase):
         self.wait_idle(chat["id"])
         web_chat.end(chat["id"])
         ends = len([r for r in self.api.requests if r[0] == "/v1/chat/end"])
-        with self.assertRaisesRegex(web_chat.Refused, "has ended: it is in Earlier chats"):
+        with self.assertRaisesRegex(web_chat.Refused, "has ended: reopen it"):
             web_chat.clear("wisp", chat["id"])
         self.assertEqual(len([r for r in self.api.requests if r[0] == "/v1/chat/end"]), ends)
         chat2, _ = say("again", [])          # the next message starts a new thread
@@ -1862,7 +1862,7 @@ class ClearInHeaderTest(ChatRoutesCase):
         feed = self.req(f"/fragment/chat/wisp?id={chat['id']}", cookie=self.cookie).body.decode()
         self.assertNotIn("/clear", feed)
         self.assertNotIn("chat-end", feed)
-        self.assertRegex(head, r'data-key="chat-menu">.*data-post="/action/chat-end".*>Close thread</button>')
+        self.assertRegex(head, r'data-key="chat-menu">.*data-post="/action/chat-end".*>Archive thread</button>')
 
     def test_no_chat_no_clear(self):
         body = self.req("/i/wisp/chat", cookie=self.cookie).body.decode()

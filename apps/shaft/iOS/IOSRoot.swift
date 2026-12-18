@@ -463,6 +463,7 @@ struct ChatsLayout: View {
     /// screen when a notification opened one.
     private func open(_ chosen: ChatSelection, showing: Bool = true) {
         inspectorRestore?.cancel()
+        path.removeAll { $0.shows(chosen) }          // reopened from the sidebar with its archived page still up
         if selection != chosen || (showing && place != .chat) { path.removeAll() }
         if showing { place = .chat }
         SidebarDisclosure.set(chosen.instance, expanded: true)

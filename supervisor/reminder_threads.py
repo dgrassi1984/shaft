@@ -148,6 +148,8 @@ def _tidy(name: str, entry: dict, row: dict | None, now: datetime) -> None:
             ended = (chat or {}).get("ended")
             entry["closed"] = datetime.fromisoformat(ended).astimezone().isoformat() if ended else now.isoformat()
             return
+        if chat.get("reopened"):        # taken back by the operator: only they archive it again
+            return
         if row is None:
             finished = entry.setdefault("missing_since", now.isoformat())
         else:
@@ -163,7 +165,7 @@ def _tidy(name: str, entry: dict, row: dict | None, now: datetime) -> None:
             if last is None or last + timedelta(hours=KEEP_H) > now:
                 return
         try:
-            web_chat.end(cid)
+            web_chat.end(cid, why="reminder")
         except web_chat.Refused as e:
             core.log(f"reminder threads: {name}: {cid} not closed: {e}")
             return

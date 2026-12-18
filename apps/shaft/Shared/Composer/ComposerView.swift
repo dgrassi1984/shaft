@@ -29,6 +29,11 @@ struct ComposerView: View {
     @ScaledMetric(relativeTo: .body) private var scaledDisc: CGFloat = 32
     @State private var textHeight: CGFloat = 40
     @State private var picking = false
+    @State private var pickingModel = false
+    @State private var composerWidth: CGFloat = 0
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
     @State private var photos: [PhotosPickerItem] = []
     #if os(iOS)
     @State private var shooting = false
@@ -69,6 +74,65 @@ struct ComposerView: View {
         #endif
     }
     private var chat: ChatStore { screen.chat }
+    private var compactModelPicker: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone || sizeClass == .compact
+        #else
+        false
+        #endif
+    }
+
+    private var modelPick: ChatModelPick? { chat.content?.chat?.modelOnce ?? chat.content?.chat?.model }
+    private var modelName: String {
+        if let modelPick { return modelPick.name }
+        // The row's says where it runs first ("cloud claude-sonnet-5"); a model's own name has no space.
+        return store.row(screen.instance)?.model.split(separator: " ").last.map(String.init) ?? ""
+    }
+
+    private var modelSupported: Bool { chat.content?.canReopen != nil }
+
+    /// The model that answers next, by name, where the field leaves it room; + → Model… is there at every width.
+    @ViewBuilder
+    private var modelButton: some View {
+        if modelSupported && composerWidth >= 440 {
+            Button { pickingModel = true } label: {
+                Text(modelName)
+                    .font(.footnote)
+                    .foregroundStyle(Color.textSecondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: 150)
+                    .frame(minHeight: control)
+            }
+            .buttonStyle(.plain)
+            .help("Choose the model for this chat")
+            .accessibilityLabel("Choose the model for this chat")
+            .accessibilityValue(modelName)
+            .padding(.bottom, controlLift)
+        }
+    }
+
+    private func modelChip(_ pick: ChatModelPick) -> some View {
+        let name = [pick.name, pick.effort].compactMap { $0 }.joined(separator: " · ")
+        return HStack(spacing: Design.Space.s8) {
+            Text(pick.once == true ? "\(name) — next message" : "\(name) — this conversation")
+                .lineLimit(1)
+            Button {
+                Task { await chat.setModel("", effort: "", once: pick.once == true) }
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .padding(Design.Space.s12).contentShape(Rectangle()).padding(-Design.Space.s12)  // a finger's width
+            }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Remove the model choice")
+        }
+        .font(.footnote)
+        .padding(.horizontal, Design.Space.s8)
+        .padding(.vertical, Design.Space.s4)
+        .background(Color.hairline, in: Capsule())
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding([.horizontal, .top], Design.Space.s8)
+    }
+
     /// The chat's, not this view's: on the Mac it goes on while another chat is on show.
     private var dictation: FieldDictation { .of(chat) }
     private var chatDictationPhase: DictationSendPhase {
@@ -99,6 +163,7 @@ struct ComposerView: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(spacing: 0) {
+                if let modelPick { modelChip(modelPick) }
                 if let label = screen.deckLookingLabel {
                     HStack(spacing: Design.Space.s8) {
                         Label(label, systemImage: "rectangle.on.rectangle")
@@ -158,6 +223,7 @@ struct ComposerView: View {
                 HStack(alignment: .bottom, spacing: 0) {
                     attachMenu.padding(.bottom, controlLift)
                     field(draftText)
+                    modelButton
                     DictateButton(dictation, text: draftText, instance: screen.instance, side: control)
                         .id(ObjectIdentifier(dictation))         // another chat's is another button
                         .disabled(sending)
@@ -169,6 +235,7 @@ struct ComposerView: View {
                 }
                 .motion(Design.Motion.spring, value: chat.draft.isEmpty, reduce: reduceMotion)
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { composerWidth = $0 }
             .motion(Design.Motion.spring, value: chat.draft.quotes.count, reduce: reduceMotion)
             // Behind the controls, not around them: a menu opens by morphing the glass it sits in, which took the
             // whole composer with it.
@@ -198,7 +265,18 @@ struct ComposerView: View {
             }
         }
         .sheet(isPresented: $choosingFolder) { ShareFolderSheet(chat: chat, instance: screen.instance) }
-        .onChange(of: picking || importing || choosingFolder || cameraCovering) { _, covered in
+        .popover(isPresented: Binding(get: { pickingModel && !compactModelPicker },
+                                      set: { if !$0 && !compactModelPicker { pickingModel = false } })) {
+            ModelPickerView(chat: chat).frame(width: 440, height: 480)
+        }
+        .sheet(isPresented: Binding(get: { pickingModel && compactModelPicker },
+                                    set: { if !$0 && compactModelPicker { pickingModel = false } })) {
+            ModelPickerView(chat: chat)
+                .sheetFrame()
+                .presentationDetents([.medium, .large])
+        }
+        .onChange(of: screen.modelRequest) { if modelSupported { pickingModel = true } }
+        .onChange(of: picking || importing || choosingFolder || cameraCovering || pickingModel) { _, covered in
             screen.composerCovered = covered
         }
         .onDisappear { screen.composerCovered = false }
@@ -206,6 +284,7 @@ struct ComposerView: View {
             picking = false
             importing = false
             choosingFolder = false
+            pickingModel = false
             #if os(iOS)
             shooting = false
             #endif
@@ -277,6 +356,7 @@ struct ComposerView: View {
             PasteButton(supportedContentTypes: [.image, .data]) { providers in
                 Task { _ = await ItemImport.attach(providers, to: chat) }
             }
+            if modelSupported { Button { pickingModel = true } label: { Label("Model…", systemImage: "cpu") } }
             Divider()
             sendModes.disabled(chat.draft.isEmpty || sending)
         } label: {
@@ -289,7 +369,7 @@ struct ComposerView: View {
         }
         .iconMenu()
         .accessibilityLabel("Attach files")
-        .accessibilityHint("Also Queue after reply and Next cycle")
+        .accessibilityHint("Also Model, Queue after reply and Next cycle")
     }
 
     #if os(iOS)

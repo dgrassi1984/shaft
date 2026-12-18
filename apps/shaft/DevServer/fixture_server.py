@@ -189,7 +189,7 @@ def setup(base: Path, port: int):
     os.environ["SHAFT_SUPERVISOR_DIR"] = str(base / "sup")       # before the supervisor is imported: SUP_DIR follows it
     sys.path.insert(0, str(ROOT))
     import supervisor
-    from supervisor import (actions, autonomy, calendar_proposals, channel, cloudllm, commitments, core, dashboard,
+    from supervisor import (actions, autonomy, calendar_proposals, channel, chatmodel, cloudllm, commitments, core, dashboard,
                             docs, messages, metrics, opconfig, planchannel, version, web, web_chat, web_config,
                             webpush, web_settings)
     from supervisor import __main__ as shaft_cli       # the real `first-reply` verb, on this folder (SUP_DIR below)
@@ -513,6 +513,15 @@ def setup(base: Path, port: int):
             return app_api._json(200, {"muted": body["muted"]})
 
     # Keep the real dispatcher's device and verb checks for the faked actions.
+    def chat_model_menu(name):
+        own, effort = chatmodel._own(name)
+        models = ("codex/gpt-6.2-sol", "claudecode/claude-opus-5-5")
+        choices = [{"model": model, "name": chatmodel.display_name(model), "backend": opconfig.backend(model),
+                    "efforts": list(opconfig.effort_choices(inst / name, model) or ())} for model in models]
+        return {"own": {"model": own, "name": chatmodel.display_name(own), "effort": effort},
+                "backends": [{"id": backend, "label": opconfig.backend_label(backend)}
+                             for backend in ("codex", "claudecode")], "choices": choices}
+
     fixture_routes = {
         r"/messengers/(?P<app>signal|whatsapp)/chats": {"GET": messenger_chats},
         r"/messengers/signal/allow": {"POST": allow_signal},
@@ -1048,6 +1057,7 @@ def setup(base: Path, port: int):
                                 bool(version.service(name, stale=False))),
               mock.patch.object(version, "_alive", side_effect=alive),
               mock.patch.object(opconfig, "_commit", return_value=False),
+              mock.patch.object(chatmodel, "menu", side_effect=chat_model_menu),
               # Settings and Usage derive their responses from the same offered plans and seeded rate report.
               mock.patch.object(planchannel, "models", return_value=["codex/gpt-6.2-sol", "claudecode/claude-opus-5-5"]),
               mock.patch.object(planchannel, "efforts", return_value=(("low", "medium", "high"), "medium")),

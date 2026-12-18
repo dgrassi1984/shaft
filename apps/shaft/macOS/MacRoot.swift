@@ -60,6 +60,7 @@ final class MacState {
     /// Show `chosen`: an instance's default conversation, or one thread of it. `showing: false` only chooses it (the
     /// chat restored at launch), leaving Meetings or Reminders on screen when a notification opened one.
     func open(_ chosen: ChatSelection, showing: Bool = true) {
+        path.removeAll { $0.shows(chosen) }          // reopened from the sidebar with its archived page still up
         // A thread that has a tab shows there: going to it twice would put the same conversation on screen twice.
         if showing, let content = TabPageContent(chosen), tabs.model.tabs.contains(where: { $0.id == content.id }) {
             SidebarDisclosure.set(chosen.instance, expanded: true)

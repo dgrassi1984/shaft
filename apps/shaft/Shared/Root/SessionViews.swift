@@ -526,9 +526,11 @@ struct InstancesList: View {
             Text(pageRenameError ?? "")
         }
         .sheet(item: $archiveSheet) { sheet in
-            EarlierChatsSheet(instance: sheet.instance) { cid in
+            EarlierChatsSheet(instance: sheet.instance, open: { cid in
                 openArchived?(ArchivedRoute(instance: sheet.instance, cid: cid))
-            }
+            }, reopen: { ref in
+                selection = ChatSelection(sheet.instance, ref)
+            })
         }
         #if os(iOS)
         .scrollContentBackground(.hidden)
@@ -588,13 +590,13 @@ struct InstancesList: View {
         }
         .confirmationDialog(closeTitle, isPresented: Binding(get: { closing != nil }, set: { if !$0 { closing = nil } }),
                             titleVisibility: .visible) {
-            Button("End it", role: .destructive) {
+            Button("Archive") {
                 if let closing { end(closing) }
                 closing = nil
             }
             Button("Cancel", role: .cancel) { closing = nil }
         } message: {
-            Text("It writes up its journal. Its other threads stay open.")
+            Text("It leaves the sidebar and stays in Archived threads, where you can read it or reopen it. Nothing is deleted. \(closing?.instance ?? "") writes up what matters in its journal.")
         }
         .alert("Rename the thread", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Title", text: $newTitle)
@@ -708,7 +710,7 @@ struct InstancesList: View {
         }
     }
 
-    private var closeTitle: String { "End the conversation with \(closing?.instance ?? "")?" }
+    private var closeTitle: String { String(localized: "Archive this thread?") }
 
     private func isExpanded(_ name: String) -> Bool { SidebarDisclosure.values(expanded)[name] ?? false }
 
@@ -948,7 +950,7 @@ struct InstancesList: View {
         .listRowSeparator(.hidden)
         .listRowBackground(Color.clear)
         .moveDisabled(true)
-        .accessibilityLabel("Archive of \(name)")
+        .accessibilityLabel("Archived threads of \(name)")
     }
 
     /// Search results: the open threads whose title or last line holds every word, by instance, then the archived ones.
@@ -993,7 +995,7 @@ struct InstancesList: View {
                     .listRowBackground(Color.clear)
                 }
             } header: {
-                Text("Archive").font(.caption.weight(.semibold)).foregroundStyle(Color.textSecondary)
+                Text("Archived").font(.caption.weight(.semibold)).foregroundStyle(Color.textSecondary)
             }
         }
     }
@@ -1028,14 +1030,14 @@ struct InstancesList: View {
                 pinButton(name, thread)
                 moveThreadMenu(name, thread)
                 Button("Rename…") { newTitle = thread.title; renaming = tag }
-                Button("Close Thread", role: .destructive) { closeThread(name, thread.id) }
+                Button { closeThread(name, thread.id) } label: { Label("Archive Thread", systemImage: "archivebox") }
             } preview: {
                 Text(thread.title).padding().fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityAction(named: thread.isPinned ? "Unpin" : "Pin to Top") { setPin(name, thread) }
             .accessibilityActions { moveThreadMenu(name, thread) }
             .accessibilityAction(named: "Rename") { newTitle = thread.title; renaming = tag }
-            .accessibilityAction(named: "Close Thread") { closeThread(name, thread.id) }
+            .accessibilityAction(named: "Archive Thread") { closeThread(name, thread.id) }
             #if os(iOS)
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
                 Button { setPin(name, thread) } label: {
@@ -1044,7 +1046,7 @@ struct InstancesList: View {
                 .tint(Color.brand)
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                Button("Close", role: .destructive) { closeThread(name, thread.id) }
+                Button { closeThread(name, thread.id) } label: { Label("Archive", systemImage: "archivebox") }
             }
             #endif
     }
@@ -1100,7 +1102,7 @@ struct InstancesList: View {
     /// The server closes it only while it is still empty; if something came in since the list was read, this asks.
     /// The thread on screen hands the screen to the instance's Main first: its row went from under an open swipe
     /// action otherwise, and the list crashed (UICollectionView "invalid number of items", 2026-11-25).
-    /// With Settings' "Ask before closing a thread" off, nothing asks.
+    /// With Settings' "Ask before archiving a thread" off, nothing asks.
     private func closeThread(_ name: String, _ id: String) {
         let tag = ChatSelection(name, .thread(id))
         let empty = store.threads(name)?.threads.first(where: { $0.id == id })?.closeNeedsConfirmation == false
@@ -1329,9 +1331,9 @@ struct ThreadGroupHeaderView: View {
 struct ThreadArchiveRowView: View {
     var body: some View {
         HStack(spacing: SidebarMetrics.stateGap) {
-            Image(systemName: "archivebox").font(.system(size: 10)).foregroundStyle(Color.textSecondary)
+            Image(systemName: "tray.full").font(.system(size: 10)).foregroundStyle(Color.textSecondary)
                 .frame(width: SidebarMetrics.state)
-            Text("Archive").font(.subheadline).foregroundStyle(Color.textSecondary)
+            Text("Archived threads").font(.subheadline).foregroundStyle(Color.textSecondary)
             Spacer(minLength: 4)
         }
         .padding(.trailing, SidebarMetrics.threadTrailing)

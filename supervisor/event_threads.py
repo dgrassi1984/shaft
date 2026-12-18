@@ -381,6 +381,8 @@ def _tidy(name: str, entry: dict, now: datetime) -> None:
         if not chat or chat.get("state") == "ended":
             entry["closed"] = True
             return
+        if chat.get("reopened"):        # taken back by the operator: only they archive it again
+            return
         if _over(entry) > now:
             return
         if chat.get("queued") or chat.get("state") != "idle" or entry["cid"] in order.pinned_threads(name):
@@ -396,7 +398,7 @@ def _tidy(name: str, entry: dict, now: datetime) -> None:
                 return
             why = f"{KEEP_H} h after the event"
         try:
-            web_chat.end(entry["cid"])
+            web_chat.end(entry["cid"], why="meeting")
         except web_chat.Refused as e:
             log(f"event threads: {name}: {entry['cid']} not closed: {e}")
             return
@@ -463,7 +465,7 @@ def sync(name: str, now: datetime | None = None) -> None:
                     and datetime.fromisoformat(entry["end"]) > now:
                 _prepare(name, entry)
             _tidy(name, entry, now)
-            # A hidden archive still needs its id suppressed in Earlier chats.
+            # A hidden archive still needs its id suppressed in Archived threads.
             if not entry.get("hidden") and _over(entry) < now - timedelta(days=FORGET_DAYS):
                 del events[k]
 

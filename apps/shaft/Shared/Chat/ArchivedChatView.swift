@@ -5,6 +5,11 @@ import SwiftUI
 struct ArchivedRoute: Hashable {
     let instance: String
     let cid: String
+
+    /// `chosen` is this very thread, open again: its read-only page gives way to it.
+    func shows(_ chosen: ChatSelection) -> Bool {
+        chosen.instance == instance && chosen.ref == .thread(cid)
+    }
 }
 
 /// An earlier chat, read-only, holding its own store while it is on screen.

@@ -72,7 +72,7 @@ class ThreadsAppTest(AppTest):
         self.chat([], cid="web-new", title="New thread", created="2026-11-03T14:03:00")
         with mock.patch.object(web_chat, "_post", return_value=(404, {"error": {"type": "not_found"}})):
             got = self.get("/app/v1/chat/wisp/end", method="POST", data={"cid": "web-new", "if_empty": True})
-        self.assertEqual(got, {"said": "ended"})
+        self.assertEqual(got, {"said": "archived"})
         filled = self.chat([turn("user", "2026-11-03T14:05:00", "hello")], cid="web-full", title="Full")
         with mock.patch.object(web_chat, "_post", return_value=(202, {})) as post:
             self.error(self.api("/app/v1/chat/wisp/end", "POST", {"cid": "web-full", "if_empty": True}),
