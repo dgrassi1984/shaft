@@ -79,7 +79,8 @@ struct PageMarksTests {
         let after = try #require(store.pins.first)
         #expect(after.id == before.id)
         #expect(after.changed && after != before)
-        #expect(notified.load(ordering: .relaxed))
+        let redrawn = notified.load(ordering: .relaxed)
+        #expect(redrawn)
     }
 
     @Test func hidesLocallyAtOncePostsOncePerVersionAndIgnoresStaleListAnswers() async throws {

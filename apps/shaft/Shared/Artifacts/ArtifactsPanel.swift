@@ -137,7 +137,6 @@ struct ArtifactsPanel: View {
         guard await artifacts.delete(slug, updating: store) else { return false }
         deck?.discardDeletedArtifact()
         ThreadArtifacts.shared.forget(screen.instance, slug: slug)
-        seen.forget(screen.instance, slug: slug)
         ArtifactZoom.shared.reset(.init(instance: screen.instance, slug: slug))
         if screen.openArtifactRequest == slug { screen.openArtifactRequest = nil }
         screen.clearDeckLooking(slug: slug)

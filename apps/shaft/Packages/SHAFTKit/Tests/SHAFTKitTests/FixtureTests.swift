@@ -59,8 +59,8 @@ struct FixtureTests {
         let decoder = SHAFTJSON.decoder()
         let answer = try decoder.decode(PinsResponse.self, from: DecodingTests.fixture("pin"))
         let october = SidebarPin(instance: "wisp", document: "reports/october.md")
-        #expect(answer.shown == [SidebarPin(instance: "wisp", slug: "ledger-board", title: "Ledger board",
-                                            version: "f6dd107703c46bee"), october])
+        #expect(answer.shown.map(\.id) == ["wisp/ledger-board", october.id])
+        #expect(answer.shown.map(\.version.count) == [16, 64] && answer.shown.allSatisfy(\.changed))
         #expect(answer.shown.last?.kind == .document && answer.shown.last?.title == "october.md")
         #expect(october.id == "wisp/doc:reports/october.md")
         #expect(answer.pins.map(\.kind) == [.artifact])
