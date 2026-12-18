@@ -253,6 +253,10 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--adapter", help="a kept LoRA adapter directory (from shaft finetune)")
     args = ap.parse_args(argv)
 
+    if problem := localmodel.pack_problem():
+        print(problem, flush=True)
+        return 0   # Like the idle exit, code 0 tells launchd not to restart it.
+
     import mlx_lm.server as S
     from mlx_lm.models.cache import make_prompt_cache
     from mlx_lm.utils import load_tokenizer

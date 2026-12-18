@@ -5,14 +5,17 @@ configured on it — five days idle, its only user the gpu -> local fallback, la
 when idle and unpinned, launchd does not restart that exit, and every path that reaches it starts it first."""
 from __future__ import annotations
 
+import contextlib
+import io
 import plistlib
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest import mock
 
-from supervisor import autonomy, bonsai_server, localmodel
+from supervisor import autonomy, bonsai_lora, bonsai_server, localmodel
 
 LOCAL = "http://127.0.0.1:8780/v1"
 
@@ -125,11 +128,60 @@ class LaunchdTest(unittest.TestCase):
             self.assertIs(p["KeepAlive"], True, name)
 
 
+class MissingPackTest(unittest.TestCase):
+    FILES = ("generation_config.json", "config.json", "model.safetensors", "tokenizer.json")
+
+    def setUp(self):
+        self.pack = Path(self.enterContext(tempfile.TemporaryDirectory())) / "pack"
+        self.enterContext(mock.patch.object(bonsai_lora, "PACK", self.pack))
+
+    def test_missing_folder_names_the_required_files_and_remedy(self):
+        problem = localmodel.pack_problem()
+        self.assertIn(str(self.pack), problem)
+        self.assertIn(f"is missing {', '.join(self.FILES)}. ", problem)
+        self.assertIn("Restore the model there", problem)
+        self.assertIn("shaft model off", problem)
+
+    def test_one_missing_file_in_an_existing_folder(self):
+        self.pack.mkdir()
+        for name in self.FILES[1:]:
+            (self.pack / name).touch()
+        problem = localmodel.pack_problem()
+        self.assertIn(str(self.pack), problem)
+        self.assertIn(f"is missing {self.FILES[0]}. ", problem)
+
+    def test_all_required_files_present(self):
+        self.pack.mkdir()
+        for name in self.FILES:
+            (self.pack / name).touch()
+        self.assertIsNone(localmodel.pack_problem())
+
+    def test_main_exits_cleanly_before_importing_mlx_lm(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), \
+                mock.patch("builtins.__import__", wraps=__import__) as imports:
+            self.assertEqual(bonsai_server.main([]), 0)
+        self.assertEqual(out.getvalue().splitlines(), [localmodel.pack_problem()])
+        self.assertNotIn("mlx_lm", [call.args[0].partition(".")[0] for call in imports.call_args_list])
+
+    def test_start_fails_before_launchctl_or_waiting(self):
+        with mock.patch.object(localmodel, "plist") as plist, \
+                mock.patch.object(localmodel, "_launchctl", side_effect=AssertionError("launchctl called")) as launch, \
+                mock.patch.object(localmodel, "answers") as answers:
+            with self.assertRaises(RuntimeError) as ctx:
+                localmodel._start("example", None)
+        self.assertEqual(str(ctx.exception), localmodel.pack_problem())
+        plist.assert_not_called()
+        launch.assert_not_called()
+        answers.assert_not_called()
+
+
 class EnsureTest(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix="shaft-ensure-"))
         self.calls = []
         for p in (mock.patch.object(localmodel, "plist", return_value=self.dir / "com.shaft.model.plist"),
+                  mock.patch.object(localmodel, "pack_problem", return_value=None),
                   mock.patch.object(localmodel, "_launchctl", side_effect=self.launchctl),
                   mock.patch.object(localmodel, "log"), mock.patch.object(localmodel.time, "sleep")):
             p.start()
@@ -209,12 +261,13 @@ class CallersTest(unittest.TestCase):
 class StatusTest(unittest.TestCase):
     NO_COST = {"caps": [], "judge_today_total": 0, "judge_alert": 10 ** 9}
 
-    def _status(self, names: list[str]) -> tuple[dict, str]:
+    def _status(self, names: list[str], log_line: str = "") -> tuple[dict, str]:
         """The services and the panel's alert texts on a host whose instances are `names`, each on the local server.
         The alerts are computed inside the patches: panel.alerts reads the instances, SUP_DIR and the plist when it
         runs, so outside them it read the host's real instances/ (a kdtest pinned to :8780 raised the model alert)."""
         from supervisor import dashboard, panel
-        sup = Path(self.enterContext(tempfile.TemporaryDirectory()))   # no failed start logged
+        sup = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (sup / "supervisor.log").write_text(log_line)
         with mock.patch("supervisor.version.service", return_value=None), \
                 mock.patch.object(panel, "SUP_DIR", sup), mock.patch.object(panel, "instance_names", lambda: names), \
                 mock.patch.object(panel, "instance_config", lambda n: {"LLM_BASE_URL": LOCAL}), \
@@ -236,6 +289,23 @@ class StatusTest(unittest.TestCase):
         instances (kdtest on :8780 failed the idle test). A fixture instance on the server must raise it, by name."""
         _, texts = self._status(["fixture-inst"])
         self.assertIn("service model is not running: fixture-inst uses it (calls go to :8780)", texts)
+
+    def test_missing_pack_start_failure_is_reported(self):
+        pack = Path(self.enterContext(tempfile.TemporaryDirectory())) / "pack"
+        with mock.patch.object(bonsai_lora, "PACK", pack), \
+                mock.patch.object(localmodel, "answers", return_value=False), \
+                mock.patch.object(localmodel, "plist", return_value=Path(__file__)), \
+                mock.patch.object(localmodel, "_launchctl", side_effect=AssertionError("launchctl called")), \
+                mock.patch.object(localmodel, "log") as log:
+            with self.assertRaises(RuntimeError) as ctx:
+                localmodel.ensure("example")
+        log.assert_called_once_with(f"{localmodel.START_FAILED} for example: {ctx.exception}")
+        svcs, texts = self._status([], f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {log.call_args.args[0]}\n")
+        self.assertFalse(svcs["model"]["idle"])
+        for text in (svcs["model"]["detail"], texts):
+            self.assertIn("its on-demand start failed", text)
+            self.assertIn(str(pack), text)
+            self.assertIn("generation_config.json", text)
 
     def test_an_uninstalled_model_server_is_still_an_outage(self):
         from supervisor import dashboard
