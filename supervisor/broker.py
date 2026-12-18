@@ -4447,8 +4447,10 @@ class Broker:
         if sent["old"]:
             more = f" It replaces {sent['old']['name']!r} ({sent['old']['id']}), now in the tablet's trash."
         elif sent["problem"]:
-            more = (f" But the rest was not done: {sent['problem']}. Do not send it again: look at remarkable_list, then "
-                    "use remarkable_move and remarkable_trash.")
+            where = "uploaded"   # into the home, and not known for sure to be there still
+            more = (f" But what else you asked for was not done, or not confirmed: {sent['problem']}. The document is on "
+                    "the tablet, so do not send it again: look at remarkable_list, then finish with remarkable_move and "
+                    "remarkable_trash.")
         elif not sent["listed"]:
             more = " The cloud accepted it and does not list it yet: it appears shortly; do not send it again."
         return (f"Sent {rel.name} to the operator's reMarkable{renamed}: it is {where}, document {sent['id']}.{more} "

@@ -230,6 +230,14 @@ class ModuleTest(test_app_api.AppTest):
         self.assertIn("already moved or deleted", sent["problem"])
         self.assertEqual(self.where(cloud)["d2"][0], "f1")
 
+    def test_a_listing_that_lags_is_not_a_deleted_upload(self):
+        cloud = self.cloud()
+        nodes, lag = remarkable._nodes.side_effect, [False, True, False]   # the plan's, then one without the upload
+        remarkable._nodes.side_effect = lambda path="/": [
+            n for n in nodes() if not (lag and lag.pop(0) and n["id"] == "new-1")] if lag else nodes()
+        sent = remarkable.send(b"%PDF-1.4", ".pdf", "", replaces="d1")
+        self.assertEqual((sent["problem"], self.where(cloud)["d1"][0]), (None, "trash"))
+
     def test_a_version_renamed_meanwhile_passes_on_its_new_name(self):
         cloud = self.cloud()
         cloud.before_root.append(lambda: cloud.edit("d1", visibleName="Signed contract"))
@@ -288,10 +296,17 @@ class ModuleTest(test_app_api.AppTest):
         cloud.before_root.append(lambda: cloud.edit("theirs", visibleName="Same", type="CollectionType", parent="f1"))
         remarkable.move(["d1"], "Work/Same")                            # made on the tablet too: theirs is used
         self.assertEqual((self.where(cloud)["d1"][0], self.where(cloud)["new-3"][0]), ("theirs", "trash"))
+
+        def theirs_and_a_note_in_ours():
+            cloud.edit("theirs-2", visibleName="Notes", type="CollectionType", parent="f1")
+            cloud.edit("note", parent="new-4")
+        cloud.before_root.append(theirs_and_a_note_in_ours)
+        remarkable.move(["d1"], "Work/Notes")                           # not needed, but no longer empty: it stays
+        self.assertEqual((self.where(cloud)["d1"][0], self.where(cloud)["new-4"][0]), ("theirs-2", ""))
         cloud.before_root += [lambda: cloud.edit("d9", visibleName=str(cloud.generation))] * remarkable.COMMIT_TRIES
         with self.assertRaises(remarkable.RemarkableError) as busy:
             remarkable.move(["d1"], "Other")
-        self.assertIn("'Other' (new-4)", str(busy.exception))             # what was left behind is named
+        self.assertIn("'Other' (new-5)", str(busy.exception))             # what was left behind is named
 
     def test_the_user_token_is_reused_until_it_runs_out(self):
         """The cloud answered HTTP 429 when every request made its own token."""
@@ -472,6 +487,14 @@ class BrokerTest(test_app_api.AppTest):
         # the earlier reading's pictures go: a page shown is always this reading's; its own files stay
         self.assertEqual(sorted(p.name for p in folder.iterdir()),
                          ["annotated.pdf", "mine.txt", "notes.md", "page-001.png"])
+
+    def test_a_half_done_send_says_not_to_send_again(self):
+        core.set_remarkable_enabled(INSTANCE, True)
+        half = {"id": "doc-1", "name": "report", "path": "", "old": None, "listed": True, "problem": "kept changing"}
+        with mock.patch.object(remarkable, "send", return_value=half):
+            said = self.broker.call("remarkable_send", {"path": "report.pdf", "folder": "Work"})["result"]
+        self.assertIn("do not send it again", said)
+        self.assertNotIn("it is in the tablet's", said)
 
     def test_move_trash_and_the_folder_list(self):
         core.set_remarkable_enabled(INSTANCE, True)

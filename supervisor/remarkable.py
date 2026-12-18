@@ -437,7 +437,11 @@ def _commit(plan: Callable[[list[dict]], tuple[dict[str, dict], object]], made: 
     try:
         while stale < COMMIT_TRIES:
             base = remarkable_sync.snapshot(_request, made.ids())
-            now = rows()
+            for wait in LISTED_WAITS_S:   # the client's listing can lag the tree: not the same as deleted
+                now = rows()
+                if made.ids() <= {r["id"] for r in now}:
+                    break
+                time.sleep(wait)
             made.check(now)
             try:
                 changes, result = plan([r for r in now if r["id"] not in made.ids()])
@@ -445,13 +449,13 @@ def _commit(plan: Callable[[list[dict]], tuple[dict[str, dict], object]], made: 
                 made.folder(*needed.args)
                 continue
             try:
-                remarkable_sync.change(_request, changes | made.unused(changes), base)
+                remarkable_sync.change(_request, changes | made.unused(changes, now), base)
                 return result
             except remarkable_sync.Stale:
                 stale += 1
     except (remarkable_sync.SyncError, RemarkableError) as e:
         raise RemarkableError(f"{e}{made.left()}") from None
-    raise RemarkableError("the reMarkable kept changing meanwhile: nothing was changed, try again in a minute"
+    raise RemarkableError("the reMarkable kept changing meanwhile, so the change was not made"
                           + made.left())
 
 
@@ -489,9 +493,11 @@ class _Made:
             parent = made
         return parent
 
-    def unused(self, changes: dict[str, dict]) -> dict[str, dict]:
-        """The folders the last plan no longer needs (the tablet made them meanwhile): to the trash, they are empty."""
-        return {i: {"parent": TRASH} for i in self.folders.values() if i not in changes}
+    def unused(self, changes: dict[str, dict], now: list[dict]) -> dict[str, dict]:
+        """The folders the last plan no longer needs (the tablet made them meanwhile): to the trash, except one
+        something was put in, now or by this change."""
+        held = {r["parent"] for r in now} | {c.get("parent") for c in changes.values()}
+        return {i: {"parent": TRASH} for i in self.folders.values() if i not in changes and i not in held}
 
     def left(self) -> str:
         if not self.folders:
@@ -641,7 +647,7 @@ def send(data: bytes, suffix: str, title: str, folder: str | None = None, replac
     """Upload one PDF or EPUB into a folder (made when missing; the home by default). A name already there gets " (2)",
     " (3)"…. With `replaces` (a document's id) the new one takes that one's folder, and its name when no title is
     given, and the old one goes to the trash in the same commit. Returns {id, name, path, listed, old, problem}:
-    `problem` says why the rest was not done, the document being then in the home."""
+    `problem` says why the rest was not done, or not confirmed; the document itself was uploaded."""
     suffix = check_file(data, suffix)
     first = plan_send(rows(), title, folder, replaces)
     doc_id = _upload(data, MIME[suffix], first["name"])   # never repeated: a second POST would make a second document
