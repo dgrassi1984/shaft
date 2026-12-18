@@ -254,11 +254,14 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(self.svc.restarts, 1)   # the scheduler is not asked again
 
     def test_deploy_restarts_with_a_quiet_open_conversation(self):
-        self.open = {"alpha": {"api-1": "api"}}
+        self.sup.mkdir(exist_ok=True)
+        talks = {"key": {"model": "alpha", "talk_id": "api-1", "channel": "api", "written": False}}
+        (self.sup / "api_talks.json").write_text(json.dumps(talks))
+        self.svc.running.add("telegram")
         code, rows = self.deploy("v1.1.0")
         self.assertEqual(code, 0, rows)
         self.assertEqual(rows[-1]["step"], "verify")
-        self.assertEqual(sorted(self.svc.kicked), ["api", "web"])
+        self.assertEqual(sorted(self.svc.kicked), ["api", "telegram", "web"])
 
     def test_deploy_waits_for_an_api_run_lock(self):
         with runner.run_lock("alpha", kind="api", wait=False):
@@ -568,8 +571,8 @@ class DeployTest(unittest.TestCase):
 
     # -- the restart barrier ----------------------------------------------------------------------------------------------
     def test_no_conversation_opens_between_the_look_and_the_restart(self):
-        """Fix round 1: from the look at the open conversations until the old process is gone, a new conversation is
-        refused ("restarting, try again"), so the kickstart can never cut one that opened in between."""
+        """From the reply check until the old process is gone, new conversations and API messages are refused
+        ("restarting, try again"), so kickstart cannot cut off a newly admitted API reply."""
         tried = []
 
         def open_one(name):

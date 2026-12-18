@@ -741,7 +741,8 @@ unhealthy.
 `shaft deploy TAG --json` moves this checkout onto release `TAG` as [deploy](deploy.md) says, one JSON line per step:
 it fast-forwards main and the template worktree to `TAG` and `template-TAG` (refusing a dirty tree or a
 non-fast-forward), updates the instances, asks the scheduler for a drain-restart, and restarts api, web and telegram
-only when no conversation is open (otherwise it ends with a `waiting` step; `--services-only` retries that part).
+only when no reply is running or queued. If Telegram is due for restart, its conversations must also be closed.
+If either condition blocks a restart, it ends with a `waiting` step. `--services-only` retries that part.
 `shaft deploy --check --json` names the newest release on origin it could move to, and a deploy left unfinished;
 `--local` names only the unfinished deploy, without asking origin. Run again, `shaft deploy TAG --json` finishes an
 unfinished deploy from the step it stopped at. The Mac app's Update server runs both.

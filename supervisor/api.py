@@ -1375,11 +1375,10 @@ say = core.say      # the terminal's wording, or (json_verb: the Mac app) the ap
 def service_on(name: str, force: bool = False) -> int:
     """`autonomy.service(name, "on")` for a service conversations reply through (api, web, telegram): a running one is
     restarted, which cuts a reply still being written. So, as `shaft deploy` does, the restart is done under
-    core.restart_barrier (no conversation opens in between), and while an instance is replying (runner.replying: the
-    reply the API, the web chat or Telegram registered while it waits for or holds the instance) nothing is restarted.
-    A conversation that is open but quiet is not held: it lasts SHAFT_IDLE_MINUTES after its last message, and its next
-    message simply reaches the restarted service. `force` (--force, the panels' Force) skips the replying check, never
-    the barrier. A service that is not running yet has nothing to cut."""
+    core.restart_barrier (messages sent during the restart are refused with "try again in a moment"). While an
+    instance is replying or the API is still settling its reply (runner.reply_running), nothing is restarted.
+    A quiet open conversation lasts SHAFT_IDLE_MINUTES after its last message. `force` (--force, the panels' Force)
+    skips the replying check, never the barrier. A service that is not running yet has nothing to cut."""
     import contextlib
     from . import autonomy, runner
     with contextlib.ExitStack() as stack:
@@ -1390,7 +1389,7 @@ def service_on(name: str, force: bool = False) -> int:
                 print(e)
                 return 1
             for instance in [] if force else instance_names():
-                if runner.replying(instance):
+                if runner.reply_running(instance):
                     print(say(f"{instance} is replying in a conversation: try again when that reply finishes, or add "
                               f"--force (the reply is cut off)",
                               f"{instance} is replying in a conversation right now: try again when that reply "

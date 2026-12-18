@@ -649,6 +649,12 @@ def run(name: str, until: float | None = None, only: list[str] | None = None, co
     except Busy:
         log(f"{name}: battery skipped — the instance is busy")
         return 0
+    interrupt = _interrupt_check(name, until)
+    if not control_only and interrupt() == REPLY_STOP:
+        held.release()
+        unlink_beneath(root, ".tmp/yield")
+        log(f"{name}: battery stopped: {REPLY_STOP}")
+        return 0
     if not control_only:   # under the instance's lock: a control check or a busy run never redraws the set
         try:
             make_recall(name)                          # drawn anew only when a period changes anyway (#9)
@@ -665,7 +671,6 @@ def run(name: str, until: float | None = None, only: list[str] | None = None, co
     started = datetime.now().isoformat(timespec="seconds")
     summary = {"name": name, "started": started, **e, "items": []}
     scored = 0
-    interrupt = _interrupt_check(name, until)
     _clean_left(name, control_only)
     try:
         for item in items:
@@ -691,15 +696,17 @@ def run(name: str, until: float | None = None, only: list[str] | None = None, co
         held.release()   # a no-op when control_only never took it
         if not control_only:
             unlink_beneath(root, ".tmp/yield")   # a conversation's request to us, not to the next cycle
-        summary["ended"] = datetime.now().isoformat(timespec="seconds")
-        out = SUP_DIR / "evals" / f"battery-{name}{'-control' if control_only else ''}-{datetime.now():%Y%m%d-%H%M%S}.json"
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(summary, indent=1, ensure_ascii=False))
-        if not control_only:   # a control check is not the instance's scheduled run
-            metrics.write_stats(name)
-            # A reply that preempted the whole battery leaves it due for tonight.
-            if scored or summary.get("stopped") != REPLY_STOP:
+        # A reply that preempted the whole battery leaves it due for tonight.
+        if scored or summary.get("stopped") != REPLY_STOP:
+            summary["ended"] = datetime.now().isoformat(timespec="seconds")
+            out = SUP_DIR / "evals" / f"battery-{name}{'-control' if control_only else ''}-{datetime.now():%Y%m%d-%H%M%S}.json"
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(json.dumps(summary, indent=1, ensure_ascii=False))
+            if not control_only:   # a control check is not the instance's scheduled run
+                metrics.write_stats(name)
                 _record_run(name)
+    if not scored and summary.get("stopped") == REPLY_STOP:
+        return 0
     log(f"{name}: battery run: {scored} scored · " + "; ".join(f"{i['arm'][0]}:{i['item']}={i['score']}"
                                                             for i in summary["items"]))
     return scored

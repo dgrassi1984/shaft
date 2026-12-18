@@ -2,6 +2,7 @@
 instances' messages to the operator forwarded from their own bot. Against a fake Bot API server."""
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import shutil
@@ -9,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -84,6 +86,22 @@ def _msg(user, text, mid=1, chat_type="private", reply_to=None):
     if reply_to:
         m["reply_to_message"] = reply_to
     return {"update_id": mid, "message": m}
+
+
+class RestartRefusalTest(unittest.TestCase):
+    def test_api_connection_errors_retry_during_the_restart_only(self):
+        from supervisor import api
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(core, "SUP_DIR", Path(tmp)), \
+                mock.patch.object(telegram, "secrets_env", return_value={"SHAFT_API_KEY": "fake"}), \
+                mock.patch.object(api, "allowed_logins", return_value={"operator"}):
+            for why in (urllib.error.URLError(ConnectionRefusedError()), http.client.RemoteDisconnected()):
+                with self.subTest(why=why), mock.patch.object(telegram.urllib.request, "urlopen", side_effect=why):
+                    with self.assertRaises(telegram.TelegramError) as failed:
+                        telegram._api("completions", "example", [], 1)
+                    self.assertFalse(telegram._restart_refusal(failed.exception, False))
+                    with core.restart_barrier():
+                        self.assertTrue(telegram._restart_refusal(failed.exception, False))
+                    self.assertTrue(telegram._restart_refusal(failed.exception, True))
 
 
 class PlannedStatusTest(unittest.TestCase):
@@ -690,6 +708,77 @@ class TelegramTest(unittest.TestCase):
         self.assertEqual(telegram.load().get("pending") or {}, {})
         self.assertIn("77", (telegram.load().get("quarantined") or {}).get("wisp") or {})
         self.assertTrue(any("FAILED" in l and "77" in l and "quarantine" in l for l in logged), logged)
+
+    def test_restart_refusals_retry_the_same_pending_message(self):
+        self.pair()
+        self.upd(_msg(ME, "earlier", mid=19))
+        previous = [dict(h) for h in self.chat.history]
+        upd = _msg(ME, "hi", mid=20)
+        telegram._take("wisp", upd)
+        asks = []
+        sent_before = len(self.api.sent())
+
+        def ask(name, history, request_id=""):
+            self.assertTrue(self.chat.mu.acquire(blocking=False))
+            self.chat.mu.release()
+            asks.append((request_id, [dict(h) for h in history]))
+            if len(asks) <= 2:
+                self.assertIn("20", telegram._pending(telegram.load(), name))
+                raise telegram.TelegramError(core.RESTARTING_SAID)
+            return "answer", 0, False
+
+        real_thread = threading.Thread
+        threads = []
+
+        def thread(*args, **kwargs):
+            worker = real_thread(*args, **kwargs)
+            threads.append(worker)
+            return worker
+
+        with mock.patch.object(telegram, "ask_api", ask), \
+                mock.patch.object(telegram, "RESTART_RETRY_S", 0), \
+                mock.patch.object(telegram, "_done", wraps=telegram._done) as done, \
+                mock.patch.object(telegram.threading, "Thread", side_effect=thread):
+            telegram._dispatch("wisp", TOK["wisp"], self.chat, upd)
+            threads[0].join(3)
+            self.assertFalse(threads[0].is_alive())
+            done.assert_called_once_with("wisp", 20)
+        message = {"role": "user", "content": "hi"}
+        self.assertEqual(asks, [("telegram-wisp-20", previous + [message])] * 3)
+        self.assertEqual(self.chat.history, previous + [message, {"role": "assistant", "content": "answer"}])
+        self.assertEqual([p["text"] for _, p in self.api.sent()[sent_before:]], ["answer"])
+        self.assertEqual(telegram._pending(telegram.load(), "wisp"), {})
+        self.assertIsNone(telegram._request("wisp", 20))
+
+    def test_stopping_during_restart_retry_leaves_the_update_pending(self):
+        self.pair()
+        upd = _msg(ME, "hi", mid=20)
+        telegram._take("wisp", upd)
+        sent_before = len(self.api.sent())
+        refused = threading.Event()
+        result = []
+
+        def ask(*args, **kwargs):
+            refused.set()
+            raise telegram.TelegramError(core.RESTARTING_SAID)
+
+        with mock.patch.object(telegram, "ask_api", side_effect=ask) as asked, \
+                mock.patch.object(telegram, "_done", wraps=telegram._done) as done:
+            worker = threading.Thread(target=lambda: result.append(
+                telegram.handle_update("wisp", TOK["wisp"], self.chat, upd)))
+            worker.start()
+            try:
+                self.assertTrue(refused.wait(2))
+            finally:
+                self.chat.stop.set()
+                worker.join(2)
+            self.assertFalse(worker.is_alive())
+            asked.assert_called_once()
+            done.assert_not_called()
+        self.assertEqual(result, ["pending"])
+        self.assertEqual(telegram._pending(telegram.load(), "wisp"), {"20": upd})
+        self.assertEqual(telegram._request("wisp", 20)["payload"], [{"role": "user", "content": "hi"}])
+        self.assertEqual(len(self.api.sent()), sent_before)
 
     def test_api_failure_is_said_not_swallowed(self):
         self.pair()

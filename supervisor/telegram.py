@@ -20,6 +20,7 @@ and logged; pairing again needs `shaft telegram unpair` in your terminal.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import html
 import json
 import os
@@ -33,6 +34,7 @@ import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from . import core
 from .core import IDLE_MINUTES, NETWORK_ERRORS, SUP_DIR, instance_names, knob, log, secrets_env, set_secret_env
 from .core import say as core_say
 
@@ -95,6 +97,8 @@ class TelegramError(Exception):
 # A message Telegram would not take now (a network error, 429, 5xx) is tried again after each of these waits, then left
 # pending for the next start; one it refuses for good (400 chat not found, 403 the bot was blocked) is not.
 SEND_RETRY_S = (2, 10, 60, 300)
+RESTART_RETRY_S = 3
+RESTART_RETRY_LIMIT_S = 180
 
 
 def permanent(e: TelegramError) -> bool:
@@ -352,12 +356,31 @@ def remember_bot(name: str, username: str) -> None:
 
 
 # -- you → instance ---------------------------------------------------------------------------------------------
+class _APIConnectionError(TelegramError):
+    """The API connection was refused or dropped before returning an answer."""
+
+
+def _restart_refusal(error: TelegramError, retrying: bool) -> bool:
+    if core.RESTARTING_SAID in str(error):
+        return True
+    if isinstance(error, _APIConnectionError):
+        if retrying:
+            return True
+        try:
+            with core.admitting():
+                pass
+        except core.Restarting:
+            return True
+    return False
+
+
 class Chat:
     """One instance's conversation over its bot: the history the API needs, and its message ids."""
 
     def __init__(self, name: str, token: str):
         self.name, self.token = name, token
         self.history: list[dict] = []
+        self.stop = threading.Event()               # the bot stopping, separate from the typing indicator
         self.last = 0.0
         self.mu = threading.Lock()                   # the history and the in-flight list; never held for a reply
         self.inflight: list[str] | None = None       # while a reply runs (one at a time): messages sent to it, in order
@@ -520,7 +543,28 @@ class Chat:
                 before = list(record["joined"]) if record else []   # joined before this ask: only a kept answer heard
                 waiting = set(map(int, _pending(load(), self.name)))   # of those, the ones not done yet
                 try:
-                    got_back = ask_api(self.name, list(self.history), request_id=self._request_id(key))
+                    deadline = None
+                    while True:
+                        try:
+                            got_back = ask_api(self.name, payload, request_id=self._request_id(key))
+                            break
+                        except TelegramError as e:
+                            if not _restart_refusal(e, deadline is not None):
+                                raise
+                            if self.stop.is_set():
+                                return False
+                            if deadline is None:
+                                deadline = time.monotonic() + RESTART_RETRY_LIMIT_S
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                raise
+                            if self.stop.wait(min(RESTART_RETRY_S, remaining)):
+                                return False        # the request and its updates stay pending
+                            if time.monotonic() >= deadline:
+                                raise
+                            record = _request(self.name, key) if key is not None else None
+                            before = list(record["joined"]) if record else []
+                            waiting = set(map(int, _pending(load(), self.name)))
                     reply, heard, replayed = got_back[0], got_back[1], len(got_back) > 2 and bool(got_back[2])
                 except TelegramError as e:
                     with self.mu:
@@ -538,9 +582,11 @@ class Chat:
                     got, ids = self.inflight or [], self.inflight_ids
                     if replayed:                     # the kept answer heard those that joined before the restart
                         late = [i for i in before[heard:] if i in waiting and i not in ids]
-                        heard_ids, rest_ids = before[:heard], late + ids
-                        rest = [_text_of(self.name, i) for i in late] + got
-                        heard_texts = [_text_of(self.name, i) for i in before[:heard]]
+                        heard_ids = before[:heard]
+                        unheard = [(t, i) for t, i in zip(got, ids) if i not in heard_ids]
+                        rest_ids = late + [i for _, i in unheard]
+                        rest = [_text_of(self.name, i) for i in late] + [t for t, _ in unheard]
+                        heard_texts = [got[ids.index(i)] if i in ids else _text_of(self.name, i) for i in heard_ids]
                     else:
                         heard = min(heard, len(got))
                         late = [i for i in before if i in waiting and i not in ids]   # joined a run never back
@@ -622,7 +668,9 @@ def _api(route: str, name: str, messages: list[dict], timeout: float, request_id
         err.code = e.code
         raise err from None
     except NETWORK_ERRORS as e:
-        raise TelegramError(f"the API is not reachable ({e}); is it on? shaft api status") from None
+        why = e.reason if isinstance(e, urllib.error.URLError) else e
+        error = _APIConnectionError if isinstance(why, (ConnectionError, http.client.IncompleteRead)) else TelegramError
+        raise error(f"the API is not reachable ({e}); is it on? shaft api status") from None
 
 
 def _planned(name: str, detail: str) -> None:
@@ -767,6 +815,7 @@ def handle_update(name: str, token: str, chat: Chat, upd: dict) -> None:
 
 def poll(name: str, token: str, stop: threading.Event) -> None:
     chat = Chat(name, token)
+    chat.stop = stop
     _quarantine(name)
     st = load()
     waiting = _pending(st, name)
@@ -921,7 +970,7 @@ def _quarantine(name: str) -> None:
 def _dispatch(name: str, token: str, chat: Chat, upd: dict) -> None:
     def handle() -> None:
         got = _safe(handle_update, name, token, chat, upd)
-        if got is None:                  # answered (or nothing to answer): done
+        if got is None and str(upd["update_id"]) in _pending(load(), name):  # commands: replies already acked
             _done(name, upd["update_id"])
         elif got is FAILED:              # the next start tries it again, up to QUARANTINE_AFTER times
             _failed(name, upd["update_id"])

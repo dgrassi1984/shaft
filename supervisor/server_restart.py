@@ -96,8 +96,7 @@ def _restart_services(force: bool = False) -> None:
                     raise deploy.StepFailed(said or f"Scheduler restart exited {code}.")
         else:
             if name == "api" and not force:
-                # Again: a message in a conversation already open is not held by the barrier, and may have come while
-                # the web service was sending its answer.
+                # Check again for a terminal reply or an API run still settling its changes.
                 _check_no_reply()
             old = autonomy.launchd_pid(name)
             deploy._kickstart(name)

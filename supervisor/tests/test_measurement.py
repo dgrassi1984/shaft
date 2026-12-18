@@ -702,21 +702,33 @@ class BatteryScheduleTest(unittest.TestCase):
             root = Path(tmp)
             with mock.patch.object(battery, "SUP_DIR", root), mock.patch.object(runner, "SUP_DIR", root), \
                     mock.patch.object(battery, "instance_root", return_value=root), \
-                    mock.patch.object(battery, "make_recall"), mock.patch.object(battery, "era", return_value={}), \
+                    mock.patch.object(battery, "make_recall") as recall, \
+                    mock.patch.object(battery, "era", return_value={}) as era, \
                     mock.patch.object(battery, "load_items", return_value=[{"id": "one", "category": "coding"}]), \
                     mock.patch.object(battery, "order", side_effect=lambda n, items, e: items), \
                     mock.patch.object(battery, "instance_config", return_value={}), mock.patch.object(judge, "pick"), \
-                    mock.patch.object(metrics, "write_stats"), mock.patch.object(battery, "_clean_left"), \
+                    mock.patch.object(metrics, "write_stats") as stats, mock.patch.object(battery, "_clean_left"), \
                     mock.patch.object(battery, "_record_run") as record, mock.patch.object(battery, "_one") as one:
                 with runner.Reply("alpha", "talk"):
                     self.assertEqual(battery.run("alpha"), 0)
                 record.assert_not_called()
                 one.assert_not_called()
+                recall.assert_not_called()
+                era.assert_not_called()
+                stats.assert_not_called()
+                self.assertFalse((root / "evals").exists())
+                # The reply can also arrive after recall, before the first item.
+                with mock.patch.object(runner, "replying", side_effect=[[], ["reply"]]):
+                    self.assertEqual(battery.run("alpha"), 0)
+                record.assert_not_called()
+                one.assert_not_called()
+                stats.assert_not_called()
+                self.assertFalse((root / "evals").exists())
                 self.assertEqual(battery.run("alpha", until=time.time() - 1), 0)
                 record.assert_called_once_with("alpha")
                 record.reset_mock()
                 one.return_value = {"status": "scored", "score": 1, "arm": "instance", "item": "one"}
-                with mock.patch.object(runner, "replying", side_effect=[[], ["reply"]]), \
+                with mock.patch.object(runner, "replying", side_effect=[[], [], ["reply"]]), \
                         mock.patch.object(autonomy, "parent_draining", return_value=False):
                     self.assertEqual(battery.run("alpha"), 1)
                 record.assert_called_once_with("alpha")
