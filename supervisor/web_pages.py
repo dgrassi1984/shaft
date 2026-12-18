@@ -293,11 +293,19 @@ def _event_when(start: str) -> str:
     return f"{at:%H:%M}" if at.date() == datetime.now().astimezone().date() else f"{at:%a %H:%M}"
 
 
+def page_dot(name: str, kind: str, item: str, version: str) -> Html:
+    return h('<span class="page-new" data-new-instance="{n}" data-new-kind="{k}" data-new-id="{i}" '
+             'data-new-version="{v}"><span aria-hidden="true">●</span><span class="page-new-label">new</span></span>',
+             n=name, k=kind, i=item, v=version)
+
+
 def pinned_rows(names: list[str], current: str = "", thread: str = "") -> Html:
     """Artifacts and documents pinned to the sidebar (order.sidebar: one list for every browser and app), above the
     chats: each opens its instance's chat with the artifact or the document in the drawer; Unpin beside it."""
-    from . import order
+    from . import order, page_seen
     from .web_actions import post_attrs
+    for name in names:
+        page_seen.baseline(name)
     pins = order.sidebar(names)
     if not pins:
         return Html("")
@@ -317,11 +325,13 @@ def pinned_rows(names: list[str], current: str = "", thread: str = "") -> Html:
             unpin = h('<form class="act railunpin" data-post="/artifacts/{n}/pin"{a}><input type="hidden" name="slug" '
                       'value="{v}">', n=n, v=p["slug"], a=post_attrs("the sidebar"))
         return h('<div class="railrow pinrow" data-title="{t}"><a href="/i/{n}/chat?{keep}{target}" class="pin" '
-                 'data-pin="{n}/{key}" title="{t} ({n})">{i}<span class="ttl">{t}</span><span class="pinof">{n}</span></a>'
+                 'data-pin="{n}/{key}" title="{t} ({n})">{i}<span class="ttl">{t}</span>{dot}<span class="pinof">{n}</span></a>'
                  '{unpin}<input type="hidden" name="pinned" value="0"><button type="submit" class="iconbtn" '
                  'data-focus="unpin-{n}-{key}" aria-label="Unpin {t}" title="Unpin">{x}</button></form></div>',
                  n=n, keep=keep(n), target=target, key=key, t=p["title"], unpin=unpin,
-                 i=icon("doc" if doc else "pin", 13), x=icon("close", 12))
+                 i=icon("doc" if doc else "pin", 13), x=icon("close", 12),
+                 dot=page_dot(n, "docs" if doc else "artifacts", p["path"] if doc else p["slug"], p["version"])
+                 if p["changed"] else "")
     return h('<div class="railpins" role="group" aria-labelledby="rail-pinned"><div class="railheading">'
              '<span class="group" id="rail-pinned">Pinned</span></div>{rows}</div>', rows=join(row(p) for p in pins))
 

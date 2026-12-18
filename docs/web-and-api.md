@@ -746,8 +746,9 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   The tab and drawer share a picker ordered by latest change. The tab opens the newest artifact by default and
   accepts `?a=<slug>`. In chat, switch between **Documents** and **Artifacts**, or open the artifact card on a
   reply that created or changed one. The chat address keeps the chosen artifact in `?art=<slug>`.
-  A dot marks each artifact with a new version for this browser. The **Artifacts** switch shows a dot while any
-  artifact has a new version. Showing the version in the preview clears the artifact's dot.
+  A dot marks each artifact or document with a version the operator has not seen on any device. Pinned pages
+  show the same dot. The **Artifacts** switch shows a dot while any artifact has a new version. Showing the
+  current page in a visible tab clears its dot on every device. The operator's own edits and restores count as seen.
   A folder with `deck.json` is a [slide deck](decks.md). The web preview keeps its place when a deck updates and
   retries failed updates on the next refresh. In the current chat's Artifacts drawer, comment on a slide or an
   object from the deck. Select a marker to open its thread, or select a thread's quote to go back to the slide.

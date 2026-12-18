@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 
-from supervisor import artifacts, doc_favorites, order
+from supervisor import artifacts, doc_favorites, docs, order
 from supervisor.tests import test_app_api
 
 
@@ -35,7 +35,8 @@ class DocPinsTest(test_app_api.AppTest):
         before = self.api("/app/v1/instances").headers["ETag"]
         r = self.pin("reports/october.md")
         self.assertEqual(r.status, 200, r.body)
-        october = {"kind": "document", "instance": "wisp", "path": "reports/october.md", "title": "october.md"}
+        october = {"kind": "document", "instance": "wisp", "path": "reports/october.md", "title": "october.md",
+                   "version": docs.sha(b"# reports/october.md\n"), "changed": False}
         self.assertEqual(json.loads(r.body), {"pins": [], "sidebar_pins": [october]})
         self.assertNotEqual(self.api("/app/v1/instances", headers={"if-none-match": before}).status, 304)
         self.assertEqual(self.api("/app/v1/artifacts/wisp/pin", "POST", {"slug": "board"}).status, 200)

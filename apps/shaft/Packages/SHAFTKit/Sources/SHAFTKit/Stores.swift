@@ -71,10 +71,11 @@ public final class InstancesStore {
     @ObservationIgnored private var seenGeneration = 0
     @ObservationIgnored private var settingsStores: [String: InstanceSettingsStore] = [:]
     public let unread: UnreadStore
+    public let pageMarks: PageMarks
     /// Threads read from the disk, until the server lists them: one missing from them may be new.
     private var provisionalThreads: Set<String> = []
     /// The server has answered for the instances shown, which may have come from the disk.
-    @ObservationIgnored private var listConfirmed = false
+    public private(set) var listConfirmed = false
     @ObservationIgnored private var cachedBadge: Int?
     @ObservationIgnored private var unreadAt: [String: UnreadSignature]?
     @ObservationIgnored private var backgroundEnabled = true
@@ -110,6 +111,7 @@ public final class InstancesStore {
         self.drafts = drafts
         self.sleep = sleep
         self.unread = UnreadStore(client: client)
+        self.pageMarks = PageMarks(client: client)
         self.services = ServicesStore(client: client, sleep: sleep)
         self.serverRestarter = ServerRestarter(client: client, sleep: sleep)
         self.services.attach(to: self)
@@ -176,6 +178,7 @@ public final class InstancesStore {
             loaded = true
             listConfirmed = true
             error = nil
+            await pageMarks.retryPending()
         } catch {
             guard let error = APIError.from(error) else { return }
             report(error)

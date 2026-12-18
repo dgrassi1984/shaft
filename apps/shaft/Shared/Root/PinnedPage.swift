@@ -40,8 +40,7 @@ struct PinnedPage: View {
     }
 }
 
-/// An artifact over the pane: its own store, loaded and followed every 3 s as the pop out window's, and marked seen at
-/// the version shown (the pinned row's dot).
+/// An artifact over the pane: its own store, loaded and followed every 3 s as the pop out window's.
 private struct PinnedArtifact: View {
     let slug: String
     let archived: Bool
@@ -88,11 +87,6 @@ private struct PinnedArtifact: View {
                 }
             }
             .onChange(of: artifacts.open?.title) { _, title in if let title { titled(title) } }
-            .onChange(of: artifacts.open?.version, initial: true) {
-                if let page = artifacts.open, page.slug == slug {
-                    ArtifactsSeen.shared.mark(artifacts.instance, slug: slug, version: page.version)
-                }
-            }
     }
 
     #if os(macOS)

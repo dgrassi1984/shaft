@@ -289,10 +289,10 @@ def _doc_there(name: str, path: str) -> bool:
 
 def sidebar(names: list[str]) -> list[dict]:
     """The pinned artifacts and documents of `names` (the instances the sidebar shows) that exist now, the last pinned
-    first. An artifact: kind "artifact", instance, slug, title and version (a client marks one changed since it
-    looked); a document: kind "document", instance, path (inside notes/docs/) and title (the operator's name or its file
-    name). A pin is hidden while what it names is missing; deletion by the operator removes it."""
-    from . import artifacts, docs
+    first. An artifact: kind "artifact", instance, slug, title, version and changed. A document: kind "document",
+    instance, path (inside notes/docs/), title (the operator's name or its file name), version (sha) and changed.
+    A pin is hidden while what it names is missing; deletion by the operator removes it."""
+    from . import artifacts, docs, page_seen
     shown = set(names)
     with _lock:
         ids = _read(_pins_path())["ids"]
@@ -303,8 +303,13 @@ def sidebar(names: list[str]) -> list[dict]:
             continue
         if rest.startswith(DOC):
             path = rest[len(DOC):]
-            if _doc_there(name, path):
-                out.append({"kind": "document", "instance": name, "path": path, "title": docs.shown_title(name, path)})
+            try:
+                version = docs.digest(name, path)
+            except (docs.Refused, OSError):
+                version = None
+            if version is not None:
+                out.append({"kind": "document", "instance": name, "path": path, "title": docs.shown_title(name, path),
+                            "version": version, "changed": page_seen.changed(name, "docs", path, version)})
             continue
         try:
             found = artifacts.summary(name, rest)
@@ -312,7 +317,7 @@ def sidebar(names: list[str]) -> list[dict]:
             found = None
         if found:
             out.append({"kind": "artifact", "instance": name, "slug": rest, "title": found["title"],
-                        "version": found["version"]})
+                        "version": found["version"], "changed": page_seen.changed(name, "artifacts", rest, found["version"])})
     return out
 
 

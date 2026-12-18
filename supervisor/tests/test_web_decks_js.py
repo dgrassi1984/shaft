@@ -28,7 +28,7 @@ class Channel {
   close() { this.closed = true; }
 }
 function page(path = "/i/example/chat?art=board", drawer = true, accounts = [], archived = false, overrides = {}) {
-  const receive = {}, events = {}, posted = [], requests = [], opens = [], comments = [], revealed = [];
+  const receive = {}, events = {}, posted = [], requests = [], opens = [], comments = [], revealed = [], seen = [];
   const status = { hidden: true }, notesStatus = { hidden: true }, storage = new Map(), confirmations = [];
   const printStatus = { hidden: true }, pdfStatus = { hidden: true }, printPosted = [];
   const dialogs = [], downloads = [], previews = [], blobs = [], regions = new Map(), timers = new Map();
@@ -120,6 +120,14 @@ function page(path = "/i/example/chat?art=board", drawer = true, accounts = [], 
   };
   let firstAccountList = true, holdFragment = false;
   const fetch = (url, options) => {
+    if (url === "/artifacts/example/seen") {
+      assert.equal(options.headers["X-CSRF-Token"], "token");
+      seen.push(JSON.parse(options.body));
+      if (seen.length <= (overrides.seenFailures || 0)) return Promise.reject(new Error("offline"));
+      const status = overrides.seenStatuses?.[seen.length - 1] || 200;
+      if (status !== 200) return Promise.resolve({ok: false, status});
+      return Promise.resolve({ok: true, status: 200, json: async () => ({seen: overrides.seenAnswer ?? true})});
+    }
     if (url.startsWith("/i/example/deck/google?") && firstAccountList) {
       firstAccountList = false;
       return Promise.resolve({ ok: true, status: 200, json: async () => ({accounts}) });
@@ -149,7 +157,7 @@ function page(path = "/i/example/chat?art=board", drawer = true, accounts = [], 
   });
   window.test.poll(part);
   return {
-    frame, view, status, notesStatus, posted, requests, opens, comments, revealed, confirmations, storage, window,
+    frame, view, status, notesStatus, posted, requests, opens, comments, revealed, confirmations, storage, seen, window,
     dialogs, previews, downloads, blobs, toast, chip, chipLabel, stage, replaced, navigated,
     document, printStatus, pdfStatus, printPosted,
     printClick() { this.drawerClick("[data-print-artifact]", { closest: () => stage }); },
@@ -386,6 +394,90 @@ assert.deepEqual(nodes, [incoming[0], stage]);
 assert.deepEqual(inserted, [incoming[0]]);
 """)
 
+    def test_marks_only_visible_pages_and_retries_failed_posts(self):
+        self.run_host(r"""
+const p = page(undefined, true, [], false, {seenFailures: 1});
+p.document.visibilityState = "hidden";
+p.swapped();
+assert.equal(p.seen.length, 0);
+p.document.visibilityState = "visible";
+p.frame.hidden = true;
+p.swapped();
+assert.equal(p.seen.length, 0);
+p.frame.hidden = false;
+p.swapped();
+await turn();
+assert.deepEqual(p.seen, [{slug: "board", version: "v1"}]);
+await p.poll();
+await turn();
+assert.equal(p.seen.length, 2);
+await p.poll();
+assert.equal(p.seen.length, 2);
+
+// A stale poll can restore the same dot after the POST has settled.
+const query = p.document.querySelectorAll;
+const dot = {dataset: {newKind: "artifacts", newInstance: "example", newId: "board", newVersion: "v1"},
+  remove() { this.removed = true; }};
+const other = {...dot, dataset: {...dot.dataset, newVersion: "v2"}};
+const option = {value: "board", dataset: {artNew: "1", artTitle: "Board", artVersion: "v1"},
+  textContent: "● Board", removeAttribute() {}};
+const picker = {dataset: {artPicker: "example"}, querySelectorAll: () => option.dataset.artNew ? [option] : []};
+const catalog = {dataset: {artInstance: "example", artCatalog: JSON.stringify({board: "v1", other: "v2"})}};
+p.document.querySelectorAll = q => ({
+  "[data-new-instance]": [dot, other].filter(d => !d.removed),
+  "[data-art-picker]": [picker], "[data-art-catalog]": [catalog]
+})[q] || query(q);
+p.swapped();
+p.swapped();
+await turn();
+assert.equal(p.seen.length, 3);
+assert.equal(dot.removed, true);
+assert.equal(other.removed, undefined);
+assert.equal(option.dataset.artNew, undefined);
+assert.equal(option.textContent, "Board");
+assert.deepEqual(JSON.parse(catalog.dataset.artCatalog), {other: "v2"});
+await p.poll();
+assert.equal(p.seen.length, 3);
+
+// Each type of dot is sufficient on its own.
+dot.removed = false;
+await p.poll();
+await turn();
+assert.equal(p.seen.length, 4);
+assert.equal(dot.removed, true);
+option.dataset.artNew = "1";
+await p.poll();
+await turn();
+assert.equal(p.seen.length, 5);
+assert.equal(option.dataset.artNew, undefined);
+catalog.dataset.artCatalog = JSON.stringify({board: "v1"});
+await p.poll();
+await turn();
+assert.equal(p.seen.length, 6);
+assert.equal(catalog.hidden, true);
+
+// Client errors settle the attempt; server errors and missing network answers retry.
+for (const status of [400, 503]) {
+  const q = page(undefined, true, [], false, {seenStatuses: [status]});
+  q.swapped();
+  await turn();
+  assert.equal(q.seen.length, 1);
+  await q.poll();
+  await turn();
+  assert.equal(q.seen.length, status === 400 ? 1 : 2);
+}
+const stale = page(undefined, true, [], false, {seenAnswer: false});
+stale.swapped();
+await turn();
+await stale.poll();
+assert.equal(stale.seen.length, 1);
+const missing = page(undefined, true, [], false, {plain: true});
+delete missing.frame.dataset.artVersion;
+missing.swapped();
+await turn();
+assert.equal(missing.seen.length, 0);
+""")
+
     def test_saves_win_over_a_poll_already_reading_state(self):
         self.run_host(r"""
 const p = page();
@@ -407,7 +499,7 @@ await turn();
 assert.deepEqual(p.posted.filter(m => ["saved", "state"].includes(m.type)),
   [{shaft: "deck", type: "saved", id: "1", state}]);
 assert.equal(p.frame.dataset.artVersion, "v3");
-assert.equal(JSON.parse(p.storage.get("shaft.artifacts.seen.example")).board, "v3");
+assert.equal(p.seen.at(-1).version, "v3");
 await p.poll();
 assert.equal(p.requests.length, 2);
 """)
@@ -438,7 +530,7 @@ p.requests[0].respond({error: {code: "changed", message: "The deck changed.", st
 await turn();
 assert.deepEqual(p.posted.at(-1), {shaft: "deck", type: "refused", id: "1", reason: "The deck changed.", state});
 assert.equal(p.frame.dataset.artVersion, "v2");
-assert.equal(JSON.parse(p.storage.get("shaft.artifacts.seen.example")).board, "v2");
+assert.equal(p.seen.at(-1).version, "v2");
 p.send("edit", {id: "2", edit});
 p.requests[1].reject(new Error("Network down"));
 await turn();
@@ -619,7 +711,7 @@ p.requests[2].respond(state);
 await turn();
 assert.equal(p.status.hidden, true);
 assert.deepEqual(p.posted.filter(m => m.type === "state"), [{shaft: "deck", type: "state", state}]);
-assert.equal(JSON.parse(p.storage.get("shaft.artifacts.seen.example")).board, "v3");
+assert.equal(p.seen.at(-1).version, "v3");
 await p.poll();
 assert.equal(p.requests.length, 3);
 """)

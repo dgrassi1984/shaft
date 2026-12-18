@@ -1639,3 +1639,6 @@ html.artfull { overflow: hidden; }
   }
   .groupctx-add-form button, .groupctx-actions button, .groupctx-edit summary { justify-content: center; }
 }
+
+.page-new { color: var(--accent); font-size: .7rem; margin-inline: .25em; }
+.page-new-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

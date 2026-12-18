@@ -443,7 +443,7 @@ class RoutesTest(test_app_api.AppTest):
     @requires_node
     def test_the_browser_keeps_the_mounted_frame_and_reveals_the_deletion_warning(self):
         js = (Path(web.__file__).parent / "web_static" / "web.js").read_text()
-        swap = js[js.index("  function swapArtifactFrame("):js.index("  const artifactSeen")]
+        swap = js[js.index("  function swapArtifactFrame("):js.index("  const pageSeen")]
         # Exercise the production swap against the DOM contract, including the exact node that must stay mounted.
         script = swap + r"""
 const assert = require("node:assert/strict");

@@ -28,7 +28,10 @@ public final class DocumentsStore: CommentWriting {
     /// The chat the sheet is over (`in_chat` marks are about it); nil for the current one.
     public var cid: String?
     public private(set) var list: DocsList?
+    public private(set) var listConfirmed = false
     public private(set) var open: DocumentDetail?
+    /// Set when loading `path` answered `409 too_big`: its page still clears its "changed" mark at `"too-big"`.
+    public private(set) var tooBigPath: String?
     public private(set) var loading = false
     /// The last answer (`said`) of a write, for the status line.
     public private(set) var said: String?
@@ -64,10 +67,16 @@ public final class DocumentsStore: CommentWriting {
     /// Open a document (§10.2). A document over the size limit answers `409 too_big`: `error` says so and the sheet
     /// offers its download.
     public func load(_ path: String) async {
+        tooBigPath = nil
         await run { [self] in
             let revision = titleRevision
-            let detail = try await client.doc(instance, path: path, cid: cid)
-            open = keepingRenamedTitle(detail, since: revision)
+            do {
+                let detail = try await client.doc(instance, path: path, cid: cid)
+                open = keepingRenamedTitle(detail, since: revision)
+            } catch {
+                if APIError.from(error)?.code == "too_big" { tooBigPath = path }
+                throw error
+            }
         }
     }
 
@@ -80,10 +89,12 @@ public final class DocumentsStore: CommentWriting {
             let response = try await client.doc(instance, path: path, cid: cid)
             let detail = keepingRenamedTitle(response, since: revision)
             guard !Task.isCancelled, !loading, open == previous else { return }
+            if tooBigPath == path { tooBigPath = nil }
             if detail != open { open = detail }
             if previous?.path != path { error = nil }
         } catch {
             guard !Task.isCancelled, !loading, open == previous, let apiError = APIError.from(error) else { return }
+            if apiError.code == "too_big" { tooBigPath = path }
             if apiError.code == "not_found" {
                 open = nil
                 self.error = apiError
@@ -95,6 +106,7 @@ public final class DocumentsStore: CommentWriting {
 
     public func close() {
         open = nil
+        tooBigPath = nil
     }
 
     /// The document's bytes whatever its size (§10.3), for Download: from its row, its page, or one too big to show.
@@ -405,6 +417,7 @@ public final class DocumentsStore: CommentWriting {
             }
         }
         if result != list { list = result }
+        listConfirmed = true
     }
 
     /// Read the list and the open document again without a spinner or an error on a failure: the panel follows the
@@ -447,6 +460,7 @@ public enum DocsTree {
         public var bytes: Int
         public var latest: Date?
         public var inChat: Bool
+        public var changed: Bool = false
         public var openComments: Int
 
         public var id: String { path }
@@ -469,11 +483,12 @@ public enum DocsTree {
             if let slash = rest.firstIndex(of: "/") {
                 let name = String(rest[..<slash])
                 var entry = folders[name] ?? Folder(path: prefix + name, name: name, count: 0, bytes: 0, latest: nil,
-                                                    inChat: false, openComments: 0)
+                                                    inChat: false, changed: false, openComments: 0)
                 entry.count += 1
                 entry.bytes += doc.bytes
                 entry.latest = max(entry.latest ?? doc.mtime, doc.mtime)
                 entry.inChat = entry.inChat || doc.inChat
+                entry.changed = entry.changed || doc.changed
                 entry.openComments += doc.openComments
                 folders[name] = entry
             } else {

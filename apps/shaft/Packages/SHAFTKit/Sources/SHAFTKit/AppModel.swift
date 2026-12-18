@@ -49,6 +49,7 @@ public final class AppModel {
 
     public convenience init() {
         self.init(start: {
+            UserDefaults.standard.removeObject(forKey: "artifacts.seen")
             #if os(iOS)
             // The app's defaults disappear on uninstall; the shared Keychain item does not.
             try PairingStore(store: KeychainStore.forMainBundle()).forgetOnFirstLaunch(defaults: .standard)

@@ -12,7 +12,7 @@ import time
 import urllib.parse
 from datetime import date, datetime, timedelta
 
-from .web_pages import Html, esc, etag, h, icon, join, nav, page, pagebar
+from .web_pages import Html, esc, etag, h, icon, join, nav, page, pagebar, page_dot
 
 MARK = {"yes": ("✓", "good"), "partial": ("½", "warn"), "no": ("✗", "bad")}
 ICONS = {name: icon(name, 16) for name in ("copy", "reply", "delete", "edit", "download", "expand", "collapse", "select", "check")}
@@ -143,7 +143,7 @@ def files_page(name: str, parts: tuple, entries: list[dict], total: int, page_nu
 
 
 def artifacts_list(name: str, listing: list[dict], chosen: str, *, archived: bool = False) -> Html:
-    """The shared picker. The browser adds changed markers using its own seen versions. An archived chat reads only."""
+    """The shared picker. An archived chat reads only."""
     options = []
     shown = next((a for a in listing if a["slug"] == chosen), None)
     if chosen and not shown:
@@ -152,8 +152,10 @@ def artifacts_list(name: str, listing: list[dict], chosen: str, *, archived: boo
         options.append(Html('<option value="" selected disabled>Choose an artifact</option>'))
     for art in listing:
         current = art["slug"] == chosen
-        options.append(h('<option value="{s}" data-art-version="{v}" data-art-title="{t}"{on}>{t}</option>',
+        options.append(h('<option value="{s}" data-art-version="{v}" data-art-title="{t}"{on}{new}>{label}</option>',
                          s=art["slug"], v=art["version"], t=art["title"],
+                         new=h(' data-art-new="1" aria-label="{title}, new"', title=art["title"]) if art.get("changed") else "",
+                         label=f"● {art['title']}" if art.get("changed") else art["title"],
                          on=Html(' selected aria-current="page"') if current else ""))
     if not options:
         return Html('<p class="dim">No artifacts yet. Ask the instance for a dashboard or a page.</p>')
@@ -242,13 +244,13 @@ def artifacts_page(name: str, parts: dict[str, Html], chosen: str, names: list[s
 
 
 def drawer_switch(name: str, listing: list[dict], active: bool) -> Html:
-    catalog = json.dumps({a["slug"]: a["version"] for a in listing}, separators=(",", ":"))
+    catalog = json.dumps({a["slug"]: a["version"] for a in listing if a.get("changed")}, separators=(",", ":"))
     return h('<div class="drawerswitch" data-k="drawer-switch" role="group" aria-label="Drawer view">'
              '<button type="button" class="small" data-drawer-docs data-focus="drawer-docs" aria-pressed="{docs}">Documents</button>'
              '<button type="button" class="small" data-drawer-artifacts data-focus="drawer-artifacts" aria-pressed="{art}">'
-             'Artifacts <span class="mark" hidden data-art-catalog="{catalog}" data-art-instance="{n}" '
-             'title="Changed since you looked" aria-label="Changed since you looked">●</span></button>'
-             '{close}</div>', n=name, catalog=catalog, close=(h(
+             'Artifacts <span class="page-new" {hidden}data-art-catalog="{catalog}" data-art-instance="{n}">'
+             '<span aria-hidden="true">●</span><span class="page-new-label">new</span></span></button>'
+             '{close}</div>', n=name, catalog=catalog, hidden="" if any(a.get("changed") for a in listing) else Html("hidden "), close=(h(
                  '<button type="button" class="small closedocs" data-close-docs data-focus="close-drawer" '
                  'aria-label="Close the drawer">{x}</button>', x=_CLOSE) if active else ""),
              art=str(active).lower(), docs=str(not active).lower())
@@ -1788,12 +1790,13 @@ def docs_panel(name: str, listing: list[dict], open_path: str, text: str | None,
         path = d["path"]
         big = d["sha"] == "too-big"
         items.append(h('<div class="docrow"><a href="?doc={u}{keep}" data-open-doc="{p}">'
-                       '<span{tip}>{dot}{f}{ccount}{big}</span>'
+                       '<span{tip}>{dot}{f}{new}{ccount}{big}</span>'
                        '<span class="dim docsize" title="{b} bytes">{size}</span>{when}</a>{star}</div>',
                        u=q(path), keep=keep + ("&fav=1" if favorites_only else ""), p=path, f=shown,
                        tip=_document_title_tip(path, d.get("title")),
                        b=f"{d['bytes']:,}", size=size_label(d["bytes"]), when=when_label(d["mtime"]),
-                       dot=_DOT if path in marked else "", star=_doc_star(name, path, path in starred, archived),
+                       dot=_DOT if path in marked else "",
+                       new=page_dot(name, "docs", path, d["sha"]) if d.get("changed") else "", star=_doc_star(name, path, path in starred, archived),
                        ccount=h(' <span class="ccount" title="open comments">💬 {n}</span>', n=n) if n > 0 else "",
                        big=h(' <span class="bad toobig" title="over {m}: it cannot be shown or edited here, only downloaded">'
                              'too big to show</span>', m=size_label(MAX_BYTES)) if big else ""))
@@ -1957,10 +1960,10 @@ def _document_view(name: str, open_path: str, text: str | None, sha: str, proble
                 '<button type="button" class="small" data-doc-google="/docs/{n}/google" '
                 'data-path="{p}">Google Docs</button>', n=q(name), path=q(open_path), p=open_path) if popout else Html("")
     if archived:
-        return join([notice, h('<div class="docview" data-read-only="1">'
+        return join([notice, h('<div class="docview" data-read-only="1" data-page-instance="{n}" data-page-id="{p}" data-page-version="{s}">'
                                '<div class="doctitle">{heading}{zoom}{copy}{d}{exports}</div>'
                                '<div class="docmd">{md}</div><textarea class="raw" hidden readonly>\n{raw}</textarea></div>',
-                               heading=heading, zoom=zoom, copy=copy, d=download, exports=exports,
+                               heading=heading, zoom=zoom, copy=copy, d=download, exports=exports, n=name, p=open_path, s=sha,
                                md=markdown(text), raw=text)])
     if history is not None:
         return _document_history(name, open_path, _doc_url(name, open_path, chat_id, popout), history, zoom, heading)
@@ -1994,7 +1997,7 @@ def _document_view(name: str, open_path: str, text: str | None, sha: str, proble
     suggest_actions = Html('<div class="actions" data-doc-suggest-actions hidden>'
                            '<button type="button" data-send-suggestions>Send suggestions</button>'
                            '<button type="button" data-discard-suggestions>Discard</button></div>') if popout else Html("")
-    return h('<div class="docview" data-doc="{p}" data-sha="{s}"{tattr}><div class="doctitle">{heading}'
+    return h('<div class="docview" data-doc="{p}" data-sha="{s}" data-page-instance="{instance}" data-page-id="{p}" data-page-version="{s}"{tattr}><div class="doctitle">{heading}'
              '{edit}{cbtn}'
              '<a class="small icon" href="{history_url}" data-doc-history="list" title="History" aria-label="History">{hist}</a>'
              '{zoom}{copy}{pin}'
@@ -2013,7 +2016,7 @@ def _document_view(name: str, open_path: str, text: str | None, sha: str, proble
              '<span class="dim">{n} hears of your change: with your next message, or now if it is replying</span>'
              '</div>{suggest_actions}<div class="bad wrap" data-refusal></div></form></div>',
              edit_actions=Html(" data-doc-edit-actions") if popout else "", suggest_actions=suggest_actions,
-             p=open_path, heading=heading, s=sha, n=q(name), tattr=tattr, cbtn=cbtn, tlist=tlist, edit=edit,
+             p=open_path, heading=heading, s=sha, n=q(name), instance=name, tattr=tattr, cbtn=cbtn, tlist=tlist, edit=edit,
              zoom=zoom, copy=copy,
              pin=doc_pin_button(name, open_path),
              hist=icon("history", 16),

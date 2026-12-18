@@ -28,6 +28,8 @@ final class PageGuard {
 extension EnvironmentValues {
     @Entry var pageChrome: PageChrome = .window
     @Entry var pageGuard: PageGuard? = nil
+    /// A sheet covers the page beneath it (the phone's switcher, Settings, an iOS popout): it must not mark read.
+    @Entry var pageCovered = false
     /// The window's title while a tab shows alone, said by every page kept in it: the system takes the first it finds,
     /// a hidden one's too.
     @Entry var windowTitle: String? = nil

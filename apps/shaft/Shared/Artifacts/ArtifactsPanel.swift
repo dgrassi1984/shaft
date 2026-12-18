@@ -12,7 +12,6 @@ struct ArtifactsPanel: View {
     @Environment(ChatScreenModel.self) private var screen
     @Environment(InstancesStore.self) private var store
     @State private var path: [String] = []
-    @State private var seen = ArtifactsSeen.shared
     @State private var deleteTarget: ArtifactDeleteTarget?
     @State private var deleting = false
     @State private var renameTarget: PageRenameTarget?
@@ -25,7 +24,8 @@ struct ArtifactsPanel: View {
         NavigationStack(path: $path) {
             List(artifacts.list?.artifacts ?? []) { entry in
                 NavigationLink(value: entry.slug) {
-                    ArtifactRow(entry: entry, changed: artifacts.listConfirmed && seen.changed(screen.instance, entry),
+                    ArtifactRow(entry: entry,
+                                changed: artifacts.listConfirmed && store.pageMarks.isNew(screen.instance, artifact: entry),
                                 pinned: store.isPinned(screen.instance, slug: entry.slug))
                 }
                 .listRowBackground(Color.clear)
@@ -137,7 +137,6 @@ struct ArtifactsPanel: View {
         guard await artifacts.delete(slug, updating: store) else { return false }
         deck?.discardDeletedArtifact()
         ThreadArtifacts.shared.forget(screen.instance, slug: slug)
-        seen.forget(screen.instance, slug: slug)
         ArtifactZoom.shared.reset(.init(instance: screen.instance, slug: slug))
         if screen.openArtifactRequest == slug { screen.openArtifactRequest = nil }
         screen.clearDeckLooking(slug: slug)
@@ -266,7 +265,7 @@ struct PinButton: View {
 
 private struct ArtifactRow: View {
     let entry: ArtifactEntry
-    /// Changed since this device last showed it (ArtifactsSeen).
+    /// Changed since the operator last looked.
     var changed = false
     /// Pinned to the sidebar (§10.9).
     var pinned = false
@@ -422,6 +421,11 @@ private struct ArtifactDetail: View {
 
     var body: some View {
         let title = ArtifactPageView.title(of: slug, in: artifacts)
+        #if os(iOS)
+        let covered = poppedOut || presenting
+        #else
+        let covered = false
+        #endif
         VStack(spacing: 0) {
             ArtifactPageView(slug: slug, artifacts: artifacts, onSelection: { selection = $0 },
                              commentOnSelection: true, deck: deck,
@@ -430,7 +434,7 @@ private struct ArtifactDetail: View {
                 if case .view(let position, _) = message, artifacts.open?.slug == slug {
                     screen.updateDeckLooking(slug: slug, position: position)
                 }
-            }, readOnly: screen.archived)
+            }, readOnly: screen.archived, covered: covered)
             ArtifactComments(slug: slug, artifacts: artifacts, selection: selection, deck: deck)
         }
             .navigationTitle(title)
@@ -496,16 +500,10 @@ private struct ArtifactDetail: View {
             }
             #endif
             .task(id: slug) { await artifacts.load(slug) }
-            // Shown at this version: no longer "changed" on this device (ArtifactsSeen). A new version drops the
-            // selection the old one reported: its quote may not be on the page any more.
+            // A new version drops the selection the old one reported: its quote may not be on the page any more.
             .onChange(of: artifacts.open?.version) { selection = nil }
             .onChange(of: artifacts.open?.kind) { _, kind in
                 if kind == "page" { screen.clearDeckLooking(slug: slug) }
-            }
-            .onChange(of: artifacts.open?.version, initial: true) {
-                if let page = artifacts.open, page.slug == slug {
-                    ArtifactsSeen.shared.mark(screen.instance, slug: slug, version: page.version)
-                }
             }
     }
 
@@ -552,7 +550,7 @@ struct ArtifactPopout: View {
         .deckPresentation(isPresented: $presenting, slug: slug, artifacts: artifacts, editor: deck)
         .fullScreenCover(isPresented: $fullScreen) {
             NavigationStack {
-                page(fullScreenPage, comments: false).toolbar {
+                page(fullScreenPage, comments: false, covered: false).toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button { fullScreen = false } label: {
                             Label("Close full screen", systemImage: "arrow.down.right.and.arrow.up.left")
@@ -568,7 +566,7 @@ struct ArtifactPopout: View {
     }
 
     private var content: some View {
-            page(deck, comments: true).toolbar {
+            page(deck, comments: true, covered: fullScreen || presenting).toolbar {
                 if !embedded {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Done") { deck.leave { dismiss() } }
@@ -614,11 +612,11 @@ struct ArtifactPopout: View {
     }
 
     /// The page, and in the pop out (`comments`) its comment bar: a deck's objects or 💬 Comment on a page's selection.
-    private func page(_ deck: DeckHost, comments: Bool) -> some View {
+    private func page(_ deck: DeckHost, comments: Bool, covered: Bool) -> some View {
         VStack(spacing: 0) {
             ArtifactPageView(slug: slug, artifacts: artifacts, commentOnSelection: comments, deck: deck, onDeckMessage: {
                 deck.receive($0, present: { on, _ in presenting = on })
-            }, readOnly: readOnly)
+            }, readOnly: readOnly, covered: covered)
             if comments || artifacts.open?.kind == "deck" {
                 ArtifactComments(slug: slug, artifacts: artifacts, selection: nil, deck: deck, readOnly: readOnly)
             }
@@ -806,6 +804,7 @@ struct ArtifactPageView: View {
     var onDeckMessage: ((DeckMessage) -> Void)? = nil
     var presenting = false
     var readOnly = false
+    var covered = false
     @State private var versionsSupported = false
     @State private var googleSupported = false
     @State private var showingHistory = false
@@ -987,6 +986,8 @@ struct ArtifactPageView: View {
             rules = try? await ArtifactWebView.compileRules()
             rulesFailed = rules == nil
         }
+        .marksPageRead(instance: artifacts.instance, page: .artifact(slug: slug), version: page?.version,
+                       covered: covered || showingHistory)
     }
 
     /// The text size of messages and documents, times the page's own zoom.

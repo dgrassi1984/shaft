@@ -507,7 +507,14 @@ class DeleteTest(unittest.TestCase):
         pins.parent.mkdir(parents=True, exist_ok=True)
         pins.write_text(json.dumps({"rev": 3, "ids": ["kdx/board", "kdx-2/board", "kdx/costs"]}))
         self.addCleanup(pins.unlink, missing_ok=True)
+        marks = self.sup / "web" / "page-seen" / "kdx.json"
+        order._write(marks, {"artifacts": {"board": "v1"}, "docs": {}})
+        other = marks.with_name("kdx-2.json")
+        order._write(other, {"artifacts": {}, "docs": {}})
+        self.addCleanup(other.unlink, missing_ok=True)
         self.assertEqual(delete.delete("kdx", keep_archive=False, say=lambda s: None), 0)
+        self.assertFalse(marks.exists())
+        self.assertTrue(other.exists())
         self.assertEqual(json.loads(pins.read_text()), {"rev": 4, "ids": ["kdx-2/board"]})
 
     def test_recreated_instance_has_no_old_thread_groups_pins_or_order(self):

@@ -68,6 +68,7 @@ def own_files(name: str) -> list[Path]:
              s / "battery" / "exam" / name, s / "web" / "comments" / f"{name}.json", s / "web" / "decks" / name,
              s / "web" / "group-context" / f"{name}.json", s / "web" / "thread-groups" / f"{name}.json",
              s / "web" / "thread-pins" / f"{name}.json",
+             s / "web" / "page-seen" / f"{name}.json",
              s / "web" / "thread-order" / f"{name}.json",
              s / "web" / "deck-notices" / name, s / "web" / "doc-history" / name, s / "tools" / f"{name}.json",
              s / "instance-notices" / f"{name}.json",

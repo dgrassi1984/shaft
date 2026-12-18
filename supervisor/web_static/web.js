@@ -13,7 +13,7 @@
 //                            data-keep keeps its text in this browser until it is saved. The reply is a toast and
 //                            the polled parts refresh
 //   data-open-artifact       opens the chat drawer at ?art=<slug>, optionally with data-open-thread
-//   data-art-picker          picks a sandboxed preview; data-art-catalog and option versions drive browser-local dots
+//   data-art-picker          picks a sandboxed preview; data-art-catalog and option versions show server marks
 //   data-art-frame           one independently polled preview; retain the live iframe if its artifact disappears
 //   data-row                 a saved form replaces only its nearest row with the server's new value and token
 // Listeners are delegated from the document, so content swapped in by a poll needs no re-binding.
@@ -549,6 +549,7 @@
         const frame = el.querySelector(DECK_FRAME);
         if (frame && !el.querySelector("[data-art-missing]")) refreshDeck(frame);
       }
+      if (typeof syncArtifacts === "function") syncArtifacts();
       if (el.id !== "docs" || el.dataset.poll !== url) return;
       el.dataset.shown = url;
       el.classList.remove("loading");
@@ -3114,10 +3115,14 @@
                       incomplete: "Notifications incomplete — retry",
                       off: "Notify me on this device" }[state] || "";
   }
-  async function post(url, body) {
+  async function post(url, body, quiet = false) {
     const r = await fetch(url, { method: "POST", credentials: "same-origin", body,
                                  headers: { "X-CSRF-Token": csrf(), "Content-Type": "application/json" } });
     if (pairAgain(r)) return false;
+    if (quiet) {
+      if (r.status >= 500) throw new Error(`HTTP ${r.status}`);
+      return r.ok ? r.json() : null;
+    }
     toast(textOf(await r.text()) || `HTTP ${r.status}`, !r.ok);
     return r.ok;
   }
@@ -3536,7 +3541,7 @@
     return true;
   }
 
-  const artifactSeen = new Map();
+  const pageSeen = new Map(), pageSeeing = new Set();
   const DECK_FRAME = 'iframe.artifact[data-art-kind="deck"]';
   const deckHosts = new WeakMap();
   const deckKinds = new Set(["slide", "text", "image", "table", "chart", "drawing", "group"]);
@@ -3728,8 +3733,6 @@
     host.version = frame.dataset.artVersion = state.version;
     const status = frame.closest(".artstage")?.querySelector("[data-deck-status]");
     if (status) status.hidden = true;
-    const { artInstance: name, artSlug: slug } = frame.dataset;
-    markArtifactSeen(name, slug, state.version);
     syncArtifacts();
   }
 
@@ -4280,41 +4283,65 @@
   }
   window.addEventListener("message", deckMessage);
 
-  const artifactFresh = new Set();          // instances this browser had no seen versions for: their first list is seen
-  const artifactSeenKey = name => `shaft.artifacts.seen.${name}`;
-  function seenArtifacts(name) {
-    if (!artifactSeen.has(name)) {
-      let seen = Object.create(null);
-      let stored = null;
-      try { stored = localStorage.getItem(artifactSeenKey(name)); Object.assign(seen, JSON.parse(stored)); }
-      catch (e) { /* use this page's memory */ }
-      if (stored === null) artifactFresh.add(name);
-      artifactSeen.set(name, seen);
+  function pageDot(kind, name, id, version, clear = false) {
+    let found = false;
+    for (const dot of document.querySelectorAll("[data-new-instance]")) {
+      const d = dot.dataset;
+      if (d.newKind === kind && d.newInstance === name && d.newId === id && d.newVersion === version) {
+        if (!clear) return true;
+        found = true;
+        dot.remove();
+      }
     }
-    return artifactSeen.get(name);
-  }
-  // The first list of an instance this browser shows counts as seen, so a first visit marks nothing "changed": only
-  // what changes after it does (as the apps' ArtifactsSeen).
-  function baselineArtifacts(name, versions) {
-    const seen = seenArtifacts(name);
-    if (!artifactFresh.has(name) || !versions.length) return;
-    artifactFresh.delete(name);
-    for (const [slug, version] of versions) if (!(slug in seen)) seen[slug] = version;
-    try { localStorage.setItem(artifactSeenKey(name), JSON.stringify(seen)); }
-    catch (e) { /* use this page's memory */ }
+    if (kind !== "artifacts") return found;
+    for (const select of document.querySelectorAll("[data-art-picker]")) {
+      if (select.dataset.artPicker !== name) continue;
+      for (const option of select.querySelectorAll("[data-art-new]")) {
+        if (option.value === id && option.dataset.artVersion === version) {
+          if (!clear) return true;
+          found = true;
+          option.textContent = option.dataset.artTitle;
+          delete option.dataset.artNew;
+          option.removeAttribute("aria-label");
+        }
+      }
+    }
+    for (const dot of document.querySelectorAll("[data-art-catalog]")) {
+      if (dot.dataset.artInstance !== name) continue;
+      const catalog = JSON.parse(dot.dataset.artCatalog);
+      if (catalog[id] !== version) continue;
+      if (!clear) return true;
+      found = true;
+      delete catalog[id];
+      dot.dataset.artCatalog = JSON.stringify(catalog);
+      dot.hidden = !Object.keys(catalog).length;
+    }
+    return found;
   }
 
-  function markArtifactSeen(name, slug, version) {
-    const seen = seenArtifacts(name);
-    if (seen[slug] === version) return;
-    seen[slug] = version;
-    try { localStorage.setItem(artifactSeenKey(name), JSON.stringify(seen)); }
-    catch (e) { /* use this page's memory */ }
+  async function markPageSeen(kind, name, id, version) {
+    if (!version) return;
+    const key = JSON.stringify([kind, name, id]), pending = JSON.stringify([key, version]);
+    if (pageSeeing.has(pending) || (pageSeen.get(key) === version && !pageDot(kind, name, id, version))) return;
+    pageSeeing.add(pending);
+    try {
+      const body = kind === "docs" ? {path: id, sha: version} : {slug: id, version};
+      const result = await post(`/${kind}/${encodeURIComponent(name)}/seen`, JSON.stringify(body), true);
+      if (result === null || typeof result?.seen === "boolean") {
+        pageSeen.set(key, version);
+        if (result?.seen) pageDot(kind, name, id, version, true);
+      }
+    } catch (e) { /* retry on the next poll */ }
+    finally { pageSeeing.delete(pending); }
   }
 
-  // `mark`: what this page shows counts as seen now. Not on another tab's write (`storage`): two tabs showing two
-  // versions of one artifact would otherwise write theirs over each other's forever (diff review 2026-11-29).
-  function syncArtifacts(mark = true) {
+  function pageOnScreen(el) {
+    if (el.hidden || el.closest?.("[inert]") || !el.getClientRects?.().length) return false;
+    const rect = el.getBoundingClientRect?.();
+    return !rect || (rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth);
+  }
+
+  function syncArtifacts() {
     if (typeof document.querySelectorAll !== "function") return;     // a page without a DOM to mark (tests' fakes)
     const panel = document.getElementById("docs");
     const picker = typeof panel?.querySelector === "function" ? panel.querySelector("[data-art-picker]") : null;
@@ -4334,29 +4361,17 @@
         catch (e) { /* the URL keeps the active artifact */ }
       }
     }
-    for (const select of document.querySelectorAll("[data-art-picker]"))
-      baselineArtifacts(select.dataset.artPicker,
-        [...select.querySelectorAll("[data-art-version]")].map(o => [o.value, o.dataset.artVersion]));
-    for (const dot of document.querySelectorAll("[data-art-catalog]"))
-      baselineArtifacts(dot.dataset.artInstance, Object.entries(JSON.parse(dot.dataset.artCatalog)));
-    for (const frame of mark ? document.querySelectorAll("iframe.artifact[data-art-instance]") : []) {
-      if (frame.dataset.deckPreview || !frame._artifactLoaded || document.visibilityState !== "visible"
-          || !frame.getClientRects().length || frame.closest("[inert]")) continue;
+    if (document.visibilityState !== "visible") return;
+    for (const frame of document.querySelectorAll("iframe.artifact[data-art-instance]")) {
+      if (frame.dataset.deckPreview || !frame._artifactLoaded || !pageOnScreen(frame)) continue;
       const { artInstance: name, artSlug: slug } = frame.dataset;
       const version = frame.dataset.artKind === "deck" ? deckHost(frame).version : frame.dataset.artVersion;
-      markArtifactSeen(name, slug, version);
+      markPageSeen("artifacts", name, slug, version);
     }
-    for (const select of document.querySelectorAll("[data-art-picker]")) {
-      const seen = seenArtifacts(select.dataset.artPicker);
-      for (const option of select.querySelectorAll("[data-art-version]")) {
-        const title = option.dataset.artTitle;
-        const label = seen[option.value] === option.dataset.artVersion ? title : `● ${title} (changed)`;
-        if (option.textContent !== label) option.textContent = label;
-      }
-    }
-    for (const dot of document.querySelectorAll("[data-art-catalog]")) {
-      const seen = seenArtifacts(dot.dataset.artInstance);
-      dot.hidden = !Object.entries(JSON.parse(dot.dataset.artCatalog)).some(([slug, version]) => seen[slug] !== version);
+    for (const view of document.querySelectorAll("[data-page-instance]")) {
+      if (!pageOnScreen(view)) continue;
+      const {pageInstance: name, pageId: id, pageVersion: version} = view.dataset;
+      markPageSeen("docs", name, id, version);
     }
   }
 
@@ -4486,6 +4501,7 @@
     syncArtifacts();
   }, { once: true });
   document.addEventListener("visibilitychange", syncArtifacts);
+  document.addEventListener("scroll", syncArtifacts, true);
   // What the operator selected in an artifact's page, reported by the supervisor's script in it (artifacts.py
   // SELECTION_JS). Only from one of this page's artifact frames, and only its shape is trusted: three strings within
   // the anchor's limits. The page could send it too; at most it proposes a quote, which the comment box shows.
@@ -4506,12 +4522,6 @@
       button.hidden = !exact;
       button.dataset.anchor = exact ? JSON.stringify({ exact, prefix: m.prefix, suffix: m.suffix, start: 0 }) : "";
       button.title = exact ? `Comment on “${exact.slice(0, 80)}${exact.length > 80 ? "…" : ""}”` : "";
-    }
-  });
-  window.addEventListener("storage", ev => {
-    if (ev.key === null || ev.key.startsWith("shaft.artifacts.seen.")) {
-      artifactSeen.clear();
-      syncArtifacts(false);
     }
   });
 

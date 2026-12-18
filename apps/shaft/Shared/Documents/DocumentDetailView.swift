@@ -97,6 +97,11 @@ struct DocumentDetailView: View {
     }
 
     private var doc: DocumentDetail? { docs.open?.path == path ? docs.open : nil }
+    private var seenVersion: String? {
+        if let sha = doc?.sha { return sha }
+        if docs.tooBigPath == path { return "too-big" }
+        return nil
+    }
     private var canRename: Bool { docs.list?.canRename == true && !actions.archived }
     private var canEdit: Bool { !actions.archived && doc != nil }
 
@@ -439,6 +444,8 @@ struct DocumentDetailView: View {
             try? await Task.sleep(for: .seconds(6))
             if !Task.isCancelled { said = nil }
         }
+        .marksPageRead(instance: docs.instance, page: .document(path: path), version: seenVersion,
+                       covered: !active || history || poppedOutOnPhone)
     }
 
     /// A resolved thread sits in its fold: opening it from the chat opens the fold too.

@@ -590,6 +590,12 @@ public final class APIClient: Sendable {
         try await post("/app/v1/docs/\(instance)/pin", json: DocPinRequest(path: path, pinned: pinned))
     }
 
+    /// Mark an artifact read at `version`, operator-wide. `seen: false` means `version` is no longer current.
+    public func markArtifactSeen(_ instance: String, slug: String, version: String) async throws -> PageSeenResponse {
+        struct Body: Encodable { let slug: String; let version: String }
+        return try await post("/app/v1/artifacts/\(instance)/seen", json: Body(slug: slug, version: version))
+    }
+
     public func artifactPage(_ instance: String, slug: String) async throws -> ArtifactPage {
         try await get("/app/v1/artifacts/\(instance)/page", query: [URLQueryItem(name: "slug", value: slug)])
     }
@@ -793,6 +799,12 @@ public final class APIClient: Sendable {
     public func setDocFavorite(_ instance: String, path: String, favorite: Bool) async throws -> DocFavoriteResponse {
         struct Body: Encodable { let path: String; let favorite: Bool }
         return try await post("/app/v1/docs/\(instance)/favorite", json: Body(path: path, favorite: favorite))
+    }
+
+    /// Mark a document read at `sha`, operator-wide. `seen: false` means `sha` is no longer current.
+    public func markDocSeen(_ instance: String, path: String, sha: String) async throws -> PageSeenResponse {
+        struct Body: Encodable { let path: String; let sha: String }
+        return try await post("/app/v1/docs/\(instance)/seen", json: Body(path: path, sha: sha))
     }
 
     /// A new thread on `doc` (`anchor` nil: the whole document). `send`: `""` keeps it unsent, `"now"`, `"cycle"`.

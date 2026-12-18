@@ -86,6 +86,7 @@ extension View {
                     .id("\(screen.instance)-\(screen.chat.ref.cid ?? "")")
                     .environment(screen)
                     .environment(screen.preview)
+                    .transformEnvironment(\.pageCovered) { $0 = $0 || !(isPresented?.wrappedValue ?? true) }
                     #if os(iOS)
                     .inspectorColumnWidth(min: ChatShell.inspectorMinimum, ideal: ChatShell.inspectorWidth,
                                           max: shell.inspectorMaximum)

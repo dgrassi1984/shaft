@@ -224,9 +224,10 @@ app offers Resume from Settings. Pause-all hides nothing.
   | `reminders` | object | `{due, open, undated_open, kept, enabled}`. `due` counts active reminders at or past their fire time. `open` counts active reminders with a fire time. `undated_open` counts active reminders without one. `kept` counts every reminder the server still keeps, including those finished in the last 30 days. `enabled` is true when at least one instance has the Reminders grant. The apps show Reminders when `enabled` or `kept` is set. |
   | `meetings` | object | `{processing, unfiled}`: meetings queued for or in transcription, and transcribed (`ready`) meetings no account holds yet. Uploading and failed meetings count for neither. The apps mark the Meetings row with a spinner and a count to file (absent from a server before them). |
 
-  The entries of `sidebar_pins` are `{"kind": "artifact", "instance", "slug", "title", "version"}` or
-  `{"kind": "document", "instance", "path", "title"}` (a document's title is the operator's name, else its file
-  name). Only pins of listed instances that exist now are included. On a server before document pins,
+  The entries of `sidebar_pins` are `{"kind": "artifact", "instance", "slug", "title", "version", "changed"}` or
+  `{"kind": "document", "instance", "path", "title", "version", "changed"}` (a document's title is the operator's name, else its file
+  name, and its version is its SHA-256). The shared new mark is `changed` (§10.13). Only pins of listed instances
+  that exist now are included. On a server before document pins,
   read `pins` instead.
 
   Each row:
@@ -1345,15 +1346,16 @@ Every document, flat; the app groups them into folders, sorts and sizes them (th
 | `dir` | str | `"notes/docs"` |
 | `max_bytes` | int | 262144: a larger document can only be downloaded (§10.3) |
 | `can_rename` | bool | true: the operator can name a document (§10.5.3); absent from an older server |
-| `docs` | list | `{path, title, bytes, mtime, sha, too_big, open_comments, in_chat, comments_rev, favorite, pinned}` |
+| `docs` | list | `{path, title, bytes, mtime, sha, too_big, open_comments, in_chat, comments_rev, favorite, pinned, changed}` |
 | `path` | str | |
 | `title` | str | the operator's name, else the file name with its extension; absent on an older server |
 | `bytes` | int | |
 | `mtime` | timestamp | |
 | `sha` | str | its content's SHA-256 (hex); `"too-big"` when `too_big` |
 | `too_big` | bool | over `max_bytes` |
+| `changed` | bool | the current version has not been seen by the operator on any device (§10.13) |
 | `open_comments` | int | open comment threads on it ("💬 2") |
-| `in_chat` | bool | a reply of the chat (`cid`, else the current one) created or changed it (the ● mark) |
+| `in_chat` | bool | a reply of the chat (`cid`, else the current one) created or changed the document (the "changed in this chat" mark, separate from the shared "new" dot `changed` in §10.13) |
 | `comments_rev` | str | revision of its comment threads: moves at every post, edit or resolve. `""` when it has none |
 | `favorite` | bool | starred by the operator (§10.5.1), on every device; absent from a server before favorites, which offers no star |
 | `pinned` | bool | pinned to the sidebar (§10.5.2); absent from a server before document pins, which offers no Pin |
@@ -1594,13 +1596,14 @@ The instance's artifacts live under `notes/artifacts/<slug>/`. Each folder conta
 | `dir` | str | `"notes/artifacts"` |
 | `can_delete` | bool | `true` when the server supports artifact deletion (§10.9.1). Offer Delete only when this is true. |
 | `can_rename` | bool | `true` when the server supports renaming artifacts (§10.9.2). Offer Rename only when this is true. |
-| `artifacts` | list | `{slug, title, kind, mtime, bytes, version, problems, open_comments, comments_rev, pinned}` |
+| `artifacts` | list | `{slug, title, kind, mtime, bytes, version, problems, open_comments, comments_rev, pinned, changed}` |
 | `slug` | str | its folder: lowercase letters, digits, `-`, `_` |
 | `title` | str | The name the operator gave it (§10.9.2), else the page's `<title>` (an `index.md`'s first `# ` heading) or the deck's title. Falls back to the slug. |
 | `kind` | str | `page` or `deck` |
 | `mtime` | timestamp | its newest file |
 | `bytes` | int | the assembled page's size (0 when it cannot be assembled) |
 | `version` | str | Changes when a displayed file changes, including deck images. Poll this list for version changes. |
+| `changed` | bool | the current version has not been seen by the operator on any device (§10.13) |
 | `problems` | list of str | what the page lacks or wants from the network, an invalid `data.json`, a size over the limits: shown above the page |
 | `open_comments` | int | Number of open comment threads on the artifact |
 | `comments_rev` | str | revision of the comment threads. `""` when unavailable |
@@ -1701,6 +1704,22 @@ requested file was refused. `400 bad_request` means a missing slug or a missing 
   JSON body can be up to 100 MB. Google converts the upload to a presentation. The response is `{url}`.
   A missing scope returns `409 refused` with the steps to add it and log in again.
 
+
+### 10.13 Mark a page as seen
+
+- `POST /app/v1/artifacts/<n>/seen` takes `{slug, version}`.
+- `POST /app/v1/docs/<n>/seen` takes `{path, sha}`, with the path as listed inside notes/docs/.
+
+Both return `200 {"seen": true}` when the current version is marked, or `200 {"seen": false}` when it is stale
+or the baseline is unavailable.
+Send this when the current page is visible to the operator. Fetching the page or viewing its history does not
+mark it. The POST is idempotent and can be repeated if a page reappears at the same version or a list
+again shows its version as new.
+The first inventory of each instance is the baseline, including an empty inventory. A failed baseline is
+retried on the next request after 60 seconds. An existing valid marks file is read immediately. Later instance
+writes light the new dot on every device. Operator edits and restores count as seen. Deleting a page forgets
+its mark. Invalid fields return `400 bad_request`, missing pages return `404 not_found`, and refused document
+paths return `409 refused`. The legacy `pins` rows keep their four fields.
 
 ## 11. Push
 

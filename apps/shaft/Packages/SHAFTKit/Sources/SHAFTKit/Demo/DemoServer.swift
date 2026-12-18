@@ -214,6 +214,8 @@ private final class DemoState: @unchecked Sendable {
     private var documentTitles: [String: String] = [:]
     /// There is one sample document per demo instance that has documents. Its star lasts for this demo session.
     private var starredDocuments: Set<String> = []
+    /// Operator-wide read marks for demo artifacts and documents, keyed by `SidebarPin.id`.
+    private var seenPages: [String: String] = [:]
     /// Threads pinned to the top, per instance, the last pinned first: only on this device, gone with the demo.
     private var threadPins: [String: [String]] = [:]
     /// The unpinned threads in the order they were moved into by hand, per instance (none: by last update).
@@ -1240,12 +1242,14 @@ private final class DemoState: @unchecked Sendable {
                 default: return .unavailable
                 }
             case ("GET", "docs") where parts.count == 2 && name == "tundra":
+                let docID = "\(name)/doc:\(DemoData.businessPlanPath)"
                 return .json(["dir": "notes/docs", "max_bytes": 262144, "can_rename": true, "docs": [
                     ["path": DemoData.businessPlanPath, "title": documentTitle(name, DemoData.businessPlanPath)!,
                      "bytes": DemoData.businessPlanCurrent.utf8.count, "mtime": DemoData.stamp(now),
                      "sha": DemoData.businessPlanSHA, "too_big": false,
                      "open_comments": 0, "in_chat": false, "favorite": starredDocuments.contains(name),
-                     "pinned": pinned.contains("\(name)/doc:\(DemoData.businessPlanPath)")]
+                     "pinned": pinned.contains(docID),
+                     "changed": seenPages[docID] != DemoData.businessPlanSHA]
                 ]])
             case ("GET", "docs") where parts.count == 3 && name == "tundra" && value("path") == DemoData.businessPlanPath:
                 if action == "raw" {
@@ -1256,12 +1260,14 @@ private final class DemoState: @unchecked Sendable {
                               "text": DemoData.businessPlanCurrent, "sha": DemoData.businessPlanSHA,
                               "in_chat": false, "threads": []])
             case ("GET", "docs") where parts.count == 2:
+                let docID = "ada/doc:field-notes.md"
                 return .json(["dir": "notes/docs", "max_bytes": 262144, "can_rename": true, "docs": name == "ada" ?
                     [["path": "field-notes.md", "title": documentTitle(name, "field-notes.md")!,
                       "bytes": DemoData.document.utf8.count, "mtime": DemoData.stamp(now),
                       "sha": DemoData.documentSHA, "too_big": false, "open_comments": 0, "in_chat": true,
                       "favorite": starredDocuments.contains(name),
-                      "pinned": pinned.contains("ada/doc:field-notes.md")]] : []])
+                      "pinned": pinned.contains(docID),
+                      "changed": seenPages[docID] != DemoData.documentSHA]] : []])
             case ("GET", "docs") where parts.count == 3 && name == "ada" && value("path") == "field-notes.md":
                 if action == "raw" {
                     return DemoResponse(type: "text/markdown; charset=utf-8", body: Data(DemoData.document.utf8))
@@ -1310,14 +1316,27 @@ private final class DemoState: @unchecked Sendable {
                 }
                 setPinned("\(name)/doc:\(path)", on)
                 return .json(["pins": pinsJSON(), "sidebar_pins": sidebarPinsJSON()])
+            case ("POST", "docs") where parts.count == 3 && action == "seen":
+                guard let path = json["path"] as? String, !path.isEmpty,
+                      let sha = json["sha"] as? String, !sha.isEmpty else {
+                    return .error(400, code: "bad_request", message: "A document path and sha are required.")
+                }
+                guard let current = documentSHA(name, path) else {
+                    return .error(404, code: "not_found", message: "Document not found.")
+                }
+                guard sha == current else { return .json(["seen": false]) }
+                seenPages["\(name)/doc:\(path)"] = current
+                return .json(["seen": true])
             case ("GET", "artifacts") where parts.count == 2:
                 var entry = Self.artifact
+                let version = entry["version"] as? String ?? ""
                 entry["html"] = nil
                 entry["title"] = artifactTitle
                 entry["mtime"] = DemoData.stamp(now)
                 entry["bytes"] = Self.artifactHTML.utf8.count
                 entry["open_comments"] = artifactThreads.count { $0["state"] as? String == "open" }
                 entry["pinned"] = artifactPinned
+                entry["changed"] = seenPages[Self.artifactPinID] != version
                 return .json(["dir": "notes/artifacts", "can_delete": true, "can_rename": true,
                               "artifacts": name == "tundra" && !artifactDeleted ? [entry] : []])
             case ("POST", "artifacts") where parts.count == 3 && action == "delete":
@@ -1352,6 +1371,18 @@ private final class DemoState: @unchecked Sendable {
                 }
                 artifactPinned = json["pinned"] as? Bool ?? true
                 return .json(["pins": pinsJSON(), "sidebar_pins": sidebarPinsJSON()])
+            case ("POST", "artifacts") where parts.count == 3 && action == "seen":
+                guard let slug = json["slug"] as? String, !slug.isEmpty,
+                      let version = json["version"] as? String, !version.isEmpty else {
+                    return .error(400, code: "bad_request", message: "An artifact slug and version are required.")
+                }
+                guard name == "tundra", !artifactDeleted, slug == Self.artifact["slug"] as? String else {
+                    return .error(404, code: "not_found", message: "Artifact not found.")
+                }
+                let current = Self.artifact["version"] as? String ?? ""
+                guard version == current else { return .json(["seen": false]) }
+                seenPages[Self.artifactPinID] = current
+                return .json(["seen": true])
             case ("GET", "artifacts") where parts.count == 3 && action == "page":
                 guard name == "tundra", !artifactDeleted, value("slug") == Self.artifact["slug"] as? String else {
                     return .error(404, code: "not_found", message: "Artifact not found.")
@@ -1418,6 +1449,12 @@ private final class DemoState: @unchecked Sendable {
             ? documentTitles[name] ?? (path as NSString).lastPathComponent : nil
     }
 
+    private func documentSHA(_ name: String, _ path: String) -> String? {
+        if name == "ada" && path == "field-notes.md" { return DemoData.documentSHA }
+        if name == "tundra" && path == DemoData.businessPlanPath { return DemoData.businessPlanSHA }
+        return nil
+    }
+
     private func setPinned(_ id: String, _ on: Bool) {
         if on, !pinned.contains(id) { pinned.insert(id, at: 0) }
         if !on { pinned.removeAll { $0 == id } }
@@ -1432,13 +1469,16 @@ private final class DemoState: @unchecked Sendable {
     private func sidebarPinsJSON() -> [[String: Any]] {
         pinned.compactMap { id in
             if id == Self.artifactPinID {
+                let version = Self.artifact["version"] as? String ?? ""
                 return ["kind": "artifact", "instance": "tundra", "slug": Self.artifact["slug"] ?? "",
-                        "title": artifactTitle, "version": Self.artifact["version"] ?? ""]
+                        "title": artifactTitle, "version": version,
+                        "changed": seenPages[id] != version]
             }
             let (name, rest) = (String(id.prefix { $0 != "/" }), id.drop { $0 != "/" }.dropFirst())
             let path = String(rest.dropFirst("doc:".count))
-            guard let title = documentTitle(name, path) else { return nil }
-            return ["kind": "document", "instance": name, "path": path, "title": title]
+            guard let title = documentTitle(name, path), let sha = documentSHA(name, path) else { return nil }
+            return ["kind": "document", "instance": name, "path": path, "title": title,
+                    "version": sha, "changed": seenPages[id] != sha]
         }
     }
 
