@@ -9,8 +9,9 @@ from supervisor.tests import test_app_api
 class PageSeenTest(test_app_api.AppTest):
     def setUp(self):
         super().setUp()
-        self.addCleanup(artifacts._cache.clear)
-        self.addCleanup(page_seen._baseline_retry.clear)
+        for cache in (artifacts._cache, page_seen._baseline_retry):
+            cache.clear()
+            self.addCleanup(cache.clear)
         self.root = self.inst / "wisp" / "notes"
         self.path = self.root / "docs" / "plan.md"
         self.board = self.root / "artifacts" / "board" / "index.html"
@@ -90,6 +91,14 @@ class PageSeenTest(test_app_api.AppTest):
             self.marks.write_text(json.dumps(marks))
             self.assertEqual(page_seen.baseline("wisp"), marks)
             snapshot.assert_called_once_with("wisp")
+
+    def test_a_failed_baseline_in_another_store_holds_nothing_back_here(self):
+        """Gate 2026-12-18: the wait was kept by instance name, so another test's failed baseline of wisp hid this one."""
+        with mock.patch.object(page_seen.core, "SUP_DIR", self.sup / "other"), \
+                mock.patch.object(artifacts, "snapshot", side_effect=OSError("unreadable")):
+            self.assertIsNone(page_seen.baseline("wisp"))
+        self.assertIsNotNone(page_seen.baseline("wisp"))
+        self.assertTrue(self.marks.exists())
 
     def test_operator_write_and_delete_forget_but_instance_write_lights(self):
         self.get("/app/v1/instances")

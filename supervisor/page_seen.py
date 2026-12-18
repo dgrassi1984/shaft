@@ -5,7 +5,8 @@ from pathlib import Path
 
 from . import core, order
 
-_baseline_retry: dict[str, float] = {}
+_baseline_retry: dict[Path, float] = {}     # marks file -> when to try its baseline again (by file, not by name: two
+                                             # stores in one process, as the tests have, never hold each other back)
 
 
 class Missing(order.Missing):
@@ -29,22 +30,22 @@ def baseline(name: str) -> dict | None:
                     or not all(isinstance(m, dict) and all(isinstance(v, str) for v in m.values())
                                for m in data.values())):
                 raise ValueError("invalid page marks")
-            _baseline_retry.pop(name, None)
+            _baseline_retry.pop(path, None)
             return data
         except FileNotFoundError:
             pass
         except (OSError, ValueError) as e:
             core.log(f"{name}: unreadable page marks: {e}")
-        if time.monotonic() < _baseline_retry.get(name, 0):
+        if time.monotonic() < _baseline_retry.get(path, 0):
             return None
         try:
             data = {"artifacts": artifacts.snapshot(name), "docs": docs.snapshot(name)}
             order._write(path, data)
         except (Exception, SystemExit) as e:
-            _baseline_retry[name] = time.monotonic() + 60
+            _baseline_retry[path] = time.monotonic() + 60
             core.log(f"{name}: could not baseline page marks: {e}")
             return None
-        _baseline_retry.pop(name, None)
+        _baseline_retry.pop(path, None)
         return data
 
 
