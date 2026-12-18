@@ -8,6 +8,7 @@ import base64
 import io
 import json
 import shutil
+import struct
 import subprocess
 import tempfile
 import threading
@@ -34,6 +35,15 @@ def ms(hour: int, minute: int = 0) -> str:
 
 def b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).decode().rstrip("=")
+
+
+def applefile(entries: list[tuple[int, bytes]], magic: int = 0x00051600) -> bytes:
+    header = struct.pack(">II16xH", magic, 0x00020000, len(entries))
+    offset = 26 + 12 * len(entries)
+    for entry, data in entries:
+        header += struct.pack(">III", entry, offset, len(data))
+        offset += len(data)
+    return header + b"".join(data for _, data in entries)
 
 
 def msg(mid: str, tid: str, labels: list[str], hour: int, sender: str, subject: str, text: str = "", html: str = "",
@@ -509,6 +519,91 @@ class ReplayTest(MailCase):
 
 
 class AttachmentTest(MailCase):
+    def add_applefile(self, data: bytes, files=()) -> dict:
+        m = msg("m11", "abc123", [TAG], 9, "Sender <sender@example.com>", "Files",
+                files=[("example.pdf", data), *files])
+        self.gmail.add("abc123", [m])
+        self.gmail.files["att-m11-0"] = data
+        m["payload"]["parts"][0]["mimeType"] = "application/applefile"
+        return m
+
+    def test_lone_applefile_without_data_fork_refused(self):
+        """Apple Mail's file-information-only attachment must not be saved as a broken document."""
+        b = self.broker()
+        for entries in ([(9, bytes(32)), (3, b"example.pdf")], [(1, b"")]):
+            data = applefile(entries)
+            self.add_applefile(data)
+            err = self.refused(b, "mail_attachment", {"id": "work/abc123", "message": 1, "attachment": 1})
+            self.assertIn("arrived without its contents", err)
+            self.assertIn(f"file-information record of {len(data)} bytes", err)
+            self.assertIn("document is not in the message", err)
+            self.assertIn("Retrying won't help", err)
+            self.assertIn("sender has to send it again", err)
+            self.assertFalse((self.root / "mail").exists())
+            self.assertEqual(b.mail_bytes, 0)
+
+    def test_applefile_data_fork_saved(self):
+        """An AppleSingle attachment with contents must save the data fork, not the AppleSingle wrapper."""
+        data = b"%PDF-1 example"
+        self.add_applefile(applefile([(9, bytes(32)), (1, data), (3, b"example.pdf")]))
+        b = self.broker()
+        out = self.ok(b, "mail_attachment", {"id": "work/abc123", "message": 1, "attachment": 1})
+        self.assertIn("application/pdf", out)
+        self.assertNotIn("application/applefile", out)
+        self.assertEqual((self.root / "mail/work/abc123/1-example.pdf").read_bytes(), data)
+        self.assertEqual(b.mail_bytes, len(data))
+
+    def test_malformed_applefile_refused(self):
+        """Truncated AppleSingle headers and out-of-bounds entries must not be downloaded as documents."""
+        data = applefile([(1, b"example")])
+        overlap = applefile([(1, b"example"), (9, bytes(32))])
+        overlap = overlap[:42] + struct.pack(">I", 50) + overlap[46:]
+        b = self.broker()
+        for bad in (data[:20], data[:30], data[:-1], data[:30] + struct.pack(">I", 4) + data[34:], overlap):
+            with self.subTest(bad=bad):
+                self.add_applefile(bad)
+                err = self.refused(b, "mail_attachment", {"id": "work/abc123", "message": 1, "attachment": 1})
+                self.assertIn("malformed or truncated AppleSingle/AppleDouble", err)
+                self.assertFalse((self.root / "mail").exists())
+                self.assertEqual(b.mail_bytes, 0)
+
+    def test_appledouble_uses_data_part(self):
+        """AppleDouble's metadata must not shadow its real attachment when picked by name or number."""
+        header = applefile([(9, bytes(32)), (3, b"example.pdf")], magic=0x00051607)
+        data = b"%PDF-1 example"
+        b = self.broker()
+        for name in ("", "document.pdf"):
+            with self.subTest(name=name):
+                m = self.add_applefile(header, [("document.pdf", data), ("other.pdf", b"other")])
+                self.gmail.files["att-m11-1"] = data
+                parts = m["payload"]["parts"]
+                parts[1]["filename"] = name
+                parts[:2] = [{"mimeType": "multipart/appledouble", "parts": parts[:2]}]
+                name = name or "example.pdf"
+                out = self.ok(b, "mail_read", {"id": "work/abc123"})
+                self.assertIn(f"Attachments: 1. {name} (application/pdf,", out)
+                self.assertIn("2. other.pdf", out)
+                self.assertNotIn("application/applefile", out)
+                for which in (name, 1):
+                    out = self.ok(b, "mail_attachment", {"id": "work/abc123", "message": 1, "attachment": which})
+                    rel = f"mail/work/abc123/1-{name}"
+                    self.assertIn(rel, out)
+                    self.assertEqual((self.root / rel).read_bytes(), data)
+
+    def test_mail_read_marks_lone_applefile(self):
+        """mail_read must flag possibly missing Apple Mail contents without downloading the attachment."""
+        m = self.add_applefile(applefile([(9, bytes(32))], magic=0x00051607))
+        b = self.broker()
+        out = self.ok(b, "mail_read", {"id": "work/abc123"})
+        self.assertIn("1. example.pdf (application/applefile,", out)
+        self.assertIn("possibly missing contents", out)
+        parts = m["payload"]["parts"]
+        parts[:] = [{"mimeType": "multipart/appledouble", "parts": [*parts, {"mimeType": "application/pdf"}]}]
+        out = self.ok(b, "mail_read", {"id": "work/abc123"})
+        self.assertIn("1. example.pdf (application/applefile,", out)
+        self.assertIn("possibly missing contents", out)
+        self.assertFalse(any("/attachments/" in path for _, path, _ in self.gmail.requests))
+
     def test_attachment_lands_in_ignored_mail_dir(self):
         out = self.ok(self.broker(), "mail_attachment", {"id": "work/aaa111", "message": 1, "attachment": 1})
         rel = "mail/work/aaa111/1-report.pdf"
