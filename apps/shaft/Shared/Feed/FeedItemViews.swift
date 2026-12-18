@@ -61,6 +61,9 @@ struct MessageMenu: ViewModifier {
                         Label("New Thread From Here", systemImage: "arrow.triangle.branch")
                     }
                 }
+                if !source.isEmpty, !screen.archived, screen.contextGroup != nil {
+                    Button { screen.decide(source) } label: { Label("Confirm as Decision…", systemImage: "checkmark.circle") }
+                }
                 #if os(iOS)
                 if !source.isEmpty {
                     Button { screen.select(RenderedText.plain(source)) } label: {

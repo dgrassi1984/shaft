@@ -18,10 +18,32 @@ public enum ThreadKind: String, Codable, Sendable, CaseIterable {
 public struct CustomThreadGroup: Codable, Sendable, Hashable, Identifiable {
     public var id: String
     public var name: String
+    public var context: GroupContextSummary?
+    /// Whether this server supports group context, even when the group has none yet.
+    public var takesContext: Bool
 
     public init(id: String, name: String) {
         self.id = id
         self.name = name
+        context = nil
+        takesContext = false
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, name, context }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        context = try container.decodeIfPresent(GroupContextSummary.self, forKey: .context)
+        takesContext = container.contains(.context)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        if takesContext { try container.encode(context, forKey: .context) }
     }
 }
 

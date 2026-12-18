@@ -15,7 +15,7 @@ from datetime import date, datetime, timedelta
 from .web_pages import Html, esc, etag, h, icon, join, nav, page, pagebar
 
 MARK = {"yes": ("✓", "good"), "partial": ("½", "warn"), "no": ("✗", "bad")}
-ICONS = {name: icon(name, 16) for name in ("copy", "reply", "delete", "edit", "download", "expand", "collapse", "select")}
+ICONS = {name: icon(name, 16) for name in ("copy", "reply", "delete", "edit", "download", "expand", "collapse", "select", "check")}
 _CLOSE = icon("close")                         # the sheets' ✕, drawn
 _DICTATE = h('<button type="button" class="dictate iconbtn" hidden aria-pressed="false" title="Dictate" '
              'aria-label="Dictate">{mic}</button>', mic=icon("mic"))
@@ -475,6 +475,21 @@ def chat_header(name: str, live: dict, chat: dict | None, past: list[dict], read
     notes = pending_notes_html(name)
     if notes:
         sub = join([sub, h('<span class="subsep"> · </span>{notes}', notes=notes)])
+    context_strip = Html("")
+    if chat and not from_feed and not web_chat.is_from(chat):
+        from . import thread_groups
+        gid = thread_groups.of(name).get(chat["id"])
+        if gid:
+            from . import group_context
+            info = group_context.summary(name).get(gid)
+            group = next((g for g in thread_groups.groups(name) if g["id"] == gid), None)
+            if group and info and (info.get("instructions") or info.get("sources") or info.get("decisions")):
+                unavail = info.get("unavailable") or 0
+                mark = h('<span class="warn" aria-hidden="true">{i}</span> ', i=icon("warning", 13)) if unavail else Html("")
+                suffix = (h(' <span class="warn">· {u} {word} not accessible</span>',
+                            u=unavail, word="source" if unavail == 1 else "sources") if unavail else Html(""))
+                context_strip = h('<p class="context-strip"><a href="/i/{n}/group/{gid}">{mark}Context: {gname}{suffix}</a></p>',
+                                  n=q(name), gid=q(gid), mark=mark, gname=group["name"], suffix=suffix)
     approvals = [row for row in calendar_proposals.pending_rows() if row['instance'] == name]
     approval_strip = Html("")
     if approvals:
@@ -499,8 +514,8 @@ def chat_header(name: str, live: dict, chat: dict | None, past: list[dict], read
              '<button type="button" class="small" data-notify data-focus="notify">Notify me on this device</button>'
              '<button type="button" class="small" data-hard-reload data-focus="hard-reload" '
              'title="Clear the app cache and load the current version">Reload / update</button></div>{danger}'
-             '</div></details></div></header>{approval_strip}',
-             approval_strip=approval_strip, switcher=switcher, instance_link=instance_link, name=name, heading=name if from_feed or not chat else web_chat.title(chat), sub=sub, facts=" · ".join(f for f in facts if f), pages=pages, buttons=buttons,
+             '</div></details></div></header>{context_strip}{approval_strip}',
+             context_strip=context_strip, approval_strip=approval_strip, switcher=switcher, instance_link=instance_link, name=name, heading=name if from_feed or not chat else web_chat.title(chat), sub=sub, facts=" · ".join(f for f in facts if f), pages=pages, buttons=buttons,
              new=new_thread_form(name), clear=clear, closed_cards=closed_cards, danger=danger,
              rename=_thread_title(name, chat, read_only, from_feed) if chat and not from_feed and not read_only else Html(""),
              # End moved here from the feed: it keeps its confirm, which says what is kept (#11)
@@ -2187,7 +2202,7 @@ def _question_card(name: str, cid: str, it: dict) -> Html:
              n=q(name), cid=cid, file=it["file"], options=options, mic=_DICTATE)
 
 
-def _message_item(name: str, it: dict, archived: bool, key: str | None = None) -> Html:
+def _message_item(name: str, it: dict, archived: bool, key: str | None = None, gid: str = "") -> Html:
     """A logged message in the chat (web_chat.message_item): one the instance sent you, or one you left for its next
     cycle."""
     from .web_actions import post_attrs
@@ -2217,11 +2232,12 @@ def _message_item(name: str, it: dict, archived: bool, key: str | None = None) -
                 '⏾ from its cycle</span>') if it.get("from_cycle") else
               h(' <a class="laterchip reply-chip" href="/i/{n}/chat?id={c}" title="It answers this archived thread">re: «{t}»</a>',
                 n=q(name), c=it["re"]["cid"], t=it["re"]["title"]) if it.get("re") else Html(""))
+    decision = _decision_button(name, key or "", gid) if it.get("text") and gid and key and key != "from" else Html("")
     return h('<div class="turn sent" data-k="{key}" data-raw="{raw}"{at}><div class="who">{n} sent you '
              '{what}{origin} <span class="dim">{ts}</span></div>{t}{question}<div class="atts">{a}</div><div class="sentactions"><button type="button" '
              'class="reply small icon" data-reply-message="{identity}" title="Reply to the message" '
-             'aria-label="Reply to the message">{reply}</button>{feedback}</div></div>', key=it["key"], n=name, raw=it["text"], what=what,
-             ts=_turn_time(it["ts"]), identity=it["file"], reply=ICONS["reply"], t=markdown(it["text"]), a=atts,
+             'aria-label="Reply to the message">{reply}</button>{decision}{feedback}</div></div>', key=it["key"], n=name, raw=it["text"], what=what,
+             ts=_turn_time(it["ts"]), identity=it["file"], reply=ICONS["reply"], decision=decision, t=markdown(it["text"]), a=atts,
              origin=origin, question=_question_card(name, key or "from", it),
              feedback=_thumbs(name, {"kind": "message", "file": it["file"]}, it["rating"]),
              at=_seen_attrs(name, key, "sent-at", it["ts"]) if not archived else "")
@@ -2358,7 +2374,7 @@ def _looking_chips(name: str, looking) -> Html:
     return join(chips)
 
 
-def _user_item(name: str, it: dict, archived: bool = False) -> Html:
+def _user_item(name: str, it: dict, archived: bool = False, cid: str = "", gid: str = "") -> Html:
     tag = h(' <span class="dim">· during its reply</span>') if it["interjected"] else Html("")
     if it.get("via") == "voice":                 # transcribed speech: it may hold recognition errors
         tag = join([tag, h(' <span class="dim" title="spoken, transcribed on the device">· spoken</span>')])
@@ -2378,7 +2394,7 @@ def _user_item(name: str, it: dict, archived: bool = False) -> Html:
     # short one (iPhone review I12). Copy and Reply need text: a comment-only turn's text is empty, the chips are the
     # turn, not an empty bubble.
     shown = it["text"]
-    controls = h('<div class="msgactions">{own}{feedback}</div>', own=_own_buttons(), feedback=Html("")) \
+    controls = h('<div class="msgactions">{own}{feedback}</div>', own=_own_buttons(name, cid, gid), feedback=Html("")) \
         if shown else Html("")
     # data-mid: the page's id for the message, so the "sending" copy it shows goes once this one is here (W7)
     return h('<div class="turn me" data-k="{key}" data-raw="{raw}"{mid}><div class="who">you '
@@ -2388,11 +2404,21 @@ def _user_item(name: str, it: dict, archived: bool = False) -> Html:
              atts=_chat_attachments(it["attachments"]))
 
 
-def _own_buttons() -> Html:
+def _decision_button(name: str, cid: str, gid: str) -> Html:
+    if not (name and cid and gid):
+        return Html("")
+    return h('<button type="button" class="decision small icon" data-confirm-decision '
+             'data-name="{n}" data-cid="{cid}" data-group-id="{gid}" '
+             'title="Confirm as decision…" aria-label="Confirm as decision">{check}</button>',
+             n=name, cid=cid, gid=gid, check=ICONS["check"])
+
+
+def _own_buttons(name: str = "", cid: str = "", gid: str = "") -> Html:
     return h('<button type="button" class="copy small icon" data-copy '
              'title="Copy the message as Markdown" aria-label="Copy the message">{copy}</button>'
              '<button type="button" class="reply small icon" data-reply-message title="Reply to the message" '
-             'aria-label="Reply to the message">{reply}</button>', copy=ICONS["copy"], reply=ICONS["reply"])
+             'aria-label="Reply to the message">{reply}</button>{decision}',
+             copy=ICONS["copy"], reply=ICONS["reply"], decision=_decision_button(name, cid, gid))
 
 
 def _answer_model(model: dict | None) -> Html:
@@ -2406,11 +2432,11 @@ def _answer_model(model: dict | None) -> Html:
     return h('<p class="dim answer-model">{t}</p>', t=text)
 
 
-def _answer_item(name: str, cid: str, it: dict, archived: bool, seen: str | None = None) -> Html:
+def _answer_item(name: str, cid: str, it: dict, archived: bool, seen: str | None = None, gid: str = "") -> Html:
     """`seen`: the feed it is marked seen under, when not its chat's id ("from": the From conversation)."""
     k = it["k"]
     # The last answer keeps Copy in view. Failed replies keep recovery actions without rating controls.
-    controls = h('<div class="msgactions">{own}{feedback}</div>', own=_own_buttons() if it["content"] else Html(""),
+    controls = h('<div class="msgactions">{own}{feedback}</div>', own=_own_buttons(name, cid, gid) if it["content"] else Html(""),
                  feedback=Html("") if it["failure"] else _thumbs(name, {"kind": "chat", "chat": cid, "k": k}, it["rating"]))
     # Keep partial answers readable; put the failure and recovery below them.
     mark = h(' <span class="warn incomplete">incomplete</span>') if it["incomplete"] else Html("")
@@ -2460,14 +2486,18 @@ def feed_html(model: dict, from_feed: bool = False) -> Html:
         more = f"?id={q(chat['id'])}&all=1"         # a thread's page: "?all=1" alone opened Main
         feed.append(h('<p class="earliermsgs" data-k="more"><a class="button" href="{u}">Show the {n} earlier '
                       'messages</a></p>', u=more, n=model["earlier"]))
+    gid = ""
+    if chat and not from_feed:
+        from . import thread_groups
+        gid = thread_groups.of(name).get(chat["id"], "")
     day_separator = _day_separators(feed)
     for it in model["items"]:
         day_separator(it["ts"])
         kind = it["type"]
         if kind == "user":
-            feed.append(_user_item(name, it, archived))
+            feed.append(_user_item(name, it, archived, cid=chat["id"], gid=gid))
         elif kind == "assistant":
-            feed.append(_answer_item(name, chat["id"], it, archived, seen))
+            feed.append(_answer_item(name, chat["id"], it, archived, seen, gid=gid))
         elif kind == "retried":
             feed.append(h('<p class="dim retried" data-k="{key}">The first try failed and was sent again '
                           '<span class="dim">({ts})</span>.</p>', key=it["key"], ts=_turn_time(it["ts"])))
@@ -2478,7 +2508,7 @@ def feed_html(model: dict, from_feed: bool = False) -> Html:
             when = it["ts"][:16].replace("T", " ")
             feed.append(h('<p class="dim ended" data-k="ended">Archived {e}. Reopen it to go on here.</p>', e=when))
         else:
-            feed.append(_message_item(name, it, archived, seen))
+            feed.append(_message_item(name, it, archived, seen, gid=gid))
     if (r := model["reply"]) is not None:
         day_separator(r["started"])
         # Its activity is polled on its own (/fragment/chat/<name>/live, live_activity): this shell stays the same
@@ -2952,3 +2982,156 @@ def bakeoff_judge_page(b: dict, case: dict | None, left: int, vs: list[int], nam
              a=_run_panel("A", case["A"]), b=_run_panel("B", case["B"]),
              n=q(b["name"]), id=q(b["id"]), st=str(case["state"]), x=str(x), y=str(y), runs=case["runs"], choices=choices)
     return frame("Judge a pair", body, names, csrf, current="/bakeoffs")
+
+
+def group_context_page(name: str, ctx: dict, docs_list: list[dict], art_list: list[dict],
+                       existing_threads: set[str], names: list[str], csrf: str) -> Html:
+    from . import messages
+    from .web_actions import post_attrs
+    group = ctx["group"]
+    gid, gname = group["id"], group["name"]
+    base = f"/chat/{q(name)}/groups/{q(gid)}/context"
+    attrs = post_attrs("this group's context")
+
+    head = h('<header class="pagehead groupctx-head">'
+             '<p class="dim groupctx-crumb"><a href="/i/{n}/chat">{name}</a> · Group context</p>'
+             '<h1>{gname}</h1>'
+             '<p class="dim">Used in every thread of this group, from its next reply. '
+             'Only what you write or confirm here.</p></header>',
+             n=q(name), name=name, gname=gname)
+
+    instructions = section(
+        "Instructions",
+        h('<form class="groupctx-instructions-form" data-post="{base}/instructions" '
+          'data-after="context-instructions" data-guard{a}>'
+          '<input type="hidden" name="rev" value="{rev}">'
+          '<textarea name="text" rows="6" maxlength="8000" aria-label="Instructions for {gname}" '
+          'autocapitalize="sentences" autocorrect="on" spellcheck="true">{text}</textarea>'
+          '<div class="actions"><button type="submit" class="primary">Save</button></div>'
+          '<div class="bad wrap" data-refusal role="alert"></div></form>',
+          base=base, a=attrs, rev=ctx["rev"], gname=gname, text=ctx["instructions"]),
+        cls="groupctx-instructions")
+
+    source_rows = []
+    for s in ctx["sources"]:
+        ref = s["ref"]
+        ref_html = (h('<a class="groupctx-ref" href="{ref}" target="_blank" rel="noopener noreferrer">{ref}</a>', ref=ref)
+                    if s["kind"] == "link" and ref.startswith(("http://", "https://"))
+                    else h('<span class="dim groupctx-ref">{ref}</span>', ref=ref))
+        unavail = Html("")
+        if not s.get("available", True):
+            why = s.get("why") or ""
+            label = f"Not accessible: {why}" if why else "Not accessible"
+            unavail = h('<p class="warn groupctx-unavail">{i} {label}</p>', i=icon("warning", 14), label=label)
+        source_rows.append(h(
+            '<li class="groupctx-row{cls}"><div class="groupctx-info">'
+            '<div class="groupctx-meta"><span class="badge dim groupctx-kind">{kind}</span> '
+            '<strong class="groupctx-title">{title}</strong></div>'
+            '<div class="groupctx-sub">{ref}</div>{unavail}</div>'
+            '<div class="groupctx-actions"><form class="act" data-post="{base}/source-remove" '
+            'data-after="context-refresh"{a}><input type="hidden" name="id" value="{sid}">'
+            '<button type="submit" class="small">Remove</button></form></div></li>',
+            cls=" unavailable" if not s.get("available", True) else "",
+            kind=s["kind"], title=s["title"], ref=ref_html, unavail=unavail, base=base, a=attrs, sid=s["id"]))
+    sources_list = (h('<ul class="groupctx-list">{rows}</ul>', rows=join(source_rows))
+                    if source_rows else Html('<p class="dim">No sources yet.</p>'))
+
+    doc_opts = [Html('<option value="" selected disabled>Choose a document</option>')] if docs_list else [
+        Html('<option value="" selected disabled>No documents yet</option>')]
+    for d in docs_list:
+        label = d["title"] if d["title"] == d["path"] else f"{d['title']} ({d['path']})"
+        doc_opts.append(h('<option value="{p}">{l}</option>', p=d["path"], l=label))
+    art_opts = [Html('<option value="" selected disabled>Choose an artifact</option>')] if art_list else [
+        Html('<option value="" selected disabled>No artifacts yet</option>')]
+    for a_item in art_list:
+        art_opts.append(h('<option value="{s}">{t}</option>', s=a_item["slug"], t=a_item["title"]))
+    no_docs = Html(" disabled") if not docs_list else Html("")
+    no_arts = Html(" disabled") if not art_list else Html("")
+
+    add_forms = h(
+        '<div class="groupctx-forms">'
+        '<form class="groupctx-add-form" data-post="{base}/source" data-after="context-refresh" data-reset="1"{a}>'
+        '<input type="hidden" name="kind" value="document">'
+        '<label>Document <select name="ref" required{no_docs}>{doc_opts}</select></label>'
+        '<button type="submit"{no_docs}>Add document</button>'
+        '<div class="bad wrap" data-refusal></div></form>'
+        '<form class="groupctx-add-form" data-post="{base}/source" data-after="context-refresh" data-reset="1"{a}>'
+        '<input type="hidden" name="kind" value="artifact">'
+        '<label>Artifact <select name="ref" required{no_arts}>{art_opts}</select></label>'
+        '<button type="submit"{no_arts}>Add artifact</button>'
+        '<div class="bad wrap" data-refusal></div></form>'
+        '<form class="groupctx-add-form" data-post="{base}/source" data-after="context-refresh" data-reset="1"{a}>'
+        '<input type="hidden" name="kind" value="shared">'
+        '<label>Shared folder path <input type="text" name="ref" maxlength="2000" '
+        'placeholder="shared/&lt;label&gt;/…" required autocomplete="off"></label>'
+        '<label>Title <input type="text" name="title" maxlength="200" placeholder="Optional" autocomplete="off"></label>'
+        '<button type="submit">Add path</button>'
+        '<div class="bad wrap" data-refusal></div></form>'
+        '<form class="groupctx-add-form" data-post="{base}/source" data-after="context-refresh" data-reset="1"{a}>'
+        '<input type="hidden" name="kind" value="link">'
+        '<label>Link <input type="url" name="ref" maxlength="2000" placeholder="https://…" required autocomplete="off"></label>'
+        '<label>Title <input type="text" name="title" maxlength="200" placeholder="Optional" autocomplete="off"></label>'
+        '<button type="submit">Add link</button>'
+        '<div class="bad wrap" data-refusal></div></form>'
+        '<form class="groupctx-add-form" data-post="{base}/file" data-multipart="1" data-after="context-refresh" '
+        'data-reset="1" data-max-file="{mf}" data-max-total="{mf}" data-max-files="1"{a}>'
+        '<label>Upload a file <input type="file" name="file" required></label>'
+        '<button type="submit">Upload</button>'
+        '<div class="bad wrap" data-refusal></div></form></div>',
+        base=base, a=attrs, doc_opts=join(doc_opts), art_opts=join(art_opts),
+        no_docs=no_docs, no_arts=no_arts, mf=messages.ATTACH_MAX_BYTES)
+    sources = h('<section class="panel groupctx-sources" data-group-sources><h2>Sources</h2>{list}{forms}</section>',
+                list=sources_list, forms=add_forms)
+
+    decision_rows = []
+    for d in ctx["decisions"]:
+        confirmed = d.get("confirmed") or ""
+        day = confirmed[:10]
+        origin = d.get("from")
+        origin_html = Html("")
+        if origin and origin.get("title"):
+            cid = origin.get("cid") or ""
+            if cid and cid in existing_threads:
+                origin_html = h(' · <a class="dim groupctx-from" href="/i/{n}/chat?id={cid}">{title}</a>',
+                                n=q(name), cid=q(cid), title=origin["title"])
+            else:
+                origin_html = h(' · <span class="dim groupctx-from">{title}</span>', title=origin["title"])
+        edit_form = h(
+            '<details class="act groupctx-edit"><summary class="small">Edit</summary>'
+            '<form class="act" data-post="{base}/decision-edit" data-after="context-refresh"{a}>'
+            '<input type="hidden" name="id" value="{did}">'
+            '<textarea name="text" rows="3" maxlength="1000" required aria-label="Edit decision" '
+            'autocapitalize="sentences" autocorrect="on" spellcheck="true">{text}</textarea>'
+            '<div class="actions"><button type="submit" class="small primary">Save</button></div>'
+            '<div class="bad wrap" data-refusal></div></form></details>',
+            base=base, a=attrs, did=d["id"], text=d["text"])
+        remove_form = h(
+            '<form class="act" data-post="{base}/decision-remove" '
+            'data-confirm="Remove this confirmed decision?" data-after="context-refresh"{a}>'
+            '<input type="hidden" name="id" value="{did}">'
+            '<button type="submit" class="small">Remove</button></form>',
+            base=base, a=attrs, did=d["id"])
+        decision_rows.append(h(
+            '<li class="groupctx-row groupctx-decision"><div class="groupctx-info">'
+            '<div class="groupctx-meta"><time class="dim groupctx-date" datetime="{iso}" title="{iso}">{day}</time>'
+            '{origin}</div>'
+            '<p class="wrap groupctx-text">{text}</p></div>'
+            '<div class="groupctx-actions">{edit}{remove}</div></li>',
+            iso=confirmed, day=day, origin=origin_html, text=d["text"], edit=edit_form, remove=remove_form))
+    decisions_list = (h('<ul class="groupctx-list">{rows}</ul>', rows=join(decision_rows))
+                      if decision_rows else Html('<p class="dim">No confirmed decisions yet.</p>'))
+    add_decision = h(
+        '<form class="groupctx-add-decision" data-post="{base}/decision" data-after="context-refresh" '
+        'data-reset="1"{a}>'
+        '<label>Add a confirmed decision'
+        '<textarea name="text" rows="2" maxlength="1000" required placeholder="What was decided…" '
+        'autocapitalize="sentences" autocorrect="on" spellcheck="true"></textarea></label>'
+        '<div class="actions"><button type="submit">Add decision</button></div>'
+        '<div class="bad wrap" data-refusal></div></form>',
+        base=base, a=attrs)
+    decisions = h('<section class="panel groupctx-decisions" data-group-decisions><h2>Confirmed decisions</h2>'
+                  '{list}{add}</section>', list=decisions_list, add=add_decision)
+
+    body = h('<div class="groupctx">{head}{instructions}{sources}{decisions}</div>',
+             head=head, instructions=instructions, sources=sources, decisions=decisions)
+    return frame(f"{gname} · {name}", body, names, csrf, current=f"i:{name}")

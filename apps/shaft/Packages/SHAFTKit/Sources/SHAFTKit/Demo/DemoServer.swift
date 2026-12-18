@@ -1,3 +1,4 @@
+import CoreFoundation
 import CryptoKit
 import Foundation
 
@@ -218,6 +219,8 @@ private final class DemoState: @unchecked Sendable {
     /// The unpinned threads in the order they were moved into by hand, per instance (none: by last update).
     private var threadOrder: [String: [String]] = [:]
     private var threadGroups: [String: [CustomThreadGroup]] = [:]
+    private var groupContexts: [String: GroupContext] = [:]
+    private var contextFiles: [String: [String: Data]] = [:]
     // Membership outlives the open list, including while a thread is archived.
     private var groupMembership: [String: String] = [:]
     private var meetingThreads: Set<String> = []
@@ -251,6 +254,11 @@ private final class DemoState: @unchecked Sendable {
         }
         let group = CustomThreadGroup(id: "grp-0000000000000001", name: "Business plan")
         threadGroups["tundra"] = [group]
+        groupContexts[group.id] = GroupContext(group: group, rev: 1,
+            instructions: "Use the spring launch as the basis for the plan.",
+            sources: [.init(id: "src-demo", kind: "link", ref: "https://example.com/market",
+                            title: "Market reference", added: now, available: true, why: nil)],
+            decisions: [.init(id: "dec-demo", text: "Focus the first release on small teams.", confirmed: now, from: nil)])
         groupMembership["tundra-chat"] = group.id
         meetingThreads.insert(eventID)
         order["ada"]?.append(eventID)
@@ -410,7 +418,7 @@ private final class DemoState: @unchecked Sendable {
                                 "cancelled": false, "link": NSNull()] as [String: Any]
             }
             return row
-        }, "groups": (threadGroups[name] ?? []).map { ["id": $0.id, "name": $0.name] },
+        }, "groups": (threadGroups[name] ?? []).map { groupJSON(name, $0) },
                 "from": ["line": name == "wisp" ? "A question for you" : "", "last": DemoData.stamp(now),
                      "unread": name == "wisp" && unread.contains(name)], "threads_rev": String(revision),
                 "order": threadOrder[name] == nil ? "updated" : "hand"]
@@ -480,6 +488,7 @@ private final class DemoState: @unchecked Sendable {
             let group = groups.remove(at: index)
             if op == "delete" {
                 membership = membership.filter { $0.value != gid }
+                groupContexts[gid] = nil
             } else {
                 guard let dest = json["after"], dest is NSNull || dest is String else { return bad }
                 if let after = dest as? String {
@@ -501,8 +510,176 @@ private final class DemoState: @unchecked Sendable {
             revision += 1
         }
         var answer = threadsJSON(name, now: now)
-        if let made { answer["group"] = ["id": made.id, "name": made.name] }
+        if let made { answer["group"] = groupJSON(name, made) }
         return .json(answer)
+    }
+
+    private func context(_ name: String, _ group: CustomThreadGroup) -> GroupContext {
+        var result = groupContexts[group.id] ?? GroupContext(group: group, rev: 0, instructions: "", sources: [], decisions: [])
+        result.group = group
+        for index in result.sources.indices {
+            let source = result.sources[index]
+            let available = sourceTitle(name, kind: source.kind, ref: source.ref) != nil
+            result.sources[index].available = available
+            result.sources[index].why = available ? nil : "The source is no longer available."
+        }
+        return result
+    }
+
+    private func groupJSON(_ name: String, _ group: CustomThreadGroup) -> [String: Any] {
+        let value = context(name, group)
+        let hasContext = !value.instructions.isEmpty || !value.sources.isEmpty || !value.decisions.isEmpty
+        let summary: [String: Any] = ["instructions": !value.instructions.isEmpty, "sources": value.sources.count,
+                                      "unavailable": value.sources.filter { !$0.available }.count,
+                                      "decisions": value.decisions.count]
+        return ["id": group.id, "name": group.name, "context": hasContext ? summary as Any : NSNull()]
+    }
+
+    private func sourceTitle(_ name: String, kind: String, ref: String) -> String? {
+        switch kind {
+        case "link":
+            guard ref.unicodeScalars.count <= 2000, !ref.contains(where: \.isWhitespace), let url = URLComponents(string: ref),
+                  ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                  let host = url.host, !host.isEmpty, url.user == nil, url.password == nil else { return nil }
+            return host
+        case "document":
+            let path = ref.hasPrefix("notes/docs/") ? String(ref.dropFirst("notes/docs/".count)) : ref
+            return documentTitle(name, path)
+        case "artifact":
+            return name == "tundra" && !artifactDeleted && ref == Self.artifact["slug"] as? String ? artifactTitle : nil
+        case "file":
+            return contextFiles[name]?[ref] != nil ? (ref as NSString).lastPathComponent : nil
+        default:
+            // This demo has no shared-folder grants.
+            return nil
+        }
+    }
+
+    private func groupContextResponse(_ name: String, gid: String, op: String?, json: [String: Any],
+                                      body: Data, contentType: String) -> DemoResponse {
+        let bad = DemoResponse.error(400, code: "bad_request", message: "Invalid context fields.")
+        let missing = DemoResponse.error(404, code: "not_found", message: Self.groupGone)
+        func refused(_ message: String) -> DemoResponse { .error(409, code: "refused", message: message) }
+        guard let group = threadGroups[name]?.first(where: { $0.id == gid }) else { return missing }
+        var value = context(name, group)
+        let previous = value
+        let stamp = Date()
+        switch op {
+        case nil: break
+        case "instructions":
+            guard let text = json["text"] as? String, let rev = json["rev"] as? Int,
+                  let number = json["rev"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), rev >= 0 else { return bad }
+            guard rev == value.rev else {
+                var response = DemoResponse.json(["error": ["code": "stale", "message": "The context has changed.",
+                                                           "rev": value.rev] as [String: Any]])
+                response.status = 409
+                return response
+            }
+            guard text.unicodeScalars.count <= 8000 else { return refused("Instructions may have up to 8000 characters.") }
+            value.instructions = String(text.reversed().drop(while: \.isWhitespace).reversed())
+        case "source", "file":
+            let kind: String
+            let ref: String
+            let title: String
+            if op == "file" {
+                guard let file = Self.contextFile(body, contentType: contentType) else { return bad }
+                guard file.data.count <= 20 * 1024 * 1024 else { return refused("The file is larger than 20 MB.") }
+                guard value.sources.count < 30 else { return refused("At most 30 sources are allowed.") }
+                kind = "file"
+                title = file.name
+                ref = "attachments/from-operator/\(UUID().uuidString)/\(file.name)"
+                contextFiles[name, default: [:]][ref] = file.data
+            } else {
+                guard let rawKind = json["kind"] as? String, let rawRef = json["ref"] as? String,
+                      json["title"] == nil || json["title"] is String else { return bad }
+                kind = rawKind
+                guard kind != "file" else { return refused("Upload a file to add it as a source.") }
+                ref = kind == "document" && !rawRef.hasPrefix("notes/docs/") ? "notes/docs/" + rawRef : rawRef
+                guard let fallback = sourceTitle(name, kind: kind, ref: ref) else { return refused("The source is not available.") }
+                let given = json["title"] as? String ?? ""
+                guard given.unicodeScalars.count <= 200 else { return refused("A title may have up to 200 characters.") }
+                title = given.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? fallback : given
+            }
+            guard value.sources.count < 30 else { return refused("At most 30 sources are allowed.") }
+            guard !value.sources.contains(where: { $0.kind == kind && $0.ref == ref }) else {
+                return refused("That source is already in the group.")
+            }
+            let shown = String(title.split(whereSeparator: \.isWhitespace).joined(separator: " ").unicodeScalars.prefix(200))
+            value.sources.append(.init(id: "src-" + UUID().uuidString, kind: kind, ref: ref, title: shown,
+                                       added: stamp, available: true, why: nil))
+        case "source-remove":
+            guard let id = json["id"] as? String else { return bad }
+            guard let index = value.sources.firstIndex(where: { $0.id == id }) else {
+                return .error(404, code: "not_found", message: "Source not found.")
+            }
+            value.sources.remove(at: index)
+        case "decision", "decision-edit":
+            guard let raw = json["text"] as? String else { return bad }
+            guard raw.unicodeScalars.count <= 1000, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return refused("A decision must have 1–1000 characters.")
+            }
+            let text = String(raw.reversed().drop(while: \.isWhitespace).reversed())
+            if op == "decision-edit" {
+                guard let id = json["id"] as? String else { return bad }
+                guard let index = value.decisions.firstIndex(where: { $0.id == id }) else {
+                    return .error(404, code: "not_found", message: "Decision not found.")
+                }
+                value.decisions[index].text = text
+            } else {
+                guard value.decisions.count < 50 else { return refused("At most 50 decisions are allowed.") }
+                guard json["cid"] == nil || json["cid"] is String else { return bad }
+                var origin: GroupContext.Origin?
+                if let cid = json["cid"] as? String {
+                    guard ownsThread(name, cid) else {
+                        return .error(404, code: "not_found", message: "Thread not found.")
+                    }
+                    guard groupMembership[cid] == gid else { return refused("The thread is not in this group.") }
+                    origin = .init(cid: cid, title: chat(cid)["title"] as? String ?? "New thread")
+                }
+                value.decisions.append(.init(id: "dec-" + UUID().uuidString, text: text, confirmed: stamp, from: origin))
+            }
+        case "decision-remove":
+            guard let id = json["id"] as? String else { return bad }
+            guard let index = value.decisions.firstIndex(where: { $0.id == id }) else {
+                return .error(404, code: "not_found", message: "Decision not found.")
+            }
+            value.decisions.remove(at: index)
+        default: return .unavailable
+        }
+        if value != previous {
+            value.rev += 1
+            revision += 1
+            groupContexts[gid] = value
+        }
+        return .json(["group": ["id": group.id, "name": group.name], "rev": value.rev,
+                      "instructions": value.instructions, "sources": value.sources.map { source -> [String: Any] in
+            ["id": source.id, "kind": source.kind, "ref": source.ref, "title": source.title,
+             "added": source.added.map(DemoData.stamp) as Any? ?? NSNull(), "available": source.available,
+             "why": source.why as Any? ?? NSNull()]
+        }, "decisions": value.decisions.map { decision -> [String: Any] in
+            ["id": decision.id, "text": decision.text,
+             "confirmed": decision.confirmed.map(DemoData.stamp) as Any? ?? NSNull(),
+             "from": decision.from.map { ["cid": $0.cid, "title": $0.title] } as Any? ?? NSNull()]
+        }])
+    }
+
+    /// The demo accepts the same single-file form as the client sends; the bytes never leave this run.
+    private static func contextFile(_ body: Data, contentType: String) -> (name: String, data: Data)? {
+        guard contentType.hasPrefix("multipart/form-data;"), let boundary = contentType.components(separatedBy: "boundary=").last,
+              !boundary.isEmpty, body.starts(with: Data("--\(boundary)\r\n".utf8)),
+              let headerEnd = body.range(of: Data("\r\n\r\n".utf8)),
+              let end = body.range(of: Data("\r\n--\(boundary)".utf8), in: headerEnd.upperBound..<body.endIndex),
+              body[end.lowerBound...] == Data("\r\n--\(boundary)--\r\n".utf8) else { return nil }
+        let header = String(decoding: body[..<headerEnd.lowerBound], as: UTF8.self)
+        guard header.contains("name=\"file\""), let start = header.range(of: "filename=\""),
+              let stop = header[start.upperBound...].firstIndex(of: "\"") else { return nil }
+        let raw = String(header[start.upperBound..<stop])
+        guard !raw.isEmpty else { return nil }
+        let base = ((raw as NSString).lastPathComponent)
+            .replacingOccurrences(of: "[^A-Za-z0-9._ -]+", with: "_", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: " ."))
+        let filename = base.isEmpty ? "file" : String(base.suffix(100))
+        return (filename, Data(body[headerEnd.upperBound..<end.lowerBound]))
     }
 
     private func accessJSON(_ name: String) -> [String: Any] {
@@ -773,6 +950,11 @@ private final class DemoState: @unchecked Sendable {
                 return .json(accessJSON(name))
             case ("GET", "threads") where parts.count == 2:
                 return .json(threadsJSON(name, now: now))
+            case ("GET", "threads") where parts.count == 5 && parts[2] == "groups" && parts[4] == "context":
+                return groupContextResponse(name, gid: parts[3], op: nil, json: json, body: body, contentType: "")
+            case ("POST", "threads") where parts.count == 6 && parts[2] == "groups" && parts[4] == "context":
+                return groupContextResponse(name, gid: parts[3], op: parts[5], json: json, body: body,
+                                            contentType: request.value(forHTTPHeaderField: "Content-Type") ?? "")
             case ("POST", "threads") where parts.count == 4 && parts[2] == "groups":
                 return changeGroup(name, op: parts[3], json: json)
             case ("POST", "threads") where parts.count == 3 && action == "pin":
@@ -1144,6 +1326,7 @@ private final class DemoState: @unchecked Sendable {
                     return .error(404, code: "not_found", message: "Artifact not found.")
                 }
                 artifactDeleted = true
+                revision += 1
                 artifactPinned = false
                 artifactThreads.removeAll()
                 return .json(["said": "kept on this device: the demo sends nothing", "pins": pinsJSON(),

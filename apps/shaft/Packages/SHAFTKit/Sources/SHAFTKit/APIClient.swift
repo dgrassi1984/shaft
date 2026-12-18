@@ -291,6 +291,52 @@ public final class APIClient: Sendable {
         try await post("/app/v1/threads/\(instance)/groups/assign", json: ThreadAssignment(cid: id, groupId: group))
     }
 
+    public func groupContext(_ instance: String, group: String) async throws -> GroupContext {
+        try await get("/app/v1/threads/\(instance)/groups/\(group)/context")
+    }
+
+    public func setGroupInstructions(_ instance: String, group: String, text: String, rev: Int) async throws -> GroupContext {
+        struct Body: Encodable { let text: String; let rev: Int }
+        return try await post("/app/v1/threads/\(instance)/groups/\(group)/context/instructions",
+                              json: Body(text: text, rev: rev))
+    }
+
+    public func addGroupSource(_ instance: String, group: String, kind: String, ref: String,
+                               title: String = "") async throws -> GroupContext {
+        try await post("/app/v1/threads/\(instance)/groups/\(group)/context/source",
+                       json: ["kind": kind, "ref": ref, "title": title])
+    }
+
+    public func addGroupFile(_ instance: String, group: String, name: String, data: Data, type: String) async throws -> GroupContext {
+        let path = "/app/v1/threads/\(instance)/groups/\(group)/context/file"
+        var form = MultipartForm()
+        form.addFile("file", filename: name, mimeType: type, data: data)
+        var request = makeRequest("POST", path)
+        request.setValue(form.contentType, forHTTPHeaderField: "Content-Type")
+        request.httpBody = form.body()
+        request.timeoutInterval = 300
+        let (data, _) = try await send(request, path: path)
+        return try Self.decode(data, path: path)
+    }
+
+    public func removeGroupSource(_ instance: String, group: String, id: String) async throws -> GroupContext {
+        try await post("/app/v1/threads/\(instance)/groups/\(group)/context/source-remove", json: ["id": id])
+    }
+
+    public func addGroupDecision(_ instance: String, group: String, text: String, cid: String? = nil) async throws -> GroupContext {
+        struct Body: Encodable { let text: String; let cid: String? }
+        return try await post("/app/v1/threads/\(instance)/groups/\(group)/context/decision",
+                              json: Body(text: text, cid: cid))
+    }
+
+    public func editGroupDecision(_ instance: String, group: String, id: String, text: String) async throws -> GroupContext {
+        try await post("/app/v1/threads/\(instance)/groups/\(group)/context/decision-edit", json: ["id": id, "text": text])
+    }
+
+    public func removeGroupDecision(_ instance: String, group: String, id: String) async throws -> GroupContext {
+        try await post("/app/v1/threads/\(instance)/groups/\(group)/context/decision-remove", json: ["id": id])
+    }
+
     public func moveInstance(_ name: String, after: String?) async throws -> OrderMoveResponse {
         try await post("/app/v1/instances/move", json: InstanceMove(name: name, after: after))
     }

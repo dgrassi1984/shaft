@@ -153,8 +153,14 @@ def move(name: str, gid: str, after: str | None) -> None:
 
 
 def delete(name: str, gid: str) -> None:
+    from . import group_context
     with _edit(name) as data:
-        data["groups"].remove(_group(data, gid))
+        group = _group(data, gid)
+        try:
+            group_context.forget(name, gid)
+        except group_context.Refused as e:
+            raise Refused(str(e)) from None
+        data["groups"].remove(group)
         data["of"] = {cid: group for cid, group in data["of"].items() if group != gid}
 
 

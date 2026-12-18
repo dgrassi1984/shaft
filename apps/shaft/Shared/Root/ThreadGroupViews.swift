@@ -22,9 +22,11 @@ final class ThreadGroupActions {
     var name = ""
     var deletion: Deletion?
     var refusal: String?
+    /// The group whose context is open.
+    var context: GroupContextTarget?
 
     /// A question or an answer of its is over the view (which then is not being read).
-    var asking: Bool { naming != nil || deletion != nil || refusal != nil }
+    var asking: Bool { naming != nil || deletion != nil || refusal != nil || context != nil }
 
     func askNew(_ instance: String, thread: String? = nil) {
         name = ""
@@ -85,6 +87,7 @@ private struct ThreadGroupPrompts: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .sheet(item: $actions.context) { GroupContextSheet(target: $0, client: store.client) }
             .alert(creating ? "New group" : "Rename the group", isPresented: Binding(
                 get: { actions.naming != nil }, set: { if !$0 { actions.naming = nil } }
             ), presenting: actions.naming) { naming in
@@ -157,6 +160,9 @@ struct CustomGroupMenu: View {
     var body: some View {
         let moves = SidebarMoveAvailability(id: group.id, ids: (store.threads(instance)?.groups ?? []).map(\.id))
         Group {
+            if group.takesContext {
+                Button("Context…") { actions.context = .init(instance: instance, group: group.id) }
+            }
             Button("Rename…") { actions.askRename(instance, group) }
             if moves.up { Button("Move Up") { actions.move(instance, group, by: -1, in: store) } }
             if moves.down { Button("Move Down") { actions.move(instance, group, by: 1, in: store) } }

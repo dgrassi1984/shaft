@@ -1,0 +1,132 @@
+import Foundation
+import Observation
+
+public struct GroupContextSummary: Codable, Sendable, Hashable {
+    public var instructions: Bool
+    public var sources: Int
+    public var unavailable: Int
+    public var decisions: Int
+}
+
+public struct GroupContext: Codable, Sendable, Equatable {
+    public struct Source: Codable, Sendable, Equatable, Identifiable {
+        public var id: String
+        public var kind: String
+        public var ref: String
+        public var title: String
+        public var added: Date?
+        public var available: Bool
+        public var why: String?
+    }
+
+    public struct Decision: Codable, Sendable, Equatable, Identifiable {
+        public var id: String
+        public var text: String
+        public var confirmed: Date?
+        public var from: Origin?
+    }
+
+    public struct Origin: Codable, Sendable, Equatable {
+        public var cid: String
+        public var title: String
+    }
+
+    public var group: CustomThreadGroup
+    public var rev: Int
+    public var instructions: String
+    public var sources: [Source]
+    public var decisions: [Decision]
+}
+
+@MainActor @Observable
+public final class GroupContextStore {
+    private let client: APIClient
+    private let instance: String
+    private let group: String
+    private var loading = false
+    public private(set) var content: GroupContext?
+    public private(set) var error: APIError?
+    public private(set) var saving = false
+
+    public init(client: APIClient, instance: String, group: String) {
+        self.client = client
+        self.instance = instance
+        self.group = group
+    }
+
+    public func load() async {
+        guard await begin(saving: false) else { return }
+        defer { loading = false }
+        do {
+            content = try await client.groupContext(instance, group: group)
+            error = nil
+        } catch {
+            if let failure = APIError.from(error) { self.error = failure }
+        }
+    }
+
+    public func setInstructions(_ text: String) async -> Bool {
+        await change {
+            // The revision is read after the preceding local change has finished.
+            let previous: GroupContext
+            if let content { previous = content }
+            else {
+                previous = try await client.groupContext(instance, group: group)
+                content = previous
+            }
+            return try await client.setGroupInstructions(instance, group: group, text: text, rev: previous.rev)
+        }
+    }
+
+    public func addSource(kind: String, ref: String, title: String = "") async -> Bool {
+        await change { try await client.addGroupSource(instance, group: group, kind: kind, ref: ref, title: title) }
+    }
+
+    public func addFile(name: String, data: Data, type: String) async -> Bool {
+        await change { try await client.addGroupFile(instance, group: group, name: name, data: data, type: type) }
+    }
+
+    public func removeSource(_ id: String) async -> Bool {
+        await change { try await client.removeGroupSource(instance, group: group, id: id) }
+    }
+
+    public func addDecision(_ text: String, cid: String? = nil) async -> Bool {
+        await change { try await client.addGroupDecision(instance, group: group, text: text, cid: cid) }
+    }
+
+    public func editDecision(_ id: String, _ text: String) async -> Bool {
+        await change { try await client.editGroupDecision(instance, group: group, id: id, text: text) }
+    }
+
+    public func removeDecision(_ id: String) async -> Bool {
+        await change { try await client.removeGroupDecision(instance, group: group, id: id) }
+    }
+
+    private func begin(saving change: Bool) async -> Bool {
+        while saving || loading {
+            guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return false }
+        }
+        guard !Task.isCancelled else { return false }
+        if change { saving = true } else { loading = true }
+        return true
+    }
+
+    private func change(_ request: () async throws -> GroupContext) async -> Bool {
+        guard await begin(saving: true) else { return false }
+        defer { saving = false }
+        do {
+            content = try await request()
+            error = nil
+            return true
+        } catch {
+            if let failure = APIError.from(error) {
+                self.error = failure
+                if failure.status == 409, failure.code == "stale" {
+                    // Keep the refusal visible. The caller still owns the edited text.
+                    if let fresh = try? await client.groupContext(instance, group: group) { content = fresh }
+                }
+            }
+            return false
+        }
+    }
+}

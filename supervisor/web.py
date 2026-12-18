@@ -897,6 +897,69 @@ def _post(req: Request, dev: str) -> Response:
             return _html(404, web_pages.h("<p>{t}</p>", t=str(e)))
         except thread_groups.Refused as e:
             return _html(409, web_pages.h("<p>{t}</p>", t=str(e)))
+    if m := re.fullmatch(
+            r"/chat/([A-Za-z0-9_-]+)/groups/([^/]+)/context/(instructions|source|source-remove|file|decision|decision-edit|decision-remove)",
+            req.path):
+        from . import group_context, web_chat
+        name, gid, op = m[1], urllib.parse.unquote(m[2]), m[3]
+        if name not in _names():
+            return _not_found(req.path)
+        try:
+            if op == "file":
+                try:
+                    _, files = web_chat.parse_multipart(req.headers.get("content-type", ""), req.body)
+                except web_chat.Refused:
+                    return _html(400, web_pages.h("<p>Expected a multipart form.</p>"))
+                if len(files) != 1:
+                    return _html(400, web_pages.h("<p>Upload one non-empty file.</p>"))
+                filename, data = files[0]
+                group_context.add_file(name, gid, filename, data)
+                return _html(200, web_pages.h("<p>File uploaded.</p>"))
+            form = req.form()
+            if op == "instructions":
+                if "text" not in form or "rev" not in form:
+                    return _html(400, web_pages.h("<p>text and rev are required.</p>"))
+                try:
+                    rev = int(form["rev"])
+                except ValueError:
+                    rev = -1
+                if rev < 0:
+                    return _html(400, web_pages.h("<p>rev must be a nonnegative integer.</p>"))
+                group_context.set_instructions(name, gid, form["text"], rev)
+                new_rev = group_context.get(name, gid)["rev"]
+                return _html(200, web_pages.h('<p data-rev="{rev}">Instructions saved.</p>', rev=new_rev),
+                             {"X-Group-Context-Rev": str(new_rev)})
+            if op == "source":
+                if not form.get("kind") or "ref" not in form:
+                    return _html(400, web_pages.h("<p>kind and ref are required.</p>"))
+                group_context.add_source(name, gid, form["kind"], form["ref"], form.get("title", ""))
+                return _html(200, web_pages.h("<p>Source added.</p>"))
+            if op == "source-remove":
+                if not form.get("id"):
+                    return _html(400, web_pages.h("<p>id is required.</p>"))
+                group_context.remove_source(name, gid, form["id"])
+                return _html(200, web_pages.h("<p>Source removed.</p>"))
+            if op == "decision":
+                if "text" not in form:
+                    return _html(400, web_pages.h("<p>text is required.</p>"))
+                group_context.add_decision(name, gid, form["text"], cid=form.get("cid") or None)
+                return _html(200, web_pages.h("<p>Decision confirmed.</p>"))
+            if op == "decision-edit":
+                if not form.get("id") or "text" not in form:
+                    return _html(400, web_pages.h("<p>id and text are required.</p>"))
+                group_context.edit_decision(name, gid, form["id"], form["text"])
+                return _html(200, web_pages.h("<p>Decision saved.</p>"))
+            if not form.get("id"):
+                return _html(400, web_pages.h("<p>id is required.</p>"))
+            group_context.remove_decision(name, gid, form["id"])
+            return _html(200, web_pages.h("<p>Decision removed.</p>"))
+        except group_context.Missing as e:
+            return _html(404, web_pages.h("<p>{t}</p>", t=str(e)))
+        except group_context.Stale:
+            return _html(409, web_pages.h(
+                "<p>The instructions changed on another device. Reload to see them; your text is kept here.</p>"))
+        except group_context.Refused as e:
+            return _html(409, web_pages.h("<p>{t}</p>", t=str(e)))
     if m := re.fullmatch(r"/chat/([A-Za-z0-9_-]+)/(move|sort)", req.path):
         from . import order
         if m[1] not in _names():
@@ -1135,6 +1198,11 @@ def _get(req: Request, csrf: str) -> Response | None:
         if m[1] not in names:
             return app_api.error(404, "not_found", f"No instance named {m[1]}.")
         return app_api.doc_export_route(req, m[1], m[2])
+    if m := re.fullmatch(r"/i/([A-Za-z0-9_-]+)/group/([^/]+)", path):
+        name, gid = m[1], urllib.parse.unquote(m[2])
+        if name not in names:
+            return None
+        return _group_context_page(name, gid, names, csrf)
     if m := INSTANCE_PAGE.match(path):
         name, tab = m["name"], m["tab"] or ""
         if name not in names:
@@ -1918,6 +1986,32 @@ def _artifact(name: str, qs: dict, dest: str) -> Response:
     return _html(200, page["html"], headers)
 
 
+def _group_context_page(name: str, gid: str, names: list[str], csrf: str) -> Response | None:
+    from . import artifacts, docs, group_context, web_chat, web_views as v
+    try:
+        ctx = group_context.get(name, gid)
+    except group_context.Missing:
+        return None
+    try:
+        docs_list = docs.listing(name)
+    except (Exception, SystemExit) as e:
+        log(f"web: {name}'s documents: {type(e).__name__}: {e}")
+        docs_list = []
+    try:
+        art_list = artifacts.listing(name)
+    except (Exception, SystemExit) as e:
+        log(f"web: {name}'s artifacts: {type(e).__name__}: {e}")
+        art_list = []
+    existing_threads = set()
+    for d in ctx["decisions"]:
+        origin = d.get("from")
+        if origin and (cid := origin.get("cid")):
+            chat = web_chat.load(cid)
+            if chat and chat.get("instance") == name:
+                existing_threads.add(cid)
+    return _html(200, v.group_context_page(name, ctx, docs_list, art_list, existing_threads, names, csrf))
+
+
 def _instance_page(name: str, tab: str, qs: dict, names: list[str], csrf: str,
                    doc_sort: str = "", req_dest: str = "") -> Response | None:
     from . import dashboard, panel, web_views as v
@@ -2381,7 +2475,8 @@ class Handler(BaseHTTPRequestHandler):
     def _serve(self, method: str) -> None:
         from . import meetings
         from .messages import ATTACH_MAX_TOTAL
-        sends = self.path.startswith("/chat/") or re.match(r"/app/v1/chat/[^/?]+/send(\?|$)", self.path)
+        sends = self.path.startswith("/chat/") or re.match(
+            r"/app/v1/(chat/[^/?]+/send|threads/[^/?]+/groups/[^/?]+/context/file)(\?|$)", self.path)
         limit = ATTACH_MAX_TOTAL + 1_000_000 if sends else 1_000_000   # files go with a chat
         if method == "POST" and re.fullmatch(r"/(?:app/v1/)?docs/[A-Za-z0-9_-]+/suggest", self.path.partition("?")[0]):
             from .doc_comments import MAX_OPERATOR_SUGGESTIONS, MAX_TEXT

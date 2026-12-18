@@ -928,6 +928,13 @@
       if (r.ok && form.dataset.after === "cleared" && new URLSearchParams(location.search).has("all")) {
         const u = new URL(location.href); u.searchParams.delete("all"); location.href = u.pathname + u.search;
       }
+      if (r.ok && form.dataset.after === "context-instructions") {
+        const nextRev = r.headers.get("X-Group-Context-Rev");
+        const revField = form.querySelector("input[name=rev]");
+        if (nextRev !== null && revField) revField.value = nextRev;
+        if (box) { box.defaultValue = typed; form.dataset.savedText = typed; }
+      }
+      if (r.ok && form.dataset.after === "context-refresh") refreshGroupContext();
       if (r.ok && form.dataset.after === "close") { const d = form.closest("details"); if (d) d.open = false; }
       document.dispatchEvent(new Event("shaft:refresh"));      // show what the action changed, now
     } catch (e) {                                  // the answer was lost. A chat id is safe to repeat; anything else may have happened
@@ -969,6 +976,40 @@
       try { sessionStorage.setItem("shaft.focus-composer", "1"); } catch (e) { /* storage refused */ }
       leaveDeck(() => { location.href = a.getAttribute("href"); });
     }
+  }
+  // Keep unsaved instructions intact while refreshing sources and decisions after a mutation on the context page.
+  async function refreshGroupContext() {
+    try {
+      const r = await fetch(location.href, { credentials: "same-origin", cache: "no-store" });
+      if (pairAgain(r)) return;
+      if (!r.ok) { location.reload(); return; }
+      const doc = new DOMParser().parseFromString(await r.text(), "text/html");
+      for (const sel of ["[data-group-sources]", "[data-group-decisions]"]) {
+        const cur = document.querySelector(sel), fresh = doc.querySelector(sel);
+        if (cur && fresh) cur.replaceWith(fresh);
+      }
+      const curInstr = document.querySelector("form[data-after=context-instructions]");
+      const freshInstr = doc.querySelector("form[data-after=context-instructions]");
+      if (curInstr && freshInstr) {
+        const curBox = curInstr.querySelector("textarea[name=text]");
+        const freshBox = freshInstr.querySelector("textarea[name=text]");
+        const curRev = curInstr.querySelector("input[name=rev]");
+        const freshRev = freshInstr.querySelector("input[name=rev]");
+        const saved = curInstr.dataset.savedText ?? curBox?.defaultValue ?? "";
+        if (curBox && freshBox && curRev && freshRev) {
+          if (curBox.value === saved) {
+            curBox.value = freshBox.value;
+            curBox.defaultValue = freshBox.value;
+            curInstr.dataset.savedText = freshBox.value;
+            curRev.value = freshRev.value;
+            markSaved(curInstr);
+          } else if (freshBox.value === saved) {
+            // Instructions did not change remotely; adopt the bumped group rev so a later save is not falsely stale.
+            curRev.value = freshRev.value;
+          }
+        }
+      }
+    } catch (e) { location.reload(); }
   }
 
   // A composer (form[data-files]): files picked, pasted or dropped — anywhere on its page — go with the message, each
@@ -2267,13 +2308,56 @@
     sel.removeAllRanges();
     sel.addRange(range);
   }
+  function selectedInTurn(turn) {
+    const sel = window.getSelection?.();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return "";
+    const range = sel.getRangeAt(0);
+    const node = range.commonAncestorContainer;
+    const el = node.nodeType === 1 ? node : node.parentElement;
+    return el && turn.contains(el) ? sel.toString().trim() : "";
+  }
+  async function confirmDecision(btn) {
+    const turn = btn.closest(".turn");
+    if (!turn) return;
+    const inst = btn.dataset.name, cid = btn.dataset.cid, gid = btn.dataset.groupId;
+    if (!inst || !cid || !gid) return;
+    const chosen = selectedInTurn(turn) || btn._decisionSelection || "";
+    delete btn._decisionSelection;
+    const initial = (chosen || (turn.dataset.raw || "").trim()).slice(0, 1000);
+    const text = window.prompt("Confirm as decision", initial);
+    if (text === null) return;
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    try {
+      const r = await fetch(`/chat/${encodeURIComponent(inst)}/groups/${encodeURIComponent(gid)}/context/decision`, {
+        method: "POST", credentials: "same-origin",
+        headers: { "X-CSRF-Token": csrf(), "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ text: trimmed, cid }),
+      });
+      if (pairAgain(r)) return;
+      const body = await r.text();
+      toast(textOf(body) || (r.ok ? "Decision confirmed." : `HTTP ${r.status}`), !r.ok);
+      if (r.ok) document.dispatchEvent(new Event("shaft:refresh"));
+    } catch (e) {
+      toast("Could not confirm the decision.", true);
+    }
+  }
+  document.addEventListener("pointerdown", (ev) => {
+    const btn = ev.target.closest && ev.target.closest("[data-confirm-decision]");
+    const turn = btn && btn.closest(".turn");
+    if (btn && turn) btn._decisionSelection = selectedInTurn(turn);
+  });
+  document.addEventListener("click", (ev) => {
+    const btn = ev.target.closest && ev.target.closest("[data-confirm-decision]");
+    if (btn) confirmDecision(btn);
+  });
   function openMsgMenu(turn, x, y, keyboard) {
-    const acts = [...turn.querySelectorAll(".msgactions button, .who [data-reply-message], .who [data-thumb], .who [data-feedback-send]")];
+    const acts = [...turn.querySelectorAll(".msgactions button, .who [data-reply-message], .who [data-thumb], .who [data-feedback-send], .sentactions button")];
     if (!acts.length) return false;
     const m = msgMenuBox();
     m.textContent = "";
     const items = acts.map(b => [b.dataset.feedbackSend !== undefined ? "Send feedback…" : b.dataset.thumb ? (b.getAttribute("aria-pressed") === "true" ? "Clear thumbs " : "Thumbs ") +
-      (b.dataset.thumb === "up" ? "up" : "down") : b.dataset.copy !== undefined ? "Copy" : "Reply", b.dataset.feedbackSend !== undefined ? "" : b.innerHTML, () => b.click()]);
+      (b.dataset.thumb === "up" ? "up" : "down") : b.dataset.copy !== undefined ? "Copy" : b.dataset.confirmDecision !== undefined ? "Confirm as decision…" : "Reply", b.dataset.feedbackSend !== undefined ? "" : b.innerHTML, () => b.click()]);
     if (touchOnly()) items.push(["Select text", selectIcon, () => selectText(turn)]);
     for (const [label, svg, run] of items) {
       const b = document.createElement("button");
@@ -2764,6 +2848,7 @@
         try { localStorage.removeItem(`shaft.rail.group.closed.${inst}.${fields.id}`); } catch (e) { /* no storage */ }
       }
       railRefresh();
+      document.dispatchEvent(new Event("shaft:refresh"));
     } catch (e) { toast("Could not confirm the action. Refreshing.", true); railRefresh(); }
   }
   function openRailMenu(row, opener) {
@@ -2797,6 +2882,9 @@
       const inst = row.dataset.name, gid = row.dataset.groupId, name = row.dataset.groupName;
       const groups = [...row.parentElement.querySelectorAll(":scope > .railgroup")];
       const at = groups.indexOf(row), last = groups.length - 1;
+      add("Context…", () => {
+        location.href = row.dataset.contextUrl || `/i/${encodeURIComponent(inst)}/group/${encodeURIComponent(gid)}`;
+      });
       add("Rename…", () => {
         const next = window.prompt("Group name", name);
         if (next?.trim()) railGroupAction(inst, "rename", { id: gid, name: next.trim() });
