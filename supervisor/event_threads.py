@@ -381,6 +381,8 @@ def _tidy(name: str, entry: dict, now: datetime) -> None:
         if not chat or chat.get("state") == "ended":
             entry["closed"] = True
             return
+        if chat.get("reopened"):        # taken back by the operator: only they archive it again
+            return
         if _over(entry) > now:
             return
         if chat.get("queued") or chat.get("state") != "idle" or entry["cid"] in order.pinned_threads(name):

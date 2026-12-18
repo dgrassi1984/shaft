@@ -104,10 +104,48 @@ class ChatModelTest(AppTest):
         web_chat.send("wisp", "op@x", "try", [], mid="m-again", cid="web-a", retry_of=str(k))
         self.assertEqual(self.body()[0]["shaft_model"]["model"], DEEP)
         chat = self.finish("", error="no connection", exc=ConnectionRefusedError(), posted=False)
-        with mock.patch.object(web_chat, "_now", return_value="2099-01-01T00:00:00"):
-            self.pick(FAST)
+        self.pick(FAST)
         web_chat.send("wisp", "op@x", "try", [], mid="m-third", cid="web-a", retry_of=str(len(chat["turns"]) - 1))
         self.assertEqual(self.body()[0]["shaft_model"]["model"], FAST)
+
+    def test_a_pick_made_while_the_failed_reply_ran_wins_over_its_own(self):
+        self.pick(DEEP, once=True)
+        self.send("try")
+        self.pick(FAST)
+        chat = self.finish("", error="no connection", exc=ConnectionRefusedError(), posted=False)
+        web_chat.send("wisp", "op@x", "try", [], mid="m-again", cid="web-a", retry_of=str(len(chat["turns"]) - 1))
+        self.assertEqual(self.body()[0]["shaft_model"]["model"], FAST)
+
+    def test_a_confirmed_retry_keeps_the_pick(self):
+        self.pick(DEEP, once=True)
+        self.send("try")
+        chat = self.finish("", error="broke", tools=True)
+        self.assertFalse(chat["turns"][-1]["note_retry"])
+        web_chat.send("wisp", "op@x", "try", [], mid="m-again", cid="web-a")
+        self.assertEqual(self.body()[0]["shaft_model"]["model"], DEEP)
+
+    def test_a_message_joining_a_reply_on_the_same_model_uses_up_the_pick(self):
+        self.pick(DEEP)
+        self.send("one")
+        self.pick(DEEP, once=True)
+        with mock.patch.object(web_chat, "_post", return_value=(202, {})):
+            self.send("two")
+        self.assertNotIn("model_once", web_chat.load("web-a"))
+
+    def test_a_saved_document_is_not_the_next_message(self):
+        # Review 2026-12-18: it was queued with no id, and the feed could not be drawn until the reply ended
+        self.send("one")
+        self.pick(DEEP, once=True)
+        with web_chat._lock("web-a"):
+            chat = web_chat.load("web-a")
+            chat["pending_edits"] = {"notes/a.md": {"old": "a", "new": "b"}}
+            web_chat.save(chat)
+        with mock.patch.object(web_chat, "_post", return_value=(202, {})), \
+                mock.patch.object(web_chat, "_take_edits", return_value=("edited", ["notes/a.md"], [])):
+            web_chat.send("wisp", "op@x", "", [], cid="web-a")
+        chat = web_chat.load("web-a")
+        self.assertEqual((chat["model_once"]["model"], chat.get("queued") or []), (DEEP, []))
+        self.get("/app/v1/chat/wisp/web-a")
 
     def test_the_fallback_that_answered_is_shown(self):
         self.pick(DEEP)
@@ -152,7 +190,9 @@ class ChatModelTest(AppTest):
             deep = sessions.get("wisp", "t", pick={"model": DEEP, "effort": None})
             self.assertTrue(own.closed)
             self.assertIs(sessions.get("wisp", "t", pick={"model": DEEP, "effort": None}), deep)
-        self.assertEqual(len(made), 2)
+            fast = sessions.get("wisp", "t", pick={"model": FAST, "effort": None})
+            self.assertEqual((deep.closed, fast.model["model"]), (True, FAST))
+        self.assertEqual(len(made), 3)
 
     def test_a_plan_that_failed_is_noted_on_the_pick(self):
         from supervisor import planchannel
@@ -180,3 +220,17 @@ class ReopenTest(AppTest):
         said = json.dumps(web_chat._api_messages(web_chat.load("web-old")))
         self.assertIn("Old question", said)
         self.assertEqual(self.get("/app/v1/chat/wisp/reopen", method="POST", data={"cid": "web-old"}), {"said": "already open"})
+
+    def test_a_reopened_meeting_thread_is_not_archived_again(self):
+        from supervisor import event_threads
+        self.chat([], cid="web-m", title="Old meeting", reopened="2026-11-03T15:00:00")
+        entry = {"cid": "web-m", "title": "Old meeting", "end": "2020-01-01T10:00:00+00:00"}
+        with mock.patch.object(event_threads, "_over", return_value=event_threads.datetime(2020, 1, 1).astimezone()), \
+                mock.patch.object(web_chat, "end") as end:
+            event_threads._tidy("wisp", entry, event_threads.datetime.now().astimezone())
+        end.assert_not_called()
+
+    def test_an_artifact_keeps_one_open_thread(self):
+        self.chat([], cid="web-1", title="Plan", state="ended", ended="2026-11-03T15:00:00", artifact="plan")
+        self.chat([], cid="web-2", title="Plan", artifact="plan")
+        self.error(self.api("/app/v1/chat/wisp/reopen", "POST", {"cid": "web-1"}), 409, "refused")

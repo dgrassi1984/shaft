@@ -148,6 +148,8 @@ def _tidy(name: str, entry: dict, row: dict | None, now: datetime) -> None:
             ended = (chat or {}).get("ended")
             entry["closed"] = datetime.fromisoformat(ended).astimezone().isoformat() if ended else now.isoformat()
             return
+        if chat.get("reopened"):        # taken back by the operator: only they archive it again
+            return
         if row is None:
             finished = entry.setdefault("missing_since", now.isoformat())
         else:

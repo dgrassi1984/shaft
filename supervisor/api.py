@@ -573,21 +573,21 @@ class VoiceSessions:
         how long it stays up between turns when not the voice default (a Co-work conversation's). `pick`: the model the
         operator picked for this turn (chatmodel): a session on another is ended, waiting for a turn it still runs."""
         from . import chatmodel
-        with self.lock:
-            s = self.sessions.get(talk_id)
-        if s is not None and not s.closed and chatmodel.key(s.model) != chatmodel.key(pick):
-            s.close("the chat's model changed")       # outside the lock: it may wait for a running turn
-        with self.lock:
-            s = self.sessions.get(talk_id)
-            if s is None or s.closed or s.name != model:
-                s = self.sessions[talk_id] = Warm(model, "api", ["answer", "--loop"], talk_id,
-                                                  **({"model": dict(pick)} if pick else {}))
-            if idle_s:
-                s.idle_s = idle_s
-            if self.sweeper is None:
-                self.sweeper = threading.Thread(target=self._sweep_forever, daemon=True)
-                self.sweeper.start()
-            return s
+        while True:
+            with self.lock:
+                s = self.sessions.get(talk_id)
+                if s is None or s.closed or s.name != model:
+                    s = self.sessions[talk_id] = Warm(model, "api", ["answer", "--loop"], talk_id,
+                                                      **({"model": dict(pick)} if pick else {}))
+                if chatmodel.key(s.model) == chatmodel.key(pick):
+                    if idle_s:
+                        s.idle_s = idle_s
+                    if self.sweeper is None:
+                        self.sweeper = threading.Thread(target=self._sweep_forever, daemon=True)
+                        self.sweeper.start()
+                    return s
+            # Outside the lock: it may wait for a running turn. Then look again: another request may have made one.
+            s.close("the chat's model changed")
 
     def end(self, talk_id: str, why: str) -> bool:
         """End the conversation's session now, unless a turn of it runs (the sweep ends it then, once it is over)."""

@@ -2610,6 +2610,8 @@ class Warm:
     def _start(self) -> None:
         code = self.turn.before.get("code")
         config = safe_read_bytes(self.root, "config.env", b"")
+        if self.model:
+            self.model.pop("fallback", None)        # the last broker's: this one tries the plan again
         broker, cmd, env = _launch(self.name, self.root, self.kind, self.agent_args, None, code,
                                    **({"model": self.model} if self.model else {}))
         broker.talk_id = self.talk_id   # record_order: an order heard in this conversation names it as its source

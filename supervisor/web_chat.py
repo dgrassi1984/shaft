@@ -1306,9 +1306,9 @@ def set_model(name: str, login: str, cid: str, model: str, effort: str | None = 
         with _lock(chat["id"]):
             chat = load(chat["id"])
             chat.pop("model_once", None)            # the last pick stands alone
-            chat["model_set"] = _now()              # a Retry of an earlier one-message pick gives way to it
+            chat["model_rev"] = chat.get("model_rev", 0) + 1   # a Retry of an earlier one-message pick gives way to it
             if once and sel:
-                chat["model_once"] = {**sel, "once": True}
+                chat["model_once"] = {**sel, "once": True, "rev": chat["model_rev"]}
             elif not once:
                 chat.pop("model", None)
                 if sel:
@@ -1596,6 +1596,19 @@ def thread_mark(chat: dict, history: list[dict] | None = None) -> tuple[int, str
     an answer from a cycle is written knowing what was said since (broker._conversation_target)."""
     said = [ts for ts, _, _, who in dialogue(chat, history, senders=True) if who["kind"] == OPERATOR]  # never setup's
     return len(said), max(said, default="")
+
+
+def _failed_pick(chat: dict | None, text: str) -> dict | None:
+    """The one-message pick of the last reply, when it failed and `text` sends its message again (Retry, in one tap or
+    after its confirm): the message goes to that model again, unless the operator has picked since (model_rev)."""
+    failed = (chat.get("turns") or [{}])[-1] if chat else {}
+    sel = failed.get("model") or {}
+    if (chat or {}).get("state") == "replying" or not failed.get("note") or not sel.get("once") \
+            or sel.get("rev") != chat.get("model_rev"):
+        return None
+    asked = [chat["turns"][i] for i in failed.get("asked") or [len(chat["turns"]) - 2]]
+    sent = failed.get("retry_text") or "\n\n".join(t.get("shown", "").strip() for t in asked)
+    return {k: v for k, v in sel.items() if k != "fallback"} if text.strip() and sent.strip() == text.strip() else None
 
 
 def mark_retried(chat: dict, k: int, text: str, undo: bool = False) -> bool:
@@ -2018,7 +2031,7 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
         chat["turns"].append({"role": "assistant", "content": answer.strip(), "ts": _now(), **({"delivery": how} if how else {}),
                               **({"reaction_only": True} if quiet else {}),
                               "activity": activity[-200:], "note": note, **cause,
-                              **({"model": {**reply["model"], **({"fallback": relay.fallback} if relay.fallback else {})}}
+                              **({"model": {**reply["model"], **({"fallback": relay.fallback} if relay.fallback and answer.strip() else {})}}
                                  if reply.get("model") else {}),
                               **({"timing": spent} if spent else {}),
                               **({"docs": made} if made else {}), **({"artifacts": built} if built else {}),
@@ -2416,7 +2429,7 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
         if messages.sent_mid(name, mid):          # the same message, sent for its next cycle before its answer was lost
             return c or {}, f"already sent to {name} for its next cycle"
         reopened = folded = False
-        again = None
+        again = _failed_pick(c, text)
         if retry_of.isdigit() and c and c.get("state") != "replying" and not files:
             with _lock(c["id"]):
                 c = load(c["id"])
@@ -2428,9 +2441,6 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
                     save(c)
                 elif folded := mark_retried(c, int(retry_of), text):
                     save(c)
-                    failed = c["turns"][int(retry_of)]
-                    if (failed.get("model") or {}).get("once") and failed["ts"] >= c.get("model_set", ""):
-                        again = {k: v for k, v in failed["model"].items() if k != "fallback"}
         if reopened:                              # the welcome asked for again: no message of the operator's
             _start(c["id"])
             log(f"web: {login or 'operator'} asked {name} for its welcome again")
@@ -2721,8 +2731,9 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
     # comment's send is not: its caller finds its turn by mid at once, and a queued turn keeps no comment link.
     stopping = bool((relay := _relays.get(cid)) and relay.stopped) and not comment_block and not comments
     # A reply keeps the model it started with: a message sent for another waits for a reply of its own. A document
-    # comment is never "the next message" of a one-message pick, and joins the reply running, whatever its model.
-    comment = bool(comment_block or comments)
+    # comment or a saved document (no words, no files) is never "the next message" of a one-message pick, and joins the
+    # reply running, whatever its model.
+    comment = bool(comment_block or comments) or not (text or files)
     with _lock(cid):
         chat = load(cid)
         picked = (None if comment else chat.get("model_once") or again) or chat.get("model")
@@ -2780,6 +2791,8 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
                     # the API's heard count never covers it — _finish keeps it apart from the accepted ones (#16)
                     turn["refused"] = True
                 chat["turns"].append(turn)
+                if not comment:
+                    chat.pop("model_once", None)             # the same model as the reply's, or it had waited for its own
                 # Counted as sent either way: one the API took but the reply did not hear in time, or one it refused, is
                 # answered by a reply of its own when this one ends.
                 chat["reply"]["interjections"] = chat["reply"].get("interjections", 0) + 1
@@ -2862,6 +2875,7 @@ def _ask_opening(chat: dict, content: str) -> None:
     chat["turns"].append({"role": "user", "content": content, "shown": "", "hidden": True, "ts": _now()})
     chat["state"], chat["reply"] = "replying", {"started": _now(), "activity": [], "answer": "", "interjections": 0,
                                                 **_before(chat["instance"]), **_reply_comments([]),
+                                                **({"model": chat["model"]} if chat.get("model") else {}),
                                                 "turn_start": len(chat["turns"])}
 
 
@@ -2927,10 +2941,14 @@ def reopen(name: str, cid: str) -> str:
     """Take an archived thread back among the open ones, to go on with it: every message is still its own, so its next
     reply reads the whole conversation, as after any quiet spell. What archived it by itself does not again: those
     remember the threads they closed (event_threads, reminder_threads)."""
-    with _inst_lock(name):
+    with _cowork_lock, _inst_lock(name):
         chat = load(cid)
         if not chat or chat.get("instance") != name:
             raise Refused("no such thread")
+        for field, what in (("cowork", "that day's Co-work"), ("artifact", "that artifact")):
+            if chat.get(field) and (now := next((c for c in _all_chats(name) if c.get(field) == chat[field]
+                                                 and c["id"] != cid and c.get("state") != "ended"), None)):
+                raise Refused(f"{what} goes on in «{title(now)}»: archive that thread first")
         with _lock(cid):
             chat = load(cid)
             if chat.get("state") != "ended":
