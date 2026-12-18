@@ -15,6 +15,7 @@ public struct ChoiceAnswer: Codable, Sendable, Equatable {
     public var picked: [Int]
     public var other: String?
     public var ts: Date
+    public var text: String? = nil
 
     public func summary(in choices: Choices) -> String {
         var parts = picked.compactMap { choices.options.indices.contains($0) ? choices.options[$0].label : nil }
@@ -29,13 +30,16 @@ public struct ChoiceAnswerRequest: Codable, Sendable, Equatable {
     public let picked: [Int]
     public let other: String?
     public let mid: String
+    public let text: String?
 
-    public init(cid: String, file: String, picked: [Int], other: String?, mid: String = OutgoingMessage.newMid()) {
+    public init(cid: String, file: String, picked: [Int], other: String?, text: String? = nil,
+                mid: String = OutgoingMessage.newMid()) {
         self.cid = cid
         self.file = file
         self.picked = picked.sorted()
         self.other = other
         self.mid = mid
+        self.text = text
     }
 }
 
@@ -44,7 +48,7 @@ public struct ChoiceAnswerResponse: Codable, Sendable, Equatable {
     public var answer: ChoiceAnswer
 }
 
-/// A frozen submission per question. Retry reuses the entire request, including its idempotency id.
+/// Ordinary submissions freeze their request for Retry. Message drafts can be edited and sent again after a failure.
 @MainActor
 @Observable
 public final class QuestionAnswers {
@@ -53,9 +57,11 @@ public final class QuestionAnswers {
         public var sending: Bool
         public var error: APIError?
         public var answer: ChoiceAnswer?
+        var isDraft = false
     }
 
     public private(set) var pending: [String: Pending] = [:]
+    public var edits: [String: String] = [:]
 
     public init() {}
 
@@ -66,12 +72,26 @@ public final class QuestionAnswers {
             && other.count <= 2000
     }
 
+    nonisolated public static func validDraft(text: String, max: Int) -> Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && text.unicodeScalars.count <= max
+    }
+
     public func send(file: String, cid: String, picked: [Int], other: String?,
-                     instance: String, client: APIClient) async {
-        guard pending[file] == nil else { return }
-        let body = ChoiceAnswerRequest(cid: cid, file: file, picked: picked, other: other)
-        pending[file] = Pending(request: body, sending: true)
+                     text: String? = nil, isDraft: Bool = false, instance: String, client: APIClient) async {
+        let draft = isDraft || text != nil
+        if let entry = pending[file] {
+            guard draft, entry.isDraft, !entry.sending, entry.answer == nil else { return }
+        }
+        let body = ChoiceAnswerRequest(cid: cid, file: file, picked: picked, other: other, text: text)
+        pending[file] = Pending(request: body, sending: true, isDraft: draft)
         await attempt(file: file, instance: instance, client: client)
+    }
+
+    func receiveAnswer(file: String, answer: ChoiceAnswer) {
+        if let entry = pending[file], entry.answer != answer {
+            pending[file]?.answer = answer
+        }
+        if edits[file] != nil { edits.removeValue(forKey: file) }
     }
 
     public func retry(file: String, instance: String, client: APIClient) async {
@@ -85,13 +105,13 @@ public final class QuestionAnswers {
         guard let entry = pending[file] else { return }
         do {
             let response = try await client.answer(instance, entry.request)
-            pending[file]?.answer = response.answer
+            receiveAnswer(file: file, answer: response.answer)
         } catch {
             // An ambiguous cancellation can have reached the server, so preserve the request for manual Retry too.
             let failure = APIError.from(error) ?? .transport(code: NSURLErrorCancelled, message: "The answer send was interrupted.")
             pending[file]?.error = failure
-            if case .server(409, let body) = failure, body.code == "answered" {
-                pending[file]?.answer = body.answer
+            if case .server(409, let body) = failure, body.code == "answered", let answer = body.answer {
+                receiveAnswer(file: file, answer: answer)
             }
         }
         pending[file]?.sending = false

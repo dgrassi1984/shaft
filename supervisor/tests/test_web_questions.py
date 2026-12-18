@@ -5,7 +5,7 @@ import urllib.parse
 from html.parser import HTMLParser
 from unittest import mock
 
-from supervisor import questions, web, web_pages, web_views
+from supervisor import core, gchat, google, outbox, questions, web, web_pages, web_views
 from supervisor.tests import test_app_api as fixtures
 
 
@@ -73,6 +73,21 @@ class QuestionCardTest(unittest.TestCase):
         other_only = self.render(self.item(answer={"picked": [], "other": "Tomorrow"}, open=False))
         self.assertIn("You answered: Other: Tomorrow", other_only)
 
+    def test_draft_textarea_and_edited_answer_escape_text(self):
+        draft = {"app": "gchat", "label": "Room", "text": "</textarea><script>x</script>\nNext",
+                 "signature": "[Sent by <Example>]", "max": 4000}
+        html = self.render(self.item(draft=draft))
+        self.assertIn('<label for="draft-q&quot;&lt;.md">Message to send</label>', html)
+        self.assertIn('[Sent by &lt;Example&gt;]', html)
+        self.assertIn('name="text" maxlength="4000" rows="5">&lt;/textarea&gt;&lt;script&gt;x&lt;/script&gt;\nNext', html)
+        self.assertLess(html.index("draft-signature"), html.index('name="text"'))
+        self.assertLess(html.index('name="text"'), html.index("<fieldset>"))
+        self.assertNotIn("<script>x</script>", html)
+        answered = self.render(self.item(answer={"picked": [0], "text": draft["text"]}, open=False))
+        self.assertIn("You edited it before sending:", answered)
+        self.assertIn('&lt;/textarea&gt;&lt;script&gt;x&lt;/script&gt;\nNext', answered)
+        self.assertNotIn('name="text"', answered)
+
     def test_closed_and_plain_questions_have_no_form(self):
         html = self.render(self.item(open=False))
         self.assertIn("No longer waiting for an answer.", html)
@@ -133,6 +148,23 @@ class QuestionRoutesTest(fixtures.AppTest):
         self.assertEqual(response.status, 409, response.body)
         self.assertIn(b"already answered", response.body)
         self.assertEqual(questions.answers()["choice.md"]["answer"], saved)
+
+    def test_crlf_form_post_of_unchanged_draft_is_not_edited(self):
+        self.choice_question(talk=None)
+        core.set_gchat_grants("wisp", [{"account": "work", "send": True}])
+        draft = outbox.new("wisp", "gchat", conversation="work/room", label="Room",
+                           text="First\nSecond", account="work", space="room")
+        outbox.update("wisp", draft["id"], card="choice.md")
+        fields = Fields(self.card(self.html("/i/wisp/chat"))).values
+        fields.update(picked="0", mid="web-answer-1", text="First\r\nSecond")
+        with mock.patch.object(core, "secrets_env", return_value={}), \
+                mock.patch.object(google.Account, "require", lambda acct, scope: acct), \
+                mock.patch.object(gchat, "send", return_value={"text": "First\nSecond"}) as send:
+            response = self.post(fields, {"x-csrf-token": self.csrf(self.cookie)})
+        self.assertEqual(response.status, 200, response.body)
+        self.assertEqual(send.call_args.args[2], "First\nSecond")
+        self.assertNotIn("text", questions.answers()["choice.md"]["answer"])
+        self.assertNotIn("You edited it before sending:", self.html("/fragment/chat/wisp"))
 
     def test_native_form_keeps_csrf_and_origin_checks(self):
         self.choice_question(talk=None)

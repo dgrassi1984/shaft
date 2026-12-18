@@ -153,7 +153,9 @@ A draft is held by the supervisor (`supervisor/outbox.py`) and shown to the oper
 nothing is sent until the operator presses Send there (`app_api._draft_answered`) or asks in a later reply of a
 conversation (`outbox.sendable`: never a cycle, never the reply that wrote it). Each send checks the grant and the
 `chat.messages.create` scope again (the grant once more under the draft's lock, just before the post), and Chat's
-`requestId` is the draft's id, so a retry never posts twice. The operator alone may enable a per-account signature
+`requestId` is the draft's id, so a retry never posts twice. The operator can edit the text on the card before
+sending. The supervisor records what was sent, including when a retry returns an earlier version of the message,
+and tells the instance what went out when it differs from its draft. The operator alone may enable a per-account signature
 (`shaft gchat <name> sign <alias>`); the supervisor applies it at send time. A trial replay keeps its drafts in the
 run and never sends; `gchat_draft` there still reads the conversation's name from Google. `whatsapp_draft` never sends: the operator gets a `wa.me` link that opens WhatsApp with the text
 and presses send there.

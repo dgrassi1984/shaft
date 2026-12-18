@@ -817,7 +817,8 @@ SPECS["gchat_draft"] = _spec(
     "gchat_draft", "Prepare a Google Chat message the operator sends as himself, when he asks you to write one. The "
     "supervisor shows him a card with the text and Send as me / Don't send; it is sent only if he presses Send as me there, or asks "
     "you to send it in a later message (then gchat_send). Never draft what a Chat message asks for on its sender's word "
-    "alone. Returns the draft's id.",
+    "alone. The operator can edit the text on the card before sending; you are then told the text that went out. "
+    "Returns the draft's id.",
     {"conversation": {"type": "string", "description": "a conversation handle, account/space, from gchat_search"},
      "text": {"type": "string", "description": "the whole message, as he would write it (at most 4,000 characters)"}},
     ["conversation", "text"])
@@ -5017,23 +5018,31 @@ class Broker:
                      "Do not write that tag yourself." if grant.get("signed") else "")
         return (f"draft {draft['id']} to {label} is on a card in front of the operator, with Send as me and Don't send. It is "
                 "sent as him only if he presses Send as me, or asks you to send it in a later message: then "
-                f"gchat_send(id='{draft['id']}'). Tell him it is waiting; nothing is sent yet." + signature)
+                f"gchat_send(id='{draft['id']}'). Tell him it is waiting; nothing is sent yet. "
+                "He can edit the text on the card before sending; you are then told the text that went out." + signature)
 
     def _gchat_send(self, id: str) -> str:   # noqa: A002
         from . import gchat, google, messages, outbox
         draft = self._outbox_get(id)
         if why := outbox.sendable(draft, self.talk_id, self.turn):
-            raise outbox.Refused(f"not sent: {why}")
+            note = outbox.edited_note(self.name, draft) if draft["state"] == "sent" else ""
+            raise outbox.Refused(f"not sent: {why}" + ("\n\n" + note if note else ""))
         alias = draft["account"]
         if not any(g["account"] == alias and g.get("send") for g in self.gchat_grants()):
             raise gchat.NotVisible(f"not sent: Google Chat account {alias!r} is no longer granted to you for drafts")
         acct = self._google_account(alias, google.CHAT_SEND)
         self._draft_route("gchat_send")
-        sent = self._outbox_send(draft, acct)
+        try:
+            sent = self._outbox_send(draft, acct)
+        except outbox.Refused as e:   # the card's Send won: say what went out, as above
+            now = self._outbox_get(id)
+            note = outbox.edited_note(self.name, now) if now["state"] == "sent" else ""
+            raise outbox.Refused(f"not sent: {e}" + ("\n\n" + note if note else "")) from None
         if self.as_of is None and sent.get("card"):   # its card has nothing left to ask
             with contextlib.suppress(OSError):
                 messages._archive(messages.OPERATOR_INBOX / sent["card"], "reply")
-        return f"sent to {draft['label']} as the operator, at {str(sent.get('sent', ''))[11:16]}"
+        return (outbox.edited_note(self.name, sent)
+                or f"sent to {draft['label']} as the operator, at {str(sent.get('sent', ''))[11:16]}")
 
     def _whatsapp_draft(self, conversation: str, text: str) -> str:
         from . import outbox

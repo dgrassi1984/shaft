@@ -558,7 +558,7 @@ work …`); the grant refuses without it. In the apps: Access → the account �
 
 Under that toggle, **Say who sent it** opens each message with `[Sent by Example]` (for an instance named
 `example`), followed by a newline and the message. The option is off by default, per instance and account.
-The card shows the signed text when signing is on at draft time; the setting at send time decides what is posted.
+The card shows the signature separately from the editable message text. The setting at send time decides what is posted.
 The 4,000-character draft limit excludes the added signature. In the CLI, use
 `shaft gchat example sign work` and `shaft gchat example unsign work`.
 
@@ -567,8 +567,8 @@ The 4,000-character draft limit excludes the added signature. In the CLI, use
 | `gchat_draft` | Writes a draft for a conversation handle (`<alias>/<spaceId>`), at most 4,000 characters. The supervisor keeps it (`.supervisor/drafts/<instance>.json`) and shows you a card with the text and **Send as me** / **Don't send**: in the thread of the conversation you are having, else in From. Nothing is sent. |
 | `gchat_send` | Sends a draft as you, because you asked in words after seeing it: only in a conversation with you (never in a cycle or a trial replay), and only in a later reply than the one that wrote it. |
 
-Pressing **Send as me** on the card sends it at once, as you; if Google refuses, the card says why and stays, so you can try
-again. **Don't send** discards it. Each send checks the grant and the scope again, and uses the draft's id as Chat's
+You can edit the text on the card before pressing **Send as me**. It sends at once, as you, and the instance is told
+the actual text sent if you changed it. If Google refuses, the card says why and stays, so you can try again. **Don't send** discards it. Each send checks the grant and the scope again, and uses the draft's id as Chat's
 `requestId`, so a retry never posts twice. The account allows no other Chat write: no edit, delete or reaction.
 `broker.log` keeps handles, ids and lengths, never the text. At most 5 drafts and sends per run. With conservative
 actions (`SHAFT_ACTION_INSTANCES`), `gchat_send` is an irreversible action and is refused: the card's Send as me
