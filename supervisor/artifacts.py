@@ -73,8 +73,10 @@ TEXT_CSS = (
     "overflow-wrap:break-word;color:#1d1d1b;background:#fff}"
     "h2,h3,h4,h5,h6{line-height:1.25;margin:1.5em 0 .5em}h2{font-size:1.6rem}h3{font-size:1.3rem}h4{font-size:1.1rem}"
     "h5,h6{font-size:1rem}.md>:first-child{margin-top:0}a{color:#0b62c4}"
-    ".tablewrap{overflow-x:auto;margin:1em 0}table{border-collapse:collapse;min-width:100%}"
-    "th,td{text-align:left;vertical-align:top;padding:.45rem .7rem;border-bottom:1px solid #8884;min-width:5rem}"
+    ".tablewrap{overflow-x:auto;margin:1em 0}table{border-collapse:collapse;width:auto;max-width:100%}"
+    "th,td{text-align:left;vertical-align:top;padding:.45rem .7rem;border-bottom:1px solid #8884;min-width:2.5rem}"
+    "td a,th a,td code,th code{overflow-wrap:anywhere}"      # a path breaks, so the words beside it stay whole
+    "@media (max-width:30rem){th,td{padding:.35rem .4rem;min-width:3.5rem;overflow-wrap:anywhere}}"
     ".al-c{text-align:center}.al-r{text-align:right}"
     "code,pre{font-family:ui-monospace,Menlo,monospace;font-size:.9em;background:#8882;border-radius:4px}"
     "code{padding:.1em .3em}pre{padding:.8em;overflow-x:auto}pre code{padding:0;background:none}"

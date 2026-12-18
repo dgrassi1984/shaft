@@ -296,11 +296,11 @@ targets:
       - path: Shared/Attachments/ItemImport.swift
       - path: Shared/Artifacts/ThreadArtifacts.swift
       - path: Shared/Artifacts/ArtifactWebView.swift
-      - path: Shared/Documents/PageFind.swift
       - path: Shared/Documents/SelectionCommentButton.swift
       - path: Shared/Artifacts/DeckHost.swift
       - path: Shared/Artifacts/ArtifactZoom.swift
       - path: Shared/Documents/PrintTextSize.swift
+      - path: Shared/Documents/PageFind.swift
       - path: Shared/Contacts/ContactsStore.swift
       - path: Shared/Root/SidebarPlace.swift
       - path: Shared/Cards/CardsShown.swift
@@ -315,6 +315,7 @@ targets:
       - path: macOS/SelectionReplyButton.swift
       - path: macOS/MacChrome.swift
       - path: macOS/MenuAction.swift
+      - path: macOS/WindowReader.swift
       - path: macOS/MacDevSession.swift
       - path: macOS/UpdateFeed.swift
       - path: macOS/Messages/MessagesReader.swift
@@ -330,7 +331,6 @@ targets:
       - path: Shared/Settings/GoogleFixViews.swift
       - path: Shared/Attachments/AttachmentViews.swift
       - path: macOS/FileDragSource.swift
-      - path: macOS/WindowReader.swift
     dependencies:
       - package: SHAFTKit
     settings:

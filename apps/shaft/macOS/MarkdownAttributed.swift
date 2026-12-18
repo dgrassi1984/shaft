@@ -38,7 +38,7 @@ extension NSAttributedString.Key {
 /// - Agent bullets and lines of points are normalized, and sequential numbers can interrupt a paragraph.
 /// - Lists indent by level, with their bullet or number; a task item's `[ ]` / `[x]` becomes a box before its text.
 /// - Code blocks are monospaced with their syntax colours; inline code is a pill; a quote has a bar at its left.
-/// - Tables keep their columns (an `NSTextTable`) at the width their text wants, in `.subheadline` with tabular
+/// - Tables use natural column widths in chat and fit the page in documents, in `.subheadline` with tabular
 ///   figures, numeric columns to the right, the header in `textSecondary`, hairlines between rows only.
 /// - Links are links (a click opens them).
 ///
@@ -55,10 +55,72 @@ enum MarkdownAttributed {
         let language: String?
     }
 
-    /// A table in the text, and the width its columns want (it scrolls when that is wider than the column).
+    /// A table in the text, with the natural and word widths of its columns.
     struct Table {
-        let range: NSRange
-        let width: CGFloat
+        var range: NSRange
+        let natural: [CGFloat]
+        let least: [CGFloat]
+        let floor: CGFloat
+        let fitsPage: Bool
+
+        var width: CGFloat { width(of: natural) }
+
+        func width(of columns: [CGFloat]) -> CGFloat {
+            // A fitted sum can be a fraction of a floating-point unit above the available integer width.
+            (columns.reduce(0, +) + padding(columns) * 2 * CGFloat(columns.count) - 0.000001).rounded(.up) + 1
+        }
+
+        /// A cell's padding at either side: a squeezed table gives half of it to its words.
+        private func padding(_ columns: [CGFloat]) -> CGFloat {
+            columns == natural ? Builder.cellPaddingX : Builder.cellPaddingX / 2
+        }
+
+        func columns(at width: CGFloat) -> [CGFloat] {
+            guard fitsPage else { return natural }
+            let sides = Builder.cellPaddingX * 2 * CGFloat(natural.count)
+            let roomy = TableColumns.fitted(natural: natural, least: least, floor: floor, width: width - sides - 1)
+            guard roomy != natural else { return natural }
+            let tight = TableColumns.fitted(natural: natural, least: least, floor: floor, width: width - sides / 2 - 1)
+            return tight == natural ? roomy : tight
+        }
+
+        /// TextKit's blocks are reference types. Build a new table in this storage without changing the cached render.
+        func install(_ columns: [CGFloat], in text: NSMutableAttributedString, range: NSRange) {
+            let table = NSTextTable()
+            table.numberOfColumns = columns.count
+            table.layoutAlgorithm = .fixedLayoutAlgorithm
+            table.collapsesBorders = false
+            table.hidesEmptyCells = false
+            table.setContentWidth(width(of: columns), type: .absoluteValueType)
+            var cells: [ObjectIdentifier: NSTextTableBlock] = [:]
+            text.beginEditing()
+            defer { text.endEditing() }
+            text.enumerateAttribute(.paragraphStyle, in: range) { value, range, _ in
+                guard let style = value as? NSParagraphStyle,
+                      let copy = style.mutableCopy() as? NSMutableParagraphStyle else { return }
+                copy.textBlocks = style.textBlocks.map { block in
+                    guard let old = block as? NSTextTableBlock else { return block }
+                    let id = ObjectIdentifier(old)
+                    if let cell = cells[id] { return cell }
+                    let cell = NSTextTableBlock(table: table, startingRow: old.startingRow, rowSpan: old.rowSpan,
+                                                startingColumn: old.startingColumn, columnSpan: old.columnSpan)
+                    cell.setContentWidth(columns[old.startingColumn], type: .absoluteValueType)
+                    for edge in [NSRectEdge.minX, .maxX, .minY, .maxY] {
+                        for layer in [NSTextBlock.Layer.padding, .border] {
+                            cell.setWidth(old.width(for: layer, edge: edge), type: old.widthValueType(for: layer, edge: edge),
+                                          for: layer, edge: edge)
+                        }
+                        cell.setBorderColor(old.borderColor(for: edge), for: edge)
+                    }
+                    for edge in [NSRectEdge.minX, .maxX] {
+                        cell.setWidth(padding(columns), type: .absoluteValueType, for: .padding, edge: edge)
+                    }
+                    cells[id] = cell
+                    return cell
+                }
+                text.addAttribute(.paragraphStyle, value: copy, range: range)
+            }
+        }
     }
 
     /// A stretch of the text laid out on its own: running text at the column's width, or a block that scrolls.
@@ -225,7 +287,11 @@ enum MarkdownAttributed {
         let all = NSRange(location: 0, length: text.length)
         let code = codeBlocks.map { CodeBlock(range: NSIntersectionRange($0.range, all), code: $0.code,
                                               language: $0.language) }
-        let tables = tables.map { Table(range: NSIntersectionRange($0.range, all), width: $0.width) }
+        let tables = tables.map { table in
+            var table = table
+            table.range = NSIntersectionRange(table.range, all)
+            return table
+        }
         let segments = split(length: text.length, code: code, tables: tables)
         // Space before a paragraph applies at the top of a later container but not of the first: the gap is the block's.
         for segment in segments.dropFirst() where segment.kind == .prose && segment.range.length > 0 {
@@ -243,7 +309,7 @@ enum MarkdownAttributed {
     /// Gives each segment its own copy of a text block that earlier segments use too (a quote's bar). TextKit cannot
     /// carry one block from a container into the next: a quote whose paragraphs run on into a table, as in
     /// "> text\n>\n> | a | b |", made the typesetter retry the table's first cell forever and froze the Mac app on
-    /// opening that chat (2026-12-14). A table's cells are only ever in its own segment, so they are never copied.
+    /// opening that chat (2026-12-14). A table's cells are confined to its own segment; fitting replaces them separately.
     static func ownBlocksPerSegment(_ text: NSMutableAttributedString, _ segments: [Segment]) {
         var seen = Set<ObjectIdentifier>()
         for segment in segments where segment.range.length > 0 {
@@ -488,7 +554,8 @@ enum MarkdownAttributed {
                 let columns = table.table.numberOfColumns
                 let header = table.cells.map(\.row).min() ?? 0
                 let lastRow = table.cells.map(\.row).max() ?? 0
-                var widths = [CGFloat](repeating: 0, count: columns)
+                var widths = [CGFloat](repeating: comments ? 1 : 0, count: columns)
+                var least = [CGFloat](repeating: 1, count: columns)
                 var filled = [Bool](repeating: false, count: columns)
                 var numeric = [Bool](repeating: true, count: columns)
                 for cell in table.cells {
@@ -497,6 +564,13 @@ enum MarkdownAttributed {
                     let width = measured.boundingRect(with: NSSize(width: unwrapped, height: unwrapped),
                                                       options: [.usesLineFragmentOrigin]).width
                     widths[cell.column] = max(widths[cell.column], min(width.rounded(.up) + 1, widestCell))
+                    if comments {
+                        for word in TableColumns.words(in: measured.string) {
+                            let width = measured.attributedSubstring(from: word).boundingRect(
+                                with: NSSize(width: unwrapped, height: unwrapped), options: [.usesLineFragmentOrigin]).width
+                            least[cell.column] = max(least[cell.column], width.rounded(.up) + 1)
+                        }
+                    }
                     guard cell.row != header else { continue }
                     let text = (out.string as NSString).substring(with: cell.range)
                     guard !text.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
@@ -517,11 +591,12 @@ enum MarkdownAttributed {
                     copy.alignment = alignment
                     out.addAttribute(.paragraphStyle, value: copy, range: paragraph)
                 }
-                let padding = Self.cellPaddingX * 2 * CGFloat(columns)
-                let width = (widths.reduce(0, +) + padding).rounded(.up) + 1
-                table.table.setContentWidth(width, type: .absoluteValueType)
                 let range = NSRange(location: start, length: (table.end ?? out.length) - start)
-                return Table(range: range, width: width)
+                let result = Table(range: range, natural: widths, least: least,
+                                   floor: NSFont.preferredFont(forTextStyle: .subheadline).pointSize * scale * 2.5,
+                                   fitsPage: comments)
+                table.table.setContentWidth(result.width, type: .absoluteValueType)
+                return result
             }
         }
 
@@ -636,6 +711,7 @@ enum MarkdownAttributed {
                 case .tableCell(let column):
                     paragraph.paragraphSpacing = 0
                     paragraph.lineSpacing = 0
+                    if comments { paragraph.lineBreakMode = .byWordWrapping }
                     // The row and the table are further out: found below, applied after the loop.
                     cellColumn = column
                 case .tableHeaderRow:
@@ -747,13 +823,14 @@ extension MarkdownAttributed {
             var frame: CGRect
             /// The text's own size: the block scrolls when this is wider than `frame`.
             var content: CGSize
+            var columns: [CGFloat]? = nil
         }
         var placed: [Placed] = []
         var size: CGSize = .zero
     }
 
     /// Measures a rendered message, keeping what it measured: the same text is asked for again and again as SwiftUI
-    /// settles a width, and a block's size does not depend on the width at all.
+    /// settles a width. Code and chat tables also keep their sizes across widths.
     final class Measure {
         let rendered: Rendered
         private var prose: [Int: [CGFloat: CGSize]] = [:]
@@ -776,7 +853,10 @@ extension MarkdownAttributed {
                 let (a, b) = (rendered.segments[index], previous.rendered.segments[index])
                 guard a == b, new.substring(with: a.range) == old.substring(with: b.range) else { break }
                 prose[index] = previous.prose[index]
-                blocks[index] = previous.blocks[index]
+                if a.kind != .table || (rendered.tables.first { $0.range == a.range }?.fitsPage == false &&
+                                        previous.rendered.tables.first { $0.range == b.range }?.fitsPage == false) {
+                    blocks[index] = previous.blocks[index]
+                }
             }
         }
 
@@ -792,7 +872,7 @@ extension MarkdownAttributed {
         }
 
         func layout(width: CGFloat) -> Layout {
-            let width = width.rounded()
+            let width = rendered.tables.contains(where: \.fitsPage) ? width.rounded(.down) : width.rounded()
             if let known = layouts[width] { return known }
             var result = Layout()
             var y: CGFloat = 0
@@ -811,9 +891,18 @@ extension MarkdownAttributed {
                     placed = .init(frame: CGRect(x: 0, y: y, width: width, height: height), content: size)
                     widest = width
                 case .table:
-                    let size = blockSize(index, segment)
+                    let table = rendered.tables.first { $0.range == segment.range }
+                    let columns = table?.fitsPage == true ? table?.columns(at: width) : nil
+                    let size: CGSize
+                    if let table, let columns {
+                        size = CGSize(width: table.width(of: columns),
+                                      height: measure(segment, limit: .greatestFiniteMagnitude,
+                                                      table: table, columns: columns).height)
+                    } else {
+                        size = blockSize(index, segment)
+                    }
                     placed = .init(frame: CGRect(x: 0, y: y, width: min(size.width, width), height: size.height),
-                                   content: size)
+                                   content: size, columns: columns)
                     widest = max(widest, placed.frame.width)
                 }
                 placed.frame.size.height = placed.frame.height.rounded(.up)
@@ -850,9 +939,13 @@ extension MarkdownAttributed {
         }
 
         /// The text of `segment` alone, in a layout of its own: as wide as its longest line, as tall as it needs.
-        private func measure(_ segment: Segment, limit: CGFloat) -> CGSize {
+        private func measure(_ segment: Segment, limit: CGFloat, table: Table? = nil,
+                             columns: [CGFloat]? = nil) -> CGSize {
             let text = NSMutableAttributedString(attributedString: rendered.text.attributedSubstring(from: segment.range))
             trimTrailingNewline(text)
+            if let table, let columns, columns != table.natural {
+                table.install(columns, in: text, range: NSRange(location: 0, length: text.length))
+            }
             let storage = NSTextStorage(attributedString: text)
             let layout = NSLayoutManager()
             let container = MessageTextContainer()

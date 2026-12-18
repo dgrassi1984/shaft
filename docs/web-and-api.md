@@ -582,8 +582,9 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   An open editor or text selection pauses refreshes in either view. Switching documents offers **Save**,
   **Discard** or **Stay**. If you type during a save, the editor keeps the newer text, based on the revision
   just saved.
-  While editing, drag a table's column border to set its width (on iPhone and iPad, tap in the table first to show
-  the borders); double-click a border to return the table to its natural widths. The widths are saved as a comment
+  Tables without set widths fit the page automatically. While editing, drag a table's column border to set its width
+  (on iPhone and iPad, tap in the table first to show the borders); double-click a border to return the table to
+  automatic widths. Set widths are saved as a comment
   before the table, `<!-- columns: 30% 50% 20% -->` and a blank line, each a share of the text width. Other
   Markdown readers ignore the comment. The web view and the Word export use the widths too. A comment whose number of widths
   differs from the table's columns, or whose widths add up to more than 100%, does not apply and shows as text.

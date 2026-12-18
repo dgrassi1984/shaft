@@ -6,7 +6,7 @@
 //
 // Other renderers (GitHub, Obsidian, pandoc, Python-Markdown) drop the comment and show the table as before. A width is
 // a share of the text column; together they are at most 100%, and the table is as wide as their sum. A table without
-// the comment keeps its natural width, and a comment that does not fit its table (another number of columns, a share
+// the comment fits the page automatically, and a comment that does not fit its table (another number of columns, a share
 // of 0 or a sum above 100%) stays what it is: an HTML block shown in the document, so nothing is silently dropped.
 import { tableSchema } from '@milkdown/kit/preset/gfm';
 import { $prose, $remark } from '@milkdown/kit/utils';
@@ -175,6 +175,16 @@ export function rounded(widths, start) {
 
 const sumOf = widths => widths.reduce((a, b) => a + b, 0);
 
+// Give each column up to an equal share for its longest word, then share the rest by how much more text it has.
+export function fitted(natural, least, width, floor) {
+  const cap = Math.max(width / natural.length, floor);
+  const base = natural.map((size, i) => Math.min(size, least[i], cap));
+  const extra = natural.map((size, i) => size - base[i]);
+  const room = width - sumOf(base);
+  const total = sumOf(extra);
+  return base.map((size, i) => size + room * (total ? extra[i] / total : 1 / natural.length));
+}
+
 function roundTo(widths, total) {
   // Whole shares need at least one point per column. A table over 100 columns needs fractions.
   if (widths.length > 100) return widths;
@@ -321,7 +331,7 @@ class TableView {
     const widths = table.attrs.widths;
     const dispatch = tr => this.view.dispatch(tr);
     return [
-      [['Fit to page width', () => this.fit(widths)], ['Natural widths', () => this.save(null), !widths]],
+      [['Fit to page width', () => this.fit(widths)], ['Automatic widths', () => this.save(null), !widths]],
       [
         ['Insert row above', () => dispatch(insertRow(state, rect, top)), top === 0],
         ['Insert row below', () => dispatch(insertRow(state, rect, bottom))],
@@ -397,12 +407,54 @@ class TableView {
     const sum = fits ? widths.reduce((a, b) => a + b, 0) : 0;
     this.table.className = fits ? 'shaft-sized' : '';
     this.table.style.width = fits ? `${sum}%` : '';
+    this.table.style.minWidth = '';
+    this.measuredWidth = null;
     this.colgroup.replaceChildren(...(fits ? widths : []).map(width => {
       const col = document.createElement('col');
       col.style.width = `${(width / sum) * 100}%`;
       return col;
     }));
     this.place();
+  }
+
+  // Measure only when the node or available width changes. The observer also sees the fitted table's own resize.
+  fitAutomatic(cells) {
+    const width = this.column();
+    if (this.drag || this.node.attrs.widths || !cells.length || !width || width === this.measuredWidth) return;
+    this.measuredWidth = width;
+    const left = this.scroll.scrollLeft;
+    if (this.table.classList.contains('shaft-tight')) {
+      this.table.className = '';
+      this.table.style.minWidth = '';
+      this.colgroup.replaceChildren();
+    }
+    // Handles can extend past the table's border; only the table itself needs fitting. Smaller type comes first: it
+    // often keeps every word whole.
+    const wide = () => this.scroll.scrollWidth > width && this.table.offsetWidth > width;
+    if (wide()) this.table.className = 'shaft-tight';
+    if (wide()) {
+      // A pixel more than measured: a fixed layout rounds a column down, which broke a word's last letter off.
+      const measure = () => cells.map(cell => Math.ceil(cell.getBoundingClientRect().width) + 1);
+      const least = measure();
+      const css = getComputedStyle(cells[0]);
+      const floor = ['minWidth', 'paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth']
+        .reduce((sum, key) => sum + parseFloat(css[key]), 0);
+      this.table.style.width = 'max-content';
+      this.table.style.maxWidth = 'none';
+      const natural = measure();
+      this.table.style.width = '';
+      this.table.style.maxWidth = '';
+      // Keep shares relative to the table so printing can lay it out at another width.
+      const available = Math.max(width, floor * cells.length);
+      this.table.style.minWidth = `${floor * cells.length / parseFloat(getComputedStyle(this.table).fontSize)}em`;
+      this.table.className = 'shaft-tight shaft-fitted';
+      this.colgroup.replaceChildren(...fitted(natural, least, available, floor).map(size => {
+        const col = document.createElement('col');
+        col.style.width = `${size / available * 100}%`;
+        return col;
+      }));
+    }
+    this.scroll.scrollLeft = left;
   }
 
   // One handle on the right border of every column, over the whole height of the table, placed once the rows are
@@ -413,7 +465,7 @@ class TableView {
       this.handles.replaceChildren(...Array.from({ length: columns }, (_, index) => {
         const handle = document.createElement('div');
         handle.className = 'shaft-table-handle';
-        handle.title = 'Drag to resize the column, double-click for its natural width';
+        handle.title = 'Drag to resize the column, double-click for automatic widths';
         handle.addEventListener('pointerdown', event => this.start(event, index));
         handle.addEventListener('dblclick', event => this.reset(event));
         return handle;
@@ -422,6 +474,7 @@ class TableView {
     cancelAnimationFrame(this.frame);
     this.frame = requestAnimationFrame(() => {
       const cells = [...(this.table.rows?.[0]?.cells ?? [])];
+      this.fitAutomatic(cells);
       const left = this.scroll.getBoundingClientRect().left - this.scroll.scrollLeft;
       cells.forEach((cell, index) => {
         const handle = this.handles.children[index];
@@ -496,6 +549,7 @@ class TableView {
   update(node) {
     if (node.type !== this.node.type) return false;
     const before = this.node.attrs.widths;
+    if (node !== this.node) this.measuredWidth = null;
     this.node = node;
     if (this.drag && (node.firstChild?.childCount !== this.handles.childElementCount || !this.canResize())) this.drag.cancel();
     if (!this.menu.hidden && !this.menuState()) this.closeMenu(false);

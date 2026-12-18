@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Hands the window a view is in to `found` (for `MacPresence` and Find).
+/// Hands the window a view is in to `found` (for `MacPresence`).
 struct WindowReader: NSViewRepresentable {
     var found: (NSWindow?) -> Void
 
