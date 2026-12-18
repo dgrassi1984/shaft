@@ -1045,15 +1045,21 @@ class Handler(BaseHTTPRequestHandler):
         answered = threading.Event()
         errored = threading.Event()
 
-        # a warm voice turn holds the instance alone (its session's lock): it never runs beside another reply
-        ticket = self.reply_queue.join(model, title, None if warm else talk_id)
+        # A running cycle of this instance pauses for this reply, then resumes. Registered before the message is
+        # accepted: a restart of the services sees it, or the client is told to try again.
+        reply = Reply(model, "api")
+        try:
+            with core.admitting():
+                reply.__enter__()
+        except BaseException as e:
+            self.live.end(live)
+            if isinstance(e, core.Restarting):
+                return self._error(503, str(e), "server_error")
+            raise
+        ticket = self.reply_queue.join(model, title, talk_id)
 
         def work():
-            reply = Reply(model, "api")      # a running cycle of this instance pauses for this reply, then resumes
             try:
-                with core.admitting():
-                    reply.__enter__()
-
                 def queued(ev: dict) -> None:   # the reply ahead of this one, in this thread or another
                     waits.mark(ev["phase"].removeprefix("waiting: ").replace("answering in", "another thread"))
                     events.put(ev)
@@ -1063,9 +1069,9 @@ class Handler(BaseHTTPRequestHandler):
                 waits.mark(None)
                 b = busy_with(model)
                 # This talk's warm-up never joins the reply queue. Warm.reply waits for it on the session lock.
-                # Replies to other threads holding it together (run_lock shared) are joined, not waited for.
+                # Replies to other threads holding it together (run_lock shared), spoken or typed, are joined.
                 if b and not (warm and b.startswith(f"api-warm:{talk_id} ")) and not (
-                        not warm and b.startswith("api ") and runner.sharing(model)):
+                        b.startswith("api ") and runner.sharing(model)):
                     if not b.startswith(("talk", "api", MEASURING, *PAUSABLE)):
                         request_yield([model])          # anything else: ask it to wrap up
                     what = ("warming a voice session" if b.startswith("api-warm:") else
@@ -1075,7 +1081,7 @@ class Handler(BaseHTTPRequestHandler):
                             "finishing a run")
                     events.put({"type": "status", "phase": f"waiting: {model} is {what} ({b})"})
                     while b := busy_with(model):
-                        if not warm and b.startswith("api ") and runner.sharing(model):
+                        if b.startswith("api ") and runner.sharing(model):
                             break                       # replies of other threads took it meanwhile: join them
                         waits.mark(b)
                         if cancelled.is_set():          # the client left while waiting: never run it later
@@ -1102,8 +1108,6 @@ class Handler(BaseHTTPRequestHandler):
                     events.put({"type": "error", "message": f"{model} stopped without answering"
                                                            + (f" (exit {code})" if code is not None else "")
                                                            + (f": {err}" if err else "")})
-            except core.Restarting as e:
-                events.put({"type": "error", "message": str(e)})
             except Exception as e:   # surface, never hang the client
                 events.put({"type": "error", "message": f"{type(e).__name__}: {e}"})
             finally:
@@ -1117,13 +1121,18 @@ class Handler(BaseHTTPRequestHandler):
                 except (OSError, UnsafePath) as e:
                     log(f"api: {e}")
                 try:
-                    if reply.f is not None:
-                        reply.__exit__(None, None, None)
+                    reply.__exit__(None, None, None)
                 finally:
                     self.reply_queue.leave(model, ticket)
                     events.put({"type": "done"})
 
-        threading.Thread(target=work, daemon=True).start()
+        try:
+            threading.Thread(target=work, daemon=True).start()
+        except BaseException:                    # no thread to let go of them
+            reply.__exit__(None, None, None)
+            self.reply_queue.leave(model, ticket)
+            self.live.end(live)
+            raise
         cid = f"chatcmpl-{uuid.uuid4().hex[:20]}"
         # Only the reply's last step is its answer. Text the model writes before calling a tool ("let me check my
         # notes…") is narration: it goes to reasoning_content with the tool activity, never into the reply — it

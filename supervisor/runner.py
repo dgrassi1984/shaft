@@ -53,7 +53,7 @@ _run_lock_guard = threading.RLock()
 _run_locks: dict[str, str] = {}   # locks held by this process, including its broker threads
 # The API's replies to different threads of one instance run at once (2026-12-14: a question waited 37 minutes in a
 # day for answers in other threads). They share one hold of the run lock, taken by the first and given up by the last
-# (run_lock, shared=True); an autonomous run, a terminal talk or a voice turn still holds it alone. By instance:
+# (run_lock, shared=True); voice and Co-work turns too (2026-12-18); an autonomous run or a terminal talk still holds it alone. By instance:
 # {"f": the locked file (None while the first reply is still taking it), "n": replies holding it}.
 _shared: dict[str, dict] = {}
 _shared_changed = threading.Condition(_run_lock_guard)
@@ -86,6 +86,25 @@ def _settled_reply(name: str, held) -> None:
             _unsettled[name] = left
         else:
             _unsettled.pop(name, None)
+
+
+def _settle_shared(name: str, held, settle, writes: list[dict]) -> bool:
+    """Settle one of the API's replies that may run beside others; under settling(name). `settle`: _settle with what
+    the reply did. While another still runs, the code and config lines are left for the last one to check."""
+    defer, carried = _unsettled.get(name, 0) > 1, []
+    if defer:
+        _deferred_config.setdefault(name, []).extend(writes)
+        writes = []
+    else:
+        carried = _deferred_config.pop(name, [])
+        writes = carried + writes
+    _settled_reply(name, held)
+    try:
+        return settle(writes, defer_code=defer)
+    except BaseException:
+        if carried:      # not gated: kept for the next reply's settle rather than lost
+            _deferred_config.setdefault(name, [])[:0] = carried
+        raise
 
 
 def settling(name: str) -> threading.Lock:
@@ -1593,23 +1612,9 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
         journal_note(root, f"Supervisor: {kind} failed", f"My {kind} run ended with an error (exit {code}), so it "
                      f"did not complete. What it printed last:\n\n```\n{why}\n```")
     with settling(name), core.timed_phases(f"{name}: settling its {kind}"):
-        writes, defer, carried = list(broker.config_writes[run["cseen"]:]), False, []
-        if shared:
-            defer = _unsettled.get(name, 0) > 1     # another reply still runs: the code is the last one's to check
-            if defer:
-                _deferred_config.setdefault(name, []).extend(writes)
-                writes = []
-            else:
-                carried = _deferred_config.pop(name, [])
-                writes = carried + writes
-            _settled_reply(name, held)
-        try:
-            settled = _settle(name, root, kind, run["before"], broker.handoffs[run["seen"]:], writes,
-                              defer_code=defer)
-        except BaseException:
-            if carried:      # not gated: kept for the next reply's settle rather than lost
-                _deferred_config.setdefault(name, [])[:0] = carried
-            raise
+        settle = partial(_settle, name, root, kind, run["before"], broker.handoffs[run["seen"]:])
+        writes = list(broker.config_writes[run["cseen"]:])
+        settled = _settle_shared(name, held, settle, writes) if shared else settle(writes)
     if deck_before is not None:
         web_chat._artifacts_made(name, deck_before)
     if kind == "live":
@@ -2332,10 +2337,13 @@ def _commit_outside_drive(name: str, root: Path) -> None:
 
 class Turn:
     """The instance, held for one reply of an open conversation: `with turn():` takes the run lock
-    (waiting for another run if needed), and on leaving checks and commits what the reply changed."""
+    (waiting for another run if needed), and on leaving checks and commits what the reply changed. `shared` (the API's
+    warm sessions): it may run beside the API's replies to other threads, with the rules of a typed one (run_lock,
+    _run): a Co-work turn queued behind another thread waited 155 of its 189 s (2026-12-18)."""
 
-    def __init__(self, name: str, root: Path, kind: str):
-        self.name, self.root, self.kind = name, root, kind
+    def __init__(self, name: str, root: Path, kind: str, shared: bool = False):
+        self.name, self.root, self.kind, self.shared = name, root, kind, shared
+        self.unsettled = False                   # a shared turn begun and not settled yet (_unsettled)
         self.broker: Broker | None = None
         self.held: ExitStack | None = None
 
@@ -2343,10 +2351,12 @@ class Turn:
         if self.held:
             return
         stack = ExitStack()
+        lock = partial(run_lock, self.name, kind=self.kind, shared=self.shared,
+                       join_if=lambda: _code_clean(self.name, self.root))
         stack.enter_context(Reply(self.name, self.kind))   # a running cycle pauses for it, and resumes after it
         try:
             try:
-                stack.enter_context(run_lock(self.name, wait=False, kind=self.kind))
+                stack.enter_context(lock(wait=False))
             except Busy:
                 holder = busy_with(self.name) or "another run"
                 if not holder.startswith(("talk", "api", MEASURING, *PAUSABLE)):
@@ -2354,7 +2364,7 @@ class Turn:
                                                  # a measurement lends the instance
                 if on_wait:
                     on_wait(holder)
-                stack.enter_context(run_lock(self.name, wait=True, kind=self.kind))
+                stack.enter_context(lock(wait=True))
         except BaseException:
             stack.close()                        # interrupted while waiting: no reply wants the instance any more
             raise
@@ -2368,8 +2378,13 @@ class Turn:
 
     def _begin_held(self, stack: ExitStack) -> None:
         try:
-            approved = _reconcile(self.name, self.root)
-            self.before = _snapshot(self.root, approved)
+            with settling(self.name) if self.shared else nullcontext():   # as _run: never beside another's settle
+                others = self.shared and _unsettled.get(self.name, 0) > 0
+                approved = _reconcile(self.name, self.root, **({"settle": False} if others else {}))
+                self.before = _snapshot(self.root, approved)
+                if self.shared:
+                    _unsettled[self.name] = _unsettled.get(self.name, 0) + 1
+                    self.unsettled = True
         except RunRefused as e:
             stack.close()
             _refused(self.name, e)
@@ -2392,12 +2407,25 @@ class Turn:
         try:
             handoffs = self.broker.handoffs[self.handoffs_seen:] if self.broker else []
             configured = self.broker.config_writes[self.config_seen:] if self.broker else []
-            _settle(self.name, self.root, self.kind, self.before, handoffs, configured)
+            if self.shared:
+                with settling(self.name):
+                    _settle_shared(self.name, self, partial(_settle, self.name, self.root, self.kind, self.before,
+                                                            handoffs), configured)
+            else:
+                _settle(self.name, self.root, self.kind, self.before, handoffs, configured)
         finally:
-            self.held.close()
-            self.held = None
+            self.release()
             if old is not None:
                 signal.signal(signal.SIGINT, old)
+
+    def release(self) -> None:
+        """Let go of the instance, settled or not."""
+        if self.unsettled:                       # ended before its settle: the others no longer wait for it
+            with settling(self.name):
+                _settled_reply(self.name, self)
+        if self.held:
+            self.held.close()
+            self.held = None
 
     @contextmanager
     def __call__(self, on_wait=None):
@@ -2498,7 +2526,7 @@ class Warm:
         self.name, self.kind, self.agent_args, self.talk_id = name, kind, list(agent_args), talk_id
         self.model = model                    # the operator's pick for this chat (chatmodel); None: config.env's
         self.root = instance_root(name)
-        self.turn = Turn(name, self.root, kind)
+        self.turn = Turn(name, self.root, kind, shared=True)
         self.lock = threading.Lock()          # one reply at a time; ending waits for none
         self._sig = threading.Lock()          # a Stop reaches only the reply it was meant for
         self.proc = self.broker = self.env = self.presence = None
@@ -2587,9 +2615,8 @@ class Warm:
                 finally:
                     _note_fallback(self.model, self.broker)
             except RunRefused as e:                 # at launch: nothing ran, nothing to check (as _conversation)
-                if self.proc is None and self.turn.held:
-                    self.turn.held.close()
-                    self.turn.held = None
+                if self.proc is None:
+                    self.turn.release()
                 return _refused(self.name, e)
             finally:
                 with self._sig:
@@ -2624,8 +2651,10 @@ class Warm:
         config = safe_read_bytes(self.root, "config.env", b"")
         if self.model:
             self.model.pop("fallback", None)        # the last broker's: this one tries the plan again
-        broker, cmd, env = _launch(self.name, self.root, self.kind, self.agent_args, None, code,
-                                   **({"model": self.model} if self.model else {}))
+        with settling(self.name):       # one launch at a time, with a sandbox profile of its own (as _run)
+            _distinct_second(self.name)
+            broker, cmd, env = _launch(self.name, self.root, self.kind, self.agent_args, None, code, shared=True,
+                                       **({"model": self.model} if self.model else {}))
         broker.talk_id = self.talk_id   # record_order: an order heard in this conversation names it as its source
         try:
             proc = _popen(cmd, self.root, env)

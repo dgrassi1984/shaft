@@ -126,7 +126,7 @@ class WarmFixture:
         self.settled = mock.Mock(return_value=True)
         self.logged: list[str] = []
 
-        def launch(name, root, kind, agent_args, budget, approved=None):
+        def launch(name, root, kind, agent_args, budget, approved=None, shared=False):
             broker = mock.Mock(handoffs=[], config_writes=[], counts={}, calls=0)
             self.launched.append({"broker": broker, "args": list(agent_args), "code": approved})
             return broker, [sys.executable, "-c", AGENT], {"PATH": "/usr/bin:/bin"}
@@ -134,7 +134,7 @@ class WarmFixture:
         for target, attr, value in ((runner, "SUP_DIR", self.sup), (runner, "API_TALKS", self.sup / "api_talks.json"),
                                     (runner, "instance_root", lambda n: self.tmp / "instances" / n),
                                     (runner, "_launch", launch),
-                                    (runner, "_reconcile", lambda name, root: dict(self.code)),
+                                    (runner, "_reconcile", lambda name, root, settle=True: dict(self.code)),
                                     (runner, "_snapshot", lambda root, code=None: {"code": code}),
                                     (runner, "_settle", self.settled),
                                     (runner, "log", self.logged.append),
@@ -209,6 +209,32 @@ class WarmRunTest(WarmFixture, unittest.TestCase):
         self.ask(s, "after the cycle", look)
         self.assertTrue(during[0][0].startswith("api"))
         self.assertFalse(runner.is_busy(self.name))
+
+    def test_a_turn_runs_beside_a_reply_to_another_thread(self):
+        """2026-12-18: a Co-work turn waited 155 of its 189 s for replies to two other threads, as it held the
+        instance alone. It shares it now, and the code is left for the last of them to settle."""
+        other = runner._Held(self.name, "api", shared=True)
+        with mock.patch.object(runner, "_code_clean", return_value=True):
+            other.acquire(wait=False)
+            with runner.settling(self.name):
+                runner._unsettled[self.name], other.unsettled = 1, True
+            warm = runner.Warm(self.name, "api", ["answer", "--loop"], "api-talk1")
+            self.addCleanup(warm.close, "test over")
+            done = []
+            t = threading.Thread(target=lambda: done.append(warm.reply(
+                {"messages": [{"role": "user", "content": "hi"}]}, lambda ev: None)), daemon=True)
+            t.start()
+            t.join(10)
+            self.assertEqual(done, [None])                           # answered while the other still runs
+            self.assertTrue(self.settled.call_args.kwargs["defer_code"])
+            self.assertTrue(runner.is_busy(self.name))               # the other still holds the instance
+            with runner.settling(self.name):
+                runner._settled_reply(self.name, other)
+            other.release()
+            self.assertFalse(runner.is_busy(self.name))
+            self.assertIsNone(warm.reply({"messages": [{"role": "user", "content": "again"}]}, lambda ev: None))
+            self.assertFalse(self.settled.call_args.kwargs["defer_code"])   # alone: it checks the code itself
+        self.assertNotIn(self.name, runner._unsettled)
 
     def test_a_code_change_in_the_pause_starts_a_new_process_for_the_next_reply(self):
         """Bug guarded: a reply answered by a process started before a cycle kept a code change (or `shaft update`

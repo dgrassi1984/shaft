@@ -64,7 +64,7 @@ class ReplyAdmissionTest(unittest.TestCase):
                     self.assertEqual((sup / "api_talks.json").read_text(), before)
                 self.assertEqual(talks.talk_id("alpha", first, "thread"), talk_id)
 
-    def test_worker_refused_at_registration_cleans_up(self):
+    def test_reply_refused_at_registration_cleans_up(self):
         import tempfile
         from supervisor import runner
         with tempfile.TemporaryDirectory() as tmp:
@@ -80,23 +80,20 @@ class ReplyAdmissionTest(unittest.TestCase):
                 handler.headers = {}
                 handler._request = api.Handler._request
                 handler.wfile = io.BytesIO()
-                real_join = handler.reply_queue.join
+                real_begin = handler.live.begin
 
-                def join(*args):
-                    ticket = real_join(*args)
-                    stack.enter_context(core.restart_barrier())   # admitted message, but worker not yet registered
-                    return ticket
+                def begin(*args):
+                    entry = real_begin(*args)
+                    stack.enter_context(core.restart_barrier())   # admitted message, but reply not yet registered
+                    return entry
 
                 reply = runner.Reply("alpha", "api")
-                with contextlib.ExitStack() as stack, mock.patch.object(handler.reply_queue, "join", side_effect=join), \
+                with contextlib.ExitStack() as stack, mock.patch.object(handler.live, "begin", side_effect=begin), \
                         mock.patch.object(api, "Reply", return_value=reply):
                     api.Handler._chat(handler, "alpha", [{"role": "user", "content": "hi"}], True, "test")
-                raw = handler.wfile.getvalue().decode()
-                chunks = [json.loads(line[6:]) for line in raw.splitlines() if line.startswith("data: {")]
-                errors = [c["reply_error"]["message"] for c in chunks if "reply_error" in c]
-                self.assertEqual(errors, [core.RESTARTING_SAID])
+                handler._error.assert_called_once_with(503, core.RESTARTING_SAID, "server_error")
+                self.assertEqual(handler.wfile.getvalue(), b"")     # refused before anything was accepted
                 self.assertIsNone(reply.f)
-                self.assertTrue(raw.rstrip().endswith("data: [DONE]"))
                 run.assert_not_called()
                 self.assertEqual(runner.replying("alpha"), [])
                 self.assertEqual(handler.reply_queue.queues, {})
