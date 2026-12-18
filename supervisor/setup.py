@@ -136,7 +136,8 @@ def _granted(a: dict) -> list[str]:
                      "them with print_file when they ask you to")
     if (a.get("remarkable") or {}).get("on") and a["remarkable"].get("paired"):
         lines.append("their reMarkable tablet: send it a PDF with remarkable_send instead of printing when they ask, "
-                     "and read back what they wrote on it with remarkable_read")
+                     "read back what they wrote on it with remarkable_read, and keep it tidy (folders, newer versions in "
+                     "place of older ones) with remarkable_move and remarkable_trash")
     if a["shortcuts"]:
         lines.append("their Shortcuts " + ", ".join(g["name"] for g in a["shortcuts"]) + ", which you may run on their "
                      "Mac with shortcut_run, as them")

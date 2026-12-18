@@ -15,9 +15,11 @@ Connect a document not opened for 50 days stops syncing, which a printout never 
   status()                       {installed, paired, problem, connect_url}
   setup()                        install or update the client and the environment; lines of what was done
   pair(code) / unpair()          make or forget the pairing
-  send(data, suffix, title)      upload a PDF or EPUB into the tablet's home ("My files") through the cloud's own
+  send(data, suffix, title, …)   upload a PDF or EPUB into the tablet's home ("My files") through the cloud's own
                                  upload endpoint; {id, name}
   documents(limit)               the documents in the cloud, newest first
+  move(ids, folder, name)        move documents and folders, or rename one (remarkable_sync.py)
+  trash(ids)                     move them to the tablet's trash, where the operator can restore them
   read(document, out_dir)        download one and write notes, page pictures and annotated.pdf; the worker's answer
 """
 from __future__ import annotations
@@ -33,9 +35,11 @@ import subprocess
 import tempfile
 import time
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 
-from . import core
+from . import core, remarkable_sync
+from .remarkable_sync import TRASH
 
 RMAPI_VERSION = "v0.0.35"
 RMAPI_ASSETS = {   # the release's own digests (GitHub), checked again on every install
@@ -46,6 +50,7 @@ RMAPI_URL = "https://github.com/ddvk/rmapi/releases/download/{version}/{asset}"
 PACKAGES = ("rmscene==0.8.0", "pymupdf==2.2")
 CONNECT_URL = "https://my.remarkable.com/device/desktop/connect"
 CODE_RE = re.compile(r"^[a-z]{8}$")
+ID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 SUFFIXES = frozenset({".pdf", ".epub"})
 MAX_BYTES = 100_000_000          # the cloud's own web upload cap
 NAME_CHARS = 120
@@ -59,6 +64,10 @@ NOT_SET_UP = "the reMarkable is not set up on the SHAFT server: pair it in the S
 
 class RemarkableError(RuntimeError):
     """The cloud or the client said no, or nothing is set up: the message says why, in words."""
+
+
+class Unreached(RemarkableError):
+    """The cloud gave no answer: whether the request was carried out is not known."""
 
 
 def home() -> Path:
@@ -248,22 +257,42 @@ def _nodes(path: str = "/") -> list[dict]:
     return [r for r in rows if isinstance(r, dict)]
 
 
-def documents(limit: int = 50) -> list[dict]:
-    """[{id, name, modified, page, folder}] of the cloud's documents, newest first (trash left out)."""
-    nodes = _nodes("/")
-    by_id = {n.get("id"): n for n in nodes}
-    rows = []
+def _parents(node: dict, by_id: dict[str, dict]) -> list[dict]:
+    """The folders that hold a node, outermost first."""
+    out, seen, parent = [], set(), node.get("parent") or ""
+    while parent and parent in by_id and parent not in seen:
+        seen.add(parent)
+        out.insert(0, by_id[parent])
+        parent = by_id[parent].get("parent") or ""
+    return out
+
+
+def tree(nodes: list[dict]) -> list[dict]:
+    """[{id, name, kind, modified, page, parent, folder}] of the documents and folders outside the trash, newest
+    first. kind is "document" or "folder"; folder is the path of what holds it ("" for the home)."""
+    by_id = {n.get("id") or "": n for n in nodes}
+    out = []
     for n in nodes:
-        if n.get("type") != "DocumentType" or n.get("parent") == "trash":
+        kind = {"DocumentType": "document", "CollectionType": "folder"}.get(n.get("type") or "")
+        held = _parents(n, by_id)
+        if not kind or n.get("id") in (None, "", TRASH) or TRASH in (n.get("parent"), *(h["id"] for h in held),
+                                                                     *(h.get("parent") for h in held)):
             continue
-        folder, parent, hops = [], n.get("parent") or "", 0
-        while parent and parent in by_id and hops < 20:
-            folder.insert(0, by_id[parent].get("name") or "?")
-            parent, hops = by_id[parent].get("parent") or "", hops + 1
-        rows.append({"id": n.get("id") or "", "name": n.get("name") or "", "modified": n.get("modifiedClient") or "",
-                     "page": n.get("currentPage"), "folder": "/".join(folder)})
-    rows.sort(key=lambda r: r["modified"], reverse=True)
-    return rows[:limit]
+        out.append({"id": n["id"], "name": n.get("name") or "", "kind": kind, "modified": n.get("modifiedClient") or "",
+                     "page": n.get("currentPage"), "parent": n.get("parent") or "",
+                     "folder": "/".join(h.get("name") or "?" for h in held)})
+    out.sort(key=lambda r: r["modified"], reverse=True)
+    return out
+
+
+def rows() -> list[dict]:
+    """tree() of the cloud now."""
+    return tree(_nodes("/"))
+
+
+def documents(limit: int = 50) -> list[dict]:
+    """rows()'s documents, newest first."""
+    return [r for r in rows() if r["kind"] == "document"][:limit]
 
 
 def clean_name(title: str) -> str:
@@ -290,33 +319,39 @@ def check_file(data: bytes, suffix: str) -> str:
 
 
 AUTH_HOST = "https://webapp-prod.cloud.remarkable.engineering"
-UPLOAD_URL = "https://internal.cloud.remarkable.com/doc/v2/files"
+CLOUD_HOST = "https://internal.cloud.remarkable.com"
+UPLOAD_URL = f"{CLOUD_HOST}/doc/v2/files"
 MIME = {".pdf": "application/pdf", ".epub": "application/epub+zip"}
 LISTED_WAITS_S = (0, 2, 4)
+MAYBE = "{!r} may have arrived all the same: look at the documents before sending it again"
+MAX_DEPTH = 5
+COMMIT_TRIES = 4
+TOKEN_SPARE_S = 300
 
 
-def _curl(url: str, headers: dict[str, str], body: Path | None = None, timeout: int = CALL_TIMEOUT_S) -> tuple[int, str]:
-    """(HTTP status, body) of one POST with curl (the system's certificates). The headers, which carry a token, go in
-    a 0600 file beside the pairing, never on a command line."""
+def _curl(url: str, headers: dict[str, str], body: Path | None = None, timeout: int = CALL_TIMEOUT_S,
+          method: str = "POST") -> tuple[int, bytes]:
+    """(HTTP status, body) of one request with curl (the system's certificates). The headers, which carry a token, go
+    in a 0600 file beside the pairing, never on a command line."""
     with tempfile.TemporaryDirectory(dir=home(), prefix=".curl-") as tmp:
-        hdr = Path(tmp) / "headers"
+        hdr, out = Path(tmp) / "headers", Path(tmp) / "answer"
         fd = os.open(hdr, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write("".join(f"{k}: {v}\n" for k, v in headers.items()))
+        sent = ["--data-binary", f"@{body}"] if body else [] if method == "GET" else ["-H", "Content-Length: 0"]
         # -q first: never the account's .curlrc, which could trace the headers
-        args = ["/usr/bin/curl", "-q", "-sS", "--max-time", str(timeout), "-X", "POST", "-H", f"@{hdr}",
-                *(["--data-binary", f"@{body}"] if body else ["-H", "Content-Length: 0"]), url,
-                "-w", "\n%{http_code}"]
+        args = ["/usr/bin/curl", "-q", "-sS", "--max-time", str(timeout), "-X", method, "-H", f"@{hdr}", *sent,
+                "-o", str(out), "-w", "%{http_code}", url]
         try:
             proc = subprocess.run(args, capture_output=True, text=True, timeout=timeout + 10,
                                   env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
         except subprocess.TimeoutExpired:
-            raise RemarkableError(f"the reMarkable cloud did not answer within {timeout} s") from None
-    text, _, code = proc.stdout.rpartition("\n")
-    if proc.returncode != 0 or not code.isdigit():
-        raise RemarkableError(f"could not reach the reMarkable cloud (curl exit {proc.returncode}: "
-                              f"{_plain(proc.stderr)})")
-    return int(code), text
+            raise Unreached(f"the reMarkable cloud did not answer within {timeout} s") from None
+        code = proc.stdout.strip()
+        if proc.returncode != 0 or not code.isdigit():
+            raise Unreached(f"could not reach the reMarkable cloud (curl exit {proc.returncode}: "
+                            f"{_plain(proc.stderr)})")
+        return int(code), out.read_bytes() if out.exists() else b""   # no file: an answer without a body
 
 
 def _plain(text: str | None) -> str:
@@ -325,59 +360,321 @@ def _plain(text: str | None) -> str:
     return re.sub(r"[A-Za-z0-9._~+/=-]{32,}", "…", " ".join((text or "").split()))[:160]
 
 
+def _expires(token: str) -> float:
+    """When a user token (a JWT) stops working, in epoch seconds; 0 when it does not say."""
+    try:
+        body = token.split(".")[1]
+        return float(json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))["exp"])
+    except (IndexError, KeyError, ValueError, TypeError):
+        return 0.0
+
+
+_minted: dict[str, str] = {}   # the device token and the last user token made from it
+_refused: set[str] = set()     # user tokens the cloud no longer takes, though not run out
+
+
 def _user_token() -> str:
-    """A fresh user token from the pairing's device token (the cloud's short-lived bearer)."""
+    """The cloud's short-lived bearer: the one the client keeps in the pairing, or the last one made here, while it
+    has minutes left; else a fresh one from the device token. The cloud refuses a new one per call (HTTP 429)."""
     try:
         conf = config().read_text()
     except OSError:
         raise RemarkableError(NOT_SET_UP) from None
-    device = re.search(r"(?im)^devicetoken:[ \t]*(\S+)", conf)
+    device, kept = (re.search(rf"(?im)^{key}:[ \t]*(\S+)", conf) for key in ("devicetoken", "usertoken"))
     if not device:
         raise RemarkableError(NOT_SET_UP)
-    code, body = _curl(f"{AUTH_HOST}/token/json/2/user/new", {"Authorization": f"Bearer {device.group(1)}"})
+    for token in (kept.group(1) if kept else "", _minted.get(device.group(1), "")):
+        if token not in _refused and _expires(token) > time.time() + TOKEN_SPARE_S:
+            return token
+    try:
+        code, body = _curl(f"{AUTH_HOST}/token/json/2/user/new", {"Authorization": f"Bearer {device.group(1)}"})
+    except Unreached as e:   # nothing was asked of the account yet: a plain failure, not an unknown outcome
+        raise RemarkableError(str(e)) from None
     if code in (401, 403):
         raise RemarkableError("the reMarkable pairing is no longer accepted: pair again in the SHAFT app "
                               "(Settings → reMarkable)")
-    if code != 200 or not body.strip():
+    if code == 429:
+        raise RemarkableError("the reMarkable cloud asks to slow down (HTTP 429): try again in a minute")
+    token = body.decode("ascii", "replace").strip()
+    if code != 200 or not token:
         raise RemarkableError(f"the reMarkable cloud refused a user token (HTTP {code})")
-    return body.strip()
+    _minted.clear()
+    _minted[device.group(1)] = token
+    return token
 
 
-def _upload(data: bytes, suffix: str, name: str) -> str:
-    """Upload through the cloud's own simple endpoint, the one reMarkable's web app and browser extension use: the
-    cloud makes the document itself (content, page data), in the format the current tablets and apps open. (The
-    client's own `put` writes an older document format the current apps fail to load.) Returns the new id."""
+def _authed(url: str, headers: dict[str, str], body: Path | None = None, method: str = "POST") -> tuple[int, bytes]:
+    """_curl with the user token; once more with a fresh one when the cloud refuses it (HTTP 401: nothing was done)."""
+    for last in (False, True):
+        token = _user_token()
+        code, raw = _curl(url, {"Authorization": f"Bearer {token}", **headers}, body, method=method)
+        if code == 401:
+            _refused.add(token)
+        if code != 401 or last:
+            return code, raw
+    raise AssertionError("unreachable")
+
+
+def _request(method: str, path: str, headers: dict, body: bytes | None) -> tuple[int, bytes]:
+    """remarkable_sync's way to the operator's account."""
+    with tempfile.TemporaryDirectory(dir=home(), prefix=".sync-") as tmp:
+        sent = None
+        if body is not None:
+            sent = Path(tmp) / "body"
+            sent.write_bytes(body)
+        try:
+            return _authed(CLOUD_HOST + path, headers, sent, method)
+        except Unreached as e:
+            raise remarkable_sync.Unreached(str(e)) from None
+
+
+def _commit(plan: Callable[[list[dict]], tuple[dict[str, dict], object]], made: _Made) -> object:
+    """Plan on the account as it is and make the change in one commit (remarkable_sync.change), planning again when
+    the tablet or anyone else changed something meanwhile. `plan` gets tree() rows without what this change uploaded
+    and returns (changes, what to return); a folder it still needs is made first (_Made.Needed) and the plan starts
+    over with it there. RemarkableError: nothing was changed, unless it says otherwise."""
+    stale = 0
+    try:
+        while stale < COMMIT_TRIES:
+            base = remarkable_sync.snapshot(_request, made.ids())
+            for wait in LISTED_WAITS_S:   # the client's listing can lag the tree: not the same as deleted
+                now = rows()
+                if made.ids() <= {r["id"] for r in now}:
+                    break
+                time.sleep(wait)
+            made.check(now)
+            try:
+                changes, result = plan([r for r in now if r["id"] not in made.ids()])
+            except _Made.Needed as needed:
+                made.folder(*needed.args)
+                continue
+            try:
+                remarkable_sync.change(_request, changes | made.unused(changes, now), base)
+                return result
+            except remarkable_sync.Stale:
+                stale += 1
+    except (remarkable_sync.SyncError, RemarkableError) as e:
+        raise RemarkableError(f"{e}{made.left()}") from None
+    raise RemarkableError("the reMarkable kept changing meanwhile, so the change was not made"
+                          + made.left())
+
+
+class _Made:
+    """What one change uploaded before its commit: at most a document, and the folders its path lacks. The cloud puts
+    them in the home; the commit puts them in place, only while they are still there untouched."""
+
+    class Needed(Exception):
+        """A folder to make before the plan can be: (its place from the end of the path, its name)."""
+
+    def __init__(self, document: str = ""):
+        self.document, self.folders = document, {}
+
+    def ids(self) -> set[str]:
+        return {i for i in (self.document, *self.folders.values()) if i}
+
+    def check(self, now: list[dict]) -> None:
+        home = {r["id"] for r in now if not r["parent"]}
+        if self.ids() - home:
+            raise RemarkableError("what was just uploaded was already moved or deleted on the tablet: nothing else was "
+                                  "changed")
+
+    def folder(self, place_: tuple[int, str]) -> None:
+        self.folders[place_] = _upload(b"", "folder", place_[1])
+
+    def fill(self, to: dict, changes: dict[str, dict]) -> str:
+        """The id of the folder place() leads to, with what nests its new parts added to `changes`."""
+        parent = to["parent"]
+        for n, name in enumerate(to["missing"]):
+            place_ = (len(to["missing"]) - n, name)
+            if place_ not in self.folders:
+                raise self.Needed(place_)
+            made = self.folders[place_]
+            changes[made] = {"parent": parent}
+            parent = made
+        return parent
+
+    def unused(self, changes: dict[str, dict], now: list[dict]) -> dict[str, dict]:
+        """The folders the last plan no longer needs (the tablet made them meanwhile): to the trash, except one
+        something was put in, now or by this change."""
+        held = {r["parent"] for r in now} | {c.get("parent") for c in changes.values()}
+        return {i: {"parent": TRASH} for i in self.folders.values() if i not in changes and i not in held}
+
+    def left(self) -> str:
+        if not self.folders:
+            return ""
+        return ". Folders already made, empty: " + ", ".join(f"{name!r} ({i})" for (_, name), i in self.folders.items())
+
+
+def _upload(data: bytes, mime: str, name: str) -> str:
+    """Upload into the home through the cloud's own simple endpoint, the one reMarkable's web app and browser
+    extension use: the cloud makes the document itself (content, page data), in the format the current tablets and
+    apps open, or with mime "folder" and no data an empty folder. (The client's own `put` writes an older document
+    format the current apps fail to load.) Returns the new id."""
     meta = base64.b64encode(json.dumps({"file_name": name}).encode("utf-8")).decode("ascii")
     with tempfile.TemporaryDirectory(dir=home(), prefix=".upload-") as tmp:
-        body = Path(tmp) / f"document{suffix}"
+        body = Path(tmp) / "document"
         body.write_bytes(data)
-        code, text = _curl(UPLOAD_URL, {"Authorization": f"Bearer {_user_token()}", "rm-meta": meta,
-                                        "rm-source": "RoR-Browser", "Content-Type": MIME[suffix]}, body)
+        try:
+            code, raw = _authed(UPLOAD_URL, {"rm-meta": meta, "rm-source": "RoR-Browser", "Content-Type": mime},
+                                body if data else None)
+        except Unreached as e:
+            raise Unreached(f"{e}. {MAYBE.format(name)}") from None
+    text = raw.decode("utf-8", "replace")
     try:
         answer = json.loads(text)
     except json.JSONDecodeError:
         answer = None
     if code not in (200, 201) or not isinstance(answer, dict) or not answer.get("docID"):
-        raise RemarkableError(f"the reMarkable cloud refused the upload (HTTP {code}): {_plain(text)}")
+        said = f"(HTTP {code}): {_plain(text)}"
+        if code < 300 or code >= 500:   # taken without saying where, or an error on the way back
+            raise Unreached(f"the reMarkable cloud did not confirm the upload {said}. {MAYBE.format(name)}")
+        raise RemarkableError(f"the reMarkable cloud refused the upload {said}")
     return str(answer["docID"])
 
 
-def send(data: bytes, suffix: str, title: str) -> dict:
-    """Upload one PDF or EPUB into the home ("My files"). A name already there gets " (2)", " (3)"…: nothing on the
-    tablet is ever replaced. Returns {id, name}."""
-    suffix = check_file(data, suffix)
-    name = clean_name(title)
-    taken = {n.get("name") for n in _nodes("/") if (n.get("parent") or "") == ""}
-    base, k = name, 2
+# -- organising ---------------------------------------------------------------------------------------------------------
+def place(rows: list[dict], folder: str) -> dict:
+    """Where a folder path ("Work/Contracts", "" for the home) or a folder's id leads in tree() rows: {parent: the id
+    of the deepest folder that exists, missing: [names still to make below it], path}."""
+    wanted = (folder or "").strip()
+    folders = [r for r in rows if r["kind"] == "folder"]
+    if hit := next((f for f in folders if f["id"] == wanted), None):
+        return {"parent": hit["id"], "missing": [], "path": "/".join(filter(None, (hit["folder"], hit["name"])))}
+    if ID_RE.fullmatch(wanted):   # an id of nothing there now: never a folder of that name
+        raise RemarkableError(f"no folder with id {wanted} on the reMarkable (outside its trash)")
+    names = [clean_name(part) for part in wanted.split("/") if part.strip()]
+    if len(names) > MAX_DEPTH:
+        raise RemarkableError(f"folders go at most {MAX_DEPTH} deep")
+    parent, missing, path = "", list(names), []
+    while missing:
+        below = [f for f in folders if f["parent"] == parent and f["name"].casefold() == missing[0].casefold()]
+        below = [f for f in below if f["name"] == missing[0]] or below
+        if len(below) > 1:
+            raise RemarkableError(f"{len(below)} folders are called {missing[0]!r} there: give the id of one ("
+                                  + ", ".join(f["id"] for f in below[:5]) + ")")
+        if not below:
+            break
+        parent = below[0]["id"]
+        path.append(below[0]["name"])
+        missing.pop(0)
+    return {"parent": parent, "missing": missing, "path": "/".join([*path, *missing])}
+
+
+def _items(rows: list[dict], ids: list[str]) -> list[dict]:
+    """The rows of these ids. Ids only: names repeat on a tablet, and a change must not land on the wrong document."""
+    by_id = {r["id"]: r for r in rows}
+    if unknown := [i for i in ids if i not in by_id]:
+        raise RemarkableError("no document or folder with id " + ", ".join(repr(i)[:60] for i in unknown[:5])
+                              + " on the reMarkable (outside its trash): take ids from remarkable_list; nothing was changed")
+    return [by_id[i] for i in dict.fromkeys(ids)]
+
+
+def plan_move(rows: list[dict], ids: list[str], folder: str | None, name: str | None) -> dict:
+    """What move() will do, checked against tree() rows, or RemarkableError: {items, to: place() or None, name}."""
+    items = _items(rows, ids)
+    if folder is None and not name:
+        raise RemarkableError("say where to move them (folder) or the new name")
+    if name and len(items) != 1:
+        raise RemarkableError("a new name goes to one document or folder at a time")
+    to = None if folder is None else place(rows, folder)
+    if to:
+        by_id = {r["id"]: r for r in rows}
+        above, at = set(), to["parent"]
+        while at in by_id and at not in above:
+            above.add(at)
+            at = by_id[at]["parent"]
+        if inside := next((i for i in items if i["id"] in above), None):
+            raise RemarkableError(f"the folder {inside['name']!r} cannot go inside itself")
+    return {"items": items, "to": to, "name": clean_name(name) if name else None}
+
+
+def plan_trash(rows: list[dict], ids: list[str]) -> list[dict]:
+    """The rows trash() will move to the trash, or RemarkableError. A folder goes only with everything in it named too:
+    emptying one by surprise is how documents get lost."""
+    items = _items(rows, ids)
+    going = {i["id"] for i in items}
+    for item in items:
+        left = [r["name"] for r in rows if r["parent"] == item["id"] and r["id"] not in going]
+        if left:
+            raise RemarkableError(f"the folder {item['name']!r} still holds {len(left)} ({', '.join(left[:5])}"
+                                  f"{'…' if len(left) > 5 else ''}): move them out or name them too; nothing was changed")
+    return items
+
+
+def move(ids: list[str], folder: str | None = None, name: str | None = None) -> dict:
+    """Move documents and folders into a folder (made when missing; "" is the home) and/or rename one, in one commit.
+    Returns the plan carried out."""
+    made = _Made()
+
+    def planned(now: list[dict]) -> tuple[dict[str, dict], dict]:
+        plan = plan_move(now, ids, folder, name)
+        changes: dict[str, dict] = {}
+        parent = made.fill(plan["to"], changes) if plan["to"] else None
+        for item in plan["items"]:
+            changes[item["id"]] = {**({"parent": parent} if parent is not None else {}),
+                                   **({"visibleName": plan["name"]} if plan["name"] else {})}
+        return changes, plan
+    return _commit(planned, made)
+
+
+def trash(ids: list[str]) -> list[dict]:
+    """Move documents and empty folders to the tablet's trash, where the operator can restore them."""
+    def planned(now: list[dict]) -> tuple[dict[str, dict], list[dict]]:
+        items = plan_trash(now, ids)
+        # what goes inside a folder that goes too stays in it, so restoring the folder restores it whole
+        going = {i["id"] for i in items}
+        return {i["id"]: {"parent": TRASH} for i in items if i["parent"] not in going}, items
+    return _commit(planned, _Made())
+
+
+def plan_send(rows: list[dict], title: str, folder: str | None, replaces: str | None) -> dict:
+    """What send() will do, checked against tree() rows: {name, to: place(), old: the row replaced or None}."""
+    old = None
+    if replaces:
+        old = _items(rows, [replaces])[0]
+        if old["kind"] != "document":
+            raise RemarkableError(f"{old['name']!r} is a folder: replaces takes a document's id")
+    to = place(rows, folder if folder is not None else old["parent"] if old else "")
+    base = clean_name(title or (old["name"] if old else ""))
+    taken = set() if to["missing"] else {r["name"] for r in rows if r["parent"] == to["parent"] and r is not old}
+    name, k = base, 2
     while name in taken:
         name, k = f"{base} ({k})", k + 1
-    doc_id = _upload(data, suffix, name)   # never repeated: a second POST would make a second document
+    return {"name": name, "to": to, "old": old}
+
+
+def send(data: bytes, suffix: str, title: str, folder: str | None = None, replaces: str | None = None) -> dict:
+    """Upload one PDF or EPUB into a folder (made when missing; the home by default). A name already there gets " (2)",
+    " (3)"…. With `replaces` (a document's id) the new one takes that one's folder, and its name when no title is
+    given, and the old one goes to the trash in the same commit. Returns {id, name, path, listed, old, problem}:
+    `problem` says why the rest was not done, or not confirmed; the document itself was uploaded."""
+    suffix = check_file(data, suffix)
+    first = plan_send(rows(), title, folder, replaces)
+    doc_id = _upload(data, MIME[suffix], first["name"])   # never repeated: a second POST would make a second document
+    sent = {"id": doc_id, "name": first["name"], "path": first["to"]["path"], "old": first["old"], "listed": True,
+            "problem": None}
+    made = _Made(doc_id)
+
+    def planned(now: list[dict]) -> tuple[dict[str, dict], dict]:
+        plan = plan_send(now, title, folder, replaces)
+        changes: dict[str, dict] = {}
+        changes[doc_id] = {"parent": made.fill(plan["to"], changes), "visibleName": plan["name"]}
+        if plan["old"]:
+            changes[plan["old"]["id"]] = {"parent": TRASH}
+        return changes, {**sent, "name": plan["name"], "path": plan["to"]["path"], "old": plan["old"]}
+    if first["to"]["path"] or first["old"]:
+        try:
+            return _commit(planned, made)
+        except RemarkableError as e:   # uploaded all the same: an error here would have it sent twice
+            return {**sent, "path": "", "old": None, "problem": str(e)}
     for wait in LISTED_WAITS_S:   # the listing can lag the upload by a moment
-        hit = next((n for n in _nodes("/") if n.get("id") == doc_id and n.get("type") == "DocumentType"), None)
-        if hit is not None:
-            return {"id": doc_id, "name": hit.get("name") or name, "listed": True}
+        try:
+            if any(n.get("id") == doc_id for n in _nodes("/")):
+                return sent
+        except RemarkableError:
+            pass
         time.sleep(wait)
-    return {"id": doc_id, "name": name, "listed": False}   # accepted by the cloud, not listed yet: said so
+    return {**sent, "listed": False}   # accepted by the cloud, not listed yet: said so
 
 
 def find(document: str, docs: list[dict] | None = None) -> dict:

@@ -1088,15 +1088,18 @@ allow-list.
 
 ## reMarkable (`shaft remarkable`)
 
-An instance can send a document to the operator's reMarkable tablet instead of printing it, and read back what he
-wrote and highlighted on it (`supervisor/remarkable.py`). It goes through reMarkable's own cloud, so it works wherever
+An instance can send a document to the operator's reMarkable tablet instead of printing it, read back what he wrote
+and highlighted on it, and keep the tablet organised (`supervisor/remarkable.py`). It goes through reMarkable's own cloud, so it works wherever
 the tablet has Wi-Fi; the free cloud is enough (without a Connect subscription a document not opened for 50 days stops
 syncing). reMarkable publishes no cloud API: SHAFT runs [ddvk/rmapi](https://github.com/ddvk/rmapi), the maintained
 client, at a pinned release whose SHA-256 is checked on install, to pair, list and download; it uploads through the
 cloud's own simple endpoint (`/doc/v2/files`, the one reMarkable's web app and browser extension use), so the cloud
 builds the document in the format current tablets open (the client's own `put` writes an older format they fail to
-load); and it reads the tablet's pages with rmscene and PyMuPDF in its own environment. All of it lives in `.supervisor/remarkable/` (the client, the environment and the pairing's
-tokens, `rmapi.conf`, mode 0600); an instance never sees any of it.
+load); and it reads the tablet's pages with rmscene and PyMuPDF in its own environment. Moves, renames and deletes are
+changes to a document's metadata in the cloud's tree, made by id in one commit (`supervisor/remarkable_sync.py`): the
+cloud refuses a commit made on an older tree, and SHAFT starts again from the new one, so nothing the tablet synced
+meanwhile is lost. All of it lives in `.supervisor/remarkable/` (the client, the environment and the pairing's tokens,
+`rmapi.conf`, mode 0600); an instance never sees any of it.
 
 ```bash
 shaft remarkable                  # the pairing and every instance's switch
@@ -1110,19 +1113,25 @@ The tablet must be paired with the operator's reMarkable account (on the tablet:
 SHAFT Mac app pairs from Settings → reMarkable and from the setup wizard's access step; the web Access page (**Your
 reMarkable**) and the instance's Access settings in the apps change the per-instance switch.
 
-- **Tools**, offered only while the switch is on and the tablet is paired: `remarkable_send(path, title?)` uploads a
-  PDF or EPUB of its folder into the tablet's home (My files); a name already there gets " (2)", " (3)"…, so nothing on
-  the tablet is replaced, and the upload is looked up again before it is reported as sent. `remarkable_list(limit?)`
-  lists the documents, newest first, with their ids. `remarkable_read(document)` downloads one and writes
+- **Tools**, offered only while the switch is on and the tablet is paired: `remarkable_send(path, title?, folder?,
+  replaces?)` uploads a PDF or EPUB of its folder into the tablet's home (My files) or a folder, made when missing; a
+  name already there gets " (2)", " (3)"…. With `replaces`, a document's id, the new version takes the old one's folder
+  and name, and the old one goes to the trash. `remarkable_list(limit?)` lists the documents, newest first, and every
+  folder, with their ids. `remarkable_move(documents, folder?, name?)` moves documents and folders (`/` is the home) or
+  renames one. `remarkable_trash(documents)` moves them to the tablet's trash, where the operator can restore them with
+  everything he wrote; nothing is ever deleted for good, and a folder goes only empty or with all it holds named too.
+  `remarkable_read(document)` downloads one and writes
   `remarkable/<name> <id prefix>/` in the instance's folder: `notes.md` (highlighted passages and typed text, page by
   page), `page-NNN.png` for every page with handwriting or pen marks (drawn over its PDF page, for `view_image` or
   `describe_image` to read the handwriting) and `annotated.pdf`, the whole document with the pen marks and highlights
   drawn on it (typed text is in `notes.md`). A later reading of the same document replaces its pictures.
 - **Files**: as for printing, relative paths inside the folder only, never `secrets/`, `.git/` or `logs/`; up to
   100 MB (the cloud's upload limit).
-- **Limits**: 5 `remarkable_send` and 5 `remarkable_read` calls per run.
-- **Trials**: in a trial replay, `remarkable_send` runs every check and uploads nothing; the list is a shared read.
-- **Classes**: `remarkable_send` is a reversible action (the operator can delete the document on the tablet);
-  `remarkable_list` and `remarkable_read` are reads.
+- **Limits**: 5 `remarkable_send`, 5 `remarkable_read`, 20 `remarkable_move` and 20 `remarkable_trash` calls per run, at
+  most 200 documents in one move or trash.
+- **Trials**: in a trial replay, sending, moving and deleting run every check and change nothing; the list is a shared
+  read.
+- **Classes**: `remarkable_send`, `remarkable_move` and `remarkable_trash` are reversible actions; `remarkable_list` and
+  `remarkable_read` are reads.
 - **When the cloud changes**: reMarkable has broken unofficial clients a few times a year; a release that bumps
   `RMAPI_VERSION` and its digests in `supervisor/remarkable.py` fixes it, and `shaft remarkable setup` installs it.

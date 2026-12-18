@@ -61,16 +61,17 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/cycles.py` | — | `note_lines`, `days`, `cycle`, `rating_text`, `plan`, `brief` |
 | `supervisor/dashboard.py` | — | `clean`, `event_tone`, `activity`, `live_state`, `instance_state`, `services`, `events`, `snapshot` |
 | `supervisor/deck.py` | `Missing`, `Changed` | `image_path`, `is_deck`, `state`, `image`, `header_policy`, `assemble`, `page`, `summary`, `edit`, `looking` |
-| `supervisor/deck_history.py` | — | `lock`, `writing`, `record`, `log_error`, `record_best_effort`, `versions`, `version`, `restore`, `record_changes`, `operator_only`, `pending`, `deleted`, `renamed`, `take_notices`, `put_back_notices`, `deliver_cycle` |
+| `supervisor/deck_history.py` | — | `lock`, `writing`, `record`, `log_error`, `record_best_effort`, `versions`, `version`, `restore`, `record_changes`, `operator_only`, `pending`, `deleted`, `renamed`, `document_renamed`, `forget_document`, `take_notices`, `put_back_notices`, `deliver_cycle` |
 | `supervisor/delete.py` | `Refused`, `Edit`, `Found` | `own_files`, `shared_edits`, `find`, `archive`, `delete` |
 | `supervisor/deploy.py` | `StepFailed`, `Waiting`, `AlreadyRunning` | `preflight`, `fetch`, `step_main`, `step_template`, `update`, `scheduler`, `services`, `verify`, `run`, `check` |
 | `supervisor/dictate_worker.py` | — | `main` |
 | `supervisor/dictation.py` | `Refused` | `hints`, `check_clip`, `warm`, `transcribe` |
+| `supervisor/display_names.py` | — | `names`, `set_title` |
 | `supervisor/doc_comments.py` | `Refused`, `Stale` | `is_artifact`, `where`, `copy_path`, `take_suggestions`, `word_diff`, `shown_suggestions`, `accepted_text`, `decision_lock`, `decide`, `add_thread`, `add_suggestions`, `decide_operator_suggestion`, `reply`, `delivered`, `edit`, `delete`, `mark_sent`, `set_state`, `close_threads`, `take_notices`, `put_back_notices`, `threads`, `waiting`, `revisions`, `open_counts`, `get_post`, `block`, `parse_answer`, `copy_text`, `sync_copy` |
 | `supervisor/doc_favorites.py` | `Missing` | `favorites`, `set_favorite`, `forget` |
 | `supervisor/doc_history.py` | — | `lock`, `record`, `record_best_effort`, `observe`, `versions`, `version`, `deliver_cycle` |
 | `supervisor/docexport.py` | `ConversionError` | `docx` |
-| `supervisor/docs.py` | `Refused` | `folder`, `sha`, `merge3`, `read`, `sharing_source`, `raw`, `listing`, `snapshot`, `changed`, `write`, `remove`, `command` |
+| `supervisor/docs.py` | `Refused`, `Missing` | `folder`, `sha`, `merge3`, `read`, `sharing_source`, `raw`, `shown_title`, `rename`, `forget_title`, `listing`, `snapshot`, `changed`, `write`, `remove`, `command` |
 | `supervisor/drive_presets.py` | `Missing` | `presets` |
 | `supervisor/drive_proposals.py` | — | `command` |
 | `supervisor/effortcatalog.py` | — | `entry`, `listed`, `lookup` |
@@ -152,7 +153,8 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/reactions.py` | — | `key`, `valid_emoji`, `put`, `by_target`, `listed`, `of`, `note` |
 | `supervisor/recap.py` | `RecapError` | `redact`, `context`, `ask`, `load`, `write`, `start`, `running`, `command` |
 | `supervisor/redact.py` | — | `instance_values`, `secret_values`, `scrub`, `marks`, `scrub_mind` |
-| `supervisor/remarkable.py` | `RemarkableError` | `home`, `rmapi`, `python`, `config`, `installed`, `paired`, `status`, `setup`, `pair`, `unpair`, `documents`, `clean_name`, `check_file`, `send`, `find`, `download`, `render`, `archive_bytes`, `render_bytes`, `notes_markdown`, `remove_install` |
+| `supervisor/remarkable.py` | `RemarkableError`, `Unreached` | `home`, `rmapi`, `python`, `config`, `installed`, `paired`, `status`, `setup`, `pair`, `unpair`, `tree`, `rows`, `documents`, `clean_name`, `check_file`, `place`, `plan_move`, `plan_trash`, `move`, `trash`, `plan_send`, `send`, `find`, `download`, `render`, `archive_bytes`, `render_bytes`, `notes_markdown`, `remove_install` |
+| `supervisor/remarkable_sync.py` | `SyncError`, `Stale`, `Unreached`, `Entry` | `crc32c`, `parse_index`, `index`, `snapshot`, `change` |
 | `supervisor/remarkable_worker.py` | — | `main` |
 | `supervisor/reminder_threads.py` | — | `run_pass`, `start`, `thread_ids`, `thread_id` |
 | `supervisor/reminders.py` | `Refused` | `store_lock`, `parse_time`, `fire_at`, `public`, `place`, `create`, `get`, `listing`, `counts`, `update`, `snooze`, `finish`, `reopen`, `claim_untold`, `fire_due`, `distance_m`, `inside`, `outside`, `there_now`, `arrived`, `places`, `reminder_url`, `reminder_of` |
@@ -412,6 +414,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_record_ledgers.py` | `RecordLedgersTest` | — |
 | `supervisor/tests/test_redact.py` | `RedactTest`, `RunnerHookTest`, `RedactVerbTest`, `IdentitiesAreNotSecretsTest` | — |
 | `supervisor/tests/test_remarkable.py` | `ModuleTest`, `WorkerPagesTest`, `BrokerTest`, `PairRouteTest` | — |
+| `supervisor/tests/test_remarkable_sync.py` | `Cloud`, `SyncTest` | — |
 | `supervisor/tests/test_reminder_threads.py` | `ReminderThreadsTest` | — |
 | `supervisor/tests/test_reminders.py` | `RemindersTest` | `iso` |
 | `supervisor/tests/test_reply_latency.py` | `TimingTest`, `TimingThroughTheApiTest`, `WebTimingTest`, `TimedPhasesTest`, `SourceEpisodesTest`, `ParallelQueueTest`, `SharedRunLockTest`, `DeferredCodeTest`, `ReviewFixesTest`, `MindWritesTest` | — |

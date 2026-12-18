@@ -936,16 +936,41 @@ PRINT_FILE_BYTES = 50_000_000
 # operator's switch for this instance is on and the tablet is paired. The client and its tokens stay with the supervisor.
 SPECS["remarkable_send"] = _spec(
     "remarkable_send", "Send a PDF or EPUB from your folder to the operator's reMarkable tablet, instead of printing "
-    "it: it appears in the tablet's home (My files) within seconds while the tablet is online, and he can write and "
-    "highlight on it. Send without asking him anything else when he asks for it; make a PDF first for other formats. "
-    "A name already on the tablet gets a number: nothing there is replaced. At most 5 per run.",
+    "it: it appears there within seconds while the tablet is online, and he can write and highlight on it. Send "
+    "without asking him anything else when he asks for it; make a PDF first for other formats. For a new version of a "
+    "document already there, give replaces: the new one takes its folder and name, and the old one, with whatever he "
+    "wrote on it, goes to the tablet's trash, so read his notes first (remarkable_read). Otherwise a name already in "
+    "the folder gets a number. At most 5 per run.",
     {"path": {"type": "string", "description": "a PDF or EPUB inside your folder (relative path)"},
      "title": {"type": "string", "description": "the name the tablet shows (optional: the file's name without its "
-                                                 "extension)"}},
+                                                 "extension, or the name of the document it replaces)"},
+     "folder": {"type": "string", "description": "the tablet's folder for it, as an id or a path like "
+                                                  "Work/Contracts, made when missing (optional: the home, or the replaced one's folder)"},
+     "replaces": {"type": "string", "description": "the id of the older version it replaces, from remarkable_list "
+                                                    "(optional)"}},
     ["path"])
 SPECS["remarkable_list"] = _spec(
-    "remarkable_list", "List the documents on the operator's reMarkable, most recently changed first, with their ids.",
-    {"limit": {"type": "integer", "description": "how many, 1 to 200 (default 30)"}}, [])
+    "remarkable_list", "List the documents on the operator's reMarkable, most recently changed first, and all its "
+    "folders, with their ids.",
+    {"limit": {"type": "integer", "description": "how many documents, 1 to 200 (default 30)"}}, [])
+SPECS["remarkable_move"] = _spec(
+    "remarkable_move", "Organise the operator's reMarkable: move documents and folders into a folder, or rename one. "
+    "Move many in one call rather than one by one. Tidy what you sent as you see fit; touch his other documents only "
+    "when he asks for it. At most 20 per run.",
+    {"documents": {"type": "array", "items": {"type": "string"},
+                   "description": "ids of documents or folders, from remarkable_list (at most 200)"},
+     "folder": {"type": "string", "description": "where to move them, as a folder's id or a path like "
+                                                  "Work/Contracts, made when missing; / is the home (optional when you only rename)"},
+     "name": {"type": "string", "description": "the new name, for one document or folder (optional)"}},
+    ["documents"])
+SPECS["remarkable_trash"] = _spec(
+    "remarkable_trash", "Delete documents or folders from the operator's reMarkable: they go to the tablet's trash, "
+    "where he can restore them. A folder goes only empty, or with everything in it named too. Use it for versions you "
+    "sent that are out of date (read his notes on them first); delete his other documents only when he asks for it. "
+    "At most 20 per run.",
+    {"documents": {"type": "array", "items": {"type": "string"},
+                   "description": "ids of documents or folders, from remarkable_list (at most 200)"}},
+    ["documents"])
 SPECS["remarkable_read"] = _spec(
     "remarkable_read", "Read back what the operator wrote on a reMarkable document: the passages he highlighted and "
     "the text he typed, as text, and every page with handwriting or pen marks as a picture (drawn over the page) that "
@@ -954,8 +979,10 @@ SPECS["remarkable_read"] = _spec(
     "current ones. The tablet syncs a few seconds after he stops writing while it is online. At most 5 per run.",
     {"document": {"type": "string", "description": "the document's id from remarkable_list, or its name"}},
     ["document"])
-REMARKABLE_TOOLS = ("remarkable_send", "remarkable_list", "remarkable_read")
-REMARKABLE_CALLS_PER_RUN = 5
+REMARKABLE_WRITE_TOOLS = ("remarkable_send", "remarkable_move", "remarkable_trash")
+REMARKABLE_TOOLS = ("remarkable_list", "remarkable_read", *REMARKABLE_WRITE_TOOLS)
+REMARKABLE_CALLS_PER_RUN = {"remarkable_send": 5, "remarkable_read": 5, "remarkable_move": 20, "remarkable_trash": 20}
+REMARKABLE_ITEMS_PER_CALL = 200
 
 _REMINDER_ID = {"type": "string", "description": "the reminder's id (r-YYYYMMDD-xxxxxxxx), from reminder_list"}
 SPECS["reminder_create"] = _spec(
@@ -1910,10 +1937,10 @@ class Broker:
             result = {"ok": False, "error": f"at most {PRINT_JOBS_PER_RUN} print jobs per run"}
         elif tool in REMARKABLE_TOOLS and not self.remarkable_on():
             result = {"ok": False, "error": "the operator's reMarkable is not switched on for you"}
-            if tool == "remarkable_send":
+            if tool in REMARKABLE_WRITE_TOOLS:
                 self._action_denied(tool, {}, result["error"])
-        elif tool in ("remarkable_send", "remarkable_read") and self.counts.get(tool, 0) > REMARKABLE_CALLS_PER_RUN:
-            result = {"ok": False, "error": f"at most {REMARKABLE_CALLS_PER_RUN} {tool} calls per run"}
+        elif tool in REMARKABLE_CALLS_PER_RUN and self.counts.get(tool, 0) > REMARKABLE_CALLS_PER_RUN[tool]:
+            result = {"ok": False, "error": f"at most {REMARKABLE_CALLS_PER_RUN[tool]} {tool} calls per run"}
         elif tool in REMINDER_TOOLS and not self.reminders_on():
             result = {"ok": False, "error": "reminders are not switched on for you (the operator's setting)"}
         elif tool in REMINDER_CREATE_TOOLS and sum(self.counts.get(t, 0) for t in REMINDER_CREATE_TOOLS) \
@@ -4388,7 +4415,13 @@ class Broker:
         return bool(getattr(self, "grants_allowed", False) and core.remarkable_enabled(self.name)
                     and remarkable.paired())
 
-    def _remarkable_send(self, path: str, title: str = "") -> str:
+    def _remarkable_direct(self, tool: str) -> None:
+        action = self._action_route(tool, {})
+        if action is not None and action["mode"] != "direct":
+            raise PermissionError(f"changing the reMarkable is {action['mode']} for you (conservative actions): "
+                                  "nothing was changed")
+
+    def _remarkable_send(self, path: str, title: str = "", folder: str = "", replaces: str = "") -> str:
         from . import core, remarkable
         if not isinstance(path, str) or not path.strip():
             raise ValueError("path is required (a PDF or EPUB inside your folder)")
@@ -4397,42 +4430,100 @@ class Broker:
             raise ValueError("path must be a relative path inside your folder")
         if core.reserved(self._root(), rel.as_posix(), NOT_SENT):   # its keys, git and logs never leave
             raise PermissionError(f"{rel.parts[0]}/ is never sent to the reMarkable")
-        if title is not None and not isinstance(title, str):
-            raise ValueError("title must be text")
+        if any(v is not None and not isinstance(v, str) for v in (title, folder, replaces)):
+            raise ValueError("title, folder and replaces must be text")
         suffix = rel.suffix.lower()
         if suffix not in remarkable.SUFFIXES:
             raise ValueError(f"the reMarkable takes PDF and EPUB: make a PDF of {rel.name} first")
-        name = remarkable.clean_name((title or "").strip() or rel.stem)
+        title, folder, replaces = ((v or "").strip() for v in (title, folder, replaces))
+        name = title if replaces else remarkable.clean_name(title or rel.stem)
         data = core.read_beneath(self._root(), rel.parts, remarkable.MAX_BYTES + 1)
         remarkable.check_file(data, suffix)   # here too, so a replay refuses what a real cycle would
-        action = self._action_route("remarkable_send", {})
-        if action is not None and action["mode"] != "direct":
-            raise PermissionError(f"sending to the reMarkable is {action['mode']} for you (conservative actions): "
-                                  "not sent")
-        sent = self._remarkable_upload(data, suffix, name)
-        renamed = f" (as {sent['name']!r}: that name was taken)" if sent["name"] != name else ""
-        lag = ("" if sent.get("listed", True) else " The cloud accepted it and does not list it yet: it appears "
-               "shortly; do not send it again.")
-        return (f"Sent {rel.name} to the operator's reMarkable{renamed}: it is in the tablet's home, document "
-                f"{sent['id']}.{lag} Read his notes on it later with remarkable_read(document=\"{sent['id']}\").")
+        self._remarkable_direct("remarkable_send")
+        sent = self._remarkable_upload(data, suffix, name, folder or None, replaces or None)
+        renamed = f" (as {sent['name']!r}: that name was taken)" if name and sent["name"] != name else ""
+        where = f"in the tablet's folder {sent['path']}" if sent["path"] else "in the tablet's home"
+        more = ""
+        if sent["old"]:
+            more = f" It replaces {sent['old']['name']!r} ({sent['old']['id']}), now in the tablet's trash."
+        elif sent["problem"]:
+            where = "uploaded"   # into the home, and not known for sure to be there still
+            more = (f" But what else you asked for was not done, or not confirmed: {sent['problem']}. The document is on "
+                    "the tablet, so do not send it again: look at remarkable_list, then finish with remarkable_move and "
+                    "remarkable_trash.")
+        elif not sent["listed"]:
+            more = " The cloud accepted it and does not list it yet: it appears shortly; do not send it again."
+        return (f"Sent {rel.name} to the operator's reMarkable{renamed}: it is {where}, document {sent['id']}.{more} "
+                f"Read his notes on it later with remarkable_read(document=\"{sent['id']}\").")
 
-    def _remarkable_upload(self, data: bytes, suffix: str, name: str) -> dict:
+    def _remarkable_upload(self, data: bytes, suffix: str, name: str, folder: str | None, replaces: str | None) -> dict:
         from . import remarkable
-        return remarkable.send(data, suffix, name)
+        return remarkable.send(data, suffix, name, folder, replaces)
+
+    def _remarkable_rows(self) -> list[dict]:
+        """The tablet's documents and folders (remarkable.tree)."""
+        from . import remarkable
+        return remarkable.rows()
 
     def _remarkable_documents(self) -> list[dict]:
-        from . import remarkable
-        return remarkable.documents(limit=10_000)
+        return [r for r in self._remarkable_rows() if r["kind"] == "document"]
 
     def _remarkable_list(self, limit: int = 30) -> str:
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
             raise ValueError("limit is a whole number from 1 to 200")
-        docs = self._remarkable_documents()[:limit]
-        if not docs:
-            return "The operator's reMarkable has no documents."
+        rows = self._remarkable_rows()
+        docs = [r for r in rows if r["kind"] == "document"]
         lines = [f"- {d['name']} (id {d['id']}, changed {d['modified'][:19].replace('T', ' ') or '?'} UTC"
-                 + (f", in {d['folder']}" if d["folder"] else "") + ")" for d in docs]
-        return "Documents on the operator's reMarkable, newest first:\n" + "\n".join(lines)
+                 + (f", in {d['folder']}" if d["folder"] else "") + ")" for d in docs[:limit]]
+        out = (f"Documents on the operator's reMarkable, newest first ({len(lines)} of {len(docs)}):\n" + "\n".join(lines)
+               if docs else "The operator's reMarkable has no documents.")
+        paths = sorted((f"{f['folder']}/{f['name']}".lstrip("/"), f["id"], sum(r["parent"] == f["id"] for r in rows))
+                       for f in rows if f["kind"] == "folder")
+        if paths:
+            out += "\n\nFolders:\n" + "\n".join(f"- {path} (id {fid}, {held} inside)" for path, fid, held in paths)
+        return out
+
+    @staticmethod
+    def _remarkable_ids(documents) -> list[str]:
+        if isinstance(documents, str):
+            documents = [documents]
+        if not isinstance(documents, list) or not documents or not all(isinstance(d, str) and d.strip() for d in documents):
+            raise ValueError("documents is a list of ids from remarkable_list")
+        if len(documents) > REMARKABLE_ITEMS_PER_CALL:
+            raise ValueError(f"at most {REMARKABLE_ITEMS_PER_CALL} documents per call")
+        return [d.strip() for d in documents]
+
+    def _remarkable_move(self, documents: list, folder: str = "", name: str = "") -> str:
+        ids = self._remarkable_ids(documents)
+        if any(v is not None and not isinstance(v, str) for v in (folder, name)):
+            raise ValueError("folder and name must be text")
+        folder, name = (folder or "").strip(), (name or "").strip()   # "" is "not given": the home is said as "/"
+        self._remarkable_direct("remarkable_move")
+        plan = self._remarkable_do_move(ids, folder or None, name or None)
+        done = []
+        if plan["to"]:
+            done.append("moved to " + (f"the folder {plan['to']['path']}" if plan["to"]["path"] else "the home")
+                        + (" (made now)" if plan["to"]["missing"] else ""))
+        if plan["name"]:
+            done.append(f"renamed to {plan['name']!r}")
+        names, rest = [repr(i["name"]) for i in plan["items"]], len(plan["items"]) - 20
+        said = ", ".join(names[:20]) + (f" and {rest} more" if rest > 0 else "")
+        return f"On the operator's reMarkable, {said}: {' and '.join(done)}."
+
+    def _remarkable_do_move(self, ids: list[str], folder: str | None, name: str | None) -> dict:
+        from . import remarkable
+        return remarkable.move(ids, folder, name)
+
+    def _remarkable_trash(self, documents: list) -> str:
+        ids = self._remarkable_ids(documents)
+        self._remarkable_direct("remarkable_trash")
+        gone = self._remarkable_do_trash(ids)
+        return ("Moved to the trash of the operator's reMarkable, where he can restore them: "
+                + ", ".join(repr(i["name"]) for i in gone) + ".")
+
+    def _remarkable_do_trash(self, ids: list[str]) -> list[dict]:
+        from . import remarkable
+        return remarkable.trash(ids)
 
     def _remarkable_archive(self, doc_id: str) -> bytes:
         from . import remarkable
@@ -5800,12 +5891,28 @@ class ReplayBroker(Broker):
     def _printers(self) -> list[dict]:
         return self._shared(["printers"], lambda: Broker._printers(self))
 
-    def _remarkable_upload(self, data: bytes, suffix: str, name: str) -> dict:
+    # checked against the shared listing as a real cycle's are, and nothing sent or changed
+    def _remarkable_upload(self, data: bytes, suffix: str, name: str, folder: str | None, replaces: str | None) -> dict:
+        from . import remarkable
+        plan = remarkable.plan_send(self._remarkable_rows(), name, folder, replaces)
         self._tag("simulated: not sent")
-        return {"id": f"sim-{self.calls}", "name": name}
+        return {"id": f"sim-{self.calls}", "name": plan["name"], "path": plan["to"]["path"], "old": plan["old"],
+                "listed": True, "problem": None}
 
-    def _remarkable_documents(self) -> list[dict]:
-        return self._shared(["remarkable_documents"], lambda: Broker._remarkable_documents(self))
+    def _remarkable_do_move(self, ids: list[str], folder: str | None, name: str | None) -> dict:
+        from . import remarkable
+        plan = remarkable.plan_move(self._remarkable_rows(), ids, folder, name)
+        self._tag("simulated: not moved")
+        return plan
+
+    def _remarkable_do_trash(self, ids: list[str]) -> list[dict]:
+        from . import remarkable
+        items = remarkable.plan_trash(self._remarkable_rows(), ids)
+        self._tag("simulated: not deleted")
+        return items
+
+    def _remarkable_rows(self) -> list[dict]:
+        return self._shared(["remarkable_rows"], lambda: Broker._remarkable_rows(self))
 
     def _remarkable_archive(self, doc_id: str) -> bytes:   # both runs read the same annotations
         return self._shared(["remarkable_archive", doc_id], lambda: Broker._remarkable_archive(self, doc_id))
