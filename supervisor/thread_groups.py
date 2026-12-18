@@ -11,7 +11,7 @@ from .order import _write
 
 _lock = threading.RLock()
 _RESERVED = {"main", "pinned", "topics", "meetings", "reminders", "older", "archive", "archived", "archived threads"}
-_GONE = "that group no longer exists: it may have been deleted on another device"
+_GONE = "That group no longer exists: it may have been deleted on another device."
 
 
 class Refused(ValueError):

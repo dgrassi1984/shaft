@@ -1133,16 +1133,10 @@ struct InstancesList: View {
         archived = found
     }
 
-    @ViewBuilder private func threadRow(_ name: String, _ thread: ThreadRow, in group: ThreadGroup, home: Bool,
-                                        last: Bool) -> some View {
-        let tag = ChatSelection(name, .thread(thread.id))
-        let row = threadRowBody(name, thread, in: group, last: last)
-        if home {
-            row.tag(tag)
-        } else {
-            row.contentShape(Rectangle()).onTapGesture { selection = tag }.selectionDisabled()
-                .accessibilityAddTraits(.isButton)
-        }
+    private func threadRow(_ name: String, _ thread: ThreadRow, in group: ThreadGroup, home: Bool,
+                           last: Bool) -> some View {
+        threadRowBody(name, thread, in: group, last: last)
+            .modifier(ThreadRowRole(tag: ChatSelection(name, .thread(thread.id)), home: home, selection: $selection))
     }
 
     private func threadRowBody(_ name: String, _ thread: ThreadRow, in group: ThreadGroup, last: Bool) -> some View {
@@ -1311,6 +1305,24 @@ struct InstancesList: View {
             .fill(selected ? Color.rowSelected : Color.clear)
             .padding(.horizontal, Design.Space.s8)
         #endif
+    }
+}
+
+/// The row a thread is selected by (its home section's), or another place it is listed in, which a click opens. A
+/// modifier, so the row's long type is in the list once: in both branches of an `if` it doubled the first drawing of
+/// the sidebar (2026-12-18).
+private struct ThreadRowRole: ViewModifier {
+    let tag: ChatSelection
+    let home: Bool
+    @Binding var selection: ChatSelection?
+
+    func body(content: Content) -> some View {
+        if home {
+            content.tag(tag)
+        } else {
+            content.contentShape(Rectangle()).onTapGesture { selection = tag }.selectionDisabled()
+                .accessibilityAddTraits(.isButton)
+        }
     }
 }
 
