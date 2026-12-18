@@ -214,7 +214,7 @@ class DrainRestartTest(unittest.TestCase):
                 autonomy.request_restart(os.getpid(), within_s=60)
                 self.children["gate warm"] = (Green(), time.monotonic())
             return {}, {}
-        with mock.patch.object(autonomy, "regate_after_warm", side_effect=lambda c, s: regates.append(1)), \
+        with mock.patch.object(autonomy, "regate_after_warm", side_effect=lambda c, s, n: regates.append(1)), \
                 mock.patch.object(autonomy, "warm_ended") as ended:
             thread, result = self.serve_in_thread(secs=0.5, decide=wakes)
             thread.join(timeout=15)

@@ -343,6 +343,7 @@ def cmd_update(names: list[str]) -> int:
     A busy instance's update is queued, not refused: the scheduler runs it the moment the instance is idle,
     before its next wake (autonomy.update_jobs). Retrying by hand lost the race to the next cycle, which starts
     as soon as the last one ends (2026-10-25). Every outcome is also logged, since a queued run has no terminal.
+    If only held on-code files are dirty, the update stays queued until they settle; wakes continue meanwhile.
 
     A merge no check of which failed, but one ran out of time, is rolled back and tried again by the scheduler later,
     with more time at each try, update_retry.TRIES in all: under a heavy load an instance's own tests took
@@ -352,13 +353,22 @@ def cmd_update(names: list[str]) -> int:
         root = instance_root(name)
         try:
             with run_lock(name, wait=False, kind="update"):
-                set_update_queued(name, False)   # it runs now, whatever comes of it: never retried in a loop
-                template = git_wt(root, "rev-parse", "template").stdout.strip()
-                late = update_retry.late(name, template)   # tries of this merge that ran out of time
-                update_retry.forget(name)
                 runner._commit_outside_config(name, root, [])
                 runner._commit_outside_drive(name, root)
                 dirty = git_wt(root, "status", "--porcelain", "--untracked-files=no").stdout.rstrip()
+                if dirty:
+                    from . import gate_held
+                    if autonomy.scheduler_installed() and gate_held.only_held_dirty(name, root):   # who would run it
+                        message = f"{name}: update queued — waiting for held code changes to settle"
+                        if update_retry.defer_held(name):
+                            log(message)
+                        print(message)
+                        continue
+                set_update_queued(name, False)   # it runs now, whatever comes of it: never retried in a loop
+                update_retry.forget_held(name)
+                template = git_wt(root, "rev-parse", "template").stdout.strip()
+                late = update_retry.late(name, template)   # tries of this merge that ran out of time
+                update_retry.forget(name)
                 if dirty:
                     _said(f"{name}: uncommitted changes in its worktree, not updated — commit or discard them "
                           f"first (git -C {root} diff):\n{dirty}")
@@ -2877,6 +2887,7 @@ def main(argv: list[str]) -> int:
                                     "(the check before a merge); regate gates again the code changes held while the "
                                     "gate's baseline was red (the scheduler does it after a green warm-up)")
     p.add_argument("action", choices=["warm", "budget", "regate"])
+    p.add_argument("--instance", help="re-gate only this instance")
     args = parser.parse_args(argv)
     from .core import app_wording
     # A --json verb answers the Mac app, and so does a verb an app's route runs (actions._run): the app shows its
@@ -3376,6 +3387,8 @@ def _dispatch(args, parser) -> int:
         if args.action == "budget":
             return gate.budget()            # not niced: it measures the time a gate takes
         if args.action == "regate":         # not niced: a gate's stages have their time limits
+            if args.instance:
+                return 0 if runner._regate_held(args.instance) else 3
             from .runner import regate_all
             return regate_all()
         try:

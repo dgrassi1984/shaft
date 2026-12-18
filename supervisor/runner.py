@@ -2044,19 +2044,24 @@ def _tell(name: str, root: Path, subject: str, text: str) -> None:
 
 
 def regate_held(name: str) -> None:
+    """Re-gate an instance's held changes, if it is idle and unpaused."""
+    _regate_held(name)
+
+
+def _regate_held(name: str) -> bool:
     """Gate the instance's held changes again (gate_held), oldest first, once a warm-up found the gate's baseline green
     (`shaft gate regate`, started by the scheduler after it). Each is put back on the code as it is now — only if every
     file it touched is still as it was when held; otherwise it is dropped — and settled like any run's change: kept and
     committed if the gate passes, reverted if a test of it fails, held for another try if the baseline is red again.
     The instance is told each outcome in its inbox. Under its run lock, never waiting for it: a busy or paused instance
-    is tried after the next green warm-up."""
+    waits until it is idle and unpaused. False when no attempt was made."""
     from . import gate_held
     from .core import paused
     if not gate_held.pending(name):
-        return
+        return False
     if paused(name):
         log(f"{name}: held code changes not re-gated now: the instance is paused")
-        return
+        return False
     root = instance_root(name)
     try:
         with run_lock(name, wait=False, kind="re-gate"):
@@ -2138,10 +2143,11 @@ def regate_held(name: str) -> None:
                 if result in ("held", "dropped"):   # the baseline is red again: the others wait, their tries unspent
                     break
     except Busy:
-        log(f"{name}: held code changes not re-gated now: busy ({busy_with(name) or 'a run'}); tried after the next "
-            "green warm-up")
+        log(f"{name}: held code changes not re-gated now: busy ({busy_with(name) or 'a run'}); tried when idle")
+        return False
     except RunRefused as e:
         _refused(name, e)
+    return True
 
 
 def _commit_failed_at_regate(name: str, root: Path, meta: dict, files: list[str]) -> None:

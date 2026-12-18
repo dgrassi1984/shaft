@@ -338,6 +338,14 @@ class DeployTest(unittest.TestCase):
         self.assertIn("merge conflict", rows[-1]["error"])
         self.assertEqual((self.svc.restarts, self.svc.kicked), (0, []))
 
+    def test_deploy_accepts_an_update_queued_for_held_code(self):
+        self.update_answer = (0, "example: update queued — waiting for held code changes to settle")
+        code, rows = self.deploy("v1.1.0")
+        self.assertEqual(code, 0, rows)
+        update = next(row for row in rows if row["step"] == "update")
+        self.assertTrue(update["ok"])
+        self.assertIn("update queued — waiting for held code", update["detail"])
+
     def test_2026_12_10_deploy_streams_update_progress_as_json(self):
         from supervisor import gate
 

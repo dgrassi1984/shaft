@@ -149,6 +149,21 @@ def held_on_code(name: str, code: dict) -> dict:
     return out
 
 
+def only_held_dirty(name: str, root: Path) -> bool:
+    """All dirty tracked paths belong to on-code changes still standing as held."""
+    from . import gate
+    from .core import TreeTooBig, UnsafePath, git_wt
+    import subprocess
+    if not any(m.get("on_code") for m in pending(name)):
+        return False
+    try:
+        status = git_wt(root, "status", "--porcelain", "-z", "--untracked-files=no", "--no-renames").stdout
+        dirty = {entry[3:] for entry in status.split("\0") if entry}
+        return bool(dirty and dirty <= held_on_code(name, gate.snapshot(root)).keys())
+    except (OSError, ValueError, TreeTooBig, UnsafePath, subprocess.CalledProcessError, SystemExit):
+        return False
+
+
 def base_code(name: str, meta: dict, code: dict) -> dict:
     """`code` with an on_code held change's files at their base again: what its re-gate gates it against."""
     d = _sup() / HELD / name / meta["id"]

@@ -1,6 +1,6 @@
-"""A `shaft update` whose checks ran out of time is tried again: no check failed, the Mac was slow. cmd_update records the
-try, the scheduler queues the update again once its wait is over. A module of its own: a deploy runs the new cmd_update
-in a process that still holds the previous release's core."""
+"""Deferred template updates. If checks ran out of time, the scheduler queues the update again once its wait is over.
+An update waiting on held code stays queued, without holding wakes back. A module of its own: a deploy runs the new
+cmd_update in a process that still holds the previous release's core."""
 from __future__ import annotations
 
 import json
@@ -46,6 +46,38 @@ def wait(name: str, template: str, tries: int) -> float:
 def forget(name: str) -> None:
     with core.config_lock(_path(name)):
         _path(name).unlink(missing_ok=True)
+
+
+def _held_path(name: str):
+    return core.SUP_DIR / f"update-held-{name}"
+
+
+def defer_held(name: str) -> bool:
+    """Keep the request queued while held code settles. True the first time this request waits."""
+    core.set_update_queued(name, True)
+    request = core.update_queued(name)
+    if request is None or _held_request(name) == request:
+        return False
+    _held_path(name).write_text(request)
+    return True
+
+
+def _held_request(name: str) -> str | None:
+    try:
+        return _held_path(name).read_text()
+    except OSError:
+        return None
+
+
+def waiting_held(name: str) -> bool:
+    from . import gate_held
+    request = _held_request(name)
+    return bool(request and request == core.update_queued(name)
+                and any(m.get("on_code") for m in gate_held.pending(name)))
+
+
+def forget_held(name: str) -> None:
+    _held_path(name).unlink(missing_ok=True)
 
 
 def _write(name: str, rec: dict) -> None:

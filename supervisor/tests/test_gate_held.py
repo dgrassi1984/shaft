@@ -434,31 +434,56 @@ class SchedulerTest(unittest.TestCase):
 
     def test_a_held_change_starts_one_re_gate(self):
         children = {}
-        with mock.patch.object(gate_held, "waiting", return_value=["kiln"]):
-            autonomy.regate_after_warm(children, self.start)
-            autonomy.regate_after_warm(children, self.start)                    # running: not a second one
-        self.assertEqual(self.started, [["gate", "regate"]])
+        autonomy.regate_after_warm(children, self.start, "example")
+        autonomy.regate_after_warm(children, self.start, "example")                    # running: not a second one
+        self.assertEqual(self.started, [["gate", "regate", "--instance", "example"]])
 
     def test_recorded_gate_pass_starts_one_regate_without_a_warm_up(self):
         children, st = {}, autonomy.WarmState()
         rec = {"passed_at": "2026-11-06T12:00:00"}
         attempted = datetime.fromisoformat("2026-11-06T12:00:01").timestamp()
-        with mock.patch.object(gate_held, "waiting", return_value=["kiln"]), \
+        with mock.patch.object(gate_held, "waiting", return_value=["example"]), \
                 mock.patch.object(gate, "commits_id", return_value="current"), \
                 mock.patch.object(gate, "shared_key", return_value={"commits": "current"}), \
                 mock.patch.object(gate, "recorded_pass", return_value=rec) as recorded, \
                 mock.patch.object(autonomy.time, "time", return_value=attempted):
             autonomy.regate_recorded(children, st, self.start)
             autonomy.regate_recorded(children, st, self.start)
-            self.assertEqual(self.started, [["gate", "regate"]])
+            self.assertEqual(self.started, [["gate", "regate", "--instance", "example"]])
             children.clear()             # the change is still held after the attempt
             autonomy.regate_recorded(children, st, self.start)
-            self.assertEqual(self.started, [["gate", "regate"]])
+            self.assertEqual(self.started, [["gate", "regate", "--instance", "example"]])
             rec["passed_at"] = "2026-11-06T12:00:02"
             autonomy.regate_recorded(children, st, self.start)
-            self.assertEqual(self.started, [["gate", "regate"], ["gate", "regate"]])
+            self.assertEqual(self.started, [["gate", "regate", "--instance", "example"]] * 2)
             self.assertEqual(recorded.call_args.args[0],
                              autonomy.PROJECT / gate.TREES / "current" / autonomy.PROJECT.name)
+
+    def test_busy_instance_does_not_spend_its_attempt_and_regates_at_next_idle_tick(self):
+        children, st = {}, autonomy.WarmState()
+        rec = {"passed_at": "2026-12-18T11:06:00"}
+        with mock.patch.object(gate_held, "waiting", return_value=["example", "other"]), \
+                mock.patch.object(autonomy, "_awake", side_effect=lambda n: "live" if n == "example" else ""), \
+                mock.patch.object(gate, "commits_id", return_value="current"), \
+                mock.patch.object(gate, "shared_key", return_value={}), \
+                mock.patch.object(gate, "recorded_pass", return_value=rec):
+            autonomy.regate_recorded(children, st, self.start)
+            self.assertNotIn("example", st.regated_pass)
+            self.assertNotIn("example", st.regated_at)
+            self.assertFalse(autonomy.updating("example", children))
+            self.assertTrue(autonomy.updating("other", children))
+            children.clear()
+            with mock.patch.object(autonomy, "_awake", return_value=""):
+                autonomy.regate_recorded(children, st, self.start)
+                self.assertEqual(self.started, [["gate", "regate", "--instance", "other"],
+                                                ["gate", "regate", "--instance", "example"]])
+                self.assertEqual(st.regated_pass["example"], rec["passed_at"])
+                self.assertTrue(autonomy.updating("example", children))
+                self.assertFalse(autonomy.updating("other", children))
+                children.clear()
+                autonomy.regate_recorded(children, st, self.start)
+                self.assertEqual(len(self.started), 2)
+                self.assertFalse(autonomy.updating("example", children))
 
     def test_recorded_pass_starts_no_regate_while_a_drain_is_requested(self):
         with mock.patch.object(autonomy, "restart_request", return_value={"pid": autonomy.os.getpid()}), \
@@ -469,14 +494,14 @@ class SchedulerTest(unittest.TestCase):
 
     def test_nothing_held_starts_nothing(self):
         with mock.patch.object(gate_held, "waiting", return_value=[]):
-            autonomy.regate_after_warm({}, self.start)
+            autonomy.regate_recorded({}, autonomy.WarmState(), self.start)
         self.assertEqual(self.started, [])
 
     def test_a_re_gate_that_cannot_start_never_stops_the_scheduler(self):
         def broken(args):
             raise OSError("fork: resource temporarily unavailable")
-        with mock.patch.object(gate_held, "waiting", return_value=["kiln"]), mock.patch.object(autonomy, "log") as log:
-            autonomy.regate_after_warm({}, broken)
+        with mock.patch.object(autonomy, "log") as log:
+            autonomy.regate_after_warm({}, broken, "example")
         self.assertIn("could not start", log.call_args.args[0])
 
     def serve_with_warm_ending(self, code: int) -> list:
@@ -504,11 +529,11 @@ class SchedulerTest(unittest.TestCase):
         sup = Path(tempfile.mkdtemp(prefix="shaft-sched-"))
         self.addCleanup(shutil.rmtree, sup, True)
         with mock.patch.object(autonomy, "gate_warm", fake_warm), mock.patch.object(autonomy, "warm_ended"), \
-                mock.patch.object(gate_held, "waiting", return_value=["kiln"]), \
+                mock.patch.object(gate_held, "waiting", return_value=["example"]), \
                 mock.patch.object(gate, "commits_id", return_value="current"), \
                 mock.patch.object(gate, "shared_key", return_value={}), \
                 mock.patch.object(gate, "recorded_pass", recorded), \
-                mock.patch.object(autonomy, "regate_after_warm", lambda c, s: regates.append(s)), \
+                mock.patch.object(autonomy, "regate_after_warm", lambda c, s, n: regates.append(s)), \
                 mock.patch.object(autonomy.time, "sleep", fake_sleep), \
                 mock.patch.object(autonomy, "SUP_DIR", sup), mock.patch.object(autonomy, "log"), \
                 mock.patch.object(autonomy, "stop_children_on_signal"), \
@@ -533,6 +558,13 @@ class SchedulerTest(unittest.TestCase):
                 mock.patch.object(runner, "regate_all", return_value=0) as regate:
             self.assertEqual(cli.main(["gate", "regate"]), 0)
         regate.assert_called_once_with()
+
+    def test_targeted_regate_reports_a_lost_run_lock_race(self):
+        from supervisor import __main__ as cli
+        with mock.patch.object(gate, "stop_stages_on_signal"), \
+                mock.patch.object(runner, "_regate_held", return_value=False) as regate:
+            self.assertEqual(cli.main(["gate", "regate", "--instance", "example"]), 3)
+        regate.assert_called_once_with("example")
 
 
 if __name__ == "__main__":
