@@ -30,7 +30,9 @@ _JOIN = re.compile(r"""(?x)
   | ([a-z0-9-]+\.webex\.com/(?:meet/|join/|[a-z0-9-]+/j\.php|[a-z0-9-]+/join))
 """, re.IGNORECASE)
 
-_lock = threading.Lock()
+# By window (False the default one, True the day), each with its own lock: a slow read of the day for the desk never
+# holds up the Mac app's suggestion.
+_locks = {False: threading.Lock(), True: threading.Lock()}
 _cache: dict[bool, tuple[float, datetime | None, list[dict]]] = {}
 
 
@@ -40,13 +42,13 @@ def today_end(now: datetime) -> datetime:
 
 def upcoming(now: datetime | None = None) -> list[dict]:
     """Relevant meetings by start in the default window."""
-    with _lock:
+    with _locks[False]:
         return _cached(now or datetime.now().astimezone(), None)
 
 
 def remaining_today(now: datetime | None = None) -> tuple[datetime, list[dict]]:
     """The next local midnight and relevant meetings remaining until then, by start."""
-    with _lock:
+    with _locks[True]:
         now = now or datetime.now().astimezone()
         until = today_end(now)
         return until, _cached(now, until)

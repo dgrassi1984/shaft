@@ -185,6 +185,30 @@ class UpcomingTest(unittest.TestCase):
             found = mu.read(first)
         self.assertEqual([e["title"] for e in found], ["Sync first", "Sync second"])
 
+    def test_a_slow_read_of_the_day_never_holds_up_the_default_window(self):
+        """Review 2026-12-18: one lock for both windows made the Mac app's suggestion wait for the desk's Google read."""
+        import threading
+        started, release, real = threading.Event(), threading.Event(), mu.read
+
+        def slow(now, *, until=None):
+            if until is not None:
+                started.set()
+                release.wait(10)
+            return real(now, until=until)
+
+        with mock.patch.object(mu, "read", slow):
+            day = threading.Thread(target=mu.remaining_today, args=(NOW,), daemon=True)
+            other = threading.Thread(target=mu.upcoming, args=(NOW,), daemon=True)
+            day.start()
+            self.assertTrue(started.wait(10))
+            other.start()
+            other.join(5)
+            blocked = other.is_alive()
+            release.set()
+            day.join(10)
+            other.join(10)
+        self.assertFalse(blocked)
+
     def test_the_route_answers_the_events(self):
         with mock.patch.object(mu, "upcoming", return_value=[{"key": "k"}]):
             response = app_api._upcoming_meetings(app_api.Request("GET", "/app/v1/meetings/upcoming", {}))
