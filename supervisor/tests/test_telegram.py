@@ -885,6 +885,30 @@ class TelegramTest(unittest.TestCase):
 
 
 class ReplyIdentityTest(unittest.TestCase):
+    def test_forwarded_message_text_omits_attachment_paths(self):
+        """Bug: Telegram forwarded the file list in the text as well as sending the files."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "picture.png"
+            path.write_bytes(b"image")
+            atts = [{"name": path.name, "path": str(path), "bytes": 5}]
+            for words, kind, expected in (("See this.", "question", "❓ **Question**\n\nSee this."),
+                                          ("", "note", "(a file)")):
+                with self.subTest(words=words):
+                    state = {"sent_offset": 0}
+                    row = {"from": "wisp", "to": "operator", "alert": "telegram", "file": "stable.md",
+                           "kind": kind, "text": (words + messages.attachment_lines(atts, "path")).strip(),
+                           "attachments": atts}
+                    with mock.patch.object(telegram, "load", return_value=state), \
+                         mock.patch.object(telegram, "paired_id", return_value=42), \
+                         mock.patch.object(telegram, "update", side_effect=lambda f: f(state)), \
+                         mock.patch.object(messages, "appended", return_value=([(row, 100)], 100)), \
+                         mock.patch.object(telegram, "send", return_value=[101]) as send, \
+                         mock.patch.object(telegram, "send_file") as send_file, \
+                         mock.patch.object(pushes, "digest", return_value=0):
+                        self.assertEqual(telegram.forward_new(TOK), 1)
+                    send.assert_called_once_with(TOK["wisp"], 42, expected)
+                    send_file.assert_called_once_with(TOK["wisp"], 42, path.name, b"image", 101)
+
     def test_every_forwarded_part_names_its_message(self):
         state = {"sent_offset": 0}
         row = {"from": "wisp", "to": "operator", "alert": "telegram", "file": "stable.md", "text": "Keep?"}

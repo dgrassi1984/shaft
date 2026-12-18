@@ -956,7 +956,8 @@ def forward_new(toks: dict[str, str] | None = None) -> int:
         tok = toks.get(m["from"]) if m.get("alert") == "telegram" else None   # routed elsewhere: channel.py
         if tok and not m.get("push_due"):
             # it comes from the instance's own bot, so no "from <name>"; a question is marked: a reply answers it
-            body = f"❓ **Question**\n\n{m['text']}" if m.get("kind") == "question" else m["text"]
+            text = messages.text_without_attachments(m) or "(a file)"
+            body = f"❓ **Question**\n\n{text}" if m.get("kind") == "question" else text
             try:
                 ids = send(tok, owner, body)
             except TelegramError as e:
