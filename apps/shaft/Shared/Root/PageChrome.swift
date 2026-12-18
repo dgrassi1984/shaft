@@ -50,26 +50,7 @@ private struct PageActions<Actions: View>: ViewModifier {
         content
             .safeAreaInset(edge: .top, spacing: 0) {
                 if chrome == .bar {
-                    // The tab already says the title: in a narrow pane it gives way, then the actions scroll, rather than
-                    // run over the chat beside them.
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: Design.Space.s12) {
-                            Text(title)
-                                .font(.headline)
-                                .foregroundStyle(Color.textPrimary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .frame(minWidth: 80, idealWidth: 80, maxWidth: .infinity, alignment: .leading)
-                                .accessibilityAddTraits(.isHeader)
-                            buttons
-                        }
-                        buttons.frame(maxWidth: .infinity, alignment: .trailing)
-                        ScrollView(.horizontal) { buttons }.scrollIndicators(.never)
-                    }
-                    .padding(.horizontal, Design.Space.s12)
-                    .frame(height: 40)
-                    .background(Color.canvas)
-                    .overlay(alignment: .bottom) { Rectangle().fill(Color.hairline).frame(height: 1) }
+                    PageBar(title: title, actions: actions)
                 }
             }
             .toolbar {
@@ -77,6 +58,35 @@ private struct PageActions<Actions: View>: ViewModifier {
                     ToolbarItemGroup(placement: .primaryAction) { actions() }
                 }
             }
+    }
+}
+
+/// A page's title and actions at its own top, beside another page.
+struct PageBar<Actions: View>: View {
+    let title: String
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some View {
+        // The tab already says the title: in a narrow pane it gives way, then the actions scroll, rather than run over
+        // the page beside them.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Design.Space.s12) {
+                Text(title)
+                    .font(.headline)
+                    .foregroundStyle(Color.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(minWidth: 80, idealWidth: 80, maxWidth: .infinity, alignment: .leading)
+                    .accessibilityAddTraits(.isHeader)
+                buttons
+            }
+            buttons.frame(maxWidth: .infinity, alignment: .trailing)
+            ScrollView(.horizontal) { buttons }.scrollIndicators(.never)
+        }
+        .padding(.horizontal, Design.Space.s12)
+        .frame(height: 40)
+        .background(Color.canvas)
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.hairline).frame(height: 1) }
     }
 
     private var buttons: some View {

@@ -59,7 +59,7 @@ struct DocumentWindow: View {
                 guard let screen = main.currentScreen, screen.instance == ref.instance else { return false }
                 return !screen.chat.draft.quotes.isEmpty
             },
-            reply: { main.replyFromDocument($0, path: ref.path, instance: ref.instance, store: store) },
+            reply: { main.replyFromDocument($0, path: ref.path, instance: ref.instance, cid: origin.cid, store: store) },
             openDocument: { path in
                 // An artifact opens over the main window's pane, as a pin does; a document in a window of its own
                 if ArtifactTarget.slug(of: path) != nil {

@@ -770,6 +770,11 @@ struct NotificationPolicyTests {
         #expect(AppModel.presentation(for: "tundra", cid: nil, visibleChat: onA).contains(.banner))
         #expect(AppModel.presentation(for: "tundra", cid: "from",
                                       visibleChat: ChatTarget(instance: "tundra", cid: "from")) == [.badge])
+        // Two chats side by side on the Mac: each shows its own reply, a third still says so.
+        let both = [onA, ChatTarget(instance: "tundra", cid: "from")]
+        #expect(AppModel.presentation(for: "tundra", cid: "web-a", visibleChats: both) == [.badge])
+        #expect(AppModel.presentation(for: "tundra", visibleChats: both) == [.badge])
+        #expect(AppModel.presentation(for: "tundra", cid: "web-b", visibleChats: both).contains(.banner))
     }
 }
 

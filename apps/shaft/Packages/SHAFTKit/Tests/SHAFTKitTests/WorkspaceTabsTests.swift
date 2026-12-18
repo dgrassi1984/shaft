@@ -344,4 +344,20 @@ struct WorkspaceTabsTests {
             #expect(WorkspaceTabs(defaults: defaults).tabs.isEmpty)
         }
     }
+
+    @Test func aThreadIsATabOfItsInstance() throws {
+        try withTabs { tabs, defaults in
+            let thread = TabPageContent.chat(instance: "example", cid: "web-a")
+            #expect(thread.id == "example/chat:web-a" && thread.instance == "example" && thread.pin == nil)
+            #expect(tabs.reopens == nil)
+            tabs.open(thread, title: "Budget")
+            tabs.open(thread)
+            #expect(tabs.tabs.map(\.title) == ["Budget"])
+            #expect(WorkspaceTabs(defaults: defaults).current?.content == thread)
+            tabs.close(thread.id)
+            #expect(tabs.reopens == thread)
+            tabs.keepInstances([])
+            #expect(tabs.reopens == nil)
+        }
+    }
 }
