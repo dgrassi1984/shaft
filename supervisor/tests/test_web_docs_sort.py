@@ -116,6 +116,11 @@ class DocsSortViewTest(unittest.TestCase):
         for archived in (False, True):          # an ended chat's panel offered none (Codex's review)
             opened = str(docs_panel("ada", listing, "huge.md", None, "none", set(), problem="too big", archived=archived))
             self.assertIn('<a href="/i/ada/file?path=notes%2Fdocs%2Fhuge.md">Download huge.md</a>', opened)
+            renamed = [dict(listing[0], title="Large <report>")] + LISTING
+            opened = str(docs_panel("ada", renamed, "huge.md", None, "none", set(),
+                                    problem="too big", archived=archived))
+            self.assertIn('<b title="huge.md">Large &lt;report&gt;</b>', opened)
+            self.assertIn('<a href="/i/ada/file?path=notes%2Fdocs%2Fhuge.md">Download huge.md</a>', opened)
         self.assertNotIn("Download", str(docs_panel("ada", listing, "a.md", None, "none", set(), problem="refused")))
 
 

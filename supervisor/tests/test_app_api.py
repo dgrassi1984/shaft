@@ -1570,6 +1570,8 @@ class DocsTest(AppTest):
         self.assertEqual(display_names.names(), {})
         self.doc("plan.md", "again")
         self.assertEqual(self.get("/app/v1/docs/wisp/doc?path=plan.md")["title"], "plan.md")
+        deck_history.put_back_notices("wisp", taken)
+        self.assertEqual(deck_history.take_notices("wisp"), ([], {}))
 
     def test_ignore_overwritten_until_a_later_save(self):
         url = "/app/v1/docs/wisp"

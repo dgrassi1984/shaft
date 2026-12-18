@@ -432,7 +432,7 @@ def take_notices(name):
 
 
 def put_back_notices(name, taken):
-    from . import order
+    from . import docs, order
     documents = {}
     for slug, changes in taken.items():
         if slug.startswith(order.DOC):
@@ -446,9 +446,13 @@ def put_back_notices(name, taken):
     if documents:
         path = _document_notices(name)
         with core.config_lock(path):
-            live = {k: v for k, v in documents.items() if order._doc_there(name, k.removeprefix(order.DOC))}
-            if live:
-                _write(path, json.dumps(_merge(live, _json(path, {}))).encode())
+            merged = _merge(documents, _json(path, {}))
+            live = {}
+            for key, pair in merged.items():
+                rel = key.removeprefix(order.DOC)
+                if order._doc_there(name, rel) and docs.shown_title(name, rel) == pair[1]:
+                    live[key] = pair
+            _write(path, json.dumps(live).encode())
 
 
 def deliver_cycle(name, root):

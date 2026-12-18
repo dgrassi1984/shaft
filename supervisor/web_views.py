@@ -1926,7 +1926,8 @@ def _document_view(name: str, open_path: str, text: str | None, sha: str, proble
     download = download_icon(download_url)
     notice = _archived_docs_notice(name, open_path) if archived and popout else Html("")
     if problem:
-        return join([notice, h('<p class="bad">{p}</p>{d}', p=problem,
+        return join([notice, h('<div class="doctitle">{heading}</div>', heading=heading) if tip else "",
+                     h('<p class="bad">{p}</p>{d}', p=problem,
                                d=h('<p>{i} <a href="{url}"{attr}>Download {f}</a></p>',
                                    i=ICONS["download"], url=download_url, f=open_path.rpartition("/")[2],
                                    attr=Html(" download") if popout else "") if too_big else "")])

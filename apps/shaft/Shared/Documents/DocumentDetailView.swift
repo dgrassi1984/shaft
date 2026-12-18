@@ -788,7 +788,7 @@ struct DocumentEditor: View {
                 .frame(maxWidth: .infinity)
                 .background(Color.canvas)
                 .accessibilityLabel("Markdown of \(path)")
-                .navigationTitle(path)
+                .navigationTitle(docs.title(of: path))
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
                 #endif
