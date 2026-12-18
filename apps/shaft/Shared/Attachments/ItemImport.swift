@@ -37,11 +37,18 @@ enum ItemImport {
     @MainActor
     static func attach(_ providers: [NSItemProvider], to chat: ChatStore) async -> Int {
         var count = 0
+        var failure: String?
         for (index, provider) in providers.enumerated() {
-            if let (data, name) = await load(provider, index: index) {
+            if await isFolder(provider) {
+                failure = String(localized: "A folder cannot be attached. Compress it first, or share it with + → Folder….")
+            } else if let (data, name) = await load(provider, index: index) {
                 if chat.attach(data: data, name: name) { count += 1 }
+            } else {
+                failure = provider.suggestedName.map { String(localized: "Could not read \($0).") }
+                    ?? String(localized: "Could not read what was added.")
             }
         }
+        if let failure { chat.attachFailed(failure) }
         return count
     }
 
@@ -67,21 +74,49 @@ enum ItemImport {
     }
     #endif
 
+    /// The file on this device the provider points at (a drop or a copy from Finder); nil for anything else.
+    @MainActor static func localFile(_ provider: NSItemProvider) async -> URL? {
+        guard provider.registeredContentTypes.contains(.fileURL) else { return nil }
+        return await withCheckedContinuation { continuation in
+            _ = provider.loadDataRepresentation(for: .fileURL) { data, _ in
+                let url = data.flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
+                continuation.resume(returning: url?.isFileURL == true ? url : nil)
+            }
+        }
+    }
+
+    /// Asked of the disk where there is a file: such a provider gives a folder and a file with no extension the same
+    /// unknown type.
+    @MainActor static func isFolder(_ provider: NSItemProvider) async -> Bool {
+        if provider.registeredContentTypes.contains(where: { $0.conforms(to: .directory) }) { return true }
+        let url = await localFile(provider)
+        return (try? url?.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+    }
+
     @MainActor
     static func load(_ provider: NSItemProvider, index: Int) async -> (Data, String)? {
-        let types = provider.registeredContentTypes
+        if let url = await localFile(provider),
+           let data = await Task.detached(operation: { try? Data(contentsOf: url) }).value {
+            return named(data, name: url.lastPathComponent, type: UTType(filenameExtension: url.pathExtension) ?? .data, index: index)
+        }
+        // Where a file is (its URL, which counts as data too) is not what is in it.
+        let types = provider.registeredContentTypes.filter { !$0.conforms(to: .url) }
         // A file (a drop from Files): its bytes and its own name.
         if let type = types.first(where: { !$0.conforms(to: .image) && $0.conforms(to: .data) })
             ?? types.first(where: { $0.conforms(to: .image) }) {
             if let (data, name) = await fileRepresentation(provider, type: type) {
-                let (bytes, ext) = convert(data, type: type)
-                let base = (name as NSString).deletingPathExtension
-                let named = type.conforms(to: .image) && ext != (name as NSString).pathExtension.lowercased()
-                    ? "\(base.isEmpty ? "picture-\(stamp())-\(index + 1)" : base).\(ext)" : name
-                return (bytes, named)
+                return named(data, name: name, type: type, index: index)
             }
         }
         return nil
+    }
+
+    /// The bytes as they are sent, under the file's own name unless a picture was re-encoded.
+    private static func named(_ data: Data, name: String, type: UTType, index: Int) -> (Data, String) {
+        let (bytes, ext) = convert(data, type: type)
+        guard type.conforms(to: .image), ext != (name as NSString).pathExtension.lowercased() else { return (bytes, name) }
+        let base = (name as NSString).deletingPathExtension
+        return (bytes, "\(base.isEmpty ? "picture-\(stamp())-\(index + 1)" : base).\(ext)")
     }
 
     @MainActor

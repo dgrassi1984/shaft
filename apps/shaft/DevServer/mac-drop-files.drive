@@ -1,0 +1,44 @@
+# Files dropped on the chat with an artifact's tab kept in memory behind it, on the message field, behind another tab and
+# in split view. Runs behind other apps' windows. Needs the fixture's tundra with an artifact `plan`
+# (notes/artifacts/plan/index.html) and, in /tmp/shaft-drop: one.pdf, two.png, three.csv, five.zip, "four note.txt",
+# Makefile and an empty folder `folder`.
+wait 1
+open tundra
+until
+tab open notes/artifacts/plan/
+wait 2
+key cmd+1
+wait 1
+tab unsplit
+wait 0.5
+dropfile 600 400 /tmp/shaft-drop/one.pdf
+dropfile 600 400 /tmp/shaft-drop/two.png
+dropfile 600 400 /tmp/shaft-drop/three.csv
+dropfile 600 400 /tmp/shaft-drop/five.zip
+dropfile 600 400 /tmp/shaft-drop/four note.txt
+dropfile 600 400 /tmp/shaft-drop/Makefile
+dropimage 600 400 /tmp/shaft-drop/two.png
+wait 0.5
+state
+shot b-home
+cleardraft
+dropfile 600 30 /tmp/shaft-drop/one.pdf
+dropimage 500 30 /tmp/shaft-drop/two.png
+dropfile 600 400 /tmp/shaft-drop/folder
+wait 0.5
+state
+cleardraft
+key cmd+2
+wait 1
+dropfile 600 30 /tmp/shaft-drop/one.pdf
+wait 0.5
+state
+tab split
+wait 1
+dropfile 400 300 /tmp/shaft-drop/one.pdf
+dropfile 900 300 /tmp/shaft-drop/two.png
+wait 0.5
+state
+shot b-split
+tab unsplit
+quit
