@@ -1168,6 +1168,7 @@ public final class ChatStore {
     public private(set) var said: String?
     /// The last action's failure (a refusal's message, or the network's).
     public private(set) var actionError: APIError?
+    @ObservationIgnored private var attachError: String?
     /// A folder from the composer's Folder… is being shared or looked up: its mention is not in the draft yet.
     public private(set) var sharingFolders = false
 
@@ -1499,6 +1500,19 @@ public final class ChatStore {
                                      message: "Could not attach \(name): \(error.localizedDescription)")
             return false
         }
+    }
+
+    /// What was dropped or pasted could not be read as a file: said where a failed attachment is, until the next one is
+    /// added (`attachStarted`) or it is dismissed.
+    public func attachFailed(_ message: String) {
+        attachError = message
+        actionError = .transport(code: 0, message: message)
+    }
+
+    /// Something else is being attached: what was said of the last try is over. Any other error stays.
+    public func attachStarted() {
+        if let attachError, actionError?.message == attachError { actionError = nil }
+        attachError = nil
     }
 
     public func removeAttachment(_ id: String) {

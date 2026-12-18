@@ -41,8 +41,8 @@ class PerturbationTest(unittest.TestCase):
             with mock.patch.object(runner, "busy_with", return_value="live since 01:00"):
                 with self.assertRaisesRegex(battery.Interrupted, "live cycle"):
                     perturbation.check("x", None, lambda: None)
-            with self.assertRaisesRegex(battery.Interrupted, "conversation"):
-                perturbation.check("x", None, lambda: "the operator opened a conversation")
+            with self.assertRaisesRegex(battery.Interrupted, "reply"):
+                perturbation.check("x", None, lambda: "a reply to the operator needs the instance")
             with mock.patch.object(trial, "_local_free_for", return_value=(False, "other is running")):
                 with self.assertRaisesRegex(battery.Interrupted, "other is running"):
                     perturbation.check("x", None, lambda: None)
@@ -58,12 +58,16 @@ class PerturbationTest(unittest.TestCase):
                 mock.patch.object(trial, "_instances", return_value=["x", "other"]), \
                 mock.patch.object(trial, "_config", return_value=CFG), \
                 mock.patch.object(trial, "_lock_holder_alive", return_value=True), \
-                mock.patch.object(runner, "open_conversations", return_value={}):
+                mock.patch.object(runner, "open_conversations", return_value={}), \
+                mock.patch.object(runner, "replying", return_value=[]):
             self.assertEqual(trial._local_free_for(0, Path("unused"), "x"), (False, "other is running"))
             with mock.patch.object(trial, "_instances", return_value=["x"]):
                 self.assertEqual(trial._local_free_for(0, Path("unused"), "x"), (True, ""))
                 with mock.patch.object(runner, "open_conversations", return_value={"talk": "api"}):
-                    self.assertEqual(trial._local_free_for(0, Path("unused"), "x"), (False, "x is in a conversation"))
+                    self.assertEqual(trial._local_free_for(0, Path("unused"), "x"), (True, ""))
+                    with mock.patch.object(runner, "replying", return_value=["reply"]):
+                        self.assertEqual(trial._local_free_for(0, Path("unused"), "x"),
+                                         (False, battery.REPLY_STOP))
             with mock.patch.object(trial, "_config", return_value={"LLM_BASE_URL": "broker", "LLM_MODEL": "gpu/bonsai"}), \
                     mock.patch.object(selfhosted, "serves", return_value=True), \
                     mock.patch.object(selfhosted, "server", return_value={"url": CFG["LLM_BASE_URL"]}):

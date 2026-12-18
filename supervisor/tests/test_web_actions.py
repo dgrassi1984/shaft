@@ -65,6 +65,15 @@ class EveryActionRunsItsCommand(ActionsTest):
         self.assertEqual(self.act("cycle", name="wisp")[0], 200)
         self.assertRan(["cycle", "wisp"])
 
+    def test_cycle_and_sleep_during_quiet_conversation(self):
+        state = {"instances": [{"name": "alpha", "state": "in conversation"}]}
+        for verb, args in (("cycle", ["cycle", "alpha"]), ("sleep", ["detached", "sleep", "alpha"])):
+            self.assertEqual(web_actions.run(verb, {"name": "alpha"}, state, ["alpha"], [])[0], 200)
+            self.assertEqual(self.ran[-1][1], args)
+        page = str(web_actions.instance_buttons({"name": "alpha", "state": "in conversation"}))
+        for verb in ("cycle", "sleep"):
+            self.assertIn(f'data-post="/action/{verb}"', page)
+
     def test_pause_and_resume(self):
         self.act("pause", name="wisp")
         self.act("resume", name="wisp", state="paused by you")
@@ -205,9 +214,10 @@ class RefusedWhereTheTuiRefuses(ActionsTest):
         self.assertIn(why, body)
         self.assertNothingRan()
 
-    def test_a_cycle_or_a_sleep_only_when_idle(self):
+    def test_a_cycle_or_a_sleep_refused_while_working(self):
         self.refused("cycle", "a cycle starts only when it is idle", name="wisp", state="in a cycle")
         self.refused("sleep", "a sleep starts only when it is idle", name="wisp", state="talking")
+        self.refused("sleep", "a sleep starts only when it is idle", name="wisp", state="in a cycle")
 
     def test_update_with_nothing_to_merge(self):
         with mock.patch.object(actions, "update_question", return_value=("", "wisp is already on the current template")):
@@ -401,7 +411,7 @@ class PagesShowEachActionAsItRuns(ActionsTest):
         self.assertIn('data-post="/action/cycle"', idle)
         self.assertIn('data-confirm="Start a cycle for wisp now?"', idle)
         busy = self.page("/fragment/overview", snap(state="in a cycle"))
-        self.assertIn('disabled title="wisp is in a cycle — a cycle starts only when it is idle"', busy)
+        self.assertIn('disabled title="wisp is in a cycle — a cycle starts only when it is idle or in conversation"', busy)
         self.assertNotIn('data-post="/action/cycle"', busy)
 
     def test_paused_shows_resume(self):

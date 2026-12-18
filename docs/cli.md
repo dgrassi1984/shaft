@@ -88,8 +88,8 @@ shaft wake <name>
 ```
 
 `shaft live`, `shaft reflect`, and `shaft sleep` run an autonomous cycle, reflection, or consolidation. `shaft
-cycle` starts one detached cycle of an idle instance. `shaft tick` wakes each idle instance once. `shaft wake`
-applies scheduler wake rules to one instance.
+cycle` starts one detached cycle of an idle instance, including one in a quiet conversation. `shaft tick` wakes each
+idle instance once. `shaft wake` applies scheduler wake rules to one instance.
 
 The scheduler uses `WAKE_INTERVAL_MINUTES`, default 120. It accepts any positive whole number of minutes. Zero disables
 wakes. The scheduler skips busy instances and timed wakes with nothing to do, subject to the idle-wake rule.
@@ -648,6 +648,7 @@ self-changes, messages, costs, services, and transcripts. `?` lists keys, and `-
 Transcripts include finished cycles, sleeps, reflections, and conversations. `f` filters them, and `t` shows
 conversation thinking. `c` starts a cycle after confirmation; `x` dismisses the displayed alerts without confirmation.
 Pause/resume (`p`), sleep (`s`), update (`u`), and kill (`K`) ask for confirmation and run the matching CLI command.
+The cycle and sleep actions are available in the terminal and web panels when the instance is `idle` or `in conversation`.
 On the instance tab, `D` deletes after the operator types the instance name.
 
 `shaft recap`, also the panel's `a` key, writes one-line recaps from each instance's records. It uses
@@ -740,7 +741,8 @@ unhealthy.
 `shaft deploy TAG --json` moves this checkout onto release `TAG` as [deploy](deploy.md) says, one JSON line per step:
 it fast-forwards main and the template worktree to `TAG` and `template-TAG` (refusing a dirty tree or a
 non-fast-forward), updates the instances, asks the scheduler for a drain-restart, and restarts api, web and telegram
-only when no conversation is open (otherwise it ends with a `waiting` step; `--services-only` retries that part).
+only when no reply is running or queued. If Telegram is due for restart, its conversations must also be closed.
+If either condition blocks a restart, it ends with a `waiting` step. `--services-only` retries that part.
 `shaft deploy --check --json` names the newest release on origin it could move to, and a deploy left unfinished;
 `--local` names only the unfinished deploy, without asking origin. Run again, `shaft deploy TAG --json` finishes an
 unfinished deploy from the step it stopped at. The Mac app's Update server runs both.

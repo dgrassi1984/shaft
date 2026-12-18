@@ -2,6 +2,7 @@
 instances' messages to the operator forwarded from their own bot. Against a fake Bot API server."""
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import shutil
@@ -9,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -84,6 +86,22 @@ def _msg(user, text, mid=1, chat_type="private", reply_to=None):
     if reply_to:
         m["reply_to_message"] = reply_to
     return {"update_id": mid, "message": m}
+
+
+class RestartRefusalTest(unittest.TestCase):
+    def test_api_connection_errors_retry_during_the_restart_only(self):
+        from supervisor import api
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(core, "SUP_DIR", Path(tmp)), \
+                mock.patch.object(telegram, "secrets_env", return_value={"SHAFT_API_KEY": "fake"}), \
+                mock.patch.object(api, "allowed_logins", return_value={"operator"}):
+            for why in (urllib.error.URLError(ConnectionRefusedError()), http.client.RemoteDisconnected()):
+                with self.subTest(why=why), mock.patch.object(telegram.urllib.request, "urlopen", side_effect=why):
+                    with self.assertRaises(telegram.TelegramError) as failed:
+                        telegram._api("completions", "example", [], 1)
+                    self.assertFalse(telegram._restart_refusal(failed.exception, False))
+                    with core.restart_barrier():
+                        self.assertTrue(telegram._restart_refusal(failed.exception, False))
+                    self.assertTrue(telegram._restart_refusal(failed.exception, True))
 
 
 class PlannedStatusTest(unittest.TestCase):
@@ -207,6 +225,113 @@ class InterimTest(unittest.TestCase):
     def test_nothing_is_sent_without_a_paired_account_or_bot(self):
         self.assertEqual(self.run_interim(["Controllo."], owner=None), [])
         self.assertEqual(self.run_interim(["Controllo."], token=None), [])
+
+
+class InterjectionRetryTest(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(mock.patch.object(telegram, "SUP_DIR", Path(self.enterContext(tempfile.TemporaryDirectory()))))
+        self.enterContext(mock.patch.object(telegram.Chat, "_typing"))
+        self.enterContext(mock.patch.object(telegram, "send"))
+        self.enterContext(mock.patch.object(telegram, "log"))
+        self.enterContext(mock.patch.object(reply_links, "record"))
+        self.chat = telegram.Chat("example", "token")
+
+    def handle(self, upd):
+        return self.chat.handle(upd["message"], upd["update_id"])
+
+    def test_failed_interjection_blocks_later_ones_during_restart_retry(self):
+        a, b, c = [_msg(ME, text, mid=i) for i, text in enumerate(("A", "B", "C"), 20)]
+        for upd in (a, b, c):
+            telegram._take(self.chat.name, upd)
+        asks, submitted = [], []
+
+        def interject(name, messages):
+            text = messages[-1]["content"]
+            if text == "B":
+                raise telegram.TelegramError(core.RESTARTING_SAID)
+            submitted.append(text)
+            return True
+
+        def ask(name, history, request_id=""):
+            asks.append(history[-1]["content"])
+            if len(asks) == 1:
+                self.handle(b)
+                raise telegram.TelegramError(core.RESTARTING_SAID)
+            if len(asks) == 2:
+                self.handle(c)
+                return "answer A", len(submitted)
+            self.assertEqual(sorted(telegram._pending(telegram.load(), name)), ["21", "22"])
+            return "answer BC", 0
+
+        with mock.patch.object(telegram, "ask_api", ask), \
+                mock.patch.object(telegram, "interject_api", interject), \
+                mock.patch.object(telegram, "RESTART_RETRY_S", 0):
+            self.handle(a)
+        self.assertEqual(asks, ["A", "A", "B\n\nC"])
+        self.assertEqual(submitted, [])
+        self.assertEqual(telegram._pending(telegram.load(), self.chat.name), {})
+
+    def test_an_interjection_taken_whose_answer_was_lost_is_not_sent_again(self):
+        """Review of 2026-12-18: the API had it and the reply heard it; counted as never sent, it was asked again."""
+        a, b = [_msg(ME, text, mid=i) for i, text in enumerate(("A", "B"), 20)]
+        for upd in (a, b):
+            telegram._take(self.chat.name, upd)
+        asks = []
+
+        def ask(name, history, request_id=""):
+            asks.append(history[-1]["content"])
+            self.handle(b)
+            return "answer AB", 1
+        with mock.patch.object(telegram, "ask_api", ask), \
+                mock.patch.object(telegram, "interject_api", side_effect=telegram.TelegramError("connection reset")):
+            self.handle(a)
+        self.assertEqual(asks, ["A"])
+        self.assertEqual(telegram._pending(telegram.load(), self.chat.name), {})
+
+    def test_replay_preserves_submitted_prefix_and_queues_the_rest(self):
+        a, b, c, d = [_msg(ME, text, mid=i) for i, text in enumerate(("A", "B", "C", "D"), 20)]
+        for upd in (a, b, c, d):
+            telegram._take(self.chat.name, upd)
+
+        def ask(name, history, request_id=""):
+            self.handle(b)
+            self.handle(c)
+            self.handle(d)
+            raise SystemExit
+
+        with mock.patch.object(telegram, "ask_api", ask), \
+                mock.patch.object(telegram, "interject_api", side_effect=[True, False]) as interject:
+            with self.assertRaises(SystemExit):
+                self.handle(a)
+            self.assertEqual(interject.call_count, 2)
+        record = telegram._request(self.chat.name, 20)
+        self.assertEqual(record["joined"], [21, 22, 23])
+        self.assertEqual(record["submitted"], [21, 22])      # 22 was tried: the API's count tells whether it was taken
+        self.chat = telegram.Chat(self.chat.name, "token")
+        asks = []
+
+        def replay(name, history, request_id=""):
+            asks.append(history[-1]["content"])
+            if len(asks) == 1:
+                return "answer AB", 1, True
+            self.assertEqual(sorted(telegram._pending(telegram.load(), name)), ["22", "23"])
+            return "answer CD", 0
+
+        with mock.patch.object(telegram, "ask_api", replay):
+            self.handle(a)
+        self.assertEqual(asks, ["A", "C\n\nD"])
+        self.assertEqual(telegram._pending(telegram.load(), self.chat.name), {})
+
+    def test_replay_of_legacy_request_uses_joined_ids(self):
+        a, b = [_msg(ME, text, mid=i) for i, text in enumerate(("A", "B"), 20)]
+        for upd in (a, b):
+            telegram._take(self.chat.name, upd)
+        telegram.save({**telegram.load(), "requests": {self.chat.name: {"20": {
+            "batch": [20], "joined": [21], "payload": [{"role": "user", "content": "A"}]}}}})
+        with mock.patch.object(telegram, "ask_api", return_value=("answer AB", 1, True)) as ask:
+            self.handle(a)
+            ask.assert_called_once()
+        self.assertEqual(telegram._pending(telegram.load(), self.chat.name), {})
 
 
 class TelegramTest(unittest.TestCase):
@@ -647,19 +772,19 @@ class TelegramTest(unittest.TestCase):
                 raise SystemExit
             return "answer BC", 0
 
-        seen = []
+        real_join = telegram._record_join
 
-        def interject(name, messages):
-            seen.append(messages[-1]["content"])
-            if len(seen) == 2:
+        def record_join(name, key, update_id):
+            real_join(name, key, update_id)
+            if len(telegram._request(name, key)["joined"]) == 2:
                 joined.set()
-            return False                                         # too late: a follow-up answers them
 
         def b_and_c():
             asking.wait(10)
             return [_msg(ME, "and skip Friday", mid=31), _msg(ME, "and Monday", mid=32)]
-        at_restart = self.services([[_msg(ME, "check my calendar", mid=30)], b_and_c], ask, interject=interject,
-                                   until=lambda: len(asks) >= 2)
+        with mock.patch.object(telegram, "_record_join", record_join):
+            at_restart = self.services([[_msg(ME, "check my calendar", mid=30)], b_and_c], ask,
+                                       interject=lambda *_: False, until=lambda: len(asks) >= 2)
         self.assertEqual(at_restart, ["31", "32"])
         self.assertEqual(asks[2], ("and skip Friday\n\nand Monday", "telegram-wisp-31"), "the replay lost C")
 
@@ -690,6 +815,77 @@ class TelegramTest(unittest.TestCase):
         self.assertEqual(telegram.load().get("pending") or {}, {})
         self.assertIn("77", (telegram.load().get("quarantined") or {}).get("wisp") or {})
         self.assertTrue(any("FAILED" in l and "77" in l and "quarantine" in l for l in logged), logged)
+
+    def test_restart_refusals_retry_the_same_pending_message(self):
+        self.pair()
+        self.upd(_msg(ME, "earlier", mid=19))
+        previous = [dict(h) for h in self.chat.history]
+        upd = _msg(ME, "hi", mid=20)
+        telegram._take("wisp", upd)
+        asks = []
+        sent_before = len(self.api.sent())
+
+        def ask(name, history, request_id=""):
+            self.assertTrue(self.chat.mu.acquire(blocking=False))
+            self.chat.mu.release()
+            asks.append((request_id, [dict(h) for h in history]))
+            if len(asks) <= 2:
+                self.assertIn("20", telegram._pending(telegram.load(), name))
+                raise telegram.TelegramError(core.RESTARTING_SAID)
+            return "answer", 0, False
+
+        real_thread = threading.Thread
+        threads = []
+
+        def thread(*args, **kwargs):
+            worker = real_thread(*args, **kwargs)
+            threads.append(worker)
+            return worker
+
+        with mock.patch.object(telegram, "ask_api", ask), \
+                mock.patch.object(telegram, "RESTART_RETRY_S", 0), \
+                mock.patch.object(telegram, "_done", wraps=telegram._done) as done, \
+                mock.patch.object(telegram.threading, "Thread", side_effect=thread):
+            telegram._dispatch("wisp", TOK["wisp"], self.chat, upd)
+            threads[0].join(3)
+            self.assertFalse(threads[0].is_alive())
+            done.assert_called_once_with("wisp", 20)
+        message = {"role": "user", "content": "hi"}
+        self.assertEqual(asks, [("telegram-wisp-20", previous + [message])] * 3)
+        self.assertEqual(self.chat.history, previous + [message, {"role": "assistant", "content": "answer"}])
+        self.assertEqual([p["text"] for _, p in self.api.sent()[sent_before:]], ["answer"])
+        self.assertEqual(telegram._pending(telegram.load(), "wisp"), {})
+        self.assertIsNone(telegram._request("wisp", 20))
+
+    def test_stopping_during_restart_retry_leaves_the_update_pending(self):
+        self.pair()
+        upd = _msg(ME, "hi", mid=20)
+        telegram._take("wisp", upd)
+        sent_before = len(self.api.sent())
+        refused = threading.Event()
+        result = []
+
+        def ask(*args, **kwargs):
+            refused.set()
+            raise telegram.TelegramError(core.RESTARTING_SAID)
+
+        with mock.patch.object(telegram, "ask_api", side_effect=ask) as asked, \
+                mock.patch.object(telegram, "_done", wraps=telegram._done) as done:
+            worker = threading.Thread(target=lambda: result.append(
+                telegram.handle_update("wisp", TOK["wisp"], self.chat, upd)))
+            worker.start()
+            try:
+                self.assertTrue(refused.wait(2))
+            finally:
+                self.chat.stop.set()
+                worker.join(2)
+            self.assertFalse(worker.is_alive())
+            asked.assert_called_once()
+            done.assert_not_called()
+        self.assertEqual(result, ["pending"])
+        self.assertEqual(telegram._pending(telegram.load(), "wisp"), {"20": upd})
+        self.assertEqual(telegram._request("wisp", 20)["payload"], [{"role": "user", "content": "hi"}])
+        self.assertEqual(len(self.api.sent()), sent_before)
 
     def test_api_failure_is_said_not_swallowed(self):
         self.pair()

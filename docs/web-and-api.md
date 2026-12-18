@@ -131,12 +131,11 @@ available without checking them. Deleting a group deletes its context and keeps 
 `supervisor.api.ReplyQueue` gives API replies for each instance first-come tickets within a thread (one conversation,
 its talk id): a reply waits for the earlier ones of its thread. Replies to different threads run at once, up to
 `SHAFT_PARALLEL_REPLIES` an instance (2; 1 is one reply at a time). They hold the run lock together (`runner.run_lock`
-`shared`: the first takes it, the last gives it up), so a cycle, a terminal talk or a voice turn still waits for all of
-them. Their starts and settles run one at a time (`runner.settling`); a reply joins the running ones only while the
+`shared`: the first takes it, the last gives it up), so a cycle or a terminal talk still waits for all of
+them. Voice and Co-work turns, answered by their conversation's warm process, share it the same way. Their starts and settles run one at a time (`runner.settling`); a reply joins the running ones only while the
 code is its approved code (`runner._code_clean`), and one that settles while another still runs leaves the code and
 the core personality to the last to settle (`_settle` `defer_code`), which gates them whole. In the agent, the tools
-that write the mind and each episode take `.tmp/mind-writes.lock` (`state.mind_lock`). A voice turn holds the
-instance alone. Cycles still pause for replies; terminal conversations use the run lock outside this queue. A waiting
+that write the mind and each episode take `.tmp/mind-writes.lock` (`state.mind_lock`). Cycles still pause for replies; terminal conversations use the run lock outside this queue. A waiting
 stream names the API thread ahead of it as `waiting: answering in «<title>»`. Each reply logs, once,
 what it waited for and how long (`supervisor.api.Waits`, in `supervisor.log`): the reply ahead of it, the run holding
 the instance (a cycle pausing, a `measure`, another run) and the start-up, for example
@@ -1130,7 +1129,7 @@ set by `SHAFT_APP_API_FIXTURES`.
   paragraphs, tables and code, with **↩ Reply** (**+ Quote** once a card waits) beside the selection and in its
   right-click menu, which also has Copy and Reply for the whole message, Copy code and the thumbs. Enter sends,
   Shift-Enter and Option-Enter insert a new line, Cmd-Enter queues (sends now when idle); `/` focuses the composer;
-  files pasted or dropped are attached. Use **+** → **Folder…** to share a folder read-only or insert its existing `shared/<label>/` reference.
+  files pasted or dropped are attached, also when dropped anywhere on the chat; a folder is refused with a message. Use **+** → **Folder…** to share a folder read-only or insert its existing `shared/<label>/` reference.
   On the server Mac, this opens the folder picker. On iPhone, iPad and remote Mac pairings, choose a shared folder
   or enter a new path on the server Mac. SHAFT uses the grant's returned label and holds Send while sharing.
   On iPhone and iPad, **+** → **Take Photo** opens the camera and attaches the photo to the draft as a JPEG. The

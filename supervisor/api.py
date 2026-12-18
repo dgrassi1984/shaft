@@ -372,11 +372,10 @@ class Conversations:
                 talk_id = reserved[0] if reserved else f"api-{uuid.uuid4().hex[:10]}"
                 self.prepared[key] = (talk_id, time.monotonic())
                 return talk_id
-            if t and not t.get("written"):  # going on already: `shaft deploy` sees it and restarts nothing
-                return self._touch(t, channel, cid)
-            # New, or its earlier part is already in the journal: it opens now, never while a deploy restarts the
-            # services (core.admitting raises core.Restarting then: the client is asked to try again).
+            # A quiet conversation no longer holds a deploy back, so every message needs admission.
             with core.admitting():
+                if t and not t.get("written"):
+                    return self._touch(t, channel, cid)
                 prepared = self.prepared.pop(key, None)
                 t = {"talk_id": prepared[0] if prepared else f"api-{uuid.uuid4().hex[:10]}", "model": model}
                 self.talks[key] = t
@@ -426,6 +425,7 @@ class Conversations:
             spawn_recover(model)
 
 
+SERVED_WAIT_S = 10   # how long a reply stays registered for its handler to keep and send the answer
 ANSWERED = SUP_DIR / "api-answered.json"
 ANSWERED_KEPT = 500
 
@@ -947,6 +947,8 @@ class Handler(BaseHTTPRequestHandler):
                 log(f"api: could not pass held messages to {model}: {e}")
 
         def on_event(ev: dict) -> None:
+            if ev.get("type") == "done":          # the supervisor's own word
+                return
             if ev.get("type") in ("content", "turn_end"):
                 answered.set()
             if ev.get("type") == "error":
@@ -1036,6 +1038,8 @@ class Handler(BaseHTTPRequestHandler):
                     ev = json.loads(line)
                 except ValueError:
                     continue
+                if not isinstance(ev, dict) or ev.get("type") == "done":   # "done" is the supervisor's own word
+                    continue
                 if ev.get("type") in ("content", "turn_end"):
                     answered.set()
                 if ev.get("type") == "error":
@@ -1046,14 +1050,27 @@ class Handler(BaseHTTPRequestHandler):
         answered = threading.Event()
         errored = threading.Event()
 
-        # a warm voice turn holds the instance alone (its session's lock): it never runs beside another reply
-        ticket = self.reply_queue.join(model, title, None if warm else talk_id)
+        # A running cycle of this instance pauses for this reply, then resumes. Registered before the message is
+        # accepted: a restart of the services sees it, or the client is told to try again.
+        reply = Reply(model, "api")
+        try:
+            with core.admitting():
+                reply.__enter__()
+        except BaseException as e:
+            self.live.end(live)
+            if isinstance(e, core.Restarting):
+                return self._error(503, str(e), "server_error")
+            raise
+        try:
+            ticket = self.reply_queue.join(model, title, talk_id)
+        except BaseException:
+            reply.__exit__(None, None, None)
+            self.live.end(live)
+            raise
+        served = threading.Event()               # the handler is done: the answer is kept (rid) and sent
 
         def work():
-            reply = Reply(model, "api")      # a running cycle of this instance pauses for this reply, then resumes
             try:
-                reply.__enter__()
-
                 def queued(ev: dict) -> None:   # the reply ahead of this one, in this thread or another
                     waits.mark(ev["phase"].removeprefix("waiting: ").replace("answering in", "another thread"))
                     events.put(ev)
@@ -1063,9 +1080,9 @@ class Handler(BaseHTTPRequestHandler):
                 waits.mark(None)
                 b = busy_with(model)
                 # This talk's warm-up never joins the reply queue. Warm.reply waits for it on the session lock.
-                # Replies to other threads holding it together (run_lock shared) are joined, not waited for.
+                # Replies to other threads holding it together (run_lock shared), spoken or typed, are joined.
                 if b and not (warm and b.startswith(f"api-warm:{talk_id} ")) and not (
-                        not warm and b.startswith("api ") and runner.sharing(model)):
+                        b.startswith("api ") and runner.sharing(model)):
                     if not b.startswith(("talk", "api", MEASURING, *PAUSABLE)):
                         request_yield([model])          # anything else: ask it to wrap up
                     what = ("warming a voice session" if b.startswith("api-warm:") else
@@ -1075,7 +1092,7 @@ class Handler(BaseHTTPRequestHandler):
                             "finishing a run")
                     events.put({"type": "status", "phase": f"waiting: {model} is {what} ({b})"})
                     while b := busy_with(model):
-                        if not warm and b.startswith("api ") and runner.sharing(model):
+                        if b.startswith("api ") and runner.sharing(model):
                             break                       # replies of other threads took it meanwhile: join them
                         waits.mark(b)
                         if cancelled.is_set():          # the client left while waiting: never run it later
@@ -1107,21 +1124,32 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 log_wait("never started")   # refused, or failed before its agent ran: what it waited for still counts
                 try:
-                    self.conversations.replied(talk_id)   # while still registered: running or just ended, never between
-                except OSError as e:
-                    log(f"api: {e}")
-                try:
-                    self.live.end(live)         # before "done": a message after this is the client's next request
-                except (OSError, UnsafePath) as e:
-                    log(f"api: {e}")
-                try:
-                    if reply.f is not None:
-                        reply.__exit__(None, None, None)
+                    try:
+                        self.conversations.replied(talk_id)   # while still registered: running or just ended, never between
+                    except OSError as e:
+                        log(f"api: {e}")
                 finally:
-                    self.reply_queue.leave(model, ticket)
-                    events.put({"type": "done"})
+                    try:
+                        self.live.end(live)     # before "done": a message after this is the client's next request
+                    except (OSError, UnsafePath) as e:
+                        log(f"api: {e}")
+                    finally:
+                        try:
+                            self.reply_queue.leave(model, ticket)
+                            events.put({"type": "done"})
+                            # A restart in this gap would lose an answer already given, and its client's retry would
+                            # run it again. A moment: the handler only has the end of the answer left to write.
+                            served.wait(SERVED_WAIT_S)
+                        finally:
+                            reply.__exit__(None, None, None)
 
-        threading.Thread(target=work, daemon=True).start()
+        try:
+            threading.Thread(target=work, daemon=True).start()
+        except BaseException:                    # no thread to let go of them
+            reply.__exit__(None, None, None)
+            self.reply_queue.leave(model, ticket)
+            self.live.end(live)
+            raise
         cid = f"chatcmpl-{uuid.uuid4().hex[:20]}"
         # Only the reply's last step is its answer. Text the model writes before calling a tool ("let me check my
         # notes…") is narration: it goes to reasoning_content with the tool activity, never into the reply — it
@@ -1268,6 +1296,7 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError:
                     pass
         finally:
+            served.set()
             if interim is not None:                    # its answer follows as a message of its own
                 interim.close()
 
@@ -1364,11 +1393,10 @@ say = core.say      # the terminal's wording, or (json_verb: the Mac app) the ap
 def service_on(name: str, force: bool = False) -> int:
     """`autonomy.service(name, "on")` for a service conversations reply through (api, web, telegram): a running one is
     restarted, which cuts a reply still being written. So, as `shaft deploy` does, the restart is done under
-    core.restart_barrier (no conversation opens in between), and while an instance is replying (runner.replying: the
-    reply the API, the web chat or Telegram registered while it waits for or holds the instance) nothing is restarted.
-    A conversation that is open but quiet is not held: it lasts SHAFT_IDLE_MINUTES after its last message, and its next
-    message simply reaches the restarted service. `force` (--force, the panels' Force) skips the replying check, never
-    the barrier. A service that is not running yet has nothing to cut."""
+    core.restart_barrier (messages sent during the restart are refused with "try again in a moment"). While an
+    instance is replying or the API is still settling its reply (runner.reply_running), nothing is restarted.
+    A quiet open conversation lasts SHAFT_IDLE_MINUTES after its last message. `force` (--force, the panels' Force)
+    skips the replying check, never the barrier. A service that is not running yet has nothing to cut."""
     import contextlib
     from . import autonomy, runner
     with contextlib.ExitStack() as stack:
@@ -1379,7 +1407,7 @@ def service_on(name: str, force: bool = False) -> int:
                 print(e)
                 return 1
             for instance in [] if force else instance_names():
-                if runner.replying(instance):
+                if runner.reply_running(instance):
                     print(say(f"{instance} is replying in a conversation: try again when that reply finishes, or add "
                               f"--force (the reply is cut off)",
                               f"{instance} is replying in a conversation right now: try again when that reply "

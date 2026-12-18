@@ -829,8 +829,8 @@ tests, research against a frozen key, recall of their own older journal entries,
 against the supervisor's record), graded effectiveness first. Each instance is compared with a *control*:
 the template on the same model with an empty mind. Automatic runs use the nightly window, 01:00 until 10 minutes before
 the sleep, every `SHAFT_BATTERY_EVERY_DAYS` (5) nights, for every instance not turned off with
-`shaft battery off <name>`. A scheduled run stops when the window closes or a conversation
-starts. Manual runs can run outside that window unless `--until` supplies a deadline. Each item runs in a copy of the instance's folder, in a folder made for it and never used again
+`shaft battery off <name>`. A scheduled run stops when the window closes or a reply to the operator needs the instance.
+If a reply stops the battery before any item is scored, it stays due that night. Manual runs can run outside that window unless `--until` supplies a deadline. Each item runs in a copy of the instance's folder, in a folder made for it and never used again
 (`.supervisor/battery/exam/<name>/item-*/<name>/`: its code, plugins, skills, mind and config, copied without
 following a link, links that stay inside kept as links; never `.git`, `secrets/`, its browser profile or mail).
 Exams never get `trial`, which acts on the live instance. When an item ends, the exam's process group and any

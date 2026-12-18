@@ -15,16 +15,16 @@ One result JSON line per step on stdout, `{"step", "ok", "detail"}` (`"error"` t
   the work, including each instance as its update starts. Only recorded shared runs supply a time estimate.
 - scheduler: a drain-restart (`autonomy.restart(wait=False)`): it restarts once its runs end, cutting none.
 - services: api, web and telegram are restarted (`launchctl kickstart -k`, the line's `"restarted"` names them) only
-  when no instance has an open conversation; otherwise `{"ok": true, "detail": "waiting: <who>", "waiting": true}`
-  ends the verb with exit 0, and the app retries later with `shaft deploy TAG --json --services-only` (services, then
-  verify).
+  when no instance is replying or settling an API run, and, if Telegram is due, no Telegram conversation is open.
+  Otherwise `{"ok": true, "detail": "waiting: <who>", "waiting": true}` ends the verb with exit 0, and the app retries
+  later with `shaft deploy TAG --json --services-only` (services, then verify).
 - verify: HEAD and template equal the tags' commits; each service restarted here has a new PID that recorded itself.
 
 The first failure ends the verb (exit 1, its line holds the real message); all ok, or waiting, is exit 0; a TAG that is
 not vX.Y.Z is exit 2. Only a loaded service whose code changed since it started is restarted, so a rerun after
 success is all ok and restarts nothing. Each step's outcome is kept in .supervisor/deploy-state.json, so `--check
 --json` (one line: the release the app may offer) also names a deploy left unfinished. While the services step looks at
-the open conversations and restarts, new conversations are refused for a moment (core.restart_barrier), so none is cut.
+the replies and restarts, new messages and conversations are refused for a moment (core.restart_barrier).
 Run again for the same TAG after it stopped, it finishes the deploy from the step it stopped at (_resume_from): the steps
 recorded done that the checkout still shows are not repeated, and origin is not asked again; the services the services
 step restarted (with their old PIDs) are kept too, so a verify retried later checks those same services, and so does the
@@ -48,7 +48,7 @@ from . import core
 
 STEPS = ("preflight", "fetch", "main", "template", "update", "scheduler", "services", "verify")
 SERVICES_ONLY = ("services", "verify")
-RESTARTED = ("api", "web", "telegram")   # docs/deploy.md: restarted only with no conversation open
+RESTARTED = ("api", "web", "telegram")   # docs/deploy.md: wait for replies and, for Telegram, its open conversations
 TAG_RE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 VERIFY_S = 90          # how long verify waits for a restarted service's new process to record itself
 REPLACE_S = 30         # how long the services step holds new conversations back while launchd replaces a process
@@ -60,7 +60,7 @@ class StepFailed(Exception):
 
 
 class Waiting(Exception):
-    """The services step holds back: who still has a conversation open."""
+    """The services step holds back: who is replying or has an open Telegram conversation."""
 
 
 def _git(repo, *args: str) -> subprocess.CompletedProcess:
@@ -239,12 +239,6 @@ def scheduler(tag: str) -> str:
     return said.splitlines()[-1] if said else "drain-restart asked"
 
 
-def _open_conversations() -> dict[str, dict]:
-    from . import runner
-    found = {n: runner.open_conversations(n) for n in _instances()}
-    return {n: c for n, c in found.items() if c}
-
-
 def _kickstart(service: str) -> None:
     from . import autonomy
     r = autonomy._launchctl("kickstart", "-k", f"gui/{os.getuid()}/{autonomy.SERVICES[service]['label']}")
@@ -254,9 +248,9 @@ def _kickstart(service: str) -> None:
 
 
 def services(tag: str, kicked: dict[str, int | None]) -> str | tuple[str, dict]:
-    """Restart the loaded services whose code changed, when no conversation is open; `kicked` gets each one's old PID.
-    Its line then names them (`restarted`): the app knows its connection is about to drop."""
-    from . import autonomy, version
+    """Restart loaded services whose code changed, once replies have ended (and Telegram's conversations if due).
+    `kicked` gets each one's old PID. Its line then names them (`restarted`): the app knows its connection is about to drop."""
+    from . import autonomy, runner, version
     at, target = _commit(core.PROJECT, "HEAD"), _commit(core.PROJECT, f"refs/tags/{tag}")
     if not target or at != target:
         raise StepFailed(f"the primary checkout is at {(at or '?')[:12]}, not {tag}: run `shaft deploy {tag}` first")
@@ -271,12 +265,16 @@ def services(tag: str, kicked: dict[str, int | None]) -> str | tuple[str, dict]:
             due.append(name)
     if not due:
         return "already current: " + ", ".join(current) if current else "none running"
-    # From the look at the open conversations until the old processes are gone, no conversation can open
-    # (core.admitting refuses it, "try again in a moment"): none is cut by the restart.
+    # Admission holds back new messages until the old processes are gone. Telegram keeps its history in memory.
     with core.restart_barrier():
-        if (open_now := _open_conversations()):
-            who = ", ".join(f"{n} ({len(c)} open conversation{'s' * (len(c) != 1)})" for n, c in open_now.items())
-            raise Waiting(f"waiting: {who}")
+        waiting = []
+        for name in _instances():
+            if runner.reply_running(name):
+                waiting.append(f"{name} is replying")
+            elif "telegram" in due and any(t.get("channel") == "telegram" for t in runner.api_talks(name)):
+                waiting.append(f"{name} (open Telegram conversation)")
+        if waiting:
+            raise Waiting("waiting: " + ", ".join(waiting))
         for name in due:
             kicked[name] = autonomy.launchd_pid(name)
             _kickstart(name)
@@ -528,7 +526,7 @@ def check(local: bool = False) -> int:
 
 def _incomplete(project) -> tuple[str, str] | None:
     """(tag, the first step not done) of a deploy that left this checkout at its tag without finishing (a failed step,
-    or services waiting for a conversation), from deploy-state.json; None when the last one finished or the checkout
+    or services waiting for replies or open Telegram conversations), from deploy-state.json; None when the last one finished or the checkout
     has moved on since."""
     state = _load_state()
     tag = (state or {}).get("tag", "")

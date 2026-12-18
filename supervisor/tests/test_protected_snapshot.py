@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from contextlib import ExitStack
 from pathlib import Path
 from unittest import mock
@@ -48,6 +49,29 @@ class ProtectedSnapshotTest(RunTransactionCase):
                       mock.patch("supervisor.autonomy.describe_schedule", return_value="test")):
             stack.enter_context(patch)
         return stack
+
+    def test_launch_keeps_recent_unwritten_api_talks_while_api_is_down(self):
+        sup = self.project / ".supervisor"
+        sup.mkdir(exist_ok=True)
+        now = time.time()
+        old = now - (core.IDLE_MINUTES + 1) * 60
+        talks = {key: {"model": model, "talk_id": key, "last": last, "ended": ended, "written": written}
+                 for key, model, last, ended, written in (
+                     ("recent", "alpha", now, 0, False), ("ended", "alpha", old, now, False),
+                     ("old", "alpha", old, old, False), ("written", "alpha", now, now, True),
+                     ("other", "example", now, now, False))}
+        path = sup / "api_talks.json"
+        path.write_text(json.dumps(talks))
+        b = self.fake_broker()
+        opened = runner.open_conversations
+        with self.launch_settings(b), mock.patch.object(runner, "open_conversations", opened), \
+                mock.patch.object(runner, "API_TALKS", path), \
+                mock.patch("supervisor.version.service", return_value=None), \
+                mock.patch.object(runner, "agent_command", return_value=([], {})) as command, \
+                mock.patch.object(protected, "make", return_value=sup / "copy"):
+            self.assertEqual(runner.open_conversations("alpha"), {})
+            runner._launch("alpha", self.root, "live", [], None, approved={})
+        self.assertEqual(set(command.call_args.args[-1]["SHAFT_OPEN_TALKS"].split(",")), {"recent", "ended"})
 
     def test_a_write_after_reconcile_does_not_supply_the_launched_module_or_mind_location(self):
         """#86: the production launch imports approved code while cwd and SHAFT_ROOT keep the live mind."""

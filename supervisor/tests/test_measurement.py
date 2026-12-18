@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from supervisor import autonomy, battery, judge, learning_progress, metrics
+from supervisor import autonomy, battery, core, judge, learning_progress, metrics
 from supervisor.tests.mindfix import IGNORE_MIND
 
 
@@ -683,6 +683,55 @@ class BatteryScheduleTest(unittest.TestCase):
         h, m = map(int, hhmm.split(":"))
         now = datetime(2026, 10, 14, h, m)
         return autonomy.battery_jobs(children, now, sleeping_due, self.NAMES, lambda n, t: due, lambda n: awake)
+
+    def test_quiet_conversation_does_not_interrupt_battery_but_reply_does(self):
+        from supervisor import runner
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(runner, "SUP_DIR", Path(tmp)), \
+                mock.patch.object(core, "SUP_DIR", Path(tmp)):
+            with runner.Presence("alpha", "talk-1"):
+                self.assertEqual(runner.open_conversations("alpha"), {"talk-1": "talk"})
+                check = battery._interrupt_check("alpha", None)
+                self.assertIsNone(check())
+                with runner.Reply("alpha", "talk"):
+                    self.assertEqual(check(), "a reply to the operator needs the instance")
+                self.assertIsNone(check())
+
+    def test_zero_score_reply_stop_stays_due_but_other_endings_record(self):
+        from supervisor import runner
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch.object(battery, "SUP_DIR", root), mock.patch.object(runner, "SUP_DIR", root), \
+                    mock.patch.object(battery, "instance_root", return_value=root), \
+                    mock.patch.object(battery, "make_recall") as recall, \
+                    mock.patch.object(battery, "era", return_value={}) as era, \
+                    mock.patch.object(battery, "load_items", return_value=[{"id": "one", "category": "coding"}]), \
+                    mock.patch.object(battery, "order", side_effect=lambda n, items, e: items), \
+                    mock.patch.object(battery, "instance_config", return_value={}), mock.patch.object(judge, "pick"), \
+                    mock.patch.object(metrics, "write_stats") as stats, mock.patch.object(battery, "_clean_left"), \
+                    mock.patch.object(battery, "_record_run") as record, mock.patch.object(battery, "_one") as one:
+                with runner.Reply("alpha", "talk"):
+                    self.assertEqual(battery.run("alpha"), 0)
+                record.assert_not_called()
+                one.assert_not_called()
+                recall.assert_not_called()
+                era.assert_not_called()
+                stats.assert_not_called()
+                self.assertFalse((root / "evals").exists())
+                # The reply can also arrive after recall, before the first item.
+                with mock.patch.object(runner, "replying", side_effect=[[], ["reply"]]):
+                    self.assertEqual(battery.run("alpha"), 0)
+                record.assert_not_called()
+                one.assert_not_called()
+                stats.assert_not_called()
+                self.assertFalse((root / "evals").exists())
+                self.assertEqual(battery.run("alpha", until=time.time() - 1), 0)
+                record.assert_called_once_with("alpha")
+                record.reset_mock()
+                one.return_value = {"status": "scored", "score": 1, "arm": "instance", "item": "one"}
+                with mock.patch.object(runner, "replying", side_effect=[[], [], ["reply"]]), \
+                        mock.patch.object(autonomy, "parent_draining", return_value=False):
+                    self.assertEqual(battery.run("alpha"), 1)
+                record.assert_called_once_with("alpha")
 
     def test_window(self):
         start, end = battery.window(datetime(2026, 10, 14, 2, 0))

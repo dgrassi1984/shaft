@@ -20,6 +20,9 @@ from . import core
 from .core import PROJECT, PYTHON, SUP_DIR, log
 
 
+RUNNABLE_STATES = ("idle", "in conversation")
+
+
 _RESTART_LOCKS = {name: threading.Lock() for name in ("api", "scheduler")}
 
 

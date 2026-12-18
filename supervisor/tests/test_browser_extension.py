@@ -71,8 +71,14 @@ socket.onopen = async () => {
     ? resolve(chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true })
       .then(() => chrome.developerPrivate.getProfileConfiguration()).then(c => c.inDeveloperMode))
     : setTimeout(look, 50); look(); })`;
-  const done = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
-  console.log(JSON.stringify(done.result.result.value));
+  // While the page is still loading, Chromium can answer with an error: its first document is replaced. Ask again.
+  for (;;) {
+    const done = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
+    if (done.result?.result?.value === true) break;
+    console.error(JSON.stringify(done.error ?? done.result));
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  console.log("true");
   // Left open: closing it would select the next tab, as if the operator had.
   process.exit(0);
 };
@@ -134,8 +140,8 @@ class ChromiumTest(unittest.TestCase):
 
     def put(self, version=None):
         """The extension as shipped, with access to all sites granted and a fast look for updates."""
-        target = self.dir / "extension"
-        shutil.copytree(EXTENSION, target, dirs_exist_ok=True)
+        target = self.dir / "staged"
+        shutil.copytree(EXTENSION, target)
         manifest = json.loads((target / "manifest.json").read_text())
         manifest["host_permissions"] = manifest.pop("optional_host_permissions")
         worker, core = target / "background.mjs", target / "core.mjs"
@@ -146,6 +152,10 @@ class ChromiumTest(unittest.TestCase):
             core.write_text(core.read_text().replace(manifest["version"], version))
             manifest["version"] = version
         (target / "manifest.json").write_text(json.dumps(manifest))
+        # The manifest goes in last: the running extension reloads as soon as it sees a new one, whatever the rest is.
+        shutil.copytree(target, self.dir / "extension", dirs_exist_ok=True, ignore=lambda *_: ["manifest.json"])
+        os.replace(target / "manifest.json", self.dir / "extension/manifest.json")
+        shutil.rmtree(target)
         return manifest["version"]
 
     def start(self):

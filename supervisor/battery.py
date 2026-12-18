@@ -19,7 +19,7 @@ a GitHub token, so anything in git is readable to it) and are backed up to
 Isolation, whatever the instance's own `exam` code does: each item runs in a copy of the instance's folder
 (make_exam_copy), never in the folder itself, and the copy is deleted after the item; the broker logs to its
 own file (so `record` never shows battery calls), cannot send messages or delegate coding, and bills cloud
-spend as <name>-battery. A conversation interrupts the battery at once; so does the end of the night window.
+spend as <name>-battery. A reply to the operator interrupts the battery at once; so does the end of the night window.
 """
 from __future__ import annotations
 
@@ -608,12 +608,15 @@ def order(name: str, items: list[dict], e: dict) -> list[dict]:
     return sorted(items, key=lambda it: (it["id"] in last, last.get(it["id"], ""), items.index(it)))
 
 
+REPLY_STOP = "a reply to the operator needs the instance"
+
+
 def _interrupt_check(name: str, until: float | None):
-    from .runner import open_conversations
+    from .runner import replying
 
     def check() -> str | None:
-        if open_conversations(name):
-            return "the operator opened a conversation"
+        if replying(name):
+            return REPLY_STOP
         if until and time.time() >= until:
             return "the night window closed"
         if STOP.get("signal"):
@@ -646,6 +649,12 @@ def run(name: str, until: float | None = None, only: list[str] | None = None, co
     except Busy:
         log(f"{name}: battery skipped — the instance is busy")
         return 0
+    interrupt = _interrupt_check(name, until)
+    if not control_only and interrupt() == REPLY_STOP:
+        held.release()
+        unlink_beneath(root, ".tmp/yield")
+        log(f"{name}: battery stopped: {REPLY_STOP}")
+        return 0
     if not control_only:   # under the instance's lock: a control check or a busy run never redraws the set
         try:
             make_recall(name)                          # drawn anew only when a period changes anyway (#9)
@@ -662,7 +671,6 @@ def run(name: str, until: float | None = None, only: list[str] | None = None, co
     started = datetime.now().isoformat(timespec="seconds")
     summary = {"name": name, "started": started, **e, "items": []}
     scored = 0
-    interrupt = _interrupt_check(name, until)
     _clean_left(name, control_only)
     try:
         for item in items:
@@ -688,13 +696,17 @@ def run(name: str, until: float | None = None, only: list[str] | None = None, co
         held.release()   # a no-op when control_only never took it
         if not control_only:
             unlink_beneath(root, ".tmp/yield")   # a conversation's request to us, not to the next cycle
-        summary["ended"] = datetime.now().isoformat(timespec="seconds")
-        out = SUP_DIR / "evals" / f"battery-{name}{'-control' if control_only else ''}-{datetime.now():%Y%m%d-%H%M%S}.json"
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(summary, indent=1, ensure_ascii=False))
-        if not control_only:   # a control check is not the instance's scheduled run
-            metrics.write_stats(name)
-            _record_run(name)
+        # A reply that preempted the whole battery leaves it due for tonight.
+        if scored or summary.get("stopped") != REPLY_STOP:
+            summary["ended"] = datetime.now().isoformat(timespec="seconds")
+            out = SUP_DIR / "evals" / f"battery-{name}{'-control' if control_only else ''}-{datetime.now():%Y%m%d-%H%M%S}.json"
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(json.dumps(summary, indent=1, ensure_ascii=False))
+            if not control_only:   # a control check is not the instance's scheduled run
+                metrics.write_stats(name)
+                _record_run(name)
+    if not scored and summary.get("stopped") == REPLY_STOP:
+        return 0
     log(f"{name}: battery run: {scored} scored · " + "; ".join(f"{i['arm'][0]}:{i['item']}={i['score']}"
                                                             for i in summary["items"]))
     return scored

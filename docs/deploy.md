@@ -29,13 +29,14 @@ release](#cutting-a-release)). A release without its `template-vX.Y.Z` cannot be
 by `shaft deploy`, which refuses it. `shaft deploy vX.Y.Z --json` does steps 1 to 3 below (the verb has no form without
 `--json`), and the app's Update server runs it; by hand, resolve the template commit with `git rev-parse
 template-vX.Y.Z^{commit}`. The command stops where these steps say to stop, never forces a service, and restarts api,
-web and telegram only when no conversation is open: otherwise its services step says who it waits for, and `shaft deploy
-TAG --json --services-only` does that part later. `model`, `embed`, and `listen` stay manual (step 3). From its look at the open
-conversations until the old processes are gone it holds `.supervisor/restarting.lock`: a conversation that tries to open
-meanwhile (API, web, Telegram or a terminal talk) is refused with "the server is restarting, try again in a moment", so
-the restart never cuts one. `shaft api on`, `shaft api restart` and `shaft web on` (also run by the Mac app) restart a
-running service under the same lock, but wait only for a reply in progress, not for a quiet open conversation.
-An api restart is also refused while a run is using the API. `--force` skips both checks, never the lock. Each step's outcome is kept in
+web and telegram only when no instance is replying or still settling an API run. When Telegram is due for restart,
+an open Telegram conversation also holds it back because Telegram keeps its history in memory. The services step
+says who it waits for, and `shaft deploy TAG --json --services-only` does that part later. `model`, `embed`, and
+`listen` stay manual (step 3). From its checks until the old processes are gone it holds `.supervisor/restarting.lock`.
+Opening a conversation, sending an API message, or registering an API reply meanwhile is refused with "the server is
+restarting, try again in a moment". `shaft api on`, `shaft api restart` and `shaft web on` (also run by the Mac app)
+restart a running service under the same lock and wait for replies in progress. The panels also guard API restarts
+while runs use it. `--force` skips the checks, never the lock. Each step's outcome is kept in
 `.supervisor/deploy-state.json`; `shaft deploy --check --json` names a deploy left unfinished, and running the same
 command again finishes it from the step it stopped at: what it recorded done and the checkout still shows (main and the
 template at the tags' commits) is not repeated, and origin is not asked (`shaft deploy --check --local --json` names it
@@ -49,11 +50,12 @@ pending drain and proceeding without waiting for it. It then restarts the API, T
 order. It skips services that are stopped or uninstalled. Each restart uses the installed service's current mode and
 leaves saved keys and settings in place.
 One restart barrier covers the whole operation. A reply in progress causes a refusal before any service is touched.
-An open conversation between replies can stay open. A deploy and a server restart share the same lock.
+An open conversation between replies can stay open. A deploy and a server restart share the same admission lock.
+A deploy additionally waits for open Telegram conversations when Telegram is due for restart.
 `shaft restart --force` waits for nothing: it withdraws a pending drain, restarts the scheduler at once (its runs end
 unfinished), then the API even during a reply, then Telegram and web, and logs what it cut. The apps offer it as
 *Restart Now* beside *Restart Server*, after a confirmation that counts the open conversations, replies and scheduler
-runs it interrupts. On the server's Mac, an update whose services step waits for conversations offers it too: the app
+runs it interrupts. On the server's Mac, an update whose services step waits for replies or open Telegram conversations offers it too: the app
 runs `shaft restart --json --force` from the updated checkout (the web still running may predate `--force`), then the
 services step again, which finds every service current.
 
@@ -163,8 +165,8 @@ template worktree to it, so a release pushed without it is not installable until
 
      Then run `launchctl kickstart -k gui/$(id -u)/com.shaft.scheduler` and `bin/shaft resume`. Each instance gets a
      pause and a resume note.
-   - `api`, `web`, `telegram`: only when no conversation is open on them (`runner.open_conversations(name)` is
-     empty for every instance, or `bin/shaft status`).
+   - `api`, `web`, `telegram`: only when no instance is replying or settling an API run (`runner.reply_running(name)`).
+     If restarting Telegram, also wait for its open conversations to end.
 
      ```bash
      launchctl kickstart -k gui/$(id -u)/com.shaft.<service>
