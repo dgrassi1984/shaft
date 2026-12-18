@@ -23,7 +23,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/anchoring.py` | — | `strip_claim`, `case`, `candidates`, `path`, `rows`, `run`, `report` |
 | `supervisor/api.py` | `ReplyQueue`, `Waits`, `Timing`, `Conversations`, `Answered`, `Live`, `VoiceSessions`, `Handler` | `allowed_logins`, `web_thread_of_talk`, `serve`, `tailnet_problem`, `service_on`, `restart`, `json_verb`, `url`, `command` |
 | `supervisor/apns.py` | — | `configured`, `devices`, `register`, `unregister`, `status`, `provider_token` |
-| `supervisor/app_api.py` | `Refusal` | `error`, `fix_of`, `stamp`, `file_url`, `to_json`, `partial`, `device`, `route`, `quote_text`, `answer_question`, `held`, `sse`, `deck_data`, `deck_route`, `doc_export_route`, `doc_suggest_route`, `model_menu` |
+| `supervisor/app_api.py` | `Refusal` | `error`, `fix_of`, `stamp`, `file_url`, `to_json`, `partial`, `device`, `route`, `quote_text`, `answer_question`, `held`, `sse`, `page_seen_route`, `deck_data`, `deck_route`, `doc_export_route`, `doc_suggest_route`, `model_menu` |
 | `supervisor/artifacts.py` | `Refused`, `Missing`, `KindChanged` | `slug`, `summary`, `delete`, `clean_title`, `rename`, `listing`, `snapshot`, `changed`, `page`, `create` |
 | `supervisor/attention.py` | — | `touches`, `terms`, `matches`, `score`, `section`, `report` |
 | `supervisor/autonomy.py` | `WakeFacts`, `WarmState` | `running`, `launchd_pid`, `installed`, `loaded`, `service_problem`, `service_current`, `service`, `wake_interval`, `next_wake`, `next_cycle`, `describe_schedule`, `editing_lock`, `record`, `last_skip`, `sleep_due`, `scheduler_installed`, `next_sleep`, `replay_next_sleep`, `replay_next_wake`, `wake_gate`, `decide_wakes`, `wake_facts`, `event_wake`, `commitment_wakes`, `update_jobs`, `updating`, `update_ended`, `serve`, `stop_children_on_signal`, `default_drain_s`, `request_restart`, `cancel_restart`, `restart_request`, `parent_draining`, `drain_status`, `draining_now`, `drain_step`, `drain_tick`, `relaunch`, `restart`, `drain_line`, `battery_jobs`, `night_replay_jobs`, `gate_warm`, `warm_ended`, `regate_recorded`, `regate_after_warm`, `drain_stderr`, `stderr_tail`, `wake`, `start_wake`, `tick`, `autonomy` |
@@ -71,7 +71,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/doc_favorites.py` | `Missing` | `favorites`, `set_favorite`, `forget` |
 | `supervisor/doc_history.py` | — | `lock`, `record`, `record_best_effort`, `observe`, `versions`, `version`, `deliver_cycle` |
 | `supervisor/docexport.py` | `ConversionError` | `docx` |
-| `supervisor/docs.py` | `Refused`, `Missing` | `folder`, `sha`, `merge3`, `read`, `sharing_source`, `raw`, `shown_title`, `rename`, `forget_title`, `listing`, `snapshot`, `changed`, `write`, `remove`, `command` |
+| `supervisor/docs.py` | `Refused`, `Missing` | `folder`, `sha`, `merge3`, `read`, `sharing_source`, `raw`, `shown_title`, `rename`, `forget_title`, `digest`, `listing`, `snapshot`, `changed`, `write`, `remove`, `command` |
 | `supervisor/drive_presets.py` | `Missing` | `presets` |
 | `supervisor/drive_proposals.py` | — | `command` |
 | `supervisor/effortcatalog.py` | — | `entry`, `listed`, `lookup` |
@@ -135,6 +135,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/orders.py` | — | `path`, `checks_path`, `listing`, `clean`, `in_force`, `add`, `added`, `drop`, `line`, `corrections`, `case`, `check`, `log_check`, `refusal`, `shown`, `violations` |
 | `supervisor/outbox.py` | `Refused` | `store`, `new`, `get`, `of_card`, `update`, `signed_text`, `edited_note`, `card_text`, `sendable`, `discard`, `send_gchat`, `whatsapp_link`, `whatsapp_note` |
 | `supervisor/outcomes.py` | — | `records`, `draft_records`, `delivery_lines`, `record_text`, `lines`, `offer_lines` |
+| `supervisor/page_seen.py` | `Missing` | `baseline`, `changed`, `listing`, `mark`, `operator_saved`, `forget` |
 | `supervisor/panel.py` | — | `cached`, `jsonl`, `judge_usd`, `codex_rate`, `claude_rate`, `costs`, `judgments`, `traits`, `template_merges`, `journal_heading`, `instance_detail`, `probation_events`, `changes`, `trials`, `trial_progress`, `battery_status`, `evals`, `surprise_summary`, `log_tail`, `services_detail`, `scheduled_runs`, `extras`, `pause_alert`, `provider_alerts`, `alerts`, `model_down_problem`, `log_alert_id`, `transcripts`, `transcript_summary`, `transcript_lines`, `dismissed`, `dismiss` |
 | `supervisor/perturbation.py` | — | `enabled_path`, `check`, `request`, `chat`, `detection`, `run`, `adapter_swap`, `scores` |
 | `supervisor/pinned_cards.py` | `Refused` | `store_lock`, `pin`, `close`, `reopen`, `to_artifact`, `active`, `closed`, `close_all`, `public`, `prompt_block` |
@@ -389,6 +390,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_orders_outside_locks.py` | `OrdersOutsideLocksTest` | — |
 | `supervisor/tests/test_own_drive.py` | `FakeDriveTokens`, `FakeDrive`, `DriveCase`, `DriveLoginTest`, `DriveKeyTest`, `BinaryBodyTest`, `DriveReplayTest` | `drive_key` |
 | `supervisor/tests/test_own_mail.py` | `FakeTokens`, `FakeGmail`, `OwnMailCase`, `TokenTest`, `ExamAndReplayTest`, `LoginTest` | `key` |
+| `supervisor/tests/test_page_seen.py` | `PageSeenTest` | — |
 | `supervisor/tests/test_pause.py` | `SlowModel`, `AgentSideTest`, `SupervisorSideTest`, `StillPreparingTest`, `LivelyChatTest`, `CleanupTest`, `OldCodeTest`, `YieldOnlyForTheSameModelTest` | — |
 | `supervisor/tests/test_pause_notice.py` | `PauseNoticeTest` | — |
 | `supervisor/tests/test_people_models.py` | `PeopleModelsTest` | — |
@@ -574,7 +576,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/web_google.py` | — | `setup`, `route` |
 | `supervisor/web_icons.py` | — | `png`, `launch_png`, `main` |
 | `supervisor/web_md.py` | — | `esc`, `render`, `linkify`, `inline`, `points`, `plain`, `first_line`, `plain_lines`, `fenced` |
-| `supervisor/web_pages.py` | `Html` | `esc`, `h`, `join`, `etag`, `icon`, `page`, `thread_rows`, `pinned_rows`, `rail`, `heartbeat_rows`, `nav`, `changelog_body`, `pagebar`, `message_page`, `manifest`, `service_worker`, `offline_page`, `unpaired_page`, `pair_page`, `state_class`, `instance_card`, `message_line`, `overview`, `overview_page` |
+| `supervisor/web_pages.py` | `Html` | `esc`, `h`, `join`, `etag`, `icon`, `page`, `thread_rows`, `page_dot`, `pinned_rows`, `rail`, `heartbeat_rows`, `nav`, `changelog_body`, `pagebar`, `message_page`, `manifest`, `service_worker`, `offline_page`, `unpaired_page`, `pair_page`, `state_class`, `instance_card`, `message_line`, `overview`, `overview_page` |
 | `supervisor/web_seen.py` | — | `seen`, `seen_until`, `unread_feeds`, `unread_items`, `conversation_chats`, `unread_conversations`, `unread`, `badge`, `forget` |
 | `supervisor/web_settings.py` | — | `listing`, `run`, `status`, `page_body` |
 | `supervisor/web_views.py` | — | `q`, `size_label`, `when_label`, `doc_sort`, `frame`, `instance_frame`, `files_page`, `artifacts_list`, `pin_button`, `artifact_frame`, `artifacts_page`, `drawer_switch`, `artifact_drawer`, `chat_frame`, `earlier_chats`, `busy_note`, `brief_lines`, `new_thread_form`, `pending_notes_html`, `chat_header`, `section`, `lines`, `rows`, `table`, `pre`, `link`, `download_icon`, `when`, `clip`, `inline`, `markdown`, `spark`, `instance_live`, `instance_summary`, `judge_page`, `judge_detail_page`, `trials_live`, `trials_page`, `experiments_live`, `experiments_page`, `trial_report`, `trial_page`, `benchmarks_page`, `changes_page`, `journal_page`, `activity_page`, `cycles_next`, `cycles_page`, `cycle_page`, `transcripts_page`, `transcript_page`, `messages_page`, `text_view`, `message_page`, `costs_page`, `services_live`, `services_log`, `services_page`, `file_url`, `doc_cards`, `artifact_cards`, `in_chat`, `overwritten`, `threads_list`, `doc_pin_button`, `docs_panel`, `attachment_panel`, `live_activity`, `chat_feed`, `chat_fragment`, `feed_html`, `from_page`, `chat_page`, `calendar_proposals_body`, `calendar_proposals_page`, `reminders_body`, `reminders_page`, `bakeoffs_page`, `bakeoff_ranking`, `bakeoff_page`, `bakeoff_judge_page`, `group_context_page` |
