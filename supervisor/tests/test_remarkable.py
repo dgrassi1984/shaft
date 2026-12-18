@@ -270,6 +270,10 @@ class ModuleTest(test_app_api.AppTest):
     def test_a_folder_goes_to_the_trash_whole(self):
         cloud = self.cloud()
         remarkable.trash(["f1", "d2"])          # it keeps what was in it: restoring it restores all
+        # the real client leaves the trashed folder out and still lists the document in it (seen 2026-12-18)
+        listed = [n for n in remarkable._nodes("/") if n["parent"] != "trash"]
+        self.assertIn("d2", [n["id"] for n in listed])
+        self.assertEqual([r["id"] for r in remarkable.tree(listed)], ["d1"])
         self.assertEqual((self.where(cloud)["f1"][0], self.where(cloud)["d2"][0]), ("trash", "f1"))
         remarkable.move(["d1"], None, "New/name")
         self.assertEqual(self.where(cloud)["d1"], ("", "New-name"))

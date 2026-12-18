@@ -7,7 +7,8 @@ five days its only user was the gpu -> local fallback, which last fired on 2026-
   own — such an instance's agent calls it directly from the sandbox, between runs and in the middle of one, paused
   or not (a paused instance can still be talked to).
 - Otherwise it exits (code 0) once no request is in progress and none has arrived for SHAFT_MODEL_IDLE_MINUTES
-  (15; 0 = never). launchd restarts it only after a crash (KeepAlive SuccessfulExit=false), not after that exit.
+  (15; 0 = never). It also exits with code 0 if required model files are missing at startup. launchd restarts it
+  only after a crash (KeepAlive SuccessfulExit=false).
 - Every supervisor path that reaches it calls ensure() first: a run of an instance on it (runner), the gpu ->
   local fallback (selfhosted), a local trial replay, an exam of the battery, evolution's baseline. ensure() starts the
   launchd service if the port does not answer and waits until it does.
@@ -21,6 +22,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from . import bonsai_lora
 from .core import (NETWORK_ERRORS, gigabytes, instance_config, instance_names, knob, log, positive_int, temperature,
                    whole)
 
@@ -100,10 +102,21 @@ def plist() -> Path:
     return Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 
 
+def pack_problem() -> str | None:
+    """Which required model files are missing at startup, or None when they are present."""
+    pack = bonsai_lora.PACK
+    missing = [name for name in ("generation_config.json", "config.json", "model.safetensors", "tokenizer.json")
+               if not (pack / name).is_file()]
+    if missing:
+        return (f"the local model cannot start: {pack} is missing {', '.join(missing)}. Restore the model there, or "
+                "switch the service off with `shaft model off`")
+    return None
+
+
 def ensure(who: str, timeout_s: float | None = None) -> None:
     """Make the local Bonsai server answer, starting its launchd service if it does not. Raises RuntimeError with the
-    reason (not installed, did not come up in time) — never silently goes on without it — and logs it (START_FAILED:
-    the panel's alert while it stays down, down_problem)."""
+    reason (missing model files, not installed, did not come up in time) — never silently goes on without it — and
+    logs it (START_FAILED: the panel's alert while it stays down, down_problem)."""
     if answers():
         return
     try:
@@ -114,6 +127,8 @@ def ensure(who: str, timeout_s: float | None = None) -> None:
 
 
 def _start(who: str, timeout_s: float | None) -> None:
+    if problem := pack_problem():
+        raise RuntimeError(problem)
     if not plist().exists():
         raise RuntimeError(f"the local model server is not installed ({plist()} missing): shaft model on")
     domain, started = f"gui/{os.getuid()}", time.monotonic()

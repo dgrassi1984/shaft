@@ -11,9 +11,9 @@ public final class DemoServer: URLProtocol, @unchecked Sendable {
     private var stopped = false
     private var deliveryTask: Task<Void, Never>?
 
-    static func start() -> (id: String, session: URLSession) {
+    static func start(replyNow: @escaping @Sendable () -> Date) -> (id: String, session: URLSession) {
         let id = UUID().uuidString
-        registryLock.withLock { runs[id] = DemoState() }
+        registryLock.withLock { runs[id] = DemoState(replyNow: replyNow) }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [DemoServer.self, DemoNetworkBlock.self]
         configuration.httpAdditionalHeaders = [runHeader: id]
@@ -64,7 +64,7 @@ public final class DemoServer: URLProtocol, @unchecked Sendable {
                         return
                     }
                     server.emit(stream.status, url: url, type: "text/event-stream")
-                    try await Task.sleep(for: .seconds(max(0, stream.ready.timeIntervalSinceNow)))
+                    try await Task.sleep(for: .seconds(max(0, stream.ready.timeIntervalSince(state.replyNow()))))
                     state.completeReplies()
                     for (index, event) in stream.events.enumerated() {
                         if !sameReply || index + 1 > after { server.emit(event) }
@@ -175,6 +175,7 @@ private final class DemoState: @unchecked Sendable {
     private static let sampleTailnetHost = TailnetHost(host: "box.tail-net.ts.net", port: 443)
     private let lock = NSRecursiveLock()
     private let now = Date()
+    let replyNow: @Sendable () -> Date
     private let names = ["tundra", "wisp", "ada"]
     private let eventID = "ada-quarterly-review"
     private let calendarProposalID = "ca1e0da0000000000000000000000001"
@@ -217,7 +218,8 @@ private final class DemoState: @unchecked Sendable {
     /// The unpinned threads in the order they were moved into by hand, per instance (none: by last update).
     private var threadOrder: [String: [String]] = [:]
 
-    init() {
+    init(replyNow: @escaping @Sendable () -> Date) {
+        self.replyNow = replyNow
         for name in names {
             let ids = name == "ada" ? ["ada-ideas", "ada-notes"] : ["\(name)-chat"]
             order[name] = ids
@@ -434,7 +436,7 @@ private final class DemoState: @unchecked Sendable {
 
     func completeReplies() {
         lock.withLock {
-            for (cid, reply) in pending where reply.ready <= Date() {
+            for (cid, reply) in pending where reply.ready <= replyNow() {
                 var items = feeds[cid]?["items"] as? [[String: Any]] ?? []
                 var answer = DemoData.assistant(DemoData.reply, k: items.count, at: reply.ready)
                 answer["model"] = replyModels.removeValue(forKey: cid)
@@ -836,7 +838,7 @@ private final class DemoState: @unchecked Sendable {
                     feeds[target]?["items"] = items
                     let mids = (feeds[target]?["mids"] as? [String] ?? []) + [mid]
                     feeds[target]?["mids"] = mids
-                    let started = Date()
+                    let started = replyNow()
                     pending[target] = (mid, started.addingTimeInterval(1.5))
                     feeds[target]?["reply"] = ["started": DemoData.stamp(started), "activity": [], "answer": ""]
                     feeds[target]?["live"] = mid

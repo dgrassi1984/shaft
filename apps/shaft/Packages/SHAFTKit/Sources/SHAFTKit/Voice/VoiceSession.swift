@@ -61,6 +61,7 @@ public final class VoiceSession {
     private var muteGeneration = 0
     private var voiceAnnouncement: String?
     private var preparedVoiceIdentifier: String?
+    @ObservationIgnored var voiceLookupTimeout: Duration = .seconds(3)
     private var voiceRefresh: Task<Void, Never>?
     private var voiceRefreshPending = false
     /// The last send or stop posted, which the next one waits for: the server sees them in the order they were
@@ -96,7 +97,7 @@ public final class VoiceSession {
         try graph?.start()
         // Not waited for, and a failure (an older server) costs only the time it would have saved.
         Task { [client, instance, cid] in try? await client.warmVoice(instance, cid: cid) }
-        let voice = await client.voiceForSession(instance, language: language)
+        let voice = await client.voiceForSession(instance, language: language, within: voiceLookupTimeout)
         graph?.speechRate = client.cachedSpeed(instance)       // the answer just fetched, else the last one saved
         await prepareVoice(voice)
         let post = post

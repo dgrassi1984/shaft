@@ -70,9 +70,11 @@ restart it. Sources: [generation failure](../supervisor/bonsai_server.py),
 An instance pointing directly to this server keeps it running. A broker-routed
 self-hosted configuration that resolves to this server also keeps it running. Otherwise it
 exits after 15 idle minutes, with no requests in flight. Zero disables idle exit.
-Launchd restarts crashes, not normal idle exits; supervisor call paths start the
-server on demand and wait up to 300 seconds by default. The panel distinguishes
-an idle server from a failed start. Sources:
+Launchd restarts crashes. The server exits with code 0 when idle or when required
+model files are missing, so launchd leaves it stopped. Supervisor call paths start
+the server on demand and wait up to 300 seconds by default. If required model files
+are missing, they report the problem immediately. The panel distinguishes an idle
+server from a failed start. Sources:
 [pinning and idle checks](../supervisor/localmodel.py),
 [service lifecycle](../supervisor/autonomy.py).
 

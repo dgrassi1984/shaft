@@ -325,9 +325,12 @@ final class VoiceSessionEndToEndTests: XCTestCase {
         for n in 1...10 {
             XCTAssertEqual(what.filter { $0.hasPrefix("finish Lantern number \(n) ") }.count, 1, "sentence \(n) once")
         }
-        let on = try XCTUnwrap(log.first("hold on")), off = try XCTUnwrap(log.first("hold off"))
-        XCTAssertTrue(log.all.allSatisfy { !($0.what.hasPrefix("finish ") && $0.at > on + 0.1 && $0.at < off) },
-                      "nothing plays while you talk: \(what)")
+        // By what happened, not by when: the report of a sentence that ended just before the hold may come late on a
+        // busy Mac. Speech that went on would start the next sentence, as you talk for longer than one lasts.
+        let on = try XCTUnwrap(what.firstIndex(of: "hold on")), off = try XCTUnwrap(what.firstIndex(of: "hold off"))
+        let held = what[on..<max(on, off)]
+        XCTAssertFalse(held.contains { $0.hasPrefix("start ") }, "nothing plays while you talk: \(what)")
+        XCTAssertLessThanOrEqual(held.filter { $0.hasPrefix("finish ") }.count, 1, "nothing plays while you talk: \(what)")
         let turns = try await spokenTurns(client)
         XCTAssertEqual(turns.count, 2, "\(turns.map(\.text))")
         XCTAssertTrue(turns.last?.text.lowercased().hasPrefix("add") ?? false, "\(turns.last?.text ?? "")")

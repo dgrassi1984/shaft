@@ -275,8 +275,9 @@ def tree(nodes: list[dict]) -> list[dict]:
     for n in nodes:
         kind = {"DocumentType": "document", "CollectionType": "folder"}.get(n.get("type") or "")
         held = _parents(n, by_id)
-        if not kind or n.get("id") in (None, "", TRASH) or TRASH in (n.get("parent"), *(h["id"] for h in held),
-                                                                     *(h.get("parent") for h in held)):
+        top = (held[0] if held else n).get("parent") or ""
+        # the client lists what a trashed folder holds but not the folder: whatever does not hang from the home is gone
+        if not kind or n.get("id") in (None, "", TRASH) or top or TRASH in (h["id"] for h in held):
             continue
         out.append({"id": n["id"], "name": n.get("name") or "", "kind": kind, "modified": n.get("modifiedClient") or "",
                      "page": n.get("currentPage"), "parent": n.get("parent") or "",

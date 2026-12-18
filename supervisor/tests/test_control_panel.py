@@ -51,6 +51,7 @@ class PanelData(unittest.TestCase):
                   mock.patch.object(coder, "USAGE", self.sup / "coder_usage.jsonl"),
                   mock.patch.object(panel, "instance_names", lambda: ["shaft", "wisp"]),
                   mock.patch.object(panel, "instance_config", lambda n: self.cfgs.get(n, {})),
+                  mock.patch.object(localmodel, "pack_problem", return_value=None),
                   mock.patch.object(localmodel, "plist", lambda: self.sup / "com.shaft.model.plist")):
             p.start()
             self.addCleanup(p.stop)

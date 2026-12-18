@@ -34,15 +34,6 @@ private final class Events: @unchecked Sendable {
     var values: [String] { lock.withLock { stored } }
 }
 
-private func waitUntil(_ timeout: TimeInterval, _ condition: () -> Bool) async -> Bool {
-    let deadline = VoiceClock.now() + timeout
-    while VoiceClock.now() < deadline {
-        if condition() { return true }
-        try? await Task.sleep(for: .milliseconds(20))
-    }
-    return condition()
-}
-
 final class VoiceAudioGraphChangeTests: XCTestCase {
     /// What the system does on a device change: it stops the engine, then posts the configuration change.
     private func systemChangesConfiguration(of graph: VoiceAudioGraph) {
@@ -72,7 +63,7 @@ final class VoiceAudioGraphChangeTests: XCTestCase {
         XCTAssertTrue(before, "the working sound did not play before the change")
 
         systemChangesConfiguration(of: graph)
-        let back = await waitUntil(3) { graph.isRunning && graph.workingPlayer.isPlaying }
+        let back = await eventually { graph.isRunning && graph.workingPlayer.isPlaying }
         XCTAssertTrue(back, "the graph and its working sound did not run again after a configuration change")
         XCTAssertEqual(graph.restarts, 1)
         XCTAssertTrue(sounds.isWorking)
@@ -90,7 +81,7 @@ final class VoiceAudioGraphChangeTests: XCTestCase {
         sounds.waiting(true)
         XCTAssertTrue(graph.workingPlayer.isPlaying)
         systemChangesConfiguration(of: graph)
-        let back = await waitUntil(3) { graph.isRunning && graph.workingPlayer.isPlaying }
+        let back = await eventually { graph.isRunning && graph.workingPlayer.isPlaying }
         XCTAssertTrue(back, "the waiting sound stayed silent after a configuration change")
         XCTAssertEqual(sounds.playingLoop, .waiting)
     }
@@ -105,7 +96,7 @@ final class VoiceAudioGraphChangeTests: XCTestCase {
         sounds.waiting(true)
         graph.failingStarts = 1
         systemChangesConfiguration(of: graph)
-        let back = await waitUntil(3) { graph.isRunning && graph.workingPlayer.isPlaying }
+        let back = await eventually { graph.isRunning && graph.workingPlayer.isPlaying }
         XCTAssertTrue(back, "the loop stayed silent after a restart whose first try failed")
         XCTAssertEqual(graph.restarts, 1)
         XCTAssertEqual(graph.failingStarts, 0)
@@ -147,10 +138,10 @@ final class VoiceAudioGraphChangeTests: XCTestCase {
         sounds.working(true)
         XCTAssertTrue(graph.workingPlayer.isPlaying)
         systemChangesConfiguration(of: graph)
-        let back = await waitUntil(3) { graph.isRunning }
+        let back = await eventually { graph.isRunning }
         XCTAssertTrue(back)
         XCTAssertFalse(graph.workingPlayer.isPlaying, "a player that lost its loop still says it plays")
-        let ran = await waitUntil(2) { handled.values == ["restart"] }
+        let ran = await eventually { handled.values == ["restart"] }
         XCTAssertTrue(ran, "the restart handler ran \(handled.values)")
         // `working(true)` takes a silent player as off and queues the loop again (what keepWorkingSound does).
         sounds.working(true)
@@ -184,11 +175,11 @@ final class VoiceAudioGraphChangeTests: XCTestCase {
         output.speak(id: 1, text: long, onStart: { events.add("start \($0)") }, onFinish: { events.add("finish \($0)") })
         output.speak(id: 2, text: "And then one more.", onStart: { events.add("start \($0)") },
                      onFinish: { events.add("finish \($0)") })
-        let started = await waitUntil(20) { events.values.contains("start 1") }
+        let started = await eventually { events.values.contains("start 1") }
         XCTAssertTrue(started)
         try await Task.sleep(for: .milliseconds(400))
         systemChangesConfiguration(of: graph)
-        let done = await waitUntil(30) { events.values.contains("finish 2") }
+        let done = await eventually { events.values.contains("finish 2") }
         XCTAssertTrue(done, "speech stalled after a configuration change: \(events.values)")
         XCTAssertEqual(events.values, ["start 1", "finish 1", "start 2", "finish 2"])
         XCTAssertEqual(graph.restarts, 1)
@@ -215,7 +206,7 @@ final class VoiceAudioGraphChangeTests: XCTestCase {
             other.stop()
         }
         systemChangesConfiguration(of: other)
-        let otherBack = await waitUntil(3) { other.isRunning }
+        let otherBack = await eventually { other.isRunning }
         XCTAssertTrue(otherBack)
         XCTAssertEqual(graph.restarts, 0)
         XCTAssertEqual(other.restarts, 1)
