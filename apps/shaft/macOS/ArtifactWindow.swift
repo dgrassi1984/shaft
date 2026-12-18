@@ -84,15 +84,11 @@ struct ArtifactWindow: View {
                     ArtifactBrowserButton(instance: ref.instance, slug: ref.slug)
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    ArtifactDownloadButton(slug: ref.slug, artifacts: artifacts, saver: saver)
+                    ArtifactDownloadMenu(slug: ref.slug, artifacts: artifacts, deck: deck, saver: saver)
                 }
                 ToolbarItem(placement: .primaryAction) {
                     ArtifactPrintButton(deck: deck, loaded: artifacts.open?.slug == ref.slug)
                         .help(Text("Print…", tableName: "Deck"))
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    ArtifactPDFButton(deck: deck, loaded: artifacts.open?.slug == ref.slug, saver: saver)
-                        .help(Text("Download PDF…", tableName: "Deck"))
                 }
                 if canRename || artifacts.zoomPage(ref.slug) != nil {
                     ToolbarItem(placement: .primaryAction) {

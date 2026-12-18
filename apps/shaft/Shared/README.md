@@ -118,11 +118,11 @@ shows the Mac updater if available and reloads the notes after a successful upda
 
 ## Artifacts
 
-Choose **Print…** in **Artifact actions** to print the page or deck shown. On iPhone and iPad, the pop-out
-groups **Print…** with **Download…**. On Mac, use **File → Print…** (⌘P) or the pop-out’s Print button.
-**Download PDF…** sits beside each Print (Artifact actions, the pop-out, **File** on the Mac): it saves what Print would
-print as a PDF named after the artifact, with no print panel (`DeckHost.downloadPDF`, the save panel or Files). A
-dev run with `SHAFT_DEV_SAVE_DIR` writes it to that folder.
+Choose **Print…** in **Artifact actions** to print the page or deck shown. On Mac, use **File → Print…** (⌘P) or the pop-out’s Print button.
+The **Download** menu in Artifact actions and the Mac toolbar offers **PDF…** and **Web Page (HTML)…**. PDF saves what
+Print would print as a PDF named after the artifact, with no print panel (`DeckHost.downloadPDF`, the save panel or Files).
+Web Page saves the assembled artifact as `<slug>.html`. The Mac also offers **File → Download PDF…**. A dev run with
+`SHAFT_DEV_SAVE_DIR` writes downloads to that folder.
 
 **Print Text Size** (50%–200%, beside Print… in a document's and a page's menu, in the pop-out's Zoom menu and in
 **File** on the Mac) sets the size of the text on paper for documents and pages, printed or saved as PDF, as the zoom

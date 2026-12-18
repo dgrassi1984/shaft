@@ -171,6 +171,16 @@
         }
       }
     },
+    "Download": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scarica"
+          }
+        }
+      }
+    },
     "Download PDF…": {
       "localizations": {
         "it": {
@@ -227,6 +237,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Apri nel browser"
+          }
+        }
+      }
+    },
+    "PDF…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PDF…"
           }
         }
       }
@@ -437,6 +457,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Attendi la fine della stampa o dell’esportazione in corso."
+          }
+        }
+      }
+    },
+    "Web Page (HTML)…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pagina web (HTML)…"
           }
         }
       }

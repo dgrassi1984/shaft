@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The size of the text on paper: what Print… and Download PDF lay a document or a page out at, as the zoom does on
+/// The size of the text on paper when printing or saving a PDF, as the zoom does on
 /// screen. One setting on this device for documents and pages alike, kept between prints; 100% is the size the page
 /// was written at. A deck fits its slides to the page and ignores it.
 enum PrintTextSize {
@@ -23,7 +23,7 @@ enum PrintTextSize {
     static func percent(_ value: Double) -> String { "\(Int((stepped(value) * 100).rounded()))%" }
 }
 
-/// Print Text Size ▸ 50% … 200%, beside Print… and Download PDF in a document's or a page's menu.
+/// Print Text Size ▸ 50% … 200%, in a document's or an artifact's menu.
 struct PrintTextSizePicker: View {
     @AppStorage(PrintTextSize.storageKey) private var size = 1.0
 
