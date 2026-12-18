@@ -440,12 +440,11 @@ private struct ArtifactDetail: View {
                                 menus: 1,
                                 symbol: "chevron.left", label: "Back", action: { deck.leave { dismiss() } }) {
                     pinControl(title)
-                    Button {
-                        openWindow(id: ArtifactWindowRef.windowID,
-                                   value: ArtifactWindowRef(instance: artifacts.instance, slug: slug, readOnly: screen.archived ? true : nil))
-                    } label: { Image(systemName: "macwindow.badge.plus") }
-                        .accessibilityLabel("Open in New Window")
-                        .help("Open in New Window")
+                    Button { screen.openClickedTarget(ArtifactTarget.of(slug), using: openWindow) } label: {
+                        Image(systemName: "macwindow.on.rectangle")
+                    }
+                        .accessibilityLabel("Open in Tab")
+                        .help("Open in a tab (⌥-click: in a new window)")
                     actions(title)
                 }
             }
@@ -623,6 +622,8 @@ struct ArtifactComments: View {
     var deck: DeckHost? = nil
     /// An archived chat's artifact, or a window opened read only: its comments are read, never added to.
     var readOnly = false
+    /// The thread a tab was opened for; the side panel's is the chat's own (`ChatScreenModel.openThread`).
+    var openThread: Binding<String?>? = nil
     @Environment(ChatScreenModel.self) private var screen: ChatScreenModel?
     @State private var expanded = false
     @State private var composing: CommentDraft?
@@ -721,16 +722,21 @@ struct ArtifactComments: View {
             deck?.thread = nil
         }
         // A chip ("answered c7") opened this artifact for one of its threads.
-        .onChange(of: threads.map(\.id), initial: true) { _, ids in
-            if let thread = screen?.openThread, ids.contains(thread) {
+        .onChange(of: ThreadFocus(ids: threads.map(\.id), thread: openThread?.wrappedValue), initial: true) { _, now in
+            if let thread = now.thread ?? screen?.openThread, now.ids.contains(thread) {
                 expanded = true
                 scrollTo = thread
                 if let anchor = threads.first(where: { $0.id == thread })?.anchor, let slide = anchor.slide {
                     deck?.jump = DeckJump(slide: slide, el: anchor.el)       // and the deck on what it is about
                 }
-                screen?.openThread = nil
+                if now.thread != nil { openThread?.wrappedValue = nil } else { screen?.openThread = nil }
             }
         }
+    }
+
+    private struct ThreadFocus: Equatable {
+        let ids: [String]
+        let thread: String?
     }
 
     private func quoteHeading(_ anchor: CommentAnchor) -> String? {

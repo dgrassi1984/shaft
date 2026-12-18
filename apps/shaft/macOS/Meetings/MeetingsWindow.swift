@@ -13,11 +13,13 @@ struct MeetingsWindow: View {
     let recorder: MeetingRecorder
     let model: AppModel
     var layout: MeetingsLayout = .window
+    var openInTab: ((Meeting) -> Void)? = nil
 
     var body: some View {
         MeetingsBrowser(client: client, layout: layout, refreshID: recorder.phase,
                         requested: layout == .pane ? model.openMeeting : nil,
-                        opened: { id in if model.openMeeting == id { model.openMeeting = nil } }) {
+                        opened: { id in if model.openMeeting == id { model.openMeeting = nil } },
+                        openInTab: openInTab) {
             MeetingRecordStatus(recorder: recorder)
         }
         .toolbar {

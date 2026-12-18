@@ -271,7 +271,7 @@ struct ChipRow: View {
                 }
                 ForEach(comments, id: \.id) { ref in
                     Button {
-                        screen.openDocument(ref.doc, thread: ref.id)
+                        screen.openLinked(ref.doc, thread: ref.id)
                     } label: { Chip(symbol: "text.bubble", text: ref.id) }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Comment \(ref.id) on \(ref.doc)")
@@ -365,7 +365,7 @@ struct AssistantItemView: View {
                 FlowLayout {
                     ForEach(answer.answered, id: \.id) { ref in
                         Button {
-                            screen.openDocument(ref.doc, thread: ref.id)
+                            screen.openLinked(ref.doc, thread: ref.id)
                         } label: {
                             Chip(symbol: "text.bubble", text: "answered \(ref.id)")
                         }
@@ -373,7 +373,7 @@ struct AssistantItemView: View {
                     }
                     ForEach(answer.opened, id: \.id) { ref in
                         Button {
-                            screen.openDocument(ref.doc, thread: ref.id)
+                            screen.openLinked(ref.doc, thread: ref.id)
                         } label: {
                             Chip(symbol: "text.bubble", text: "opened \(ref.id)")
                         }

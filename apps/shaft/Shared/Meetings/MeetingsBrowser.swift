@@ -2,13 +2,15 @@ import SHAFTKit
 import SwiftUI
 
 /// Where the meetings are shown, which sets how the list and a meeting sit together.
-enum MeetingsLayout {
+enum MeetingsLayout: Equatable {
     /// A window of their own (the Mac's Open in New Window): the list beside the meeting, in a split view.
     case window
     /// The main window's detail pane (Mac, iPad), the app's sidebar to its left: the list beside the meeting.
     case pane
     /// A phone's navigation stack: the list, and a meeting pushed over it.
     case stack
+    /// A meeting's own tab, showing only that meeting.
+    case single(String)
 }
 
 /// The meetings: a list (several can be chosen and deleted together, the audio only or whole), and the meeting chosen.
@@ -24,10 +26,14 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
     /// Set while a recording runs: a Stop button in the meeting's toolbar too, where the list's controls are out of
     /// sight (a phone showing a meeting).
     private let stopRecording: (() -> Void)?
+    private let openInTab: ((Meeting) -> Void)?
+    private let titled: ((String) -> Void)?
     private let controls: () -> Controls
     @State private var store: MeetingsStore
     /// The meetings chosen in the list: one is shown beside it; several are deleted together.
     @State private var selection: Set<String> = []
+    /// A tab waits for the list's first answer before saying its meeting is gone.
+    @State private var singleListAnswered = false
     /// The meeting pushed over the list (`.stack`).
     @State private var pushed: String?
     @State private var columns = NavigationSplitViewVisibility.all
@@ -47,6 +53,7 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
 
     init(client: APIClient, layout: MeetingsLayout, refreshID: RefreshID, clipPlaybackAllowed: Bool = true,
          requested: String? = nil, opened: ((String) -> Void)? = nil, stopRecording: (() -> Void)? = nil,
+         openInTab: ((Meeting) -> Void)? = nil, titled: ((String) -> Void)? = nil,
          @ViewBuilder controls: @escaping () -> Controls) {
         self.client = client
         self.layout = layout
@@ -55,8 +62,11 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
         self.requested = requested
         self.opened = opened
         self.stopRecording = stopRecording
+        self.openInTab = openInTab
+        self.titled = titled
         self.controls = controls
         _store = State(initialValue: MeetingsStore(client: client))
+        if case .single(let id) = layout { _selection = State(initialValue: [id]) }
     }
 
     /// The one meeting chosen, shown beside the list.
@@ -105,9 +115,10 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
             }
             #endif
             .task { await loadAccounts() }
-            .task(id: refreshID) { await store.refresh() }
+            .task(id: refreshID) { await refresh() }
             .task(id: store.needsPolling) { await store.poll() }
             .task(id: requested) {
+                if case .single = layout { return }
                 guard let requested else { return }
                 await store.refresh()
                 guard !Task.isCancelled, store.listError == nil else { return }
@@ -118,6 +129,7 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
                 opened?(requested)
             }
             .onChange(of: store.meetings.map(\.id)) { _, ids in
+                if case .single = layout { return }
                 let kept = selection.filter(ids.contains)
                 if kept != selection { selection = kept }
                 if let pushed, !ids.contains(pushed) { self.pushed = nil }
@@ -166,6 +178,42 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
                         .task(id: store.needsPolling) { await store.poll() }
                         .toolbar { stopToolbar }
                 }
+        case .single(let id):
+            singleColumn(id)
+                .toolbar { stopToolbar }
+        }
+    }
+
+    private func singleColumn(_ id: String) -> some View {
+        let meeting = store.meetings.first { $0.id == id }
+        return VStack(spacing: 0) {
+            if let error = store.listError {
+                MeetingNotice(icon: "exclamationmark.circle.fill", tint: .danger, text: error, actionTitle: "Retry") {
+                    Task { await refresh() }
+                }
+                .disabled(store.loading)
+                .padding(Design.Space.s12)
+            }
+            #if os(macOS)
+            if let error = store.actionError { errorLine(error) }
+            #endif
+            if meeting != nil || (singleListAnswered && store.listError == nil && !store.loading) {
+                detailColumn
+            } else if store.loading || store.listError == nil {
+                ProgressView()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: meeting?.displayTitle, initial: true) { _, title in
+            if let title { titled?(title) }
+        }
+    }
+
+    private func refresh() async {
+        await store.refresh()
+        if case .single = layout, !Task.isCancelled, store.listError == nil, !store.loading {
+            singleListAnswered = true
+            await store.loadProposals()
         }
     }
 
@@ -211,6 +259,10 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
         #endif
         .contextMenu(forSelectionType: String.self) { ids in
             if ids.count == 1, let id = ids.first, let meeting = store.meetings.first(where: { $0.id == id }) {
+                if let openInTab {
+                    Button("Open in New Tab") { openInTab(meeting) }
+                    Divider()
+                }
                 if let aliases, !aliases.isEmpty {
                     Menu("File Under") {
                         if meeting.account == nil, let suggestion = meeting.accountSuggestion,

@@ -112,8 +112,8 @@ struct UnreadScreen: View {
         model.openChat = conversation.chat
     }
 
-    /// A link to a document or an artifact in a reply: Command-click on the Mac pops it out in a window of its own,
-    /// a plain click opens its chat with it in the side panel.
+    /// A link to a document or an artifact in a reply: on the Mac a plain click opens its chat with it in a tab, and
+    /// Command or Option open it without leaving Unread (`LinkClick`); elsewhere its chat with it in the side panel.
     private func documentOpener(_ conversation: UnreadConversation) -> @MainActor @Sendable (String) -> Void {
         let model = model
         #if os(macOS)
@@ -121,9 +121,10 @@ struct UnreadScreen: View {
         #endif
         return { path in
             #if os(macOS)
-            if LinkClick.popsOut(NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags) {
-                LinkWindows.open(path, instance: conversation.instance, cid: conversation.cid, archived: false,
-                                 using: openWindow)
+            let click = LinkWindows.click
+            if click != .tab {
+                LinkWindows.follow(path, instance: conversation.instance, cid: conversation.cid, archived: false,
+                                   click: click, using: openWindow)
                 return
             }
             #endif

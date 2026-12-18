@@ -69,7 +69,7 @@ struct SHAFTApp: App {
         // A separate window for an artifact opened from the inspector.
         WindowGroup("Artifact", id: ArtifactWindowRef.windowID, for: ArtifactWindowRef.self) { $ref in
             if let ref, let store = delegate.model.session?.store {
-                ArtifactWindow(client: store.client, ref: ref)
+                ArtifactWindow(client: store.client, ref: ref, main: delegate.state)
                     .environment(store)
                     .environment(\.googleRelogin, delegate.model.session.flatMap { delegate.setup.googleRelogin(for: $0) })
                     .id(ObjectIdentifier(store.client))
@@ -95,6 +95,21 @@ struct SHAFTApp: App {
             }
         }
         .defaultSize(width: 900, height: 760)
+        .restorationBehavior(.disabled)
+
+        // One meeting in a window of its own: its tab dragged out.
+        WindowGroup("Meeting", id: MeetingPage.windowID, for: String.self) { $id in
+            if let id, let store = delegate.model.session?.store {
+                MeetingPage(client: store.client, id: id)
+                    .docksAsTab(delegate.state) { $0.openTab(.meeting(id: id)) }
+                    .id(ObjectIdentifier(store.client))
+                    .modifier(MacAppearance())
+            } else {
+                MarkMessage("Meeting unavailable", message: Text("Pair this Mac in the SHAFT window first."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .defaultSize(width: 800, height: 760)
         .restorationBehavior(.disabled)
 
         // Meeting recording from the menu bar, also with the window closed (docs/meetings.md).
@@ -166,6 +181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     override init() {
         super.init()
+        LinkWindows.main = state
         let openChat: OpenInstanceChatIntent.ChatOpener = { [weak self] instance in
             guard let self else { return }
             model.notificationTapped(instance: instance)
@@ -245,6 +261,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// index, which no decoder opens); it is sent at the next launch. The window and the menu bar say a recording is
     /// running; a Sparkle update relaunch also comes here.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // Text not saved, suggestions not sent: their tabs are asked first, and the quit goes on once they let go.
+        if state.tabs.holds, state.store != nil {
+            state.tabs.leaveAll { NSApp.terminate(nil) }
+            return .terminateCancel
+        }
         MainActor.assumeIsolated {
             coworkHotKeys.stop()
             cowork.shutdown()
@@ -277,6 +298,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     private func handlesLocalShortcut(_ event: NSEvent) -> Bool {
         if cowork.shortcuts.isRecording { return false }
+        if let window = event.window, MacRoot.isMain(window), state.store != nil, state.takesTabKey(event) { return true }
         if event.charactersIgnoringModifiers == "\u{1b}", cowork.canClearManually {
             cowork.clear()
             return true

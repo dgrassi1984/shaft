@@ -25,6 +25,8 @@ struct ChatScreen: View {
     @Environment(InstancesStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.chatCovered) private var externallyCovered
+    @Environment(\.pageChrome) private var pageChrome
+    @Environment(\.windowTitle) private var windowTitle
     @Environment(\.openApprovals) private var openApprovals
     @Environment(\.openReminders) private var openReminders
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -175,14 +177,14 @@ struct ChatScreen: View {
             }
         }
         .background(Color.canvas.ignoresSafeArea())
-        .toolbar { header }
+        .toolbar { if pageChrome != .hidden { header } }     // behind another tab the window's toolbar is that tab's
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #else
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)     // no lighter band and line at the fade's foot
         #endif
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { columnWidth = $0 }
-        .navigationTitle(chat.instance)
+        .navigationTitle(windowTitle ?? chat.instance)
         // Over the chat on a phone (a sheet); beside it where there is room, drawn by the shell (ChatShell): an
         // inspector inside the navigation stack took the chat's toolbar away.
         .sheet(isPresented: Binding(get: { screen.showDocuments && sheetsDocuments }, set: { screen.showDocuments = $0 })) {
@@ -277,7 +279,7 @@ struct ChatScreen: View {
             }
             guard visible, model.openDocument == focus else { return }
             model.openDocument = nil
-            screen.openDocument(focus.path)
+            screen.openLinked(focus.path)
         }
         .task(id: screen.justClosedCard) {
             guard let id = screen.justClosedCard else { return }

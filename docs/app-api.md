@@ -1213,7 +1213,7 @@ Every document, flat; the app groups them into folders, sorts and sizes them (th
 |---|---|---|
 | `dir` | str | `"notes/docs"` |
 | `max_bytes` | int | 262144: a larger document can only be downloaded (§10.3) |
-| `docs` | list | `{path, bytes, mtime, sha, too_big, open_comments, in_chat, favorite}` |
+| `docs` | list | `{path, bytes, mtime, sha, too_big, open_comments, in_chat, comments_rev, favorite}` |
 | `path` | str | |
 | `bytes` | int | |
 | `mtime` | timestamp | |
@@ -1221,6 +1221,7 @@ Every document, flat; the app groups them into folders, sorts and sizes them (th
 | `too_big` | bool | over `max_bytes` |
 | `open_comments` | int | open comment threads on it ("💬 2") |
 | `in_chat` | bool | a reply of the chat (`cid`, else the current one) created or changed it (the ● mark) |
+| `comments_rev` | str | revision of its comment threads: moves at every post, edit or resolve. `""` when it has none |
 | `favorite` | bool | starred by the operator (§10.5.1), on every device; absent from a server before favorites, which offers no star |
 | `pinned` | bool | pinned to the sidebar (§10.5.2); absent from a server before document pins, which offers no Pin |
 
@@ -1356,8 +1357,8 @@ is not a bool. A star whose document is gone is not listed.
 Pin one document to the sidebar, or unpin it: body `{"path": str, "pinned": bool}` (`pinned` defaults to true). It
 joins the artifacts' pins (§10.9) in one list for every device, the last pinned first: `GET /app/v1/instances` lists
 both in `sidebar_pins` (§3), and the answer is `{"pins": [...], "sidebar_pins": [...]}` as there. Every client shows a
-pinned document under **Pinned**. The apps open it over the whole detail pane, in place of the chat, as its pop out
-shows it (editor, modes, comments beside it); its Reply quotes the passage in the instance's Main. The web opens it in
+pinned document under **Pinned**. The apps open it over the whole detail pane, in place of the chat (on the Mac in a
+tab), as its pop out shows it (editor, modes, comments beside it); its Reply quotes the passage in the instance's Main. The web opens it in
 its instance's chat (the chat already open when it is that instance's), in the Documents panel. A pin is not a favorite (§10.5.1): the star marks a document in its instance's
 Documents, the pin puts it in the sidebar.
 
@@ -1495,7 +1496,7 @@ list for every device, kept in `.supervisor/web/artifact-pins.json` (`supervisor
 web rail shows the same pins. A new pin goes to the top. Both are idempotent. The answer is `{"pins": [...],
 "sidebar_pins": [...]}`, as `GET /app/v1/instances` lists them (§3), documents pinned (§10.5.2) included in
 `sidebar_pins`. Every client shows a pinned artifact under **Pinned**, above the chats. The apps open it over the
-whole detail pane, in place of the chat, with what its pop out offers (comments, zoom, print, PDF, download, open in
+whole detail pane, in place of the chat (on the Mac in a tab), with what its pop out offers (comments, zoom, print, PDF, download, open in
 the browser, a deck presented); the row is drawn selected while it shows. A link in a pinned document to an artifact
 or another document opens that one there. The web opens it in its instance's chat (the chat already open when it is that
 instance's), in the Artifacts panel.
@@ -2477,7 +2478,7 @@ See [meeting storage and CLI](meetings.md).
 | GET | `/meetings/<id>` | | 200, meeting metadata (§20.4) |
 | POST | `/meetings/<id>` | Meeting changes or `{"dismiss_account_suggestion": true}` | 200, updated meeting metadata (§20.4) |
 | GET | `/meetings/proposals` | | 200, `{proposals: [...]}` (§20.6) |
-| GET | `/meetings/upcoming` | | 200, `{events: [{key, title, start, end, account, join_url}]}` (§20.7) |
+| GET | `/meetings/upcoming` | `?until=today` (optional) | 200, `{events: [{key, title, start, end, account, join_url}]}`, with `until` for the day window (§20.7) |
 | POST | `/meetings/proposals` | `{id, approve}` | 200, decided proposal (§20.6) |
 | POST | `/meetings/<id>/reprocess` | | 200, queued meeting metadata (§20.4) |
 | DELETE | `/meetings/<id>` | Optional `?forget_voices=1` | 200, `{id, deleted: true, notes_recalled, log_rows_blanked, proposals_dropped}` (§20.4) |
@@ -2619,11 +2620,14 @@ voiceprint and returns state `confirmed`. Rejection returns state `rejected`. An
 ### 20.7 Upcoming meetings
 
 `GET /meetings/upcoming` lists the operator's meetings that start from 15 minutes ago to 30 minutes ahead, by start,
-for the Mac app's suggestion to record one. They come from the primary calendar of every logged-in Google account
-and are kept by the event threads' rule: timed, not cancelled or declined, at least one other person invited (not a
-room). `key` is the same for one invitation on two accounts (listed once, under the first account by alias) and
-stays the same when an occurrence of a series moves. The server reads the calendars at most once a minute; an
-account that cannot be read is logged and left out.
+for the Mac app's suggestion to record one. `GET /meetings/upcoming?until=today` lists the meetings that have not
+ended and start before the next midnight in the operator's local time, including meetings already under way.
+It also returns `until`, that midnight as an ISO date-time with offset. Other `until` values return `400 bad_request`.
+Both windows use the primary calendar of every logged-in Google account and are kept by the event threads' rule:
+timed, not cancelled or declined, at least one other person invited (not a room).
+`key` is the same for one invitation on two accounts (listed once, under the first account by alias) and
+stays the same when an occurrence of a series moves. The server caches each window separately for a minute, with
+the day window expiring at midnight. An account that cannot be read is logged and left out.
 `join_url` is the HTTPS link to join the meeting, or `null` if the server finds no eligible link.
 
 ## 21. Reminders

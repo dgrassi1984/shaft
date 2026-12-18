@@ -283,7 +283,7 @@ struct NativeChromePinTests {
         #expect(source.contains("await FieldDictation.finishForSend(in: chat, timeout: Self.sendRefinementTimeout)"))
         let button = try shared("Shared/Composer/DictateButton.swift")
         #expect(button.contains("if phase == .background { dictation.stopNow() }"))
-        #expect(button.contains(".onDisappear { dictation.gone() }"))
+        #expect(button.contains(".onDisappear { if pageChrome != .hidden { dictation.gone() } }"))
     }
 
     /// Bug 2026-12-11: on the Mac dictation stopped when another app's window covered SHAFT's (its presence calls that
@@ -384,7 +384,7 @@ struct NativeChromePinTests {
 
     @Test func aPinnedDocumentOffersPopout() throws {
         let pinned = try shared("Shared/Root/PinnedPage.swift")
-        #expect(pinned.contains("), popout: true, popsOut: true, onDelete: close)"))
+        #expect(pinned.contains("), popout: true, popsOut: true, active: chrome != .hidden, onDelete: close, popOut: popOut)"))
         let detail = try shared("Shared/Documents/DocumentDetailView.swift")
         #expect(detail.contains("if !popout || popsOut {"))
     }

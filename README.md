@@ -135,7 +135,7 @@ Settings lets you turn the check off.
    talking only when you talk to it, and its daily budgets.
 8. **Say hello** opens its chat: it introduces itself and asks a few questions. Your first answer applies the choice of
    step 7. The page first lists where to find threads and pins, the composer's **+ → Folder…**, dictation and voice,
-   **Artifacts** and **Open in New Window**, the instance's **Settings** with **Access** and **Model → Usage**,
+   **Artifacts** and the Mac's tabs, the instance's **Settings** with **Access** and **Model → Usage**,
    **Appearance**, and **What's new**.
 
 The server stays in `~/SHAFT`; Settings → Server → **Update server** moves it to a newer release

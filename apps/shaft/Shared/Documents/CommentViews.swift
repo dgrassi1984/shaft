@@ -298,10 +298,11 @@ struct PostView: View {
             .foregroundStyle(post.mineUnsent ? Color.warning : Color.textSecondary)
     }
 
-    /// A link to a document or an artifact in a post opens in the chat's side panel; none opens without a chat.
+    /// A link to a document or an artifact in a post opens in the chat's side panel (a tab on the Mac); none opens
+    /// without a chat.
     private var opener: (@MainActor @Sendable (String) -> Void)? {
         guard let screen else { return nil }
-        return { path in screen.openDocument(path) }
+        return { path in screen.openLinked(path) }
     }
 
     var body: some View {

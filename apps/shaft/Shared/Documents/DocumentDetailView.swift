@@ -15,6 +15,12 @@ struct DocumentActions {
     }
 }
 
+private struct PendingLeave {
+    let action: () -> Void
+    /// Why what was typed in Edit is not saved; nil: suggestions not sent.
+    var unsaved: String?
+}
+
 /// The shared document page for the sidebar, window and sheet.
 struct DocumentDetailView: View {
     let path: String
@@ -26,6 +32,11 @@ struct DocumentDetailView: View {
     /// The page opens with its find bar (iPad: ⌘F in the side panel pops the document out to search it).
     var startsFind = false
     var onDelete: (() -> Void)?
+    /// A tab's Open in New Window, which takes the tab along; nil opens one more window on the document.
+    var popOut: (() -> Void)?
+    @Environment(\.pageChrome) private var pageChrome
+    @Environment(\.pageGuard) private var pageGuard
+    @Environment(\.windowTitle) private var windowTitle
     @Environment(DocumentsStore.self) private var docs
     @Environment(DocumentSaver.self) private var saver
     @Environment(InstancesStore.self) private var instances
@@ -36,6 +47,8 @@ struct DocumentDetailView: View {
     @State private var selecting = false
     @State private var composing: CommentDraft?
     @State private var deleting = false
+    /// The tab closing with suggestions not sent yet: what goes on once they are let go.
+    @State private var leaving: PendingLeave?
     @State private var showResolved = false
     @State private var history = false
     @State private var confirmAcceptAll = false
@@ -265,14 +278,44 @@ struct DocumentDetailView: View {
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { outerWidth = $0 }
-        .navigationTitle(title)
+        .navigationTitle(windowTitle ?? title)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
-        .toolbar { toolbar }
         #if os(macOS)
+        .modifier(DocumentToolbar(popout: popout, title: (path as NSString).lastPathComponent, page: { toolbarActions },
+                                  toolbar: { toolbar }))
+        .onAppear {
+            pageGuard?.leave = leave
+            pageGuard?.holds = { mode != .view || editing || composing != nil }
+        }
+        .onDisappear {
+            pageGuard?.leave = nil
+            pageGuard?.holds = { false }
+        }
+        .confirmationDialog(leaving?.unsaved == nil ? "Drop your suggestions on \(path)?"
+                                                    : "Close \(path) before your last changes are saved?",
+                            isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }),
+                            titleVisibility: .visible) {
+            Button(leaving?.unsaved == nil ? "Discard suggestions" : "Close anyway", role: .destructive) {
+                let next = leaving
+                leaving = nil
+                if next?.unsaved == nil { bridge?.discard() }
+                next?.action()
+            }
+        } message: {
+            if let why = leaving?.unsaved { Text(why) }
+        }
+        // A tab opened for a comment's thread, also one whose page already shows.
+        .onChange(of: ThreadAsked(thread: actions.openThread.wrappedValue, ready: bridge?.loaded == true), initial: true) {
+            guard popout, bridge?.loaded == true, let thread = actions.openThread.wrappedValue else { return }
+            actions.openThread.wrappedValue = nil
+            if showsSidebar { reveal(thread) } else { tapped = TappedThreads(ids: [thread]) }
+        }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
         .inspectorPage()
+        #else
+        .toolbar { toolbar }
         #endif
         .task(id: path) {
             if doc == nil { await docs.load(path) }
@@ -382,13 +425,9 @@ struct DocumentDetailView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         #if os(macOS)
-        if popout {
-            ToolbarItemGroup(placement: .primaryAction) { toolbarActions }
-        } else {
-            InspectorHeader(title: (path as NSString).lastPathComponent, width: pageWidth,
+        InspectorHeader(title: (path as NSString).lastPathComponent, width: pageWidth,
                             buttons: 1 + (canEdit ? 1 : 0) + (showsHistory ? 1 : 0),
                             menus: 1, symbol: "chevron.left", label: "Back", action: { dismiss() }) { toolbarActions }
-        }
         #else
         ToolbarItemGroup(placement: .primaryAction) { toolbarActions }
         #endif
@@ -422,6 +461,7 @@ struct DocumentDetailView: View {
             }
             .pickerStyle(.menu)
             .labelStyle(.titleAndIcon)
+            .labelsVisibility(pageChrome == .bar ? .hidden : .automatic)     // a bar draws the label beside the choice
             .fixedSize()
             .help("Mode: view, edit in place or suggest edits")
             // Edit saves as it goes; only suggestions not sent yet hold the mode.
@@ -442,13 +482,18 @@ struct DocumentDetailView: View {
         }
         if !popout || popsOut {
             #if os(macOS)
-            Button {
-                let ref = DocumentWindowRef(instance: docs.instance, path: path, cid: docs.cid, archived: actions.archived)
-                DocumentWindowOrigins.shared.note(ref)
-                openWindow(id: DocumentWindowRef.windowID, value: ref)
-            } label: { Image(systemName: "macwindow.badge.plus") }
-                .accessibilityLabel("Open in New Window")
-                .help("Open in New Window")
+            if popout {
+                Button {
+                    if let popOut { popOut() } else { follow(.window) }
+                } label: { Image(systemName: "macwindow.badge.plus") }
+                    .accessibilityLabel("Open in New Window")
+                    .help("Open in New Window")
+            } else {
+                // The side panel's: the same document with the window's room, as its links open.
+                Button { follow(LinkWindows.click) } label: { Image(systemName: "macwindow.on.rectangle") }
+                    .accessibilityLabel("Open in Tab")
+                    .help("Open in a tab (⌥-click: in a new window)")
+            }
             #else
             Button { poppedOut = true } label: { Label("Pop Out", systemImage: "arrow.up.forward.app") }
             #endif
@@ -498,11 +543,33 @@ struct DocumentDetailView: View {
         .accessibilityLabel("Document actions")
     }
 
+    #if os(macOS)
+    private func follow(_ click: LinkClick) {
+        LinkWindows.follow(path, instance: docs.instance, cid: docs.cid, archived: actions.archived, click: click,
+                           using: openWindow)
+    }
+
+    /// Asked by the page's tab before it goes: text typed in Edit is saved, suggestions not sent yet are asked about.
+    private func leave(_ action: @escaping () -> Void) {
+        // A comment or the Markdown being written in a sheet: the sheet is answered first.
+        guard composing == nil, !editing else { return NSSound.beep() }
+        Task {
+            if mode == .suggest, await bridge?.holdsSuggestions() == true {
+                leaving = PendingLeave(action: action)
+            } else if let why = await bridge?.finishSaving?() {
+                leaving = PendingLeave(action: action, unsaved: why)
+            } else {
+                action()
+            }
+        }
+    }
+    #endif
+
     private var showsHistory: Bool { doc?.history == true && !actions.archived }
 
     /// What ⌘P prints in this window: this document, once loaded, while its page is the one in use.
     private var printAction: (() -> Void)? {
-        guard doc != nil, active else { return nil }
+        guard doc != nil, active, pageChrome != .hidden else { return nil }
         return printDocument
     }
 
@@ -852,3 +919,22 @@ private struct ReadingColumn: ViewModifier {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 }
+
+private struct ThreadAsked: Equatable {
+    let thread: String?
+    let ready: Bool
+}
+
+#if os(macOS)
+/// The page's actions: a pop out's or a tab's where `pageChrome` says, the side panel's in the inspector's header.
+private struct DocumentToolbar<Page: View, Header: ToolbarContent>: ViewModifier {
+    let popout: Bool
+    let title: String
+    @ViewBuilder let page: () -> Page
+    @ToolbarContentBuilder let toolbar: () -> Header
+
+    func body(content: Content) -> some View {
+        if popout { content.pageActions(title: title, page) } else { content.toolbar(content: toolbar) }
+    }
+}
+#endif
