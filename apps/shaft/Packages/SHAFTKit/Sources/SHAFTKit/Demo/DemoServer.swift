@@ -192,6 +192,7 @@ private final class DemoState: @unchecked Sendable {
     private var unread: Set<String> = ["wisp", "ada"]
     private var sends: [String: DemoResponse] = [:]
     private var pending: [String: (reply: String, ready: Date)] = [:]
+    private var replyModels: [String: [String: Any]] = [:]
     private var voices: [String: [String: Any]] = [:]
     private var available: [String: Any] = [:]
     private var revision = 1
@@ -209,6 +210,7 @@ private final class DemoState: @unchecked Sendable {
     private var pinned: [String] = []
     private var artifactDeleted = false
     private var artifactTitle = DemoState.originalArtifactTitle
+    private var documentTitles: [String: String] = [:]
     /// There is one sample document per demo instance that has documents. Its star lasts for this demo session.
     private var starredDocuments: Set<String> = []
     /// Threads pinned to the top, per instance, the last pinned first: only on this device, gone with the demo.
@@ -228,6 +230,7 @@ private final class DemoState: @unchecked Sendable {
             }
             var from = DemoData.feed(name, cid: "from", title: "From \(name)", at: now)
             from["chat"] = NSNull()
+            from["can_end"] = false
             // From holds what an instance sent on its own (its question), not the chat's turns.
             from["items"] = (from["items"] as? [[String: Any]] ?? []).filter { $0["type"] as? String == "sent" }
             if name == "wisp" {
@@ -341,8 +344,14 @@ private final class DemoState: @unchecked Sendable {
                                    "decided_at": DemoData.stamp(Date()), "result": approved ? "Approved." : "Declined."]])
     }
 
+    private static var chatChoices: [[String: Any]] { [
+        ["model": "codex/gpt-6.2-sol", "name": "GPT-6.2 Sol", "backend": "codex", "efforts": ["low", "medium", "high"]],
+        ["model": "claudecode/claude-opus-5-5", "name": "Claude Opus 5.5", "backend": "claudecode", "efforts": ["medium", "high"]],
+        ["model": "claudecode/claude-haiku-5-5", "name": "Claude Haiku 5.5", "backend": "claudecode", "efforts": [String]()]
+    ] }
+
     private func key(_ name: String, _ cid: String?) -> String {
-        cid == "from" ? "\(name)-from" : cid ?? order[name]!.first!
+        cid == "from" ? "\(name)-from" : (cid?.isEmpty == false ? cid : order[name]?.first) ?? "\(name)-from"
     }
 
     /// Unread replies (§24.2) as the demo's coarse marks have them: an unread instance's first thread, and wisp's Main.
@@ -429,7 +438,9 @@ private final class DemoState: @unchecked Sendable {
         lock.withLock {
             for (cid, reply) in pending where reply.ready <= replyNow() {
                 var items = feeds[cid]?["items"] as? [[String: Any]] ?? []
-                items.append(DemoData.assistant(DemoData.reply, k: items.count, at: reply.ready))
+                var answer = DemoData.assistant(DemoData.reply, k: items.count, at: reply.ready)
+                answer["model"] = replyModels.removeValue(forKey: cid)
+                items.append(answer)
                 feeds[cid]?["items"] = items
                 feeds[cid]?["reply"] = NSNull()
                 feeds[cid]?["live"] = ""
@@ -685,10 +696,15 @@ private final class DemoState: @unchecked Sendable {
                 threadOrder[name] = nil
                 revision += 1
                 return .json(threadsJSON(name, now: now))
+            case ("GET", "chat-models") where parts.count == 2:
+                return .json(["own": ["model": "Demo", "name": "Demo", "effort": NSNull()],
+                              "backends": [["id": "codex", "label": "ChatGPT"], ["id": "claudecode", "label": "Claude Code"]],
+                              "choices": Self.chatChoices])
             case ("GET", "chats") where parts.count == 2:
-                return .json(["chats": order[name]!.map { id in
-                    ["id": id, "title": chat(id)["title"]!, "created": chat(id)["created"]!,
-                     "ended": DemoData.stamp(now), "excerpt": chat(id)["title"]!, "messages": (feeds[id]!["items"] as? [Any])!.count] as [String: Any]
+                return .json(["chats": feeds.keys.sorted().compactMap { id -> [String: Any]? in
+                    guard feeds[id]?["instance"] as? String == name, let ended = chat(id)["ended"] as? String else { return nil }
+                    return ["id": id, "title": chat(id)["title"]!, "created": chat(id)["created"]!,
+                            "ended": ended, "excerpt": chat(id)["title"]!, "messages": (feeds[id]!["items"] as? [Any])!.count]
                 }])
             case ("GET", "notes") where parts.count == 2: return .json(["notes": []])
             case ("GET", "chat") where parts.count <= 3,
@@ -706,6 +722,66 @@ private final class DemoState: @unchecked Sendable {
             case ("POST", "chat"):
                 guard feeds[cid]?["instance"] as? String == name else { return .unavailable }
                 switch action {
+                case "model":
+                    guard feeds[cid]?["archived"] as? Bool != true,
+                          let model = json["model"] as? String, let effort = json["effort"] as? String,
+                          let once = json["once"] as? Bool else { return .unavailable }
+                    var info = chat(cid)
+                    if info.isEmpty {
+                        info = ["id": "from", "title": "From \(name)", "state": "idle",
+                                "created": DemoData.stamp(Date()), "ended": NSNull()]
+                    }
+                    info.removeValue(forKey: "model_once")
+                    if !once { info.removeValue(forKey: "model") }
+                    if !model.isEmpty {
+                        guard let choice = Self.chatChoices.first(where: { $0["model"] as? String == model }),
+                              effort.isEmpty || (choice["efforts"] as? [String])?.contains(effort) == true else {
+                            return .error(409, code: "refused", message: "Choose an offered model and effort.")
+                        }
+                        var pick: [String: Any] = ["model": model, "name": choice["name"]!, "effort": effort.isEmpty ? NSNull() : effort as Any]
+                        if once { pick["once"] = true }
+                        info[once ? "model_once" : "model"] = pick
+                    }
+                    feeds[cid]?["chat"] = info
+                    touch(cid)
+                    return .json(["said": "Model updated"])
+                case "end":
+                    guard order[name]?.contains(cid) == true, pending[cid] == nil else {
+                        return .error(409, code: "refused", message: "Choose an idle open thread.")
+                    }
+                    let stamp = DemoData.stamp(Date())
+                    var info = chat(cid)
+                    info["ended"] = stamp
+                    info["state"] = "ended"
+                    feeds[cid]?["chat"] = info
+                    var items = feeds[cid]?["items"] as? [[String: Any]] ?? []
+                    items.append(["key": "ended", "type": "ended", "ts": stamp])
+                    feeds[cid]?["items"] = items
+                    feeds[cid]?["archived"] = true
+                    feeds[cid]?["can_reopen"] = true
+                    feeds[cid]?["can_end"] = false
+                    feeds[cid]?["can_clear"] = false
+                    order[name]?.removeAll { $0 == cid }
+                    threadPins[name]?.removeAll { $0 == cid }
+                    threadOrder[name]?.removeAll { $0 == cid }
+                    touch(cid)
+                    return .json(["said": "Archived"])
+                case "reopen":
+                    var info = chat(cid)
+                    if info["state"] as? String == "ended" {
+                        info["ended"] = NSNull()
+                        info["state"] = "idle"
+                        feeds[cid]?["chat"] = info
+                        let items = feeds[cid]?["items"] as? [[String: Any]] ?? []
+                        feeds[cid]?["items"] = items.filter { $0["type"] as? String != "ended" }
+                        feeds[cid]?["archived"] = false
+                        feeds[cid]?["can_reopen"] = false
+                        feeds[cid]?["can_end"] = true
+                        feeds[cid]?["can_clear"] = true
+                        order[name]?.insert(cid, at: 0)
+                        touch(cid)
+                    }
+                    return .json(["said": "Reopened"])
                 case "react":
                     // The operator's reaction (§7.10): a turn of this feed by k, or a message by its file in any feed.
                     guard let emoji = json["emoji"] as? String else { return .unavailable }
@@ -768,6 +844,7 @@ private final class DemoState: @unchecked Sendable {
                     feeds[target]?["live"] = mid
                     feeds[target]?["can_clear"] = false
                     if var info = feeds[target]?["chat"] as? [String: Any] {
+                        replyModels[target] = (info.removeValue(forKey: "model_once") ?? info["model"]) as? [String: Any]
                         info["state"] = "replying"
                         feeds[target]?["chat"] = info
                     }
@@ -868,9 +945,10 @@ private final class DemoState: @unchecked Sendable {
                 default: return .unavailable
                 }
             case ("GET", "docs") where parts.count == 2 && name == "tundra":
-                return .json(["dir": "notes/docs", "max_bytes": 262144, "docs": [
-                    ["path": DemoData.businessPlanPath, "bytes": DemoData.businessPlanCurrent.utf8.count,
-                     "mtime": DemoData.stamp(now), "sha": DemoData.businessPlanSHA, "too_big": false,
+                return .json(["dir": "notes/docs", "max_bytes": 262144, "can_rename": true, "docs": [
+                    ["path": DemoData.businessPlanPath, "title": documentTitle(name, DemoData.businessPlanPath)!,
+                     "bytes": DemoData.businessPlanCurrent.utf8.count, "mtime": DemoData.stamp(now),
+                     "sha": DemoData.businessPlanSHA, "too_big": false,
                      "open_comments": 0, "in_chat": false, "favorite": starredDocuments.contains(name),
                      "pinned": pinned.contains("\(name)/doc:\(DemoData.businessPlanPath)")]
                 ]])
@@ -879,11 +957,13 @@ private final class DemoState: @unchecked Sendable {
                     return DemoResponse(type: "text/markdown; charset=utf-8", body: Data(DemoData.businessPlanCurrent.utf8))
                 }
                 guard action == "doc" else { return .unavailable }
-                return .json(["path": DemoData.businessPlanPath, "text": DemoData.businessPlanCurrent,
-                              "sha": DemoData.businessPlanSHA, "in_chat": false, "threads": []])
+                return .json(["path": DemoData.businessPlanPath, "title": documentTitle(name, DemoData.businessPlanPath)!,
+                              "text": DemoData.businessPlanCurrent, "sha": DemoData.businessPlanSHA,
+                              "in_chat": false, "threads": []])
             case ("GET", "docs") where parts.count == 2:
-                return .json(["dir": "notes/docs", "max_bytes": 262144, "docs": name == "ada" ?
-                    [["path": "field-notes.md", "bytes": DemoData.document.utf8.count, "mtime": DemoData.stamp(now),
+                return .json(["dir": "notes/docs", "max_bytes": 262144, "can_rename": true, "docs": name == "ada" ?
+                    [["path": "field-notes.md", "title": documentTitle(name, "field-notes.md")!,
+                      "bytes": DemoData.document.utf8.count, "mtime": DemoData.stamp(now),
                       "sha": DemoData.documentSHA, "too_big": false, "open_comments": 0, "in_chat": true,
                       "favorite": starredDocuments.contains(name),
                       "pinned": pinned.contains("ada/doc:field-notes.md")]] : []])
@@ -892,8 +972,29 @@ private final class DemoState: @unchecked Sendable {
                     return DemoResponse(type: "text/markdown; charset=utf-8", body: Data(DemoData.document.utf8))
                 }
                 guard action == "doc" else { return .unavailable }
-                return .json(["path": "field-notes.md", "text": DemoData.document, "sha": DemoData.documentSHA,
-                              "in_chat": true, "threads": []])
+                return .json(["path": "field-notes.md", "title": documentTitle(name, "field-notes.md")!,
+                              "text": DemoData.document, "sha": DemoData.documentSHA, "in_chat": true, "threads": []])
+            case ("POST", "docs") where parts.count == 3 && action == "rename":
+                guard let path = json["path"] as? String, !path.isEmpty, let rawTitle = json["title"] as? String else {
+                    return .error(400, code: "bad_request", message: "A document path and title are required.")
+                }
+                guard !rawTitle.unicodeScalars.contains(where: { ($0.value < 32 && $0.value != 9) || $0.value == 127 }) else {
+                    return .error(400, code: "bad_request", message: "The title is one line, without control characters.")
+                }
+                let title = rawTitle.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                guard title.unicodeScalars.count <= 120 else {
+                    return .error(400, code: "bad_request", message: "The title is at most 120 characters.")
+                }
+                guard !path.hasPrefix("/"), !path.split(separator: "/").contains("..") else {
+                    return .error(409, code: "refused", message: "Path must be inside notes/docs.")
+                }
+                guard documentTitle(name, path) != nil else {
+                    return .error(404, code: "not_found", message: "Document not found.")
+                }
+                let shown = title.isEmpty ? (path as NSString).lastPathComponent : title
+                documentTitles[name] = shown
+                return .json(["said": "Renamed to \(shown).", "path": path, "title": shown,
+                              "pins": pinsJSON(), "sidebar_pins": sidebarPinsJSON()])
             case ("POST", "docs") where parts.count == 3 && action == "favorite":
                 guard let path = json["path"] as? String,
                       (name == "ada" && path == "field-notes.md")
@@ -906,7 +1007,7 @@ private final class DemoState: @unchecked Sendable {
                 if favorite { starredDocuments.insert(name) } else { starredDocuments.remove(name) }
                 return .json(["path": path, "favorite": favorite])
             case ("POST", "docs") where parts.count == 3 && action == "pin":
-                guard let path = json["path"] as? String, Self.documentTitle(name, path) != nil else {
+                guard let path = json["path"] as? String, documentTitle(name, path) != nil else {
                     return .error(404, code: "not_found", message: "Document not found.")
                 }
                 guard let on = (json["pinned"] ?? true) as? Bool else {
@@ -1015,10 +1116,10 @@ private final class DemoState: @unchecked Sendable {
 
     private static var artifactPinID: String { "tundra/\(artifact["slug"] as? String ?? "")" }
 
-    /// The demo's documents: their file name, nil for one it does not have.
-    private static func documentTitle(_ name: String, _ path: String) -> String? {
+    /// The demo's documents: their shown title, nil for one it does not have.
+    private func documentTitle(_ name: String, _ path: String) -> String? {
         (name == "ada" && path == "field-notes.md") || (name == "tundra" && path == DemoData.businessPlanPath)
-            ? (path as NSString).lastPathComponent : nil
+            ? documentTitles[name] ?? (path as NSString).lastPathComponent : nil
     }
 
     private func setPinned(_ id: String, _ on: Bool) {
@@ -1040,7 +1141,7 @@ private final class DemoState: @unchecked Sendable {
             }
             let (name, rest) = (String(id.prefix { $0 != "/" }), id.drop { $0 != "/" }.dropFirst())
             let path = String(rest.dropFirst("doc:".count))
-            guard let title = Self.documentTitle(name, path) else { return nil }
+            guard let title = documentTitle(name, path) else { return nil }
             return ["kind": "document", "instance": name, "path": path, "title": title]
         }
     }

@@ -57,7 +57,7 @@ struct AccessStepView: View {
             }
             group("You") {
                 if AccessRow.remarkable.isAvailable(in: steps.access), let tablet = steps.access?.remarkable {
-                    row(.remarkable, detail: String(localized: "It sends documents to your reMarkable instead of printing them, and reads back what you write on them.")) {
+                    row(.remarkable, detail: String(localized: "It sends documents to your reMarkable instead of printing them, reads back what you write on them, and can move, rename and delete what is there (deleted documents go to its trash).")) {
                         if !tablet.paired {
                             RemarkableCodeFields(connectUrl: tablet.connectUrl, code: $steps.remarkableCode)
                         }

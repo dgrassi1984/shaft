@@ -306,7 +306,7 @@ def earlier_chats(name: str, past: list[dict]) -> Html:
         line, n = excerpt(c)
         label = f"{c['created'][:16].replace('T', ' ')} · {line or 'No message text'} · {n} message(s)"
         items.append(link(f"/i/{q(name)}/chat?id={q(c['id'])}", label))
-    return lines(items, "No earlier chats yet.")
+    return lines(items, "No archived threads yet.")
 
 
 def busy_note(name: str, state: str) -> str | None:
@@ -409,7 +409,7 @@ def chat_header(name: str, live: dict, chat: dict | None, past: list[dict], read
         facts.append(f"${live['usd_today']:.2f} today")
     buttons, danger = instance_buttons(live, split=True) if live.get("name") else (Html(""), Html(""))
     earlier = join([h('<p class="dim">latest {limit} of {total}</p>', limit=min(20, len(past)), total=len(past)),
-                    earlier_chats(name, past[:20]), link(f"/i/{q(name)}/chats", "All earlier chats")])
+                    earlier_chats(name, past[:20]), link(f"/i/{q(name)}/chats", "All archived threads")])
     from . import cycles
     told = brief_lines(cycles.brief(name, live)) if live.get("name") else []
     told_html = join(h('<p class="brief"><span class="dim">{k}:</span> {v}</p>', k=k, v=v) for k, v in told)
@@ -445,11 +445,11 @@ def chat_header(name: str, live: dict, chat: dict | None, past: list[dict], read
                              n=q(name), id=q(thread["id"]), title=web_chat.title(thread), state=status,
                              current=Html(' aria-current="page"') if chat and chat["id"] == thread["id"] else "",
                              unread=h('<span class="switch-unread"> unread</span>') if unread.get(thread["id"]) else Html("")))
-    # An empty thread closes unasked; the server refuses it then if something came in since (if_empty).
+    # An empty thread archives unasked; the server refuses it then if something came in since (if_empty).
     blank = bool(chat) and not from_feed and web_chat.empty(name, chat)
-    close = (button("chat-end", "Close thread", "" if blank else
-                    f"close this thread with {name}? Its messages stay in Earlier chats. "
-                    "Your next message starts a new conversation. A journal write-up is requested.",
+    close = (button("chat-end", "Archive thread", "" if blank else
+                    f"archive this thread with {name}? It leaves the sidebar and stays in Archived threads, "
+                    f"where you can read it or reopen it. Nothing is deleted. {name} writes up what matters in its journal.",
                     {"cid": chat["id"], **({"if_empty": "1"} if blank else {})}, after="thread-ended")
              if chat and not from_feed and not read_only else Html(""))
     switcher = join(switch_rows) + h('<hr><button type="button" data-switch-new>New thread</button>{rename}{close}',
@@ -493,7 +493,7 @@ def chat_header(name: str, live: dict, chat: dict | None, past: list[dict], read
              'title="{name}: pages and actions" aria-label="{name}: pages and actions">{more}</summary>'
              '<div class="menubody"><p class="dim menufacts">{facts}</p>'
              '<div class="menupages">{pages}</div>'
-             '<details class="earliermenu" data-key="earlier-chats"><summary data-focus="earlier">{hist} Earlier chats'
+             '<details class="earliermenu" data-key="earlier-chats"><summary data-focus="earlier">{hist} Archived threads'
              '</summary>{earlier}</details>{rename}{close}{clear}{closed_cards}'
              '{buttons}<div class="actions menuapp">'
              '<button type="button" class="small" data-notify data-focus="notify">Notify me on this device</button>'
@@ -1759,7 +1759,8 @@ def docs_panel(name: str, listing: list[dict], open_path: str, text: str | None,
             s["bytes"] += d["bytes"]
             s["mtime"] = max(s["mtime"], d["mtime"])
             continue
-        here_docs.append((rest, d, n))
+        parent, slash, filename = rest.rpartition("/")
+        here_docs.append((parent + slash + d.get("title", filename), d, n))
     sort = doc_sort(sort)
     key, reverse = DOC_SORTS[sort]
     # By name first, then by the key: sorted() is stable (reversed too), so equal sizes or times stay A→Z.
@@ -1768,12 +1769,14 @@ def docs_panel(name: str, listing: list[dict], open_path: str, text: str | None,
     folder_rows = sorted(sorted(subs.items(), key=lambda x: x[0].casefold()), key=lambda x: by(x[0], x[1]),
                          reverse=reverse)
     items = []
-    for rest, d, n in here_docs:
+    for shown, d, n in here_docs:
         path = d["path"]
         big = d["sha"] == "too-big"
-        items.append(h('<div class="docrow"><a href="?doc={u}{keep}" data-open-doc="{p}"><span>{dot}{f}{ccount}{big}</span>'
+        items.append(h('<div class="docrow"><a href="?doc={u}{keep}" data-open-doc="{p}">'
+                       '<span{tip}>{dot}{f}{ccount}{big}</span>'
                        '<span class="dim docsize" title="{b} bytes">{size}</span>{when}</a>{star}</div>',
-                       u=q(path), keep=keep + ("&fav=1" if favorites_only else ""), p=path, f=rest,
+                       u=q(path), keep=keep + ("&fav=1" if favorites_only else ""), p=path, f=shown,
+                       tip=_document_title_tip(path, d.get("title")),
                        b=f"{d['bytes']:,}", size=size_label(d["bytes"]), when=when_label(d["mtime"]),
                        dot=_DOT if path in marked else "", star=_doc_star(name, path, path in starred, archived),
                        ccount=h(' <span class="ccount" title="open comments">💬 {n}</span>', n=n) if n > 0 else "",
@@ -1835,7 +1838,8 @@ def docs_panel(name: str, listing: list[dict], open_path: str, text: str | None,
     too_big = open_path and problem and any(d["path"] == open_path and d["sha"] == "too-big" for d in listing)
     view = _document_view(name, open_path, text, sha, problem, too_big=too_big, saved=saved,
                           threads=threads, counts=counts, thread=thread, archived=archived, chat_id=chat_id,
-                          history=history)
+                          history=history,
+                          title=next((d.get("title") for d in listing if d["path"] == open_path), None))
     if archived:
         return join([_archived_docs_notice(name, open_path, folder), head, view])
     return join([head, view])
@@ -1847,7 +1851,7 @@ def _doc_url(name: str, path: str, cid: str, popout: bool) -> str:
     return f"/i/{q(name)}/chat?doc={q(path)}" + (f"&id={q(cid)}" if cid else "")
 
 
-def _document_history(name: str, path: str, url: str, history: dict, zoom: Html) -> Html:
+def _document_history(name: str, path: str, url: str, history: dict, zoom: Html, heading: Html) -> Html:
     from . import actions
     from .web_actions import post_attrs
 
@@ -1884,9 +1888,9 @@ def _document_history(name: str, path: str, url: str, history: dict, zoom: Html)
               u=url, id=row["id"], label=label(row, i == 0)) for i, row in enumerate(history["versions"])))
         if not history["versions"]:
             body = Html('<p class="dim">No versions are available.</p>')
-    return h('<section class="docview doc-history"{hold}><div class="doctitle"><b>{p}</b>{zoom}{back}</div>'
+    return h('<section class="docview doc-history"{hold}><div class="doctitle">{heading}{zoom}{back}</div>'
              '<h2 tabindex="-1">History</h2>{body}</section>',
-             hold=Html(' data-doc-version="1"') if selected else "", p=path, zoom=zoom, back=back, body=body)
+             hold=Html(' data-doc-version="1"') if selected else "", heading=heading, zoom=zoom, back=back, body=body)
 
 
 def _archived_docs_notice(name: str, path: str, folder: str = "") -> Html:
@@ -1904,19 +1908,26 @@ _DOC_ZOOM = Html('<div class="doczoom">'
                  'title="Larger text" aria-label="Larger text">A+</button></div>')
 
 
+def _document_title_tip(path: str, title: str | None) -> Html:
+    return h(' title="{p}"', p=path) if title and title != path.rpartition("/")[2] else Html("")
+
+
 def _document_view(name: str, open_path: str, text: str | None, sha: str, problem: str = "", *,
                    too_big: bool = False, saved: dict | None = None, threads: list[dict] | None = None,
                    counts: dict | None = None, thread: str = "", archived: bool = False, chat_id: str = "",
-                   popout: bool = False, history: dict | None = None) -> Html:
+                   popout: bool = False, history: dict | None = None, title: str | None = None) -> Html:
     """Render the open document in the drawer or in its own window."""
     from . import actions
     from .docs import DIR
     from .web_actions import post_attrs
+    tip = _document_title_tip(open_path, title)
+    heading = h('<b{tip}>{title}</b>', tip=tip, title=title if tip else open_path)
     download_url = f"/i/{q(name)}/file?path={q(DIR + '/' + open_path)}"
     download = download_icon(download_url)
     notice = _archived_docs_notice(name, open_path) if archived and popout else Html("")
     if problem:
-        return join([notice, h('<p class="bad">{p}</p>{d}', p=problem,
+        return join([notice, h('<div class="doctitle">{heading}</div>', heading=heading) if tip else "",
+                     h('<p class="bad">{p}</p>{d}', p=problem,
                                d=h('<p>{i} <a href="{url}"{attr}>Download {f}</a></p>',
                                    i=ICONS["download"], url=download_url, f=open_path.rpartition("/")[2],
                                    attr=Html(" download") if popout else "") if too_big else "")])
@@ -1931,11 +1942,13 @@ def _document_view(name: str, open_path: str, text: str | None, sha: str, proble
                 '<button type="button" class="small" data-doc-google="/docs/{n}/google" '
                 'data-path="{p}">Google Docs</button>', n=q(name), path=q(open_path), p=open_path) if popout else Html("")
     if archived:
-        return join([notice, h('<div class="docview" data-read-only="1"><div class="doctitle"><b>{p}</b>{zoom}{copy}{d}{exports}</div>'
+        return join([notice, h('<div class="docview" data-read-only="1">'
+                               '<div class="doctitle">{heading}{zoom}{copy}{d}{exports}</div>'
                                '<div class="docmd">{md}</div><textarea class="raw" hidden readonly>\n{raw}</textarea></div>',
-                               p=open_path, zoom=zoom, copy=copy, d=download, exports=exports, md=markdown(text), raw=text)])
+                               heading=heading, zoom=zoom, copy=copy, d=download, exports=exports,
+                               md=markdown(text), raw=text)])
     if history is not None:
-        return _document_history(name, open_path, _doc_url(name, open_path, chat_id, popout), history, zoom)
+        return _document_history(name, open_path, _doc_url(name, open_path, chat_id, popout), history, zoom, heading)
     if saved:
         saved = {**saved, "name": name, "path": open_path}
     commenting = threads is not None or counts is not None
@@ -1966,7 +1979,7 @@ def _document_view(name: str, open_path: str, text: str | None, sha: str, proble
     suggest_actions = Html('<div class="actions" data-doc-suggest-actions hidden>'
                            '<button type="button" data-send-suggestions>Send suggestions</button>'
                            '<button type="button" data-discard-suggestions>Discard</button></div>') if popout else Html("")
-    return h('<div class="docview" data-doc="{p}" data-sha="{s}"{tattr}><div class="doctitle"><b>{p}</b>'
+    return h('<div class="docview" data-doc="{p}" data-sha="{s}"{tattr}><div class="doctitle">{heading}'
              '{edit}{cbtn}'
              '<a class="small icon" href="{history_url}" data-doc-history="list" title="History" aria-label="History">{hist}</a>'
              '{zoom}{copy}{pin}'
@@ -1985,7 +1998,8 @@ def _document_view(name: str, open_path: str, text: str | None, sha: str, proble
              '<span class="dim">{n} hears of your change: with your next message, or now if it is replying</span>'
              '</div>{suggest_actions}<div class="bad wrap" data-refusal></div></form></div>',
              edit_actions=Html(" data-doc-edit-actions") if popout else "", suggest_actions=suggest_actions,
-             p=open_path, s=sha, n=q(name), tattr=tattr, cbtn=cbtn, tlist=tlist, edit=edit, zoom=zoom, copy=copy,
+             p=open_path, heading=heading, s=sha, n=q(name), tattr=tattr, cbtn=cbtn, tlist=tlist, edit=edit,
+             zoom=zoom, copy=copy,
              pin=doc_pin_button(name, open_path),
              hist=icon("history", 16),
              delete=ICONS["delete"], history_url=_doc_url(name, open_path, chat_id, popout) + "&history=list",
@@ -2201,7 +2215,7 @@ def _message_item(name: str, it: dict, archived: bool, key: str | None = None) -
     # An answer from its cycle to what was left in this thread; in From, the ended thread it answers
     origin = (h(' <span class="laterchip" title="Written later, in its cycle, for what was left in this thread">'
                 '⏾ from its cycle</span>') if it.get("from_cycle") else
-              h(' <a class="laterchip reply-chip" href="/i/{n}/chat?id={c}" title="It answers this ended thread">re: «{t}»</a>',
+              h(' <a class="laterchip reply-chip" href="/i/{n}/chat?id={c}" title="It answers this archived thread">re: «{t}»</a>',
                 n=q(name), c=it["re"]["cid"], t=it["re"]["title"]) if it.get("re") else Html(""))
     return h('<div class="turn sent" data-k="{key}" data-raw="{raw}"{at}><div class="who">{n} sent you '
              '{what}{origin} <span class="dim">{ts}</span></div>{t}{question}<div class="atts">{a}</div><div class="sentactions"><button type="button" '
@@ -2381,6 +2395,17 @@ def _own_buttons() -> Html:
              'aria-label="Reply to the message">{reply}</button>', copy=ICONS["copy"], reply=ICONS["reply"])
 
 
+def _answer_model(model: dict | None) -> Html:
+    """Quiet model line under an assistant answer that ran on a picked model."""
+    if not isinstance(model, dict) or not model.get("name"):
+        return Html("")
+    if model.get("fallback"):
+        text = f"{model['name']} was not available: answered by {model['fallback']}"
+    else:
+        text = f"Answered by {model['name']}" + (f" · {model['effort']}" if model.get("effort") else "")
+    return h('<p class="dim answer-model">{t}</p>', t=text)
+
+
 def _answer_item(name: str, cid: str, it: dict, archived: bool, seen: str | None = None) -> Html:
     """`seen`: the feed it is marked seen under, when not its chat's id ("from": the From conversation)."""
     k = it["k"]
@@ -2399,11 +2424,11 @@ def _answer_item(name: str, cid: str, it: dict, archived: bool, seen: str | None
                   _comment_chips(it["opened"], "opened", current)])
     seen = _seen_attrs(name, seen or cid, "seen-reply", it["ts"]) if not archived else Html("")
     return h('<div class="turn it" data-k="{key}" data-raw="{raw}"{seen}{last}><div class="who">{n} '
-             '<span class="dim">{ts}</span>{mark}</div>{act}{spent}{body}{cards}{recovery}{copy}</div>',
+             '<span class="dim">{ts}</span>{mark}</div>{act}{spent}{body}{cards}{recovery}{model}{copy}</div>',
              key=it["key"], raw=it["content"], n=name, ts=_turn_time(it["ts"]), seen=seen,
              last=Html(" data-last") if it["last"] else "",
              mark=mark, copy=controls, act=_activity(it["activity"], f"t{k}"), spent=_timing(it.get("timing"), f"w{k}"),
-             body=body, cards=cards, recovery=_reply_failure(it["failure"]))
+             body=body, cards=cards, recovery=_reply_failure(it["failure"]), model=_answer_model(it.get("model")))
 
 
 def _timing(t: dict | None, key: str) -> Html:
@@ -2426,7 +2451,7 @@ def feed_html(model: dict, from_feed: bool = False) -> Html:
     if not chat:
         return join([*(_message_item(name, it, archived) for it in model["items"]),
                      h('<div class="emptychat" data-k="empty"><p class="big">Chat with {n}</p><p class="dim">No chat open '
-                       'with {n}. Write below to start one; earlier chats are in ⋯.</p></div>', n=name)])
+                       'with {n}. Write below to start one; archived threads are in ⋯.</p></div>', n=name)])
     feed = ([_from_html(model)] if from_feed and not model["items"] and not model["reply"] else [])
     if model["earlier"] and from_feed:
         feed.append(h('<p class="earliermsgs" data-k="more"><a class="button" href="?all=1">Show the {n} earlier '
@@ -2449,12 +2474,9 @@ def feed_html(model: dict, from_feed: bool = False) -> Html:
         elif kind == "cleared":                  # the conversation started fresh here (web_chat.clear)
             feed.append(h('<p class="dim ended cleared" data-k="{key}">Cleared {e}: {n} starts fresh from here.</p>',
                           key=it["key"], e=it["ts"][:16].replace("T", " "), n=name))
-        elif kind == "ended":                    # a past chat: when it ended, nothing about a next message
+        elif kind == "ended":                    # an archived thread: when it was archived
             when = it["ts"][:16].replace("T", " ")
-            feed.append(h('<p class="dim ended" data-k="ended">This conversation ended on {e}.</p>', e=when)
-                        if archived else
-                        h('<p class="dim ended" data-k="ended">Ended {e}: journal write-up requested. Your next '
-                          'message starts a new conversation.</p>', e=when))
+            feed.append(h('<p class="dim ended" data-k="ended">Archived {e}. Reopen it to go on here.</p>', e=when))
         else:
             feed.append(_message_item(name, it, archived, seen))
     if (r := model["reply"]) is not None:
@@ -2606,6 +2628,7 @@ def chat_page(name: str, chat: dict | None, sent: list[dict], past: list[dict], 
     `folder` (?dir=): with no document open, the panel lists that folder of notes/docs/.
     `later`: when its next cycle is (autonomy.next_cycle), the Next cycle button's title."""
     from . import messages, web_chat
+    from .web_actions import post_attrs
     # An explicitly selected thread stays selected when another thread becomes current.
     thread_query = f"?id={q(chat['id'])}" if (selected or read_only) and chat else ""
     pinned = bool(selected and chat and chat.get("state") != "ended")
@@ -2615,9 +2638,21 @@ def chat_page(name: str, chat: dict | None, sent: list[dict], past: list[dict], 
     composer = Html("") if read_only else _composer(
         name, cid=chat["id"] if pinned else "", draft=f"{name}/{chat['id']}" if pinned else name,
         replying=(chat or {}).get("state") == "replying", mids=web_chat.sent_mids(chat, sent), later=later)
-    banner = (h('<p class="panel">Earlier chat, {date}. <a href="/i/{n}/chat">Back to the current chat</a></p>',
-                date=chat['created'][:16].replace('T', ' '), n=q(name)) if read_only and chat else Html(""))
     model = web_chat.build(name, chat, sent, archived=read_only, whole=whole)
+    if read_only and chat:
+        archived_at = (chat.get("ended") or chat.get("created", ""))[:16].replace("T", " ")
+        why = (f" on its own, after its {chat['ended_why']}"
+               if chat.get("ended_why") in ("meeting", "reminder") else "")
+        reopen = (h('<form class="act" data-post="/chat/{n}/reopen" data-after="open-thread"{a}>'
+                    '<input type="hidden" name="cid" value="{cid}">'
+                    '<button type="submit" class="act">Reopen</button></form> ',
+                    n=q(name), cid=chat["id"], a=post_attrs("this chat"))
+                  if model["can_reopen"] else Html(""))
+        banner = h('<div class="panel">Archived {date}{why}. {reopen}'
+                   '<a href="/i/{n}/chat">Back to the current chat</a></div>',
+                   date=archived_at, why=why, reopen=reopen, n=q(name))
+    else:
+        banner = Html("")
     body = join([banner, _chat_panel(model, feed_url), composer,
                  Html('<div class="dropzone" data-dropzone hidden>Drop to attach</div>') if not read_only else Html("")])
     aside = _docs_aside(name, panel, doc=doc, att=att, folder=folder, listing_only=listing_only, sort=sort,

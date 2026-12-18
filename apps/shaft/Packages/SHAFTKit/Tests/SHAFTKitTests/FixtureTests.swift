@@ -508,6 +508,7 @@ enum FixtureShape {
         if has("days", "next", "judge_error") { return roundTrip(CycleDaysResponse.self) }
         if has("id", "at", "did") { return roundTrip(CycleDetail.self) }
         if has("chats") { return roundTrip(ChatsResponse.self) }
+        if has("own", "backends", "choices") { return roundTrip(ChatModelMenu.self) }
         if has("dir", "max_bytes", "docs") { return roundTrip(DocsList.self) }
         if has("dir", "artifacts") { return roundTrip(ArtifactsList.self) }
         if has("slug", "version", "html", "problems") { return roundTrip(ArtifactPage.self) }

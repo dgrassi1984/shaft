@@ -33,9 +33,9 @@ import re
 import secrets
 import shutil
 import stat as stat_mod
-import threading
 from pathlib import Path
 
+from . import display_names, order
 from .core import TooBig, UnsafePath, dir_beneath, instance_root, open_beneath, read_beneath
 
 DIR = "notes/artifacts"
@@ -404,7 +404,7 @@ def delete(name: str, slug: str) -> dict:
     except (Exception, SystemExit) as e:
         deck_history.log_error(f"{name}: could not forget the pin for {target}: {e}")
     try:
-        _set_title(name, slug, "")
+        display_names.set_title(order._pin_id(name, slug), "")
     except (Exception, SystemExit) as e:
         deck_history.log_error(f"{name}: could not forget the name of {target}: {e}")
     _cache.pop((name, slug), None)
@@ -412,75 +412,11 @@ def delete(name: str, slug: str) -> dict:
     return {"slug": slug, "title": title}
 
 
-# -- the operator's names for artifacts --------------------------------------------------------------------------------
-# Kept by the supervisor, apart from the artifact's files: a page the instance (or a plugin publishing it) writes again
-# keeps its <title>, and the name the operator gave still shows on every device. One file for every instance,
-# {"names": {"instance/slug": title}}; deleting the artifact forgets its name.
-_names_lock = threading.RLock()
-_names_cache: tuple[tuple, dict[str, str]] | None = None
-
-
-def _names_path() -> Path:
-    from . import core
-    return core.SUP_DIR / "web" / "artifact-names.json"
-
-
-def _names() -> dict[str, str]:
-    """Every name given, "instance/slug" -> title; read again only when the file changed. An unreadable file names
-    nothing (the instance's titles show), and says so in the log."""
-    global _names_cache
-    path = _names_path()
-    try:
-        st = path.stat()
-    except FileNotFoundError:
-        return {}
-    key = (str(path), st.st_ino, st.st_mtime_ns, st.st_size)
-    if _names_cache and _names_cache[0] == key:
-        return _names_cache[1]
-    try:
-        data = json.loads(path.read_text())
-        names = data.get("names") if isinstance(data, dict) else None
-        if not isinstance(names, dict):
-            raise ValueError("no names object")
-        names = {k: v for k, v in names.items() if isinstance(k, str) and isinstance(v, str) and v}
-    except (OSError, ValueError) as e:
-        from . import core
-        core.log(f"artifact names: {path} cannot be read ({e}): the instances' own titles show")
-        return {}
-    _names_cache = (key, names)
-    return names
-
-
 def _named(name: str, art: dict) -> dict:
     """`art` (a summary or a page) under the operator's name for it, when there is one; never changes `art` itself
     (a summary is cached)."""
-    given = _names().get(f"{name}/{art['slug']}")
+    given = display_names.names().get(f"{name}/{art['slug']}")
     return {**art, "title": given} if given and given != art["title"] else art
-
-
-def _set_title(name: str, s: str, title: str) -> None:
-    """Store the operator's name for `s` ("" forgets it)."""
-    from . import core
-    global _names_cache
-    if not core.NAME_RE.fullmatch(name):
-        raise Refused("invalid instance name")
-    with _names_lock:
-        names = dict(_names())
-        key = f"{name}/{slug(s)}"
-        if title:
-            names[key] = title
-        elif names.pop(key, None) is None:
-            return
-        path = _names_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}")
-        try:
-            with open(tmp, "w", opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
-                json.dump({"names": names}, f)
-            os.replace(tmp, path)
-        finally:
-            tmp.unlink(missing_ok=True)
-        _names_cache = None
 
 
 def clean_title(value) -> str:
@@ -508,7 +444,7 @@ def rename(name: str, s: str, value: str) -> dict:
         if found is None:
             raise Missing(f"{DIR}/{s}/ is not there (any more).")
         old = _named(name, found)["title"]
-        _set_title(name, s, "" if title == found["title"] else title)
+        display_names.set_title(order._pin_id(name, s), "" if title == found["title"] else title)
         now = title or found["title"]
         if now != old:
             try:

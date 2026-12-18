@@ -963,6 +963,17 @@ def _post(req: Request, dev: str) -> Response:
         except web_chat.Refused as e:
             return _html(409, web_pages.h("<p>{t}</p>", t=str(e)))
         return _html(200, web_pages.h("<p>{t}</p>", t=said))
+    if m := re.match(r"^/chat/([A-Za-z0-9_-]+)/reopen$", req.path):
+        from . import web_chat
+        if m[1] not in _names():
+            return _not_found(req.path)
+        cid = req.form().get("cid", "")
+        try:
+            said = web_chat.reopen(m[1], cid)
+        except web_chat.Refused as e:
+            return _html(409, web_pages.h("<p>{t}</p>", t=str(e)))
+        return _html(200, web_pages.h('<p data-cid="{cid}"><a href="/i/{n}/chat?id={cid}">{t}</a></p>',
+                                      cid=cid, n=m[1], t=said))
     if req.path in ("/action/chat-stop", "/action/chat-end"):
         from . import web_chat
         cid = req.form().get("cid", "")
@@ -1496,6 +1507,7 @@ def delete_doc(name: str, login: str, form: dict) -> str:
     from . import doc_favorites, order
     doc_favorites.forget(name, path)
     order.forget_doc(name, path)
+    docs.forget_title(name, path)
     try:
         return web_chat.doc_saved(name, login, path, old, None, "none", **({"cid": form["cid"]} if form.get("cid") else {}))
     except web_chat.Refused as e:
@@ -1768,9 +1780,10 @@ def _document(name: str, qs: dict, csrf: str = "", *, fragment: bool = False) ->
             threads = doc_comments.threads(name, rel)
         except (Exception, SystemExit) as e:
             log(f"web: {name}'s comments: {type(e).__name__}: {e}")
+    title = docs.shown_title(name, rel)
     live = v._document_view(name, rel, text, sha, problem, too_big="too big to show" in problem,
                             saved=((chat or {}).get("saved_docs") or {}).get(rel), threads=threads,
-                            archived=archived, chat_id=cid, popout=True,
+                            archived=archived, chat_id=cid, popout=True, title=title,
                             history=_document_versions(name, rel, text, sha, history) if not archived else None)
     if fragment:
         return _html(200, live)
@@ -1781,7 +1794,7 @@ def _document(name: str, qs: dict, csrf: str = "", *, fragment: bool = False) ->
     body = v.h('<div id="docs" class="docpopout" data-doc-popout="{cid}" data-chat-url="{chat}" '
                'data-poll="{u}" data-every="1500" data-etag="{tag}" data-etag-url="{u}">{live}</div>',
                cid=cid, chat=chat_url, u=url, tag=web_pages.etag(live.encode()), live=live)
-    return _html(200, web_pages.page(Path(rel).name, body, csrf=csrf))
+    return _html(200, web_pages.page(title, body, csrf=csrf))
 
 
 def _artifact_kind_changed():
@@ -1912,8 +1925,8 @@ def _instance_page(name: str, tab: str, qs: dict, names: list[str], csrf: str,
         from . import web_chat
         past = [c for c in web_chat.chats(name) if c.get("state") == "ended"]
         body = v.join([v.link(f"/i/{v.q(name)}/chat", "Back to the current chat"),
-                       v.section("Earlier chats", v.earlier_chats(name, past))])
-        return _html(200, v.instance_frame(name, "chat", "Earlier chats", body, names, csrf))
+                       v.section("Archived threads", v.earlier_chats(name, past))])
+        return _html(200, v.instance_frame(name, "chat", "Archived threads", body, names, csrf))
     if tab == "from":                  # From became Main, the instance's own page (2026-11-11): old links land there
         return Response(302, b"", {"Location": f"/i/{name}/chat" + ("?all=1" if qs.get("all") == "1" else "")})
     if tab == "chat" and not qs.get("id"):     # the instance's own page: Main

@@ -470,6 +470,8 @@ struct InstancesList: View {
     var sidebarVisible = true
     /// The Mac's Open in New Tab on a thread.
     var openInTab: ((ChatSelection) -> Void)? = nil
+    /// The same on a section's row (Unread, Calendar…).
+    var openPlaceInTab: ((SidebarPlace) -> Void)? = nil
     @Environment(InstancesStore.self) private var store
     @Environment(ContactsStore.self) private var contactsStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -483,9 +485,11 @@ struct InstancesList: View {
     @State private var renaming: ChatSelection?
     @State private var newTitle = ""
     @State private var hovering: String?
+    @State private var documentRenameInstances: Set<String> = []
     @State private var artifactRenameInstances: Set<String> = []
-    @State private var artifactRenameTarget: ArtifactRenameTarget?
-    @State private var artifactRenameError: String?
+    @State private var pageRenameTarget: PageRenameTarget?
+    @State private var pageRenameError: String?
+    @State private var documentRenameFailed = false
     @Environment(ChatScreenModel.self) private var screen: ChatScreenModel?
     #if os(macOS)
     @Environment(\.serverUpdater) private var serverUpdater
@@ -514,18 +518,21 @@ struct InstancesList: View {
         #endif
         .task(id: searching) { if searching { await loadArchived() } }
         .task(id: pinnedArtifactInstances) { await loadArtifactRenameCapabilities() }
-        .promptArtifactRename($artifactRenameTarget, rename: renamePinnedArtifact)
-        .alert("Could not rename artifact", isPresented: Binding(
-            get: { artifactRenameError != nil }, set: { if !$0 { artifactRenameError = nil } }
+        .task(id: pinnedDocumentInstances) { await loadDocumentRenameCapabilities() }
+        .promptPageRename($pageRenameTarget, rename: renamePinnedPage)
+        .alert(documentRenameFailed ? "Could not rename document" : "Could not rename artifact", isPresented: Binding(
+            get: { pageRenameError != nil }, set: { if !$0 { pageRenameError = nil } }
         )) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(artifactRenameError ?? "")
+            Text(pageRenameError ?? "")
         }
         .sheet(item: $archiveSheet) { sheet in
-            EarlierChatsSheet(instance: sheet.instance) { cid in
+            EarlierChatsSheet(instance: sheet.instance, open: { cid in
                 openArchived?(ArchivedRoute(instance: sheet.instance, cid: cid))
-            }
+            }, reopen: { ref in
+                selection = ChatSelection(sheet.instance, ref)
+            })
         }
         #if os(iOS)
         .scrollContentBackground(.hidden)
@@ -564,6 +571,7 @@ struct InstancesList: View {
         .refreshable {
             await store.refresh()
             await loadArtifactRenameCapabilities()
+            await loadDocumentRenameCapabilities()
             await store.refreshMovedThreads(all: true)
             await contactsStore.refresh()
         }
@@ -584,13 +592,13 @@ struct InstancesList: View {
         }
         .confirmationDialog(closeTitle, isPresented: Binding(get: { closing != nil }, set: { if !$0 { closing = nil } }),
                             titleVisibility: .visible) {
-            Button("End it", role: .destructive) {
+            Button("Archive") {
                 if let closing { end(closing) }
                 closing = nil
             }
             Button("Cancel", role: .cancel) { closing = nil }
         } message: {
-            Text("It writes up its journal. Its other threads stay open.")
+            Text("It leaves the sidebar and stays in Archived threads, where you can read it or reopen it. Nothing is deleted. \(closing?.instance ?? "") writes up what matters in its journal.")
         }
         .alert("Rename the thread", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Title", text: $newTitle)
@@ -614,6 +622,7 @@ struct InstancesList: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(rowFill(selected: place == .unread))
                     .accessibilityAddTraits(place == .unread ? .isSelected : [])
+                    .modifier(PlaceRowMenu(place: .unread, openInTab: openPlaceInTab))
             }
             if let waiting, store.waiting != nil {
                 WaitingRow(counts: store.waiting, open: waiting)
@@ -621,6 +630,7 @@ struct InstancesList: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(rowFill(selected: place == .waiting))
                     .accessibilityAddTraits(place == .waiting ? .isSelected : [])
+                    .modifier(PlaceRowMenu(place: .waiting, openInTab: openPlaceInTab))
             }
             if let approvals, place == .approvals || (store.approvals?.pending ?? 0) > 0 {
                 ApprovalsRow(pending: store.approvals?.pending ?? 0, open: approvals)
@@ -628,6 +638,7 @@ struct InstancesList: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(rowFill(selected: place == .approvals))
                     .accessibilityAddTraits(place == .approvals ? .isSelected : [])
+                    .modifier(PlaceRowMenu(place: .approvals, openInTab: openPlaceInTab))
             }
             if let contacts, contactsStore.hasConversations {
                 ContactsRow(waiting: contactsStore.waiting, open: contacts)
@@ -635,6 +646,7 @@ struct InstancesList: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(rowFill(selected: place == .contacts))
                     .accessibilityAddTraits(place == .contacts ? .isSelected : [])
+                    .modifier(PlaceRowMenu(place: .contacts, openInTab: openPlaceInTab))
             }
             if let calendar {
                 CalendarRow(open: calendar)
@@ -642,6 +654,7 @@ struct InstancesList: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(rowFill(selected: place == .calendar))
                     .accessibilityAddTraits(place == .calendar ? .isSelected : [])
+                    .modifier(PlaceRowMenu(place: .calendar, openInTab: openPlaceInTab))
             }
             if let reminders, let counts = store.reminders, counts.shown {
                 RemindersRow(counts: counts, open: reminders)
@@ -649,6 +662,7 @@ struct InstancesList: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(rowFill(selected: place == .reminders))
                     .accessibilityAddTraits(place == .reminders ? .isSelected : [])
+                    .modifier(PlaceRowMenu(place: .reminders, openInTab: openPlaceInTab))
             }
             if let meetings {
                 MeetingsRow(recordingSince: recordingSince, counts: store.meetings, open: meetings)
@@ -658,6 +672,7 @@ struct InstancesList: View {
                     .accessibilityAddTraits(place == .meetings ? .isSelected : [])
                     .contextMenu {
                         Button("Open") { meetings() }
+                        if let openPlaceInTab { Button("Open in New Tab") { openPlaceInTab(.meetings) } }
                         if let meetingsWindow { Button("Open in New Window", action: meetingsWindow) }
                     }
             }
@@ -704,7 +719,7 @@ struct InstancesList: View {
         }
     }
 
-    private var closeTitle: String { "End the conversation with \(closing?.instance ?? "")?" }
+    private var closeTitle: String { String(localized: "Archive this thread?") }
 
     private func isExpanded(_ name: String) -> Bool { SidebarDisclosure.values(expanded)[name] ?? false }
 
@@ -796,7 +811,7 @@ struct InstancesList: View {
                           && ArtifactsSeen.shared.changed(pin.instance, slug: pin.slug, version: pin.version))
         }
         .buttonStyle(.plain)
-        .help("\(pin.title) (\(pin.instance))")
+        .help(pin.path.map { "\(pin.title) (\(pin.instance)/\($0))" } ?? "\(pin.title) (\(pin.instance))")
         .listRowInsets(SidebarMetrics.rowInsets)
         .listRowSeparator(.hidden)
         .listRowBackground(rowFill(selected: !switcher && place.shows(pin)))
@@ -805,8 +820,13 @@ struct InstancesList: View {
             Text(pin.title)
             Button("Open") { openArtifact?(pin) }
             if pin.kind == .artifact, artifactRenameInstances.contains(pin.instance), screen?.archived != true {
-                ArtifactRenameButton {
-                    artifactRenameTarget = ArtifactRenameTarget(instance: pin.instance, slug: pin.slug, title: pin.title)
+                PageRenameButton {
+                    pageRenameTarget = PageRenameTarget(instance: pin.instance, slug: pin.slug, title: pin.title)
+                }
+            }
+            if let path = pin.path, documentRenameInstances.contains(pin.instance), screen?.archived != true {
+                PageRenameButton {
+                    pageRenameTarget = PageRenameTarget(instance: pin.instance, path: path, title: pin.title)
                 }
             }
             Button("Unpin from Sidebar") { unpin(pin) }
@@ -839,12 +859,40 @@ struct InstancesList: View {
         }
     }
 
-    private func renamePinnedArtifact(_ target: ArtifactRenameTarget, _ title: String) {
-        guard screen?.archived != true, artifactRenameInstances.contains(target.instance) else { return }
+    private var pinnedDocumentInstances: Set<String> {
+        Set(store.pins.filter { $0.kind == .document }.map(\.instance))
+    }
+
+    private func loadDocumentRenameCapabilities() async {
+        let names = pinnedDocumentInstances
+        documentRenameInstances.formIntersection(names)
+        for instance in names {
+            guard let list = try? await store.client.docs(instance) else { continue }
+            guard !Task.isCancelled, pinnedDocumentInstances.contains(instance) else { continue }
+            if list.canRename { documentRenameInstances.insert(instance) }
+            else { documentRenameInstances.remove(instance) }
+        }
+    }
+
+    private func renamePinnedPage(_ target: PageRenameTarget, _ title: String) {
+        guard screen?.archived != true else { return }
+        if let path = target.path {
+            guard documentRenameInstances.contains(target.instance) else { return }
+            let docs = DocumentsStore(client: store.client, instance: target.instance)
+            Task {
+                if !(await docs.rename(path, title: title, updating: store)) {
+                    documentRenameFailed = true
+                    pageRenameError = docs.error?.message
+                }
+            }
+            return
+        }
+        guard artifactRenameInstances.contains(target.instance) else { return }
         let artifacts = ArtifactsStore(client: store.client, instance: target.instance)
         Task {
             if !(await artifacts.rename(target.slug, title: title, updating: store)) {
-                artifactRenameError = artifacts.error?.message
+                documentRenameFailed = false
+                pageRenameError = artifacts.error?.message
             }
         }
     }
@@ -911,7 +959,7 @@ struct InstancesList: View {
         .listRowSeparator(.hidden)
         .listRowBackground(Color.clear)
         .moveDisabled(true)
-        .accessibilityLabel("Archive of \(name)")
+        .accessibilityLabel("Archived threads of \(name)")
     }
 
     /// Search results: the open threads whose title or last line holds every word, by instance, then the archived ones.
@@ -956,7 +1004,7 @@ struct InstancesList: View {
                     .listRowBackground(Color.clear)
                 }
             } header: {
-                Text("Archive").font(.caption.weight(.semibold)).foregroundStyle(Color.textSecondary)
+                Text("Archived").font(.caption.weight(.semibold)).foregroundStyle(Color.textSecondary)
             }
         }
     }
@@ -991,14 +1039,14 @@ struct InstancesList: View {
                 pinButton(name, thread)
                 moveThreadMenu(name, thread)
                 Button("Rename…") { newTitle = thread.title; renaming = tag }
-                Button("Close Thread", role: .destructive) { closeThread(name, thread.id) }
+                Button { closeThread(name, thread.id) } label: { Label("Archive Thread", systemImage: "archivebox") }
             } preview: {
                 Text(thread.title).padding().fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityAction(named: thread.isPinned ? "Unpin" : "Pin to Top") { setPin(name, thread) }
             .accessibilityActions { moveThreadMenu(name, thread) }
             .accessibilityAction(named: "Rename") { newTitle = thread.title; renaming = tag }
-            .accessibilityAction(named: "Close Thread") { closeThread(name, thread.id) }
+            .accessibilityAction(named: "Archive Thread") { closeThread(name, thread.id) }
             #if os(iOS)
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
                 Button { setPin(name, thread) } label: {
@@ -1007,7 +1055,7 @@ struct InstancesList: View {
                 .tint(Color.brand)
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                Button("Close", role: .destructive) { closeThread(name, thread.id) }
+                Button { closeThread(name, thread.id) } label: { Label("Archive", systemImage: "archivebox") }
             }
             #endif
     }
@@ -1063,7 +1111,7 @@ struct InstancesList: View {
     /// The server closes it only while it is still empty; if something came in since the list was read, this asks.
     /// The thread on screen hands the screen to the instance's Main first: its row went from under an open swipe
     /// action otherwise, and the list crashed (UICollectionView "invalid number of items", 2026-11-25).
-    /// With Settings' "Ask before closing a thread" off, nothing asks.
+    /// With Settings' "Ask before archiving a thread" off, nothing asks.
     private func closeThread(_ name: String, _ id: String) {
         let tag = ChatSelection(name, .thread(id))
         let empty = store.threads(name)?.threads.first(where: { $0.id == id })?.closeNeedsConfirmation == false
@@ -1128,6 +1176,20 @@ struct InstancesList: View {
             .fill(selected ? Color.rowSelected : Color.clear)
             .padding(.horizontal, Design.Space.s8)
         #endif
+    }
+}
+
+/// The Mac's Open in New Tab on a section's row; elsewhere the row has no menu.
+private struct PlaceRowMenu: ViewModifier {
+    let place: SidebarPlace
+    let openInTab: ((SidebarPlace) -> Void)?
+
+    func body(content: Content) -> some View {
+        if let openInTab {
+            content.contextMenu { Button("Open in New Tab") { openInTab(place) } }
+        } else {
+            content
+        }
     }
 }
 
@@ -1292,9 +1354,9 @@ struct ThreadGroupHeaderView: View {
 struct ThreadArchiveRowView: View {
     var body: some View {
         HStack(spacing: SidebarMetrics.stateGap) {
-            Image(systemName: "archivebox").font(.system(size: 10)).foregroundStyle(Color.textSecondary)
+            Image(systemName: "tray.full").font(.system(size: 10)).foregroundStyle(Color.textSecondary)
                 .frame(width: SidebarMetrics.state)
-            Text("Archive").font(.subheadline).foregroundStyle(Color.textSecondary)
+            Text("Archived threads").font(.subheadline).foregroundStyle(Color.textSecondary)
             Spacer(minLength: 4)
         }
         .padding(.trailing, SidebarMetrics.threadTrailing)

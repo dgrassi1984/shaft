@@ -1,0 +1,42 @@
+# The sidebar's sections in tabs: in front, behind, reached again from the sidebar, beside the chat; a pinned tab's icon
+# and the title under the pointer. Starts with no tabs left from another run.
+wait 4
+open tundra
+wait 1
+tab place calendar
+wait 2
+shot places-1-calendar
+tab placebehind unread
+tab placebehind waiting
+tab place meetings
+wait 2
+shot places-2-meetings
+tabs
+place waiting
+wait 2
+tabs
+shot places-3-waiting
+tab split
+wait 2
+shot places-4-split
+tab show 5
+tab split
+wait 2
+tabs
+shot places-5-meetings-split
+tab unsplit
+tab show 2
+tab pin
+tab seticon star.fill
+tab hover 1
+wait 2
+shot places-6-pinned-title
+tab hover 4
+wait 2
+shot places-7-last-title
+tab show 1
+wait 1
+windows
+tabmiddle 4
+tabs
+quit

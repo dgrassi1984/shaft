@@ -215,11 +215,27 @@ struct EarlierChatsSheet: View {
     let instance: String
     /// Opens the chosen chat by its id.
     var open: (String) -> Void
+    var reopen: (ChatRef) -> Void
     @Environment(InstancesStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var chats: [ChatSummary]?
     @State private var error: String?
     @State private var query = ""
+    @State private var canReopen = false
+    @State private var reopenError: String?
+    private let explanation = String(localized: "Threads you archive come here. A reminder's thread comes on its own once the reminder is done, a meeting's once the meeting is over and the thread is quiet. Nothing is deleted.")
+
+    private func reopenThread(_ chat: ChatSummary) {
+        Task {
+            let archived = store.archivedChat(instance, cid: chat.id)
+            if await archived.reopen() {
+                dismiss()
+                reopen(.thread(chat.id))
+            } else {
+                reopenError = archived.actionError?.message
+            }
+        }
+    }
 
     private var shown: [ChatSummary] {
         (chats ?? []).filter { ThreadSearch.matches(query, $0.shownTitle, $0.excerpt) }
@@ -230,20 +246,36 @@ struct EarlierChatsSheet: View {
             Group {
                 if let chats {
                     if chats.isEmpty {
-                        MarkMessage("Nothing archived", message: Text("Closed threads with \(instance) show here."))
+                        MarkMessage("Nothing archived", message: Text(explanation))
                     } else if shown.isEmpty {
                         MarkMessage("No match", message: Text("No archived thread with \(instance) matches \u{201C}\(query)\u{201D}."))
                     } else {
-                        List(shown) { chat in
-                            Button {
-                                dismiss()
-                                open(chat.id)
-                            } label: {
-                                ArchivedChatRow(chat: chat)
+                        List {
+                            Text(explanation).font(.footnote).foregroundStyle(Color.textSecondary)
+                            ForEach(shown) { chat in
+                                Button {
+                                    dismiss()
+                                    open(chat.id)
+                                } label: {
+                                    ArchivedChatRow(chat: chat)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                }
+                                #if os(macOS)
+                                .buttonStyle(.plain)
+                                #endif
+                                .tint(Color.textPrimary)
+                                .listRowBackground(Color.clear)
+                                .listRowSeparatorTint(Color.hairline)
+                                .contextMenu {
+                                    if canReopen { Button("Reopen") { reopenThread(chat) } }
+                                }
+                                #if os(iOS)
+                                .swipeActions {
+                                    if canReopen { Button("Reopen") { reopenThread(chat) }.tint(Color.brand) }
+                                }
+                                #endif
                             }
-                            .tint(Color.textPrimary)
-                            .listRowBackground(Color.clear)
-                            .listRowSeparatorTint(Color.hairline)
                         }
                         .listStyle(.plain)
                         .scrollContentBackground(.hidden)
@@ -254,8 +286,12 @@ struct EarlierChatsSheet: View {
                     ProgressView()
                 }
             }
+            .alert("Could not reopen thread", isPresented: Binding(get: { reopenError != nil },
+                                                                  set: { if !$0 { reopenError = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(reopenError ?? "") }
             .searchable(text: $query, prompt: "Search the archive")
-            .navigationTitle("Archive")
+            .navigationTitle("Archived")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -266,6 +302,10 @@ struct EarlierChatsSheet: View {
             .task {
                 do {
                     chats = try await store.client.chats(instance).chats
+                    if let first = chats?.first,
+                       case .value(let feed, _) = try await store.client.feed(instance, ref: .earlier(first.id), watch: false) {
+                        canReopen = feed.content?.canReopen != nil
+                    }
                 } catch {
                     if let error = APIError.from(error) { self.error = error.message }
                 }
@@ -305,8 +345,9 @@ struct ArchivedChatRow: View {
 
     private var details: String {
         let count = chat.messages == 1 ? String(localized: "1 message") : String(localized: "\(chat.messages) messages")
-        let closed = String(localized: "closed \(Stamp.short(chat.ended))")
-        return [instance, closed, count].compactMap { $0 }.joined(separator: " · ")
+        let closed = String(localized: "archived \(Stamp.short(chat.ended))")
+        let reason = chat.why == nil ? nil : String(localized: "archived on its own")
+        return [instance, closed, reason, count].compactMap { $0 }.joined(separator: " · ")
     }
 }
 

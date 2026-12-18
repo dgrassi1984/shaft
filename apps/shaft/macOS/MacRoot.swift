@@ -60,6 +60,7 @@ final class MacState {
     /// Show `chosen`: an instance's default conversation, or one thread of it. `showing: false` only chooses it (the
     /// chat restored at launch), leaving Meetings or Reminders on screen when a notification opened one.
     func open(_ chosen: ChatSelection, showing: Bool = true) {
+        path.removeAll { $0.shows(chosen) }          // reopened from the sidebar with its archived page still up
         // A thread that has a tab shows there: going to it twice would put the same conversation on screen twice.
         if showing, let content = TabPageContent(chosen), tabs.model.tabs.contains(where: { $0.id == content.id }) {
             SidebarDisclosure.set(chosen.instance, expanded: true)
@@ -180,7 +181,7 @@ final class MacState {
     func show(_ place: SidebarPlace) {
         if place != .chat { path.removeAll() }
         contactOpen = place.keeping(contact: contactOpen, chosen: true)
-        self.place = place
+        reveal(place)
         bringForward()
     }
 
@@ -321,13 +322,13 @@ struct MacChats: View {
                               guard let chosen else { return }
                               if LinkWindows.click == .background { state.openInTab(chosen, background: true) }
                               else { state.open(chosen) }
-                          }), settings: { openSettings() }, meetings: { state.show(.meetings) },
-                          approvals: { state.show(.approvals) },
-                          waiting: { state.show(.waiting) },
-                          unread: { state.show(.unread) },
-                          contacts: { state.show(.contacts) },
-                          calendar: { state.show(.calendar) },
-                          reminders: { state.show(.reminders) }, place: state.sidebarPlace,
+                          }), settings: { openSettings() }, meetings: { state.choose(.meetings) },
+                          approvals: { state.choose(.approvals) },
+                          waiting: { state.choose(.waiting) },
+                          unread: { state.choose(.unread) },
+                          contacts: { state.choose(.contacts) },
+                          calendar: { state.choose(.calendar) },
+                          reminders: { state.choose(.reminders) }, place: state.sidebarPlace,
                           recordingSince: recorder.recordingStarted,
                           meetingsWindow: { state.openMeetingsWindow() }, openArtifact: { state.openPage($0) },
                           openArchived: { route in
@@ -335,13 +336,13 @@ struct MacChats: View {
                               // dropped the push on iPad (its chat settles a moment later and takes the stack).
                               state.place = .chat
                               state.path.append(route)
-                          }, sidebarVisible: columns != .detailOnly, openInTab: { state.openInTab($0) })
+                          }, sidebarVisible: columns != .detailOnly, openInTab: { state.openInTab($0) }, openPlaceInTab: { state.openInTab($0) })
                 .scrollContentBackground(.hidden)
                 .background(Color.elevated.ignoresSafeArea())
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }
                 .navigationSplitViewColumnWidth(min: ChatShell.sidebarMinimum, ideal: 260, max: 360)
         } detail: {
-            TabArea(state: state, store: store, model: model) {
+            TabArea(state: state, store: store, model: model, homeTitle: homeTitle, section: { section($0, inTab: true) }) {
             NavigationStack(path: $state.path) {
                 detail
                     // Registered here, not in Contacts: a destination left behind by a screen that went stayed on top.
@@ -367,7 +368,7 @@ struct MacChats: View {
                 if !state.tabs.model.tabs.isEmpty {
                     TabStrip(state: state, homeTitle: homeTitle, homeSymbol: homeSymbol)
                 }
-                if case .recording(let started, let online) = recorder.phase, state.sidebarPlace != .meetings {
+                if case .recording(let started, let online) = recorder.phase, !state.onScreen(.meetings) {
                     RecordingPill(title: online ? "Recording the call" : "Recording in person", since: started,
                                   open: { state.show(.meetings) }, stop: { Task { await recorder.stop() } })
                 } else if let dictation = DictationUnderWay.shared.dictation, !dictation.onShow, let chat = dictation.chat {
@@ -435,8 +436,8 @@ struct MacChats: View {
             // Whatever set it (the sidebar, a notification, a menu): an earlier chat pushed over the last one goes.
             if place != .chat { state.path.removeAll() }
             fitColumns()
-            if place != .reminders { model.openReminder = nil }
         }
+        .onChange(of: state.onScreen(.reminders)) { _, shown in if !shown { model.openReminder = nil } }
         .onChange(of: columns) { sidebarAsked() }
         .onAppear {
             state.store = store
@@ -465,11 +466,11 @@ struct MacChats: View {
             guard requested else { return }
             contactsVisit += 1
             state.contactOpen = nil                          // the list, as the sidebar's Contacts row shows it
-            state.place = .contacts
+            state.reveal(.contacts)
             model.openContacts = false
         }
-        .onChange(of: model.openApproval, initial: true) { _, approval in if approval != nil { state.place = .approvals } }
-        .onChange(of: model.openReminder, initial: true) { _, reminder in if reminder != nil { state.place = .reminders } }
+        .onChange(of: model.openApproval, initial: true) { _, approval in if approval != nil { state.reveal(.approvals) } }
+        .onChange(of: model.openReminder, initial: true) { _, reminder in if reminder != nil { state.reveal(.reminders) } }
         .onChange(of: model.openMeeting, initial: true) { _, meeting in
             guard let meeting else { return }
             state.openTab(.meeting(id: meeting))
@@ -479,7 +480,13 @@ struct MacChats: View {
 
     @ViewBuilder
     private var detail: some View {
-        switch state.place {
+        section(state.place, inTab: false)
+    }
+
+    /// What the first tab shows, or a section in a tab of its own.
+    @ViewBuilder
+    private func section(_ place: SidebarPlace, inTab: Bool) -> some View {
+        switch place {
         case .chat:
             chat
         case .meetings:
@@ -487,10 +494,14 @@ struct MacChats: View {
                            openInTab: { state.openTab(.meeting(id: $0.id), title: $0.displayTitle) })
                 .id(ObjectIdentifier(store.client))
         case .contacts:
-            @Bindable var state = state
-            ContactsScreen(instances: store, isDemo: session.isDemo, opened: $state.contactOpen)
-                .environment(contactsStore)
-                .id(contactsVisit)
+            if inTab {
+                ContactsTab(instances: store, isDemo: session.isDemo).environment(contactsStore).id(contactsVisit)
+            } else {
+                @Bindable var state = state
+                ContactsScreen(instances: store, isDemo: session.isDemo, opened: $state.contactOpen)
+                    .environment(contactsStore)
+                    .id(contactsVisit)
+            }
         case .calendar:
             CalendarScreen(client: store.client, instance: state.selection?.instance,
                            openThread: { state.open($0) }, openMeeting: { id in
@@ -534,28 +545,12 @@ struct MacChats: View {
 
     private var homeTitle: String {
         switch state.place {
-        case .chat, .page: state.selection?.instance ?? String(localized: "Chat")
-        case .meetings: String(localized: "Meetings")
-        case .reminders: String(localized: "Reminders")
-        case .approvals: String(localized: "Approvals")
-        case .contacts: String(localized: "Contacts")
-        case .waiting: String(localized: "Waiting for you")
-        case .unread: String(localized: "Unread")
-        case .calendar: String(localized: "Calendar")
+        case .chat, .page: state.selection?.instance ?? state.place.title
+        default: state.place.title
         }
     }
 
-    private var homeSymbol: String {
-        switch state.place {
-        case .chat, .page, .unread: "bubble.left.and.bubble.right"
-        case .meetings: "waveform"
-        case .reminders: "bell"
-        case .approvals: "checkmark.seal"
-        case .contacts: "person.2"
-        case .waiting: "hourglass"
-        case .calendar: "calendar"
-        }
-    }
+    private var homeSymbol: String { state.place.symbol }
 
     /// The tabs behind are asked about only while someone can see their dots.
     private var followsTabs: Bool { presence.phase != .background && !state.tabs.model.tabs.isEmpty }

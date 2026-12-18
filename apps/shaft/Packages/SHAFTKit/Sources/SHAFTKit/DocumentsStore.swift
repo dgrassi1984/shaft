@@ -41,6 +41,8 @@ public final class DocumentsStore: CommentWriting {
     @ObservationIgnored private var pendingFavorites: [String: Bool] = [:]
     @ObservationIgnored private var favoriteRevision = 0
     @ObservationIgnored private var listGeneration = 0
+    @ObservationIgnored private var titleRevision = 0
+    @ObservationIgnored private var renamedTitles: [String: (revision: Int, title: String)] = [:]
 
     public init(client: APIClient, instance: String, cid: String? = nil) {
         self.client = client
@@ -62,15 +64,21 @@ public final class DocumentsStore: CommentWriting {
     /// Open a document (§10.2). A document over the size limit answers `409 too_big`: `error` says so and the sheet
     /// offers its download.
     public func load(_ path: String) async {
-        await run { [self] in open = try await client.doc(instance, path: path, cid: cid) }
+        await run { [self] in
+            let revision = titleRevision
+            let detail = try await client.doc(instance, path: path, cid: cid)
+            open = keepingRenamedTitle(detail, since: revision)
+        }
     }
 
     /// Read one document without a spinner. A deletion clears it, and other failures leave any shown text open.
     public func followDocument(_ path: String) async {
         guard !loading, !Task.isCancelled else { return }
         let previous = open
+        let revision = titleRevision
         do {
-            let detail = try await client.doc(instance, path: path, cid: cid)
+            let response = try await client.doc(instance, path: path, cid: cid)
+            let detail = keepingRenamedTitle(response, since: revision)
             guard !Task.isCancelled, !loading, open == previous else { return }
             if detail != open { open = detail }
             if previous?.path != path { error = nil }
@@ -149,6 +157,48 @@ public final class DocumentsStore: CommentWriting {
             await refreshList()
         }
         return ok
+    }
+
+    public func rename(_ path: String, title: String, updating instances: InstancesStore? = nil) async -> Bool {
+        do {
+            if let instances {
+                try await instances.withPinWrite {
+                    let answer = try await requestRename(path, title: title)
+                    instances.adoptDocumentRename(answer, from: self)
+                }
+            } else {
+                _ = try await requestRename(path, title: title)
+            }
+            return true
+        } catch {
+            if let failure = APIError.from(error) { self.error = failure }
+            return false
+        }
+    }
+
+    private func requestRename(_ path: String, title: String) async throws -> DocumentRename {
+        let answer = try await client.renameDoc(instance, path: path, title: title)
+        adoptDocumentTitle(answer.title, path: answer.path)
+        if error?.code != "too_big" { error = nil }
+        return answer
+    }
+
+    func adoptDocumentTitle(_ title: String, path: String) {
+        titleRevision += 1
+        renamedTitles[path] = (titleRevision, title)
+        if let index = list?.docs.firstIndex(where: { $0.path == path }) {
+            list?.docs[index].title = title
+        }
+        if open?.path == path { open?.title = title }
+    }
+
+    public func knownTitle(of path: String) -> String? {
+        if let open, open.path == path { return open.title }
+        return list?.docs.first(where: { $0.path == path })?.title
+    }
+
+    public func title(of path: String) -> String {
+        knownTitle(of: path) ?? (path as NSString).lastPathComponent
     }
 
     /// Show the star while the server writes it. A refusal restores just this row's star.
@@ -305,31 +355,50 @@ public final class DocumentsStore: CommentWriting {
         return ok
     }
 
+    private func keepingRenamedTitle(_ response: DocumentDetail, since revision: Int) -> DocumentDetail {
+        var detail = response
+        if let rename = renamedTitles[detail.path], rename.revision > revision {
+            detail.title = rename.title
+        }
+        return detail
+    }
+
     private func reload(_ path: String, onlyWhileOpen: Bool = false) async {
-        if let detail = try? await client.doc(instance, path: path, cid: cid),
-           !onlyWhileOpen || open?.path == path, detail != open {
-            open = detail
+        let revision = titleRevision
+        if let response = try? await client.doc(instance, path: path, cid: cid),
+           !onlyWhileOpen || open?.path == path {
+            let detail = keepingRenamedTitle(response, since: revision)
+            if detail != open { open = detail }
         }
     }
 
-    public func refreshList() async {
-        try? await readList()
+    /// False when the server did not answer: what is listed then may be the last known list.
+    @discardableResult
+    public func refreshList() async -> Bool {
+        do { try await readList() } catch { return false }
+        return true
     }
 
     private func readList() async throws {
         listGeneration += 1
         let request = listGeneration
         let revision = favoriteRevision
+        let titles = titleRevision
         let chat = cid
         let query = chat.map { [URLQueryItem(name: "cid", value: $0)] } ?? []
         await client.restoreCached("/app/v1/docs/\(instance)", query: query, as: DocsList.self,
-                                   if: { list == nil && request == listGeneration && revision == favoriteRevision && cid == chat }) { value, _ in
+                                   if: { list == nil && request == listGeneration && revision == favoriteRevision && titles == titleRevision && cid == chat }) { value, _ in
             list = value
         }
         guard request == listGeneration, !Task.isCancelled, cid == chat else { return }
         var result = try await client.docs(instance, cid: chat)
         // A read already in flight may predate a completed write. Polling reads again on its next pass.
         guard revision == favoriteRevision, request == listGeneration, cid == chat, !Task.isCancelled else { return }
+        for index in result.docs.indices {
+            if let rename = renamedTitles[result.docs[index].path], rename.revision > titles {
+                result.docs[index].title = rename.title
+            }
+        }
         for index in result.docs.indices where result.docs[index].favoriteSupported {
             if let on = pendingFavorites[result.docs[index].path] {
                 result.docs[index].favorite = on
@@ -414,13 +483,13 @@ public enum DocsTree {
         return Level(folders: ordered(Array(folders.values), sort: sort, ascending: ascending,
                                       name: \.name, size: \.bytes, date: \.latest),
                      docs: ordered(here, sort: sort, ascending: ascending,
-                                   name: { ($0.path as NSString).lastPathComponent }, size: \.bytes, date: { $0.mtime }))
+                                   name: \.title, size: \.bytes, date: { $0.mtime }))
     }
 
     /// Favorites live in a flat list, so Name sorts by the same full path the row shows.
     public static func favorites(_ docs: [DocEntry], sort: Sort = .modified, ascending: Bool = false) -> Level {
         Level(folders: [], docs: ordered(docs.filter(\.favorite), sort: sort, ascending: ascending,
-                                         name: \.path, size: \.bytes, date: { $0.mtime }))
+                                         name: \.favoriteTitle, size: \.bytes, date: { $0.mtime }))
     }
 
     private static func ordered<T>(_ items: [T], sort: Sort, ascending: Bool, name: (T) -> String,

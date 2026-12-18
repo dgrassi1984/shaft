@@ -20,7 +20,7 @@ struct PinnedPage: View {
     var archived = false
     /// The comment thread it was opened for.
     var thread: Binding<String?> = .constant(nil)
-    /// An artifact's title, once known and as it changes.
+    /// A page's title, once known and as it changes.
     var titled: (String) -> Void = { _ in }
     /// The Mac's Open in New Window, taking the tab along.
     var popOut: (() -> Void)? = nil
@@ -30,7 +30,7 @@ struct PinnedPage: View {
         Group {
             if let path = pin.path {
                 PinnedDocument(client: store.client, instance: pin.instance, path: path, reply: reply, open: open,
-                               close: close, cid: cid, archived: archived, thread: thread, popOut: popOut)
+                               close: close, cid: cid, archived: archived, thread: thread, titled: titled, popOut: popOut)
             } else {
                 PinnedArtifact(client: store.client, instance: pin.instance, slug: pin.slug, archived: archived,
                                thread: thread, titled: titled, popOut: popOut)
@@ -52,7 +52,7 @@ private struct PinnedArtifact: View {
     @Environment(\.pageChrome) private var chrome
     @Environment(InstancesStore.self) private var store
     #if os(macOS)
-    @State private var renameTarget: ArtifactRenameTarget?
+    @State private var renameTarget: PageRenameTarget?
     @Environment(\.pageGuard) private var pageGuard
     @Environment(\.windowTitle) private var windowTitle
     private var canRename: Bool { artifacts.list?.canRename == true && !archived }
@@ -129,8 +129,8 @@ private struct PinnedArtifact: View {
                 if canRename || artifacts.zoomPage(slug) != nil {
                     Menu {
                         if canRename {
-                            ArtifactRenameButton {
-                                renameTarget = ArtifactRenameTarget(instance: artifacts.instance, slug: slug, title: title)
+                            PageRenameButton {
+                                renameTarget = PageRenameTarget(instance: artifacts.instance, slug: slug, title: title)
                             }
                         }
                         if let zoom = artifacts.zoomPage(slug) {
@@ -144,7 +144,7 @@ private struct PinnedArtifact: View {
                     }
                 }
         }
-        .promptArtifactRename($renameTarget) { target, title in
+        .promptPageRename($renameTarget) { target, title in
             guard canRename else { return }
             Task { _ = await artifacts.rename(target.slug, title: title, updating: store) }
         }
@@ -186,6 +186,7 @@ private struct PinnedDocument: View {
     let cid: String?
     let archived: Bool
     let thread: Binding<String?>
+    let titled: (String) -> Void
     let popOut: (() -> Void)?
     @State private var docs: DocumentsStore
     @Environment(\.pageChrome) private var chrome
@@ -194,7 +195,7 @@ private struct PinnedDocument: View {
 
     init(client: APIClient, instance: String, path: String, reply: @escaping (String, String) -> Void,
          open: @escaping (SidebarPin) -> Void, close: @escaping () -> Void, cid: String?, archived: Bool,
-         thread: Binding<String?>, popOut: (() -> Void)?) {
+         thread: Binding<String?>, titled: @escaping (String) -> Void, popOut: (() -> Void)?) {
         self.path = path
         self.reply = reply
         self.open = open
@@ -202,6 +203,7 @@ private struct PinnedDocument: View {
         self.cid = cid
         self.archived = archived
         self.thread = thread
+        self.titled = titled
         self.popOut = popOut
         _docs = State(initialValue: DocumentsStore(client: client, instance: instance, cid: cid))
     }
@@ -214,7 +216,7 @@ private struct PinnedDocument: View {
             hasQuotes: { [store] in !store.chat(instance, store.defaultRef(instance)).draft.quotes.isEmpty },
             reply: { reply($0, path) },
             openDocument: { open(SidebarPin.linked($0, instance: instance)) }
-        ), popout: true, popsOut: true, active: chrome != .hidden, onDelete: close, popOut: popOut)
+        ), popout: true, popsOut: true, active: chrome != .hidden, onDelete: close, popOut: popOut, titled: titled)
             .onChange(of: cid) { _, cid in docs.cid = cid }      // opened again from another conversation
             .environment(docs)
             .environment(saver)

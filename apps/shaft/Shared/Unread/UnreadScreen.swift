@@ -16,6 +16,10 @@ struct UnreadScreen: View {
     @Environment(\.openWindow) private var openWindow
     #endif
     private var store: UnreadStore { instances.unread }
+    @Environment(\.pageChrome) private var pageChrome
+    #if os(macOS)
+    @Environment(\.windowTitle) private var windowTitle
+    #endif
     @State private var preview = FilePreview()
     /// Mark All as Read asked for: the conversations on screen when it was, so a reply that arrives while the
     /// confirmation is open stays unread.
@@ -25,44 +29,55 @@ struct UnreadScreen: View {
         scrolled(store)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.canvas)
-        .navigationTitle("Unread")
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-        .toolbar {
+        #if os(macOS)
+        .navigationTitle(windowTitle ?? String(localized: "Unread"))
+        .pageActions(title: String(localized: "Unread")) {
             if !store.conversations.isEmpty {
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        confirmingAll = store.conversations
-                    } label: {
-                        Label("Mark All as Read", systemImage: "checkmark.circle")
-                    }
-                    .help("Mark every reply shown here as read")
-                    .confirmationDialog(UnreadLabels.markAllTitle((confirmingAll ?? []).reduce(0) { $0 + $1.count }),
-                                        isPresented: Binding(get: { confirmingAll != nil },
-                                                             set: { if !$0 { confirmingAll = nil } }),
-                                        titleVisibility: .visible) {
-                        Button("Mark All as Read") {
-                            if let shown = confirmingAll { markRead(shown) }
-                            confirmingAll = nil
-                        }
-                    } message: {
-                        Text("Replies that arrive after this stay unread.")
-                    }
-                }
+                bulkAction(store)
             }
         }
+        #else
+        .navigationTitle("Unread")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !store.conversations.isEmpty {
+                ToolbarItem(placement: .primaryAction) { bulkAction(store) }
+            }
+        }
+        #endif
         .environment(preview)
         .filePreview(preview)
         .alert(preview.error ?? "", isPresented: Binding(get: { preview.error != nil },
                                                          set: { if !$0 { preview.error = nil } })) {
             Button("OK", role: .cancel) {}
         }
-        .task(id: ObjectIdentifier(client)) {
+        // Kept behind another tab, it waits; shown again, it asks at once.
+        .task(id: pageChrome == .hidden ? nil : ObjectIdentifier(client)) {
+            guard pageChrome != .hidden else { return }
             while !Task.isCancelled {
                 await store.refresh()
                 try? await Task.sleep(for: .seconds(10))
             }
+        }
+    }
+
+    private func bulkAction(_ store: UnreadStore) -> some View {
+        Button {
+            confirmingAll = store.conversations
+        } label: {
+            Label("Mark All as Read", systemImage: "checkmark.circle")
+        }
+        .help("Mark every reply shown here as read")
+        .confirmationDialog(UnreadLabels.markAllTitle((confirmingAll ?? []).reduce(0) { $0 + $1.count }),
+                            isPresented: Binding(get: { confirmingAll != nil },
+                                                 set: { if !$0 { confirmingAll = nil } }),
+                            titleVisibility: .visible) {
+            Button("Mark All as Read") {
+                if let shown = confirmingAll { markRead(shown) }
+                confirmingAll = nil
+            }
+        } message: {
+            Text("Replies that arrive after this stay unread.")
         }
     }
 

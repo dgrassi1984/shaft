@@ -231,7 +231,9 @@ with the transition under way; read them, with the transitions' own times, on an
 
 `tab open|behind|window <path>` follows a link as a click, ⌘-click or ⌥-click does, `tab show <n>`, `tab split`, `tab pin`,
 `tab popout` and the others in `MacDevDriver.tab` work the window's tabs, `tabs` logs them, and `tabdrag <n> <x> <y>`
-drags one. `tabmiddle <n>` middle-clicks the nth tab (from 1, the chat's aside). `tab thread <n>` opens the nth thread
+drags one. `tabmiddle <n>` middle-clicks the nth tab (from 1, the chat's aside). `tab place <name>` opens a
+section of the sidebar in a tab, `tab hover <n>` shows a tab's title and `tab icon` its icon picker. Each middle press is in the
+Mac's log: `log show --last 5m --predicate 'subsystem == "SHAFT" AND category == "Tabs"'`. `tab thread <n>` opens the nth thread
 of the instance in use in a tab, `siderow <n>` and `cmdsiderow <n>` choose a row of the sidebar as a click and a ⌘-click do.
 `docwindow <path>` opens a document of the open chat in a window of its own (the pop out); `SHAFT_DEV_DOC_EDIT=1` opens
 such a window straight into editing in place, `webjs` reaches its editor and `websnap <name>` draws a web view (a window's

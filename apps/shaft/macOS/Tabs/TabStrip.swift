@@ -10,6 +10,9 @@ struct TabStrip: View {
     let homeTitle: String
     let homeSymbol: String
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The title of the tab under the pointer shows.
+    @State private var titled = false
+    private var hovered: String? { state.tabs.hovered }
 
     private var model: WorkspaceTabs { state.tabs.model }
     private var layout: TabStripLayout { state.tabs.layout }
@@ -47,10 +50,73 @@ struct TabStrip: View {
         .frame(height: TabStripLayout.height)
         .background(state.tabs.docking ? Color.brand.opacity(0.18) : Color.canvas)
         .overlay(alignment: .bottom) { Rectangle().fill(Color.hairline).frame(height: 1) }
+        .overlay(alignment: titleTrails ? .topTrailing : .topLeading) { title }
+        .onHover { if !$0 { state.tabs.hovered = nil } }      // out of the window, a tab is not always told
+        .task(id: hovered) {
+            // At rest over one tab first; once a title shows, the next tab's follows at once, so they can be read along.
+            guard hovered != nil else {
+                try? await Task.sleep(for: .milliseconds(150))
+                if !Task.isCancelled { titled = false }
+                return
+            }
+            if !titled { try? await Task.sleep(for: .milliseconds(350)) }
+            if !Task.isCancelled { titled = true }
+        }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { state.tabs.strip = $0 }
         .onDisappear { state.tabs.strip = .zero }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Tabs")
+    }
+
+    /// Past the middle of the strip the title ends where its tab does, so it never runs off the window.
+    private var titleTrails: Bool {
+        guard let index = model.tabs.firstIndex(where: { $0.id == hovered }) else { return false }
+        return state.tabs.origin + layout.x(at: index) + layout.width(at: index) / 2 > state.tabs.strip.midX
+    }
+
+    private func titleOffset(_ index: Int) -> CGFloat {
+        let tabs = state.tabs
+        let left = max(tabs.visibleOrigin, tabs.origin + layout.x(at: index))
+        let right = min(tabs.visibleOrigin + tabs.room, tabs.origin + layout.x(at: index) + layout.width(at: index))
+        return titleTrails ? right - tabs.strip.maxX : left - tabs.strip.minX
+    }
+
+    private func hover(_ id: String, _ over: Bool) {
+        if over { state.tabs.hovered = id } else if hovered == id { state.tabs.hovered = nil }
+    }
+
+    /// The whole title of the tab under the pointer: a pinned one shows only its icon, a long one is cut. Drawn by the
+    /// strip: the system's tooltip was set on the tabs and the operator never saw one (2026-12-18).
+    @ViewBuilder
+    private var title: some View {
+        if titled, state.tabs.drag == nil, let index = model.tabs.firstIndex(where: { $0.id == hovered }) {
+            let tab = model.tabs[index]
+            VStack(alignment: .leading, spacing: 2) {
+                Text(tab.title).font(.callout.weight(.medium)).foregroundStyle(Color.textPrimary)
+                if let source = source(of: tab) {
+                    Text(source).font(.caption).foregroundStyle(Color.textSecondary)
+                }
+            }
+            .lineLimit(2)
+            .frame(maxWidth: 320, alignment: .leading)
+            .fixedSize()
+            .padding(.horizontal, Design.Space.s8)
+            .padding(.vertical, Design.Space.s4)
+            .background(Color.elevated, in: RoundedRectangle(cornerRadius: Design.Radius.pill, style: .continuous))
+            .overlay { RoundedRectangle(cornerRadius: Design.Radius.pill, style: .continuous).strokeBorder(Color.hairline) }
+            .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
+            .offset(x: titleOffset(index), y: TabStripLayout.height + 4)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+
+    /// Whose it is, and for a document with a name of its own the file it is.
+    private func source(of tab: WorkspaceTab) -> String? {
+        guard let path = tab.content.pin?.path, tab.title != (path as NSString).lastPathComponent else {
+            return tab.content.instance
+        }
+        return tab.content.instance.map { "\($0) · \(path)" }
     }
 
     private func item(_ tab: WorkspaceTab, at index: Int) -> some View {
@@ -58,7 +124,7 @@ struct TabStrip: View {
         let drag = state.tabs.drag?.id == tab.id ? state.tabs.drag : nil
         let shown = model.visible.contains(tab.id)
         return TabItem(tab: tab, shown: shown, beside: model.beside == tab.id, changed: state.changed(tab),
-                       close: { state.tabs.close(tab.id) })
+                       close: { state.tabs.close(tab.id) }, over: { hover(tab.id, $0) })
             .frame(width: width, height: TabStripLayout.height)
             .opacity(drag.map { $0.drop == .strip ? 1 : 0.4 } ?? 1)
             .offset(x: drag.map { $0.drop == .strip ? $0.point.x - state.tabs.origin - layout.x(at: index) - width / 2 : 0 } ?? 0)
@@ -70,6 +136,11 @@ struct TabStrip: View {
             }
             .gesture(dragging(tab))
             .contextMenu { TabMenu(state: state, tab: tab) }
+            .popover(isPresented: Binding(get: { state.tabs.iconFor == tab.id },
+                                          set: { if !$0, state.tabs.iconFor == tab.id { state.tabs.iconFor = nil } }),
+                     arrowEdge: .bottom) {
+                TabIconPicker(current: tab.icon) { model.setIcon(tab.id, $0) }
+            }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(state.changed(tab) ? "\(tab.title), changed" : tab.title)
             .accessibilityAddTraits(shown ? [.isButton, .isSelected] : .isButton)
@@ -77,7 +148,7 @@ struct TabStrip: View {
             .accessibilityAction(named: "Close Tab") { state.tabs.close(tab.id) }
             .accessibilityAction(named: "Show Beside Chat") { model.split(tab.id, side: model.besideSide) }
             .accessibilityActions {
-                if tab.content.thread == nil { Button("Open in New Window") { state.popOut(tab.id) } }
+                if tab.content.hasWindow { Button("Open in New Window") { state.popOut(tab.id) } }
             }
     }
 
@@ -139,15 +210,19 @@ private struct TabItem: View {
     let beside: Bool
     let changed: Bool
     let close: () -> Void
+    /// The pointer came over it or left: the strip says its title.
+    let over: (Bool) -> Void
     @State private var hovering = false
 
     private var symbol: String {
+        if let icon = tab.icon { return icon.symbol }
         if beside { return "rectangle.split.2x1" }
         return switch tab.content {
         case .document: "doc.text"
         case .artifact: "rectangle.on.rectangle"
         case .meeting: "waveform"
         case .chat: "bubble.left"
+        case .place: tab.content.place?.symbol ?? "square"
         }
     }
 
@@ -162,7 +237,8 @@ private struct TabItem: View {
                     .buttonStyle(.plain)
                     .help("Close Tab (⌘W)")
                 } else {
-                    Image(systemName: symbol).font(.caption)
+                    Image(systemName: symbol).font(tab.pinned ? .callout : .caption)
+                        .foregroundStyle(tab.icon?.tint.map { AnyShapeStyle($0.color) } ?? AnyShapeStyle(.foreground))
                 }
             }
             .frame(width: 16, height: 16)
@@ -184,8 +260,10 @@ private struct TabItem: View {
                     in: RoundedRectangle(cornerRadius: Design.Radius.pill, style: .continuous))
         .padding(.horizontal, 2)
         .contentShape(Rectangle())
-        .onHover { hovering = $0 }
-        .help(tab.content.instance.map { "\(tab.title) · \($0)" } ?? tab.title)
+        .onHover {
+            hovering = $0
+            over($0)
+        }
     }
 }
 
@@ -203,7 +281,8 @@ private struct TabMenu: View {
         } else {
             Button("Show Beside Chat") { model.split(tab.id, side: model.besideSide) }
         }
-        if tab.content.thread == nil { Button("Open in New Window") { state.popOut(tab.id) } }
+        if tab.content.hasWindow { Button("Open in New Window") { state.popOut(tab.id) } }
+        Button("Change Icon…") { state.tabs.iconFor = tab.id }
         Divider()
         Button("Close Tab") { state.tabs.close(tab.id) }
         Button("Close Other Tabs") { state.tabs.closeOthers(keeping: tab.id) }

@@ -7,6 +7,8 @@ public enum TabPageContent: Codable, Hashable, Sendable {
     case meeting(id: String)
     /// A thread of an instance, by its id.
     case chat(instance: String, cid: String)
+    /// A section of the sidebar (Calendar, Unread…), by the app's name for it.
+    case place(String)
 
     public var id: String {
         switch self {
@@ -14,13 +16,14 @@ public enum TabPageContent: Codable, Hashable, Sendable {
         case let .artifact(instance, slug): "\(instance)/\(slug)"
         case let .meeting(id): "meeting:\(id)"
         case let .chat(instance, cid): "\(instance)/chat:\(cid)"
+        case let .place(name): "place:\(name)"
         }
     }
 
     public var instance: String? {
         switch self {
         case let .document(instance, _), let .artifact(instance, _), let .chat(instance, _): instance
-        case .meeting: nil
+        case .meeting, .place: nil
         }
     }
 
@@ -28,7 +31,7 @@ public enum TabPageContent: Codable, Hashable, Sendable {
         switch self {
         case let .document(instance, path): SidebarPin(instance: instance, document: path)
         case let .artifact(instance, slug): SidebarPin(instance: instance, slug: slug, title: slug, version: "")
-        case .meeting, .chat: nil
+        case .meeting, .chat, .place: nil
         }
     }
 
@@ -45,6 +48,7 @@ public enum TabPageContent: Codable, Hashable, Sendable {
         case let .artifact(_, slug): slug
         case .meeting: "Meeting"
         case .chat: "Thread"
+        case let .place(name): name.capitalized
         }
     }
 }
@@ -55,6 +59,8 @@ public struct WorkspaceTab: Codable, Identifiable, Equatable, Sendable {
     public var pinned: Bool
     public var cid: String?
     public var archived: Bool
+    /// Chosen by the operator; nil: the one its kind of page has.
+    public var icon: TabIcon? = nil
 
     public var id: String { content.id }
 }
@@ -71,8 +77,16 @@ public final class WorkspaceTabs {
     public private(set) var besideFraction: Double = 0.5
     public private(set) var changed: Set<String> = []
 
+    /// One tab as saved: nil when this version cannot read it (a kind added later), so the others still come back.
+    private struct SavedTab: Codable {
+        let tab: WorkspaceTab?
+        init(_ tab: WorkspaceTab) { self.tab = tab }
+        init(from decoder: any Decoder) { tab = try? WorkspaceTab(from: decoder) }
+        func encode(to encoder: any Encoder) throws { try tab?.encode(to: encoder) }
+    }
+
     private struct Saved: Codable {
-        var tabs: [WorkspaceTab]
+        var tabs: [SavedTab]
         var selected: String?
         var beside: String?
         var besideSide: Side
@@ -92,7 +106,7 @@ public final class WorkspaceTabs {
         guard let data = defaults.data(forKey: key),
               let saved = try? JSONDecoder().decode(Saved.self, from: data) else { return }
         var ids: Set<String> = []
-        let unique = saved.tabs.filter { ids.insert($0.id).inserted }
+        let unique = saved.tabs.compactMap(\.tab).filter { ids.insert($0.id).inserted }
         tabs = unique.filter(\.pinned) + unique.filter { !$0.pinned }
         selected = saved.selected.flatMap { ids.contains($0) ? $0 : nil }
         beside = saved.beside.flatMap { ids.contains($0) ? $0 : nil }
@@ -225,6 +239,12 @@ public final class WorkspaceTabs {
         save()
     }
 
+    public func setIcon(_ id: String, _ icon: TabIcon?) {
+        guard let index = index(of: id), tabs[index].icon != icon else { return }
+        tabs[index].icon = icon
+        save()
+    }
+
     public func noteSeen(_ id: String, mark: String?) {
         guard index(of: id) != nil else { return }
         marks[id] = mark
@@ -309,7 +329,7 @@ public final class WorkspaceTabs {
 
     /// Keep a single snapshot so a relaunch cannot restore a selection from a different tab list.
     private func save() {
-        let saved = Saved(tabs: tabs, selected: selected, beside: beside, besideSide: besideSide,
+        let saved = Saved(tabs: tabs.map(SavedTab.init), selected: selected, beside: beside, besideSide: besideSide,
                           besideFraction: besideFraction, marks: marks)
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys

@@ -21,6 +21,34 @@ struct DemoTests {
         return feed
     }
 
+    @Test func demoPicksModelsAndReopensArchivedThreads() async throws {
+        let (session, root) = try session()
+        defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
+        let client = try #require(session.store?.client)
+        let cid = "tundra-chat"
+        let menu = try await client.chatModels("tundra")
+        let choice = try #require(menu.choices.first)
+        _ = try await client.setChatModel("tundra", cid: cid, model: choice.model, effort: "high", once: false)
+        _ = try await client.setChatModel("tundra", cid: cid, model: choice.model, effort: "", once: true)
+        let picked = try await feed(client, "tundra", cid: cid)
+        #expect(picked.content?.chat?.model?.effort == "high")
+        #expect(picked.content?.chat?.modelOnce?.once == true)
+        _ = try await client.setChatModel("tundra", cid: cid, model: "", effort: "", once: true)
+        let cleared = try await feed(client, "tundra", cid: cid)
+        #expect(cleared.content?.chat?.model?.effort == "high")
+        #expect(cleared.content?.chat?.modelOnce == nil)
+        _ = try await client.end("tundra", cid: cid)
+        #expect(try await client.threads("tundra").threads.isEmpty)
+        #expect(try await client.chats("tundra").chats.map(\.id) == [cid])
+        #expect(try await feed(client, "tundra", cid: cid).content?.canReopen == true)
+        _ = try await client.reopen("tundra", cid: cid)
+        #expect(try await client.threads("tundra").threads.map(\.id) == [cid])
+        #expect(try await client.chats("tundra").chats.isEmpty)
+        let reopened = try await feed(client, "tundra", cid: cid)
+        #expect(reopened.content?.canReopen == false)
+        #expect(reopened.content?.items == cleared.content?.items)
+    }
+
     @Test func demoForksFromMain() async throws {
         let (session, root) = try session()
         defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
@@ -110,6 +138,39 @@ struct DemoTests {
         #expect(await store.rename(entry.slug, title: "", updating: instances))
         #expect(store.open?.title == entry.title)
         #expect(instances.pins.first { $0.slug == entry.slug }?.title == entry.title)
+    }
+
+    @Test func demoDocumentRenameUpdatesTheListPageAndPin() async throws {
+        let (session, root) = try session()
+        defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
+        let instances = try #require(session.store)
+        let store = DocumentsStore(client: instances.client, instance: "ada")
+        let second = store.sibling()
+        instances.trackDocumentTitles(in: second)
+        await store.refresh()
+        let entry = try #require(store.list?.docs.first)
+        await store.load(entry.path)
+        await second.refresh()
+        await second.load(entry.path)
+        #expect(store.list?.canRename == true)
+        #expect(await instances.setDocPin("ada", path: entry.path, pinned: true))
+
+        #expect(await store.rename(entry.path, title: "  Field   report  ", updating: instances))
+        #expect(store.list?.docs.first?.title == "Field report")
+        #expect(store.open?.title == "Field report")
+        #expect(second.list?.docs.first?.title == "Field report")
+        #expect(second.open?.title == "Field report")
+        #expect(instances.pins.first { $0.path == entry.path }?.title == "Field report")
+        #expect(try await instances.client.docs("ada").docs.first?.title == "Field report")
+        #expect(try await instances.client.doc("ada", path: entry.path).title == "Field report")
+        #expect(store.open?.sha == entry.sha)
+        #expect(try await instances.client.docs("ada").docs.first?.mtime == entry.mtime)
+        #expect(!(await store.rename(entry.path, title: "Invalid\nname", updating: instances)))
+        #expect(store.open?.title == "Field report")
+
+        #expect(await store.rename(entry.path, title: "", updating: instances))
+        #expect(store.open?.title == entry.title)
+        #expect(instances.pins.first { $0.path == entry.path }?.title == entry.title)
     }
 
     @Test func demoDeletionRemovesTheArtifactAndItsPinUntilTheNextRun() async throws {

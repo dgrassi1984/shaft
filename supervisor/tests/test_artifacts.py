@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import urlencode
 
-from supervisor import artifacts, deck_history, doc_comments, order, web
+from supervisor import artifacts, deck_history, display_names, doc_comments, order, web
 from supervisor.tests.node_helpers import NODE, requires_node
 from supervisor.web import Request
 
@@ -671,7 +671,22 @@ async function click(href, popout = "", blocked = false) {
         # an empty title gives back the page's own
         self.assertEqual(json.loads(self.rename("").body)["title"], "Board, rewritten")
         self.assertEqual(self.get("/app/v1/artifacts/wisp")["artifacts"][0]["title"], "Board, rewritten")
-        self.assertEqual(artifacts._names(), {})
+        self.assertEqual(display_names.names(), {})
+
+    def test_artifact_and_document_names_share_the_store_and_cycle_notices(self):
+        from supervisor import docs
+        root = self.inst / "wisp"
+        (root / "notes/docs/board.md").write_text("Board document")
+        self.assertEqual(self.rename("Renamed board").status, 200)
+        docs.rename("wisp", "board.md", "Renamed document")
+        self.assertEqual(display_names.names(),
+                         {"wisp/board": "Renamed board", "wisp/doc:board.md": "Renamed document"})
+        deck_history.deliver_cycle("wisp", root)
+        [notice] = (root / "inbox").glob("*-from-supervisor-decks.md")
+        text = notice.read_text()
+        self.assertIn('renamed the artifact notes/artifacts/board/: "Board" → "Renamed board"', text)
+        self.assertIn('renamed the document notes/docs/board.md: "board.md" → "Renamed document"', text)
+        self.assertEqual(deck_history.take_notices("wisp"), ([], {}))
 
     def test_rename_refuses_bad_titles_and_missing_artifacts(self):
         path = "/app/v1/artifacts/wisp/rename"
@@ -688,11 +703,11 @@ async function click(href, popout = "", blocked = false) {
     def test_renaming_back_and_forth_leaves_no_notice_and_delete_forgets_the_name(self):
         self.assertEqual(self.rename("Other").status, 200)
         self.assertEqual(self.rename("Board").status, 200)         # its own title: nothing stored, nothing to tell
-        self.assertEqual(artifacts._names(), {})
+        self.assertEqual(display_names.names(), {})
         self.assertEqual(deck_history.take_notices("wisp")[0], [])
         self.assertEqual(self.rename("Kept").status, 200)
         artifacts.delete("wisp", "board")
-        self.assertEqual(artifacts._names(), {})
+        self.assertEqual(display_names.names(), {})
         self.put("board", "Board again")                          # one made again later starts with its own title
         self.assertEqual(self.get("/app/v1/artifacts/wisp")["artifacts"][0]["title"], "Board again")
         notices, _ = deck_history.take_notices("wisp")
@@ -713,7 +728,7 @@ async function click(href, popout = "", blocked = false) {
                           data={"slug": "show", "base": {"deck": state["sha"]}, "title": "Typed"})
         self.assertEqual(edited["title"], "Typed")
         self.assertEqual(artifacts.summary("wisp", "show")["title"], "Typed")
-        self.assertEqual(artifacts._names(), {})
+        self.assertEqual(display_names.names(), {})
 
     def test_web_delete_requires_pairing_and_csrf_and_moves_to_the_remaining_artifact(self):
         self.put("other", "Other")

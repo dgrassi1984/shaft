@@ -224,6 +224,25 @@ public final class APIClient: Sendable {
         try await get("/app/v1/chats/\(instance)")
     }
 
+    public func chatModels(_ instance: String) async throws -> ChatModelMenu {
+        try await get("/app/v1/chat-models/\(instance)")
+    }
+
+    public func setChatModel(_ instance: String, cid: String, model: String, effort: String, once: Bool) async throws -> SaidResponse {
+        struct Body: Encodable {
+            let cid: String
+            let model: String
+            let effort: String
+            let once: Bool
+        }
+        return try await post("/app/v1/chat/\(instance)/model",
+                              json: Body(cid: cid, model: model, effort: effort, once: once))
+    }
+
+    public func reopen(_ instance: String, cid: String) async throws -> SaidResponse {
+        try await post("/app/v1/chat/\(instance)/reopen", json: ["cid": cid])
+    }
+
     // MARK: Threads (§3.1)
 
     /// The instance's open threads and its From feed. `404 not_found` from a server before threads.
@@ -584,6 +603,10 @@ public final class APIClient: Sendable {
         var query = [URLQueryItem(name: "path", value: path)]
         if let cid { query.append(URLQueryItem(name: "cid", value: cid)) }
         return try await get("/app/v1/docs/\(instance)/doc", query: query)
+    }
+
+    public func renameDoc(_ instance: String, path: String, title: String) async throws -> DocumentRename {
+        try await post("/app/v1/docs/\(instance)/rename", json: ["path": path, "title": title])
     }
 
     public func rawDoc(_ instance: String, path: String) async throws -> DownloadedFile {

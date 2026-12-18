@@ -59,6 +59,7 @@ struct DocumentsPanel: View {
         .filePreview(preview)
         .documentSaver(saver)
         .task {
+            instances.trackDocumentTitles(in: docs)
             await docs.refresh()
             // The detail page follows its own document so it can pause while a sheet is open.
             while !Task.isCancelled {
@@ -130,6 +131,9 @@ struct DocsListView: View {
     @AppStorage("docs.ascending") private var ascending = false
     @AppStorage("docs.favoritesOnly") private var favoritesOnly = false
     @State private var favoriteProblem: String?
+    @State private var renameTarget: PageRenameTarget?
+    @State private var renameProblem: String?
+    private var canRename: Bool { docs.list?.canRename == true && !screen.archived }
     #if os(macOS)
     @State private var pageWidth: CGFloat = 0
     #endif
@@ -187,6 +191,19 @@ struct DocsListView: View {
                                                             set: { if !$0 { favoriteProblem = nil } })) {
             Button("OK", role: .cancel) { favoriteProblem = nil }
         }
+        .promptPageRename($renameTarget) { target, title in
+            guard canRename, let path = target.path else { return }
+            Task {
+                if !(await docs.rename(path, title: title, updating: instances)) {
+                    renameProblem = docs.error?.message
+                }
+            }
+        }
+        .alert("Could not rename document", isPresented: Binding(
+            get: { renameProblem != nil }, set: { if !$0 { renameProblem = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(renameProblem ?? "") }
         .refreshable { await docs.refresh() }
         // The root's name is the segment above it (SidePanel): only a folder has a title of its own
         .navigationTitle(folder.isEmpty ? "" : (folder as NSString).lastPathComponent)
@@ -233,19 +250,24 @@ struct DocsListView: View {
             let canFavorite = !screen.archived && entry.favoriteSupported
             let canPin = !screen.archived && instances.docPinsSupported
             NavigationLink(value: DocumentsPanel.Route.doc(entry.path)) {
-                DocRow(name: showingFavorites ? entry.path : (entry.path as NSString).lastPathComponent,
+                DocRow(name: showingFavorites ? entry.favoriteTitle : entry.title,
                        folder: false, bytes: entry.bytes,
                        date: entry.mtime, inChat: entry.inChat, comments: entry.openComments, count: nil,
                        tooBig: entry.tooBig, favorite: entry.favorite,
                        toggleFavorite: canFavorite ? { toggleFavorite(entry) } : nil,
-                       pinned: instances.isPinned(docs.instance, document: entry.path))
+                       pinned: instances.isPinned(docs.instance, document: entry.path),
+                       filePath: entry.title != (entry.path as NSString).lastPathComponent ? entry.path : nil)
             }
             .docRow()
+            #if os(macOS)
+            .help(entry.path)
+            #endif
             // Download without opening it: right-click (or long-press) the row, or swipe it on a phone.
             .contextMenu {
                 Button { saver.download(entry.path, from: docs) } label: {
                     Label("Download…", systemImage: "arrow.down.doc")
                 }
+                if canRename { renameAction(entry) }
                 if canFavorite { favoriteAction(entry) }
                 if canPin { DocPinButton(instance: docs.instance, path: entry.path) }
             }
@@ -255,10 +277,17 @@ struct DocsListView: View {
                     Label("Download", systemImage: "arrow.down.doc")
                 }
                 .tint(Color.brand)
+                if canRename { renameAction(entry).tint(Color.brand) }
                 if canFavorite { favoriteAction(entry).tint(Color.brand) }
                 if canPin { DocPinButton(instance: docs.instance, path: entry.path).tint(Color.brand) }
             }
             #endif
+        }
+    }
+
+    private func renameAction(_ entry: DocEntry) -> some View {
+        PageRenameButton {
+            renameTarget = PageRenameTarget(instance: docs.instance, path: entry.path, title: entry.title)
         }
     }
 
@@ -345,11 +374,13 @@ struct DocRow: View {
     var toggleFavorite: (() -> Void)? = nil
     /// Pinned to the sidebar (§10.5.2).
     var pinned = false
+    var filePath: String? = nil
     @ScaledMetric(relativeTo: .body) private var iconWidth = Design.Space.s24
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var details: String {
         var parts: [String] = []
+        if let filePath { parts.append(filePath) }
         if let count { parts.append(count == 1 ? String(localized: "1 document") : String(localized: "\(count) documents")) }
         parts.append(DocsTree.size(bytes))
         if let date { parts.append(Stamp.short(date)) }

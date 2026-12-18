@@ -3,7 +3,7 @@ import SHAFTKit
 import SwiftUI
 
 /// The menu bar's commands: File → New Message and New Thread (New Chat on a server before threads); a Chat menu with Stop, End,
-/// Queue after reply, Next cycle, Dictate (the composer's 🎙, ⇧⌘D), Talk (voice mode, ⌥⌘T), Documents, Earlier chats, the next and previous chat
+/// Queue after reply, Next cycle, Dictate (the composer's 🎙, ⇧⌘D), Talk (voice mode, ⌥⌘T), Documents, Archived threads, the next and previous chat
 /// (Option-↓/↑) and Reload. Each acts on the chat on display and is off when it cannot (an earlier chat, nothing to
 /// send, no reply to stop, voice mode off for the instance).
 struct MacCommands: Commands {
@@ -64,7 +64,7 @@ struct MacCommands: Commands {
             Button("Stop the Reply") { if let chat = screen?.chat { Task { await chat.stopReply() } } }
                 .keyboardShortcut(".")
                 .disabled(!now.canStop)
-            Button("End the Conversation") { screen?.askToEnd() }
+            Button { screen?.askToEnd() } label: { Label("Archive Thread", systemImage: "archivebox") }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
                 .disabled(!now.canEnd)
             Divider()
@@ -83,6 +83,9 @@ struct MacCommands: Commands {
             Button("Dictate") { screen?.dictateRequest += 1 }
                 .keyboardShortcut("d", modifiers: [.command, .shift])
                 .disabled(!now.canDictate)
+            if now.canChooseModel {
+                Button("Model…") { screen?.modelRequest += 1 }
+            }
             // The voice panel in the chat window. "Talk" is what the scripted driver's `menu Talk` picks. ⇧⌘T, its key
             // before tabs, reopens the last tab closed, as in every browser.
             Button("Talk") { screen?.showVoice = true }
@@ -94,7 +97,7 @@ struct MacCommands: Commands {
             Button("Artifacts") { state.screen?.togglePanel(.artifacts) }
                 .keyboardShortcut("a", modifiers: [.command, .option])
                 .disabled(!now.chat)
-            Button("Archive…") { state.screen?.showEarlierChats = true }
+            Button { state.screen?.showEarlierChats = true } label: { Label("Archived threads…", systemImage: "tray.full") }
                 .keyboardShortcut("y", modifiers: [.command, .shift])
                 .disabled(!now.chat)
             Divider()
@@ -189,6 +192,7 @@ final class MacMenu: ObservableObject {
         var canSend = false
         /// The composer shows for the current chat (the voice panel takes its place): Dictate.
         var canDictate = false
+        var canChooseModel = false
         /// Voice mode is on for the current chat's instance.
         var canTalk = false
         var replying = false
@@ -210,7 +214,7 @@ final class MacMenu: ObservableObject {
         var tabPinned = false
         var split = false
         var canReopenTab = false
-        /// The first tab shows a thread, which can have a tab of its own / the tab in use is no chat, which has no window.
+        /// The first tab shows a thread, which can have a tab of its own / the tab in use can have a window.
         var canTabThread = false
         var canPopOut = false
     }
@@ -234,6 +238,7 @@ final class MacMenu: ObservableObject {
                         threads: state.shownSelection.map { state.store?.threads($0.instance) != nil } ?? false,
                         canSend: screen.map { (!$0.chat.draft.isEmpty || FieldDictation.hasPendingAudio(in: $0.chat)) && !$0.showVoice } ?? false,
                         canDictate: screen.map { !$0.showVoice } ?? false,
+                        canChooseModel: content?.canReopen != nil && screen?.showVoice == false,
                         canTalk: screen.map { state.store?.row($0.instance)?.voiceMode == "on" } ?? false,
                         replying: screen?.chat.feed?.reply != nil,
                         instances: !(state.store?.instances.isEmpty ?? true), paired: state.store != nil,
@@ -246,7 +251,7 @@ final class MacMenu: ObservableObject {
                         tabPinned: state.tabs.target?.pinned == true, split: state.tabs.splitShown,
                         canReopenTab: state.tabs.model.canReopen,
                         canTabThread: state.screen === state.shell.screen && selectedThread != nil,
-                        canPopOut: state.tabs.target.map { $0.content.thread == nil } ?? false)
+                        canPopOut: state.tabs.target?.content.hasWindow == true)
     }
 
     func publish(_ snapshot: Snapshot) {

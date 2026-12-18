@@ -1,7 +1,7 @@
 {
   "instance": "wisp",
   "partial": false,
-  "version": "80635544f0774175",
+  "version": "1371ec3a100fc4d6",
   "live": "",
   "reply": null,
   "chat": {
@@ -259,5 +259,6 @@
   "last": "2026-11-03T14:08:20+01:00",
   "can_stop": false,
   "can_end": true,
+  "can_reopen": false,
   "can_clear": true
 }

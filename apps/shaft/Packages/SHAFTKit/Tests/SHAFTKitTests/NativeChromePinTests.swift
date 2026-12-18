@@ -294,7 +294,7 @@ struct NativeChromePinTests {
     /// (dictation stops, its last words kept, before the send reads the draft).
     @Test func dictationSitsBesideSendAndStopsBeforeASend() throws {
         let source = try shared("Shared/Composer/ComposerView.swift")
-        let field = try #require(source.range(of: "field(draftText)\n                    DictateButton(dictation, text: draftText,"))
+        let field = try #require(source.range(of: "field(draftText)\n                    modelButton\n                    DictateButton(dictation, text: draftText,"))
         let ways = try #require(source.range(of: "moreWaysToSend.padding(.bottom, controlLift)"))
         #expect(field.upperBound < ways.lowerBound)
         #expect(source.contains("await FieldDictation.stop(in: chat)\n                await chat.send(mode: mode, looking: looking)"))
@@ -402,7 +402,7 @@ struct NativeChromePinTests {
 
     @Test func aPinnedDocumentOffersPopout() throws {
         let pinned = try shared("Shared/Root/PinnedPage.swift")
-        #expect(pinned.contains("), popout: true, popsOut: true, active: chrome != .hidden, onDelete: close, popOut: popOut)"))
+        #expect(pinned.contains("), popout: true, popsOut: true, active: chrome != .hidden, onDelete: close, popOut: popOut, titled: titled)"))
         let detail = try shared("Shared/Documents/DocumentDetailView.swift")
         #expect(detail.contains("if !popout || popsOut {"))
     }

@@ -18,7 +18,7 @@ from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
 
-from . import artifacts, core, prompt_text
+from . import artifacts, core, display_names, order, prompt_text
 from .artifacts import Refused
 from .core import TooBig, UnsafePath
 
@@ -782,7 +782,7 @@ def edit(name, slug, request):
         inventory = _inventory(name, slug)
         state = _edit(name, slug, request, _load(name, slug, inventory), inventory)
         if "title" in request:              # the title just typed shows, not an earlier name (artifacts.rename)
-            artifacts._set_title(name, slug, "")
+            display_names.set_title(order._pin_id(name, slug), "")
         return state
 
 

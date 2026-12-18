@@ -382,6 +382,12 @@ struct AssistantItemView: View {
                     }
                 }
             }
+            if let model = answer.model {
+                let name = [model.name, model.effort].compactMap { $0 }.joined(separator: " · ")
+                Text(model.fallback.map { String(localized: "\(model.name) was not available: answered by \($0)") }
+                     ?? String(localized: "Answered by \(name)"))
+                    .font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
+            }
             AnswerFooter(id: screen.readAloudID(answer.key), ts: answer.ts, source: answer.content,
                          rating: answer.rating, k: answer.k, file: nil,
                          keepActions: answer.last, key: answer.key, hovering: hovering,
@@ -910,7 +916,7 @@ struct SentItemView: View {
                 label.foregroundStyle(Color.brand).quietHitArea()
             }
             .buttonStyle(.plain)
-            .help("It answers this ended thread")
+            .help("It answers this archived thread")
             .accessibilityHint("Opens that earlier chat")
         } else {
             label.foregroundStyle(Color.textSecondary)
@@ -1052,15 +1058,27 @@ struct LaterItemView: View {
 struct EndedView: View {
     let ended: EndedItem
     let archived: Bool
+    @Environment(ChatScreenModel.self) private var screen
 
     var body: some View {
-        Text(archived ? "This conversation ended on \(Stamp.full(ended.ts))."
-                      : "Ended \(Stamp.short(ended.ts)): journal write-up requested. Your next message starts a new conversation.")
-            .font(.footnote)
-            .foregroundStyle(Color.textSecondary)
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, Design.Space.s4)
+        VStack(spacing: Design.Space.s4) {
+            if screen.chat.isEarlier {
+                Text("Archived on \(Stamp.full(ended.ts)).")
+            } else if screen.chat.content?.canReopen == true {
+                Text("Archived \(Stamp.short(ended.ts)). Reopen it to go on here.")
+                Button("Reopen") { Task { await screen.reopenConfirmed() } }
+                    .buttonStyle(.borderedProminent).controlSize(.small)
+            } else if archived || screen.chat.ref.cid != nil || screen.chat.content?.canReopen != nil {
+                Text("Archived on \(Stamp.full(ended.ts)).")
+            } else {
+                Text("Ended \(Stamp.short(ended.ts)): journal write-up requested. Your next message starts a new conversation.")
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(Color.textSecondary)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, Design.Space.s4)
     }
 }
 

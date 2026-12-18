@@ -386,10 +386,10 @@ still to end. Turning Event threads off keeps the quiet setting for the next tim
 The sidebar lists the upcoming event threads right after the pinned ones, by start, with a calendar mark and the
 start time; once over, a thread joins the rest (by its last update, or on top of them while they are in hand order). A moved event shows its new time and the
 instance is told in the thread; a cancelled or declined one is marked cancelled, and told. `SHAFT_EVENT_THREADS_KEEP_H`
-(12) hours after the event, a thread you never wrote in nor pinned closes; one you wrote in closes once it has been
-quiet for `SHAFT_EVENT_THREADS_ARCHIVE_DAYS` (7) days after the event. A pinned thread never closes on its own. Closed
-threads stay readable and searchable in the apps' Archive. A thread you
-closed is not opened again for that event. When Listen names a meeting recording after the event (see
+(12) hours after the event, a thread you never wrote in nor pinned archives itself; one you wrote in archives itself once it has been
+quiet for `SHAFT_EVENT_THREADS_ARCHIVE_DAYS` (7) days after the event. A pinned thread never archives on its own. Archived
+threads stay readable, searchable, and reopenable in Archive (and Archived threads on the web). A thread you
+archived is not opened again for that event, and a reopened thread is not archived on its own again. When Listen names a meeting recording after the event (see
 [meetings](meetings.md)) and the instance may read that meeting, the instance is asked in the same thread, once the
 transcript is ready, for what was decided and who owes what.
 
@@ -876,10 +876,11 @@ server leaves delivery unclaimed for ten minutes, SHAFT pushes the reminder when
 Older reminders can retain their opt-out from operator notifications.
 
 The web server checks for due reminders every `SHAFT_REMINDER_THREADS_EVERY_S` seconds (30 by default). A snoozed
-reminder uses the same open thread when it fires again. If the thread has ended, the next firing opens a new one.
+reminder uses the same open thread when it fires again. If the thread is archived, the next firing opens a new one.
 After a reminder is done or cancelled, SHAFT leaves the thread open for `SHAFT_REMINDER_THREADS_KEEP_H` hours
-(12 by default). It then closes the thread if it is idle, unpinned, and has no queued messages; a thread the operator
-wrote in also waits until it has been quiet for those hours. Closed threads stay in the apps' Archive.
+(12 by default). It then archives the thread if it is idle, unpinned, and has no queued messages; a thread the operator
+wrote in also waits until it has been quiet for those hours. Archived threads stay in Archive (and Archived threads on
+the web), where they can be reopened; a reopened thread is not archived on its own again.
 Turning the switch off leaves existing reminders due at their scheduled times.
 
 Instances keep their own follow-ups in goals or notes, or record promised work with `commit_to`.
@@ -1087,15 +1088,18 @@ allow-list.
 
 ## reMarkable (`shaft remarkable`)
 
-An instance can send a document to the operator's reMarkable tablet instead of printing it, and read back what he
-wrote and highlighted on it (`supervisor/remarkable.py`). It goes through reMarkable's own cloud, so it works wherever
+An instance can send a document to the operator's reMarkable tablet instead of printing it, read back what he wrote
+and highlighted on it, and keep the tablet organised (`supervisor/remarkable.py`). It goes through reMarkable's own cloud, so it works wherever
 the tablet has Wi-Fi; the free cloud is enough (without a Connect subscription a document not opened for 50 days stops
 syncing). reMarkable publishes no cloud API: SHAFT runs [ddvk/rmapi](https://github.com/ddvk/rmapi), the maintained
 client, at a pinned release whose SHA-256 is checked on install, to pair, list and download; it uploads through the
 cloud's own simple endpoint (`/doc/v2/files`, the one reMarkable's web app and browser extension use), so the cloud
 builds the document in the format current tablets open (the client's own `put` writes an older format they fail to
-load); and it reads the tablet's pages with rmscene and PyMuPDF in its own environment. All of it lives in `.supervisor/remarkable/` (the client, the environment and the pairing's
-tokens, `rmapi.conf`, mode 0600); an instance never sees any of it.
+load); and it reads the tablet's pages with rmscene and PyMuPDF in its own environment. Moves, renames and deletes are
+changes to a document's metadata in the cloud's tree, made by id in one commit (`supervisor/remarkable_sync.py`): the
+cloud refuses a commit made on an older tree, and SHAFT starts again from the new one, so nothing the tablet synced
+meanwhile is lost. All of it lives in `.supervisor/remarkable/` (the client, the environment and the pairing's tokens,
+`rmapi.conf`, mode 0600); an instance never sees any of it.
 
 ```bash
 shaft remarkable                  # the pairing and every instance's switch
@@ -1109,19 +1113,25 @@ The tablet must be paired with the operator's reMarkable account (on the tablet:
 SHAFT Mac app pairs from Settings → reMarkable and from the setup wizard's access step; the web Access page (**Your
 reMarkable**) and the instance's Access settings in the apps change the per-instance switch.
 
-- **Tools**, offered only while the switch is on and the tablet is paired: `remarkable_send(path, title?)` uploads a
-  PDF or EPUB of its folder into the tablet's home (My files); a name already there gets " (2)", " (3)"…, so nothing on
-  the tablet is replaced, and the upload is looked up again before it is reported as sent. `remarkable_list(limit?)`
-  lists the documents, newest first, with their ids. `remarkable_read(document)` downloads one and writes
+- **Tools**, offered only while the switch is on and the tablet is paired: `remarkable_send(path, title?, folder?,
+  replaces?)` uploads a PDF or EPUB of its folder into the tablet's home (My files) or a folder, made when missing; a
+  name already there gets " (2)", " (3)"…. With `replaces`, a document's id, the new version takes the old one's folder
+  and name, and the old one goes to the trash. `remarkable_list(limit?)` lists the documents, newest first, and every
+  folder, with their ids. `remarkable_move(documents, folder?, name?)` moves documents and folders (`/` is the home) or
+  renames one. `remarkable_trash(documents)` moves them to the tablet's trash, where the operator can restore them with
+  everything he wrote; nothing is ever deleted for good, and a folder goes only empty or with all it holds named too.
+  `remarkable_read(document)` downloads one and writes
   `remarkable/<name> <id prefix>/` in the instance's folder: `notes.md` (highlighted passages and typed text, page by
   page), `page-NNN.png` for every page with handwriting or pen marks (drawn over its PDF page, for `view_image` or
   `describe_image` to read the handwriting) and `annotated.pdf`, the whole document with the pen marks and highlights
   drawn on it (typed text is in `notes.md`). A later reading of the same document replaces its pictures.
 - **Files**: as for printing, relative paths inside the folder only, never `secrets/`, `.git/` or `logs/`; up to
   100 MB (the cloud's upload limit).
-- **Limits**: 5 `remarkable_send` and 5 `remarkable_read` calls per run.
-- **Trials**: in a trial replay, `remarkable_send` runs every check and uploads nothing; the list is a shared read.
-- **Classes**: `remarkable_send` is a reversible action (the operator can delete the document on the tablet);
-  `remarkable_list` and `remarkable_read` are reads.
+- **Limits**: 5 `remarkable_send`, 5 `remarkable_read`, 20 `remarkable_move` and 20 `remarkable_trash` calls per run, at
+  most 200 documents in one move or trash.
+- **Trials**: in a trial replay, sending, moving and deleting run every check and change nothing; the list is a shared
+  read.
+- **Classes**: `remarkable_send`, `remarkable_move` and `remarkable_trash` are reversible actions; `remarkable_list` and
+  `remarkable_read` are reads.
 - **When the cloud changes**: reMarkable has broken unofficial clients a few times a year; a release that bumps
   `RMAPI_VERSION` and its digests in `supervisor/remarkable.py` fixes it, and `shaft remarkable setup` installs it.

@@ -751,8 +751,15 @@ def _chats(req: Request, n: str) -> Response:
                         "kind": _thread_kind(c["id"], c["id"] in meeting_ids, reminder_ids),
                         "created": stamp(c.get("created")), "ended": stamp(c.get("ended")),
                         "updated": stamp(web_chat.updated(n, c)),
-                        "excerpt": line, "messages": count})
+                        "excerpt": line, "messages": count,
+                        **({"why": c["ended_why"]} if c.get("ended_why") else {})})
     return _json(200, {"chats": out})
+
+
+def _chat_models(req: Request, n: str) -> Response:
+    """The models and efforts the chat's model menu offers (chatmodel.menu)."""
+    from . import chatmodel
+    return _json(200, chatmodel.menu(n))
 
 
 # -- sending (§6) and the chat's actions (§7) -------------------------------------------------------------------------
@@ -1054,8 +1061,15 @@ def _action(req: Request, n: str, act: str) -> Response:
                 raise Refusal(400, "bad_request", "at is the device's clock in Unix ms.")
             web_chat.unwatch(n, req.device, at, cid=cid)
             return _json(200, {"ok": True})
+        if act == "model":                # Main may not exist yet: set_model makes it, as a first message does
+            if type(once := data.get("once", False)) is not bool:
+                raise Refusal(400, "bad_request", "once is true (the next message only) or false (the conversation).")
+            return _said(web_chat.set_model(n, _login(req), _str(data, "cid", ""), _str(data, "model", ""),
+                                            _str(data, "effort", "") or None, once))
         cid = _str(data, "cid")
         chat = _chat_of(n, cid)
+        if act == "reopen":
+            return _said(web_chat.reopen(n, chat["id"]))
         if act == "rename":
             return _said(web_chat.rename(n, cid, _str(data, "title")))
         if act == "stop":                 # its relay is under the chat's id: "from" names the From conversation's
@@ -1251,8 +1265,8 @@ def _docs(req: Request, n: str) -> Response:
         log(f"app api: {n}'s comments: {type(e).__name__}: {e}")
         counts, revs = {}, {}
     starred, pinned = set(doc_favorites.favorites(n)), order.pinned_docs(n)
-    return _json(200, {"dir": docs.DIR, "max_bytes": docs.MAX_BYTES, "docs": [
-        {"path": d["path"], "bytes": d["bytes"], "mtime": stamp(d["mtime"]), "sha": d["sha"],
+    return _json(200, {"dir": docs.DIR, "max_bytes": docs.MAX_BYTES, "can_rename": True, "docs": [
+        {"path": d["path"], "title": d["title"], "bytes": d["bytes"], "mtime": stamp(d["mtime"]), "sha": d["sha"],
          "too_big": d["sha"] == "too-big", "open_comments": counts.get(d["path"], 0), "in_chat": d["path"] in marked,
          "comments_rev": revs.get(d["path"], ""), "favorite": d["path"] in starred, "pinned": d["path"] in pinned}
         for d in listing]})
@@ -1299,12 +1313,13 @@ def _read_doc(n: str, rel: str) -> tuple[str, str]:
 
 
 def _doc(req: Request, n: str) -> Response:
-    from . import doc_comments, doc_history, web_views
+    from . import doc_comments, doc_history, docs, web_views
     chat, rel = _doc_chat(req, n), _doc_path(req.query.get("path", ""))
     text, sha = _read_doc(n, rel)
     doc_history.observe(n, {rel: sha})                # a version they saw is one they can go back to
     over = web_views.overwritten(((chat or {}).get("saved_docs") or {}).get(rel), sha, text)
-    return _json(200, {"path": rel, "text": text, "sha": sha, "in_chat": rel in web_views.in_chat(chat),
+    return _json(200, {"path": rel, "title": docs.shown_title(n, rel), "text": text, "sha": sha,
+                       "in_chat": rel in web_views.in_chat(chat),
                        "overwritten": over and {**over, "ts": stamp(over["ts"])}, "history": True,
                        "threads": [_thread(t, sha, text) for t in doc_comments.threads(n, rel)]})
 
@@ -1417,6 +1432,28 @@ def _doc_pin(req: Request, n: str) -> Response:
     except order.Refused as e:
         raise Refusal(409, "refused", str(e)) from None
     return _pins_now()
+
+
+def _rename_doc(req: Request, n: str) -> Response:
+    """§10.5.3: name a document as the operator wants it shown everywhere ("" gives back its file name)."""
+    from . import artifacts, docs
+    data = _body(req)
+    path, title = _str(data, "path", ""), data.get("title")
+    if not path.strip():
+        raise Refusal(400, "bad_request", "Name the document: path, inside notes/docs/.")
+    try:
+        done = docs.rename(n, path, title)
+    except docs.Missing as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except docs.Refused as e:
+        raise Refusal(409, "refused", str(e)) from None
+    except artifacts.Refused as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    if done["title"] != done["old"]:
+        log(f"{_who(req)}: operator renamed {n}'s document {done['path']}")
+    side = order.sidebar(_visible_names())
+    return _json(200, {"said": f"Renamed to {done['title']}.", "path": done["path"], "title": done["title"],
+                       "pins": order.artifact_pins(side), "sidebar_pins": side})
 
 
 def _delete_artifact(req: Request, n: str) -> Response:
@@ -2235,10 +2272,10 @@ def _who(req: Request) -> str:
     return f"app {record['name']}"
 
 
-def _settings(n: str, cfg: dict | None = None) -> dict:
-    from . import autonomy, channel, cloudllm, core, opconfig, planchannel
-    cfg = core.instance_config(n) if cfg is None else cfg
-    model = cfg.get("LLM_MODEL", "")
+def model_menu(model: str) -> tuple[list[dict], list[dict]]:
+    """(choices, backends): every model an instance may run on, and `model` though it is no longer listed, each with its
+    backend and the name to show; the backends in the order to show them, plans first."""
+    from . import opconfig, planchannel
     choices = [{"model": c["model"], "label": c["label"], "backend": c["backend"]} for c in opconfig.model_choices()]
     if model not in [c["model"] for c in choices]:
         choices.append({"model": model, "label": model, "backend": opconfig.backend(model)})
@@ -2249,6 +2286,14 @@ def _settings(n: str, cfg: dict | None = None) -> dict:
     rank = lambda b: order.index(b) if b in order else len(order)
     for c in choices:
         c["name"] = planchannel.unprefix(c["model"]) if c["backend"] in planchannel.PROVIDERS else c["model"]
+    return choices, sorted(backends.values(), key=lambda b: rank(b["id"]))
+
+
+def _settings(n: str, cfg: dict | None = None) -> dict:
+    from . import autonomy, channel, cloudllm, core, opconfig
+    cfg = core.instance_config(n) if cfg is None else cfg
+    model = cfg.get("LLM_MODEL", "")
+    choices, backends = model_menu(model)
     efforts = opconfig.effort_choices(core.instance_root(n), model)
     raw = cfg.get("WAKE_INTERVAL_MINUTES", "")
     try:
@@ -2259,7 +2304,7 @@ def _settings(n: str, cfg: dict | None = None) -> dict:
     cap = core._tool_settings(n).get("cloud_daily_usd")
     return {"instance": n, "paused": core.paused(n),
             "model": {"value": model, "choices": choices, "backend": next(c["backend"] for c in choices if c["model"] == model),
-                      "backends": sorted(backends.values(), key=lambda b: rank(b["id"]))},
+                      "backends": backends},
             **{f"watch_{kind}": {"value": cfg.get(key, "off"), "choices": list(MODES)}
                for kind, key in CONFIG_KEYS.items()},
             "effort": {"value": cfg.get("LLM_REASONING_EFFORT"), "choices": list(efforts) if efforts is not None else None},
@@ -3490,8 +3535,9 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/chat/{N}/stream", {"GET": _stream}),
     (rf"/chat/{N}/voice/warm", {"POST": _voice_warm}),
     (r"/speech", {"POST": _speech}),
-    (rf"/chat/{N}/(?P<act>new|cowork|rename|unqueue|requeue|uncycle|recycle|stop|end|clear|seen|away)", {"POST": _action}),
+    (rf"/chat/{N}/(?P<act>new|cowork|rename|unqueue|requeue|uncycle|recycle|stop|end|reopen|clear|model|seen|away)", {"POST": _action}),
     (rf"/chat/{N}/{CID}", {"GET": _feed}),
+    (rf"/chat-models/{N}", {"GET": _chat_models}),
     (rf"/chats/{N}", {"GET": _chats}),
     (rf"/threads/{N}", {"GET": _threads}),
     (rf"/notes/{N}", {"GET": _notes}),
@@ -3513,6 +3559,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/docs/{N}/delete", {"POST": _delete}),
     (rf"/docs/{N}/favorite", {"POST": _favorite}),
     (rf"/docs/{N}/pin", {"POST": _doc_pin}),
+    (rf"/docs/{N}/rename", {"POST": _rename_doc}),
     (rf"/docs/{N}/versions", {"GET": _doc_versions}),
     (rf"/docs/{N}/version", {"GET": _doc_version}),
     (rf"/docs/{N}/restore", {"POST": _doc_restore}),

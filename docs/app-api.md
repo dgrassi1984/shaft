@@ -217,12 +217,17 @@ app offers Resume from Settings. Pause-all hides nothing.
   | `instances_rev` | int | saved instance order revision |
   | `badge` | int | listed instances with something the operator has not seen (`web_seen.badge`, §12) |
   | `paused` | list | instances paused on their own, in the saved order: `{"name": str, "since": str \| null}` (§1.6 stamp of the pause flag; absent from an older server) |
-  | `sidebar_pins` | list | artifacts (§10.9) and documents (§10.5.2) pinned to the sidebar, the last pinned first: `{"kind": "artifact", "instance", "slug", "title", "version"}` or `{"kind": "document", "instance", "path", "title"}` (`title`: the file name); only those of listed instances that exist now (absent from a server before document pins: read `pins` then) |
+  | `sidebar_pins` | list | artifacts (§10.9) and documents (§10.5.2) pinned to the sidebar, the last pinned first |
   | `pins` | list | the artifacts of `sidebar_pins` alone, `{"instance", "slug", "title", "version"}`, for apps before document pins (absent from a server before pins) |
   | `approvals` | object | `{pending, by_instance}`. Counts proposals awaiting a decision before expiry. `by_instance` maps instance names to nonzero pending counts. Reading the counts does not lock or change the approval journal. |
   | `waiting` | object | `{count, by_instance}` from [Waiting for you](#241-waiting-for-you), including individually paused instances. |
   | `reminders` | object | `{due, open, undated_open, kept, enabled}`. `due` counts active reminders at or past their fire time. `open` counts active reminders with a fire time. `undated_open` counts active reminders without one. `kept` counts every reminder the server still keeps, including those finished in the last 30 days. `enabled` is true when at least one instance has the Reminders grant. The apps show Reminders when `enabled` or `kept` is set. |
   | `meetings` | object | `{processing, unfiled}`: meetings queued for or in transcription, and transcribed (`ready`) meetings no account holds yet. Uploading and failed meetings count for neither. The apps mark the Meetings row with a spinner and a count to file (absent from a server before them). |
+
+  The entries of `sidebar_pins` are `{"kind": "artifact", "instance", "slug", "title", "version"}` or
+  `{"kind": "document", "instance", "path", "title"}` (a document's title is the operator's name, else its file
+  name). Only pins of listed instances that exist now are included. On a server before document pins,
+  read `pins` instead.
 
   Each row:
 
@@ -312,18 +317,18 @@ events by start, then by `updated`, newest first, or in the operator's hand orde
 | `waiting` | str or null | The running reply's waiting text |
 | `failed` | bool | The last assistant turn has a failure note, excluding stopped and retried replies |
 | `unread` | bool | The operator has unseen instance items in this feed |
-| `empty` | bool | Nothing is in it yet: closing it ends no conversation, so the apps close it without asking |
+| `empty` | bool | Nothing is in it yet: archiving it ends no conversation, so the apps archive it without asking |
 | `pinned` | bool | Pinned to the top of the instance's threads, for every device (§3.2) |
 | `movable` | bool | It can be moved by hand: neither pinned nor of an upcoming event (§3.2); absent from a server before hand order |
 | `updated` | timestamp | When it last moved: its newest turn either side, message routed to it, clear or creation |
 | `artifact` | str or null | An artifact's own thread (§10.6): the artifact's slug; null for any other thread and absent from a server before artifact threads. A device that has no artifact remembered for the thread opens this one beside it |
 | `event` | object or null | A calendar event's thread (event threads, [integrations](integrations.md#event-threads)): `{start, end, cancelled, link}`, timestamps, `link` the event's video link or null; null for any other thread and absent from a server before event threads. Upcoming while not cancelled and `end` is ahead |
 
-**Auto-archive.** Meeting and reminder threads end themselves once finished and quiet, moving to Earlier chats (§5) so they remain readable:
+**Auto-archive.** Meeting and reminder threads archive themselves once finished and quiet, moving to Archived threads (§5) with `why` set to `"meeting"` or `"reminder"` so they remain readable and reopenable:
 
-- **Meeting** (`event_threads._tidy`): an untouched thread closes `SHAFT_EVENT_THREADS_KEEP_H` hours (default `12`) after the event ends. A thread the operator wrote in closes once the event is over (`_over`) and the thread has been quiet (`web_chat.updated`) for `SHAFT_EVENT_THREADS_ARCHIVE_DAYS` days (default `7`).
-- **Reminder** (`reminder_threads._tidy`): once a reminder is completed or missing, an untouched thread closes after `SHAFT_REMINDER_THREADS_KEEP_H` hours (default `12`). A thread the operator wrote in closes once both `SHAFT_REMINDER_THREADS_KEEP_H` hours since finishing and `SHAFT_REMINDER_THREADS_KEEP_H` quiet hours (`web_chat.updated`) have passed.
-- Pinned threads, threads not in `idle` state, and threads with queued messages never auto-archive. Closing uses `web_chat.end`.
+- **Meeting** (`event_threads._tidy`): an untouched thread archives `SHAFT_EVENT_THREADS_KEEP_H` hours (default `12`) after the event ends. A thread the operator wrote in archives once the event is over (`_over`) and the thread has been quiet (`web_chat.updated`) for `SHAFT_EVENT_THREADS_ARCHIVE_DAYS` days (default `7`).
+- **Reminder** (`reminder_threads._tidy`): once a reminder is completed or missing, an untouched thread archives after `SHAFT_REMINDER_THREADS_KEEP_H` hours (default `12`). A thread the operator wrote in archives once both `SHAFT_REMINDER_THREADS_KEEP_H` hours since finishing and `SHAFT_REMINDER_THREADS_KEEP_H` quiet hours (`web_chat.updated`) have passed.
+- Pinned threads, threads not in `idle` state, and threads with queued messages never auto-archive. Archiving uses `web_chat.end`. Reopened threads are remembered and never auto-archive again.
 
 The `from` object represents Main and uses the same preview, unread, and failed rules. Lifecycle `state` remains unchanged. Unknown instances return `404 not_found`.
 
@@ -453,7 +458,7 @@ The current chat is the one the instance's own page shows (`web_chat.shown`): Ma
 | `version` | str | 16 hex: the revision of everything but the running reply's activity and answer (§4.3) |
 | `live` | str | 16 hex, or `""` with no reply running: the revision of that activity and answer |
 | `reply` | object or null | the reply running now (§4.6); null when none |
-| `chat` † | object or null | `{id, title, state, created, ended, cleared, forked}` below; null when no chat is shown |
+| `chat` † | object or null | `{id, title, state, created, ended, cleared, forked, model?, model_once?}` below; null when no chat is shown |
 | `archived` † | bool | a past chat (`<cid>` of an ended chat): read-only, nothing in it acts on the current chat |
 | `earlier` † | int | turns left out of a topic or items left out of Main or a cleared chat (§4.1). 0 with `all=1` or a short chat |
 | `items` † | list | the conversation in time order (§4.4) |
@@ -465,6 +470,7 @@ The current chat is the one the instance's own page shows (`web_chat.shown`): Ma
 | `last` † | timestamp or null | the newest item from the instance (an answer or a message it sent): what unread compares (§12); in a cleared chat, since its last clear |
 | `can_stop` † | bool | a reply runs and this is not an archived chat |
 | `can_end` † | bool | a topic is open, idle and has turns. Always false for Main |
+| `can_reopen` † | bool | the chat is an archived topic (`state` `"ended"`, not Main); reopen with §7.3a |
 | `can_clear` † | bool | the chat (Main or an open thread) is idle and has an active card or something was said since its last clear (§7.4) |
 
 `chat`:
@@ -478,6 +484,8 @@ The current chat is the one the instance's own page shows (`web_chat.shown`): Ma
 | `ended` | timestamp or null | |
 | `cleared` | timestamp or null | its last clear (§7.4), null when never cleared |
 | `forked` | object or null | the source message of a fork (§7.7) as `{cid, title, key, by, text}`. `cid` is the source thread id or `"from"` for Main. `title` is the source's current title, or its title at fork time if the source is gone. `by` is `"operator"` or `"instance"`. `key` and `text` are saved at fork time. |
+| `model` | object | optional: `{model, name, effort}` (`effort` str or null) when the operator picked a model for this conversation (§7.11). Absent when the instance's own model answers |
+| `model_once` | object | optional: `{model, name, effort, once: true}` when the operator picked a model for the next message only (§7.11). Absent otherwise |
 
 With `chat` null (no Main yet), `items` holds only what the instance sent (as the HTML's empty chat does), and the
 app shows "Chat with <n>".
@@ -539,6 +547,7 @@ Native apps normalize this only for drawing; Copy and Reply keep the source.
 | `ts` | timestamp | |
 | `content` | str | the answer, Markdown (GFM). `""` with no answer: with `failure` null the app shows "(no answer)" |
 | `activity` | list of str | what it did during the reply ("what it did (n)"), oldest first, at most 200 |
+| `model` | object | optional: `{model, name, effort, once?, fallback?}` when this reply ran on a picked model (`chatmodel.shown`). `name` is the display name, `effort` is the chosen effort or null, `once` is `true` for a one-message pick, and `fallback` is the display name of the model that answered when the picked plan channel was unavailable. Absent when the instance answered on its own model |
 | `timing` | object | where the reply's time went, when the API measured it (absent on older answers): `whole` ("2m 01s", from the send to the saved answer) and `lines`, its phases longest first ("1m 10s model, 9 calls, first token 3.2s"), shown as they are under "⏱ <whole>", collapsed; also the numbers they come from (`total_s`, `waited_s`, `waited`, `startup_s`, `prompt_s`, `memory_s`, `model_s`, `model_calls`, `first_token_s`, `first_token_median_s`, `tools_s`, `tools`, `finish_s`, `other_s`, `web_s`) |
 | `incomplete` | bool | a partial answer that then failed (content and a failure both) |
 | `failure` | object or null | why it failed and how to recover (below); null for a reply that ended normally |
@@ -585,7 +594,7 @@ else `confirm` is set (ask first) and the failed try is kept.
 | `answer` | object or null | `{picked: [int], other: str or null, ts: timestamp}`; sorted zero-based option indices and the operator's answer time. |
 | `open` | bool | question still waiting in the operator inbox, neither answered nor archived; always false for a message. |
 | `from_cycle` | bool | written later, in a cycle, for work queued in this thread: part of the thread (shown "⏾ from its cycle") |
-| `re` | object or null | in From: `{"cid", "title"}` of the ended thread it answers (shown as a link to that earlier chat) |
+| `re` | object or null | in From: `{"cid", "title"}` of the archived thread it answers (shown as a link to that archived thread) |
 | `read` | bool | it has left the operator's inbox, by reply or archive; `open` distinguishes questions still waiting. |
 | `text` | str | Markdown, with the logged attachment list removed when it exactly matches the message's files at the end. |
 | `attachments` | list | `{name, bytes, image, text, url}` |
@@ -612,8 +621,7 @@ turn of it (key `b<file>`).
 | `attachments` | list | `{name, bytes, image, text, url}` |
 | `comments` | list | `{id, doc}`: comments it carried |
 
-**`ended`**: the chat ended (key `ended`). Field: `ts`. The current chat says "Ended <time>: journal write-up
-requested. Your next message starts a new conversation."; an archived one "This conversation ended on <time>."
+**`ended`**: the thread is archived (key `ended`). Fields: `ts`, and optional `why` (`"meeting"` or `"reminder"`) when it was archived on its own. Shown as "Archived <time>. Reopen it to go on here." The archived page's banner shows "Archived <date>" (plus "on its own, after its meeting" or "after its reminder" when `why` is set) with a Reopen button.
 
 **`cleared`**: the conversation was cleared here and started fresh (§7.4; key `cleared-<i>`, `i` counting its clears
 from 0). Field: `ts`. Shown as a quiet line, "Cleared <time>: <n> starts fresh from here."; the feed starts with
@@ -678,6 +686,7 @@ or `watch_mids` if it combines queued Watch messages.
 | `mid` | str | |
 | `text` | str | as `user.text` |
 | `edited` | str or null | when the operator last edited it |
+| `model` | object | optional: `{model, name, effort, once?}` when this queued message will run on a picked model (for example, a message sent for another model while a reply runs); absent for the instance's own model |
 | `attachments` | list | `{name, bytes}`: not stored yet, so no URL |
 
 ### 4.8 Pending feedback
@@ -796,24 +805,25 @@ Write in Main through `/app/v1/chat/<n>/send` with `cid: "from"` (§6). A new `n
 clear take `cid: "from"` too. Rename and end refuse it (`409 refused`).
 Use `cid: "from"` for seen and away (§7.5, §7.6).
 
-## 5. Earlier chats
+## 5. Archived threads
 
 ### `GET /app/v1/chats/<n>`
 
-The instance's ended chats, newest first (the web's "Earlier chats", all of them, including auto-archived meeting and
-reminder threads from §3.1). Open one with `GET /app/v1/chat/<n>/<cid>`.
+The instance's archived threads (`state` `"ended"`), newest first (the web's "Archived threads", all of them, including auto-archived meeting and
+reminder threads from §3.1). Open one with `GET /app/v1/chat/<n>/<cid>`; reopen it with `POST /app/v1/chat/<n>/reopen` (§7.3a).
 
 | Field | Type | |
 |---|---|---|
-| `chats` | list | `{id, title, kind, created, ended, updated, excerpt, messages}` |
+| `chats` | list | `{id, title, kind, created, ended, updated, excerpt, messages, why?}` |
 | `id` | str | |
 | `title` | str | the thread's title (`web_chat.title`), absent from a server before thread kinds |
-| `kind` | str | `"meeting"`, `"reminder"`, or `"topic"`, using recorded event (`event_threads.thread_ids`) and reminder (`reminder_threads.thread_ids`) threads including closed ones; absent from a server before thread kinds |
+| `kind` | str | `"meeting"`, `"reminder"`, or `"topic"`, using recorded event (`event_threads.thread_ids`) and reminder (`reminder_threads.thread_ids`) threads including archived ones; absent from a server before thread kinds |
 | `created` | timestamp | |
 | `ended` | timestamp | |
 | `updated` | timestamp or null | when the thread last moved (`web_chat.updated`), stamped (§1.6); absent from a server before thread kinds |
 | `excerpt` | str | the first line of the operator's first message, at most 80 characters (and "…"); `""` when none |
 | `messages` | int | how many messages the operator sent in it |
+| `why` | str | optional: `"meeting"` or `"reminder"` when archived on its own; absent when archived by the operator |
 
 ```json
 {"chats": [{"id": "web-77ab02c4e9d15f30", "title": "What did the October close look like?", "kind": "topic",
@@ -1058,11 +1068,20 @@ is running".
 
 ### 7.3 `POST /app/v1/chat/<n>/end`
 
-`{"cid": str}`: end the conversation now (journal write-up requested). Returns `{"said": "ended: journal write-up requested"}`, or
-`{"said": "ended"}` when the API conversation was already closed.
-Refused while it replies, or when it is already over. `{"cid": str, "if_empty": true}` closes it only while it is
-still empty (the thread row's `empty`, checked again under the lock): `409 not_empty` otherwise, and nothing ends.
-The apps send it when they close an empty thread without asking, and ask first on `not_empty`.
+`{"cid": str}`: archive the thread now (journal write-up requested). Returns `{"said": "archived: journal write-up requested"}`, or
+`{"said": "archived"}` when the API conversation was already closed.
+Refused while it replies, or when it is already over. `{"cid": str, "if_empty": true}` archives it only while it is
+still empty (the thread row's `empty`, checked again under the lock): `409 not_empty` otherwise, and nothing is archived.
+The apps send it when they archive an empty thread without asking, and ask first on `not_empty`.
+
+### 7.3a `POST /app/v1/chat/<n>/reopen`
+
+`{"cid": str}`: move an archived thread back among the open ones (`web_chat.reopen`). Every message stays intact,
+`ended` and `ended_why` are cleared, and the next reply reads the full conversation. Auto-archive remembers threads
+it closed and does not archive a reopened thread on its own again.
+
+- **Response 200:** `{"said": "reopened: go on where you left off"}`, or `{"said": "already open"}` when the thread is already open.
+- **Errors:** `404 not_found` for an unknown or foreign chat.
 
 ### 7.4 `POST /app/v1/chat/<n>/clear`
 
@@ -1152,6 +1171,29 @@ returns `409 refused`. A server older than this operation answers `400 bad_reque
   this instance's chat, one that cannot hold a reaction (the hidden opening, a retried try), or an `emoji` that is not
   one emoji.
 
+### 7.11 `POST /app/v1/chat/<n>/model`
+
+`{"cid"?: str, "model": str, "effort"?: str, "once"?: bool}`: pick a model and optional reasoning effort for the next
+message (`once: true`) or for the conversation from the next message on (`once: false`, default) (`web_chat.set_model`).
+Omit `cid`, or send `""` or `"from"`, for Main (creates Main if it does not exist yet). Send `model: ""` to clear the
+pick and return to the instance's own model. The instance's `config.env`, cycles, sleep, and other conversations do not
+change. A reply already running keeps the model it started with; a message sent for a different model while a reply runs
+is queued for its own reply instead of interjected.
+
+- **Response 200:** `{"said": "<what> answers your next message"}` or `{"said": "<what> answers this conversation"}`.
+- **Errors:** `400 bad_request` when `once` is not a boolean or `cid`, `model`, or `effort` is not a string;
+  `409 refused` for an archived thread, an unavailable model, a model on SHAFT's own local server that is not the
+  instance's own (`chatmodel.pick`), or an effort the model does not take.
+
+### 7.12 `GET /app/v1/chat-models/<n>`
+
+The models and efforts offered by the chat's model menu (`chatmodel.menu`).
+
+- **Response 200:** `{"own": {"model": str, "name": str, "effort": str | null}, "backends": [{"id": str, "label": str}], "choices": [{"model": str, "name": str, "backend": str, "efforts": [str]}]}`.
+- `choices` lists the instance's own model and every available model grouped by backend, each with the efforts it takes
+  (`[]` when it takes none). Models on SHAFT's own local server (`backend` `"local"`) and `"other"` models are omitted
+  unless they are the instance's own model.
+
 ## 8. Files
 
 ### `GET /app/v1/file/chat/<cid>/<k>/<j>`
@@ -1215,8 +1257,10 @@ Every document, flat; the app groups them into folders, sorts and sizes them (th
 |---|---|---|
 | `dir` | str | `"notes/docs"` |
 | `max_bytes` | int | 262144: a larger document can only be downloaded (§10.3) |
-| `docs` | list | `{path, bytes, mtime, sha, too_big, open_comments, in_chat, comments_rev, favorite}` |
+| `can_rename` | bool | true: the operator can name a document (§10.5.3); absent from an older server |
+| `docs` | list | `{path, title, bytes, mtime, sha, too_big, open_comments, in_chat, comments_rev, favorite, pinned}` |
 | `path` | str | |
+| `title` | str | the operator's name, else the file name with its extension; absent on an older server |
 | `bytes` | int | |
 | `mtime` | timestamp | |
 | `sha` | str | its content's SHA-256 (hex); `"too-big"` when `too_big` |
@@ -1236,6 +1280,7 @@ One document, with its comment threads.
 | Field | Type | |
 |---|---|---|
 | `path` | str | |
+| `title` | str | the operator's name, else the file name with its extension; absent on an older server |
 | `text` | str | its Markdown |
 | `sha` | str | what a save or delete must send back |
 | `in_chat` | bool | as in the list |
@@ -1344,7 +1389,8 @@ and document.
 ### 10.5 `POST /app/v1/docs/<n>/delete`
 
 `{"path": str, "sha": str}` → `{"said": str}` ("deleted · …"). `409 stale` when the sha is not current; `409 refused`
-when it is not there any more. Deleting a document takes its star (§10.5.1) off and unpins it (§10.5.2).
+when it is not there any more. Deleting a document takes its star (§10.5.1) off, unpins it (§10.5.2) and forgets
+its name (§10.5.3).
 
 ### 10.5.1 `POST /app/v1/docs/<n>/favorite`
 
@@ -1367,6 +1413,18 @@ Documents, the pin puts it in the sidebar.
 A pin is hidden while its document is missing and comes back with it; deletion by the operator (§10.5) forgets it.
 `404 not_found` when pinning a document that is not there, `409 refused` for a bad path, `400 bad_request` for a
 `pinned` that is not a boolean.
+
+### 10.5.3 `POST /app/v1/docs/<n>/rename`
+
+Body `{"path": str, "title": str}`. Name the document as the operator wants it shown in the list, the sidebar pins,
+its page and every pop out, on every device. The supervisor keeps the name apart from the document's file. Its path,
+links, comments, pins, favorites, history, sha and mtime stay the same. An empty title or the file name gives the
+document back its file name. A document too big to show can still be renamed. The title is one line of at most
+120 characters (runs of spaces become one).
+Returns `200 {"said": "Renamed to <title>.", "path": str, "title": "<title shown now>", "pins": [...],
+"sidebar_pins": [...]}`. The instance receives a notice with the next operator message or at its next cycle.
+`400 bad_request` for a missing path or invalid title, `409 refused` for a bad path, `404 not_found` for a missing
+document.
 
 ### 10.6 Comments
 
@@ -1682,6 +1740,7 @@ Every piece `web_views.chat_feed` and `live_activity` draw, and where it is in t
 | The answer: Markdown, time, "incomplete" | `a<k>` | `assistant`: `content`, `ts`, `incomplete` |
 | "(no answer)" | | `content` `""` and `failure` null |
 | "what it did (n)" | | `assistant.activity` |
+| "Answered by <name> · <effort>" / "<name> was not available: answered by <fallback>" | | `assistant.model` |
 | Document cards ("📄 ledger.md — changed") | | `assistant.docs` |
 | Artifact cards ("▦ Forecast — created") | | `assistant.artifacts`, a list of `{slug, title, created}` |
 | "💬 answered c3" / "💬 opened c4" | | `assistant.answered` / `assistant.opened` |
@@ -1691,7 +1750,7 @@ Every piece `web_views.chat_feed` and `live_activity` draw, and where it is in t
 | "The first try failed and was sent again" | `a<k>` | `retried` |
 | "<n> sent you a message / a question (answered)" | `s<file>` | `sent`: `kind`, `read`, `text`, `attachments` |
 | "you … ⏾ next cycle · waiting/read" | `b<file>` | `later`: `read`, `text`, `attachments`, `comments`, `mid` |
-| "Ended …" / "This conversation ended on …" | `ended` | `ended` (+ `archived`) |
+| "Archived <time>. Reopen it to go on here." | `ended` | `ended` (+ `why`, `archived`) |
 | Day separators | `day-<date>` | none: drawn by the app from `ts` |
 | "replying since 14:05" and the clock | `live` | `reply.started` |
 | The live activity, "· n steps", what it does now | `act` | `reply.activity` |
@@ -1700,12 +1759,13 @@ Every piece `web_views.chat_feed` and `live_activity` draw, and where it is in t
 | A queued message, Cancel | `queue-<mid>` | `queued[]`, §7.1 |
 | "👎 on its reply of … goes with your next message", × | `queue-feedback-<id>` | `pending_feedback[]`, §9 `unpend` |
 | "✎ Your changes to … go to <n> with your next message" | `pend` | `pending_edits` |
-| End the conversation | `acts` | `can_end`, §7.3 |
+| Archive thread | `acts` | `can_end`, §7.3 |
+| Reopen (archived banner) | | `can_reopen`, §7.3a |
 | The composer's sent ids (`data-sent-mids`) | | `mids` |
 | New thread (header) | | §7.7 |
 | Clear conversation (header ⋯) | `cleared-<i>` | `can_clear`, §7.4 |
 | The thread's title, Rename (header) | | `chat.title`, §7.8 |
-| Earlier chats (header menu) | | §5 |
+| Archived threads (header menu) | | §5 |
 | State and "what a message does now" (header) | | `/instances`: `state`, `since`, `busy_note` |
 | Next cycle's hint (composer) | | `/instances`: `next_cycle` |
 
@@ -1719,6 +1779,7 @@ plugin grants or global settings (those are §15.4's).
 | Method | Route under `/app/v1` | Success |
 |---|---|---|
 | GET | `/settings/<n>` | 200, the settings object below |
+| GET | `/chat-models/<n>` | 200, `{own, backends, choices}` (§7.12) |
 | POST | `/settings/<n>` | 200, `{"settings": <fresh settings>, "applies": "next run" or "now", "notes": []}` |
 | POST | `/settings/<n>/pause` | 200, `{"settings": <fresh settings>}` |
 | POST | `/settings/<n>/resume` | 200, `{"settings": <fresh settings>}` |
@@ -2313,7 +2374,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `printing` | bool | the instance may print on at least one of the server Mac's CUPS printers (`printer_list`, `print_file`, `shaft printing`) |
 | `printers` | [{`name`, `default`: bool, `state`: str, `description`: str or null, `granted`: bool, `present`: bool}] | this Mac's CUPS printers in `lpstat` order with `granted`, followed by any granted printer no longer on the Mac (`present`: false, `default`: false, `state`: `"gone"`); when listing failed (`printers_problem` non-null), only the granted printers appear (`present`: true, `state`: `"unknown"`) |
 | `printers_problem` | str or null | why this Mac's printers could not be listed (no CUPS on this computer, or `lpstat` failed) |
-| `remarkable` | {`on`: bool, `paired`: bool, `connect_url`: str} | the instance may send documents to the operator's reMarkable and read his annotations (`remarkable_send`, `remarkable_list`, `remarkable_read`, `shaft remarkable`); `paired`: the tablet is paired on the server; `connect_url`: where the operator makes a one-time pairing code |
+| `remarkable` | {`on`: bool, `paired`: bool, `connect_url`: str} | the instance may send documents to the operator's reMarkable, read his annotations, and move, rename and delete what is there (`remarkable_send`, `remarkable_list`, `remarkable_read`, `remarkable_move`, `remarkable_trash`, `shaft remarkable`); `paired`: the tablet is paired on the server; `connect_url`: where the operator makes a one-time pairing code |
 | `browser_tabs` | {`on`: bool, `alone`: bool, `never`: [host], `linked`: [browser]} | open tabs in the operator's own browser (§26). Each `linked` row has the fields returned by `GET /browser`. |
 | `screen` | {`on`: bool, `alone`: bool, `never`: [bundle id], `linked`: [mac]} | the instance may look at the operator's Mac screen when he asks (§27). Each `linked` row has the fields returned by `GET /screen`. Grants: `screen`, `screen_alone`, `screen_never` (`what`: a bundle id) |
 | `shortcuts` | [{`id`, `name`, `present`: bool or null}] | the operator's Shortcuts it may run (`shaft shortcuts`), by identifier, with their names now; `present` false: no longer on the Mac, null: the Mac's shortcuts could not be listed |
@@ -3214,8 +3275,8 @@ returned when it is not one: the routes answer 404). `whole`: every turn (`?all=
   keepalive comment every `KEEPALIVE_S` (2 s) makes that check happen, and refreshes the watching mark, even while the
   reply is quiet. `tailscale serve` passes `text/event-stream` on unbuffered (Go's reverse proxy flushes a response
   without a length at once). `app_api.held(n)` counts the streams held now.
-- It calls the same functions the web routes do (`web_chat.send/queue/background/unqueue/stop/end/clear`,
-  `web._serve_attachment`, `doc_comments`, `apns`, `webpush.take`, `web_seen`). Where a web route builds its answer as
+- It calls the same functions the web routes do (`web_chat.send/queue/background/unqueue/stop/end/reopen/clear/set_model`,
+  `chatmodel.menu`, `web._serve_attachment`, `doc_comments`, `apns`, `webpush.take`, `web_seen`). Where a web route builds its answer as
   HTML inline, the logic moves into a function both call:
   - `web.feedback_action(name, login, form) -> tuple[str, dict | None]` (said, the current rating; `ValueError` when
     refused), from `web._post`'s `/feedback/<n>` branch;
