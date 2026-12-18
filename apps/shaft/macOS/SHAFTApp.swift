@@ -176,6 +176,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }()
     private lazy var coworkHotKeys = CoworkHotKeys(session: cowork)
+    #if DEBUG
+    func devCancelCoworkTalk() -> String { coworkHotKeys.devCancelTalk() }
+    #endif
     private var keyMonitor: Any?
     private var tabMouseMonitor: Any?
     private var paneMonitor: Any?

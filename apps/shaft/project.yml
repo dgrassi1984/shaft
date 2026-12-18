@@ -323,6 +323,9 @@ targets:
       - path: macOS/UpdateFeed.swift
       - path: macOS/Messages/MessagesReader.swift
       - path: macOS/Browser
+      - path: macOS/Cowork/CoworkHotKeys.swift
+      - path: macOS/Cowork/CoworkSession.swift
+      - path: Shared/Voice/VoiceSetup.swift
       - path: macOS/Meetings/MeetingMicrophones.swift
       - path: macOS/Meetings/MeetingCapture.swift
       - path: macOS/Setup/SetupGate.swift
