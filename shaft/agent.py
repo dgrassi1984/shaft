@@ -235,9 +235,10 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
     the tool log), so I check what I did against the log, not against my memory of my plan. It goes only to
     the model: the tool log, which the judge and metrics read, keeps the results as the tools returned them.
 
-    `on_resume` (live cycles): called after each pause, before the step's model call, so the caller may bring its
+    `on_resume` (live cycles): called after a pause before or during a step's model call, so the caller may bring its
     messages up to date with what the conversation changed (#200: a cycle still preparing when a reply came waits here,
-    at its first step, and rebuilds its opening prompt with that conversation in it).
+    at its first step, and rebuilds its opening prompt with that conversation in it). Between tool calls the run waits
+    and resumes the same batch without calling `on_resume`.
 
     `interjections` (conversations): messages the operator sent while I am still replying. Each step starts by adding
     the new ones after my last tool result, so the next model call already has them (PLAN-interject.md).
@@ -360,6 +361,9 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
             return ended("answer")
         stop = False
         for c in reply.tool_calls:
+            if pausing.requested():
+                pausing.activity(keep=True, phase="paused")
+                pausing.wait_while_paused()
             call_key = (c["name"], _canonical(c["arguments"]))
             if c["name"] in controls and controls[c["name"]].repeatable:
                 call_key = None   # and the guard never compares across it: the next call starts a fresh count
