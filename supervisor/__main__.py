@@ -174,6 +174,8 @@ def cmd_new(name: str, source: str | None, seed: bool = False, as_json: bool = F
     base = f"instance/{source}" if source else "template"
     paused = bool(paused_until_first_reply)
     made = []        # the pause files this call created, removed again if the creation fails before any worktree exists
+    from . import notices
+    notices.baseline(name)
     try:
         if paused:     # before the worktree exists: the scheduler finds an instance by its `shaft` folder
             made = [f for f in (SUP_DIR / f"paused-{name}", SUP_DIR / f"first-reply-{name}") if not f.exists()]
@@ -214,6 +216,7 @@ def cmd_new(name: str, source: str | None, seed: bool = False, as_json: bool = F
                                    f"with `shaft delete {name}`",
                                    f"{name} was only partly created ({detail}). Choose another name: {name} stays "
                                    f"paused and never runs."), 1)
+        notices.discard_baseline(name)
         for f in made:
             try:
                 f.unlink(missing_ok=True)

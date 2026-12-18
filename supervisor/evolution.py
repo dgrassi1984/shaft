@@ -14,6 +14,7 @@ import json
 import random
 import re
 import shutil
+import subprocess
 import urllib.parse
 import urllib.request
 from datetime import datetime
@@ -334,8 +335,15 @@ def _choose_genes(a: str, b: str, differing: list[str], feedback: str = "") -> t
 
 def _build_child(a: str, b: str, child: str, choices: list[dict], summary: str) -> tuple[bool, str]:
     """Create instance/<child>; returns (passed_gate, test_log). Removes it again on failure."""
+    from . import notices
     root = INSTANCES / child
-    git("worktree", "add", "-q", "-b", f"instance/{child}", str(root), f"instance/{a}")
+    notices.baseline(child)
+    try:
+        git("worktree", "add", "-q", "-b", f"instance/{child}", str(root), f"instance/{a}")
+    except (OSError, subprocess.CalledProcessError):
+        if not root.exists():
+            notices.discard_baseline(child)
+        raise
     try:
         git_wt(root, "merge", "-q", "--no-ff", "--no-commit", "-s", "ours", f"instance/{b}", check=False)
         for c in choices:
@@ -382,6 +390,8 @@ def _build_child(a: str, b: str, child: str, choices: list[dict], summary: str) 
     shutil.rmtree(mind.store(child), ignore_errors=True)
     git("worktree", "remove", "--force", str(root), check=False)
     git("branch", "-D", f"instance/{child}", check=False)
+    if not root.exists():
+        notices.discard_baseline(child)
     return False, test_log
 
 

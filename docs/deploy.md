@@ -71,6 +71,15 @@ runs. Without recorded runs, the app says this can take several minutes. The upd
 Ship the supervisor and template together. Queued replies use the supervisor's thread IDs to match work saved by
 the template.
 
+A change an instance should know about ships a notice in the same PR, in
+`supervisor/instance_notices/YYYY-MM-DD-slug.md`. Start with a `Title: ...` line. An optional
+`For: mail, calendar` line limits delivery to instances using any listed feature. Without it, every instance
+gets the notice. Features are `mail`, `calendar`, `drive`, `chat`, `messengers`, `meetings`, `shortcuts`,
+`claude-notes`, `reminders`, `event-threads`, `location`, `remarkable`, `printing`, `browser-tabs`,
+`screen`, `folders`, `jobs` and `battery`. Add `After: template` for changes in the instance's own code
+that require the template merge. After a blank line, write a short Markdown body addressed to the instance
+as "you". Changes to apps alone and fixes invisible to instances need no notice.
+
 Besides the annotated release tag `vX.Y.Z`, every release records its template commit as a lightweight tag:
 
 ```bash
@@ -177,6 +186,9 @@ template worktree to it, so a release pushed without it is not installable until
   scheduler: its drain ends with its own `kickstart -k`, which stops it with SIGTERM once no run is left.
 - The scheduler's log has `scheduler: drained after N min — restarting on <commit>`, and no run of it "stopped with
   the supervisor (signal 15)".
+- Release notices go out after the scheduler restarts, including to paused instances. Look for
+  `instance notices: <name>: sent ...; not for it: ...` in the supervisor log. Notices marked
+  `After: template` wait for the instance's template update to finish.
 - `bin/shaft status`: "which code is running" names the new commit for each instance that has woken or updated,
   and `shaft update` reported each instance updated or queued.
 - `bin/shaft alerts`: no new alert from the restart.

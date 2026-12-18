@@ -577,6 +577,8 @@ def serve(poll_s: int = 30) -> int:
     from .browser import startup_note
     if (note := startup_note()):
         log(note)
+    from . import notices
+    delivery = notices.Delivery()
     children: dict[str, tuple[subprocess.Popen, float]] = {}
     requests: dict[str, str] = {}                 # an update child -> the request it was started for
     warm = WarmState()
@@ -621,6 +623,8 @@ def serve(poll_s: int = 30) -> int:
         # after the resume (reminders.fire_due; it never raises).
         from . import contacts, reminders
         reminders.fire_due()
+        delivery.tick(instance_names(), lambda n: not updating(n, children) and f"wake {n}" not in children
+                      and not _awake(n))
         contacts.tick()
         if not (SUP_DIR / "paused").exists():
             st, now = _state(), datetime.now()

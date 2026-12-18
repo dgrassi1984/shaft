@@ -132,11 +132,13 @@ class NewInstanceTest(NewInstanceCase):
 
         def spy(*a, **k):
             if a[:2] == ("worktree", "add"):
-                seen.append((core.paused("ada"), (self.sup / "first-reply-ada").exists()))
+                record = json.loads((self.sup / "instance-notices" / "ada.json").read_text())
+                seen.append((core.paused("ada"), (self.sup / "first-reply-ada").exists(),
+                             {row["result"] for row in record.values()}))
             return real(*a, **k)
         with mock.patch.object(cli, "git", spy):
             self.assertEqual(self.run_new("ada", "--paused-until-first-reply", "stay")[0], 0)
-        self.assertEqual(seen, [(True, True)])
+        self.assertEqual(seen, [(True, True, {"before it existed"})])
 
     def test_failed_creation_leaves_no_pause_flag_or_marker(self):
         git(self.project, "branch", "-m", "template", "gone")        # no template branch: the worktree add fails
