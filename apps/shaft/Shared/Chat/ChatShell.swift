@@ -35,6 +35,8 @@ final class ChatShell {
     /// The sidebar's width on the Mac, 0 while it is collapsed.
     var sidebarWidth: CGFloat = 0
     #endif
+    /// The chat has another page beside it (the Mac's split view), where its side panel would go.
+    var sharesWindow = false
     /// A phone: no inspector, `ChatScreen` draws the documents as a sheet.
     let sheetsDocuments: Bool
 

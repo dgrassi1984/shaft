@@ -1,0 +1,43 @@
+# Threads in tabs: the thread on screen moves out of the first tab, one behind, the side panel and the keyboard go with the
+# chat in use, two chats side by side both follow, going to a thread that has a tab shows it, reopen, the ended thread.
+# Starts with no tabs left from another run.
+wait 4
+open tundra
+wait 2
+thread 1
+wait 1
+tab thread 1
+wait 3
+tabs
+shot threads-1-tab
+tab threadbehind 2
+wait 1
+tabs
+tab show 1
+wait 1
+tabs
+thread 1
+wait 1
+tabs
+tab split
+wait 2
+tabs
+shot threads-2-split
+tab show 1
+tabs
+tab unsplit
+tab show 2
+wait 1
+docs
+wait 1
+shot threads-3-panel
+docs
+key cmd+w
+wait 1
+tab reopen
+wait 1
+tabs
+endit
+wait 2
+tabs
+quit

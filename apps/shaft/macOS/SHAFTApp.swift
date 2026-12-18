@@ -178,6 +178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private lazy var coworkHotKeys = CoworkHotKeys(session: cowork)
     private var keyMonitor: Any?
     private var tabMouseMonitor: Any?
+    private var paneMonitor: Any?
     @AppStorage(AppTheme.storageKey) private var rawTheme = AppTheme.system.rawValue
 
     override init() {
@@ -242,6 +243,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             [weak self] event in
             guard let self, self.state.takesTabMouse(event) else { return event }
             return nil
+        }
+        paneMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+            self?.state.notePaneClick(event)
+            return event
         }
         #if DEBUG
         MacDevDriver.delegateMonitor = { [weak self] event in
@@ -339,7 +344,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             ? NotificationContent.instance(from: userInfo) : nil
         let cid = NotificationContent.cid(from: userInfo)
         let model = model
-        return await MainActor.run { AppModel.presentation(for: instance, cid: cid, visibleChat: model.visibleChat) }
+        return await MainActor.run { AppModel.presentation(for: instance, cid: cid, visibleChats: model.visibleChats) }
     }
 
     /// A notification clicked: the window comes forward (opened again if it was closed) on that chat.

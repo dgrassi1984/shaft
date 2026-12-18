@@ -18,7 +18,7 @@ enum LinkWindows {
         case .artifact(let instance, let slug):
             let ref = ArtifactWindowRef(instance: instance, slug: slug, readOnly: archived ? true : nil)
             openWindow(id: ArtifactWindowRef.windowID, value: ref)
-        case .meeting:
+        case .meeting, .chat:
             break
         }
     }
@@ -36,7 +36,16 @@ enum LinkWindows {
     }
 
     /// The keys held at the click: its own event (a SwiftUI button's action runs inside it), else those held now.
-    static var click: LinkClick { .of(NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags) }
+    static var click: LinkClick {
+        #if DEBUG
+        if let scripted { return scripted }
+        #endif
+        return .of(NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags)
+    }
+    #if DEBUG
+    /// The keys a dev run's script holds.
+    static var scripted: LinkClick?
+    #endif
 }
 
 extension ChatScreenModel {

@@ -133,7 +133,9 @@ struct MacCommands: Commands {
             Button("New Tab…") { state.tabs.picking = true }
                 .keyboardShortcut("t")
                 .disabled(!now.paired)
-            Button("Reopen Closed Tab") { state.tabs.model.reopen() }
+            Button("Open Thread in New Tab") { if let chosen = state.selection { state.openInTab(chosen) } }
+                .disabled(!now.canTabThread)
+            Button("Reopen Closed Tab") { state.reopenTab() }
                 .keyboardShortcut("t", modifiers: [.command, .shift])
                 .disabled(!now.canReopenTab)
             Divider()
@@ -144,7 +146,7 @@ struct MacCommands: Commands {
             }
             .disabled(!now.tab)
             Button("Move Tab to New Window") { if let tab = state.tabs.target { state.popOut(tab.id) } }
-                .disabled(!now.tab)
+                .disabled(!now.canPopOut)
             Button(now.split ? "Close Split View" : "Show Beside Chat") {
                 if state.tabs.splitShown { state.tabs.model.unsplit() }
                 else if let tab = state.tabs.target { state.tabs.model.split(tab.id, side: state.tabs.model.besideSide) }
@@ -208,6 +210,9 @@ final class MacMenu: ObservableObject {
         var tabPinned = false
         var split = false
         var canReopenTab = false
+        /// The first tab shows a thread, which can have a tab of its own / the tab in use is no chat, which has no window.
+        var canTabThread = false
+        var canPopOut = false
     }
 
     @Published private(set) var snapshot = Snapshot()
@@ -218,15 +223,15 @@ final class MacMenu: ObservableObject {
         let content = screen?.chat.content
         // The thread commands act on the thread on screen: none while Meetings or a pinned page covers the chat (they
         // moved or pinned the hidden chat's thread).
-        let shown = state.sidebarPlace == .chat ? state.selection : nil
+        let shown = state.sidebarPlace == .chat ? state.shownSelection : nil
         let selectedThread: String?
         if case .thread(let id) = shown?.ref { selectedThread = id } else { selectedThread = nil }
         let list = shown.flatMap { state.store?.threads($0.instance) }
         let row = selectedThread.flatMap { id in list?.threads.first { $0.id == id } }
-        let moving = state.selection.map { state.store?.moving.contains($0.instance) == true } ?? false
+        let moving = state.shownSelection.map { state.store?.moving.contains($0.instance) == true } ?? false
         return Snapshot(chat: state.screen != nil, current: screen != nil, canStop: content?.canStop == true,
                         canEnd: content?.canEnd == true, canClear: content?.canClear == true,
-                        threads: state.selection.map { state.store?.threads($0.instance) != nil } ?? false,
+                        threads: state.shownSelection.map { state.store?.threads($0.instance) != nil } ?? false,
                         canSend: screen.map { (!$0.chat.draft.isEmpty || FieldDictation.hasPendingAudio(in: $0.chat)) && !$0.showVoice } ?? false,
                         canDictate: screen.map { !$0.showVoice } ?? false,
                         canTalk: screen.map { state.store?.row($0.instance)?.voiceMode == "on" } ?? false,
@@ -239,7 +244,9 @@ final class MacMenu: ObservableObject {
                         canSortByUpdate: !moving && list?.isHandOrdered == true,
                         tabs: !state.tabs.model.tabs.isEmpty, tab: state.tabs.target != nil,
                         tabPinned: state.tabs.target?.pinned == true, split: state.tabs.splitShown,
-                        canReopenTab: state.tabs.model.canReopen)
+                        canReopenTab: state.tabs.model.canReopen,
+                        canTabThread: state.screen === state.shell.screen && selectedThread != nil,
+                        canPopOut: state.tabs.target.map { $0.content.thread == nil } ?? false)
     }
 
     func publish(_ snapshot: Snapshot) {

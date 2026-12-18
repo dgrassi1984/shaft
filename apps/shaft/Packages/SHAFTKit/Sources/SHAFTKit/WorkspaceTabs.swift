@@ -5,18 +5,21 @@ public enum TabPageContent: Codable, Hashable, Sendable {
     case document(instance: String, path: String)
     case artifact(instance: String, slug: String)
     case meeting(id: String)
+    /// A thread of an instance, by its id.
+    case chat(instance: String, cid: String)
 
     public var id: String {
         switch self {
         case let .document(instance, path): "\(instance)/doc:\(path)"
         case let .artifact(instance, slug): "\(instance)/\(slug)"
         case let .meeting(id): "meeting:\(id)"
+        case let .chat(instance, cid): "\(instance)/chat:\(cid)"
         }
     }
 
     public var instance: String? {
         switch self {
-        case let .document(instance, _), let .artifact(instance, _): instance
+        case let .document(instance, _), let .artifact(instance, _), let .chat(instance, _): instance
         case .meeting: nil
         }
     }
@@ -25,7 +28,7 @@ public enum TabPageContent: Codable, Hashable, Sendable {
         switch self {
         case let .document(instance, path): SidebarPin(instance: instance, document: path)
         case let .artifact(instance, slug): SidebarPin(instance: instance, slug: slug, title: slug, version: "")
-        case .meeting: nil
+        case .meeting, .chat: nil
         }
     }
 
@@ -41,6 +44,7 @@ public enum TabPageContent: Codable, Hashable, Sendable {
         case let .document(_, path): (path as NSString).lastPathComponent
         case let .artifact(_, slug): slug
         case .meeting: "Meeting"
+        case .chat: "Thread"
         }
     }
 }
@@ -102,7 +106,9 @@ public final class WorkspaceTabs {
     public var visible: [String] {
         (homeVisible ? beside : selected).map { [$0] } ?? []
     }
-    public var canReopen: Bool { closed.contains { index(of: $0.tab.id) == nil } }
+    public var canReopen: Bool { reopens != nil }
+    /// What `reopen` brings back.
+    public var reopens: TabPageContent? { closed.last { index(of: $0.tab.id) == nil }?.tab.content }
 
     @discardableResult
     public func open(_ content: TabPageContent, title: String? = nil, cid: String? = nil, archived: Bool = false,
