@@ -153,8 +153,8 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/reactions.py` | — | `key`, `valid_emoji`, `put`, `by_target`, `listed`, `of`, `note` |
 | `supervisor/recap.py` | `RecapError` | `redact`, `context`, `ask`, `load`, `write`, `start`, `running`, `command` |
 | `supervisor/redact.py` | — | `instance_values`, `secret_values`, `scrub`, `marks`, `scrub_mind` |
-| `supervisor/remarkable.py` | `RemarkableError` | `home`, `rmapi`, `python`, `config`, `installed`, `paired`, `status`, `setup`, `pair`, `unpair`, `tree`, `rows`, `documents`, `clean_name`, `check_file`, `place`, `plan_move`, `plan_trash`, `move`, `trash`, `plan_send`, `send`, `find`, `download`, `render`, `archive_bytes`, `render_bytes`, `notes_markdown`, `remove_install` |
-| `supervisor/remarkable_sync.py` | `SyncError`, `NotThere`, `Entry` | `crc32c`, `parse_index`, `index`, `change` |
+| `supervisor/remarkable.py` | `RemarkableError`, `Unreached` | `home`, `rmapi`, `python`, `config`, `installed`, `paired`, `status`, `setup`, `pair`, `unpair`, `tree`, `rows`, `documents`, `clean_name`, `check_file`, `place`, `plan_move`, `plan_trash`, `move`, `trash`, `plan_send`, `send`, `find`, `download`, `render`, `archive_bytes`, `render_bytes`, `notes_markdown`, `remove_install` |
+| `supervisor/remarkable_sync.py` | `SyncError`, `Stale`, `Unreached`, `Entry` | `crc32c`, `parse_index`, `index`, `snapshot`, `change` |
 | `supervisor/remarkable_worker.py` | — | `main` |
 | `supervisor/reminder_threads.py` | — | `run_pass`, `start`, `thread_ids`, `thread_id` |
 | `supervisor/reminders.py` | `Refused` | `store_lock`, `parse_time`, `fire_at`, `public`, `place`, `create`, `get`, `listing`, `counts`, `update`, `snooze`, `finish`, `reopen`, `claim_untold`, `fire_due`, `distance_m`, `inside`, `outside`, `there_now`, `arrived`, `places`, `reminder_url`, `reminder_of` |
