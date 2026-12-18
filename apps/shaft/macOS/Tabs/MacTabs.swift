@@ -32,7 +32,10 @@ final class TabWorkspace {
     /// The room the strip gives the tabs, and where their row starts (it scrolls): a drag is told in the window's
     /// coordinates.
     var room: CGFloat = 600
+    /// The left edge of the scroll view stays put while the row scrolls.
+    @ObservationIgnored var visibleOrigin: CGFloat = 0
     @ObservationIgnored var origin: CGFloat = 0
+    @ObservationIgnored fileprivate var middlePressed: String?
     @ObservationIgnored private var guards: [String: PageGuard] = [:]
     /// Where a tab dragged out of the window was let go: its window opens there.
     @ObservationIgnored var popOutPoint: NSPoint?
@@ -42,6 +45,14 @@ final class TabWorkspace {
     var layout: TabStripLayout {
         let pinned = model.tabs.filter(\.pinned).count
         return TabStripLayout(room: room, pinned: pinned, others: model.tabs.count - pinned)
+    }
+
+    /// Only the visible part of the scrolling row can be clicked.
+    func tab(at point: CGPoint) -> WorkspaceTab? {
+        guard point.y >= strip.minY, point.y < strip.maxY,
+              point.x >= visibleOrigin, point.x < visibleOrigin + room,
+              let index = layout.tab(at: point.x - origin) else { return nil }
+        return model.tabs[index]
     }
 
     /// The chat and a page are side by side on screen now.
@@ -186,6 +197,28 @@ extension MacState {
             return true
         }
         return false
+    }
+
+    /// Middle clicks close the tab pressed only if the mouse is let go over it again.
+    func takesTabMouse(_ event: NSEvent, in target: NSWindow? = nil) -> Bool {
+        guard event.type == .otherMouseDown || event.type == .otherMouseUp,
+              event.buttonNumber == 2 else { return false }
+        let pressed = tabs.middlePressed
+        tabs.middlePressed = nil
+        guard let window = event.window ?? target, MacRoot.isMain(window), window.attachedSheet == nil,
+              !tabs.picking else { return false }
+        // The driver's CGEvent has screen coordinates and no window of its own.
+        let location = event.window == nil ? window.convertPoint(fromScreen: event.locationInWindow)
+                                           : event.locationInWindow
+        let height = window.contentView?.superview?.bounds.height ?? window.frame.height
+        let tab = tabs.tab(at: CGPoint(x: location.x, y: height - location.y))
+        if event.type == .otherMouseDown {
+            tabs.middlePressed = tab?.id
+            return tab != nil
+        }
+        guard let pressed else { return false }
+        if let tab, tab.id == pressed { tabs.close(tab.id) }
+        return true
     }
 
     /// The dots and the titles of the tabs: what changed on the server in the pages not on screen.

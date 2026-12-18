@@ -758,6 +758,24 @@ enum MacDevDriver {
             }
             log("tabdrag over \(state.tabs.drag.map { "\($0.drop)" } ?? "nothing")")
             send(.leftMouseUp, at: end, in: window)
+        case "tabmiddle":
+            guard let n = Int(rest), n > 0, let window, let point = tabCentre(n, state: state),
+                  let screen = NSScreen.screens.first else { return log("tabmiddle <n>") }
+            let height = window.contentView?.superview?.bounds.height ?? window.frame.height
+            let onScreen = window.convertPoint(toScreen: CGPoint(x: point.x, y: height - point.y))
+            let cursor = CGPoint(x: onScreen.x, y: screen.frame.maxY - onScreen.y)
+            let types: [CGEventType] = [.otherMouseDown, .otherMouseUp]
+            let events = types.compactMap { type in
+                CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: cursor, mouseButton: .center)
+                    .flatMap { NSEvent(cgEvent: $0) }
+            }
+            guard events.count == 2, events.allSatisfy({ $0.buttonNumber == 2 }) else {
+                return log("tabmiddle: could not make middle-button events")
+            }
+            let down = state.takesTabMouse(events[0], in: window)
+            let up = state.takesTabMouse(events[1], in: window)
+            log("tabmiddle: button 2 down \(down) up \(up)")
+            logTabs(state)
         case "docs":
             // The documents toggled with no animation (a locked screen runs none).
             var transaction = Transaction()

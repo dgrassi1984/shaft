@@ -230,7 +230,8 @@ with the transition under way; read them, with the transitions' own times, on an
 ```
 
 `tab open|behind|window <path>` follows a link as a click, ⌘-click or ⌥-click does, `tab show <n>`, `tab split`, `tab pin`,
-`tab popout` and the others in `MacDevDriver.tab` work the window's tabs, `tabs` logs them, and `tabdrag <n> <x> <y>` drags one.
+`tab popout` and the others in `MacDevDriver.tab` work the window's tabs, `tabs` logs them, and `tabdrag <n> <x> <y>`
+drags one. `tabmiddle <n>` middle-clicks the nth tab (from 1, the chat's aside).
 `docwindow <path>` opens a document of the open chat in a window of its own (the pop out); `SHAFT_DEV_DOC_EDIT=1` opens
 such a window straight into editing in place, `webjs` reaches its editor and `websnap <name>` draws a web view (a window's
 own snapshot leaves an out-of-process page blank).

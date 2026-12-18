@@ -595,7 +595,8 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   On the Mac, documents, artifacts and meetings open in **tabs** of the main window; the first tab is always the chat.
   A click on a link, a card or a comment's chip opens a tab, or goes to the one already open on it; ⌘-click opens it
   behind, ⌥-click in a window of its own. A dot marks a tab whose page or comments changed while another was on screen.
-  ⌘T finds a chat, a document, an artifact or a meeting by name; ⌘W closes the tab, ⇧⌘T reopens the last one closed,
+  ⌘T finds a chat, a document, an artifact or a meeting by name; ⌘W closes the tab, a middle
+  click the tab under it, ⇧⌘T reopens the last one closed,
   ⌘1…⌘8 choose a tab (⌘1 the chat), ⌘9 the last, ⌃Tab the next. Right-click a tab to pin it: pinned tabs are small
   and stay at the left. Drag a tab along the bar to move it, out of the window to give it a window of its own, and that
   window back onto the bar (or press **Move to Tab**) to make it a tab again. Drag a tab onto the left or right half of

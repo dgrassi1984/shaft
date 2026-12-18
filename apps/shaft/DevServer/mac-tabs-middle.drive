@@ -1,0 +1,30 @@
+# A middle click closes the tab under it, in front or behind, pinned or not, and asks first when it holds suggestions not
+# sent. Run with SHAFT_DEV_DOC_EDIT=suggest and no tabs left from another run.
+wait 4
+open tundra
+tab open ledger.md
+wait 4
+webjs const e = document.querySelector('[contenteditable=true]'); e.focus(); const r = document.createRange(); r.selectNodeContents(e.querySelector('p') || e); r.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(r); return document.execCommand('insertText', false, ' KEEPME');
+wait 1
+tab open plans/q4.md
+wait 2
+tab open nothere.md
+wait 1
+tabmiddle 3
+wait 1
+tab show 3
+tab pin
+wait 1
+tabs
+tabmiddle 1
+wait 1
+tabs
+tabmiddle 1
+wait 2
+windows
+in sheet
+button Cancel
+in main
+wait 1
+tabs
+quit

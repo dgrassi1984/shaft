@@ -26,6 +26,24 @@ struct TabStripTests {
         #expect(layout.index(at: -5, pinned: true) == 0)
     }
 
+    @Test func aClickTakesTheTabUnderIt() {
+        let layout = TabStripLayout(room: 376, pinned: 2, others: 2)
+        #expect(layout.tab(at: -0.5) == nil)
+        #expect(layout.tab(at: 0) == 0)
+        #expect(layout.tab(at: 37.5) == 0)
+        #expect(layout.tab(at: 38) == 1)
+        #expect(layout.tab(at: 75.5) == 1)
+        #expect(layout.tab(at: 76) == 2)
+        #expect(layout.tab(at: 225.5) == 2)
+        #expect(layout.tab(at: 226) == 3)
+        #expect(layout.tab(at: 375.5) == 3)
+        #expect(layout.tab(at: 376) == nil)
+        #expect(layout.tab(at: 5000) == nil)
+        #expect(TabStripLayout(room: 600, pinned: 0, others: 1).tab(at: 0) == 0)
+        #expect(TabStripLayout(room: 600, pinned: 1, others: 0).tab(at: 38) == nil)
+        #expect(TabStripLayout(room: 600, pinned: 0, others: 0).tab(at: 0) == nil)
+    }
+
     @Test func whereATabIsLetGoDecides() {
         let window = CGRect(x: 0, y: 0, width: 1100, height: 760)
         let content = CGRect(x: 260, y: 88, width: 840, height: 672)
