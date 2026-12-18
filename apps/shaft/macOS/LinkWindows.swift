@@ -1,34 +1,48 @@
 import AppKit
+import SHAFTKit
 import SwiftUI
 
-/// The pop out windows a Command-click opens: the same as the inspector's Open in New Window.
+/// Where a document or an artifact opens: a tab of the main window, a tab behind the one shown, or a window of its own
+/// (the same as a tab's Open in New Window).
 @MainActor
 enum LinkWindows {
+    /// The main window's state, which holds its tabs: set once by the app delegate.
+    static weak var main: MacState?
+
     static func open(_ target: String, instance: String, cid: String?, archived: Bool, using openWindow: OpenWindowAction) {
-        switch LinkClick.target(target) {
-        case .document(let path):
+        switch TabPageContent.target(target, instance: instance) {
+        case .document(let instance, let path):
             let ref = DocumentWindowRef(instance: instance, path: path, cid: cid, archived: archived)
             DocumentWindowOrigins.shared.note(ref)
             openWindow(id: DocumentWindowRef.windowID, value: ref)
-        case .artifact(let slug):
+        case .artifact(let instance, let slug):
             let ref = ArtifactWindowRef(instance: instance, slug: slug, readOnly: archived ? true : nil)
             openWindow(id: ArtifactWindowRef.windowID, value: ref)
+        case .meeting:
+            break
         }
     }
+
+    /// Follow a click on `target`. `fromChat`: while the chat shares the window with a page, what it links takes that
+    /// page's place, so the chat stays on screen.
+    static func follow(_ target: String, instance: String, cid: String?, archived: Bool, thread: String? = nil,
+                       click: LinkClick, fromChat: Bool = false, using openWindow: OpenWindowAction) {
+        if click == .window {
+            open(target, instance: instance, cid: cid, archived: archived, using: openWindow)
+        } else {
+            main?.openTab(.target(target, instance: instance), cid: cid, archived: archived, thread: thread,
+                          background: click == .background, fromChat: fromChat)
+        }
+    }
+
+    /// The keys held at the click: its own event (a SwiftUI button's action runs inside it), else those held now.
+    static var click: LinkClick { .of(NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags) }
 }
 
 extension ChatScreenModel {
-    func popOut(_ target: String, using openWindow: OpenWindowAction) {
-        LinkWindows.open(target, instance: instance, cid: chat.ref.cid, archived: archived, using: openWindow)
-    }
-
     func openClickedTarget(_ target: String, thread: String? = nil, using openWindow: OpenWindowAction,
                            flags: NSEvent.ModifierFlags? = nil) {
-        // The click's own event (a SwiftUI button's action runs inside it), else the keys held now.
-        if LinkClick.popsOut(flags ?? NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags) {
-            popOut(target, using: openWindow)
-        } else {
-            openDocument(target, thread: thread)
-        }
+        LinkWindows.follow(target, instance: instance, cid: chat.ref.cid, archived: archived, thread: thread,
+                           click: flags.map(LinkClick.of) ?? LinkWindows.click, fromChat: true, using: openWindow)
     }
 }

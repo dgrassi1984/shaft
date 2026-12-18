@@ -1420,6 +1420,8 @@ public struct DocEntry: Codable, Sendable, Equatable, Identifiable {
     public var tooBig: Bool
     public var openComments: Int
     public var inChat: Bool
+    /// Moves whenever one of its comment threads changes; nil from a server before it.
+    public var commentsRev: String? = nil
     /// Older servers omit this field. Keep that distinction when encoding the row again.
     private var favoriteValue: Bool?
     public var favoriteSupported: Bool { favoriteValue != nil }
@@ -1434,7 +1436,7 @@ public struct DocEntry: Codable, Sendable, Equatable, Identifiable {
     public var id: String { path }
 
     private enum CodingKeys: String, CodingKey {
-        case path, bytes, mtime, sha, tooBig, openComments, inChat, pinned
+        case path, bytes, mtime, sha, tooBig, openComments, inChat, commentsRev, pinned
         case favoriteValue = "favorite"
     }
 

@@ -1,0 +1,49 @@
+# The main window's tabs: links opened in front and behind, the keys, pin, split view, reopen, pop out, the dot's poll.
+# Runs behind other apps' windows. Needs the fixture's tundra with an artifact `plan` (notes/artifacts/plan/index.html).
+wait 5
+open tundra
+wait 3
+shot tabs-0-none
+tab open ledger.md
+wait 3
+shot tabs-1-doc
+tab behind plans/q4.md
+tab open notes/artifacts/plan/
+wait 3
+shot tabs-2-artifact
+key ctrl+tab
+tabs
+key cmd+1
+wait 1
+tabs
+shot tabs-3-home
+key cmd+3
+tab split
+wait 2
+shot tabs-4-split
+tab unsplit
+key cmd+2
+tab pin
+wait 1
+tabs
+shot tabs-5-pinned
+tab show 3
+key cmd+w
+wait 1
+tabs
+menu Reopen Closed Tab
+wait 1
+tabs
+key cmd+w
+key cmd+shift+t
+wait 1
+tabs
+tab pick
+wait 2
+shot tabs-6-picker
+key escape
+tab popout
+wait 2
+windows
+tabs
+quit

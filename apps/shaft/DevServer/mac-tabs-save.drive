@@ -1,0 +1,28 @@
+# Text typed in Edit is in the document once its tab has closed, and suggestions not sent hold the app from quitting.
+# Needs no tabs left from another run. Run with SHAFT_DEV_DOC_EDIT=1, then once more with SHAFT_DEV_DOC_EDIT=suggest: the last lines say what the quit asked.
+wait 4
+open tundra
+tab open plans/q4.md
+wait 3
+tab open ledger.md
+wait 3
+webjs const e = document.querySelector('[contenteditable=true]'); e.focus(); const r = document.createRange(); r.selectNodeContents(e.querySelector('p') || e); r.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(r); return document.execCommand('insertText', false, ' SAVED-ON-CLOSE');
+tab open plans/q4.md
+quitask
+wait 2
+tabs
+windows
+in sheet
+button Cancel
+in main
+wait 1
+tabs
+tab show 1
+closeask
+wait 2
+in sheet
+button Discard suggestions
+in main
+wait 2
+windows
+quit

@@ -1,0 +1,39 @@
+# What a tab holds is never dropped: suggestions not sent are asked about before the tab closes and before the app quits,
+# and stay when other tabs show. Run with SHAFT_DEV_DOC_EDIT=suggest. While q4.md shows, a file written into the fixture's
+# ledger.md (`notes/docs/ledger.md`) puts a dot on its tab. Then the narrowest window, where the sidebar gives way.
+wait 4
+open tundra
+tab open ledger.md
+wait 4
+webjs const e = document.querySelector('[contenteditable=true]'); e.focus(); const r = document.createRange(); r.selectNodeContents(e.querySelector('p') || e); r.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(r); return document.execCommand('insertText', false, ' KEEPME');
+wait 1
+tab open plans/q4.md
+wait 12
+tabs
+tab show 2
+wait 1
+webjs return document.body.innerText.includes('KEEPME');
+key cmd+w
+wait 1
+windows
+tabs
+in sheet
+button Cancel
+in main
+wait 1
+key cmd+w
+wait 1
+in sheet
+button Discard suggestions
+in main
+wait 1
+tabs
+resize 780 560
+tab split
+wait 2
+tabs
+shot tabs-10-narrow
+tab unsplit
+wait 1
+shot tabs-11-narrow-home
+quit

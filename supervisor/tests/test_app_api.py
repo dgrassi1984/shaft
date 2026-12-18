@@ -1621,7 +1621,14 @@ class DocsTest(AppTest):
         self.assertEqual(again["thread"], "c1")                  # the same pid again: the thread that holds it
         self.get("/app/v1/docs/wisp/comment", method="POST",
                  data={"pid": "p-1111111111111111", "thread": "c1", "text": "Or overall?", "send": ""})
+        def listed():
+            return next(d for d in self.get("/app/v1/docs/wisp")["docs"] if d["path"] == "plan.md")
+        before = listed()
         self.get("/app/v1/docs/wisp/comment/edit", method="POST", data={"pid": "p-1111111111111111", "text": "Overall?"})
+        after = listed()                                         # the open count stands still, the revision moves
+        self.assertEqual(before["open_comments"], after["open_comments"])
+        self.assertTrue(before["comments_rev"])
+        self.assertNotEqual(before["comments_rev"], after["comments_rev"])
         self.get("/app/v1/docs/wisp/comment/state", method="POST", data={"thread": "c1", "state": "resolved"})
         thread = self.get("/app/v1/docs/wisp/doc?path=plan.md")["threads"][0]
         self.assertEqual((thread["state"], thread["anchor"], thread["doc_changed"]), ("resolved", anchor, False))
