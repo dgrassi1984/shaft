@@ -12,7 +12,7 @@ Watch mailbox key (§23), which stays Apple-only.
 |---|---|
 | Instances: state, now/next, unread; tap one to talk to it | `GET /instances` (ETag, every 4 s) |
 | Waiting: approvals (Approve/Decline), questions with choices (pick, Send answer), reminders, contacts | `GET /waiting` (ETag, every 8 s), `POST /chat/<n>/answer`, `POST /approvals/<id>/<action>` |
-| Next meeting and Record a meeting here | `GET /meetings/upcoming` (every minute), `POST /meetings`, `PUT /meetings/<id>/chunk/<i>`, `GET /meetings/<id>/upload`, `POST /meetings/<id>/finish` |
+| Today's remaining meetings and Record a meeting here | `GET /meetings/upcoming?until=today` (every minute), `POST /meetings`, `PUT /meetings/<id>/chunk/<i>`, `GET /meetings/<id>/upload`, `POST /meetings/<id>/finish` |
 | Tap to talk (tap again to send): the clip is transcribed on the Mac, sent to Main as a spoken turn, and the answer is read aloud in the instance's server voice (or the phone's own) | `POST /transcribe` (+`/warm`), `POST /chat/<n>/send` (`voice=1`), `GET /chat/<n>/stream`, `GET /voices/<n>`, `POST /speech` |
 | Update offer | `https://dgrassi1984.github.io/shaft-app/android.json`, hourly |
 

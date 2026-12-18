@@ -1,5 +1,8 @@
 package app.shaft.desk
 
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.format.DateTimeParseException
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -32,7 +35,35 @@ data class Waiting(
 )
 
 /** One event of GET /app/v1/meetings/upcoming (§20.7). */
-data class Upcoming(val key: String, val title: String, val start: String, val end: String)
+data class Upcoming(val key: String, val title: String, val start: String, val end: String) {
+    val startInstant = parseInstant(start)
+    val endInstant = parseInstant(end)
+}
+
+private fun parseInstant(iso: String): Instant? = try {
+    OffsetDateTime.parse(iso).toInstant()
+} catch (_: DateTimeParseException) { null }
+
+/** `today`: the server lists the whole day (it sent `until`); an older one lists the next 30 minutes. */
+data class UpcomingListing(val events: List<Upcoming> = emptyList(), val today: Boolean = false)
+
+fun remainingMeetings(events: List<Upcoming>, now: Instant): List<Upcoming> =
+    events.filter { it.startInstant != null && it.endInstant?.isAfter(now) == true }
+
+data class MeetingRowFit(val visible: Int, val showMore: Boolean)
+
+fun fitMeetingRows(heights: List<Int>, moreHeight: Int, available: Int): MeetingRowFit {
+    if (heights.sum() <= available) return MeetingRowFit(heights.size, false)
+    if (moreHeight > available) return MeetingRowFit(0, false)
+    var left = available - moreHeight
+    var visible = 0
+    for (height in heights) {
+        if (height > left) break
+        left -= height
+        visible++
+    }
+    return MeetingRowFit(visible, true)
+}
 
 /** One event of the reply stream (§6.1). */
 data class StreamEvent(val seq: Int, val type: String, val reply: String, val text: String?, val failure: String?,
@@ -83,12 +114,14 @@ object Parse {
         }
     }
 
-    fun upcoming(body: String): List<Upcoming> {
-        val rows = JSONObject(body).optJSONArray("events") ?: JSONArray()
-        return (0 until rows.length()).map { i ->
-            val r = rows.getJSONObject(i)
+    fun upcoming(body: String): UpcomingListing {
+        val root = JSONObject(body)
+        val rows = root.optJSONArray("events") ?: JSONArray()
+        val events = (0 until rows.length()).mapNotNull { i ->
+            val r = rows.optJSONObject(i) ?: return@mapNotNull null
             Upcoming(r.optString("key"), r.optString("title"), r.optString("start"), r.optString("end"))
         }
+        return UpcomingListing(events, root.has("until"))
     }
 
     fun streamEvent(data: String): StreamEvent {

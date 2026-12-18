@@ -32,8 +32,8 @@ class DeskModel(app: Application) : AndroidViewModel(app) {
     val instances: StateFlow<List<Instance>> = _instances
     private val _waiting = MutableStateFlow<List<Waiting>>(emptyList())
     val waiting: StateFlow<List<Waiting>> = _waiting
-    private val _upcoming = MutableStateFlow<List<Upcoming>>(emptyList())
-    val upcoming: StateFlow<List<Upcoming>> = _upcoming
+    private val _upcoming = MutableStateFlow(UpcomingListing())
+    val upcoming: StateFlow<UpcomingListing> = _upcoming
     /** The last failure to reach the Mac, shown until a call succeeds again. */
     private val _offline = MutableStateFlow<String?>(null)
     val offline: StateFlow<String?> = _offline
@@ -88,7 +88,7 @@ class DeskModel(app: Application) : AndroidViewModel(app) {
             _pairing.value = null
         }
         polling?.cancel()
-        _instances.value = emptyList(); _waiting.value = emptyList(); _upcoming.value = emptyList()
+        _instances.value = emptyList(); _waiting.value = emptyList(); _upcoming.value = UpcomingListing()
         etagInstances = null; etagWaiting = null
     }
 
@@ -120,7 +120,8 @@ class DeskModel(app: Application) : AndroidViewModel(app) {
                 val (w, wtag) = api.conditional("/waiting", etagWaiting)
                 if (w != null && current()) { _waiting.value = Parse.waiting(w); etagWaiting = wtag }
             }
-            if (upcoming) Parse.upcoming(api.get("/meetings/upcoming")).let { if (current()) _upcoming.value = it }
+            if (upcoming) Parse.upcoming(api.get("/meetings/upcoming?until=today"))
+                .let { if (current()) _upcoming.value = it }
             if (!current()) return
             _offline.value = null
             val names = _instances.value.map { it.name }
