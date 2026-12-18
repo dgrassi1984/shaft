@@ -177,10 +177,11 @@ class RecoveryTest(unittest.TestCase):
             self.assertIn("journal write-up requested", web_chat.end(chat["id"]))
         ended = web_chat.load(chat["id"])
         rendered = str(web_views.chat_feed("wisp", ended, []))
-        self.assertIn("journal write-up requested", rendered)
+        self.assertIn("Archived ", rendered)
+        self.assertIn("Reopen it to go on here.", rendered)
         self.assertNotIn("written up in its journal", rendered)
         self.assertIn("original", rendered)
-        with self.assertRaisesRegex(web_chat.Refused, "it is in Earlier chats"):
+        with self.assertRaisesRegex(web_chat.Refused, "has ended: reopen it"):
             web_chat.clear("wisp", chat["id"])
         open_chat = self.chat()
         open_chat.update(state="idle", reply=None)
@@ -203,20 +204,21 @@ class RecoveryTest(unittest.TestCase):
         self.assertIn("Nothing is deleted: the earlier messages stay under Show earlier messages.", header)
         self.assertIn("Only the reply stops. The conversation stays open.", str(web_views.chat_feed("wisp", chat, [])))
         chat["state"] = "idle"
-        # End is Close thread in the header's ⋯ now (2026-11-11), with its confirm saying what is kept
+        # End is Archive thread in the header's ⋯, with its confirm saying what is kept
         header = str(web_views.chat_header("wisp", {}, chat, []))
-        self.assertIn("Its messages stay in Earlier chats.", header)
-        self.assertIn("Your next message starts a new conversation.", header)
+        self.assertIn("Archive thread", header)
+        self.assertIn("It leaves the sidebar and stays in Archived threads, where you can read it or reopen it.", header)
+        self.assertIn("Nothing is deleted. wisp writes up what matters in its journal.", header)
         self.assertNotIn("chat-end", str(web_views.chat_feed("wisp", chat, [])))
 
     def test_closing_an_empty_thread_asks_nothing(self):
-        """Bug 2026-11-25: Close thread on a thread with nothing in it asked first and promised a journal write-up."""
+        """Bug 2026-11-25: Archiving a thread with nothing in it asked first and promised a journal write-up."""
         empty = web_chat.new_thread("wisp", "operator")
         header = str(web_views.chat_header("wisp", {}, empty, []))
         self.assertRegex(header, r'<form class="act" data-post="/action/chat-end" data-after="thread-ended"')
         self.assertIn('name="if_empty" value="1"', header)     # the server refuses it if something came in since
-        self.assertNotIn("A journal write-up is requested.", header)
-        self.assertIn("A journal write-up is requested.", str(web_views.chat_header("wisp", {}, self.chat(), [])))
+        self.assertNotIn("writes up what matters in its journal", header)
+        self.assertIn("writes up what matters in its journal", str(web_views.chat_header("wisp", {}, self.chat(), [])))
 
 
 class ApiFailureTest(unittest.TestCase):

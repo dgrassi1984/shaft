@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import http.client
+import itertools
 import json
 import os
 import re
@@ -275,9 +276,9 @@ def _moved_by(name: str) -> tuple[dict[str, str], dict[str, str]]:
 
 def updated(name: str, chat: dict) -> str:
     """When `chat` last moved: its newest turn (the operator's or the instance's), message routed to it or sent in one
-    of its talks, clear or its creation — what orders the unpinned threads."""
+    of its talks, clear, reopening or its creation — what orders the unpinned threads."""
     by_thread, by_talk = _moved_by(name)
-    return max([chat.get("created", ""), by_thread.get(chat["id"], "")]
+    return max([chat.get("created", ""), chat.get("reopened") or "", by_thread.get(chat["id"], "")]
                + [c.get("at") or "" for c in chat.get("clears") or []]
                + [t.get("ts", "") for t in chat.get("turns") or []]
                + [by_talk.get(t, "") for t in chat.get("talks") or [] if t is not None])
@@ -357,8 +358,8 @@ def thread_of(name: str, cid: str, *, writing: bool = True) -> dict:
     chat = load(cid)
     if not chat or chat.get("instance") != name:
         raise Refused(f"not a chat of {name}")
-    if writing and chat.get("state") == "ended":
-        raise Refused("that thread has ended: start a new one")
+    if writing and chat.get("state") == "ended":     # its first words are matched by the Mac app (CoworkAPI.swift)
+        raise Refused("that thread has ended: reopen it from Archived threads to go on")
     return chat
 
 
@@ -498,7 +499,8 @@ def sent_during(name: str, chat: dict | None, archived: bool = False) -> list[di
     if is_from(chat):
         return from_rows(name)
     if chat:
-        start, end = chat["created"], (chat.get("ended") or "9999") if archived else "9999"
+        # reopened: what came while it was archived was never its own
+        start, end = chat["created"], chat.get("first_ended") or ((chat.get("ended") if archived else None) or "9999")
     else:
         last = next(iter(chats(name)), None)
         start, end = (last.get("cleared") or last.get("ended") or last["created"]) if last else "", "9999"
@@ -556,7 +558,7 @@ def from_feed(name: str, whole: bool = False) -> dict:
 
 def excerpt(chat: dict) -> tuple[str, int]:
     """(the first line of the operator's first message, at most 80 characters; how many messages they sent in it): how
-    Earlier chats lists a chat."""
+    Archived threads lists a chat."""
     users = [t for t in chat.get("turns") or [] if t["role"] == "user" and not t.get("hidden")]   # never the opening
     text = users[0].get("shown", users[0].get("content", "")) if users else ""
     first = (text or "").splitlines()
@@ -740,7 +742,7 @@ def message_item(name: str, m: dict, ratings: dict, pending: set[str] = frozense
 
 def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: set[str],
                 reacted: dict | None = None) -> list[dict]:
-    from . import feedback, reactions
+    from . import chatmodel, feedback, reactions
     reacted = reactions.by_target(name) if reacted is None else reacted
 
     def held(k: int) -> list[dict]:
@@ -775,6 +777,7 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
         items.append({"key": f"a{k}", "type": "assistant", "k": k, "ts": t["ts"], "content": t.get("content") or "",
                       **({"watch_mids": t["watch_mids"]} if "watch_mids" in t else {}),
                       "activity": list(t.get("activity") or []), "incomplete": bool(t.get("content") and t.get("note")),
+                      **({"model": chatmodel.shown(t["model"])} if t.get("model") else {}),
                       **({"timing": _timing_item(t["timing"])} if isinstance(t.get("timing"), dict) else {}),
                       **({"delivery": t["delivery"]} if t.get("delivery") else {}),   # Co-work: done, voice or note
                       "failure": failure(name, t, archived or _turn_cleared(chat, k), k, turns[k - 1] if k else None),
@@ -846,7 +849,7 @@ def build(name: str, chat: dict | None, sent: list[dict], archived: bool = False
     into a URL): its turns, its talk messages (`sent`: sent_during), the reply running now, what is queued, the
     thumbs down waiting for the next message. `archived`: a past chat's page, where nothing acts on the current chat.
     The last CHAT_WINDOW turns unless `whole`; `version` and `live` are computed over every turn, before the window."""
-    from . import feedback, reactions
+    from . import chatmodel, feedback, reactions
     ratings = feedback.shared_by_target(name)
     reacted = reactions.by_target(name)
     current = {r["id"]: r for r in ratings.values() if not r["sent"]}
@@ -859,16 +862,21 @@ def build(name: str, chat: dict | None, sent: list[dict], archived: bool = False
     pinned = _pinned(chat)
     if chat:
         if chat["state"] == "ended":         # in time order: what it sent you after the chat ended shows below the line
-            items.append({"key": "ended", "type": "ended", "ts": chat.get("ended", "")})
+            items.append({"key": "ended", "type": "ended", "ts": chat.get("ended", ""),
+                          **({"why": chat["ended_why"]} if chat.get("ended_why") else {})})
         turns = _turn_items(name, chat, archived, ratings, ids, reacted)
         items = in_time(turns, items, lambda i: i["ts"])
     model = {"instance": name, "partial": False, "version": "", "live": "", "reply": reply,
              "chat": {"id": chat["id"], "title": title(chat), "state": chat["state"], "created": chat.get("created", ""),
                       "ended": chat.get("ended") or None,
-                      "cleared": (chat.get("clears") or [{}])[-1].get("at"), "forked": _forked(chat)} if chat else None,
+                      "cleared": (chat.get("clears") or [{}])[-1].get("at"), "forked": _forked(chat),
+                      **({"model": chatmodel.shown(chat["model"])} if chat.get("model") else {}),
+                      **({"model_once": chatmodel.shown(chat["model_once"])} if chat.get("model_once") else {})}
+             if chat else None,
              "archived": archived, "earlier": 0, "items": items, "cards": pinned,
              "queued": [{"key": f"queue-{t['mid']}", "mid": t["mid"], "text": t.get("shown", ""),
                          "edited": t.get("edited") or None,
+                         **({"model": chatmodel.shown(t["model"])} if t.get("model") else {}),
                          **({"looking": t["looking"]} if t.get("looking") else {}),
                          "attachments": [{"name": a["name"], "bytes": a.get("bytes", 0)} for a in t.get("attachments", [])]}
                         for t in (chat or {}).get("queued", [])],
@@ -878,6 +886,7 @@ def build(name: str, chat: dict | None, sent: list[dict], archived: bool = False
              "can_stop": reply is not None and not archived,
              "can_end": bool(chat and not archived and not is_from(chat) and chat["state"] not in ("replying", "ended")
                              and chat["turns"]),
+             "can_reopen": bool(chat and chat["state"] == "ended" and not is_from(chat)),
              "can_clear": bool(chat and not archived and chat["state"] not in ("replying", "ended")
                                and (_clearable(items, chat) or any(c["state"] == "active" for c in pinned)))}
     model["version"] = _rev({**model, "reply": reply and {k: v for k, v in reply.items()
@@ -1230,16 +1239,23 @@ def _save_after_queue(chat: dict, queued: bool) -> None:
         raise
 
 
-def _flush_queue(chat: dict) -> bool:
+def _flush_queue(chat: dict, beside: list[dict] | None = None) -> bool:
     """#70: the queued messages become one user turn (in order, attachments combined), with the document edits and
-    comment notices that were waiting, taken now; the caller starts the reply. True when there was something."""
-    from . import doc_comments, deck_history
-    queued = chat.get("queued") or []
+    comment notices that were waiting, taken now; the caller starts the reply. True when there was something. One reply
+    runs on one model: only the first messages that share theirs go, the others wait for that reply to end. `beside`:
+    messages the same reply answers too; a queue on another model waits for it whole."""
+    from . import chatmodel, doc_comments, deck_history
+    waiting = chat.get("queued") or []
+    if not waiting:
+        return False
+    on = chatmodel.key((beside or waiting)[0].get("model"))
+    queued = list(itertools.takewhile(lambda t: chatmodel.key(t.get("model")) == on, waiting))
     if not queued:
         return False
     turn = {"role": "user", "content": "\n\n".join(t["content"] for t in queued),
             "shown": "\n\n".join(t.get("shown", "") for t in queued), "ts": _now(),
-            "attachments": [a for t in queued for a in t.get("attachments", [])]}
+            "attachments": [a for t in queued for a in t.get("attachments", [])],
+            **({"model": queued[0]["model"]} if queued[0].get("model") else {})}
     if looking := [t["looking"] for t in queued if "looking" in t]:
         turn["looking"] = looking[0] if len(looking) == 1 else looking
     if mids := _watch_mids(queued):
@@ -1266,8 +1282,42 @@ def _flush_queue(chat: dict) -> bool:
         turn["content"] += "\n\n" + "\n\n".join(notices)
     _deck_notices(turn, deck_notices, taken)
     chat["turns"].append(turn)
-    chat["queued"] = []
+    chat["queued"] = waiting[len(queued):]
     return True
+
+
+def _on_model(turns: list[dict]) -> dict:
+    """The reply's `model`: what the messages it answers were sent with ({} for the instance's own)."""
+    sel = next((t["model"] for t in reversed(turns) if t.get("model")), None)
+    return {"model": sel} if sel else {}
+
+
+def set_model(name: str, login: str, cid: str, model: str, effort: str | None = None, once: bool = False) -> str:
+    """The operator's pick in the chat: for its next message (`once`) or for the conversation from its next message on.
+    An empty `model` takes the pick back. The reply running now keeps the model it started with."""
+    from . import chatmodel
+    with _inst_lock(name):
+        try:
+            sel = chatmodel.pick(name, model, effort) if model else None
+        except chatmodel.Refused as e:
+            raise Refused(str(e)) from None
+        chat = target(name, cid, login)
+        if chat.get("state") == "ended":
+            raise Refused("that thread has ended: reopen it from Archived threads first")
+        with _lock(chat["id"]):
+            chat = load(chat["id"])
+            chat.pop("model_once", None)            # the last pick stands alone
+            chat["model_rev"] = chat.get("model_rev", 0) + 1   # a Retry of an earlier one-message pick gives way to it
+            if once and sel:
+                chat["model_once"] = {**sel, "once": True, "rev": chat["model_rev"]}
+            elif not once:
+                chat.pop("model", None)
+                if sel:
+                    chat["model"] = sel
+            save(chat)
+    what = (chatmodel.display_name(model) + (f" ({effort})" if effort else "")) if sel else f"{name}'s own model"
+    log(f"web: {login or 'operator'} set {what} for {'the next message' if once else 'the conversation'} in {chat['id']}")
+    return f"{what} answers " + ("your next message" if once and sel else "this conversation")
 
 
 def reap() -> None:
@@ -1283,6 +1333,7 @@ def reap() -> None:
             # The request may have reached the API and run tools, so this is not a safe retry: Retry asks first.
             request, _, asked = _retry_request(c["turns"], r, len(c["turns"]))
             c["turns"].append({"role": "assistant", "content": r.get("answer") or "", "ts": _now(),
+                               **({"model": r["model"]} if r.get("model") else {}),
                                "activity": r.get("activity", []),
                                "note": "interrupted: the web service restarted while it replied",
                                "note_kind": "service", "note_retry": False,
@@ -1292,6 +1343,7 @@ def reap() -> None:
             if _flush_queue(c):                     # #70: what was queued for after that reply goes now
                 c["state"], c["reply"] = "replying", {"started": _now(), "activity": [], "answer": "",
                                                       "interjections": 0, **_before(c["instance"]),
+                                                      **_on_model(c["turns"][-1:]),
                                                       "asked": [len(c["turns"]) - 1], "turn_start": len(c["turns"])}
                 _save_after_queue(c, True)
                 _start(c["id"])
@@ -1427,12 +1479,17 @@ def _api_messages(chat: dict) -> list[dict]:
     return prefix + items
 
 
+def _model_body(sel: dict | None) -> dict:
+    return {"shaft_model": {"model": sel["model"], "effort": sel.get("effort")}} if sel else {}
+
+
 def warm_voice(chat: dict) -> None:
     """Prepare the voice process with the system part of the next reply's request."""
     name = chat["instance"]
     try:
         messages = [m for m in _api_messages(chat) if m["role"] == "system"]
         status, body = _post(chat, "warm", {"model": name, "messages": messages,   # it answers once ready
+                                            **_model_body(chat.get("model_once") or chat.get("model")),
                                             **({"cowork": True} if chat.get("cowork") else {})}, timeout=120)
         if status != 200:
             log(f"{name}: voice session not warmed (API {status}: {body.get('error', {}).get('message', '')})")
@@ -1542,6 +1599,19 @@ def thread_mark(chat: dict, history: list[dict] | None = None) -> tuple[int, str
     return len(said), max(said, default="")
 
 
+def _failed_pick(chat: dict | None, text: str) -> dict | None:
+    """The one-message pick of the last reply, when it failed and `text` sends its message again (Retry, in one tap or
+    after its confirm): the message goes to that model again, unless the operator has picked since (model_rev)."""
+    failed = (chat.get("turns") or [{}])[-1] if chat else {}
+    sel = failed.get("model") or {}
+    if (chat or {}).get("state") == "replying" or not failed.get("note") or not sel.get("once") \
+            or sel.get("rev") != chat.get("model_rev"):
+        return None
+    asked = [chat["turns"][i] for i in failed.get("asked") or [len(chat["turns"]) - 2]]
+    sent = failed.get("retry_text") or "\n\n".join(t.get("shown", "").strip() for t in asked)
+    return {k: v for k, v in sel.items() if k != "fallback"} if text.strip() and sent.strip() == text.strip() else None
+
+
 def mark_retried(chat: dict, k: int, text: str, undo: bool = False) -> bool:
     """Retry in place (iPad review P9): the failed reply `k` and the question it answered are kept, marked retried —
     the feed folds them into one line, the API no longer sees them. Only a failure that offered Retry (note_retry: no
@@ -1609,6 +1679,7 @@ class Relay:
         self.ended: float | None = None                # time.monotonic() when `end` went in
         self.answered_operator = False                 # it ended well, answering something the operator wrote (_finish)
         self.watch_mids: list[str] = []             # turns that started this reply
+        self.fallback = ""                             # the model that answered when the picked plan failed
         self.upto: int | None = None                   # how many turns its request was built from (_run)
 
     def emit(self, kind: str, **fields) -> None:
@@ -1687,7 +1758,8 @@ def _run(relay: Relay) -> None:
         relay.watch_mids = _watch_mids(chat["turns"][k] for k in chat["reply"].get("asked", []))
     try:
         relay.conn = conn = _api_conn(3600)
-        body = {"model": chat["instance"], "messages": _api_messages(chat), "stream": True}
+        body = {"model": chat["instance"], "messages": _api_messages(chat), "stream": True,
+                **_model_body(chat["reply"].get("model"))}
         if spoken(chat):                            # the API tells the instance it is heard aloud
             body["voice"] = True
             if chat.get("cowork"):                  # ... in Co-work: it answers with a delivery tag
@@ -1727,6 +1799,8 @@ def _run(relay: Relay) -> None:
                     tools = failure.get("tools_ran")
                 if "interjections_heard" in ev:
                     heard = int(ev["interjections_heard"])
+                if ev.get("model_fallback"):
+                    relay.fallback = str(ev["model_fallback"])
                 if isinstance(ev.get("timing"), dict):
                     timing = ev["timing"]
                 se = ev.get("shaft_event")
@@ -1958,6 +2032,8 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
         chat["turns"].append({"role": "assistant", "content": answer.strip(), "ts": _now(), **({"delivery": how} if how else {}),
                               **({"reaction_only": True} if quiet else {}),
                               "activity": activity[-200:], "note": note, **cause,
+                              **({"model": {**reply["model"], **({"fallback": relay.fallback} if relay.fallback and answer.strip() else {})}}
+                                 if reply.get("model") else {}),
                               **({"timing": spent} if spent else {}),
                               **({"docs": made} if made else {}), **({"artifacts": built} if built else {}),
                               **({"attachments": seen} if seen else {})})
@@ -1993,7 +2069,7 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
                 t.pop("deck_notice_block", None)
         for t in late:
             t["after"] = assistant_index          # read after this answer, by the reply that answers it (_dialogue)
-        queued = _flush_queue(chat)
+        queued = _flush_queue(chat, beside=late)
         if unheard or queued:                     # sent too late for this reply: answered by one of their own
             asked = ([i for i, t in enumerate(chat["turns"]) if any(t is x for x in late)]
                      + ([len(chat["turns"]) - 1] if queued else []))
@@ -2001,6 +2077,7 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
                                                         "interjections": 0, "followup": unheard,
                                                         **_before(chat["instance"]),
                                                         **_reply_comments(late), "asked": asked,
+                                                        **_on_model([chat["turns"][i] for i in asked]),
                                                         "turn_start": len(chat["turns"])}
         _save_after_queue(chat, queued)
     # after the save: a client that reads the feed on `end` sees it. A reaction-only reply has no answer to show.
@@ -2353,6 +2430,7 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
         if messages.sent_mid(name, mid):          # the same message, sent for its next cycle before its answer was lost
             return c or {}, f"already sent to {name} for its next cycle"
         reopened = folded = False
+        again = _failed_pick(c, text)
         if retry_of.isdigit() and c and c.get("state") != "replying" and not files:
             with _lock(c["id"]):
                 c = load(c["id"])
@@ -2370,7 +2448,7 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
             return c, f"sent to {name}"
         try:
             chat, said = _send(name, login, text, files, comment_block=comment_block, comments=comments, mid=mid,
-                               voice=voice, cid=cid, looking=looking)
+                               voice=voice, cid=cid, looking=looking, **({"again": again} if again else {}))
         except BaseException:
             if folded:                            # the message was not sent: what Retry folded stays in the thread
                 with _lock(c["id"]):
@@ -2618,8 +2696,9 @@ def unqueue(name: str, mid: str, cid: str = "") -> str:
 
 def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
           comment_block: str = "", comments: list[dict] | None = None, mid: str = "", queued: bool = False,
-          voice: bool = False, cid: str = "", looking=None) -> tuple[dict, str]:
-    from . import deck, deck_history, messages, doc_comments
+          voice: bool = False, cid: str = "", looking=None, again: dict | None = None) -> tuple[dict, str]:
+    """`again`: the one-message pick of the message a Retry sends again, unless the chat has a pick now."""
+    from . import chatmodel, deck, deck_history, messages, doc_comments
     text = text.strip()
     chat = target(name, cid, login)
     if not text and not files and not comment_block and not (chat or {}).get("pending_edits"):
@@ -2652,15 +2731,30 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
     # their own (_finish). It waits for the stop and is answered by the next reply, as a queued one is. A document
     # comment's send is not: its caller finds its turn by mid at once, and a queued turn keeps no comment link.
     stopping = bool((relay := _relays.get(cid)) and relay.stopped) and not comment_block and not comments
-    if queued or stopping:                           # #70: kept raw; edits and notices go with it when it is sent
+    # A reply keeps the model it started with: a message sent for another waits for a reply of its own. A document
+    # comment or a saved document (no words, no files) is never "the next message" of a one-message pick, and joins the
+    # reply running, whatever its model.
+    comment = bool(comment_block or comments) or not (text or files)
+    with _lock(cid):
+        chat = load(cid)
+        picked = (None if comment else chat.get("model_once") or again) or chat.get("model")
+        other = (not comment and chat["state"] == "replying"
+                 and chatmodel.key(picked) != chatmodel.key(chat["reply"].get("model")))
+    if queued or stopping or other:                  # #70: kept raw; edits and notices go with it when it is sent
         with _lock(cid):
             chat = load(cid)
             if chat["state"] == "replying":
+                if picked:
+                    turn["model"] = picked
+                if not comment:
+                    chat.pop("model_once", None)
                 if mid:
                     chat["mids"] = ((chat.get("mids") or []) + [mid])[-MIDS_KEPT:]
                 chat.setdefault("queued", []).append(turn)
                 save(chat)
                 return chat, (f"{name} answers this once its reply stops" if stopping and not queued
+                              else f"queued — {chatmodel.shown(picked)['name'] if picked else 'its own model'} answers "
+                                   "it when this reply ends" if other
                               else "queued — sent when this reply ends")
     notices = doc_comments.take_notices(name)
     taken = {}
@@ -2687,6 +2781,7 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
             if not any(t["role"] == "user" for t in chat["turns"]):
                 turn["content"] += "\n\n" + DOCS_NOTE
             if chat["state"] == "replying":
+                turn.update(_on_model([chat["reply"]]))      # the running reply's: it answers this too
                 status, body = _post(chat, "interject", {"model": name, "messages": _api_messages(chat) + [
                     {"role": "user", "content": turn["content"]}], **({"voice": True} if voice else {})})
                 if status not in (202, 409):
@@ -2697,12 +2792,18 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
                     # the API's heard count never covers it — _finish keeps it apart from the accepted ones (#16)
                     turn["refused"] = True
                 chat["turns"].append(turn)
+                if not comment:
+                    chat.pop("model_once", None)             # the same model as the reply's, or it had waited for its own
                 # Counted as sent either way: one the API took but the reply did not hear in time, or one it refused, is
                 # answered by a reply of its own when this one ends.
                 chat["reply"]["interjections"] = chat["reply"].get("interjections", 0) + 1
                 save(chat)
                 return chat, (f"{name} reads it at its next step" if status == 202 else
                               f"{name} was just finishing: it answers this next")
+            if picked:
+                turn["model"] = picked
+            if not comment:
+                chat.pop("model_once", None)
             _take_feedback(chat, turn)
             chat["turns"].append(turn)
             last_answer = max((i for i, t in enumerate(chat["turns"]) if t["role"] == "assistant"), default=-1)
@@ -2713,6 +2814,7 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
                                                         **_before(name),
                                                         **_reply_comments([chat["turns"][k] for k in asked]),
                                                         "asked": asked,     # what Retry sends again if it fails (#16)
+                                                        **({"model": picked} if picked else {}),
                                                         "turn_start": len(chat["turns"])}
             save(chat)
         _start(cid)
@@ -2774,6 +2876,7 @@ def _ask_opening(chat: dict, content: str) -> None:
     chat["turns"].append({"role": "user", "content": content, "shown": "", "hidden": True, "ts": _now()})
     chat["state"], chat["reply"] = "replying", {"started": _now(), "activity": [], "answer": "", "interjections": 0,
                                                 **_before(chat["instance"]), **_reply_comments([]),
+                                                **({"model": chat["model"]} if chat.get("model") else {}),
                                                 "turn_start": len(chat["turns"])}
 
 
@@ -2821,16 +2924,43 @@ def stop_reply(cid: str) -> tuple[str, str]:
     return "stopping the reply", relay.id
 
 
-def end(cid: str, if_empty: bool = False) -> str:
-    """`if_empty`: close it only while it is still empty (NotEmpty otherwise): a client that skipped its confirmation
-    because the thread looked empty never ends a conversation that began since it looked."""
+def end(cid: str, if_empty: bool = False, why: str = "") -> str:
+    """Archive the thread: it leaves the open ones, its write-up is requested, and it stays readable (reopen).
+    `if_empty`: only while it is still empty (NotEmpty otherwise): a client that skipped its confirmation because the
+    thread looked empty never ends a conversation that began since it looked. `why`: what archived it when the
+    operator did not ("meeting", "reminder"), said on its page."""
     chat = load(cid)
     if not chat:
         raise Refused("this chat is already over")
     if is_from(chat):            # From is not a topic that closes: its talks are written up when idle, as any
         raise Refused("From never ends")
     with _inst_lock(chat["instance"]):
-        return _end(cid, if_empty)
+        return _end(cid, if_empty, why)
+
+
+def reopen(name: str, cid: str) -> str:
+    """Take an archived thread back among the open ones, to go on with it: every message is still its own, so its next
+    reply reads the whole conversation, as after any quiet spell. What archived it by itself does not again: those
+    remember the threads they closed (event_threads, reminder_threads)."""
+    with _cowork_lock, _inst_lock(name):
+        chat = load(cid)
+        if not chat or chat.get("instance") != name:
+            raise Refused("no such thread")
+        for field, what in (("cowork", "that day's Co-work"), ("artifact", "that artifact")):
+            if chat.get(field) and (now := next((c for c in _all_chats(name) if c.get(field) == chat[field]
+                                                 and c["id"] != cid and c.get("state") != "ended"), None)):
+                raise Refused(f"{what} goes on in «{title(now)}»: archive that thread first")
+        with _lock(cid):
+            chat = load(cid)
+            if chat.get("state") != "ended":
+                return "already open"
+            chat["state"], chat["reopened"] = "idle", _now()
+            chat.setdefault("first_ended", chat.get("ended"))      # what bounds its legacy rows (sent_during)
+            chat.pop("ended", None)
+            chat.pop("ended_why", None)
+            save(chat)
+    log(f"web: chat {cid} with {name} reopened by the operator")
+    return "reopened: go on where you left off"
 
 
 def _end_at_api(chat: dict) -> tuple[int, dict]:
@@ -2840,7 +2970,7 @@ def _end_at_api(chat: dict) -> tuple[int, dict]:
     return _post(chat, "end", {"model": chat["instance"]})
 
 
-def _end(cid: str, if_empty: bool = False) -> str:
+def _end(cid: str, if_empty: bool = False, why: str = "") -> str:
     chat = load(cid)                                # again, under the lock: a message may have come meanwhile
     if not chat or chat.get("state") == "ended":
         raise Refused("this chat is already over")
@@ -2861,9 +2991,11 @@ def _end(cid: str, if_empty: bool = False) -> str:
             raise Refused("a reply began meanwhile: it is written up when that reply ends and the chat is quiet")
         _deliver_pending_feedback(chat)
         chat["state"], chat["ended"] = "ended", _now()
+        if why:
+            chat["ended_why"] = why
         save(chat)
-    log(f"web: chat {cid} with {chat['instance']} ended by the operator")
-    return "ended: journal write-up requested" if status == 202 else "ended"
+    log(f"web: chat {cid} with {chat['instance']} archived by " + (f"its {why}" if why else "the operator"))
+    return "archived: journal write-up requested" if status == 202 else "archived"
 
 
 def clear(name: str, cid: str) -> str:
@@ -2876,7 +3008,7 @@ def clear(name: str, cid: str) -> str:
     with _inst_lock(name):
         chat = thread_of(name, cid, writing=False)
         if chat.get("state") == "ended":
-            raise Refused("that thread has ended: it is in Earlier chats")
+            raise Refused("that thread has ended: reopen it from Archived threads first")
         if replying(chat["id"]) or chat.get("state") == "replying":
             raise Refused("it is still replying: stop the reply first")
         model = build(name, chat, sent_during(name, chat), whole=True)

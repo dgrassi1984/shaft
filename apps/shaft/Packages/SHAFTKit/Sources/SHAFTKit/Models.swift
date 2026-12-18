@@ -448,9 +448,10 @@ public struct FeedContent: Codable, Sendable, Equatable {
     public var canStop: Bool
     public var canEnd: Bool
     public var canClear: Bool
+    public var canReopen: Bool?
 
     private enum CodingKeys: String, CodingKey {
-        case chat, archived, earlier, items, cards, queued, pendingFeedback, pendingEdits, mids, last, canStop, canEnd, canClear
+        case chat, archived, earlier, items, cards, queued, pendingFeedback, pendingEdits, mids, last, canStop, canEnd, canClear, canReopen
     }
 
     public init(from decoder: any Decoder) throws {
@@ -469,6 +470,7 @@ public struct FeedContent: Codable, Sendable, Equatable {
         canStop = try container.decode(Bool.self, forKey: .canStop)
         canEnd = try container.decode(Bool.self, forKey: .canEnd)
         canClear = try container.decode(Bool.self, forKey: .canClear)
+        canReopen = try container.decodeIfPresent(Bool.self, forKey: .canReopen)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -486,6 +488,7 @@ public struct FeedContent: Codable, Sendable, Equatable {
         try container.encode(canStop, forKey: .canStop)
         try container.encode(canEnd, forKey: .canEnd)
         try container.encode(canClear, forKey: .canClear)
+        try container.encodeIfPresent(canReopen, forKey: .canReopen)
     }
 }
 
@@ -504,6 +507,33 @@ public struct PinnedCard: Codable, Sendable, Equatable, Identifiable {
     public var closedAt: Date?
 }
 
+public struct ChatModelPick: Codable, Sendable, Equatable {
+    public var model: String
+    public var name: String
+    public var effort: String?
+    public var once: Bool?
+    public var fallback: String?
+}
+
+public struct ChatModelMenu: Codable, Sendable, Equatable {
+    public struct Backend: Codable, Sendable, Equatable, Identifiable {
+        public var id: String
+        public var label: String
+    }
+
+    public struct Choice: Codable, Sendable, Equatable, Identifiable {
+        public var model: String
+        public var name: String
+        public var backend: String
+        public var efforts: [String]
+        public var id: String { model }
+    }
+
+    public var own: ChatModelPick
+    public var backends: [Backend]
+    public var choices: [Choice]
+}
+
 public struct ChatInfo: Codable, Sendable, Equatable {
     public var id: String
     /// Its title (§4.2): explicit, else the first line of the operator's first message, else "New thread". Nil from a
@@ -515,6 +545,8 @@ public struct ChatInfo: Codable, Sendable, Equatable {
     public var ended: Date?
     public var cleared: Date?
     public var forked: ForkedFrom? = nil
+    public var model: ChatModelPick? = nil
+    public var modelOnce: ChatModelPick? = nil
 }
 
 /// The source link and message snapshot of a forked thread (§4.2).
@@ -544,6 +576,7 @@ public struct QueuedMessage: Codable, Sendable, Equatable, Identifiable {
     public var text: String
     public var attachments: [QueuedAttachment]
     public var edited: Date? = nil
+    public var model: ChatModelPick? = nil
 
     public var id: String { key }
 }
@@ -757,6 +790,7 @@ public struct AssistantItem: Codable, Sendable, Equatable {
     public var content: String
     /// How Co-work delivered the reply: "done", "voice" or "note".
     public var delivery: String?
+    public var model: ChatModelPick?
     public var activity: [String]
     public var incomplete: Bool
     var watchMids: [String]?
@@ -776,7 +810,7 @@ public struct AssistantItem: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case key, k, ts, content, activity, incomplete, failure, docs, artifacts, attachments, answered, opened, rating,
-             last, watchMids, timing, delivery, reactions
+             last, watchMids, timing, delivery, reactions, model
     }
 
     public init(from decoder: any Decoder) throws {
@@ -786,6 +820,7 @@ public struct AssistantItem: Codable, Sendable, Equatable {
         ts = try c.decode(Date.self, forKey: .ts)
         content = try c.decode(String.self, forKey: .content)
         delivery = try c.decodeIfPresent(String.self, forKey: .delivery)
+        model = try c.decodeIfPresent(ChatModelPick.self, forKey: .model)
         activity = try c.decode([String].self, forKey: .activity)
         incomplete = try c.decode(Bool.self, forKey: .incomplete)
         watchMids = try c.decodeIfPresent([String].self, forKey: .watchMids)
@@ -905,6 +940,7 @@ public struct LaterItem: Codable, Sendable, Equatable {
 public struct EndedItem: Codable, Sendable, Equatable {
     public var key: String
     public var ts: Date
+    public var why: String? = nil
 }
 
 /// The conversation started fresh here (key `cleared-<i>`).
@@ -1014,6 +1050,7 @@ public struct ChatSummary: Codable, Sendable, Equatable, Identifiable {
     public var title: String? = nil
     public var kindName: String? = nil
     public var updated: Date? = nil
+    public var why: String? = nil
 
     public init(id: String, created: Date, ended: Date, excerpt: String, messages: Int, title: String? = nil,
                 kindName: String? = nil, updated: Date? = nil) {
@@ -1033,7 +1070,7 @@ public struct ChatSummary: Codable, Sendable, Equatable, Identifiable {
     public var shownTitle: String { (title?.isEmpty == false ? title : nil) ?? excerpt }
 
     private enum CodingKeys: String, CodingKey {
-        case id, created, ended, excerpt, messages, title, updated
+        case id, created, ended, excerpt, messages, title, updated, why
         case kindName = "kind"
     }
 }

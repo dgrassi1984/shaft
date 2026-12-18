@@ -2700,7 +2700,7 @@
         add("Move down", () => railStep(row, 1), at === last || railMoving);
       }
       if (row.parentElement.dataset.hand === "1") add("Sort by last update", () => railAction(row, "sort"));
-      add("Close thread", () => railAction(row, "end"));
+      add("Archive thread", () => railAction(row, "end"));
     } else {
       const at = railItems(row).indexOf(row), last = railItems(row).length - 1;
       add("Move to top", () => railStep(row, -at), at === 0 || railMoving);

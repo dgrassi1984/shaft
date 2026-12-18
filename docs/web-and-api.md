@@ -84,14 +84,14 @@ threads the same way: the pinned ones first, the last pinned on top, then the ot
 (`web_chat.updated`: the newest turn either side, message routed to the thread, clear or creation), newest first,
 until the operator moves one of those by hand: then in the order he left them, new threads on top, until Sort by last
 update (app-api.md §3.2). Threads of upcoming calendar events sit between the pinned ones and the rest and are not
-moved by hand. New instances go last. Closed threads and removed instances are ignored and pruned
+moved by hand. New instances go last. Archived threads and removed instances are ignored and pruned
 on the next write.
 
 `POST /chat/<n>/pin` accepts form fields `cid` and `pinned` (`0` unpins); `POST /chat/<n>/move` accepts `id` and
 `after` (409 for a pinned or event thread, 404 for an unknown one), `POST /chat/<n>/sort` goes back to the order by last
 update; `POST /instances/move` accepts `name` and
 `after`. Both use the same paired-browser authentication and CSRF checks as `/chat/<n>/unqueue`. Pinning Main
-(`from`) returns 400, an unknown or closed thread 404. For instances, empty `after` moves to the top, as does an
+(`from`) returns 400, an unknown or archived thread 404. For instances, empty `after` moves to the top, as does an
 unknown anchor; a self-anchor does nothing; an unknown instance returns 409. A move returns a small HTML paragraph
 with `data-rev` and `data-ids`.
 
@@ -131,7 +131,7 @@ An instance can keep up to four short Markdown cards pinned at the top of a chat
 search found. Chips under the header name them and one card opens at a time. In a new chat the newest card opens by
 itself on a Mac, a wide iPad and a wide browser window; on a phone it stays a chip, with a dot when it is new or has
 changed. **Reply** quotes the whole card, a selection quotes part of it (**Select text** in the apps), and **×** closes
-it, with Undo. Closed cards can be reopened from the chat's ⋯ menu. Clear conversation closes them; an ended thread
+it, with Undo. Closed cards can be reopened from the chat's ⋯ menu. Clear conversation closes them; an archived thread
 shows them read-only. Telegram, the watch and CarPlay do not show cards.
 
 **Make artifact** (a button on the web, in the card's ⋯ menu in the apps) turns a card that links to nothing into an
@@ -149,7 +149,7 @@ system message, so no turn or episode keeps an old copy.
 
 #### Reading and answering threads
 
-The broker's `read_thread` tool lists open threads followed by the 20 newest ended threads. With an id, it returns
+The broker's `read_thread` tool lists open threads followed by the 20 newest archived threads. With an id, it returns
 that instance's thread as text: the last 12,000 characters, never starting after the operator's latest message, with
 each of the instance's own items cut at 3,000. Trial replays cannot use it.
 
@@ -165,11 +165,11 @@ answered with `send_message(to="operator", conversation=<talk or thread id>)`. W
 `web_chat.dialogue` puts it in the thread's conversation in time order, so the thread's next reply and `read_thread`
 read it. The broker refuses such a send until this run has read the thread (`read_thread`) after the last thing the
 operator wrote there (`web_chat.thread_mark`): the answer is written knowing what was said since it was queued, and may
-be rephrased or dropped. An ended thread's answer goes to From with `re: <id>`, shown as a **re: «title»** link; a
+be rephrased or dropped. An archived thread's answer goes to From with `re: <id>`, shown as a **re: «title»** link; a
 conversation with no web thread (a terminal talk, Telegram) goes to From. Trial replays neither read nor look up
 threads: the send is simulated. The check runs again after the orders check, just before delivery. A reply's request
 always ends with the operator's message: an answer routed in at or after it goes before it. A next-cycle note written in an open thread (the composer sends `cid`, or `thread` on the plain chat
-page) records `thread` too and shows there; one from From or for an ended thread stays in From.
+page) records `thread` too and shows there; one from From or for an archived thread stays in From.
 
 **A thread the instance opens.** `send_message(to="operator", new_thread="<title>")` opens a thread and puts the message
 in it as its first: it shows in the sidebar of every device, and a web or app push opens it. The message follows the
@@ -398,7 +398,7 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   sessionStorage, the notice cannot survive reload.
 - Unread marks are per thread, and for From: one clears when that thread's reply, or a message the instance sent you
   there, is on screen in its feed in a visible tab (scrolled into view, not only rendered: one below the fold stays
-  unread until you scroll to it). The rail marks each conversation separately; the app badge counts instances with anything unread. Config, Journal, earlier chats, another thread and a failed feed refresh do
+  unread until you scroll to it). The rail marks each conversation separately; the app badge counts instances with anything unread. Config, Journal, archived threads, another thread and a failed feed refresh do
   not consume a new reply. Marks live on the server and sync across every paired device. `POST /seen` accepts form fields
   `inst`, `key` (thread id or `from` for Main), `last` (the visible item's time), and optional `count`, with the page's CSRF token.
   `count` is the number of visible instance items at `last`. It is a nonnegative integer and defaults to `0`.
@@ -423,7 +423,7 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   On a wide chat, Documents can open automatically after the conversation changes a document. The browser remembers
   an explicit open or close. Cycle-message actions appear below the message body.
   Cycle cards have a solid border; only next-cycle notes have a dashed border. Failed replies omit rating controls.
-  Close thread lives in the actions menu. Keyboard hints appear while the composer has focus on a wide screen.
+  Archive thread lives in the actions menu. Keyboard hints appear while the composer has focus on a wide screen.
   The compose icon in every conversation header and beside each instance starts a thread without ending another.
   The instance's compose icon is always visible when selected, and appears on hover or focus elsewhere.
   `Cmd-Shift-O`, or `Ctrl-Shift-O`, starts a thread with the current instance and focuses its composer.
@@ -434,7 +434,7 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   and Escape to cancel, with a polite position announcement. An instance row's actions menu, right-click, or long
   press offers Move to top, up, and down. A topic's menu offers Pin to top (Unpin when pinned, with a pin beside its
   title), Move to top, up, and down for a movable topic, Sort by last update once the topics are in hand order, Rename
-  and Close thread; ⌥⌘↑/↓ moves the open topic. The server orders them (pinned first, upcoming events, then by last
+  and Archive thread; ⌥⌘↑/↓ moves the open topic. The server orders them (pinned first, upcoming events, then by last
   update or by hand), and the time on a topic's row is when it last moved. Edit in the phone drawer exposes 44-pixel grips.
   A move applies optimistically and posts to `/instances/move` or `/chat/<n>/move`; one that leaves the row in
   place posts nothing.
@@ -447,12 +447,12 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   On a collision the whole older draft remains at its old keys, with a notice. Known pending-send destinations and message ids are retained.
   A legacy pending send without a recorded destination remains separate with a notice, because its destination cannot be recovered.
   A long chat shows its last 80 turns; **Show the N earlier messages** shows them all (`?all=1`, its refreshes too).
-  Opening an instance's chat lands on its last message, earlier chats too, and stays there while what loads after
+  Opening an instance's chat lands on its last message, archived threads too, and stays there while what loads after
   the jump (the draft in the composer, the documents sheet, an image, the keyboard closing after Send) grows the feed
   or moves it — until you scroll up yourself (a wheel, a finger, the scrollbar, a key). The page
   carries the version of the chat and documents it drew, so their first refresh is a 304, not the whole chat again.
 - The chat: files and images both ways (drop them anywhere on the page, paste or pick; each is a chip you can take
-  out), the reply's activity and clock live, interject, Stop, End. Select text in a message or a document and
+  out), the reply's activity and clock live, interject, Stop, Archive. Select text in a message or a document and
   **↩ Reply** quotes it: the quote waits in a card above the field (× takes it out), with its own answer field.
   Tap the quoted text to expand or collapse it. Select more and **+ Quote** adds another card to the same message.
   Send puts each Markdown quote before its answer, in order; unanswered quotes still go. The main field becomes
@@ -526,7 +526,7 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   Markdown and the documents' hashes are kept until their text or file changes.
 - The chat header refreshes every 1.5 seconds. It is the name and the thread's title (tap it to **Rename**), its state
   and model under them, then three controls: **Documents**, **New thread** and **⋯**. ⋯ holds the instance's pages,
-  Earlier chats, **Clear conversation**, its actions, notifications and
+  Archived threads, **Clear conversation**, its actions, notifications and
   Reload / update, and last, apart and in red, **Kill**. The icons are one drawn set in the text's colour (no emoji)
   and stay their size when the text size grows. When the instance is busy and not writing a reply, its state under
   the name (with an icon: working, asleep, paused by you, in conversation) opens a notice on hover, tap or keyboard
@@ -534,20 +534,23 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   draft and documents stay in place.
   A failed refresh marks the header stale. Clear conversation sends the conversation shown by the header (Main or
   the thread).
-- **Earlier chats** is in the ⋯ menu. Its quick list shows the latest 20 and the total count;
-  **All earlier chats** opens `/i/<name>/chats`, with every saved ended web chat, newest first.
+- **Archived threads** is in the ⋯ menu. Its quick list shows the latest 20 and the total count;
+  **All archived threads** opens `/i/<name>/chats`, with every saved archived web thread, newest first.
   Each entry shows its date, the first line of the first user message, trimmed to 80 characters, and message count.
-  Archive links use `?id=` and support bookmarks and normal browser Back. An archive has an **Earlier chat**
-  banner with its date and **Back to the current chat**. Its footer says when it ended, with no invitation to type.
+  Archive links use `?id=` and support bookmarks and normal browser Back. An archived thread has an **Archived <date>**
+  banner (noting when it was archived on its own after a meeting or reminder), a **Reopen** button (`POST /chat/<name>/reopen`,
+  which reopens the thread and redirects to it), and **Back to the current chat**. Its footer says
+  **Archived <time>. Reopen it to go on here.**
   Beside an archive, Documents says **Current files — not as they were in this chat**. The files are current,
   not snapshots. Editing, commenting, deleting, restoring and creating documents are unavailable there.
   **Open in the current chat to edit or comment** opens the selected file in the current chat. Reply document
   cards in an archive also open the file in the current chat.
-- **New thread** opens another thread and ends none. **Clear conversation** (⋯, Main or a thread) makes it start
+- **New thread** opens another thread and archives none. **Clear conversation** (⋯, Main or a thread) makes it start
   fresh where it is: the instance no longer reads what was said so far (its conversation is ended and a journal
   write-up requested), the feed starts at a "Cleared" line, and the earlier messages stay under **Show the N earlier
-  messages**, in read_thread and in Transcripts. Your other threads are untouched. **Close thread** in the actions menu ends the topic. Its history remains in Earlier chats.
-  The current chat's ended footer says **journal write-up requested**. The web UI has no completion marker.
+  messages**, in read_thread and in Transcripts. Your other threads are untouched. **Archive thread** in the actions
+  menu archives the topic: it leaves the sidebar and stays in **Archived threads**, where it can be read or reopened;
+  nothing is deleted, and the instance writes up what matters in its journal.
   **Stop the reply** stops only the running reply and keeps the conversation open.
 - Failed replies explain the next action and keep the raw error under **Technical details**. Partial answers remain
   visible and are marked **incomplete**. **Retry** sends the original message again, in one tap, in place: the failed
@@ -947,7 +950,7 @@ at the reminder.
 
 Thumbs up and down beside a reply's Copy/Reply actions, and in its long-press or
 right-click menu, keep a rating in the supervisor. They also appear on messages an instance sent you and their
-`/messages/<file>` pages, including replies in ended chats. The Cycles list and detail page also show thumbs
+`/messages/<file>` pages, including replies in archived threads. The Cycles list and detail page also show thumbs
 for cycles, sleep, and reflections. Thumbs up saves immediately. Thumbs down opens
 "What was wrong? (optional)" with **Send to <name>**, **Just keep it**, and **Cancel**. Just keep it stores the rating
 without sending it. A lit, unsent thumb has a **Send…** link that opens the sheet with its reason filled in;
@@ -957,8 +960,8 @@ A sent thumbs up goes straight to the instance's inbox for its next cycle, never
 on the instance's currently open web chat waits for your next message in that chat. A removable item in the feed
 shows which reply it concerns. Removing it keeps the rating without sending it. Feedback waits through
 interjections while the instance is replying; it joins the next ordinary or queued user turn, which shows a
-feedback chip. Pending feedback alone cannot send an empty message. Ending or clearing that chat delivers its
-pending feedback to the inbox. Thumbs down on ended or other chats, and on message cards or `/messages` pages,
+feedback chip. Pending feedback alone cannot send an empty message. Archiving or clearing that chat delivers its
+pending feedback to the inbox. Thumbs down on archived or other chats, and on message cards or `/messages` pages,
 also goes straight to the inbox. Both thumbs on a cycle record go straight to the inbox when sent.
 Inbox deliveries are logged with `kind: "feedback"`.
 
@@ -1032,6 +1035,13 @@ set by `SHAFT_APP_API_FIXTURES`.
   Retry, quotes (made into the message text on the server, exactly as the web composer writes them), files. Each
   message carries the app's id for it (`mid`): sent again while that chat is open, or after it went for the next
   cycle, it is not sent twice.
+- **Model picker.** In the apps' composer, the operator can pick another model and reasoning effort for the next
+  message only or for the conversation (`GET /app/v1/chat-models/<name>`, `POST /app/v1/chat/<name>/model`). The
+  conversation context is kept across switches. A message picked for another model while a reply runs waits in the
+  queue for a reply of its own instead of interjecting. The instance's own `config.env` setting, its cycles, its
+  sleep, and its other conversations do not change. Models of SHAFT's own local server are offered only when that
+  model is the instance's own. An answer from a picked model carries a quiet line naming it (or the fallback that
+  answered when it was unavailable).
 - **Voice**. A send with `voice=1` (the web's `/chat/<n>/send` form takes the same field) is a spoken
   message: the turn is recorded `via: "voice"` ("· spoken" in the feed), and the web chat's request to the API carries
   `"voice": true` whenever the operator's last message was spoken, an interjection included. `GET
@@ -1072,7 +1082,7 @@ set by `SHAFT_APP_API_FIXTURES`.
   browser, Gmail labels, calendars, Drive and Chat (`/app/v1/access/<name>`), sets a Telegram bot, and last asks the
   instance for its welcome (`/setup/hello/<name>`). Each runs the CLI verb as the device. See
   [the contract](app-api.md#18-setup).
-- Documents and comments, feedback, attachments and earlier chats are there too, each through the web UI's own
+- Documents and comments, feedback, attachments and archived threads are there too, each through the web UI's own
   logic. Push to the apps (APNs) is set up separately.
 - **The iPhone and iPad app** ([apps/shaft/README.md](../apps/shaft/README.md)) is the PWA chat natively: the chat
   full screen with a chat switcher on a phone, the instances beside it on an iPad with Documents, Artifacts and Cycles in an inspector; the same feed, composer (quote cards with answers, Send now, Queue after reply, Next cycle, the keyboard
@@ -1094,11 +1104,11 @@ set by `SHAFT_APP_API_FIXTURES`.
   In the apps' sidebar an instance's threads come in groups, each under a header that folds it (on this device):
   **Pinned**, **Topics**, **Meetings** (calendar events' threads), **Reminders**, and **Older**, the topics quiet for
   two weeks and neither unread, replying nor failed, folded until opened (the thread on screen stays shown). Headers show only when there is more than one group;
-  moves (drag, Move Up/Down/to Top) stay within a group. Each instance ends with an **Archive** row: its closed threads,
-  searchable, read-only. **Search threads** at the top of the sidebar finds open threads by title or last line across
+  moves (drag, Move Up/Down/to Top) stay within a group. Each instance ends with an **Archived threads** row: its archived threads,
+  searchable, read-only until reopened. **Search threads** at the top of the sidebar finds open threads by title or last line across
   instances, and archived ones by title or first line. Reminder threads archive themselves once done and quiet; meeting
   threads 12 hours after the event when nobody wrote in them, else once the event is over and they have been quiet a week ([app-api.md §3.1](app-api.md)).
-  The menu bar has New Message (⌘N), New Chat (⇧⌘N), Stop (⌘.), End (⇧⌘E),
+  The menu bar has New Message (⌘N), New Chat (⇧⌘N), Stop (⌘.), Archive thread (⇧⌘E),
   Queue after reply (⌘↩), Next cycle, Documents (⌥⌘D), Archive (⇧⌘Y), Next/Previous chat (⌥↓/⌥↑) and Reload
   (⌘R). In Settings (⌘,), **Server** has the service controls and **This device** has Unpair. **Appearance**
   stores theme, text size, typeface and message spacing on this device. iPad and Mac also offer reading width. The chat long-polls and is marked seen while the window
@@ -1139,7 +1149,7 @@ families from `supervisor/web.py`; `/app/v1` is specified separately.
 | GET | `/push/key`, `/push/status`, `/push/latest`, `/push/token` | Web Push JSON; latest/token additionally require `Sec-Fetch-Site: same-origin` |
 | POST | `/push/subscribe`, `/push/unsubscribe`, `/unpair` | Browser notification registration and revocation |
 | POST | `/seen` | Advance the operator's shared conversation read mark (`inst`, `key`, `last`, optional `count`; CSRF required) |
-| POST | `/chat/<n>/send`, `/chat/<n>/unqueue`, `/chat/<n>/uncycle`, `/chat/<n>/clear` | Send, cancel a queued message or unread next-cycle note, or clear a conversation (it starts fresh) |
+| POST | `/chat/<n>/send`, `/chat/<n>/unqueue`, `/chat/<n>/uncycle`, `/chat/<n>/clear`, `/chat/<n>/reopen` | Send, cancel a queued message or unread next-cycle note, clear a conversation (it starts fresh), or reopen an archived thread |
 | POST | `/chat/<n>/new` | Start a topic with an optional `title`. Returns a link to the topic with its id in `data-cid` on the enclosing element. |
 | POST | `/chat/<n>/rename` | Rename a topic (`cid`, `title`). Returns HTML status or `409` on refusal. |
 | POST | `/chat/<n>/answer` | Answer a choice question (`cid`, `file`, `mid`, `picked` or `picked[]`, optional `other`). |

@@ -294,7 +294,7 @@ struct NativeChromePinTests {
     /// (dictation stops, its last words kept, before the send reads the draft).
     @Test func dictationSitsBesideSendAndStopsBeforeASend() throws {
         let source = try shared("Shared/Composer/ComposerView.swift")
-        let field = try #require(source.range(of: "field(draftText)\n                    DictateButton(dictation, text: draftText,"))
+        let field = try #require(source.range(of: "field(draftText)\n                    modelButton\n                    DictateButton(dictation, text: draftText,"))
         let ways = try #require(source.range(of: "moreWaysToSend.padding(.bottom, controlLift)"))
         #expect(field.upperBound < ways.lowerBound)
         #expect(source.contains("await FieldDictation.stop(in: chat)\n                await chat.send(mode: mode, looking: looking)"))

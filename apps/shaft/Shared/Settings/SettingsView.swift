@@ -384,11 +384,11 @@ private struct GeneralPane: View {
             }
             .listRowBackground(Color.elevated)
             Section {
-                Toggle("Ask before closing a thread", isOn: $confirmsClose)
+                Toggle("Ask before archiving a thread", isOn: $confirmsClose)
             } header: {
                 Text("Threads")
             } footer: {
-                Text("Off, Close Thread ends it at once. It still writes up its journal, and the thread stays in the Archive.")
+                Text("Off, Archive Thread archives it at once. You can reopen it from Archived threads.")
                     .foregroundStyle(Color.textSecondary)
             }
             .listRowBackground(Color.elevated)

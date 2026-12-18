@@ -31,7 +31,7 @@ class TailnetUserNoneTest(unittest.TestCase):
     def test_tailnet_user_none_can_end_an_event_thread(self):
         cid = self.open_event()["cid"]
         self.assertEqual(web_chat.load(cid)["login"], "")
-        self.assertEqual(web_chat.end(cid), "ended")
+        self.assertEqual(web_chat.end(cid), "archived")
         self.assertEqual(web_chat.load(cid)["state"], "ended")
         self.post.assert_not_called()
 

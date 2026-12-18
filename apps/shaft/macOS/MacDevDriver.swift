@@ -14,8 +14,8 @@ import WebKit
 ///     open <instance>               show that chat
 ///     question <instance> <cid> <key>  open that chat on that question, as a row of Waiting for you does
 ///     thread <n>                    show the n-th thread (from 1) of the instance shown, as a click on its row
-///     endit                         End it in the chat's ⋯ → Close thread, confirmed
-///     endrow <n>                    End it on the n-th thread's Close Thread in the sidebar, confirmed
+///     endit                         Archive in the chat's ⋯ → Archive thread, confirmed
+///     endrow <n>                    Archive on the n-th thread's Archive Thread in the sidebar, confirmed
 ///     endrowlater <n>               the same, not waited for: the next steps see the sidebar while the end is asked
 ///     key <combo>                   return, shift+return, option+return, cmd+return, option+down, cmd+., slash, …
 ///     type <text>                   type the text, a key at a time
@@ -87,6 +87,9 @@ import WebKit
 ///                                   until off), drawn to <name>.png when a name is given
 ///     micapps                       log every process Core Audio lists (input/output running) and the call apps found
 ///     titledetails <name>           the chat title's popover for the chat shown, drawn on its own to <name>.png
+///     modelpicker <name>            the composer's model picker for the chat shown, drawn on its own to <name>.png
+///     setmodel <model> | <effort> | once|chat   what Use in that picker does (an empty model takes the pick back)
+///     reopen                        Reopen on the archived thread shown
 ///     close / notify <instance>     close the window / act as a click on a notification about <instance>
 ///     nofocus                       take the keyboard from whatever has it
 ///     capture <name>                the window as the screen shows it (with a terminal that answers, see the step)
@@ -220,12 +223,12 @@ enum MacDevDriver {
             }
             state.open(ChatSelection(name, .thread(ids[index - 1])))
         case "endit":
-            // What End it does in the chat's own ⋯ → Close thread (a SwiftUI dialog a script cannot press).
+            // What Archive does in the chat's own ⋯ → Archive thread (a SwiftUI dialog a script cannot press).
             guard let screen = state.screen else { return log("no chat shown") }
             await screen.endConfirmed()
             log("endit: said=\(screen.chat.said ?? "-") error=\(screen.chat.actionError?.message ?? "-")")
         case "endrow":
-            // What End it does on the sidebar's Close Thread of the n-th thread of the instance shown.
+            // What Archive does on the sidebar's Archive Thread of the n-th thread of the instance shown.
             guard state.place == .chat, let store = state.store, let name = state.selection?.instance,
                   let index = Int(rest), index > 0, let ids = store.threads(name)?.threads.map(\.id),
                   ids.indices.contains(index - 1) else {
@@ -481,6 +484,30 @@ enum MacDevDriver {
             while !FileManager.default.fileExists(atPath: ack.path), Date().timeIntervalSince(start) < 5 {
                 try? await Task.sleep(for: .milliseconds(50))
             }
+        case "modelpicker":
+            guard let store = state.store, let screen = state.screen else { return log("no chat shown") }
+            let size = NSSize(width: 440, height: 480)
+            let host = NSHostingView(rootView: ModelPickerView(chat: screen.chat).frame(width: size.width, height: size.height)
+                .environment(store)
+                .background(Color(nsColor: .windowBackgroundColor)))
+            let offscreen = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless,
+                                     backing: .buffered, defer: false)
+            offscreen.contentView = host
+            try? await Task.sleep(for: .milliseconds(1500))  // the menu's request
+            host.layoutSubtreeIfNeeded()
+            guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return log("no bitmap") }
+            host.cacheDisplay(in: host.bounds, to: rep)
+            let url = dir.appending(path: "\(rest).png")
+            try? rep.representation(using: .png, properties: [:])?.write(to: url)
+            log("shot \(url.path)")
+        case "setmodel":
+            let parts = rest.split(separator: "|", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+            guard parts.count == 3, let chat = state.screen?.chat else { return log("setmodel <model> | <effort> | once|chat") }
+            let done = await chat.setModel(parts[0], effort: parts[1], once: parts[2] == "once")
+            log("setmodel \(done) \(chat.actionError?.message ?? chat.said ?? "")")
+        case "reopen":
+            await state.screen?.reopenConfirmed()
+            log("reopen: \(state.screen?.chat.actionError?.message ?? "ok") shown=\(String(describing: state.selection))")
         case "titledetails":
             // A popover is a window of its own that `shot` misses: its content drawn in an offscreen window instead.
             guard let store = state.store, let name = state.selection?.instance, let row = store.row(name) else {
@@ -569,7 +596,7 @@ enum MacDevDriver {
             guard let window, size.count == 2 else { return }
             window.setContentSize(NSSize(width: size[0], height: size[1]))
         case "archived":
-            // An earlier chat of the chat shown, as Earlier chats opens it.
+            // An earlier chat of the chat shown, as Archived threads opens it.
             guard let name = state.selection?.instance else { return }
             if state.place != .chat { state.place = .chat }   // as the sidebar's earlier chats do
             state.path.append(ArchivedRoute(instance: name, cid: rest))
