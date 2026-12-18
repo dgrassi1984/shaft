@@ -430,6 +430,13 @@ public final class InstancesStore {
         endingThreads[name]?.remove(id)
     }
 
+    /// Reopening may race the list read that was going to remove an ended thread.
+    func finishReopening(_ name: String, _ id: String) async {
+        endingThreads[name]?.remove(id)
+        createdThreads[name, default: []].insert(id)
+        await refreshThreads(name)
+    }
+
     /// An untargeted navigation opens Main. Only a confirmed server before threads uses the legacy current chat.
     public func defaultRef(_ name: String) -> ChatRef {
         threadsState(name) == .unsupported ? .current : .from
@@ -1420,6 +1427,33 @@ public final class ChatStore {
         let name = instance
         guard await act({ try await $0.rename(name, cid: cid, title: title) }) else { return false }
         await owner.refreshThreads(instance)
+        return true
+    }
+
+    @discardableResult
+    public func setModel(_ model: String, effort: String, once: Bool) async -> Bool {
+        let name = instance
+        let cid = chatID ?? ""
+        guard await act({ try await $0.setChatModel(name, cid: cid, model: model, effort: effort, once: once) }) else {
+            return false
+        }
+        if isPolling {
+            stop()
+            start()
+        }
+        return true
+    }
+
+    @discardableResult
+    public func reopen() async -> Bool {
+        guard let cid = chatID ?? ref.cid, let owner else { return false }
+        let name = instance
+        guard await act({ try await $0.reopen(name, cid: cid) }) else { return false }
+        if isPolling {              // a look begun before it would show the archived page again
+            stop()
+            start()
+        }
+        await owner.finishReopening(name, cid)
         return true
     }
 

@@ -171,6 +171,24 @@ class ChatModelTest(AppTest):
         self.assertIn(chatmodel.env("wisp", {"model": DEEP})["LLM_REASONING_EFFORT"], ("low", "medium"))   # not "high"
         self.assertEqual(chatmodel.env("wisp", {"model": FAST})["LLM_REASONING_EFFORT"], "medium")         # never empty
 
+    def test_the_process_gets_the_pick_and_config_env_is_not_written(self):
+        from supervisor import protected
+        with mock.patch.object(runner, "Broker"), mock.patch.object(runner, "rebuild_env"), \
+                mock.patch.object(protected, "make", return_value="/tree"), \
+                mock.patch.object(runner.localmodel, "ensure") as local, \
+                mock.patch.object(runner, "instance_config", return_value={"LLM_BASE_URL": opconfig.LOCAL_URL}), \
+                mock.patch.object(opconfig, "set_values") as written, \
+                mock.patch.object(runner, "agent_command", return_value=(["x"], {})) as command:
+            runner._launch("wisp", None, "api", ["answer"], None, {"f": b""},
+                           model={"model": DEEP, "effort": "max"})
+            extra = command.call_args.args[-1]
+            self.assertEqual((extra["LLM_MODEL"], extra["LLM_BASE_URL"], extra["LLM_REASONING_EFFORT"]),
+                             (DEEP, "broker", "max"))
+            local.assert_not_called()          # SHAFT's own server is not started for a reply that never asks it
+            runner._launch("wisp", None, "api", ["answer"], None, {"f": b""})
+            self.assertNotIn("LLM_MODEL", command.call_args.args[-1])
+        written.assert_not_called()
+
     def test_a_voice_session_on_another_model_is_replaced(self):
         made = []
 
@@ -220,6 +238,16 @@ class ReopenTest(AppTest):
         said = json.dumps(web_chat._api_messages(web_chat.load("web-old")))
         self.assertIn("Old question", said)
         self.assertEqual(self.get("/app/v1/chat/wisp/reopen", method="POST", data={"cid": "web-old"}), {"said": "already open"})
+
+    def test_messages_sent_while_it_was_archived_stay_out_of_it(self):
+        # Found driving the app, 2026-12-18: an old thread reopened showed two months of messages that were not its own
+        from supervisor import messages
+        self.chat([], cid="web-old", title="Old", state="ended", created="2026-10-01T10:00:00", ended="2026-10-02T10:00:00")
+        web_chat.reopen("wisp", "web-old")
+        row = {"from": "wisp", "to": "operator", "file": "m.md", "text": "x", "ts": "2026-10-03T10:00:00"}   # no `talk`
+        with mock.patch.object(messages, "conversation", return_value=[row, {**row, "ts": "2026-10-01T11:00:00"}]):
+            got = web_chat.sent_during("wisp", web_chat.load("web-old"))
+        self.assertEqual([m["ts"] for m in got], ["2026-10-01T11:00:00"])
 
     def test_a_reopened_meeting_thread_is_not_archived_again(self):
         from supervisor import event_threads

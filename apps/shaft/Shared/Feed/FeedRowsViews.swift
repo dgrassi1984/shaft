@@ -180,6 +180,9 @@ struct QueuedRow: View {
                             "queued — sent when this reply ends · edited", systemImage: "clock")
                         .font(Design.Text.metadata)
                         .foregroundStyle(Color.textSecondary)
+                    if let model = message.model {
+                        Text("for \(model.name)").font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
+                    }
                     if !archived && !showsEditor {
                         Button { editing = true } label: {
                             Text("Edit").font(Design.Text.pill).foregroundStyle(Color.brand).quietHitArea()

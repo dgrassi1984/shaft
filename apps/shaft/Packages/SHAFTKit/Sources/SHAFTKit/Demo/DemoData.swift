@@ -167,7 +167,7 @@ enum DemoData {
                 "cards": name == "wisp" && cid == "wisp-chat" ? [readingCard(at: at.addingTimeInterval(-240))] : [],
                 "queued": [], "pending_feedback": [],
                 "pending_edits": [], "mids": items.compactMap { $0["mid"] as? String }, "last": stamp(at.addingTimeInterval(-180)),
-                "can_stop": false, "can_end": true, "can_clear": true]
+                "can_stop": false, "can_end": true, "can_clear": true, "can_reopen": false]
     }
 
     static func plan() -> [String: Any] {

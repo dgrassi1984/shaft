@@ -112,6 +112,8 @@ final class ChatScreenModel {
     var sendRequest: SendMode?
     /// Dictation started or stopped from outside the composer (the Mac's Chat → Dictate): the composer's 🎙 does it.
     var dictateRequest = 0
+    /// Model… from the Mac's Chat menu: the composer opens its picker.
+    var modelRequest = 0
     /// New chat asks first (the header's button, the Mac's menu).
     var confirmingNewChat = false
     var confirmingEnd = false
@@ -165,14 +167,22 @@ final class ChatScreenModel {
     /// Open another conversation of this instance (e.g. following an artifact comment to its thread). Nil once the
     /// screen leaves so a late reply cannot move away from another chat.
     var openConversation: ((ChatRef) -> Void)?
+    /// The same from an archived thread's page, which `openConversation` leaves nil: only Reopen moves away from it.
+    var openReopened: ((ChatRef) -> Void)?
     @ObservationIgnored weak var threadStore: InstancesStore?
 
-    /// Close thread, from the chat's menu or the Mac's: it asks first, unless the operator turned that off.
+    /// Reopen: the archived thread is an open one again, shown as such.
+    func reopenConfirmed() async {
+        guard let cid = chat.chatID ?? chat.ref.cid, await chat.reopen() else { return }
+        openReopened?(.thread(cid))
+    }
+
+    /// Archive thread, from the chat's menu or the Mac's: it asks first, unless the operator turned that off.
     func askToEnd() {
         if CloseConfirmation.asks { confirmingEnd = true } else { Task { await endConfirmed() } }
     }
 
-    /// End it (§7.3), confirmed in the chat's own menu. An ended thread is no longer open: the screen moves to Main, as
+    /// Archive (§7.3), confirmed in the chat's own menu. An ended thread is no longer open: the screen moves to Main, as
     /// closing it from the sidebar does, rather than stay on the thread as an earlier chat (2026-12-04).
     func endConfirmed() async {
         guard !ending else { return }

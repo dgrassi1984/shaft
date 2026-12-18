@@ -215,6 +215,25 @@ public final class APIClient: Sendable {
         try await get("/app/v1/chats/\(instance)")
     }
 
+    public func chatModels(_ instance: String) async throws -> ChatModelMenu {
+        try await get("/app/v1/chat-models/\(instance)")
+    }
+
+    public func setChatModel(_ instance: String, cid: String, model: String, effort: String, once: Bool) async throws -> SaidResponse {
+        struct Body: Encodable {
+            let cid: String
+            let model: String
+            let effort: String
+            let once: Bool
+        }
+        return try await post("/app/v1/chat/\(instance)/model",
+                              json: Body(cid: cid, model: model, effort: effort, once: once))
+    }
+
+    public func reopen(_ instance: String, cid: String) async throws -> SaidResponse {
+        try await post("/app/v1/chat/\(instance)/reopen", json: ["cid": cid])
+    }
+
     // MARK: Threads (§3.1)
 
     /// The instance's open threads and its From feed. `404 not_found` from a server before threads.

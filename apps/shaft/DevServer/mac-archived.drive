@@ -1,0 +1,24 @@
+# An archived thread's page with its banner, and Reopen taking it back among the open ones. Run on a fixture whose
+# tundra has an archived thread (the seed's own), named in the `archived` step.
+wait 5
+open tundra
+panel documents
+wait 2
+docs
+wait 2
+shot wide
+menu Archived threads…
+wait 3
+in sheet
+shot archive-sheet
+in main
+key escape
+wait 1
+archived CID
+wait 3
+shot archived-page
+reopen
+wait 3
+shot reopened
+threads
+quit

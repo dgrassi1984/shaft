@@ -499,7 +499,8 @@ def sent_during(name: str, chat: dict | None, archived: bool = False) -> list[di
     if is_from(chat):
         return from_rows(name)
     if chat:
-        start, end = chat["created"], (chat.get("ended") or "9999") if archived else "9999"
+        # reopened: what came while it was archived was never its own
+        start, end = chat["created"], chat.get("first_ended") or ((chat.get("ended") if archived else None) or "9999")
     else:
         last = next(iter(chats(name)), None)
         start, end = (last.get("cleared") or last.get("ended") or last["created"]) if last else "", "9999"
@@ -2954,6 +2955,7 @@ def reopen(name: str, cid: str) -> str:
             if chat.get("state") != "ended":
                 return "already open"
             chat["state"], chat["reopened"] = "idle", _now()
+            chat.setdefault("first_ended", chat.get("ended"))      # what bounds its legacy rows (sent_during)
             chat.pop("ended", None)
             chat.pop("ended_why", None)
             save(chat)

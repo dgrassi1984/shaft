@@ -15,7 +15,7 @@ import AppKit
 /// instance (`chat.ref`): a thread, its From feed, its one chat on a server before threads, or an earlier chat.
 struct ChatScreen: View {
     let chat: ChatStore
-    /// Open an earlier chat (§5) by its id: from Earlier chats, or a message's "re: «title»".
+    /// Open an earlier chat (§5) by its id: from Archived threads, or a message's "re: «title»".
     var openArchived: (String) -> Void = { _ in }
     /// Back to the current chat from an earlier one.
     var backToCurrent: (() -> Void)?
@@ -205,7 +205,7 @@ struct ChatScreen: View {
         .sheet(item: $screen.selecting) { selecting in SelectTextSheet(selecting: selecting) }
         .sheet(item: $screen.rating) { target in RatingSheet(target: target, instance: screen.instance) }
         .sheet(isPresented: $screen.showEarlierChats) {
-            EarlierChatsSheet(instance: chat.instance, open: openArchived)
+            EarlierChatsSheet(instance: chat.instance, open: openArchived, reopen: openThread)
         }
         #if os(iOS)
         .alert(IOSAudioUse.meetingInProgress, isPresented: $recordingBlocksTalk) {
@@ -300,6 +300,7 @@ struct ChatScreen: View {
             screen.documentsCover = covers
             screen.leaveEnded = openMain
             screen.openConversation = chat.isEarlier ? nil : openThread
+            screen.openReopened = openThread
             screen.threadStore = store
             // Documents and Cycles stay open across chats. Artifacts reopen from this chat's saved selection.
             if let shell, shell.screen !== screen {
@@ -327,6 +328,7 @@ struct ChatScreen: View {
         .onDisappear {
             screen.leaveEnded = nil
             screen.openConversation = nil
+            screen.openReopened = nil
             screen.threadStore = nil
             screen.stopReadAloud()
             visible = false
@@ -477,14 +479,32 @@ struct ChatScreen: View {
     private var archivedBanner: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Archived").font(.footnote.weight(.semibold)).foregroundStyle(Color.textPrimary)
-                if let created = chat.content?.chat?.created {
-                    Text(Stamp.full(created)).font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
+                if let ended = chat.content?.chat?.ended {
+                    Text("Archived \(Stamp.full(ended))").font(.footnote.weight(.semibold)).foregroundStyle(Color.textPrimary)
+                } else {
+                    Text("Archived").font(.footnote.weight(.semibold)).foregroundStyle(Color.textPrimary)
+                }
+                if let item = chat.content?.items.compactMap({ item -> EndedItem? in
+                    if case .ended(let ended) = item { return ended }
+                    return nil
+                }).last {
+                    if item.why == "meeting" { Text("on its own, after its meeting").font(Design.Text.metadata) }
+                    if item.why == "reminder" { Text("on its own, after its reminder").font(Design.Text.metadata) }
+                }
+                if chat.content?.canReopen == true {
+                    Text("You can read it here. Reopen it to go on writing.")
+                        .font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
                 }
             }
             Spacer()
+            if chat.content?.canReopen == true {
+                Button("Reopen") {
+                    Task { await screen.reopenConfirmed() }
+                }
+                .buttonStyle(.borderedProminent).controlSize(.small)
+            }
             if let backToCurrent {
-                Button("Back to the current chat", action: backToCurrent).font(.footnote).frame(minHeight: 44)
+                Button("Back to the current chat", action: backToCurrent).font(.footnote).controlSize(.small).frame(minHeight: 44)
             }
         }
         .padding(.horizontal, Design.Space.gutter)
@@ -571,7 +591,7 @@ struct ChatScreen: View {
                                     isPresented: Bindable(screen).confirmingNewChat, titleVisibility: .visible) {
                     Button("New chat") { Task { await chat.clear() } }
                 } message: {
-                    Text("An open conversation is ended first. This one stays in the Archive.")
+                    Text("An open conversation is archived first. This one stays in Archived threads.")
                 }
         }
         Menu {
@@ -591,7 +611,7 @@ struct ChatScreen: View {
                     Label("Rename thread…", systemImage: "pencil")
                 }
             }
-            Button { screen.showEarlierChats = true } label: { Label("Archive", systemImage: "archivebox") }
+            Button { screen.showEarlierChats = true } label: { Label("Archived threads…", systemImage: "tray.full") }
             if !screen.archived && !chat.closedCards.isEmpty {
                 Menu("Closed cards") {
                     ForEach(chat.closedCards) { card in
@@ -611,7 +631,7 @@ struct ChatScreen: View {
             }
             if chat.content?.canEnd == true {
                 Button { screen.askToEnd() } label: {
-                    Label("Close thread", systemImage: "flag.checkered")      // the menu hyphenated a longer one
+                    Label("Archive thread", systemImage: "archivebox")
                 }
             }
         } label: {
@@ -619,11 +639,11 @@ struct ChatScreen: View {
         }
         .accessibilityLabel("More")
         .help("More")
-        .confirmationDialog("End the conversation with \(chat.instance)?",
+        .confirmationDialog("Archive this thread?",
                             isPresented: Bindable(screen).confirmingEnd, titleVisibility: .visible) {
-            Button("End it", role: .destructive) { Task { await screen.endConfirmed() } }
+            Button("Archive") { Task { await screen.endConfirmed() } }
         } message: {
-            hasThreads ? Text("It writes up its journal. Its other threads stay open.")
+            hasThreads ? Text("It leaves the sidebar and stays in Archived threads, where you can read it or reopen it. Nothing is deleted. \(chat.instance) writes up what matters in its journal.")
                        : Text("It writes up its journal. Your next message starts a new conversation.")
         }
         .confirmationDialog("Clear the conversation with \(chat.instance)?",
