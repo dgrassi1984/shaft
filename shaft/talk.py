@@ -24,7 +24,7 @@ import sys
 import uuid
 
 from . import agent, clock, corrections, images, loopguard, memory, prompts, recovery, surprises
-from .llm import Client, LLMError
+from .llm import OPENING as SESSION_OPENING, Client, LLMError
 from .live import QUEUED_RULE, archive_inbox, is_queued, read_whole
 from .state import State, _atomic_write
 from .tools import Toolbox, _spec
@@ -543,22 +543,29 @@ def _open(cfg, client: Client, toolbox: Toolbox, request: dict, held: dict) -> N
     so_far = [{"role": m["role"], "content": _text(m.get("content"))}
               for m in request.get("messages", []) if m.get("role") in ("user", "assistant")]
     ask = {"role": "user", "content": OPENING}
-    reply = client.stream([{"role": "system", "content": held["system"]}, *so_far, ask], 1024, purpose="talk-open",
+    reply = client.stream([{"role": "system", "content": held["system"]}, *so_far, ask], 1024, purpose=SESSION_OPENING,
                           tools=_offered(toolbox),
                           **({"reasoning_effort": effort} if (effort := cfg.VOICE_REASONING_EFFORT) else {}))
     if reply.tool_calls:          # it did something else: the next request starts a session of its own, as before
         return
-    held.update(open=key, opening=[ask, {"role": "assistant", "content": reply.content}])
+    held.update(open=key, opening=([ask, {"role": "assistant", "content": reply.content}], _words(so_far)))
+
+
+def _words(dialogue: list[dict]) -> list[tuple[str, str]]:
+    return [(m["role"], m["content"].strip()) for m in dialogue]
 
 
 def _opened(held: dict | None, system: str, toolbox: Toolbox, dialogue: list[dict]) -> list[dict]:
     """The conversation as the open model session knows it: with the exchange that opened it, right before the message
-    that follows, once. After this reply the session holds the reply itself, and goes on from that."""
+    that follows, once. Not when something was said since that the session has not read (a typed message, an answer
+    worded otherwise): then the reply starts a session that has it all. After this reply the session holds the reply
+    itself, and goes on from that."""
     if held is None:
         return dialogue
     key = hash((system, json.dumps(_offered(toolbox), default=str)))
-    opening = held.pop("opening", None) if held.get("open") == key else None
-    held.pop("opening", None)
+    opening, so_far = held.pop("opening", None) or (None, None)
+    if held.get("open") != key or so_far != _words(dialogue[:-1]):
+        opening = None
     held["open"] = key
     return [*dialogue[:-1], *opening, dialogue[-1]] if opening else dialogue
 

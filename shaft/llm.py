@@ -29,6 +29,9 @@ from . import images, pausing
 from .spacing import respace
 
 
+OPENING = "talk-open"    # the purpose of the call that only opens a model session (talk._open)
+
+
 class LLMError(Exception):
     pass
 
@@ -183,6 +186,8 @@ class Client:
             # forces </think> after this many reasoning tokens (its own budget stays the ceiling; llama.cpp ignores it).
             kwargs["thinking_budget"] = self.think_followup
         body["chat_template_kwargs"] = kwargs
+        if purpose == OPENING:
+            body["shaft_opening"] = True     # the broker: this plan's session or nothing, never another model
         if tools:
             body["tools"] = tools
         if stream:
