@@ -479,8 +479,8 @@ def _turn_context(cfg, state: State, talk_id: str, held: dict, threads: str = ""
     """What a voice session's kept system prompt cannot say (answer, `held`), read again at every reply: the time; at
     the first reply what I did since my last conversation (as a one-reply prompt says it); later, the journal entries
     and inbox messages that came while the session was quiet (a cycle runs in the pauses), and the unwritten
-    conversations whenever they changed; the app's digest of the other open threads (`threads`) likewise; the
-    operator's location when he shares it. Each is said once, at the reply it is new for."""
+    conversations whenever they changed; the operator's location when he shares it. Each is said once, at the reply it
+    is new for. The app's digest of the other open threads (`threads`) comes with every message."""
     parts = [f"It is now {clock.now():%A %Y-%m-%d %H:%M}."]
     entries, inbox = state.journal_entries(), _inbox_names(state)
     if "journal" not in held:
@@ -498,9 +498,10 @@ def _turn_context(cfg, state: State, talk_id: str, held: dict, threads: str = ""
     if unwritten and unwritten != held.get("unwritten"):
         parts.append("## Recent conversations I have not written up yet (transcripts)\n\n" + unwritten)
     held["unwritten"] = unwritten
-    if threads != held.get("threads", ""):
-        parts.append(threads or "No other thread is open any more.")
-    held["threads"] = threads
+    # With every message, unlike the rest: a model asked afresh each time (no session of its own) is sent the earlier
+    # messages without what was added to them, and would know of no other thread from the second one on.
+    if threads:
+        parts.append(threads)
     # The operator's location, never in the kept prompt (prompts.location_line): said at the first reply, again only
     # when a new report came, and withdrawn when he stops sharing it.
     where = prompts.location_line(cfg.OPERATOR_NAME)

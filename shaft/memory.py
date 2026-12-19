@@ -568,10 +568,11 @@ _ranked: tuple | None = None
 def _rankings(root: Path, docs: list[tuple[str, str]], query: str) -> tuple[list[int], list[int]]:
     """Every document by words and by meaning, best first. The last answer is kept while nothing I remember changes:
     automatic recall and the corrections rank the same message twice in a row, and a spoken message is ranked while
-    it is still being said (talk.prepare). Its words decide, not its commas or capitals: the transcriber adds those
-    last. A ranking by words only (the embedding service failed) is never kept."""
+    it is still being said (talk.prepare). Its words decide, not its commas, stops or capitals: the transcriber adds
+    those last. A ranking by words only (the embedding service failed) is never kept."""
     global _ranked
-    key = (_snapshot, " ".join(w.lower() for w in re.findall(r"\w+", query)), os.environ.get("SHAFT_EMBED_URL"), _embed)
+    words = " ".join(re.findall(r"\w+|[^\w\s.,;:!?…'\"’]", query)).lower()      # "C++" is not "C#"
+    key = (_snapshot, _snapshot_expiry, words, os.environ.get("SHAFT_EMBED_URL"), _embed)
     if _ranked is not None and _ranked[0] == key:
         return _ranked[1]
     found = _bm25(docs, query), _semantic(root, docs, query, len(docs))
