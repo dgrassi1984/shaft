@@ -22,7 +22,7 @@ protocol CoworkSystem: AnyObject {
                        client: APIClient, waitToPlay: @escaping @MainActor () async -> Bool,
                        onFinish: @escaping @MainActor (Bool, Bool) -> Void)
     var sentenceWasHeard: Bool { get }
-    func followReply(client: APIClient, target: ChatTarget, reply: String) -> AsyncThrowingStream<ChatStreamEvent, Error>
+    func followReply(client: APIClient, target: ChatTarget) -> AsyncThrowingStream<ChatStreamEvent, Error>
     func stopOutput()
     func notify(id: String, target: ChatTarget, line: String)
 }
@@ -1014,8 +1014,8 @@ final class CoworkSession {
                 }
                 if feed.coworkIsWorking(on: id) {
                     queue.transition(id: id, to: .working)
-                    if liveReplies[id] == nil, let reply = feed.coworkStreamID(on: id) {
-                        beginStream(id: id, reply: reply, language: language, target: target, client: client)
+                    if liveReplies[id] == nil {
+                        beginStream(id: id, language: language, target: target, client: client)
                     }
                 }
             }
@@ -1028,14 +1028,16 @@ final class CoworkSession {
         }
     }
 
-    private func beginStream(id: String, reply: String, language: VoiceLanguage, target: ChatTarget, client: APIClient) {
+    /// The stream open now is this request's reply: the feed just said so, and the first event names it.
+    private func beginStream(id: String, language: VoiceLanguage, target: ChatTarget, client: APIClient) {
         liveReplies[id] = LiveReply(target: target, language: language, speech: CoworkSpeech(language: language))
         streaming[id] = Task {
-            var ended = false
+            var ended = false, named: String?
             do {
-                for try await event in system.followReply(client: client, target: target, reply: reply) {
+                for try await event in system.followReply(client: client, target: target) {
                     guard !Task.isCancelled, liveReplies[id] != nil else { return }
-                    guard event.reply == reply else { break }
+                    if named == nil { named = event.reply }
+                    guard event.reply == named else { break }
                     let pending = liveReplies[id]?.speech.pending.first
                     liveReplies[id]?.speech.receive(event, at: VoiceClock.now())
                     if event.type == .end { ended = event.failure == nil }

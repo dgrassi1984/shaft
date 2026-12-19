@@ -237,7 +237,7 @@ struct CoworkSessionTests {
             #expect(IOSAudioUse.shared.owner == nil)
         }
 
-        #expect(!server.requests.contains { $0.method == "POST" })
+        #expect(!server.requests.contains { $0.path.hasSuffix("/send") })   // getting ready for the words is no request
     }
 
     private func beginHeldRequest(_ session: CoworkSession, system: TestCoworkSystem) async throws {
@@ -257,12 +257,12 @@ struct CoworkSessionTests {
         #expect(session.queue.finished.isEmpty)
     }
 
-    private func waitUntil(_ condition: () -> Bool) async throws {
+    private func waitUntil(_ condition: () -> Bool, at source: SourceLocation = #_sourceLocation) async throws {
         let deadline = ContinuousClock.now + .seconds(5)
         while !condition(), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
-        try #require(condition())
+        try #require(condition(), sourceLocation: source)
     }
 }
 
@@ -306,7 +306,7 @@ private final class TestCoworkSystem: CoworkSystem {
     private var playback: Task<Void, Never>?
     private var finish: (@MainActor (Bool, Bool) -> Void)?
 
-    func followReply(client: APIClient, target: ChatTarget, reply: String) -> AsyncThrowingStream<ChatStreamEvent, Error> {
+    func followReply(client: APIClient, target: ChatTarget) -> AsyncThrowingStream<ChatStreamEvent, Error> {
         let (events, continuation) = AsyncThrowingStream<ChatStreamEvent, Error>.makeStream()
         stream = continuation
         return events
@@ -373,7 +373,7 @@ private final class LiveFeedStub: @unchecked Sendable {
     func running(_ id: String) {
         lock.withLock {
             reply = ["started": "2026-12-01T10:00:00Z", "activity": [], "answer": "",
-                     "stream_id": "reply", "watch_mids": [id]]
+                     "watch_mids": [id]]                  // a server names no stream for a reply to the Mac
         }
     }
 
@@ -392,7 +392,7 @@ private final class LiveFeedStub: @unchecked Sendable {
             let feed: [String: Any] = [
                 "instance": "example", "partial": false, "version": "1", "live": "1",
                 "reply": reply.map { $0 as Any } ?? NSNull(), "chat": NSNull(), "archived": false, "earlier": 0,
-                "items": items, "queued": [], "last": NSNull(), "can_stop": true, "can_end": true, "can_clear": true
+                "items": items, "queued": [], "last": NSNull(), "pending_feedback": [], "pending_edits": [], "mids": [], "can_stop": true, "can_end": true, "can_clear": true
             ]
             return String(decoding: try! JSONSerialization.data(withJSONObject: feed), as: UTF8.self)
         }
