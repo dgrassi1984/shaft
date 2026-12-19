@@ -505,6 +505,38 @@ final class VoiceAudioTests: XCTestCase {
         XCTAssertTrue(second_.trimmingCharacters(in: .whitespaces).hasPrefix("wait"), "words lost or added: \(second_)")
     }
 
+    /// Bug (2026-12-19): a turn left 2.5 s after the last word, a second of it only to allow for the transcriber's next
+    /// result. With the real transcriber: it goes soon after the wait, whole, and a pause to think does not end it.
+    func testATurnGoesSoonAfterTheLastWordAndNotAtAPauseInside() async throws {
+        let first = try spokenFile("Please move the meeting with Marco")
+        let second = try spokenFile("to Thursday afternoon at four")
+        let pause = 1.0, start = 0.3
+        let resumes = start + (try seconds(of: first)) + pause
+        let source = FileTranscriber([(first, at: start), (second, at: resumes)])
+        let events = Recorder<TranscriptEvent>()
+        try await source.start(language: .en) { events.add($0) }
+        let zero = try XCTUnwrap(source.timelineStart)
+        let spokenUntil = zero + resumes + (try seconds(of: second))
+        var turn = VoiceTurn(tuning: VoiceTuning(), language: .en, instanceName: "Tundra",
+                             chunker: { SpeechChunker(language: .en) })
+        _ = turn.handle(.start(at: zero))
+        var taken = 0, sent: (text: String, at: TimeInterval)?
+        while sent == nil, VoiceClock.now() < spokenUntil + 5 {
+            try await Task.sleep(for: .milliseconds(100))
+            let all = events.values
+            for event in all[taken...] { _ = turn.handle(.transcript(event)) }
+            taken = all.count
+            if let voiced = source.voicedUntil { _ = turn.handle(.voiced(until: voiced)) }
+            let now = VoiceClock.now()
+            for case .send(let text) in turn.handle(.tick(at: now)) { sent = (text, now) }
+        }
+        await source.stop()
+        let went = try XCTUnwrap(sent)
+        print("turn sent \(String(format: "%.2f", went.at - spokenUntil)) s after the clip's end: \(went.text)")
+        XCTAssertTrue(went.text.lowercased().contains("marco") && went.text.lowercased().contains("thursday"), went.text)
+        XCTAssertLessThan(went.at - spokenUntil, 2.2)
+    }
+
     func testAMissingTranscriberModelThrowsNamingTheLanguage() async throws {
         guard await !TranscriberPipeline.isInstalled(.it) else {
             throw XCTSkip("The Italian model is installed here, so the missing-model error cannot be provoked.")

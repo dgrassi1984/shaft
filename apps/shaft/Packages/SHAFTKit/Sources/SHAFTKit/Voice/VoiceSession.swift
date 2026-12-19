@@ -28,7 +28,8 @@ public final class VoiceSession {
     }
     /// The sentence being spoken, and whether it is a status line rather than the instance's own words.
     public private(set) var speaking: (text: String, isStatus: Bool)?
-    /// From the end of your last turn to the reply's first spoken word.
+    /// From your last word to the reply's first spoken word; from the end of your turn where the microphone does not
+    /// tell when that word ended.
     public private(set) var latency: TimeInterval?
     public private(set) var muted = false
     public let language: VoiceLanguage
@@ -56,6 +57,9 @@ public final class VoiceSession {
     private var interjected = false
     /// The chat the last send went into (for Stop).
     private var chat: String?
+    /// The last turn sent, whose wait is measured.
+    private var sent: String?
+    private var readied = -TimeInterval.infinity
     private var ended = false
     private var flushing: Task<Void, Never>?
     private var muteGeneration = 0
@@ -104,9 +108,14 @@ public final class VoiceSession {
         try await transcriber.start(language: language) { post.yield(.transcript($0)) }
         announceVoiceSubstitutionInCar()
         tasks.append(Task { [weak self] in await self?.run() })
-        tasks.append(Task {
+        tasks.append(Task { [transcriber] in
+            var voiced: TimeInterval?
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(100))
+                if let until = transcriber.voicedUntil, until != voiced {
+                    voiced = until
+                    post.yield(.voiced(until: until))
+                }
                 post.yield(.tick(at: VoiceClock.now()))
             }
         })
@@ -289,18 +298,38 @@ public final class VoiceSession {
                 sounds.duckWorking(on)
             case .showTranscript(let text):
                 transcript = text
+                if state == .userTalking { getReady(for: text) }
             case .showStatus(let line):
                 statusLine = line
             case .latency(let seconds):
                 latency = seconds
+            case .waited(let turnEnd, let total):
+                latency = total                 // what you felt, where it can be told
+                guard let sent, let chat = chat ?? cid else { break }
+                Task { [client, instance] in
+                    try? await client.voiceHeard(instance, cid: chat, mid: sent, turnEnd: turnEnd, total: total)
+                }
             }
         }
     }
 
     // MARK: The server
 
+    /// While you speak: the server gets the reply ready for the words heard so far, so that none of it waits for your
+    /// last one. From the third word, and again every few seconds of a long turn; a failure costs only the time it
+    /// would have saved.
+    private func getReady(for text: String) {
+        let now = VoiceClock.now()
+        guard follow == nil, now - readied >= Self.readyEveryS, text.split(separator: " ").count >= 3 else { return }
+        readied = now
+        Task { [client, instance, cid] in try? await client.warmVoice(instance, cid: cid, text: text) }
+    }
+
+    private static let readyEveryS: TimeInterval = 5
+
     private func send(_ text: String, adding: Bool = false) {
         let message = OutgoingMessage(text: text, mode: .now, voice: true, cid: cid)
+        if !adding { sent = message.mid }
         if follow != nil && !adding { interjected = true }
         let post = post
         let before = serverStep

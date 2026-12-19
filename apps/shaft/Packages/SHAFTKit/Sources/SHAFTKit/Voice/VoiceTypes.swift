@@ -124,6 +124,9 @@ public enum VoiceInput: Sendable, Equatable {
     case announceVoiceSubstitution(String)
     /// A transcriber result (ignored while muted).
     case transcript(TranscriptEvent)
+    /// The microphone last picked up a voice at this time (`VoiceActivityMeter`), before the transcriber has any word
+    /// of it. Sent before a tick whenever it changed; a source that cannot tell sends none.
+    case voiced(until: TimeInterval)
     /// The clock moved on. The conductor sends one at least every 100 ms.
     case tick(at: TimeInterval)
     /// The send of your turn answered (§6); `said` is its status line.
@@ -189,6 +192,9 @@ public enum VoiceAction: Sendable, Equatable {
     case showStatus(String)
     /// From the end of your turn to the first spoken word of the reply, measured; shown on the voice screen.
     case latency(TimeInterval)
+    /// What you waited, from your last word (where the microphone tells when that was): until your turn was sent, and
+    /// until the reply's first spoken word. Once per turn, with `latency`; kept with the answer on the server.
+    case waited(turnEnd: TimeInterval, total: TimeInterval)
 }
 
 /// Markdown pieces of a reply in (as they stream), sentences ready to speak out. SpeechText.swift has the real one;
@@ -209,10 +215,13 @@ public protocol TranscriptSource: AnyObject, Sendable {
     func finish() async
     /// Stop hearing and discard pending results. Safe to call when not started.
     func stop() async
+    /// When a voice was last picked up, on VoiceClock; nil when nothing was yet, or the source cannot tell.
+    var voicedUntil: TimeInterval? { get }
 }
 
 public extension TranscriptSource {
     func finish() async { await stop() }
+    var voicedUntil: TimeInterval? { nil }
 }
 
 /// A long-lived source can report an analyzer failure that happens after start returns.

@@ -197,6 +197,42 @@ struct VoiceTurnTests {
         #expect(turn.handle(tick(7.0)).first == .send(text: "Metti la riunione con Marco e poi avvisa anche Giulia"))
     }
 
+    /// Bug (2026-12-19): a turn went 2.5 s after its last word, a second of it only because the transcriber's results
+    /// come a second apart. The microphone knows when you stopped.
+    @Test func theTurnEndsFromTheSilenceTheMicrophoneHears() {
+        var turn = makeTurn(.it, tuning: VoiceTuning())
+        _ = turn.run(.start(at: 0), vol("Che impegni ho", 1.0, 0...1), .voiced(until: 1.6), tick(1.6),
+                     vol("Che impegni ho domani", 2.0, 0...1.9))
+        #expect(turn.handle(tick(3.0)) == [])                     // 1.4 s of silence: not yet
+        #expect(turn.handle(tick(3.15)).first == .send(text: "Che impegni ho domani"))
+        #expect(turn.handle(draft("Due riunioni.\n", 4.0)) != [])
+        #expect(turn.handle(started(1, 4.6)).contains(where: {
+            guard case .waited(let turnEnd, let total) = $0 else { return false }
+            return abs(turnEnd - 1.55) < 0.001 && abs(total - 3.0) < 0.001
+        }))
+    }
+
+    /// Guarded: words not written down yet (the voice went on after the last result's audio), or a voice still going
+    /// on, must not end the turn early; nor may a noise after the last word hold it for ever.
+    @Test func silenceCountsOnlyOnceTheTranscriberHasCaughtUp() {
+        var behind = makeTurn(.it, tuning: VoiceTuning())
+        _ = behind.run(.start(at: 0), vol("Metti la riunione", 1.0, 0...1), .voiced(until: 1.8))
+        #expect(behind.handle(tick(3.4)) == [])                   // its last 0.8 s of voice has no words yet
+        #expect(behind.handle(tick(3.6)).first == .send(text: "Metti la riunione"))   // the words' own rule, as before
+
+        var talking = makeTurn(.it, tuning: VoiceTuning())
+        _ = talking.run(.start(at: 0), vol("Metti la riunione", 1.0, 0...1), .voiced(until: 2.4))
+        #expect(talking.handle(tick(2.5)) == [])
+    }
+
+    /// Bug guarded: a turn cut off at "…e poi" while you look for the next word.
+    @Test func aSentenceLeftHangingWaitsLonger() {
+        var turn = makeTurn(.it, tuning: VoiceTuning())
+        _ = turn.run(.start(at: 0), vol("Chiama Marco e poi", 1.4, 0...1.4), .voiced(until: 1.3))
+        #expect(turn.handle(tick(3.7)) == [])
+        #expect(turn.handle(tick(3.85)).first == .send(text: "Chiama Marco e poi"))
+    }
+
     /// Bug guarded: sent from its volatile result, a turn whose late final corrects a word ("nove", then "9") was heard
     /// as new speech: the reply just started was stopped and the same sentence went again.
     @Test func aLateFinalThatCorrectsATurnAlreadySentIsNotNewSpeech() {
@@ -259,7 +295,7 @@ struct VoiceTurnTests {
     @Test func aLateFinalThatExtendsATurnAlreadySentCountsOnlyItsNewWords() {
         var turn = makeTurn()
         _ = turn.run(.start(at: 0), vol("wait what about the lantern by the", 1.0), tick(1.9))
-        #expect(turn.handle(tick(3.5)) == [.send(text: "wait what about the lantern by the"), .showTranscript(""),
+        #expect(turn.handle(tick(3.9)) == [.send(text: "wait what about the lantern by the"), .showTranscript(""),
                                            .state(.thinking)])
         // One word more while it is still silently thinking: the turn was cut off, and its last word talks over the
         // reply (which stops) and goes as a turn of its own, right after the first part.

@@ -459,10 +459,21 @@ public final class APIClient: Sendable {
     }
 
     /// Voice mode opened: the server readies the conversation, so your first words do not wait for it (§6.1).
-    public func warmVoice(_ instance: String, cid: String?) async throws {
-        struct Body: Encodable { let cid: String? }
+    /// `text`: you are speaking, and this is what was heard so far (§6.2).
+    public func warmVoice(_ instance: String, cid: String?, text: String? = nil) async throws {
+        struct Body: Encodable { let cid, text: String? }
         struct Answer: Decodable { let warming: Bool }
-        let _: Answer = try await post("/app/v1/chat/\(instance)/voice/warm", json: Body(cid: cid))
+        let _: Answer = try await post("/app/v1/chat/\(instance)/voice/warm",
+                                       json: Body(cid: cid, text: text.map { String($0.suffix(4000)) }))
+    }
+
+    /// How long you waited for a spoken turn's answer, kept with it on the server (§6.4).
+    public func voiceHeard(_ instance: String, cid: String, mid: String, turnEnd: TimeInterval,
+                           total: TimeInterval) async throws {
+        struct Body: Encodable { let cid, mid: String; let turn_end_s, total_s: Double }
+        struct Answer: Decodable { let kept: Bool }
+        let _: Answer = try await post("/app/v1/chat/\(instance)/voice/heard",
+                                       json: Body(cid: cid, mid: mid, turn_end_s: max(0, turnEnd), total_s: max(0, total)))
     }
 
     /// Refine a dictated 16 kHz mono 16-bit WAV clip on the server Mac (§28).
