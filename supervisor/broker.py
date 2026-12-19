@@ -3340,7 +3340,7 @@ class Broker:
 
     def _http_call(self, url: str, method: str, headers: dict | None, body, auth: str, timeout_s: int,
                    max_chars: int, body_file: str, save_to: str) -> str:
-        from .core import is_google_key, read_secrets
+        from .core import is_google_key, key_allows, read_secrets
         method = str(method or "GET").upper()
         if method not in {"GET", "HEAD"} | WRITE_METHODS:
             raise ValueError(f"method must be one of GET, HEAD, {', '.join(sorted(WRITE_METHODS))}")
@@ -3358,7 +3358,7 @@ class Broker:
             entry = read_secrets(self._keys_root()).get(auth)
             if not entry:
                 raise ValueError(f"you have no key named {auth!r} (secret_list shows yours)")
-            if host not in entry["hosts"]:
+            if not key_allows(entry, host):
                 raise PermissionError(f"key {auth!r} may only be sent to {', '.join(entry['hosts'])}, not {host}")
             secret = self._google_token(auth, entry) if is_google_key(entry) else entry["value"]
             hdrs[entry.get("header") or "Authorization"] = f"{entry.get('scheme', 'Bearer')} {secret}".strip()

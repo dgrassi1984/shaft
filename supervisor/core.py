@@ -1568,10 +1568,14 @@ def _key_host(host: str) -> str:
     host = host.strip().lower().removesuffix(".")       # http_request compares the name without its root dot
     try:
         if "://" in host:
-            host = (urllib.parse.urlsplit(host).hostname or "").removesuffix(".")
-        ipaddress.ip_address(host)
+            parts = urllib.parse.urlsplit(host)
+            if "@" in parts.netloc:                     # https://api.github.com@evil.example is evil.example
+                raise UnicodeError
+            host = (parts.hostname or "").removesuffix(".")
         if "%" not in host:
-            return host
+            return str(ipaddress.ip_address(host))
+    except UnicodeError:
+        raise ValueError("Each host must be a valid hostname or URL, without a user name.") from None
     except ValueError:
         pass
     try:
@@ -1582,6 +1586,17 @@ def _key_host(host: str) -> str:
                                   for label in host.split(".")):
         raise ValueError("Each host must be a valid hostname or URL.")
     return host
+
+
+def key_allows(entry: dict, host: str) -> bool:
+    """Whether a key may go to the host of a request, however either is spelt (a root dot, an international name, a
+    long IPv6 address)."""
+    if host in entry["hosts"]:
+        return True
+    try:
+        return _key_host(host) in entry["hosts"]
+    except ValueError:
+        return False
 
 
 def validate_secret(key: str, value: str, hosts: list[str], header: str, scheme: str) -> tuple[str, list[str]]:

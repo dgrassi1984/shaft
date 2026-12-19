@@ -429,6 +429,13 @@ class ValidateSecretTest(unittest.TestCase):
         # nor kept in a form http_request never matches.
         value, hosts = core.validate_secret("github", " tok\r\n", ["api.github.com.", ""], "Authorization", "Bearer")
         self.assertEqual((value, hosts), ("tok", ["api.github.com"]))
+        for spelt, asked in (("https://m\u00fcnchen.example/a", "m\u00fcnchen.example"), ("api.github.com", "api.github.com."),
+                             ("http://[0:0:0:0:0:0:0:1]/", "::1")):
+            _, hosts = core.validate_secret("k", "v", [spelt], "Authorization", "Bearer")
+            self.assertTrue(core.key_allows({"hosts": hosts}, asked), asked)
+        self.assertFalse(core.key_allows({"hosts": ["api.github.com"]}, "evil.example"))
+        with self.assertRaises(ValueError):     # reads as GitHub, is evil.example
+            core.validate_secret("k", "v", ["https://api.github.com@evil.example/v1"], "Authorization", "Bearer")
         for bad in ("a\nb", "", " ", "caf\u00e9", None):
             with self.assertRaises(ValueError):
                 core.validate_secret("github", bad, ["a.com"], "Authorization", "Bearer")

@@ -175,46 +175,56 @@ struct InstanceKeySheet: View {
                             Text(form.name).font(.body.monospaced())
                         }
                     } else {
-                        TextField("Name", text: $form.name, prompt: Text("github"))
-                            .autocorrectionDisabled()
-                            #if os(iOS)
-                            .textInputAutocapitalization(.never)
-                            #endif
-                            .disabled(store.saving)
-                    }
-                    SecureField("Key", text: $form.value,
-                                prompt: Text(form.isReplacing ? "Paste a new key" : "Paste the key"))
-                        .autocorrectionDisabled()
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        .textContentType(.oneTimeCode)
-                        #endif
-                        .disabled(store.saving)
-                    VStack(alignment: .leading, spacing: Design.Space.s4) {
-                        TextField("Hosts", text: $form.hostsText, prompt: Text("api.github.com"))
-                            .autocorrectionDisabled()
-                            #if os(iOS)
-                            .textInputAutocapitalization(.never)
-                            #endif
-                            .disabled(store.saving)
-                        Text("Comma or space separated; a pasted URL is fine.")
-                            .font(.caption)
-                            .foregroundStyle(Color.textSecondary)
-                    }
-                    DisclosureGroup("Advanced", isExpanded: $showAdvanced) {
-                        TextField("Header", text: $form.header, prompt: Text("Authorization"))
-                            .autocorrectionDisabled()
-                            #if os(iOS)
-                            .textInputAutocapitalization(.never)
-                            #endif
-                            .disabled(store.saving)
-                        VStack(alignment: .leading, spacing: Design.Space.s4) {
-                            TextField("Scheme", text: $form.scheme, prompt: Text("Bearer"))
+                        labelled("Name") {
+                            TextField("Name", text: $form.name, prompt: Text("github"))
                                 .autocorrectionDisabled()
                                 #if os(iOS)
                                 .textInputAutocapitalization(.never)
                                 #endif
                                 .disabled(store.saving)
+                        }
+                    }
+                    labelled("Key") {
+                        SecureField("Key", text: $form.value,
+                                    prompt: Text(form.isReplacing ? "Paste a new key" : "Paste the key"))
+                            .autocorrectionDisabled()
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            .textContentType(.oneTimeCode)
+                            #endif
+                            .disabled(store.saving)
+                    }
+                    VStack(alignment: .leading, spacing: Design.Space.s4) {
+                        labelled("Hosts") {
+                            TextField("Hosts", text: $form.hostsText, prompt: Text("api.github.com"))
+                                .autocorrectionDisabled()
+                                #if os(iOS)
+                                .textInputAutocapitalization(.never)
+                                #endif
+                                .disabled(store.saving)
+                        }
+                        Text("Comma or space separated; a pasted URL is fine.")
+                            .font(.caption)
+                            .foregroundStyle(Color.textSecondary)
+                    }
+                    DisclosureGroup("Advanced", isExpanded: $showAdvanced) {
+                        labelled("Header") {
+                            TextField("Header", text: $form.header, prompt: Text("Authorization"))
+                                .autocorrectionDisabled()
+                                #if os(iOS)
+                                .textInputAutocapitalization(.never)
+                                #endif
+                                .disabled(store.saving)
+                        }
+                        VStack(alignment: .leading, spacing: Design.Space.s4) {
+                            labelled("Scheme") {
+                                TextField("Scheme", text: $form.scheme, prompt: Text("Bearer"))
+                                    .autocorrectionDisabled()
+                                    #if os(iOS)
+                                    .textInputAutocapitalization(.never)
+                                    #endif
+                                    .disabled(store.saving)
+                            }
                             Text("Leave empty to send the key as the raw header value.")
                                 .font(.caption)
                                 .foregroundStyle(Color.textSecondary)
@@ -279,6 +289,16 @@ struct InstanceKeySheet: View {
         }
         #if os(macOS)
         .frame(minWidth: 460, idealWidth: 520, minHeight: 360, idealHeight: 420)
+        #endif
+    }
+
+    /// A grouped form draws a field's title on the Mac only: on iOS the placeholder alone would look like a value.
+    @ViewBuilder
+    private func labelled<Field: View>(_ title: LocalizedStringKey, @ViewBuilder _ field: () -> Field) -> some View {
+        #if os(iOS)
+        LabeledContent(title) { field().multilineTextAlignment(.trailing) }
+        #else
+        field()
         #endif
     }
 
