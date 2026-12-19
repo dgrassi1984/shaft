@@ -4,7 +4,7 @@ import Foundation
 /// When a voice was last picked up, from the sound's level alone: known at once, where the transcriber's words come up
 /// to a second later. It tells a voice from the background by what the background has been, so a steady noise (a car, a
 /// fan) is background after a few seconds, whatever its level. It does not tell a voice from a cough or a door: the end
-/// of a turn needs the transcriber's words too (VoiceTurn.quietSince).
+/// of a turn needs the transcriber's words too (VoiceTurn.quiet).
 struct VoiceActivityMeter {
     private(set) var voicedUntil: TimeInterval?
     /// The background's level: it falls at once to anything quieter, and rises slowly under anything louder.

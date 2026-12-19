@@ -73,4 +73,20 @@ struct CoworkSpeechTests {
         silent.streamFailed()
         #expect(silent.complete(body: "First. Second.", kind: .voice, at: 2) == .regular)
     }
+
+    /// Bug guarded (Grok review): after its opening sentence was heard, an answer sentence that could not be played
+    /// made the whole answer a notification, never said.
+    @Test func anAnswerNotYetHeardIsSaidWholeWhateverTheOpeningSaid() throws {
+        var speech = CoworkSpeech(language: .en)
+        speech.receive(draft("[voice] Checking."), at: 1)
+        speech.receive(end(answer: false), at: 1)
+        speech.start(try #require(speech.pending.first))
+        speech.receive(draft("[voice] First. Second"), at: 3)
+        let first = try #require(speech.pending.first)
+        speech.start(first)
+        speech.didNotSpeak(first)
+        speech.didNotSpeak(first)                     // told twice: nothing left to take back
+        speech.interrupt()
+        #expect(speech.complete(body: "First. Second.", kind: .voice, at: 4) == .regular)
+    }
 }

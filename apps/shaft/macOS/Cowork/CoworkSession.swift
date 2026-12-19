@@ -727,15 +727,18 @@ final class CoworkSession {
         let pause = SmartPause.endDelay(for: capture.text, language: language)
         let latest = lastHeard + pause
         // The words come up to a second after they were said; the microphone knows when the operator stopped. Once no
-        // word came for a moment, the pause counts from there (VoiceTurn.quietSince).
-        let covered = event.isFinal ? TimeInterval.infinity : event.audio?.upperBound ?? 0
+        // word came for a moment, the pause counts from there (VoiceTurn.quiet). Still speaking, with words to come,
+        // he gets up to a second more.
+        let covered = event.audio?.upperBound ?? 0
         endTurn = Task { [weak self] in
             while true {
                 guard let self, !Task.isCancelled else { return }
                 let now = VoiceClock.now()
                 var due = latest
-                if let voiced = source?.0.voicedUntil, voiced > lastHeard - 2, covered >= voiced - VoiceTurn.settleS {
-                    due = min(latest, max(voiced + pause, lastHeard + VoiceTurn.settleS))
+                if let voiced = source?.0.voicedUntil, voiced > lastHeard - 1.3 {
+                    due = covered >= voiced - VoiceTurn.settleS
+                        ? min(latest, max(voiced + pause, lastHeard + VoiceTurn.settleS))
+                        : max(latest, min(voiced + pause, latest + 1))
                 }
                 if now >= due { return finishSegment() }
                 do { try await Task.sleep(for: .seconds(min(due - now, 0.1))) } catch { return }
@@ -811,7 +814,7 @@ final class CoworkSession {
         let targetInstance = instance
         let targetSpokenName = spokenName
         let targetLanguage = language
-        let lastWord = min(now, source?.0.voicedUntil ?? lastHeard)
+        let lastWord = min(now, source?.0.voicedUntil.flatMap { $0 > lastHeard - 2 ? $0 : nil } ?? lastHeard)
         clear()
         updateBlockage(at: now)
         guard canCapture, let client else { return }

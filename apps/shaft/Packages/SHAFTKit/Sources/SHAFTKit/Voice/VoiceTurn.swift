@@ -252,6 +252,8 @@ public struct VoiceTurn: Sendable {
         var volatile = ""
         /// Where the audio of `volatile` ends.
         var volatileUntil: TimeInterval?
+        /// Where the audio of the last result, volatile or final, ends.
+        var until: TimeInterval?
         /// When its words last changed.
         var lastSpeechAt: TimeInterval = 0
         /// Started while the instance thought or spoke.
@@ -295,6 +297,7 @@ public struct VoiceTurn: Sendable {
             }
         }
         let wasEmpty = heard.isEmpty
+        heard.until = event.audio?.upperBound
         // The transcriber adds a full stop, and confirms its words as final, seconds after you stopped (Italian,
         // 2026-12-10: the final came 2.8 to 4.7 s after the last word): only new words say you are still talking.
         let newWords = Self.normalized(text) != Self.normalized(heard.volatile)
@@ -414,22 +417,22 @@ public struct VoiceTurn: Sendable {
 
     /// When your last word ended, as the microphone heard it; nil where that has nothing to do with the words heard.
     private var wordEnd: TimeInterval? {
-        guard let voicedUntil, voicedUntil >= heard.lastSpeechAt - Self.volatileEveryS * 2 else { return nil }
+        guard let voicedUntil, voicedUntil >= heard.lastSpeechAt - Self.volatileEveryS - Self.settleS else { return nil }
         return voicedUntil
     }
 
     /// You have been silent since then, and the transcriber has written down all you said before: no word came just
-    /// now, and its last volatile result covers the last of your voice. Then the silence counts from your last word,
+    /// now, and its last result covers the last of your voice. Then the silence counts from your last word,
     /// with no allowance for the next result. A noise the transcriber has no words for, or one that never stops,
     /// fails this, and the words alone decide.
-    private func quietSince(at: TimeInterval) -> TimeInterval? {
-        guard let wordEnd, at - heard.lastSpeechAt >= Self.settleS,
-              heard.volatile.isEmpty || (heard.volatileUntil ?? 0) >= wordEnd - Self.settleS else { return nil }
-        return wordEnd
+    private func quiet(for pause: TimeInterval, at: TimeInterval) -> Bool {
+        guard let wordEnd, let until = heard.until, until >= wordEnd - Self.settleS else { return false }
+        // Should the microphone have lost your voice before you stopped, the words still get most of the wait.
+        return at - wordEnd >= pause && at - heard.lastSpeechAt >= max(Self.settleS, pause - Self.volatileEveryS)
     }
 
     /// The end-of-turn rule (with `autoSend`): `endpointS` of silence after your last word, as the microphone hears it
-    /// (`quietSince`). Where that cannot be told: `endpointS` without new words once the transcriber's last result is
+    /// (`quiet`). Where that cannot be told: `endpointS` without new words once the transcriber's last result is
     /// final; while it is volatile, `volatileEveryS` more, and then it counts as final. Waiting for the final itself
     /// and then `endpointS` made every Italian turn go 4.5 to 6 s after its last word (2026-12-10). Either way a
     /// sentence that cannot end where it stopped gets `hangingS` more.
@@ -444,7 +447,7 @@ public struct VoiceTurn: Sendable {
         // kept, "okay" and a later "right" made two words and stopped the reply).
         guard autoSend || !heard.visible else { return }
         let pause = tuning.endpointS + (SmartPause.hangs(heard.live, language: language) ? Self.hangingS : 0)
-        let quiet = quietSince(at: at).map { at - $0 >= pause } ?? false
+        let quiet = quiet(for: pause, at: at)
         if !heard.volatile.isEmpty {
             guard quiet || at - heard.lastSpeechAt >= pause + Self.volatileEveryS else { return }
             promoteVolatile()

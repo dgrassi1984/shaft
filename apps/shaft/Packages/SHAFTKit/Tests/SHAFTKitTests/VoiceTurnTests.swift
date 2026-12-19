@@ -220,6 +220,15 @@ struct VoiceTurnTests {
         #expect(behind.handle(tick(3.4)) == [])                   // its last 0.8 s of voice has no words yet
         #expect(behind.handle(tick(3.6)).first == .send(text: "Metti la riunione"))   // the words' own rule, as before
 
+        // Review: a final has no volatile after it, and was taken to cover whatever the microphone heard later.
+        var going = makeTurn(.it, tuning: VoiceTuning())
+        _ = going.run(.start(at: 0), fin("Chiama Marco.", 2.0, 0...1.2), .voiced(until: 1.8))
+        #expect(going.handle(tick(3.4)) == [])
+        // And a voice the microphone lost early ("Chiama…", then too faint) does not cut the words that follow.
+        var lost = makeTurn(.it, tuning: VoiceTuning())
+        _ = lost.run(.start(at: 0), .voiced(until: 1.0), vol("Chiama Marco domani", 2.2, 0...2.1))
+        #expect(lost.handle(tick(2.6)) == [])
+
         var talking = makeTurn(.it, tuning: VoiceTuning())
         _ = talking.run(.start(at: 0), vol("Metti la riunione", 1.0, 0...1), .voiced(until: 2.4))
         #expect(talking.handle(tick(2.5)) == [])

@@ -39,6 +39,7 @@ public struct CoworkSpeech {
                 step += 1
                 pending.removeAll()
                 started.removeAll()
+                startedCount = 0             // what the step before said is not a part of this one's answer
                 prefix = ""
                 kind = nil
                 endedStep = false
@@ -89,10 +90,9 @@ public struct CoworkSpeech {
     }
 
     public mutating func didNotSpeak(_ sentence: Sentence) {
+        guard sentence.step == step, started.last == sentence.text else { return }
         startedCount -= 1
-        if sentence.step == step {
-            started.removeLast()
-        }
+        started.removeLast()
     }
 
     public mutating func interrupt() {
