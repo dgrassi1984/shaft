@@ -15,7 +15,7 @@ the web service's JSON API, `/app/v1` ([app-api.md](../../docs/app-api.md)), ove
 | `macOS/` | the Mac app: its entry point, window, menu commands and Settings, and the AppKit text views of Shared's seams (a message's text selects in place with ↩ Reply; the composer's field) ([macOS/README.md](macOS/README.md)) |
 | `macOSTests/` | `SHAFTMacTests`: the Mac's Markdown text (`MarkdownAttributed`) and its text views' menu items, with no window |
 | `NotificationService/` | the extension both platforms build: it fetches the notification's body |
-| `MeetingWidgets/` | the iOS extension for the meeting Live Activity and recording controls |
+| `MeetingWidgets/` | the iOS extension for the widgets, the controls and the meeting Live Activity (below) |
 | `watchOS/` | the Apple Watch app: record meetings on the watch and talk to instances (below) |
 | `Editor/` | the documents' WYSIWYG editor (Milkdown, untouched Markdown kept byte for byte): `npm ci && npm run build` writes `supervisor/web_static/editor/`, which the web serves and both apps copy into their bundle as `editor/`; `npm test` checks the round trip |
 | `DevServer/` | `fixture_server.py`: the real `/app/v1` over throwaway data, to drive the apps without the live service (below) |
@@ -103,6 +103,24 @@ The Live Activity shows elapsed time and **Stop** on the Lock Screen and in the 
 The Mac Meetings window shows the microphone level while recording, plus a computer audio meter in Online mode.
 Open a meeting while it is transcribing to see progress, including the stage and a time estimate when available.
 When ready, **Copy Transcript** copies the full Markdown transcript and **Download Transcript…** saves a plain-text transcript (`.txt`). See [Meetings](../../docs/meetings.md).
+
+## Widgets and controls
+
+| Widget | Where | Shows |
+|---|---|---|
+| **Waiting for You** | Home Screen (small, medium), Lock Screen, StandBy | approvals, questions, due reminders; the circle completes a reminder |
+| **Instance** | Home Screen (medium) | a chosen instance's state and last line, with **Write**, **Dictate** and **Talk** |
+| **Talk** | Lock Screen | opens voice mode with a chosen instance |
+| **Talk**, **Dictate**, **Write** | Control Center, Lock Screen, Action button | the same, as controls |
+
+- The extension reads the server with the app's pairing (`WidgetLoader` in SHAFTKit) and keeps the last answer: with
+  the Mac out of reach a widget shows it dimmed, with its time.
+- They refresh every 30 minutes, when the app leaves the screen, and when the server sends a WidgetKit push
+  (docs/app-api.md §11.5). The push carries no content. The system decides when a refresh really runs.
+- A widget has no text field and no microphone, so Write, Dictate and Talk open the app (`StartChatIntent`, `ChatScreen`).
+  They are intents, not `shaft://` links, which any app can open. The Lock Screen runs no widget button: its Talk is
+  a link with a key made from the pairing (`ChatStartLink`).
+- The extension's App ID needs Push Notifications, and its profile must carry it.
 
 ## Artifacts
 
