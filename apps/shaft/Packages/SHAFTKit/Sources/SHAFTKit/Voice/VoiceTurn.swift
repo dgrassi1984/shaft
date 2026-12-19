@@ -410,7 +410,7 @@ public struct VoiceTurn: Sendable {
     /// What a sentence left hanging ("e", "per", "ehm") adds to the wait: you are looking for the next word.
     static let hangingS: TimeInterval = 1
     /// Words that came this recently may still be followed by others of the same breath.
-    static let settleS: TimeInterval = 0.3
+    public static let settleS: TimeInterval = 0.3
 
     /// When your last word ended, as the microphone heard it; nil where that has nothing to do with the words heard.
     private var wordEnd: TimeInterval? {

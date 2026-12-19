@@ -230,6 +230,7 @@ final class CoworkSession {
         let instance: String
         let spokenName: String
         let language: VoiceLanguage
+        let lastWord: TimeInterval
         let client: APIClient
         let transcription: Task<String?, Never>
     }
@@ -243,6 +244,11 @@ final class CoworkSession {
     private var segmentChangedAt: TimeInterval?
     private var manualDraft = CoworkManualDraft()
     private var lastHeard: TimeInterval = 0
+    /// Its own speech ended then: results for audio before it are its voice.
+    private var ownVoiceUntil: TimeInterval = 0
+    /// When each request's last word was said and when it was sent, until its answer is heard.
+    private var waits: [String: (lastWord: TimeInterval, sent: TimeInterval)] = [:]
+    private var readied = -TimeInterval.infinity
     private var spokenDelivery: (instance: String, at: TimeInterval)?
     private var talkKey = CoworkTalkKey()
     private var holding = false
@@ -678,12 +684,16 @@ final class CoworkSession {
         guard id == captureID, canCapture else { return }
         if mode == .hold, !holding, releasing == nil { return }   // between holds nothing is heard
         let now = VoiceClock.now()
-        if event.text.contains(where: { $0.isLetter || $0.isNumber }) {
+        // Its own voice, let through by the echo cancellation, is not the operator's: counted, it held back every next
+        // sentence of an answer by two seconds.
+        let own = speechInterruption != nil || event.audio.map { $0.upperBound <= ownVoiceUntil } == true
+        if !own, event.text.contains(where: { $0.isLetter || $0.isNumber }) {
             lastHeard = now
         }
         if speechInterruption != nil {
             let name = livePlayback.flatMap { liveReplies[$0.id]?.target.instance } ?? deliveries.first?.target.instance ?? instance
             if speechInterruption?.shouldStop(for: event, name: name) == true {
+                lastHeard = now
                 interruptDelivery()
                 routeDelivery(at: now)
             }
@@ -701,6 +711,7 @@ final class CoworkSession {
             heardCued = true
             cue(.heard, text: holding ? "" : (addressedSegment ?? ""))
         }
+        if holding || addressedSegment != nil { getReady(for: capture.text, at: now) }
         // While the Talk key holds (or latches) listening, silence before the first word keeps the request, its
         // "heard" cue and its audio for the refined transcript: clearing would pop the cue again at every pause.
         guard !capture.text.isEmpty else {
@@ -713,10 +724,39 @@ final class CoworkSession {
             return
         }
         endTurn?.cancel()
-        let delay = max(0, lastHeard + SmartPause.endDelay(for: capture.text, language: language) - now)
+        let pause = SmartPause.endDelay(for: capture.text, language: language)
+        let latest = lastHeard + pause
+        // The words come up to a second after they were said; the microphone knows when the operator stopped. Once no
+        // word came for a moment, the pause counts from there (VoiceTurn.quietSince).
+        let covered = event.isFinal ? TimeInterval.infinity : event.audio?.upperBound ?? 0
         endTurn = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
-            self?.finishSegment()
+            while true {
+                guard let self, !Task.isCancelled else { return }
+                let now = VoiceClock.now()
+                var due = latest
+                if let voiced = source?.0.voicedUntil, voiced > lastHeard - 2, covered >= voiced - VoiceTurn.settleS {
+                    due = min(latest, max(voiced + pause, lastHeard + VoiceTurn.settleS))
+                }
+                if now >= due { return finishSegment() }
+                do { try await Task.sleep(for: .seconds(min(due - now, 0.1))) } catch { return }
+            }
+        }
+    }
+
+    /// The operator is speaking to the instance: its server gets the reply ready for the words so far, at the first
+    /// ones and every few seconds of a long request, so that none of it waits for the last one.
+    private func getReady(for text: String, at now: TimeInterval) {
+        guard let client, now - readied >= 5, text.split(separator: " ").count >= 3 else { return }
+        readied = now
+        let instance = instance
+        Task {
+            let day = Calendar.current.startOfDay(for: Date()), device = client.credential.device
+            let cache = threads.flatMap { $0.date == day && $0.device == device ? $0 : nil } ?? DailyThreads(date: day, device: device)
+            do {
+                var cid = cache.ids[instance]
+                if cid == nil { cid = try await fetchThread(for: instance, cache: cache, client: client) }
+                try await client.warmVoice(instance, cid: cid, text: text)
+            } catch { }                          // it only saves time
         }
     }
 
@@ -771,6 +811,7 @@ final class CoworkSession {
         let targetInstance = instance
         let targetSpokenName = spokenName
         let targetLanguage = language
+        let lastWord = min(now, source?.0.voicedUntil ?? lastHeard)
         clear()
         updateBlockage(at: now)
         guard canCapture, let client else { return }
@@ -797,7 +838,7 @@ final class CoworkSession {
             pendingSubmissions.append(PendingSubmission(
                 prefix: prefix, fallback: resolved, kind: kind,
                 instance: targetInstance, spokenName: targetSpokenName,
-                language: targetLanguage, client: client, transcription: task
+                language: targetLanguage, lastWord: lastWord, client: client, transcription: task
             ))
             drainSubmissions()
             return
@@ -807,13 +848,13 @@ final class CoworkSession {
             let addressing = CoworkAddressing(names: [targetInstance, targetSpokenName])
             let segment = CoworkRefinement.resolve(whisper: nil, fallback: resolved, kind: kind, addressing: addressing)
             guard let request = CoworkRefinement.combine(prefix: prefix, segment: segment) else { return }
-            enqueueRequest(request, instance: targetInstance, language: targetLanguage, client: client)
+            enqueueRequest(request, instance: targetInstance, language: targetLanguage, lastWord: lastWord, client: client)
         } else {
             let task = Task<String?, Never> { nil }
             pendingSubmissions.append(PendingSubmission(
                 prefix: prefix, fallback: resolved, kind: kind,
                 instance: targetInstance, spokenName: targetSpokenName,
-                language: targetLanguage, client: client, transcription: task
+                language: targetLanguage, lastWord: lastWord, client: client, transcription: task
             ))
             drainSubmissions()
         }
@@ -835,14 +876,17 @@ final class CoworkSession {
                 let segment = CoworkRefinement.resolve(whisper: whisper, fallback: item.fallback,
                                                        kind: item.kind, addressing: addressing)
                 guard let request = CoworkRefinement.combine(prefix: item.prefix, segment: segment) else { continue }
-                self.enqueueRequest(request, instance: item.instance, language: item.language, client: item.client)
+                self.enqueueRequest(request, instance: item.instance, language: item.language, lastWord: item.lastWord,
+                                    client: item.client)
             }
             if !Task.isCancelled, let self { self.submitting = nil }
         }
     }
 
-    private func enqueueRequest(_ request: String, instance: String, language: VoiceLanguage, client: APIClient) {
+    private func enqueueRequest(_ request: String, instance: String, language: VoiceLanguage, lastWord: TimeInterval,
+                                client: APIClient) {
         let message = OutgoingMessage(text: request, mode: .queue, voice: true)
+        waits[message.mid] = (lastWord, VoiceClock.now())
         cue(.sent, text: request)
         queue.enqueue(message, created: VoiceClock.now())
         outgoing.append(Outgoing(message: message, instance: instance, language: language))
@@ -1042,6 +1086,12 @@ final class CoworkSession {
             livePlayback = nil
             playing = false
             speechInterruption = nil
+            if admitted {                        // what it said itself is not the start of a request
+                let now = VoiceClock.now()
+                ownVoiceUntil = now
+                capture.discard(before: now)
+                segmentAudio.discard(before: now)
+            }
             if !finished, admitted {
                 if !heard { liveReplies[id]?.speech.didNotSpeak(sentence) }
                 interruptLive(id)
@@ -1070,6 +1120,7 @@ final class CoworkSession {
                 clearSegment()
                 liveReplies[playback.id]?.speech.start(playback.sentence)
                 livePlayback?.admitted = true
+                reportWait(for: playback.id, at: now)
                 speechInterruption = CoworkSpeechInterruption(playbackStartedAt: now)
                 return true
             }
@@ -1183,11 +1234,23 @@ final class CoworkSession {
             if blockage == nil, quietForSpeech(at: now) >= 2 {
                 clearSegment()
                 speechInterruption = CoworkSpeechInterruption(playbackStartedAt: now)
+                reportWait(for: delivery.id, at: now)
                 return true
             }
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return false }
         }
         return false
+    }
+
+    /// The first sound of an answer: how long it took from the operator's last word goes with it to the server.
+    private func reportWait(for id: String, at now: TimeInterval) {
+        guard let wait = waits.removeValue(forKey: id), let client,
+              let target = liveReplies[id]?.target ?? deliveries.first(where: { $0.id == id })?.target,
+              let cid = target.cid else { return }
+        Task {
+            try? await client.voiceHeard(target.instance, cid: cid, mid: id, turnEnd: wait.sent - wait.lastWord,
+                                         total: now - wait.lastWord)
+        }
     }
 
     private func interruptDelivery() {
@@ -1224,6 +1287,7 @@ final class CoworkSession {
         playingCue = false
         speechInterruption = nil
         let delivery = deliveries.removeFirst()
+        waits[delivery.id] = nil
         discardLive(delivery.id)
         if CoworkDeliveryRoute.opensFollowUp(delivery.kind, spoken: spoken) {
             let now = VoiceClock.now()
@@ -1251,6 +1315,7 @@ final class CoworkSession {
         for job in streaming.values { job.cancel() }
         streaming.removeAll()
         liveReplies.removeAll()
+        waits.removeAll()
         for job in preparingVoices.values { job.cancel() }
         preparingVoices.removeAll()
         quietWake?.cancel()
