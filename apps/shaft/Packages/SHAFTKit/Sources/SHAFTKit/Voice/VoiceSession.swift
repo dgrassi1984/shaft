@@ -90,6 +90,12 @@ public final class VoiceSession {
     private var chat: String?
     /// The last turn sent, whose wait is measured.
     private var sent: String?
+    private var sentAt: TimeInterval = 0
+    /// When the server took the turn, its reply's first text came and its first sentence was ready to be said.
+    private var marks: [String: TimeInterval] = [:]
+    private func mark(_ what: String) { if marks[what] == nil { marks[what] = VoiceClock.now() } }
+    /// Nobody spoke for a minute, and that was said: whoever shows the session closes it.
+    @ObservationIgnored public var onSilence: (@MainActor () -> Void)?
     private var readied = -TimeInterval.infinity
     private var ended = false
     private var flushing: Task<Void, Never>?
@@ -318,6 +324,7 @@ public final class VoiceSession {
             case .followNext:
                 if !ended, follow == nil { followReply(fresh: false) }
             case .speak(let id, let text, let isStatus):
+                if !isStatus { mark("sentence_s") }
                 texts[id] = (text, isStatus)
                 let post = post
                 speech.speak(id: id, text: text,
@@ -343,9 +350,13 @@ public final class VoiceSession {
             case .waited(let turnEnd, let total):
                 latency = total                 // what you felt, where it can be told
                 guard let sent, let chat = chat ?? cid else { break }
+                let sentAfter = turnEnd - sentAt     // the marks, counted from your last word as the rest is
+                let marks = marks.mapValues { $0 + sentAfter }
                 Task { [client, instance] in
-                    try? await client.voiceHeard(instance, cid: chat, mid: sent, turnEnd: turnEnd, total: total)
+                    try? await client.voiceHeard(instance, cid: chat, mid: sent, turnEnd: turnEnd, total: total, marks: marks)
                 }
+            case .hangUp:
+                if let onSilence { onSilence() } else { Task { await self.end() } }
             }
         }
     }
@@ -370,7 +381,11 @@ public final class VoiceSession {
         failedPhotos.removeAll()
         sendingPhotoCount += reserved.count
         let message = OutgoingMessage(text: text, mode: .now, files: reserved, voice: true, cid: cid)
-        if !adding { sent = message.mid }
+        if !adding {
+            sent = message.mid
+            sentAt = VoiceClock.now()
+            marks = [:]
+        }
         if follow != nil && !adding { interjected = true }
         let post = post
         let before = serverStep
@@ -388,6 +403,7 @@ public final class VoiceSession {
             do {
                 let answer = try await Self.deliver(message, to: instance, client)
                 for file in photos { try? FileManager.default.removeItem(at: file.fileURL) }
+                if !adding, mine == self.decided { self.mark("taken_s") }
                 if let chat = answer.chat { self.chat = chat }
                 post.yield(.sendAnswered(said: answer.said, at: VoiceClock.now()))
                 if adding {
@@ -467,6 +483,7 @@ public final class VoiceSession {
                         events += 1
                         self?.held = (event.reply, event.seq)
                         post.yield(.stream(event, at: VoiceClock.now()))
+                        if event.type == .draft { self?.mark("text_s") }
                         if event.type == .toolEnd, event.ok == true, Self.isSetMySettingTool(event.name) {
                             self?.refreshVoiceSettings()
                         }

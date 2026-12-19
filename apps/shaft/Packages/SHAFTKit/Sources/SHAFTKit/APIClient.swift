@@ -476,11 +476,12 @@ public final class APIClient: Sendable {
 
     /// How long you waited for a spoken turn's answer, kept with it on the server (§6.4).
     public func voiceHeard(_ instance: String, cid: String, mid: String, turnEnd: TimeInterval,
-                           total: TimeInterval) async throws {
-        struct Body: Encodable { let cid, mid: String; let turn_end_s, total_s: Double }
+                           total: TimeInterval, marks: [String: TimeInterval] = [:]) async throws {
+        struct Body: Encodable { let cid, mid: String; let turn_end_s, total_s: Double; let marks: [String: Double]? }
         struct Answer: Decodable { let kept: Bool }
         let _: Answer = try await post("/app/v1/chat/\(instance)/voice/heard",
-                                       json: Body(cid: cid, mid: mid, turn_end_s: max(0, turnEnd), total_s: max(0, total)))
+                                       json: Body(cid: cid, mid: mid, turn_end_s: max(0, turnEnd), total_s: max(0, total),
+                                                  marks: marks.isEmpty ? nil : marks.mapValues { min(max(0, $0), 3600) }))
     }
 
     /// Refine a dictated 16 kHz mono 16-bit WAV clip on the server Mac (§28).

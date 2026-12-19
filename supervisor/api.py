@@ -1222,7 +1222,7 @@ class Handler(BaseHTTPRequestHandler):
                         if cancelled.is_set():          # the client left while waiting: never run it later
                             log_wait("left")
                             return
-                        time.sleep(1)
+                        time.sleep(0.2)
                 if cancelled.is_set():
                     log_wait("left")
                     return

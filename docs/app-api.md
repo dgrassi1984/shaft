@@ -1132,8 +1132,10 @@ Pocket uses its Italian model for those clauses if its English model or voice is
 Call once per spoken turn, when the first sound of its answer plays (the instance's own words, not a status line).
 
 - **Auth:** §1.2.
-- **Body:** `{"cid": str, "mid": str, "turn_end_s": number, "total_s": number}`. `mid` is the message's (§5). Both
-  times start at the operator's last word: `turn_end_s` ends when the turn was sent, `total_s` at the first sound.
+- **Body:** `{"cid": str, "mid": str, "turn_end_s": number, "total_s": number, "marks": object}`. `mid` is the message's
+  (§5). All times start at the operator's last word: `turn_end_s` ends when the turn was sent, `total_s` at the first
+  sound. `marks` is optional: `taken_s` (the server took the turn), `text_s` (the reply's first text), `sentence_s` (its
+  first sentence, ready to be said).
 - **Response 200:** `{"kept": true}`. The answer's `timing.lines` (§4.6) then begin with it.
 - **Errors:** `400 bad_request`, `404 not_found` if the chat has no such spoken message. A second report of the
   same message changes nothing.

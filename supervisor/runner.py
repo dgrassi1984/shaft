@@ -783,6 +783,7 @@ def _acked_at(ack: Path) -> float | None:
         return None
 
 
+PAUSE_POLL_S = 0.25  # how often a cycle looks whether a reply wants the instance: the operator waits for it
 PAUSE_ACK_S = 300   # how long a paused run's current tool may take to finish before the pause is given up
 
 
@@ -829,7 +830,8 @@ def _pause(name: str, root: Path, kind: str, proc, held: _Held, run: dict, broke
             log(f"{name}: {kind} did not acknowledge its pause within {time.monotonic() - t0:.0f}s — asked to wrap "
                 f"up instead; the reply to the operator waits for it")
             return _pause(name, root, kind, proc, held, run, broker)
-        time.sleep(0.25)
+        time.sleep(0.05)
+    acked = time.monotonic()
     log(f"{name}: {kind} still preparing, goes on reading — a reply to the operator has the instance; it waits for "
         "the reply before its first model call" if preparing else
         f"{name}: {kind} paused — a reply to the operator needs the instance")
@@ -850,6 +852,7 @@ def _pause(name: str, root: Path, kind: str, proc, held: _Held, run: dict, broke
             if hold is not None:
                 hold.__exit__(None, None, None)
             raise
+    _pause_took(name, kind, acked - t0, time.monotonic() - acked, preparing)
     try:
         held.release()
         while replying(name):
@@ -875,6 +878,20 @@ def _pause(name: str, root: Path, kind: str, proc, held: _Held, run: dict, broke
         f"{name}: {kind} has the instance back after {time.monotonic() - t0:.0f}s, having waited {paused:.0f}s of it "
         "before its first model call")
     return paused
+
+
+PAUSE_TIMINGS = "pause_timings.jsonl"   # one row per cycle paused for a reply: what the operator waited for
+
+
+def _pause_took(name: str, kind: str, stop_s: float, settle_s: float, preparing: bool) -> None:
+    """Keep what a pause cost: until the run stopped (the tool it was in), and until its work so far was settled. Never
+    costs the pause."""
+    try:
+        with (SUP_DIR / PAUSE_TIMINGS).open("a") as f:
+            f.write(json.dumps({"ts": datetime.now().isoformat(timespec="seconds"), "instance": name, "kind": kind,
+                                "stop_s": round(stop_s, 2), "settle_s": round(settle_s, 2), "preparing": preparing}) + "\n")
+    except OSError as e:
+        log(f"{name}: {PAUSE_TIMINGS} not written ({e})")
 
 
 class _YieldToReplies:
@@ -1574,7 +1591,7 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
                 ends = time.monotonic() + budget if budget else None
                 while True:
                     try:
-                        code = proc.wait(timeout=2)
+                        code = proc.wait(timeout=PAUSE_POLL_S if pausable else 2)
                         break
                     except subprocess.TimeoutExpired:
                         pass

@@ -234,6 +234,42 @@ struct VoiceTurnTests {
         #expect(talking.handle(tick(2.5)) == [])
     }
 
+    /// Bug (2026-12-19): "Guardo il calendario." was said only when the tool call after it had been written, seconds
+    /// later: the chunker waits for what follows a full stop to be sure of it.
+    @Test func aFinishedSentenceIsSaidWithoutWaitingForWhatFollows() {
+        var turn = VoiceTurn(tuning: VoiceTuning(), language: .it, instanceName: "Tundra",
+                             chunker: { SpeechChunker(language: .it) })
+        _ = turn.run(.start(at: 0), fin("Che impegni ho?", 1.0), tick(2.6))
+        #expect(turn.handle(draft("Guardo il calendario.", 4.0)).allSatisfy { if case .speak = $0 { false } else { true } })
+        #expect(turn.handle(tick(4.2)) == [])
+        #expect(turn.handle(tick(4.45)).contains(.speak(id: 1, text: "Guardo il calendario.", isStatus: false)))
+        #expect(turn.handle(tick(5.0)) == [])
+        // The text that comes after it is said once, and a number is not cut at its point.
+        #expect(turn.handle(draft(" Costa 3.", 5.1)).isEmpty)
+        #expect(turn.handle(tick(6.0)).isEmpty)
+        #expect(turn.handle(draft("5 euro. ", 6.1)).contains(.speak(id: 2, text: "Costa 3.5 euro.", isStatus: false)))
+    }
+
+    /// Daniele, 2026-12-19: with nothing heard for a minute, Talk says it closes the conversation and closes it.
+    @Test func aMinuteOfSilenceClosesTheConversationAfterSayingSo() {
+        var turn = makeTurn(.it, tuning: VoiceTuning())
+        _ = turn.run(.start(at: 0), tick(1))
+        #expect(turn.handle(tick(60)) == [])
+        let said = turn.handle(tick(61.1))
+        #expect(said.contains { if case .speak(_, let text, true) = $0 { text.contains("chiudo") } else { false } })
+        _ = turn.run(started(1, 61.5), tick(63), finished(1, 65), tick(65.1))
+        #expect(turn.handle(tick(68)) == [])
+        #expect(turn.handle(tick(69.2)) == [.hangUp])
+    }
+
+    @Test func wordsOrAReplyKeepTheConversationOpen() {
+        var turn = makeTurn(.it, tuning: VoiceTuning())
+        _ = turn.run(.start(at: 0), tick(1), tick(61.1), started(1, 61.5))
+        _ = turn.run(fin("aspetta un attimo", 62.5), tick(64.1))          // said over it: a turn like any other
+        #expect(turn.state == .thinking)
+        #expect(!turn.handle(tick(200)).contains(.hangUp))                 // a long reply is not a silence
+    }
+
     /// Bug guarded: a turn cut off at "…e poi" while you look for the next word.
     @Test func aSentenceLeftHangingWaitsLonger() {
         var turn = makeTurn(.it, tuning: VoiceTuning())

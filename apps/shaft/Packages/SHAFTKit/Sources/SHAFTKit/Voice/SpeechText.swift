@@ -60,6 +60,11 @@ public struct SpeechChunker: SpeechChunking {
         return out
     }
 
+    public var restsOnASentence: Bool {
+        guard !atLineStart, !heldCR, buf.count > 2, let last = buf.last, ".!?…".unicodeScalars.contains(last) else { return false }
+        return !CharacterSet.decimalDigits.contains(buf[buf.count - 2])      // "3." may go on as "3.5"
+    }
+
     // MARK: - Driving
 
     private mutating func drain(final: Bool) -> [String] {

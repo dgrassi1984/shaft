@@ -264,6 +264,7 @@ final class VoiceScreenModel {
         started = true
         session = made
         made.shownInCar = inCar || shownInCar
+        made.onSilence = { [weak self] in Task { await self?.close() } }     // a minute with nobody talking
         made.setAutoSend(autoSend)                   // switched (in the car) while it started: the session follows
         Self.current = self                          // it holds the audio: it is the conversation open now
         VoiceDebug.current = made

@@ -266,8 +266,9 @@ Antigravity) a preparation made before anything is said also opens that session,
 (`talk._open`). After each answer the next turn is prepared while the operator listens.
 
 **Cycles wait while the operator talks.** A conversation being had aloud (Talk) is registered as a reply is from its
-opening to its close (`TalkHolds`): a running cycle pauses, and none starts. It ends with `over`, or `SHAFT_TALK_HOLD_S`
-(120) after the last sign of life. The run lock is still held only by the replies and their preparation. A Co-work request
+opening to its close (`TalkHolds`): a running cycle pauses, and none starts. It ends with `over`, which the app
+also sends after a minute with nobody talking (it says so first, `VoiceTurn.silenceS`), or `SHAFT_TALK_HOLD_S` (120) after
+the last sign of life, for an app that went away. What each pause cost goes to `.supervisor/pause_timings.jsonl`. The run lock is still held only by the replies and their preparation. A Co-work request
 does the same only while it is being said. Source: `supervisor/api.py` `VoiceSessions`,
 `supervisor/runner.py` `Warm`, `template/shaft/talk.py` `answer_loop`.
 
