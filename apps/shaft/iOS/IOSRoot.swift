@@ -103,6 +103,24 @@ struct ChatsLayout: View {
             show(.contacts)
             model.openContacts = false
         }
+        .onChange(of: model.openWaiting, initial: true) { _, requested in
+            guard requested else { return }
+            shell.screen?.dismissPresentations()
+            switching = false
+            settings = false
+            show(.waiting)
+            model.openWaiting = false
+        }
+        // Write, dictate or talk in the chat last open: it comes to the front, and ChatScreen starts. One with an
+        // instance opens that chat through `openChat`.
+        .onChange(of: model.startChat?.id, initial: true) {
+            guard let request = model.startChat, request.instance == nil else { return }
+            shell.screen?.dismissPresentations()
+            switching = false
+            settings = false
+            show(.chat)
+            aimStart()
+        }
         .onChange(of: model.openReminder) { _, reminder in if reminder != nil { switching = false } }
         .onChange(of: model.openMeeting) { _, meeting in if meeting != nil { switching = false } }
         // Whatever set it (the sidebar, a notification, the recording pill): an earlier chat pushed over the last
@@ -451,6 +469,13 @@ struct ChatsLayout: View {
         }
     }
 
+    /// A start that names no instance is for the chat on screen, or at launch the one restored: named here at once, so
+    /// another chat chosen while this one loads does not take it.
+    private func aimStart() {
+        guard let request = model.startChat, request.instance == nil, let selection else { return }
+        model.startChat = request.aimed(at: selection.instance, store.resolve(selection))
+    }
+
     private func openNotification(_ target: ChatTarget) {
         shell.screen?.dismissPresentations()
         switching = false
@@ -470,6 +495,7 @@ struct ChatsLayout: View {
         SidebarDisclosure.set(chosen.instance, expanded: true)
         selection = ChatSelection.settled(chosen.instance, store.resolve(chosen))
         last = chosen.instance
+        aimStart()
         compactColumn = .detail
         if documentsTakeSidebar { columns = .detailOnly }       // the sidebar laid over the chat goes with the choice
     }

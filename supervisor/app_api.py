@@ -466,6 +466,8 @@ def _waiting_ignore(req: Request) -> Response:
     who = _who(req)
     names, paused_names = web._instance_lists(web._names())
     ignored, skipped = waiting.ignore(names + paused_names, keys=keys, older_than_days=days)
+    if ignored:
+        apns.refresh_widgets()
     target = f"{len(keys)} question(s)" if keys is not None else f"questions older than {days}d"
     log(f"{who}: operator ignored {ignored} waiting question(s) ({target}, skipped {len(skipped)})")
     return _json(200, {"ignored": ignored, "skipped": skipped})
@@ -1057,6 +1059,7 @@ def _answer_question(n: str, login: str, data: dict, *, client: str) -> dict:
         reply_links.record(n, file, f"send:{n}:{mid}", client=client)
         stored[file] = {"mid": mid, "said": said, "answer": answer}
         questions.save_answers(stored)
+        apns.refresh_widgets()
         return {"said": said, "answer": {**answer, "ts": stamp(answer["ts"])}}
 
 
@@ -1931,6 +1934,21 @@ def _register(req: Request) -> Response:
 
 def _unregister(req: Request) -> Response:
     return _json(200, {"removed": bool(apns.unregister(req.device))})
+
+
+def _register_widgets(req: Request) -> Response:
+    data = _body(req)
+    if problem := apns.configured():
+        raise Refusal(503, "push_off", problem)
+    try:
+        apns.register_widgets(req.device, *(_str(data, k) for k in ("token", "env", "topic")))
+    except ValueError as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    return _json(200, {"on": True})
+
+
+def _unregister_widgets(req: Request) -> Response:
+    return _json(200, {"removed": apns.unregister_widgets(req.device)})
 
 
 def _push_status(req: Request) -> Response:
@@ -3797,6 +3815,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/artifacts/{N}/delete", {"POST": _delete_artifact}),
     (rf"/artifacts/{N}/rename", {"POST": _rename_artifact}),
     (r"/push/register", {"POST": _register, "DELETE": _unregister}),
+    (r"/push/widgets", {"POST": _register_widgets, "DELETE": _unregister_widgets}),
     (r"/push/status", {"GET": _push_status}),
     (r"/push/latest", {"GET": _latest}),
     (r"/browser", {"GET": _browser}),

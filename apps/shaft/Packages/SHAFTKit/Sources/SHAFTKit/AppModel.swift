@@ -31,6 +31,34 @@ public final class AppModel {
     public var openDocument: DocumentFocus?
     /// A Contacts notification or link asks the shell to show the contact list.
     public var openContacts = false
+    /// A widget's row or count asks for the Waiting for you screen: the shell shows it, then sets this to false.
+    public var openWaiting = false
+    /// A widget or a control asks to write, dictate or talk: the chat does it once on screen, then sets this to nil.
+    public var startChat: ChatStartRequest?
+
+    /// Open the chat a widget's or a control's button names (nil: the one last open) and start there. Without a
+    /// pairing the app opens on its first screen, and nothing waits to start behind it.
+    public func start(_ request: ChatStartRequest) {
+        guard let session, session.isPaired, !session.isDemo else { return }
+        startChat = request
+        if let instance = request.instance { openChat = ChatTarget(instance: instance) }
+    }
+
+    /// The Lock Screen's Talk. A link another app made starts nothing.
+    public func start(from url: URL) {
+        guard let credential = session?.credential,
+              let request = ChatStartLink.request(from: url, credential: credential) else { return }
+        start(request)
+    }
+
+    /// Open what a widget's row links to.
+    public func open(_ destination: AppDestination) {
+        switch destination {
+        case .waiting: openWaiting = true
+        case .reminder(let id): openReminder = id
+        case .approval(let id): openApproval = id
+        }
+    }
     /// The chat on screen while the app is in front (its thread's `cid`, `"from"`, or nil for the current chat), nil
     /// otherwise: a notification about it shows no banner.
     public var visibleChat: ChatTarget? { visibleChats.last }

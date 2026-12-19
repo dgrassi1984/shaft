@@ -6,6 +6,12 @@ import WidgetKit
 @main
 struct MeetingWidgets: WidgetBundle {
     var body: some Widget {
+        WaitingWidget()
+        InstanceWidget()
+        TalkWidget()
+        TalkControl()
+        DictateControl()
+        WriteControl()
         MeetingLiveActivity()
         RecordMeetingControl()
         StopMeetingRecordingControl()

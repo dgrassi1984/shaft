@@ -48,7 +48,7 @@ class WaitingTest(AppTest):
         self.assertEqual(rows[key], {
             "kind": "question", "id": key, "instance": NAME, "title": "x" * 120 + "…", "detail": None,
             "at": app_api.stamp(AT), "until": None, "cid": "from", "key": key,
-            "file": "q 1#.md", "choices": None, "text": "x" * 121 + "\nSecond line",
+            "file": "q 1#.md", "choices": None, "text": "x" * 121 + "\nSecond line", "rev": None,
         })
         self.assertEqual({k: r["cid"] for k, r in rows.items()}, {
             key: "from", "sdirect.md": thread["id"], "stalk.md": thread["id"], "smain.md": "from",
@@ -103,6 +103,7 @@ class WaitingTest(AppTest):
             self.assertEqual((approval["kind"], approval["id"], approval["title"], approval["until"]),
                              ("approval", proposal["id"], "Create event: Review", app_api.stamp(proposal["expires_at"])))
             self.assertEqual((unassigned["id"], unassigned["instance"]), (global_due["id"], None))
+            self.assertEqual((approval["rev"], reminder["rev"]), (None, due["rev"]))
             self.assertEqual((reminder["id"], reminder["at"], reminder["detail"]),
                              (due["id"], app_api.stamp(due["fire_at"]), "Bring notes"))
             self.assertEqual(waiting.counts([NAME]), {"count": 3, "by_instance": {NAME: 2}})

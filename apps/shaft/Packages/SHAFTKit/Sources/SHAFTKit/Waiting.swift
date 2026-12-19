@@ -20,6 +20,8 @@ public struct WaitingItem: Codable, Sendable, Equatable, Identifiable {
     public let cid: String?
     /// A question's feed item, to scroll to.
     public let key: String?
+    /// A reminder's revision, so it is completed as it was shown; nil from an older server.
+    public let rev: Int?
 
     public var id: String { "\(kind):\(itemID)" }
 
@@ -30,11 +32,11 @@ public struct WaitingItem: Codable, Sendable, Equatable, Identifiable {
     public var knownKind: Kind? { Kind(rawValue: kind) }
 
     enum CodingKeys: String, CodingKey {
-        case kind, itemID = "id", instance, title, detail, at, until, cid, key
+        case kind, itemID = "id", instance, title, detail, at, until, cid, key, rev
     }
 
     public init(kind: String, itemID: String, instance: String?, title: String, detail: String? = nil,
-                at: Date? = nil, until: Date? = nil, cid: String? = nil, key: String? = nil) {
+                at: Date? = nil, until: Date? = nil, cid: String? = nil, key: String? = nil, rev: Int? = nil) {
         self.kind = kind
         self.itemID = itemID
         self.instance = instance
@@ -44,6 +46,7 @@ public struct WaitingItem: Codable, Sendable, Equatable, Identifiable {
         self.until = until
         self.cid = cid
         self.key = key
+        self.rev = rev
     }
 
     /// The chat a question opens.

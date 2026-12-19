@@ -33,6 +33,8 @@ struct ChatScreen: View {
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var recordingBlocksTalk = false
+    /// Talk asked for from a widget, for an instance without voice mode.
+    @State private var talkIsOff = false
     #endif
     /// The shell that draws the documents beside the chat (an inspector outside its navigation stack). Without one,
     /// or on a phone, this screen presents them as a sheet.
@@ -297,6 +299,15 @@ struct ChatScreen: View {
             model.openQuestion = nil
             screen.jumpToQuestion = focus.key
         }
+        #if os(iOS)
+        // Write, Dictate or Talk from a widget or Control Center.
+        .task(id: startable) { await startFromWidget() }
+        .alert("Voice mode is off for \(chat.instance)", isPresented: $talkIsOff) {
+            Button("OK") {}
+        } message: {
+            Text("Turn it on in the instance's settings to talk with it.")
+        }
+        #endif
         // A document linked in an Unread reply: once this chat is on screen, it opens in the side panel. Not before
         // onAppear has run: it carries the side panel over from the chat shown before, which would undo the opening.
         .task(id: model.openDocument) {
@@ -382,6 +393,50 @@ struct ChatScreen: View {
             markSeen()
         }
     }
+
+    #if os(iOS)
+    /// What a widget's or a control's button asked for, once this chat is in sight: at a cold start that takes the
+    /// list, the chat and its composer. A value of the body, which is made again as each arrives: a loop waiting for
+    /// them read the scene phase it had started with and never saw the app come to the front (2026-12-19).
+    private var startable: ChatStartRequest? {
+        guard let request = model.startChat, !chat.isEarlier,
+              request.instance == chat.instance, chat.ref == request.chat ?? store.defaultRef(chat.instance),
+              screen.showVoice || (watched && chat.feed != nil),
+              request.start != .talk || store.row(chat.instance) != nil else { return nil }
+        return request
+    }
+
+    private func startFromWidget() async {
+        guard let request = startable else { return }
+        // A sheet or an alert that closes for this is off the screen only after its animation; a cover asked for
+        // during it is dropped.
+        do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+        guard model.startChat == request else { return }
+        model.startChat = nil
+        // Voice mode already open keeps the microphone and the screen.
+        guard !screen.showVoice, request.stands() else { return }
+        switch request.start {
+        case .write: screen.focusComposerOnOpen = true
+        case .dictate:
+            // The request toggles: a dictation under way stays on.
+            if FieldDictation.of(chat).phase == .idle { screen.dictateRequest += 1 }
+        case .talk: talk()
+        }
+    }
+
+    private func talk() {
+        guard showsTalk else {
+            talkIsOff = true
+            return
+        }
+        guard canTalk else { return }
+        if IOSAudioUse.shared.owner == .meeting {
+            recordingBlocksTalk = true
+        } else {
+            screen.showVoice = true
+        }
+    }
+    #endif
 
     // MARK: Parts
 
@@ -581,12 +636,10 @@ struct ChatScreen: View {
         if showsTalk {
             Button {
                 #if os(iOS)
-                if IOSAudioUse.shared.owner == .meeting {
-                    recordingBlocksTalk = true
-                    return
-                }
-                #endif
+                talk()
+                #else
                 screen.showVoice = true
+                #endif
             } label: { Image(systemName: "waveform") }
                 .disabled(!canTalk)
                 .accessibilityLabel("Talk")

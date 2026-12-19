@@ -256,7 +256,7 @@ public enum AppLinks {
         return Self.isName(cid) ? ChatTarget(instance: name, cid: cid) : nil
     }
 
-    private static func isName(_ text: String) -> Bool {
+    static func isName(_ text: String) -> Bool {
         let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
         return !text.isEmpty && text.unicodeScalars.allSatisfy(allowed.contains)
     }
