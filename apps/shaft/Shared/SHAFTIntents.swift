@@ -2,33 +2,6 @@ import AppIntents
 import Foundation
 import SHAFTKit
 
-struct InstanceEntity: AppEntity {
-    static let typeDisplayRepresentation: TypeDisplayRepresentation = "SHAFT instance"
-    static let defaultQuery = InstanceQuery()
-
-    let id: String
-    var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(id)") }
-}
-
-struct InstanceQuery: EntityQuery {
-    func entities(for identifiers: [String]) async throws -> [InstanceEntity] {
-        let available = Set(try await suggestedEntities().map(\.id))
-        return identifiers.filter { available.contains($0) }.map(InstanceEntity.init(id:))
-    }
-
-    func suggestedEntities() async throws -> [InstanceEntity] {
-        do {
-            let client = try ShortcutServer.client()
-            guard case .value(let response, _) = try await client.instances() else {
-                throw ShortcutError("SHAFT did not return an instance list.")
-            }
-            return response.instances.map { InstanceEntity(id: $0.name) }
-        } catch let error as APIError {
-            throw ShortcutServer.error(error)
-        }
-    }
-}
-
 struct SendToInstanceIntent: AppIntent {
     static let title: LocalizedStringResource = "Send to SHAFT instance"
     static let supportedModes: IntentModes = .background
@@ -97,28 +70,13 @@ struct SHAFTShortcuts: AppShortcutsProvider {
                     shortTitle: "Send to instance", systemImageName: "paperplane")
         AppShortcut(intent: OpenInstanceChatIntent(), phrases: ["Open a chat in \(.applicationName)"],
                     shortTitle: "Open instance chat", systemImageName: "bubble.left")
+        #if os(iOS)
+        AppShortcut(intent: StartChatIntent(), phrases: ["Start a chat in \(.applicationName)"],
+                    shortTitle: "Talk, dictate or write", systemImageName: "waveform")
+        #endif
         AppShortcut(intent: RecordMeetingIntent(), phrases: ["Record a meeting with \(.applicationName)"],
                     shortTitle: "Record Meeting", systemImageName: "record.circle")
         AppShortcut(intent: StopMeetingRecordingIntent(), phrases: ["Stop recording my meeting with \(.applicationName)"],
                     shortTitle: "Stop Meeting Recording", systemImageName: "stop.circle")
     }
-}
-
-private enum ShortcutServer {
-    static func client() throws -> APIClient {
-        guard let credential = try KeychainStore.forMainBundle().load() else { throw APIError.notPaired }
-        return APIClient(credential: credential)
-    }
-
-    static func error(_ error: APIError) -> ShortcutError {
-        if error.isUnpaired { return ShortcutError("Open SHAFT and pair it first") }
-        return ShortcutError("\(error.message)")
-    }
-}
-
-private struct ShortcutError: LocalizedError, CustomLocalizedStringResourceConvertible {
-    let localizedStringResource: LocalizedStringResource
-    var errorDescription: String? { String(localized: localizedStringResource) }
-
-    init(_ message: LocalizedStringResource) { localizedStringResource = message }
 }

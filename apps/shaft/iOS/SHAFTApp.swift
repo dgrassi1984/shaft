@@ -3,6 +3,7 @@ import SHAFTKit
 import SwiftUI
 import UIKit
 import UserNotifications
+import WidgetKit
 
 /// The iPhone and iPad app's entry point: the app delegate takes the push token and notification taps, and hands them
 /// to `AppModel`; `IOSRoot` draws the chats.
@@ -22,6 +23,8 @@ struct SHAFTApp: App {
                 .environment(delegate.locationSharing)
                 .onChange(of: scenePhase, initial: true) {
                     updateMeetingUploads()
+                    // What was read or answered here leaves the widgets as the app does.
+                    if scenePhase == .background { WidgetCenter.shared.reloadAllTimelines() }
                     if scenePhase == .active {
                         delegate.locationSharing.becameActive()
                         delegate.watch.updateMailboxKey()
@@ -50,6 +53,10 @@ struct SHAFTApp: App {
                         delegate.model.openContacts = true
                         return
                     }
+                    if let destination = AppLinks.destination(in: url) {
+                        delegate.model.open(destination)
+                        return
+                    }
                     let target = AppLinks.target(in: url)
                     delegate.model.notificationTapped(instance: target?.instance, cid: target?.cid)
                 }
@@ -74,6 +81,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             self?.model.notificationTapped(instance: instance)
         }
         AppDependencyManager.shared.add(dependency: openChat)
+        let chatStart = ChatStartActions { [weak self] request in self?.model.start(request) }
+        AppDependencyManager.shared.add(dependency: chatStart)
         let meetingActions = MeetingIntentActions(
             start: { [weak self] _ in
                 guard UIApplication.shared.applicationState != .background else {
@@ -255,6 +264,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         background.onExpiration = { send.cancel() }
         defer { background.end() }
         await send.value
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     private func actOnReminder(_ reminder: String, _ action: String, _ firedFor: String?) async {
@@ -263,6 +273,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         background.onExpiration = { send.cancel() }
         defer { background.end() }
         await send.value
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     private func sendAnswer(_ request: ChoiceAnswerRequest?, instance: String?) async {
@@ -271,5 +282,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         background.onExpiration = { send.cancel() }
         defer { background.end() }
         await send.value
+        WidgetCenter.shared.reloadAllTimelines()
     }
 }

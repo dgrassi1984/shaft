@@ -83,11 +83,8 @@ check_bundles() {
   for bundle in "$app" "$app/PlugIns/ShareExtension.appex" "$app/PlugIns/NotificationService.appex" \
     "$app/Watch/SHAFT.app" "$app/PlugIns/MeetingWidgets.appex"; do
     [ -d "$bundle" ] || die "Missing bundle: $bundle"
-    # MeetingWidgets does not ship a privacy manifest.
-    if [ "$bundle" != "$app/PlugIns/MeetingWidgets.appex" ]; then
-      [ -f "$bundle/PrivacyInfo.xcprivacy" ] || die "Missing privacy manifest: $bundle"
-      plutil -lint "$bundle/PrivacyInfo.xcprivacy" >/dev/null || die "Invalid privacy manifest: $bundle"
-    fi
+    [ -f "$bundle/PrivacyInfo.xcprivacy" ] || die "Missing privacy manifest: $bundle"
+    plutil -lint "$bundle/PrivacyInfo.xcprivacy" >/dev/null || die "Invalid privacy manifest: $bundle"
     [ "$(plist_value "$bundle/Info.plist" CFBundleShortVersionString)" = "$version" ] || die "Version mismatch: $bundle"
     [ "$(plist_value "$bundle/Info.plist" CFBundleVersion)" = "$build" ] || die "Build mismatch: $bundle"
     rc=0
@@ -202,8 +199,8 @@ self_test() {
   local manifests
   t=$(mktemp -d)
   app="$t/Payload/SHAFT.app"
-  manifests=("$app" "$app/PlugIns/ShareExtension.appex" "$app/PlugIns/NotificationService.appex" "$app/Watch/SHAFT.app")
-  for bundle in "${manifests[@]}" "$app/PlugIns/MeetingWidgets.appex"; do
+  manifests=("$app" "$app/PlugIns/ShareExtension.appex" "$app/PlugIns/NotificationService.appex" "$app/Watch/SHAFT.app" "$app/PlugIns/MeetingWidgets.appex")
+  for bundle in "${manifests[@]}"; do
     mkdir -p "$bundle"
     cat >"$bundle/Info.plist" <<'PLIST'
 <?xml version="1.0"?><plist version="1.0"><dict>
@@ -223,7 +220,7 @@ PLIST
     if [ "$rc" -eq "$expected" ]; then echo "ok   $name";
     else echo "FAIL $name: expected status $expected, got $rc"; cat "$t/check.log"; fails=$((fails + 1)); fi
   }
-  expect_status 'valid five bundles with four privacy manifests' 0 check_bundles "$app"
+  expect_status 'valid five bundles with five privacy manifests' 0 check_bundles "$app"
   for bundle in "${manifests[@]}"; do
     mv "$bundle/PrivacyInfo.xcprivacy" "$t/manifest"
     expect_status "missing manifest: ${bundle#"$t/"}" 1 check_bundles "$app"
@@ -241,7 +238,7 @@ PLIST
     expect_status "mismatched $key" 1 check_bundles "$app"
     cp "$app/Info.plist" "$bundle/Info.plist"
   done
-  for bundle in "${manifests[@]}" "$app/PlugIns/MeetingWidgets.appex"; do
+  for bundle in "${manifests[@]}"; do
     /usr/libexec/PlistBuddy -c 'Add :NSAppTransportSecurity dict' -c 'Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool false' "$bundle/Info.plist"
     expect_status "local networking key even when false: ${bundle#"$t/"}" 1 check_bundles "$app"
     /usr/libexec/PlistBuddy -c 'Delete :NSAppTransportSecurity' "$bundle/Info.plist"

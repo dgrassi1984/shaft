@@ -443,23 +443,48 @@ targets:
       - path: MeetingWidgets
       - path: Shared/Meetings/MeetingActivity.swift
       - path: Shared/Meetings/MeetingIntents.swift
+      - path: Shared/Widgets
+      # The app's colors.
+      - path: Shared/Design/Palette.swift
+      - path: Shared/Assets.xcassets
+    dependencies:
+      - package: SHAFTKit
     settings:
       base:
         PRODUCT_NAME: MeetingWidgets
         PRODUCT_BUNDLE_IDENTIFIER: $(SHAFT_BUNDLE_PREFIX).shaft.MeetingWidgets
         TARGETED_DEVICE_FAMILY: "1,2"
+        SHAFT_APS_ENVIRONMENT: development       # as the app's: release-ios.sh overrides both for the store's archive
     info:
       path: Generated/MeetingWidgets-iOS-Info.plist
       properties:
-        CFBundleDisplayName: SHAFT Meetings
+        CFBundleDisplayName: SHAFT
+        SHAFTKeychainAccessGroup: $(SHAFT_KEYCHAIN_GROUP)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     postBuildScripts:
+      - name: Allow local http in Debug
+        script: |
+          if [ "$CONFIGURATION" = "Debug" ]; then
+            plist="$TARGET_BUILD_DIR/$INFOPLIST_PATH"
+            /usr/libexec/PlistBuddy -c "Delete :NSAppTransportSecurity" "$plist" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" "$plist"
+          fi
+          touch "$DERIVED_FILE_DIR/allow-local-http.stamp"
+        inputFiles: [$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)]
+        outputFiles: [$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH), $(DERIVED_FILE_DIR)/allow-local-http.stamp]
+        basedOnDependencyAnalysis: false
       - name: Stamp git version
         script: '"$SRCROOT/Scripts/stamp-version.sh"'
         inputFiles: [$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)]
         outputFiles: [$(DERIVED_FILE_DIR)/stamp-version.stamp]
         basedOnDependencyAnalysis: false
+    entitlements:
+      path: Generated/MeetingWidgets-iOS.entitlements
+      properties:
+        # WidgetKit pushes ask the widgets to refresh (supervisor/apns.py refresh_widgets).
+        aps-environment: $(SHAFT_APS_ENVIRONMENT)
+        keychain-access-groups: [$(SHAFT_KEYCHAIN_GROUP)]
 
   NotificationService-iOS:
     type: app-extension

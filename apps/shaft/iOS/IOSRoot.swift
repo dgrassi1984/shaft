@@ -103,6 +103,23 @@ struct ChatsLayout: View {
             show(.contacts)
             model.openContacts = false
         }
+        .onChange(of: model.openWaiting, initial: true) { _, requested in
+            guard requested else { return }
+            shell.screen?.dismissPresentations()
+            switching = false
+            settings = false
+            show(.waiting)
+            model.openWaiting = false
+        }
+        // Write, dictate or talk in the chat last open: it comes to the front, and ChatScreen starts. One with an
+        // instance opens that chat through `openChat`.
+        .onChange(of: model.startChat?.id, initial: true) {
+            guard let request = model.startChat, request.instance == nil else { return }
+            shell.screen?.dismissPresentations()
+            switching = false
+            settings = false
+            show(.chat)
+        }
         .onChange(of: model.openReminder) { _, reminder in if reminder != nil { switching = false } }
         .onChange(of: model.openMeeting) { _, meeting in if meeting != nil { switching = false } }
         // Whatever set it (the sidebar, a notification, the recording pill): an earlier chat pushed over the last
