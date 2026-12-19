@@ -239,6 +239,8 @@ public final class VoiceSession {
         guard !ended else { return }
         apply(turn.handle(.end(at: VoiceClock.now())))
         ended = true
+        // On its own: closing does not wait for the network, and without it the server notices the silence.
+        Task { [client, instance, cid] in try? await client.voiceOver(instance, cid: cid) }
         follow?.cancel()
         voiceRefresh?.cancel()
         tasks.forEach { $0.cancel() }

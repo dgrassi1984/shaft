@@ -1537,13 +1537,17 @@ def _model_body(sel: dict | None) -> dict:
     return {"shaft_model": {"model": sel["model"], "effort": sel.get("effort")}} if sel else {}
 
 
-def warm_voice(chat: dict, text: str = "") -> None:
-    """Prepare the voice process with the system part of the next reply's request. `text`: what the operator has said
-    so far of the message still being spoken, for which memory is searched already."""
+def warm_voice(chat: dict, text: str = "", over: bool = False) -> None:
+    """Prepare the voice process with the next reply's request, all but the message to come. `text`: what the operator
+    has said so far of it, for which memory is searched already. `over`: he closed Talk, so nothing waits for him."""
     name = chat["instance"]
     try:
-        messages = [m for m in _api_messages(chat) if m["role"] == "system"]
+        so_far = [] if over else _api_messages(chat)
+        messages = [m for m in so_far if m["role"] == "system"]
+        history = [m for m in so_far if m["role"] != "system"]
         status, body = _post(chat, "warm", {"model": name, "messages": messages,   # it answers once ready
+                                            **({"history": history} if history else {}),
+                                            **({"over": True} if over else {}),
                                             **_model_body(chat.get("model_once") or chat.get("model")),
                                             **({"text": text} if text else {}),
                                             **({"cowork": True} if chat.get("cowork") else {})}, timeout=120)

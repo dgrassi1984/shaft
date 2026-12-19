@@ -2406,10 +2406,19 @@ class Turn:
             raise
         self._begin_held(stack)
 
-    def try_begin_warm(self, talk_id: str) -> None:
-        """Take an idle instance for a warm-up, without registering a Reply that would pause a cycle."""
-        stack = ExitStack()
-        stack.enter_context(run_lock(self.name, wait=False, kind=f"api-warm:{talk_id}"))
+    def try_begin_warm(self, talk_id: str, waits=lambda: False) -> None:
+        """Take an idle instance for a warm-up, without registering a Reply that would pause a cycle. `waits()`: whether
+        to go on waiting for a busy one (a conversation the operator is having aloud already pauses its cycle)."""
+        while True:
+            stack = ExitStack()
+            try:
+                stack.enter_context(run_lock(self.name, wait=False, kind=f"api-warm:{talk_id}"))
+                break
+            except Busy:
+                stack.close()
+                if not waits():
+                    raise
+                time.sleep(WARM_POLL_S)
         self._begin_held(stack)
 
     def _begin_held(self, stack: ExitStack) -> None:
@@ -2532,6 +2541,7 @@ def _conversation(name: str, root: Path, kind: str, agent_args: list[str], talk_
 # -- a warm conversation: one agent process kept between the replies of an API conversation ----------
 WARM_DONE = "request_done"   # the agent's end of one reply in `answer --loop` (template talk.answer_loop)
 WARM_STOP_GRACE_S = 15       # a stopped reply must say it is done within this, or its process is ended
+WARM_POLL_S = 0.2            # how often a preparation looks whether the instance is free
 WARM_PREPARE_GRACE_S = 3     # how long a reply waits for the preparation made for it, before it is stopped
 WARM_END_S = 5               # how long a quiet process has to leave on its own (EOF on stdin) before its group is ended
 
@@ -2572,6 +2582,7 @@ class Warm:
         self.err: list[str] = []
         self.current = None                   # the reply running now (its token)
         self.stop_preparing = None            # stops the preparation running now; None while none does
+        self.wanted = 0                       # replies waiting for this session: a preparation then waits for nothing
         self.stopped_at: float | None = None
         self.last = time.monotonic()          # when its last reply ended (or it was made)
         self.closed = False
@@ -2596,9 +2607,19 @@ class Warm:
         and the process is still up for the next, its exit code when the process ended, REFUSED when the run could
         not start (its code could not be checked), Warm.CLOSED when the session was ended before taking it.
         For a warm request, returns Warm.BUSY if either lock is held, or Warm.ALREADY if the process is alive and the
-        request brings no `text` (words being spoken now, to prepare for)."""
+        request brings no `text` (words being spoken now, to prepare for) and does not ask to prepare `again`. While
+        `on_wait()` is true it waits for a busy instance, but never past a reply to this conversation."""
         warming = request.get("type") == "warm"
         waited = time.monotonic()
+        if not warming:
+            self.wanted += 1
+        try:
+            return self._reply(request, on_event, on_start, on_wait, cancelled, warming, waited)
+        finally:
+            if not warming:
+                self.wanted -= 1
+
+    def _reply(self, request, on_event, on_start, on_wait, cancelled, warming, waited):
         while not self.lock.acquire(timeout=0 if warming else 0.5):
             if warming:
                 return Warm.BUSY
@@ -2618,9 +2639,10 @@ class Warm:
                 return None
             try:
                 if warming:
-                    if self.alive() and not request.get("text"):
+                    if self.alive() and not (request.get("text") or request.get("again")):
                         return Warm.ALREADY
-                    self.turn.try_begin_warm(self.talk_id)
+                    self.turn.try_begin_warm(self.talk_id, lambda: not self.wanted and not self.closed
+                                             and not cancelled() and on_wait is not None and on_wait())
                 else:
                     self.turn.begin(on_wait)
             except Busy:

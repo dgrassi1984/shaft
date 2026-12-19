@@ -467,6 +467,13 @@ public final class APIClient: Sendable {
                                        json: Body(cid: cid, text: text.map { String($0.suffix(4000)) }))
     }
 
+    /// Voice mode closed: the instance's cycles, which waited while you talked with it, go on (§6.2).
+    public func voiceOver(_ instance: String, cid: String?) async throws {
+        struct Body: Encodable { let cid: String?; let over = true }
+        struct Answer: Decodable { let warming: Bool }
+        let _: Answer = try await post("/app/v1/chat/\(instance)/voice/warm", json: Body(cid: cid))
+    }
+
     /// How long you waited for a spoken turn's answer, kept with it on the server (§6.4).
     public func voiceHeard(_ instance: String, cid: String, mid: String, turnEnd: TimeInterval,
                            total: TimeInterval) async throws {

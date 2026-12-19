@@ -261,8 +261,14 @@ turns, non-streamed requests, every turn of a paused instance and every turn wit
 process of their own, as before, and stream exactly as before. 
 While the operator is still speaking, the app sends the words heard so far (`/app/v1/chat/<n>/voice/warm`, `text`): a
 `warm` request makes the process bring its prompt up to date and rank its memory for them (`talk.prepare`), as one that
-opens the session does, and the reply finds both done. It never pauses a cycle, waits for nothing, and is skipped when
-anything else holds the instance. Source: `supervisor/api.py` `VoiceSessions`,
+opens the session does, and the reply finds both done. On a plan whose model session stays open (Codex, Claude Code, Grok,
+Antigravity) a preparation made before anything is said also opens that session, so the model has read the prompt
+(`talk._open`). After each answer the next turn is prepared while the operator listens.
+
+**Cycles wait while the operator talks.** A conversation being had aloud (Talk) is registered as a reply is from its
+opening to its close (`TalkHolds`): a running cycle pauses, and none starts. It ends with `over`, or `SHAFT_TALK_HOLD_S`
+(120) after the last sign of life. The run lock is still held only by the replies and their preparation. A Co-work request
+does the same only while it is being said. Source: `supervisor/api.py` `VoiceSessions`,
 `supervisor/runner.py` `Warm`, `template/shaft/talk.py` `answer_loop`.
 
 | Header | Meaning |

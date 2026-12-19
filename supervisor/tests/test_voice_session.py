@@ -370,8 +370,11 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
             self.addCleanup(p.stop)
         api.Handler.voice = api.VoiceSessions(api.Handler.conversations.is_open)
         self.addCleanup(setattr, api.Handler, "voice", None)
+        self.enterContext(mock.patch.object(api.Handler, "holds", api.TalkHolds()))
 
         def close_all():
+            for talk_id in list(api.Handler.holds.held):
+                api.Handler.holds.end(talk_id)
             for s in list(api.Handler.voice.sessions.values()):
                 s.close("test over")
         self.addCleanup(close_all)
@@ -429,15 +432,57 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
                                 "talk_id": turn["talk_id"], "voice": True, "client": turn["client"]})
         self.assertEqual(warm["messages"], [m for m in turn["messages"] if m["role"] == "system"])
 
-    def test_preparing_while_a_cycle_holds_the_instance_neither_waits_nor_pauses_it(self):
-        """Bug guarded: bringing up voice mode interrupts an autonomous cycle."""
-        with runner.run_lock(self.name, wait=False, kind="live"), mock.patch.object(runner, "Reply") as reply, \
-                mock.patch.object(runner, "request_yield") as ask_yield:
+    def test_an_open_spoken_conversation_pauses_the_cycle_and_prepares_once_it_has(self):
+        """Bug guarded (2026-12-19): a preparation that met a cycle was skipped, and an instance that wakes every few
+        minutes is nearly always in one: two real turns waited 9 and 14 s for the pause, then for everything that
+        should have been ready."""
+        got = []
+        prewarm = threading.Thread(target=lambda: got.append(self.prepare()), daemon=True)
+        with runner.run_lock(self.name, wait=False, kind="live"):
+            prewarm.start()
+            self.assertTrue(wait_for(lambda: runner.replying(self.name), 3))   # what a cycle pauses for
+            self.assertEqual(self.launched, [])
+        prewarm.join(5)
+        self.assertEqual(got, [{"warming": True}])
+        self.assertTrue(runner.replying(self.name))                            # and none starts until Talk is closed
+        self.assertFalse(runner.is_busy(self.name))
+        with self.post("/chat/warm", {"model": self.name, "messages": [], "over": True}) as r:
+            self.assertEqual(json.load(r)["warming"], False)
+        self.assertEqual(runner.replying(self.name), [])
+
+    def test_the_cycles_go_on_after_a_silence_or_with_no_hold(self):
+        """Bug guarded: Talk left open, or an app that never says it was closed, stops an instance's cycles for good."""
+        with mock.patch.object(api, "TALK_HOLD_S", 1):
+            self.prepare()
+            self.assertTrue(runner.replying(self.name))
+            self.assertTrue(wait_for(lambda: not runner.replying(self.name), 4))
+        self.session().close("test")
+        with mock.patch.object(api, "TALK_HOLD_S", 0), runner.run_lock(self.name, wait=False, kind="live"):
             self.assertEqual(self.prepare(), {"warming": False, "why": "the instance or voice session is busy"})
-            reply.assert_not_called()
-            ask_yield.assert_not_called()
-            self.assertTrue(runner.busy_with(self.name).startswith("live"))
-        self.assertEqual(self.launched, [])
+            self.assertEqual(runner.replying(self.name), [])
+
+    def test_co_work_holds_the_cycles_only_for_a_request_being_said(self):
+        """Bug guarded: Co-work listens all day, and its instance would never run a cycle again."""
+        def warm(**more):
+            with self.post("/chat/warm", {"model": self.name, "messages": [], "cowork": True, **more}) as r:
+                return json.load(r)
+        warm()
+        self.assertEqual(runner.replying(self.name), [])
+        warm(text="che impegni ho")
+        self.assertTrue(runner.replying(self.name))
+
+    def test_the_next_turn_is_prepared_while_the_answer_is_heard(self):
+        """Bug guarded: what an answer changed in the prompt was read only after the operator had spoken again."""
+        self.prepare()
+        self.content(self.turn([{"role": "user", "content": "hello"}]))
+        requests = self.root / ".tmp/requests.jsonl"
+        rows = lambda: [json.loads(line) for line in requests.read_text().splitlines()]
+        self.assertTrue(wait_for(lambda: len(rows()) == 3, 5), rows())
+        again = rows()[-1]
+        self.assertEqual((again["type"], again["again"]), ("warm", True))
+        self.assertEqual([m["role"] for m in again["messages"] if m["role"] != "system"], ["user", "assistant"])
+        self.assertIn("hello", again["messages"][-1]["content"])
+        self.assertNotIn("answer", again)
 
     def test_preparing_skips_paused_instances_and_disabled_sessions(self):
         """Bug guarded: opening voice mode starts a process even when warm sessions are unavailable."""
