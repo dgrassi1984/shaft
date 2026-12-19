@@ -1824,6 +1824,24 @@ during one of its replies, opens that thread; everything else, including the Fro
 It does not mark the device as watching, and it is a `GET` with an effect (it takes the events): only the bearer
 reaches it, so no other page can spend them.
 
+### 11.5 `POST /app/v1/push/widgets`
+
+Register this device's WidgetKit push token separately from its alert token.
+
+- **Request:** `{"token": str, "env": str, "topic": str}` with the same hex token, environment and app bundle id
+  validation as §11.1.
+- **Response 200:** `{"on": true}`.
+- **Errors:** `503 push_off` or `400 bad_request`, as in §11.1.
+
+The server requests a widget refresh on notification events (even when alerts are skipped) and when the operator
+changes reminders, decides approvals, or answers or ignores questions. Read marks do not: they move with every reply
+read, and the system budgets these pushes. Refreshes coalesce with a 60-second cooldown per process. The widget push carries only `{"aps":{"content-changed":true}}` and no
+operator content. The widget fetches its data over the tailnet.
+
+### 11.6 `DELETE /app/v1/push/widgets`
+
+Stop widget pushes to this device. `{"removed": bool}`. Unpairing removes both registrations.
+
 ## 12. Unread and the badge
 
 - Native apps and web browsers share one read state for the operator.

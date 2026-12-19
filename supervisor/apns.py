@@ -26,6 +26,10 @@ CURL = "/usr/bin/curl"
 _lock = threading.Lock()
 _token_lock = threading.Lock()
 _cached: tuple = ()
+_widget_lock = threading.Lock()
+_widget_running = False
+_widget_pending = False
+_widget_last: float | None = None
 
 
 def _key_path() -> Path:
@@ -48,45 +52,74 @@ def _path() -> Path:
     return core.SUP_DIR / "web" / "apns.json"
 
 
+def _widget_path() -> Path:
+    return _path().with_name("apns-widgets.json")
+
+
 def devices() -> dict:
+    return _read(_path())
+
+
+def widget_devices() -> dict:
+    return _read(_widget_path())
+
+
+def _read(path: Path) -> dict:
     try:
-        data = json.loads(_path().read_text())
+        data = json.loads(path.read_text())
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
 
 
-def _save(data: dict) -> None:
-    path = _path()
+def _save(data: dict, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".apns.{os.getpid()}.{threading.get_ident()}")
+    tmp = path.with_name(f".{path.stem}.{os.getpid()}.{threading.get_ident()}")
     tmp.write_text(json.dumps(data, indent=1))
     os.chmod(tmp, 0o600)
     os.replace(tmp, path)
 
 
 def register(device: str, token: str, env: str, topic: str, platform: str) -> None:
+    _register(_path(), device, token, env, topic, platform=platform)
+
+
+def register_widgets(device: str, token: str, env: str, topic: str) -> None:
+    _register(_widget_path(), device, token, env, topic)
+
+
+def _register(path: Path, device: str, token: str, env: str, topic: str, **extra) -> None:
     if not isinstance(token, str) or not re.fullmatch(r"(?:[0-9a-fA-F]{2})+", token):
         raise ValueError("APNs token must be nonempty hex bytes")
     if env not in {"sandbox", "production"}:
         raise ValueError("APNs env must be sandbox or production")
     if topic != TOPIC:
         raise ValueError(f"APNs topic must equal SHAFT_APNS_TOPIC={TOPIC!r}")
-    if platform not in {"ios", "macos"}:
+    if "platform" in extra and extra["platform"] not in {"ios", "macos"}:
         raise ValueError("APNs platform must be ios or macos")
     with _lock:
-        data = devices()
-        data[device] = {"token": token.lower(), "env": env, "topic": topic, "platform": platform,
+        data = _read(path)
+        data[device] = {"token": token.lower(), "env": env, "topic": topic, **extra,
                         "registered": time.strftime("%Y-%m-%dT%H:%M:%S")}
-        _save(data)
+        _save(data, path)
 
 
 def unregister(device: str) -> bool:
+    return _unregister(_path(), device)
+
+
+def unregister_widgets(device: str) -> bool:
+    return _unregister(_widget_path(), device)
+
+
+def _unregister(path: Path, device: str, sub: dict | None = None) -> bool:
     with _lock:
-        data = devices()
+        data = _read(path)
+        if sub is not None and data.get(device) != sub:
+            return False
         gone = data.pop(device, None) is not None
         if gone:
-            _save(data)
+            _save(data, path)
     return gone
 
 
@@ -121,6 +154,14 @@ def provider_token(now: float | None = None) -> str:
 
 
 def _send_one(device: str, sub: dict, event: dict) -> str:
+    return _send(device, sub, event, _path())
+
+
+def _send_widget(device: str, sub: dict) -> str:
+    return _send(device, sub, None, _widget_path())
+
+
+def _send(device: str, sub: dict, event: dict | None, path: Path) -> str:
     global _cached
     try:
         reason = configured()
@@ -128,17 +169,23 @@ def _send_one(device: str, sub: dict, event: dict) -> str:
             raise webpush.PushError(reason)
         if sub["topic"] != TOPIC:
             raise webpush.PushError(f"registered topic={sub['topic']!r} differs from SHAFT_APNS_TOPIC")
-        from .web_seen import badge                  # the API owns seen state; read the badge at each attempt
-        payload = webpush.apns_payload(event, badge(device))
+        if event is None:
+            payload = b'{"aps":{"content-changed":true}}'
+            topic, push_type = f"{TOPIC}.push-type.widgets", "widgets"
+        else:
+            from .web_seen import badge              # the API owns seen state; read the badge at each attempt
+            payload = json.dumps(webpush.apns_payload(event, badge(device))).encode()
+            topic, push_type = TOPIC, "alert"
         host = "api.sandbox.push.apple.com" if sub["env"] == "sandbox" else "api.push.apple.com"
+        token = provider_token()
+        expiration = [] if event is None else ["--header", f"apns-expiration: {int(time.time()) + webpush.TTL_S}"]
         r = subprocess.run([CURL, "--http2", "--silent", "--show-error", "--max-time", "15", "--request", "POST",
-                            "--header", f"authorization: bearer {provider_token()}",
-                            "--header", f"apns-topic: {TOPIC}", "--header", "apns-push-type: alert",
-                            "--header", "apns-priority: 10", "--header",
-                            f"apns-expiration: {int(time.time()) + webpush.TTL_S}",
+                            "--header", f"authorization: bearer {token}",
+                            "--header", f"apns-topic: {topic}", "--header", f"apns-push-type: {push_type}",
+                            "--header", "apns-priority: 10", *expiration,
                             "--header", "content-type: application/json", "--data-binary", "@-",
                             "--write-out", "\n%{http_code}", f"https://{host}/3/device/{sub['token']}"],
-                           input=json.dumps(payload).encode(), capture_output=True, timeout=20)
+                           input=payload, capture_output=True, timeout=20)
         if r.returncode != 0:
             raise webpush.PushError(f"curl: {r.stderr.decode(errors='replace').strip()}")
         body, _, code = r.stdout.decode(errors="replace").rpartition("\n")
@@ -151,13 +198,9 @@ def _send_one(device: str, sub: dict, event: dict) -> str:
             with _token_lock:
                 _cached = ()                         # keep the device, mint a new provider JWT on the next attempt
         if code == "410" or reason in {"BadDeviceToken", "DeviceTokenNotForTopic", "Unregistered"}:
-            with _lock:
-                data = devices()
-                if data.get(device) != sub:           # a failure for an old token must not drop its replacement
-                    return said + ", an old token: stopped"
-                del data[device]
-                _save(data)
-            return said + ", removed"
+            if _unregister(path, device, sub):
+                return said + ", removed"
+            return said + ", an old token: stopped"
         if code.startswith("2"):
             return said
     except (OSError, subprocess.SubprocessError, webpush.PushError) as e:
@@ -179,3 +222,50 @@ def _wake(subs: dict, event: dict) -> None:
                 return
     for device, sub in subs.items():
         threading.Thread(target=run, args=(device, sub), daemon=True, name="apns").start()
+
+
+def refresh_widgets() -> None:
+    """Coalesce widget refreshes in a daemon, including changes during the cooldown or send."""
+    global _widget_running, _widget_pending
+    try:
+        if not widget_devices() or configured():
+            return
+        with _widget_lock:
+            _widget_pending = True
+            if not _widget_running:
+                _widget_running = True
+                try:
+                    threading.Thread(target=_refresh_widgets, daemon=True, name="apns-widgets").start()
+                except Exception:
+                    _widget_running = False
+                    raise
+    except Exception:
+        pass  # a widget refresh must never fail an operator action or an alert
+
+
+def _refresh_widgets() -> None:
+    global _widget_running, _widget_pending, _widget_last
+    while True:
+        now = time.monotonic()
+        wait = _widget_last + 60 - now if _widget_last is not None else 0
+        time.sleep(wait if wait > 0 else 3)
+        with _widget_lock:
+            _widget_pending = False
+        try:
+            if not configured():
+                paired = webpush._paired()
+                for device, sub in widget_devices().items():
+                    if paired is not None and device not in paired:
+                        _unregister(_widget_path(), device, sub)
+                    elif widget_devices().get(device) == sub:
+                        _send_widget(device, sub)
+        except Exception as e:
+            try:
+                log(f"web: widget refresh: {type(e).__name__}: {e}")
+            except OSError:
+                pass
+        with _widget_lock:
+            _widget_last = time.monotonic()
+            if not _widget_pending:
+                _widget_running = False
+                return

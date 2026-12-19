@@ -16,6 +16,18 @@ ENDED = "web-77ab02c4e9d15f30"
 
 
 class FixtureActsTest(unittest.TestCase):
+    def test_widget_refresh_writes_only_the_widget_payload(self):
+        with tempfile.TemporaryDirectory(prefix="shaft-fixture-widget-") as tmp:
+            base = Path(tmp)
+            apns = fixture._stub_apns(base)
+            apns.register_widgets("phone", "ab", "sandbox", fixture.TOPIC)
+            self.assertEqual(apns.devices(), {})
+            apns.refresh_widgets()
+            push, = (base / "pushes").glob("*-phone-widgets.json")
+            self.assertEqual(json.loads(push.read_text()), {"aps": {"content-changed": True}})
+            self.assertTrue(apns.unregister_widgets("phone"))
+            self.assertEqual(apns.widget_devices(), {})
+
     def test_no_function_shadows_a_module_import(self):
         """`act rich`, the long chat the feed's checks are run on, died with UnboundLocalError: the `reminder` branch of
         the same function imported timedelta again, which made the name local to all of it."""

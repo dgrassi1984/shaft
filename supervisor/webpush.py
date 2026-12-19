@@ -381,12 +381,14 @@ def notify(event: dict, skip=frozenset()) -> list[str]:
     a reply's end never waits on a push service). A subscription of a device no longer paired is dropped: a revoked
     phone kept getting a push for every reply (W1, review 2026-10-24). Returns the devices it woke."""
     from . import apns
+    apns.refresh_widgets()
     subs, native, paired = subscriptions(), apns.devices(), _paired()
     for device in [d for d in subs if paired is not None and d not in paired]:
         unsubscribe(device)
         log(f"web: dropped the push subscription of device {device}: it is no longer paired")
     for device in [d for d in native if paired is not None and d not in paired]:
         apns.unregister(device)
+        apns.unregister_widgets(device)
         log(f"web: dropped the APNs token of device {device}: it is no longer paired")
     subs = {d: s for d, s in subs.items() if (paired is None or d in paired) and d not in skip}
     native = {d: s for d, s in native.items() if (paired is None or d in paired) and d not in skip}

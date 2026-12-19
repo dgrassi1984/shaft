@@ -1244,29 +1244,42 @@ def _stub_apns(base: Path) -> ModuleType:
     path = base / "sup" / "web" / "apns.json"
     pushes = base / "pushes"
 
-    def devices():
+    widget_path = path.with_name("apns-widgets.json")
+
+    def devices(store=path):
         try:
-            return json.loads(path.read_text())
+            return json.loads(store.read_text())
         except (OSError, ValueError):
             return {}
 
-    def register(device, token, env, topic, platform):
+    def register(device, token, env, topic, platform, store=path):
         if not token or any(c not in "0123456789abcdefABCDEF" for c in token) or len(token) % 2:
             raise ValueError("APNs token must be nonempty hex bytes")
         if env not in ("sandbox", "production") or platform not in ("ios", "macos"):
             raise ValueError("APNs env must be sandbox or production, platform ios or macos")
         if TOPIC and topic != TOPIC:
             raise ValueError(f"APNs topic must equal SHAFT_APNS_TOPIC={TOPIC!r}")
-        data = devices()
-        data[device] = {"token": token.lower(), "env": env, "topic": topic, "platform": platform}
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, indent=1))
+        data = devices(store)
+        data[device] = {"token": token.lower(), "env": env, "topic": topic}
+        if store == path:
+            data[device]["platform"] = platform
+        else:
+            data[device]["registered"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_text(json.dumps(data, indent=1))
 
-    def unregister(device):
-        data = devices()
+    def unregister(device, store=path):
+        data = devices(store)
         gone = data.pop(device, None) is not None
-        path.write_text(json.dumps(data, indent=1))
+        if gone:
+            store.write_text(json.dumps(data, indent=1))
         return gone
+
+    def refresh_widgets():
+        for device in devices(widget_path):
+            pushes.mkdir(parents=True, exist_ok=True)
+            out = pushes / f"{time.time():.3f}-{device}-widgets.json"
+            out.write_text(json.dumps({"aps": {"content-changed": True}}))
 
     def status(device):
         sub = devices().get(device)
@@ -1287,6 +1300,10 @@ def _stub_apns(base: Path) -> ModuleType:
     apns.configured, apns.devices, apns.register, apns.unregister, apns.status = (
         lambda: None, devices, register, unregister, status)
     apns._wake = wake
+    apns.widget_devices = lambda: devices(widget_path)
+    apns.register_widgets = lambda device, token, env, topic: register(device, token, env, topic, "ios", widget_path)
+    apns.unregister_widgets = lambda device: unregister(device, widget_path)
+    apns.refresh_widgets = refresh_widgets
     return apns
 
 

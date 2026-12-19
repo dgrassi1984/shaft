@@ -582,6 +582,9 @@ def answer_quoted(name: str, text: str) -> list[str]:
     for m in quoted_questions(name, text):
         _archive(m["path"], "reply")
         done.append(m["path"].name)
+    if done:
+        from . import apns
+        apns.refresh_widgets()
     return done
 
 
