@@ -360,7 +360,16 @@ public struct SpeechChunker: SpeechChunking {
                 }
                 guard Self.isWS(buf[j]) else { i = clusterEnd; continue }
                 let cluster = buf[i..<clusterEnd]
-                if cluster.count == 1, c == ".", abbreviation(endingAt: i) { i = clusterEnd; continue }
+                if cluster.count == 1, c == "." {
+                    let word = abbreviationWord(endingAt: i)
+                    if Self.abbreviations.contains(word) { i = clusterEnd; continue }
+                    if language == .it, Self.dateAbbreviations.contains(word) {
+                        var m = j
+                        while m < n, Self.isWS(buf[m]) { m += 1 }
+                        if m >= n, !final { return .needMore }
+                        if m < n, (48...57).contains(buf[m].value) { i = clusterEnd; continue }
+                    }
+                }
                 let ellipsis = cluster.allSatisfy { $0 == "." || $0 == "…" } && (cluster.count >= 2 || c == "…")
                 if ellipsis {
                     if quote { i = clusterEnd; continue }       // a trailing-off inside a quotation goes on
@@ -426,13 +435,13 @@ public struct SpeechChunker: SpeechChunking {
         return .literal
     }
 
-    /// The word before the dot at `i` is an abbreviation ("e.g.", "Dr.", "ecc.", "p.es.").
-    private func abbreviation(endingAt i: Int) -> Bool {
+    /// The word before the dot at `i`, without opening punctuation or marks.
+    private func abbreviationWord(endingAt i: Int) -> String {
         var k = i
         while k > 0, !Self.isWS(buf[k - 1]) { k -= 1 }
         var word = String(String.UnicodeScalarView(buf[k..<i])).lowercased()
         while let first = word.unicodeScalars.first, Self.openers.contains(first) { word.removeFirst() }
-        return Self.abbreviations.contains(word)
+        return word
     }
 
     // MARK: - Character classes
@@ -446,6 +455,11 @@ public struct SpeechChunker: SpeechChunking {
         "e.g", "i.e", "etc", "vs", "dr", "mr", "mrs", "ms", "prof", "jr", "sr", "approx", "ca", "cf",
         "ecc", "es", "p.es", "sig", "sigg", "sig.ra", "sig.na", "dott", "dott.ssa", "proff", "ing", "avv", "cfr",
         "pag", "pagg", "fig", "tel",
+    ]
+
+    private static let dateAbbreviations: Set<String> = [
+        "lun", "mar", "mer", "gio", "ven", "sab", "dom",
+        "gen", "feb", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic",
     ]
 
     static func isSpace(_ s: Unicode.Scalar) -> Bool { s == " " || s == "\t" || s == "\u{00A0}" }
@@ -502,8 +516,36 @@ public enum SpokenText {
             text = String(text.dropFirst(box.count))
             break
         }
+        if language == .it { text = italianRanges(text) }
         let spoken = tokens(inline(Array(text), language), language)
         return spoken.contains(where: { $0.isLetter || $0.isNumber }) ? spoken : ""
+    }
+
+    // Code spans and URL tokens keep their original spelling until the inline renderer handles them.
+    private static let rangeTime = #"(?:[01]?[0-9]|2[0-3]):[0-5][0-9]"#
+    private static let rangeDate = #"(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}/[0-9]{1,2}/(?:[0-9]{4}|[0-9]{2}))"#
+    private static let rangeDash = #"[ \t]*[-–—][ \t]*"#
+    private static let rangeStart = #"(?<![\w/:.@#=+?&%–—-])"#
+    private static let rangeEnd = #"(?![\w/:@#=&%]|[.,–—-][0-9])"#
+    private static let italianRangePattern = try! NSRegularExpression(
+        pattern: #"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|(?:https?://|ftp://|www\.)\S+|"#
+            + rangeStart + #"(?:(?:(?:(?:dalle|alle)[ \t]+)?ore|dalle|alle|tra[ \t]+le)[ \t]+|(?:all|dall)['’][ \t]*)?("#
+            + rangeTime + ")" + rangeDash + "(" + rangeTime + ")" + rangeEnd + "|"
+            + rangeStart + #"(?:(?:dal|al|il|del)[ \t]+)?("# + rangeDate + ")" + rangeDash + "(" + rangeDate + ")" + rangeEnd,
+        options: .caseInsensitive
+    )
+
+    private static func italianRanges(_ text: String) -> String {
+        var result = text
+        for match in italianRangePattern.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
+            guard let whole = Range(match.range, in: text) else { continue }
+            if let first = Range(match.range(at: 2), in: text), let last = Range(match.range(at: 3), in: text) {
+                result.replaceSubrange(whole, with: "dalle \(text[first]) alle \(text[last])")
+            } else if let first = Range(match.range(at: 4), in: text), let last = Range(match.range(at: 5), in: text) {
+                result.replaceSubrange(whole, with: "dal \(text[first]) al \(text[last])")
+            }
+        }
+        return result
     }
 
     // MARK: Inline marks

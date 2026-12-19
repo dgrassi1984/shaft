@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 from concurrent.futures import Future
+from datetime import date
 
 from . import core
 
@@ -88,6 +89,140 @@ def available():
     return [dict(row) for identifier, row in CATALOGUE.items() if enabled.get(identifier.split(":")[1])]
 
 
+_UNITS = ("zero", "uno", "due", "tre", "quattro", "cinque", "sei", "sette", "otto", "nove",
+          "dieci", "undici", "dodici", "tredici", "quattordici", "quindici", "sedici",
+          "diciassette", "diciotto", "diciannove")
+_TENS = ("", "", "venti", "trenta", "quaranta", "cinquanta", "sessanta", "settanta", "ottanta", "novanta")
+_MONTHS = ("gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto",
+           "settembre", "ottobre", "novembre", "dicembre")
+_WEEKDAYS = ("lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica")
+_MONTH_ABBR = dict(zip(("gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic"), _MONTHS))
+_WEEKDAY_ABBR = {day[:3]: day for day in _WEEKDAYS}
+
+# A number must stand on its own. A final full stop or comma can be punctuation.
+_NUMBER_START = r"(?<![\w/:.@#=+?&%–—-])"
+_NUMBER_END = r"(?![\w/:@#=&%]|[.,–—-][0-9])"
+_DASH = r"[ \t]*[-–—][ \t]*"
+_CLOCK = r"[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?"
+_HOUR_PREFIX = r"(?:(?:(?:(?:alle|dalle)[ \t]+)?ore|alle|dalle|tra[ \t]+le)[ \t]+|(?:all|dall)['’][ \t]*)"
+_DATE = r"(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}/[0-9]{1,2}(?:/[0-9]{4}|/[0-9]{2})?)"
+_WEEKDAY = "|".join(_WEEKDAYS)
+_DATE_PREFIX = rf"(?:il|dal|al|del|{_WEEKDAY})[ \t]+"
+
+
+def _italian_number(n):
+    if n < 20:
+        return _UNITS[n]
+    if n < 100:
+        tens, unit = divmod(n, 10)
+        head = _TENS[tens][:-1] if unit in (1, 8) else _TENS[tens]
+        return head + ("tré" if unit == 3 else _UNITS[unit] if unit else "")
+    if n < 1000:
+        hundreds, rest = divmod(n, 100)
+        head = ("" if hundreds == 1 else _UNITS[hundreds]) + "cento"
+        if rest // 10 == 8 or rest == 8:
+            head = head[:-1]
+    else:
+        thousands, rest = divmod(n, 1000)
+        head = "mille" if thousands == 1 else _UNITS[thousands] + "mila"
+    return head + ("tré" if rest == 3 else _italian_number(rest) if rest else "")
+
+
+def _clock_words(value, prefix):
+    h, m, *seconds = map(int, re.split("[:.]", value))
+    if h > 23 or m > 59 or (seconds and seconds[0] > 59):
+        raise ValueError("invalid time")
+    words = "mezzanotte" if h == 0 else "una" if h == 1 else _italian_number(h)
+    lower = prefix.strip().lower()
+    if lower in ("alle", "dalle", "all'", "dall'", "all’", "dall’"):
+        start = "d" if lower.startswith("d") else ""
+        preposition = "a " if h == 0 else "all'" if h == 1 else "alle "
+        prefix = start + preposition
+    if seconds:
+        sec = seconds[0]
+        words += (", " + ("un minuto" if m == 1 else _italian_number(m) + " minuti")
+                  + " e " + ("un secondo" if sec == 1 else _italian_number(sec) + " secondi"))
+    elif m:
+        words += " e " + _italian_number(m)
+    return prefix + words
+
+
+def _expand_times(text):
+    pattern = (rf"{_NUMBER_START}(?P<prefix>{_HOUR_PREFIX})?"
+               rf"(?P<first>{_CLOCK}|[0-9]{{1,2}}\.[0-9]{{2}})"
+               rf"(?:{_DASH}(?P<last>{_CLOCK}|[0-9]{{1,2}}\.[0-9]{{2}}))?{_NUMBER_END}")
+
+    def expand(match):
+        first, last, prefix = match["first"], match["last"], match["prefix"] or ""
+        if not prefix and ("." in first or (last and "." in last)):
+            return match[0]
+        try:
+            if last:
+                return _clock_words(first, "dalle ") + " " + _clock_words(last, "alle ")
+            return _clock_words(first, prefix)
+        except ValueError:
+            return match[0]
+
+    return re.sub(pattern, expand, text, flags=re.IGNORECASE)
+
+
+def _date_words(value):
+    if "-" in value:
+        year, month, day = map(int, value.split("-"))
+    else:
+        day, month, *years = map(int, value.split("/"))
+        year = years[0] if years else None
+        if years and len(value.rsplit("/", 1)[1]) == 2:
+            year += 2000
+    date(year if year is not None else 2000, month, day)
+    words = ("primo" if day == 1 else _italian_number(day)) + " " + _MONTHS[month - 1]
+    return words if year is None else words + " " + _italian_number(year)
+
+
+def _expand_dates(text):
+    months = "|".join((*_MONTHS, *_MONTH_ABBR))
+    weekdays = "|".join(_WEEKDAY_ABBR)
+    text = re.sub(rf"\b({weekdays})\.?([ \t]+)(?=[0-9]{{1,2}}(?:/|°?[ \t]+(?:{months})\b)|[0-9]{{4}}-)",
+                  lambda m: _WEEKDAY_ABBR[m[1].lower()] + m[2], text, flags=re.IGNORECASE)
+
+    def month(match):
+        prefix, day, abbreviation, dot = match.groups()
+        following = text[match.end():]
+        year = re.match(r"[ \t]+[0-9]{4}\b", following)
+        end = re.match(r'[ \t]*(?:$|[.,;:!?\])"”])', following)
+        if dot and following.lstrip()[:1].isupper():
+            end = True
+        clock = re.match(rf"[ \t]+(?:{_HOUR_PREFIX})?{_CLOCK}{_NUMBER_END}", following, re.IGNORECASE)
+        if prefix or year or (abbreviation.lower() != "set" and (end or clock)):
+            return (prefix or "") + day + _MONTH_ABBR[abbreviation.lower()] + (dot if end else "")
+        return match[0]
+
+    text = re.sub(rf"{_NUMBER_START}({_DATE_PREFIX})?((?:0?[1-9]|[12][0-9]|3[01])°?[ \t]+)"
+                  rf"({'|'.join(_MONTH_ABBR)})\b(\.?)", month, text, flags=re.IGNORECASE)
+
+    nearby_clock = rf"(?:(?:{_HOUR_PREFIX})?{_CLOCK}|{_HOUR_PREFIX}[0-9]{{1,2}}\.[0-9]{{2}})"
+
+    def expand(match):
+        prefix, first, last = match["prefix"] or "", match["first"], match["last"]
+        short = first.count("/") == 1 and (not last or last.count("/") == 1)
+        if short and not prefix:
+            after = re.match(rf"[ \t]+{nearby_clock}{_NUMBER_END}", text[match.end():], re.IGNORECASE)
+            before = re.search(rf"{_NUMBER_START}{nearby_clock}[ \t]+$", text[:match.start()], re.IGNORECASE)
+            if not (after or before):
+                return match[0]
+        try:
+            words = _date_words(first)
+            if last:
+                weekday = prefix if prefix.strip().lower() in _WEEKDAYS else ""
+                return weekday + "dal " + words + " al " + _date_words(last)
+            return prefix + words
+        except ValueError:
+            return match[0]
+
+    return re.sub(rf"{_NUMBER_START}(?P<prefix>{_DATE_PREFIX})?(?P<first>{_DATE})"
+                  rf"(?:{_DASH}(?P<last>{_DATE}))?{_NUMBER_END}", expand, text, flags=re.IGNORECASE)
+
+
 def prepare(text):
     """Expand the few Italian forms the normalizer cannot infer from context."""
     def version(match):
@@ -103,6 +238,9 @@ def prepare(text):
     text = re.sub(r"(?<![\w.])(?:[vV][0-9]+(?:\.[0-9]+)+|[0-9]+(?:\.[0-9]+){2,})(?!\w|\.[0-9])",
                   version, text)
     text = re.sub(r"#([0-9]+)\b", r"numero \1", text)
+    # Leave dates and times inside URLs as they were.
+    parts = re.split(r"((?:https?://|ftp://|www\.)\S+)", text, flags=re.IGNORECASE)
+    text = "".join(part if i % 2 else _expand_times(_expand_dates(part)) for i, part in enumerate(parts))
     return re.sub(r"\b([0-9]+)h(?=[0-9]|[ \t]+[0-9]+m\b)[ \t]*([0-9]+)m?\b", duration, text)
 
 

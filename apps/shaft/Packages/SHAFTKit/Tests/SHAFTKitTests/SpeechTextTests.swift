@@ -210,6 +210,26 @@ Ha detto "non lo so... forse" e se n'è andata. Fatto 🎉 consegnato.
         #expect(whole(text, .it).count == 1, "\(text)")
     }
 
+    @Test func italianDateAbbreviationsWaitForTheNextDigitAtEveryCut() {
+        let reply = "mer. 23 dic. 2026 alle 9:00. Gio. 24/12 17:00–19:00. Fine."
+        let expected = ["mer. 23 dic. 2026 alle 9:00.", "Gio. 24/12 dalle 17:00 alle 19:00.", "Fine."]
+        #expect(whole(reply, .it) == expected)
+        let scalars = Array(reply.unicodeScalars)
+        for cut in 0...scalars.count {
+            var chunker = SpeechChunker(language: .it)
+            let first = String(String.UnicodeScalarView(scalars[..<cut]))
+            let second = String(String.UnicodeScalarView(scalars[cut...]))
+            #expect(chunker.feed(first) + chunker.feed(second) + chunker.finish() == expected, "cut at \(cut)")
+        }
+        #expect(pieces(reply, seed: 1, maxPiece: 1, .it) == expected)
+        #expect(whole("Fine dic. Poi altro.", .it) == ["Fine dic.", "Poi altro."])
+        #expect(whole("mer. 23 dic. 2026.", .en) == ["mer.", "23 dic.", "2026."])
+        var chunker = SpeechChunker(language: .it)
+        #expect(chunker.feed("mer.  ").isEmpty)
+        #expect(chunker.feed("23 dic. ").isEmpty)
+        #expect(chunker.feed("2026. ") == ["mer. 23 dic. 2026."])
+    }
+
     @Test func anEllipsisInsideAQuoteDoesNotEndTheSentenceButOneAtTheEndDoes() {
         #expect(whole("She said \"I... don't know\" and left. Then he came back...  The end.") ==
                 ["She said \"I... don't know\" and left.", "Then he came back...", "The end."])
@@ -388,6 +408,36 @@ Ha detto "non lo so... forse" e se n'è andata. Fatto 🎉 consegnato.
         #expect(render("Try " + long + " now.") == "Try some code now.")
         #expect(render("Prova " + long + " ora.", .it) == "Prova del codice ora.")
         #expect(render("Use ``a ` b`` there.") == "Use a ` b there.")
+    }
+
+    @Test func italianTimeAndDateRangesAreSpokenWithPrepositions() {
+        let cases = [
+            ("09:00–10:15", "dalle 09:00 alle 10:15"),
+            ("dalle 09:00–10:15", "dalle 09:00 alle 10:15"),
+            ("alle 09:00 — 10:15", "dalle 09:00 alle 10:15"),
+            ("ore 9:00-10:00", "dalle 9:00 alle 10:00"),
+            ("dalle ore 9:00–10:00", "dalle 9:00 alle 10:00"),
+            ("tra le 09:00 - 10:15", "dalle 09:00 alle 10:15"),
+            ("gio 24/12 17:00–19:00", "gio 24/12 dalle 17:00 alle 19:00"),
+            ("31/12/2026–02/01/2027", "dal 31/12/2026 al 02/01/2027"),
+            ("dal 31/12/2026 - 02/01/2027", "dal 31/12/2026 al 02/01/2027"),
+            ("2026-12-31—2027-01-02", "dal 2026-12-31 al 2027-01-02"),
+            ("Prima (09:00–10:15), poi 17:00.", "Prima (dalle 09:00 alle 10:15), poi 17:00."),
+        ]
+        for (input, expected) in cases {
+            #expect(whole(input, .it) == [expected])
+            #expect(whole(input, .en) == [input])
+        }
+    }
+
+    @Test func italianRangeControlsKeepTheirExistingRendering() {
+        let controls = "3:2, 16:9, 24/7, 1/2 tazza, 5-10 minuti, v3.12.14, 192.168.0.1, localhost:8080, 8.05 €, #375, 2h30."
+        #expect(whole(controls, .it) == [controls])
+        #expect(whole("Prova `09:00–10:15` e ``31/12/2026–02/01/2027``.", .it) ==
+                ["Prova 09:00–10:15 e 31/12/2026–02/01/2027."])
+        #expect(whole("Apri https://example.com/09:00–10:15 ora.", .it) ==
+                ["Apri un link a example.com ora."])
+        #expect(whole("x09:00–10:15 e 09:00–10:15x", .it) == ["x09:00–10:15 e 09:00–10:15x"])
     }
 
     @Test func aTableIsOneAnnouncementAndACodeBlockIsOne() {
