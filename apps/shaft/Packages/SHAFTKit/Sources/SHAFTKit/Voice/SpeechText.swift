@@ -360,7 +360,27 @@ public struct SpeechChunker: SpeechChunking {
                 }
                 guard Self.isWS(buf[j]) else { i = clusterEnd; continue }
                 let cluster = buf[i..<clusterEnd]
-                if cluster.count == 1, c == ".", abbreviation(endingAt: i) { i = clusterEnd; continue }
+                if cluster.count == 1, c == "." {
+                    let word = abbreviationWord(endingAt: i)
+                    if Self.abbreviations.contains(word) { i = clusterEnd; continue }
+                    if language == .it, Self.dateAbbreviations.contains(word) {
+                        var m = j
+                        while m < n, Self.isWS(buf[m]) { m += 1 }
+                        if m >= n, !final { return .needMore }
+                        if m < n, (48...57).contains(buf[m].value) { i = clusterEnd; continue }
+                        if Self.monthAbbreviations.contains(word), m < n,
+                           String(String.UnicodeScalarView(buf[..<i])).range(
+                               of: #"\b(?:0?[1-9]|[12][0-9]|3[01])°?[ \t]+[A-Za-z]{3}$"#,
+                               options: .regularExpression) != nil {
+                            let tail = String(String.UnicodeScalarView(buf[m...]))
+                            switch SpokenText.clockAfterMonth(tail, final: final) {
+                            case nil: return .needMore
+                            case true?: i = clusterEnd; continue
+                            case false?: break
+                            }
+                        }
+                    }
+                }
                 let ellipsis = cluster.allSatisfy { $0 == "." || $0 == "…" } && (cluster.count >= 2 || c == "…")
                 if ellipsis {
                     if quote { i = clusterEnd; continue }       // a trailing-off inside a quotation goes on
@@ -426,13 +446,13 @@ public struct SpeechChunker: SpeechChunking {
         return .literal
     }
 
-    /// The word before the dot at `i` is an abbreviation ("e.g.", "Dr.", "ecc.", "p.es.").
-    private func abbreviation(endingAt i: Int) -> Bool {
+    /// The word before the dot at `i`, without opening punctuation or marks.
+    private func abbreviationWord(endingAt i: Int) -> String {
         var k = i
         while k > 0, !Self.isWS(buf[k - 1]) { k -= 1 }
         var word = String(String.UnicodeScalarView(buf[k..<i])).lowercased()
         while let first = word.unicodeScalars.first, Self.openers.contains(first) { word.removeFirst() }
-        return Self.abbreviations.contains(word)
+        return word
     }
 
     // MARK: - Character classes
@@ -442,11 +462,14 @@ public struct SpeechChunker: SpeechChunking {
     /// Marks that may follow a sentence's last punctuation and still belong to it: `He said "go."` `**Done.**` `(yes.)`
     private static let closers: Set<Unicode.Scalar> = Set("\"'”’)]»*_~".unicodeScalars)
     private static let openers: Set<Unicode.Scalar> = Set("(\"'“‘*_[{".unicodeScalars)
-    private static let abbreviations: Set<String> = [
-        "e.g", "i.e", "etc", "vs", "dr", "mr", "mrs", "ms", "prof", "jr", "sr", "approx", "ca", "cf",
+    static let abbreviations: Set<String> = [
+        "e.g", "i.e", "etc", "vs", "dr", "mr", "mrs", "ms", "prof", "jr", "sr", "approx", "ca", "cf", "st", "no",
         "ecc", "es", "p.es", "sig", "sigg", "sig.ra", "sig.na", "dott", "dott.ssa", "proff", "ing", "avv", "cfr",
         "pag", "pagg", "fig", "tel",
     ]
+
+    private static let monthAbbreviations: Set<String> = Set(SpokenText.monthAbbreviations)
+    private static let dateAbbreviations = monthAbbreviations.union(SpokenText.weekdayAbbreviations)
 
     static func isSpace(_ s: Unicode.Scalar) -> Bool { s == " " || s == "\t" || s == "\u{00A0}" }
     static func isWS(_ s: Unicode.Scalar) -> Bool { isSpace(s) || s == "\n" }
@@ -502,8 +525,159 @@ public enum SpokenText {
             text = String(text.dropFirst(box.count))
             break
         }
+        if language == .it { text = italianDates(text) }
         let spoken = tokens(inline(Array(text), language), language)
         return spoken.contains(where: { $0.isLetter || $0.isNumber }) ? spoken : ""
+    }
+
+    private static let months = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno",
+                                 "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"]
+    private static let weekdays = ["lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica"]
+    fileprivate static let monthAbbreviations = months.map { String($0.prefix(3)) }
+    fileprivate static let weekdayAbbreviations = weekdays.map { String($0.prefix(3)) }
+    private static let rangeTime = #"(?:[01]?[0-9]|2[0-3]):[0-5][0-9]"#
+    private static let clock = #"[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?"#
+    private static let hourPrefix = #"(?:(?:(?:(?:dalle|alle)[ \t]+)?ore|dalle|alle|le|(?:tra|fra)[ \t]+le)[ \t]+|(?:all|dall)['’][ \t]*)"#
+    private static let nearbyClock = "(?:(?:" + hourPrefix + ")?" + clock + "|" + hourPrefix + #"[0-9]{1,2}\.[0-9]{2})"#
+    private static let date = #"(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}/[0-9]{1,2}(?:/[0-9]{4}|/[0-9]{2})?)"#
+    private static let fractions: Set<String> = ["1/2", "1/3", "2/3", "1/4", "3/4"]
+    private static let partitive = #"^[ \t]+(?:di\b|d['’]|dell['’]|della\b|dello\b|dei\b|degli\b|delle\b|del\b(?![ \t]+[0-9]{4}\b))"#
+    private static let datePrefix = "(?:il|dal|al|del|" + weekdays.joined(separator: "|") + #")[ \t]+"#
+    private static let rangeDash = #"[ \t]*[-–—][ \t]*"#
+    private static let rangeStart = #"(?<![\w/:.@#=+?&%–—-])"#
+    private static let rangeEnd = #"(?![\w/:@#=&%]|[.,–—-][0-9])"#
+
+    // A dotted month may be followed by a clock with a preposition. Wait for the whole clock token
+    // before deciding that the dot ends a sentence, including when a stream cut is inside its prefix.
+    fileprivate static func clockAfterMonth(_ tail: String, final: Bool) -> Bool? {
+        let prefixes = ["alle", "dalle", "ore", "alle ore", "dalle ore", "le", "tra le", "fra le", "all'", "dall'", "all’", "dall’"]
+        let words = tail.prefix { $0.isLetter || $0 == "'" || $0 == "’" || $0 == " " || $0 == "\t" }
+        let normalized = words.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if !final, words.count == tail.count, prefixes.contains(where: { $0.hasPrefix(normalized) }) { return nil }
+        guard let prefix = tail.range(of: "^" + hourPrefix, options: [.regularExpression, .caseInsensitive]) else { return false }
+        let time = tail[prefix.upperBound...]
+        if !final, !time.contains(where: \.isWhitespace) { return nil }
+        return time.range(of: "^" + clock + rangeEnd, options: .regularExpression) != nil
+    }
+
+    private enum DateRule: Sendable { case weekday, month, date, time }
+    // Expand abbreviations before numeric dates, and dates before times so their original clock context is available.
+    // Code spans and URL tokens are skipped in every pass (capture 1 is the code delimiter).
+    private static let italianDatePatterns: [(DateRule, NSRegularExpression)] = [
+        (DateRule.weekday, rangeStart + "(" + weekdayAbbreviations.joined(separator: "|") + #")\.?([ \t]+)(?=[0-9]{1,2}(?:/|°?[ \t]+(?:"#
+            + (months + monthAbbreviations).joined(separator: "|") + #")\b)|[0-9]{4}-)"#),
+        (DateRule.month, rangeStart + "(" + datePrefix + #")?((?:0?[1-9]|[12][0-9]|3[01])°?[ \t]+)("#
+            + monthAbbreviations.joined(separator: "|") + #")\b(\.?)"#),
+        (DateRule.date, rangeStart + "(" + datePrefix + ")?(" + date + ")(?:" + rangeDash + "(" + date + "))?" + rangeEnd),
+        (DateRule.time, rangeStart + "(" + hourPrefix + ")?(" + clock + ")(?:" + rangeDash + "(" + clock + "))?" + rangeEnd),
+    ].map { rule, pattern in
+        (rule, try! NSRegularExpression(
+            pattern: #"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|(?:https?://|ftp://|www\.)\S+|"# + pattern,
+            options: .caseInsensitive))
+    }
+
+    private static func italianDates(_ text: String) -> String {
+        var result = text
+        for (rule, pattern) in italianDatePatterns {
+            let source = result
+            for match in pattern.matches(in: source, range: NSRange(source.startIndex..., in: source)).reversed() {
+                guard let whole = Range(match.range, in: source),
+                      let first = Range(match.range(at: 3), in: source) else { continue }
+                func capture(_ index: Int) -> String {
+                    Range(match.range(at: index), in: source).map { String(source[$0]) } ?? ""
+                }
+                let prefix = capture(2)
+                let value = String(source[first])
+                let following = source[whole.upperBound...]
+                let replacement: String
+                switch rule {
+                case .weekday:
+                    guard let index = weekdayAbbreviations.firstIndex(of: prefix.lowercased()) else { continue }
+                    replacement = weekdays[index] + value
+                case .month:
+                    let abbreviation = capture(4).lowercased()
+                    guard let index = monthAbbreviations.firstIndex(of: abbreviation) else { continue }
+                    let dot = capture(5)
+                    let end = following.range(of: #"^[ \t]*(?:$|[.,;:!?\])"”])"#, options: .regularExpression) != nil
+                        || (!dot.isEmpty && following.drop(while: \.isWhitespace).first?.isUppercase == true)
+                    let year = following.range(of: #"^[ \t]+[0-9]{4}\b"#, options: .regularExpression) != nil
+                    let clockAfter = following.range(of: "^[ \t]+(?:" + hourPrefix + ")?" + clock + rangeEnd,
+                                                     options: [.regularExpression, .caseInsensitive]) != nil
+                    if abbreviation == "set", following.range(of: #"^[ \t]+di\b"#, options: [.regularExpression, .caseInsensitive]) != nil { continue }
+                    guard !prefix.isEmpty || year || (abbreviation != "set" && (end || clockAfter)) else { continue }
+                    replacement = prefix + value + months[index] + (end ? dot : "")
+                case .date:
+                    let last = capture(4)
+                    let short = value.split(separator: "/").count == 2 && (last.isEmpty || last.split(separator: "/").count == 2)
+                    if short, following.range(of: partitive, options: [.regularExpression, .caseInsensitive]) != nil { continue }
+                    if short && prefix.isEmpty {
+                        guard !fractions.contains(value), !fractions.contains(last) else { continue }
+                        let after = following.range(of: "^[ \t]+" + nearbyClock + rangeEnd,
+                                                    options: [.regularExpression, .caseInsensitive]) != nil
+                        let before = source[..<whole.lowerBound].range(of: rangeStart + nearbyClock + #"[ \t]+$"#,
+                                                                       options: [.regularExpression, .caseInsensitive]) != nil
+                        guard after || before else { continue }
+                    }
+                    guard let words = dateWords(value) else { continue }
+                    if last.isEmpty {
+                        replacement = prefix + words
+                    } else {
+                        guard let lastWords = dateWords(last) else { continue }
+                        let weekday = weekdays.contains(prefix.trimmingCharacters(in: .whitespaces).lowercased()) ? prefix : ""
+                        replacement = weekday + "dal " + words + " al " + lastWords
+                    }
+                case .time:
+                    let last = capture(4)
+                    if !last.isEmpty {
+                        guard [value, last].allSatisfy({ $0.range(of: "^" + rangeTime + "$", options: .regularExpression) != nil })
+                        else { continue }
+                        replacement = midnight(value, prefix: "dalle ") + " " + midnight(last, prefix: "alle ")
+                    } else {
+                        replacement = clockText(value, prefix: prefix)
+                    }
+                }
+                result.replaceSubrange(whole, with: replacement)
+            }
+        }
+        if text.first?.isUppercase == true { result = result.prefix(1).uppercased() + result.dropFirst() }
+        return result
+    }
+
+    private static func dateWords(_ value: String) -> String? {
+        let iso = value.contains("-")
+        let parts = value.split(separator: iso ? "-" : "/")
+        let day = Int(parts[iso ? 2 : 0])!
+        let month = Int(parts[1])!
+        let year: Int? = parts.count == 3 ? Int(parts[iso ? 0 : 2])! + (!iso && parts[2].count == 2 ? 2000 : 0) : nil
+        let calendarYear = year ?? 2000
+        guard calendarYear > 0, (1...12).contains(month) else { return nil }
+        let leap = calendarYear.isMultiple(of: 4) && (!calendarYear.isMultiple(of: 100) || calendarYear.isMultiple(of: 400))
+        let days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        guard (1...days[month - 1]).contains(day) else { return nil }
+        return (day == 1 ? "1°" : String(day)) + " " + months[month - 1] + (year.map { " \($0)" } ?? "")
+    }
+
+    private static func clockText(_ value: String, prefix: String) -> String {
+        let parts = value.split(separator: ":")
+        guard parts.count == 3, let hour = Int(parts[0]), hour < 24,
+              let minute = Int(parts[1]), minute < 60, let second = Int(parts[2]), second < 60
+        else { return midnight(value, prefix: prefix) }
+        if second == 0 { return midnight(parts.prefix(2).joined(separator: ":"), prefix: prefix) }
+        var result = hour == 0 ? midnight("00:00", prefix: prefix) : prefix + String(hour)
+        if minute != 0 { result += minute == 1 ? ", un minuto" : ", \(minute) minuti" }
+        return result + (second == 1 ? " e un secondo" : " e \(second) secondi")
+    }
+
+    private static func midnight(_ value: String, prefix: String) -> String {
+        guard value == "00:00" || value == "0:00" else { return prefix + value }
+        switch prefix.trimmingCharacters(in: .whitespaces).lowercased() {
+        case "alle", "all'", "all’": return "a mezzanotte"
+        case "dalle", "dall'", "dall’": return "da mezzanotte"
+        case "le": return "mezzanotte"
+        case "tra le": return "tra mezzanotte"
+        case "fra le": return "fra mezzanotte"
+        default: return prefix + "mezzanotte"
+        }
     }
 
     // MARK: Inline marks

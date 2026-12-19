@@ -115,8 +115,7 @@ final class WatchSpeaker: NSObject {
     }
 
     private func say(_ sentence: String, voice: AVSpeechSynthesisVoice?, speed: Double) async {
-        let utterance = AVSpeechUtterance(string: sentence)
-        utterance.voice = voice
+        let utterance = AVSpeechUtterance(sentence, spokenBy: voice)
         utterance.rate = VoiceSpeed.utteranceRate(speed)
         self.utterance = utterance
         armWatchdog()

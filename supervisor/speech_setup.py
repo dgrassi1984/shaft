@@ -15,7 +15,7 @@ from . import core, pyenv, speech
 PACKAGES = ("pocket-tts==4.0.1", "zyphra-textnorm==0.3.2")
 ZONOS_REV = "77a3bafdeb2eb2b99d1c15d2bf3339b6062bfc74"
 ZONOS_FILES = ("gguf/backbone-ptq.gguf", "gguf/zac-keep2.gguf", "gguf/spk-encoder.gguf", "gguf/steer.gguf", "gguf/voices/**")
-SIZES = {"pocket": "about 1.3 GB", "zonos": "about 1.2 GB"}
+SIZES = {"pocket": "about 1.7 GB", "zonos": "about 1.2 GB"}
 RUNTIMES = {"pocket": "about 0.8 GB", "zonos": "about 1.2 GB"}     # the engines' own Python packages, installed
 
 
@@ -67,7 +67,8 @@ def _on(zonos):
         print(f"ZONOS model and voices: {SIZES['zonos']} to download, and {RUNTIMES['zonos']} of packages.", flush=True)
     state = speech.state()
     _pocket(uv)
-    state["pocket"] = state.get("pocket") or uuid.uuid4().hex
+    # A worker may have remembered that the English model is missing before this setup.
+    state["pocket"] = uuid.uuid4().hex
     _save(state)
     if zonos:
         _zonos(uv)

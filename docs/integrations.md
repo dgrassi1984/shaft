@@ -820,11 +820,12 @@ and setting changes without changing the store.
 
 ### Voices from the server
 
-On the Apple Silicon Mac that runs SHAFT, run `shaft speech on` to install Pocket's 24-layer Italian model
-and voices (about 1.3 GB). Run `shaft speech on --zonos` to also install ZONOS3-Mini Italian and English
+On the Apple Silicon Mac that runs SHAFT, run `shaft speech on` to install Pocket's Italian and English models
+and voices (about 1.7 GB). Run `shaft speech on --zonos` to also install ZONOS3-Mini Italian and English
 voices (about 1.2 GB more). The operator can pick server voices in an instance's voice settings for voice mode
 and message read-aloud. Once the app sends the text to SHAFT, synthesis stays on the server Mac. Pocket's weights
 use CC BY 4.0. ZONOS uses Apache 2.0.
+Italian server voices switch to English synthesis for clear English clauses while keeping the selected voice.
 
 ## Notes from your Claude sessions (`shaft mcp`)
 

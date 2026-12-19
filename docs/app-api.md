@@ -1113,6 +1113,9 @@ when the instance is busy or there is no open chat. The chat stays as it was.
   that is off, and `503 unavailable` with the reason if the engine fails or is still busy after 10 seconds.
   If the engine fails after audio starts, the stream ends.
 
+Italian server voices can switch to English for clear English clauses in the same request, preserving the selected voice.
+Pocket uses its Italian model for those clauses if its English model or voice is unavailable.
+
 ## 7. Chat actions
 
 All take JSON and answer `{"said": str}` unless said otherwise; a refused one answers `409 refused` with the reason.

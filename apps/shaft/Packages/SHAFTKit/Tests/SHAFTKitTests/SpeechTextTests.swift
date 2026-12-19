@@ -210,6 +210,27 @@ Ha detto "non lo so... forse" e se n'è andata. Fatto 🎉 consegnato.
         #expect(whole(text, .it).count == 1, "\(text)")
     }
 
+    @Test func italianDateAbbreviationsWaitForTheNextDigitAtEveryCut() {
+        let reply = "mer. 23 dic. 2026 alle 9:00. Gio. 24/12 17:00–19:00. 23 dic. alle 00:00. 2026-12-31–02/01/2027. Fine."
+        let expected = ["mercoledì 23 dicembre 2026 alle 9:00.", "Giovedì 24 dicembre dalle 17:00 alle 19:00.",
+                        "23 dicembre a mezzanotte.", "dal 31 dicembre 2026 al 2 gennaio 2027.", "Fine."]
+        #expect(whole(reply, .it) == expected)
+        let scalars = Array(reply.unicodeScalars)
+        for cut in 0...scalars.count {
+            var chunker = SpeechChunker(language: .it)
+            let first = String(String.UnicodeScalarView(scalars[..<cut]))
+            let second = String(String.UnicodeScalarView(scalars[cut...]))
+            #expect(chunker.feed(first) + chunker.feed(second) + chunker.finish() == expected, "cut at \(cut)")
+        }
+        #expect(pieces(reply, seed: 1, maxPiece: 1, .it) == expected)
+        #expect(whole("Fine dic. Poi altro.", .it) == ["Fine dic.", "Poi altro."])
+        #expect(whole("mer. 23 dic. 2026.", .en) == ["mer.", "23 dic.", "2026."])
+        var chunker = SpeechChunker(language: .it)
+        #expect(chunker.feed("mer.  ").isEmpty)
+        #expect(chunker.feed("23 dic. ").isEmpty)
+        #expect(chunker.feed("2026. ") == ["mercoledì 23 dicembre 2026."])
+    }
+
     @Test func anEllipsisInsideAQuoteDoesNotEndTheSentenceButOneAtTheEndDoes() {
         #expect(whole("She said \"I... don't know\" and left. Then he came back...  The end.") ==
                 ["She said \"I... don't know\" and left.", "Then he came back...", "The end."])
@@ -388,6 +409,110 @@ Ha detto "non lo so... forse" e se n'è andata. Fatto 🎉 consegnato.
         #expect(render("Try " + long + " now.") == "Try some code now.")
         #expect(render("Prova " + long + " ora.", .it) == "Prova del codice ora.")
         #expect(render("Use ``a ` b`` there.") == "Use a ` b there.")
+    }
+
+    @Test func italianTimeAndDateRangesAreSpokenWithPrepositions() {
+        let cases = [
+            ("09:00–10:15", "dalle 09:00 alle 10:15"),
+            ("dalle 09:00–10:15", "dalle 09:00 alle 10:15"),
+            ("alle 09:00 — 10:15", "dalle 09:00 alle 10:15"),
+            ("ore 9:00-10:00", "dalle 9:00 alle 10:00"),
+            ("dalle ore 9:00–10:00", "dalle 9:00 alle 10:00"),
+            ("tra le 09:00 - 10:15", "dalle 09:00 alle 10:15"),
+            ("le 09:00–10:15", "dalle 09:00 alle 10:15"),
+            ("fra le 09:00–10:15", "dalle 09:00 alle 10:15"),
+            ("gio 24/12 17:00–19:00", "giovedì 24 dicembre dalle 17:00 alle 19:00"),
+            ("31/12/2026–02/01/2027", "dal 31 dicembre 2026 al 2 gennaio 2027"),
+            ("dal 31/12/2026 - 02/01/2027", "dal 31 dicembre 2026 al 2 gennaio 2027"),
+            ("2026-12-31—2027-01-02", "dal 31 dicembre 2026 al 2 gennaio 2027"),
+            ("Prima (09:00–10:15), poi 17:00.", "Prima (dalle 09:00 alle 10:15), poi 17:00."),
+        ]
+        for (input, expected) in cases {
+            #expect(whole(input, .it) == [expected])
+            #expect(whole(input, .en) == [input])
+        }
+    }
+
+    @Test func italianDatesAndMidnightAreExpandedInContext() {
+        let cases = [
+            ("Gio 24/12", "Giovedì 24 dicembre"),
+            ("Mer. 23 dic. 2026", "Mercoledì 23 dicembre 2026"),
+            ("24/12/26", "24 dicembre 2026"),
+            ("02/01/2027", "2 gennaio 2027"),
+            ("1/1/27", "1° gennaio 2027"),
+            ("2026-12-23", "23 dicembre 2026"),
+            ("2027-01-01", "1° gennaio 2027"),
+            ("29/2/2024", "29 febbraio 2024"),
+            ("29/2/2000", "29 febbraio 2000"),
+            ("il 24/12", "il 24 dicembre"),
+            ("entro il 12/3", "entro il 12 marzo"),
+            ("il 2/3 del 2027", "il 2 marzo del 2027"),
+            ("lun 1/2 alle 9:00", "lunedì 1° febbraio alle 9:00"),
+            ("dal 24/12 al 25/12", "dal 24 dicembre al 25 dicembre"),
+            ("del 24/12", "del 24 dicembre"),
+            ("venerdì 24/12", "venerdì 24 dicembre"),
+            ("24/12 alle 9:00", "24 dicembre alle 9:00"),
+            ("ore 9.00 24/12", "ore 9.00 24 dicembre"),
+            ("il 24/12–25/12", "dal 24 dicembre al 25 dicembre"),
+            ("gio 24/12–25/12", "giovedì dal 24 dicembre al 25 dicembre"),
+            ("lun 1 gennaio", "lunedì 1 gennaio"),
+            ("mar. 2 febbraio", "martedì 2 febbraio"),
+            ("ven 3 marzo", "venerdì 3 marzo"),
+            ("sab 4 aprile", "sabato 4 aprile"),
+            ("dom 5 maggio", "domenica 5 maggio"),
+            ("1 gen, 2 feb, 3 mar, 4 apr, 5 mag, 6 giu, 7 lug, 8 ago, 9 ott, 10 nov",
+             "1 gennaio, 2 febbraio, 3 marzo, 4 aprile, 5 maggio, 6 giugno, 7 luglio, 8 agosto, 9 ottobre, 10 novembre"),
+            ("23 dic.", "23 dicembre."),
+            ("23 dic. alle 9:00", "23 dicembre alle 9:00"),
+            ("il 2 set", "il 2 settembre"),
+            ("2 set 2026", "2 settembre 2026"),
+            ("alle 00:00", "a mezzanotte"),
+            ("le 00:00", "mezzanotte"),
+            ("fra le 00:00", "fra mezzanotte"),
+            ("tra le 00:00", "tra mezzanotte"),
+            ("alle 10:00:00", "alle 10:00"),
+            ("12:30:00", "12:30"),
+            ("12:00:45", "12 e 45 secondi"),
+            ("00:00:30", "mezzanotte e 30 secondi"),
+            ("dalle 00:00", "da mezzanotte"),
+            ("00:00", "mezzanotte"),
+            ("00:00–1:00", "da mezzanotte alle 1:00"),
+            ("23:00–00:00", "dalle 23:00 a mezzanotte"),
+        ]
+        for (input, expected) in cases {
+            #expect(whole(input, .it) == [expected], "\(input)")
+            #expect(SpokenText.sentence(input, language: .en) == input, "\(input)")
+        }
+    }
+
+    @Test func italianDateControlsKeepTheirExistingRendering() {
+        let controls = "3:2, 16:9, 24/7, 1/2 tazza, 9/10 dei casi, 5-10 minuti, v3.12.14, 192.168.0.1, localhost:8080, 8.05 €, 4,50 €, +39 02 12345678, #375, 2h30."
+        let dateControls = [
+            "31/02/2026", "29/02/2025", "29/02/1900", "2026-02-31", "31/12/2026–31/02/2027",
+            "2 set", "2 set di tennis", "ha vinto il 2 set di tennis",
+            "il 2/3 della somma", "il 1/2 della torta",
+            "Sono le 9.30 in punto", "fra le 9.30 e le 10.30", "tra le 9.30 e le 10.00", "le 1:00", "24 dicembre 2026", "2 gennaio 2027", "1° gennaio 2027",
+            "alle 1:00", "alle 01:00", "alle 9:30", "17:00", "00:30", "00:00–25:00",
+            "x24/12/2026", "24/12/2026x", "v2026-12-23", "x00:00", "localhost:00:00",
+        ]
+        for input in dateControls {
+            #expect(whole(input, .it) == [input], "\(input)")
+        }
+        for tail in ["di torta", "d'acqua", "dell’acqua", "della somma", "dello spazio",
+                     "dei casi", "degli esempi", "delle torte", "del totale"] {
+            let input = "il 12/3 " + tail
+            #expect(whole(input, .it) == [input], "\(input)")
+        }
+        for fraction in ["1/2", "1/3", "2/3", "1/4", "3/4"] {
+            let input = "Aggiungi \(fraction) alle 9:00"
+            #expect(whole(input, .it) == [input], "\(input)")
+        }
+        #expect(whole(controls, .it) == [controls])
+        #expect(whole("Prova `09:00–10:15` e ``31/12/2026–02/01/2027`` e `Gio 24/12 00:00`.", .it) ==
+                ["Prova 09:00–10:15 e 31/12/2026–02/01/2027 e Gio 24/12 00:00."])
+        #expect(whole("Apri https://example.com/09:00–10:15/24/12/2026/00:00 ora.", .it) ==
+                ["Apri un link a example.com ora."])
+        #expect(whole("x09:00–10:15 e 09:00–10:15x", .it) == ["x09:00–10:15 e 09:00–10:15x"])
     }
 
     @Test func aTableIsOneAnnouncementAndACodeBlockIsOne() {
