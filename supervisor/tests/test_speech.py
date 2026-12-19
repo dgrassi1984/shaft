@@ -4,6 +4,7 @@ from __future__ import annotations
 import http.client
 import io
 import json
+import re
 import socket
 import struct
 import subprocess
@@ -12,13 +13,13 @@ import tempfile
 import threading
 import time
 import unittest
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stdout
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import nullcontext, redirect_stdout
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
 
-from supervisor import app_api, core, speech, speech_setup, voices, web, web_chat
+from supervisor import app_api, core, speech, speech_setup, speech_worker, voices, web, web_chat
 
 POCKET = "server:pocket:giovanni"
 ZONOS = "server:zonos:imogen"
@@ -80,6 +81,8 @@ class FakeZonosHTTP:
     """The official server's two HTTP endpoints over a socket pair, with no listener or port."""
     def __init__(self):
         self.body = None
+        self.bodies = []
+        self.rates = []
         self.release = threading.Event()
         fake = self
 
@@ -92,6 +95,7 @@ class FakeZonosHTTP:
                 body = json.dumps({"speakers": [
                     {"original_name": "IMOGEN_en-British_F_1.embedding.npy", "id": "embedding"},
                     {"label": "Imogen en-British F 1", "source_type": "audio", "id": "reference"},
+                    {"label": "Ginevra it F 1", "source_type": "audio", "id": "italian-reference"},
                 ]}).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(body)))
@@ -101,14 +105,18 @@ class FakeZonosHTTP:
             def do_POST(self):
                 assert self.path == "/v2/generate"
                 fake.body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                fake.bodies.append(fake.body)
                 self.send_response(200)
-                self.send_header("X-Sample-Rate", "44100")
+                self.send_header("X-Sample-Rate", str(fake.rates.pop(0) if fake.rates else 44100))
                 self.send_header("Content-Length", "12")
                 self.end_headers()
                 first = struct.pack("<ff", -0.5, 1.5)
-                self.wfile.write(first[:5])
-                if fake.release.wait(WAIT):
-                    self.wfile.write(first[5:] + struct.pack("<f", float("nan")))
+                try:
+                    self.wfile.write(first[:5])
+                    if fake.release.wait(WAIT):
+                        self.wfile.write(first[5:] + struct.pack("<f", float("nan")))
+                except BrokenPipeError:
+                    pass  # the client cancelled generation or rejected the sample rate
 
         self.handler = Handler
 
@@ -376,6 +384,42 @@ class SpeechTest(unittest.TestCase):
         fake.release.set()
         self.assertEqual(b"".join(response.stream), struct.pack("<hh", 32767, 0))
 
+    def test_zonos_italian_voice_switches_language_issue_374(self):
+        fake = FakeZonosHTTP()
+        fake.release.set()
+        self.enable("zonos")
+        self.enterContext(mock.patch.object(self.zonos, "_connect", fake.connect))
+        response = self.post("PR #374. After the meeting I will send you feedback on the roadmap. Grazie.",
+                             "server:zonos:ginevra")
+        self.assertEqual(response.status, 200, response.body)
+        self.assertEqual(b"".join(response.stream), struct.pack("<hhh", -16383, 32767, 0) * 3)
+        self.assertEqual([(b["language"], b["text"], b["speaker_embedding_id"]) for b in fake.bodies], [
+            ("it", "PR numero 374.", "italian-reference"),
+            ("en_us", " After the meeting I will send you feedback on the roadmap.", "italian-reference"),
+            ("it", " Grazie.", "italian-reference"),
+        ])
+        text = "Ciao. Please send the report."
+        self.assertEqual(b"".join(self.post(text, ZONOS).stream), struct.pack("<hhh", -16383, 32767, 0))
+        self.assertEqual(len(fake.bodies), 4)
+        self.assertEqual((fake.body["language"], fake.body["text"]), ("en_gb", text))
+
+    def test_zonos_stops_between_clauses_and_rejects_rate_changes_issue_374(self):
+        fake = FakeZonosHTTP()
+        fake.release.set()
+        self.enterContext(mock.patch.object(self.zonos, "_connect", fake.connect))
+        ready = Future()
+        ready.set_result(56789)
+        proc = mock.Mock()
+        proc.poll.return_value = None
+        done = threading.Event()
+        sentence = "Ciao. Please send the report."
+        self.zonos._generate(proc, ready, "ginevra", sentence, lambda _: done.set(), done)
+        self.assertEqual(len(fake.bodies), 1)
+        done.clear()
+        fake.rates = [44100, 24000]
+        with self.assertRaisesRegex(speech.Unavailable, "sample rate"):
+            self.zonos._generate(proc, ready, "ginevra", sentence, lambda _: None, done)
+
     def test_a_client_leaving_zonos_keeps_its_server(self):
         """Bug (review, 2026-12-10): every sentence talked over ended the server, and the next waited ten seconds."""
         fake = FakeZonosHTTP()
@@ -422,6 +466,16 @@ class SpeechTest(unittest.TestCase):
             ("alle 08:05?", "alle otto e cinque?"),
             ("ore 14.30", "ore quattordici e trenta"),
             ("alle 8.05", "alle otto e cinque"),
+            ("Sono le 9.30 in punto", "Sono le nove e trenta in punto"),
+            ("fra le 9.30 e le 10.30", "fra le nove e trenta e le dieci e trenta"),
+            ("tra le 9.30 e le 10.00", "tra le nove e trenta e le dieci"),
+            ("le 1:00", "l'una"),
+            ("le 00:00", "mezzanotte"),
+            ("le 09:00–10:15", "dalle nove alle dieci e quindici"),
+            ("fra le 09:00–10:15", "dalle nove alle dieci e quindici"),
+            ("alle 10:00:00", "alle dieci"),
+            ("12:30:00", "dodici e trenta"),
+            ("12:00:45", "dodici e quarantacinque secondi"),
             ("12:30:45", "dodici, trenta minuti e quarantacinque secondi"),
             ("09:00–10:15", "dalle nove alle dieci e quindici"),
             ("dalle 09:00–10:15", "dalle nove alle dieci e quindici"),
@@ -441,6 +495,11 @@ class SpeechTest(unittest.TestCase):
             ("31/02/2026", "31/02/2026"),
             ("29/02/2025", "29/02/2025"),
             ("31/12/2026–31/02/2027", "31/12/2026–31/02/2027"),
+            ("il 2/3 della somma", "il due terzi della somma"),
+            ("il 1/2 della torta", "il mezzo della torta"),
+            ("entro il 12/3", "entro il dodici marzo"),
+            ("il 2/3 del 2027", "il due marzo del 2027"),
+            ("lun 1/2 alle 9:00", "lunedì primo febbraio alle nove"),
             ("il 24/12", "il ventiquattro dicembre"),
             ("entro il 24/12", "entro il ventiquattro dicembre"),
             ("dal 24/12 al 25/12", "dal ventiquattro dicembre al venticinque dicembre"),
@@ -449,7 +508,7 @@ class SpeechTest(unittest.TestCase):
             ("ore 9.00 24/12", "ore nove ventiquattro dicembre"),
             ("il 24/12–25/12", "dal ventiquattro dicembre al venticinque dicembre"),
             ("venerdì 24/12", "venerdì ventiquattro dicembre"),
-            ("MER. 23 dic. 2026 alle 9:00", "mercoledì 23 dicembre 2026 alle nove"),
+            ("MER. 23 dic. 2026 alle 9:00", "Mercoledì 23 dicembre 2026 alle nove"),
             ("lun 1 gennaio", "lunedì 1 gennaio"),
             ("mar. 2 febbraio", "martedì 2 febbraio"),
             ("ven 3 marzo", "venerdì 3 marzo"),
@@ -464,6 +523,7 @@ class SpeechTest(unittest.TestCase):
             ("2 set 2026", "2 settembre 2026"),
             ("2 set", "2 set"),
             ("2 set di tennis", "2 set di tennis"),
+            ("ha vinto il 2 set di tennis", "ha vinto il 2 set di tennis"),
             ("23 dicembre", "23 dicembre"),
             ("1 gennaio", "1 gennaio"),
             ("1° gennaio 2027", "1° gennaio 2027"),
@@ -475,6 +535,11 @@ class SpeechTest(unittest.TestCase):
             ("+39 02 12345678, 5-10 minuti", "+39 02 12345678, 5-10 minuti"),
             ("v3.12.14, 192.168.0.1, #375, 2h30", "versione 3 punto 12 punto 14, 192 punto 168 punto 0 punto 1, numero 375, 2 ore e 30 minuti"),
         ]
+        cases.extend((f"il 12/3 {tail}", f"il 12/3 {tail}") for tail in
+                     ("di torta", "d'acqua", "dell’acqua", "della somma", "dello spazio",
+                      "dei casi", "degli esempi", "delle torte", "del totale"))
+        cases.extend((f"Aggiungi {fraction} alle 9:00", f"Aggiungi {fraction} alle nove") for fraction in
+                     ("1/2", "1/3", "2/3", "1/4", "3/4"))
         for source, expected in cases:
             with self.subTest(source=source):
                 self.assertEqual(speech.prepare(source), expected)
@@ -494,8 +559,214 @@ class SpeechTest(unittest.TestCase):
             self.assertEqual(cli.main(["speech", "off"]), 0)
             self.assertEqual(speech.state(), {})
 
+    def test_setup_restarts_pocket_after_adding_english_issue_374(self):
+        before = speech.state()["pocket"]
+        with mock.patch.object(speech_setup.platform, "system", return_value="Darwin"), \
+                mock.patch.object(speech_setup.platform, "machine", return_value="arm64"), \
+                mock.patch.object(speech_setup.pyenv, "uv_binary", return_value="uv"), \
+                mock.patch.object(speech_setup, "_pocket"), redirect_stdout(io.StringIO()) as out:
+            speech_setup._on(False)
+        self.assertNotEqual(speech.state()["pocket"], before)
+        self.assertIn("about 1.7 GB", out.getvalue())
+
+
+class ClauseTest(unittest.TestCase):
+    def test_segments_issue_374(self):
+        cases = [
+            [("en", "After the meeting I will send you feedback on the roadmap.")],
+            [("en", "All the work is done.")],
+            [("it", "Ho fatto il deploy del branch")],
+            [("it", "budget del team")],
+            [("it", "pull request, merge e deploy")],
+            [("it", "The Beatles")],
+            [("it", "thank you")],
+            [("it", "Ho fatto il check: è tutto pronto.")],
+            [("it", 'Mi ha scritto '), ("en", '"please send me the report by Friday"'), ("it", " e poi basta.")],
+            [("it", "Mi ha detto «thank you», e poi basta.")],
+            [("it", "Ascolta the Beatles oggi.")],
+            [("it", "Manda the report subito.")],
+            [("it", "Ascolta the Beatles.")],
+            [("it", "the citta\u0300 is ready.")],
+            [("it", '"thank you"')],
+            [("en", "Please send me the report by Friday.")],
+            [("en", "Thank you very much!")],
+            [("en", "You have 3 new messages")],
+            [("en", "will you be there?")],
+            [("it", "Ha detto "), ("en", '"open source for all"'), ("it", " e basta.")],
+            [("en", "Mr. Smith has arrived and will see you today.")],
+            [("it", "Ciao "), ("en", "(please send the report)"), ("it", " poi basta.")],
+            [("en", "I will call you at 10:30, and I will send the report.")],
+            [("en", "Please check the URL https://example.com/a?b=1.2."), ("it", " Grazie.")],
+            [("it", "Alle 09:00 — 10:15, 2,5 kg e v3.12.14.")],
+            [("it", "Ciao,"), ("en", " please send the report! ..."), ("it", " Grazie.")],
+            [("it", "  ...  ")],
+            # a clause that shows neither language follows the others
+            [("en", "Please check the dashboard, then call me.")],
+            [("it", "Pull request, merge, deploy.")],
+        ]
+        cases.extend([("en", f"{abbr}. Smith has arrived and will see you today.")] for abbr in
+                     ("Mrs", "Ms", "Dr", "Prof", "vs", "etc", "St", "No", "e.g", "i.e", "dott", "sig", "ecc"))
+        for expected in cases:
+            text = "".join(part for _, part in expected)
+            with self.subTest(text=text):
+                actual = speech.segments(text)
+                self.assertEqual(actual, expected)
+                self.assertEqual("".join(part for _, part in actual), text)
+
+    def test_respell_issue_374(self):
+        source = ("Queue, CACHE queueing cached https://example.com/cache cache@example.com /cache "
+                  "queue.py myCache cache_file .cache queue. queue/ cache.xml example.com/search?tag=cache")
+        expected = ("chiù, cash queueing cached https://example.com/cache cache@example.com /cache "
+                    "queue.py myCache cache_file .cache chiù. queue/ cache.xml example.com/search?tag=cache")
+        self.assertEqual(speech.respell(source, "pocket"), expected)
+        self.assertEqual(speech.respell(source, "zonos"), expected.replace("cash", "CACHE"))
+        with mock.patch.dict(speech.ENGLISH_WORDS["pocket"], {"pull": "pul", "pull request": "pul ricuest"}):
+            self.assertEqual(speech.respell("Pull request, PULL-REQUEST e pull.", "pocket"),
+                             "pul ricuest, pul ricuest e pul.")
+
 
 class WorkerTest(unittest.TestCase):
+    def run_pocket(self, requests, models, normalizer, loader=None):
+        def thread(target, **_):
+            """The English model loads at once; the stdin reader does not run."""
+            if target is speech_worker._watch_parent:
+                return mock.Mock()
+            return loader or mock.Mock(start=target, is_alive=lambda: False)
+
+        out = io.BytesIO()
+        pending = mock.Mock()
+        pending.get.side_effect = [*requests, StopIteration]
+        with mock.patch.dict(sys.modules, {"pocket_tts": mock.Mock(TTSModel=models),
+                                          "zyphra_textnorm": mock.Mock(Normalizer=lambda: normalizer)}), \
+                mock.patch.object(speech_worker.os, "dup"), mock.patch.object(speech_worker.os, "dup2"), \
+                mock.patch.object(speech_worker.os, "fdopen", return_value=nullcontext(out)), \
+                mock.patch.object(speech_worker.queue, "Queue", return_value=pending), \
+                mock.patch.object(speech_worker.threading, "Thread", side_effect=thread):
+            with self.assertRaises(StopIteration):
+                speech_worker._pocket()
+        frames = []
+        out.seek(0)
+        while header := out.read(speech.FRAME.size):
+            kind, size = speech.FRAME.unpack(header)
+            frames.append((kind, out.read(size)))
+        return frames
+
+    def test_pocket_models_and_voice_states_issue_374(self):
+        italian = mock.Mock(sample_rate=24000)
+        english = mock.Mock(sample_rate=24000)
+        chunk = mock.MagicMock()
+        chunk.numpy.return_value.clip.return_value.__mul__.return_value.astype.return_value.tobytes.return_value = CHUNK
+        for model in (italian, english):
+            model.generate_audio_stream.side_effect = lambda *a, **k: iter([chunk])
+        models = mock.Mock()
+        models.load_model.side_effect = [italian, english]
+        norm = mock.Mock()
+        norm.normalize.side_effect = lambda text, lang: text
+        stop = threading.Event()
+        request = ({"voice": "giovanni", "text": "PR #374 e cache. Please send the queue. Grazie."}, stop)
+        frames = self.run_pocket([request, request], models, norm)
+        self.assertEqual(frames, [(b"R", (24000).to_bytes(4, "big"))] + [(b"A", CHUNK)] * 3 + [(b"E", b"")]
+                         + [(b"A", CHUNK)] * 3 + [(b"E", b"")])
+        self.assertEqual(models.load_model.call_args_list, [
+            mock.call(language="italian_24l"), mock.call(language="english_2026-10")])
+        italian.get_state_for_audio_prompt.assert_called_once_with("giovanni")
+        english.get_state_for_audio_prompt.assert_called_once_with("giovanni")
+        self.assertEqual(italian.generate_audio_stream.call_args_list, [
+            mock.call(italian.get_state_for_audio_prompt.return_value, "PR numero 374 e cash.", stop=stop),
+            mock.call(italian.get_state_for_audio_prompt.return_value, " Grazie.", stop=stop),
+        ] * 2)
+        self.assertEqual(english.generate_audio_stream.call_args_list, [
+            mock.call(english.get_state_for_audio_prompt.return_value, " Please send the queue.", stop=stop),
+        ] * 2)
+        self.assertEqual(norm.normalize.call_args_list, [
+            mock.call("PR numero 374 e cache.", "it"), mock.call(" Please send the queue.", "en"),
+            mock.call(" Grazie.", "it"),
+        ] * 2)
+
+    def test_pocket_english_unavailable_and_cancel_issue_374(self):
+        for failure in (FileNotFoundError(), mock.Mock(sample_rate=44100)):
+            with self.subTest(failure=failure):
+                italian = mock.Mock(sample_rate=24000)
+                models = mock.Mock()
+                models.load_model.side_effect = [italian, failure]
+                norm = mock.Mock()
+                norm.normalize.side_effect = lambda text, lang: text
+                chunk = mock.MagicMock()
+                chunk.numpy.return_value.clip.return_value.__mul__.return_value.astype.return_value.tobytes.return_value = CHUNK
+
+                def generate(state, text, stop):
+                    yield chunk
+                    if "cancel" in text:
+                        stop.set()
+                    yield chunk
+
+                italian.generate_audio_stream.side_effect = generate
+                requests = [({"voice": "giovanni", "text": text}, threading.Event()) for text in
+                            ("Please cancel the report. Grazie.", "Please send the report.")]
+                frames = self.run_pocket(requests, models, norm)
+                self.assertEqual(frames, [(b"R", (24000).to_bytes(4, "big")), (b"A", CHUNK), (b"E", b""),
+                                          (b"A", CHUNK), (b"A", CHUNK), (b"E", b"")])
+                self.assertEqual(models.load_model.call_count, 2)
+                self.assertEqual([call.args[1] for call in italian.generate_audio_stream.call_args_list],
+                                 ["Please cancel the report. Grazie.", "Please send the report."])
+
+    def test_a_slow_english_load_does_not_hold_the_sentence_issue_374(self):
+        """The service kills an engine that is silent for STALL_S: the Italian model speaks while English loads."""
+        self.assertLess(speech_worker.ENGLISH_WAIT_S, speech.STALL_S / 2)
+        italian = mock.Mock(sample_rate=24000)
+        italian.generate_audio_stream.return_value = []
+        loader = mock.Mock()
+        models = mock.Mock()
+        models.load_model.side_effect = [italian]
+        norm = mock.Mock()
+        norm.normalize.side_effect = lambda text, lang: text
+        elapsed = 0.0
+
+        def join(timeout):
+            nonlocal elapsed
+            self.assertLessEqual(timeout, 0.1)
+            elapsed += timeout
+
+        loader.join.side_effect = join
+        with mock.patch.object(speech_worker.time, "monotonic", side_effect=lambda: elapsed):
+            self.run_pocket([({"voice": "giovanni", "text": "Please send the report."}, threading.Event())],
+                            models, norm, loader)
+        self.assertAlmostEqual(elapsed, speech_worker.ENGLISH_WAIT_S, delta=0.11)
+        self.assertGreater(loader.join.call_count, 1)
+        self.assertEqual(italian.generate_audio_stream.call_args.args[1], "Please send the report.")
+        norm.normalize.assert_called_once_with("Please send the report.", "it")
+
+    def test_cancel_during_english_load_issue_374(self):
+        italian = mock.Mock(sample_rate=24000)
+        models = mock.Mock()
+        models.load_model.return_value = italian
+        stop = threading.Event()
+        loader = mock.Mock()
+        loader.join.side_effect = lambda _: stop.set()
+        frames = self.run_pocket([({"voice": "giovanni", "text": "Please send the report."}, stop)],
+                                 models, mock.Mock(), loader)
+        loader.join.assert_called_once_with(0.1)
+        italian.get_state_for_audio_prompt.assert_not_called()
+        italian.generate_audio_stream.assert_not_called()
+        self.assertEqual(frames, [(b"R", (24000).to_bytes(4, "big")), (b"E", b"")])
+
+    def test_pocket_setup_downloads_english_voices_or_keeps_italian_issue_374(self):
+        for missing in (False, True):
+            with self.subTest(missing=missing):
+                italian, english = mock.Mock(), mock.Mock()
+                italian.generate_audio_stream.return_value = [mock.Mock(numel=lambda: 1)]
+                models = mock.Mock()
+                models.load_model.side_effect = [italian, FileNotFoundError() if missing else english]
+                with mock.patch.dict(sys.modules, {"pocket_tts": mock.Mock(TTSModel=models),
+                                                  "zyphra_textnorm": mock.Mock()}), redirect_stdout(io.StringIO()) as out:
+                    speech_worker._setup()
+                self.assertEqual(models.load_model.call_args_list, [
+                    mock.call(language="italian_24l"), mock.call(language="english_2026-10")])
+                expected = [mock.call(voice) for voice in speech.POCKET_VOICES]
+                self.assertEqual(italian.get_state_for_audio_prompt.call_args_list, expected)
+                self.assertEqual(english.get_state_for_audio_prompt.call_args_list, [] if missing else expected)
+                self.assertEqual(bool(out.getvalue()), missing)
+
     def test_the_zonos_wrapper_does_not_shadow_python_modules(self):
         """Bug (2026-12-10): the real server never started: supervisor/calendar.py stood for the standard one."""
         with tempfile.TemporaryDirectory() as folder:

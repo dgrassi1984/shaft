@@ -71,7 +71,8 @@ It lists the newest ratings first. Use `--days` to limit the date range.
 through. An open conversation's channel takes priority. See [integrations](integrations.md).
 
 `shaft speech on [--zonos]` sets up server voices for the apps on an Apple Silicon Mac. Pocket downloads about
-1.3 GB of models and voices. `--zonos` adds about 1.2 GB for ZONOS. The web service starts the engines on demand.
+1.7 GB of Italian and English models and voices. `--zonos` adds about 1.2 GB for ZONOS. The web service starts the engines on demand.
+Run `shaft speech on` again on older installs to add Pocket's English model. Italian speech still works if the English download fails.
 `shaft speech off` stops them and keeps the model files. `shaft speech status` shows each engine's state and
 approximate model download size. See [voices from the server](integrations.md#voices-from-the-server).
 

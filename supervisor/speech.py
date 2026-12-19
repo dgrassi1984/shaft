@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from concurrent.futures import Future
 from datetime import date
 
@@ -89,6 +90,133 @@ def available():
     return [dict(row) for identifier, row in CATALOGUE.items() if enabled.get(identifier.split(":")[1])]
 
 
+# Issue 374: only switch an Italian voice for clear English clauses.
+_ITALIAN_FUNCTION_WORDS = set("""
+    ciao grazie prego buongiorno buonasera ecco fatto certo scusa allora esatto perfetto
+    il lo la gli le un uno una di del dello della dei degli delle da dal dallo dalla dai dagli dalle al allo
+    alla ai agli alle nel nello nella nei negli nelle sul sullo sulla sui sugli sulle con su per e o ma che
+    chi cui non ho hai ha abbiamo avete hanno sono sei siamo siete era erano è mi ti ci vi si ne lui lei loro
+    questo questa questi queste quello quella quelli quelle anche ancora già poi più qualche ogni tutto tutta
+    tutti tutte se perché quindi mentre dopo prima senza fra tra verso fino quale quali quando dove qui cosa
+    dunque mio mia miei mie tuo tua tuoi tue suo sua suoi sue nostro nostra nostri nostre come ed ad od sotto
+    sopra oppure io tu noi voi vostro nessun nessuna oggi ieri domani subito spesso sempre mai ora adesso
+    molto bene
+""".split())
+_ENGLISH_FUNCTION_WORDS = set("""
+    the of and to is was were you your we our they their this that with for from have has had will would can
+    could should not it's please what when how why who there been by at if but my don't let's thanks thank
+    hasn't haven't won't can't couldn't didn't does doesn't these those them he she his her its into about
+    after before where which did must shall also
+""".split())
+_CLAUSE_PUNCTUATION = re.compile(r'[.,;:!?—–()"“”«»]+')
+_ABBREVIATIONS = set("""
+    e.g i.e etc vs dr mr mrs ms prof jr sr approx ca cf st no
+    ecc es p.es sig sigg sig.ra sig.na dott dott.ssa proff ing avv cfr pag pagg fig tel
+""".split())
+_DOTTED_ABBREVIATIONS = re.compile(r"\b(?:" + "|".join(re.escape(word) for word in sorted(_ABBREVIATIONS) if "." in word)
+                                   + r")\b", re.IGNORECASE)
+_WORDS = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)*")
+
+
+def _clause_language(part):
+    """"it", "en", or None for a clause that shows neither ("then call me", "pull request")."""
+    part = unicodedata.normalize("NFC", part)
+    words = [word.lower().replace("’", "'") for word in _WORDS.findall(_DOTTED_ABBREVIATIONS.sub(" ", part))]
+    if re.search(r"[àèéìòóù]", part, re.IGNORECASE) or any(
+        word in _ITALIAN_FUNCTION_WORDS or (
+            "'" in word and word.split("'")[0] in {"l", "d", "dell", "all", "nell", "dall", "sull", "un", "c"}
+        )
+        for word in words
+    ):
+        return "it"
+    quoted = re.fullmatch(r'\s*[(]*["“].*["”][).,;:!?]*\s*', part, re.DOTALL)
+    if len(words) >= 3 and sum(word in _ENGLISH_FUNCTION_WORDS for word in words) >= (1 if quoted else 2):
+        return "en"
+    return None
+
+
+def segments(text: str) -> list[tuple[str, str]]:
+    """Split at clause punctuation, retaining every character and merging like languages."""
+    parts = []
+    start = 0
+    for match in _CLAUSE_PUNCTUATION.finditer(text):
+        left, right = match.span()
+        before = left == 0 or text[left - 1].isspace()
+        after = right == len(text) or text[right].isspace()
+        if not (before or after):
+            continue
+        if match[0] == ".":
+            word = re.search(r"\b[^\W\d_]+(?:\.[^\W\d_]+)*$", text[:left])
+            if word and word[0].lower() in _ABBREVIATIONS:
+                continue
+        # A spaced dash can also be part of a date or time range.
+        if match[0] in ("—", "–") and text[:left].rstrip()[-1:].isdigit() and text[right:].lstrip()[:1].isdigit():
+            continue
+        end = left if before and match[0][0] in '("“«' else right
+        if end > start:
+            parts.append(text[start:end])
+            start = end
+    if start < len(text):
+        parts.append(text[start:])
+
+    languages = [_clause_language(part) for part in parts]
+    other = "en" if "en" in languages and "it" not in languages else "it"     # what a clause of neither follows
+    result = []
+    leading = ""
+    for part, lang in zip(parts, languages):
+        if not any(char.isalnum() for char in part):
+            if result:
+                lang, previous = result[-1]
+                result[-1] = lang, previous + part
+            else:
+                leading += part
+            continue
+        lang = lang or other
+        if result and result[-1][0] == lang:
+            result[-1] = lang, result[-1][1] + part
+        else:
+            result.append((lang, leading + part))
+        leading = ""
+    return result or [("it", text)]
+
+
+# English words an Italian voice gets wrong, in the spelling it says better, found by having speech recognition write
+# down what each voice said (213 common words; Pocket's choices were tried again in two new sentences). The words that
+# are not here were understood as written, or no spelling helped ("call", "coach").
+ENGLISH_WORDS = {
+    "pocket": {
+        "batch": "bètch", "cache": "cash", "check-in": "cèk in", "check-out": "cek àut", "checkout": "cek àut",
+        "checklist": "cek list", "crash": "crèsh", "deal": "diil", "highlight": "ailàit", "homepage": "home page",
+        "policy": "pòlisi", "queue": "chiù", "thread": "thred", "throughput": "truput", "timeline": "tàimlain",
+        "voice": "vòis", "voucher": "vàucer", "whitelist": "uàit list", "wrapper": "ràpper",
+    },
+    "zonos": {"font": "fònt", "queue": "chiù", "whitelist": "uàit list"},
+}
+# Protect URL, mail, path and filename tokens before considering individual words.
+_PROTECTED_TOKEN = re.compile(
+    r"(?:[\w+.-]+://|www\.)[^\s<>\"“”«»]+"
+    r"|[\w.!#$%&'*+/=?^_`{|}~-]+@[\w.-]+"
+    r"|[\w-]+(?:\.[\w-]+)+(?:[:/?#][^\s<>\"“”«»]+)?"
+    r"|[\w.+@/~\\-]*[/\\@][\w.+@/~\\-]*"
+    r"|(?<!\w)\.[\w-]+",
+    re.IGNORECASE,
+)
+
+
+def respell(text, engine):
+    words = ENGLISH_WORDS[engine]
+    if not words:
+        return text
+    entries = sorted(words, key=len, reverse=True)
+    alternatives = [r"[-\s]+".join(re.escape(word) for word in re.split(r"[-\s]+", entry)) for entry in entries]
+    pattern = re.compile(r"(?<!\w)(?:" + "|".join(alternatives) + r")(?!\w)", re.IGNORECASE)
+    replacements = {re.sub(r"[-\s]+", " ", word): value for word, value in words.items()}
+    return "".join(
+        part if i % 2 else pattern.sub(lambda m: replacements[re.sub(r"[-\s]+", " ", m[0].lower())], part)
+        for i, part in enumerate(re.split(f"({_PROTECTED_TOKEN.pattern})", text, flags=re.IGNORECASE))
+    )
+
+
 _UNITS = ("zero", "uno", "due", "tre", "quattro", "cinque", "sei", "sette", "otto", "nove",
           "dieci", "undici", "dodici", "tredici", "quattordici", "quindici", "sedici",
           "diciassette", "diciotto", "diciannove")
@@ -104,9 +232,11 @@ _NUMBER_START = r"(?<![\w/:.@#=+?&%–—-])"
 _NUMBER_END = r"(?![\w/:@#=&%]|[.,–—-][0-9])"
 _DASH = r"[ \t]*[-–—][ \t]*"
 _CLOCK = r"[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?"
-_HOUR_PREFIX = r"(?:(?:(?:(?:alle|dalle)[ \t]+)?ore|alle|dalle|tra[ \t]+le)[ \t]+|(?:all|dall)['’][ \t]*)"
+_HOUR_PREFIX = r"(?:(?:(?:(?:alle|dalle)[ \t]+)?ore|alle|dalle|le|(?:tra|fra)[ \t]+le)[ \t]+|(?:all|dall)['’][ \t]*)"
 _DATE = r"(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}/[0-9]{1,2}(?:/[0-9]{4}|/[0-9]{2})?)"
 _WEEKDAY = "|".join(_WEEKDAYS)
+_FRACTIONS = {"1/2", "1/3", "2/3", "1/4", "3/4"}
+_PARTITIVE = r"[ \t]+(?:di\b|d['’]|dell['’]|della\b|dello\b|dei\b|degli\b|delle\b|del\b(?![ \t]+[0-9]{4}\b))"
 _DATE_PREFIX = rf"(?:il|dal|al|del|{_WEEKDAY})[ \t]+"
 
 
@@ -138,10 +268,15 @@ def _clock_words(value, prefix):
         start = "d" if lower.startswith("d") else ""
         preposition = "a " if h == 0 else "all'" if h == 1 else "alle "
         prefix = start + preposition
-    if seconds:
+    if lower == "le":
+        prefix = "" if h == 0 else "l'" if h == 1 else prefix
+    elif lower in ("tra le", "fra le") and h in (0, 1):
+        prefix = lower.split()[0] + (" " if h == 0 else " l'")
+    if seconds and seconds[0]:
         sec = seconds[0]
-        words += (", " + ("un minuto" if m == 1 else _italian_number(m) + " minuti")
-                  + " e " + ("un secondo" if sec == 1 else _italian_number(sec) + " secondi"))
+        if m:
+            words += ", " + ("un minuto" if m == 1 else _italian_number(m) + " minuti")
+        words += " e " + ("un secondo" if sec == 1 else _italian_number(sec) + " secondi")
     elif m:
         words += " e " + _italian_number(m)
     return prefix + words
@@ -193,6 +328,8 @@ def _expand_dates(text):
         if dot and following.lstrip()[:1].isupper():
             end = True
         clock = re.match(rf"[ \t]+(?:{_HOUR_PREFIX})?{_CLOCK}{_NUMBER_END}", following, re.IGNORECASE)
+        if abbreviation.lower() == "set" and re.match(r"[ \t]+di\b", following, re.IGNORECASE):
+            return match[0]
         if prefix or year or (abbreviation.lower() != "set" and (end or clock)):
             return (prefix or "") + day + _MONTH_ABBR[abbreviation.lower()] + (dot if end else "")
         return match[0]
@@ -205,7 +342,11 @@ def _expand_dates(text):
     def expand(match):
         prefix, first, last = match["prefix"] or "", match["first"], match["last"]
         short = first.count("/") == 1 and (not last or last.count("/") == 1)
+        if short and re.match(_PARTITIVE, text[match.end():], re.IGNORECASE):
+            return match[0]
         if short and not prefix:
+            if first in _FRACTIONS or last in _FRACTIONS:
+                return match[0]
             after = re.match(rf"[ \t]+{nearby_clock}{_NUMBER_END}", text[match.end():], re.IGNORECASE)
             before = re.search(rf"{_NUMBER_START}{nearby_clock}[ \t]+$", text[:match.start()], re.IGNORECASE)
             if not (after or before):
@@ -223,8 +364,13 @@ def _expand_dates(text):
                   rf"(?:{_DASH}(?P<last>{_DATE}))?{_NUMBER_END}", expand, text, flags=re.IGNORECASE)
 
 
+_FRACTIONS = {"1/2": "mezzo", "1/3": "terzo", "2/3": "due terzi", "1/4": "quarto", "3/4": "tre quarti"}
+
+
 def prepare(text):
     """Expand the few Italian forms the normalizer cannot infer from context."""
+    capital = text[:1].isupper()
+
     def version(match):
         digits = match[0]
         if digits[0] in "vV":
@@ -241,7 +387,12 @@ def prepare(text):
     # Leave dates and times inside URLs as they were.
     parts = re.split(r"((?:https?://|ftp://|www\.)\S+)", text, flags=re.IGNORECASE)
     text = "".join(part if i % 2 else _expand_times(_expand_dates(part)) for i, part in enumerate(parts))
-    return re.sub(r"\b([0-9]+)h(?=[0-9]|[ \t]+[0-9]+m\b)[ \t]*([0-9]+)m?\b", duration, text)
+    # What is still a fraction after an article is no date, but the normaliser would make it one.
+    text = re.sub(r"\b(il|al|dal|del) ([12]/[23]|[13]/4)(?=[ \t]+d(?:i|el|ell[oae]|ei|egli|elle)\b|[ \t]+d(?:ell)?['’])",
+                  lambda m: f"{m[1]} {_FRACTIONS.get(m[2], m[2])}", text, flags=re.IGNORECASE)
+    text = re.sub(r"\b([0-9]+)h(?=[0-9]|[ \t]+[0-9]+m\b)[ \t]*([0-9]+)m?\b", duration, text)
+    # ZONOS garbled the first word when it lost its capital ("Gio 24/12" as "giovedì").
+    return text[:1].upper() + text[1:] if capital else text
 
 
 class Manager:
@@ -505,32 +656,44 @@ class Zonos(Manager):
 
         if name not in speakers:
             raise Unavailable("The ZONOS speaker is missing from its catalogue.")
-        if ZONOS_LANGUAGES[name][1] == "it":      # its own normaliser spells the rest, but not these
-            text = prepare(text)
-        body = json.dumps({"text": text, "stream": True, "format": "pcm", "language": ZONOS_LANGUAGES[name][1],
-                           "speaker_embedding_id": speakers[name]})
-        conn = self._connect(port)
-        try:
-            conn.request("POST", "/v2/generate", body, {"Content-Type": "application/json"})
-            with conn.getresponse() as response:
-                if response.status != 200:
-                    raise Unavailable(f"The ZONOS server refused generation (HTTP {response.status}).")
-                rate = int(response.headers.get("X-Sample-Rate", "44100"))
-                if rate <= 0:
-                    raise Unavailable("The ZONOS server returned an invalid sample rate.")
-                tail = b""
-                while raw := response.read1(65536):
-                    if done.is_set():       # the client left: closing the connection stops this generation, not the server
-                        return
-                    raw = tail + raw
-                    end = len(raw) - len(raw) % 4
-                    if end:
-                        emit((rate, pcm16(raw[:end])))
-                    tail = raw[end:]
-                if tail or proc.poll() is not None:
-                    raise Unavailable("The ZONOS audio stream ended unexpectedly.")
-        finally:
-            conn.close()
+        language = ZONOS_LANGUAGES[name][1]
+        parts = segments(text) if language == "it" else [(language, text)]
+        previous_rate = None
+        for lang, part in parts:
+            if done.is_set():
+                return
+            if language == "it":
+                if not any(char.isalnum() for char in part):
+                    continue
+                if lang == "it":
+                    part = respell(prepare(part), "zonos")
+                else:
+                    lang = "en_us"
+            body = json.dumps({"text": part, "stream": True, "format": "pcm", "language": lang,
+                               "speaker_embedding_id": speakers[name]})
+            conn = self._connect(port)
+            try:
+                conn.request("POST", "/v2/generate", body, {"Content-Type": "application/json"})
+                with conn.getresponse() as response:
+                    if response.status != 200:
+                        raise Unavailable(f"The ZONOS server refused generation (HTTP {response.status}).")
+                    rate = int(response.headers.get("X-Sample-Rate", "44100"))
+                    if rate <= 0 or (previous_rate is not None and rate != previous_rate):
+                        raise Unavailable("The ZONOS server returned an invalid sample rate.")
+                    previous_rate = rate
+                    tail = b""
+                    while raw := response.read1(65536):
+                        if done.is_set():   # closing the connection stops this generation
+                            return
+                        raw = tail + raw
+                        end = len(raw) - len(raw) % 4
+                        if end:
+                            emit((rate, pcm16(raw[:end])))
+                        tail = raw[end:]
+                    if tail or proc.poll() is not None:
+                        raise Unavailable("The ZONOS audio stream ended unexpectedly.")
+            finally:
+                conn.close()
 
     def audio(self, proc, name, text, check):
         # HTTP reads block. Keep them on a separate thread so the request can notice a disconnect or a stall

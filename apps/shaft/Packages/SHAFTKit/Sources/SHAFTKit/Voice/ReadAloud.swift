@@ -137,8 +137,7 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
         self.onFinish = onFinish
         guard !utterances.isEmpty else { finish(); return }
         let batch = utterances.map { text in
-            let utterance = AVSpeechUtterance(string: text)
-            utterance.voice = voice
+            let utterance = AVSpeechUtterance(text, spokenBy: voice)
             utterance.rate = VoiceSpeed.utteranceRate(speed)
             return utterance
         }

@@ -245,8 +245,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     }
 
     private func renderHere(_ item: Item) {
-        let utterance = AVSpeechUtterance(string: item.text)
-        utterance.voice = voice
+        let utterance = AVSpeechUtterance(item.text, spokenBy: voice)
         let current = generation
         synthesizer.write(utterance) { [weak self] buffer in
             guard let self else { return }

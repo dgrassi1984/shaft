@@ -390,6 +390,8 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   heard. Right-click the microphone to switch between English and Italian. The browser does the recognition:
   Chrome sends the audio to Google's speech service, Safari to Apple's. The native apps dictate on the device
   (apps/shaft/README.md, "Dictation").
+  For voice mode and read-aloud in the native apps, [Italian server voices](integrations.md#voices-from-the-server)
+  can also speak clear English clauses using the same voice.
 - **Experiments** (`/experiments`, next to Trials) shows saved results for each instance: Cards (both controls),
   Attention, Commitments, Forecast, Monitors, Choice blindness, Resource shock, Privileged prediction,
   Recognition, and Battery perturbation. It defaults to the first instance with saved experiment records; the

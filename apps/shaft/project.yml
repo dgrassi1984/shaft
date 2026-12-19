@@ -511,6 +511,7 @@ targets:
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Watch/WatchProtocol.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Watch/WatchTurnRecovery.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Voice/VoiceSpeed.swift
+      - path: Packages/SHAFTKit/Sources/SHAFTKit/Voice/ItalianSpelling.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Mailbox/MailboxItem.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Mailbox/MailboxCrypto.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Mailbox/MailboxTransport.swift
