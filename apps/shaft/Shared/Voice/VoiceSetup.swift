@@ -105,15 +105,15 @@ enum VoiceSetup {
         // A test hook stands in for the microphone, and on-device transcription of a file needs no permission (the
         // engine's own tests transcribe with none): nothing is asked, so no prompt stops a scripted run.
         if hooks.files == nil && !hooks.silent { try await askPermissions(mayPrompt: mayPrompt) }
-        try await checkModel(language)
+        // Silence needs no speech model: the iPhone Simulator has none, and its voice screen can still be tried.
+        if hooks.files != nil || !hooks.silent { try await checkModel(language) }
 
         let graph = VoiceAudioGraph(silent: hooks.silent)
         let transcriber: any TranscriptSource
         if let files = hooks.files {
             transcriber = FileTranscriber(files)
         } else if hooks.silent {
-            // A silent graph never opens the microphone: the session hears silence.
-            transcriber = FileTranscriber([])
+            transcriber = SilentTranscriber()       // a silent graph never opens the microphone
         } else {
             transcriber = MicTranscriber(graph: graph)
         }
@@ -342,6 +342,12 @@ struct VoiceDevHooks {
         return (url, at: seconds)
     }
     #endif
+}
+
+/// A Debug run with nothing to hear.
+private final class SilentTranscriber: TranscriptSource {
+    func start(language: VoiceLanguage, onResult: @escaping @Sendable (TranscriptEvent) -> Void) async throws {}
+    func stop() async {}
 }
 
 /// The voice session on screen, for the Mac's scripted driver (Debug) to read. Set by the voice screen.

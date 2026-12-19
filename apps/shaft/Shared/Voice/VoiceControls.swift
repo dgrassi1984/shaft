@@ -404,7 +404,8 @@ struct VoiceControlStyle: ButtonStyle {
             .fixedSize(horizontal: compact, vertical: false)
             .font(compact ? .callout.weight(.medium) : .body.weight(.semibold))
             .foregroundStyle(!enabled ? Color.textTertiary : tone == .danger ? Color.danger : Color.textPrimary)
-            .padding(.horizontal, compact ? Design.Space.s12 : Design.Space.s20)
+            .minimumScaleFactor(compact ? 1 : 0.8)          // three in a row on the iPhone: "Unmute" whole
+            .padding(.horizontal, compact ? Design.Space.s12 : Design.Space.s8)
             .frame(maxWidth: compact ? nil : .infinity, minHeight: compact ? Design.Header.height : 52)
             .background(tone == .on ? Color.hairline : Color.elevated, in: Capsule())
             .overlay { Capsule().strokeBorder(Color.hairline, lineWidth: 1) }
@@ -479,16 +480,25 @@ struct VoiceEndButton: View {
     }
 }
 
-/// The iPhone's foot: Mute and End side by side, one over the other at the largest text sizes.
+/// The iPhone's foot: Mute, Photo and End side by side, one over the other at the largest text sizes. Send and Add come
+/// and go with the turn, on a row of their own above, so that nothing moves under your thumb.
 struct VoiceBottomBar: View {
     let model: VoiceScreenModel
     var end: () -> Void
     var takePhoto: (() -> Void)? = nil
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: Design.Space.s12) { buttons }
-            VStack(spacing: Design.Space.s8) { buttons }
+        VStack(spacing: Design.Space.s8) {
+            if model.phase == .running, let session = model.session {
+                HStack(spacing: Design.Space.s12) {
+                    VoiceSendButton(model: model, session: session, compact: false)
+                    VoiceAddButton(model: model, session: session, compact: false)
+                }
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Design.Space.s8) { buttons }
+                VStack(spacing: Design.Space.s8) { buttons }
+            }
         }
         .padding(.horizontal, Design.Space.gutter)
         .padding(.vertical, Design.Space.s12)
@@ -499,8 +509,6 @@ struct VoiceBottomBar: View {
     @ViewBuilder
     private var buttons: some View {
         if model.phase == .running, let session = model.session {
-            VoiceSendButton(model: model, session: session, compact: false)
-            VoiceAddButton(model: model, session: session, compact: false)
             VoiceMuteButton(model: model, session: session, compact: false)
             #if os(iOS)
             if let takePhoto {
