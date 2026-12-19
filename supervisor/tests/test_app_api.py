@@ -109,6 +109,8 @@ class AppTest(WebTest):
                   mock.patch.object(autonomy, "next_cycle", lambda n: NEXT),
                   mock.patch.object(autonomy, "event_wake", lambda *a, **k: None),
                   mock.patch.object(webpush, "notify"),
+                  mock.patch.object(apns, "refresh_widgets"),
+                  mock.patch.object(apns, "TOPIC", "io.github.dgrassi1984.shaft"),
                   mock.patch.object(listen_setup, "missing", return_value=None),   # a server with Listen set up
                   *(mock.patch.object(apns, name, getattr(self.apns, name))
                     for name in ("configured", "register", "unregister", "status", "devices"))):
@@ -258,6 +260,7 @@ class ChoiceAnswerTest(AppTest):
             self.assertEqual(first["answer"]["ts"], app_api.stamp(first["answer"]["ts"]))
             self.assertEqual(json.loads(self.answer_choice().body), first)
             wake.assert_called_once_with("wisp")
+        apns.refresh_widgets.assert_called_once_with()
         conflict = self.error(self.answer_choice(mid="answer-2"), 409, "answered")
         self.assertEqual(conflict["answer"], first["answer"])
         self.assertFalse((self.sup / "operator-inbox" / "choice.md").exists())
@@ -310,6 +313,11 @@ class ChoiceAnswerTest(AppTest):
         self.assertTrue((self.sup / "operator-inbox" / "q2.md").exists(), "the other question stays open")
         item = next(i for i in self.get("/app/v1/from/wisp")["items"] if i.get("file") == "q2.md")
         self.assertTrue(item["open"])
+
+    def test_quoted_question_reply_refreshes_widgets(self):
+        self.choice_question(talk=None)
+        self.assertEqual(messages.answer_quoted("wisp", "> When should I start?\n\nNow."), ["choice.md"])
+        apns.refresh_widgets.assert_called_once_with()
 
     def test_a_question_closed_another_way_takes_no_late_answer_20261114(self):
         """Review 2026-11-14: a question answered by a quoted Reply still took a notification's choice afterwards."""
@@ -687,9 +695,11 @@ class PairingTest(AppTest):
 
     def test_unpair_from_the_app_keeps_shared_marks_and_drops_token_and_bearer(self):
         self.apns.register(self.device, "ab" * 16, "sandbox", "io.github.dgrassi1984.shaft", "ios")
+        apns.register_widgets(self.device, "cd" * 16, "sandbox", apns.TOPIC)
         web._write(web_seen.STORE, {self.device: {"wisp": {"version": "x", "last": None, "at": "2026-11-03T14:00:00"}}})
         self.assertEqual(self.get("/app/v1/unpair", method="POST", data={})["said"], "This device is unpaired.")
         self.assertNotIn(self.device, self.apns.tokens)
+        self.assertNotIn(self.device, apns.widget_devices())
         self.assertNotIn(self.device, web._read(web_seen.STORE))
         self.assertEqual(web._read(web_seen.STORE)["operator"]["wisp"]["from"]["at"],
                          "2026-11-03T14:00:00")
@@ -1397,6 +1407,7 @@ class SeenTest(AppTest):
         feed = self.get("/app/v1/chat/wisp")
         self.assertEqual(self.get("/app/v1/chat/wisp/seen", method="POST", data={"version": feed["version"]}),
                          {"unread": False, "badge": 0})
+        apns.refresh_widgets.assert_called_once_with()
         self.assertEqual(self.rail(), (False, 0))
         self.c["turns"].append(turn("user", "2026-11-03T14:05:00", "thanks", shown="thanks"))     # the operator's own
         web_chat.save(self.c)
@@ -1957,6 +1968,44 @@ class PushTest(AppTest):
         self.assertEqual(err["message"], self.apns.problem)
         self.assertEqual(self.get("/app/v1/push/status")["problem"], self.apns.problem)
 
+    def test_widget_registration_routes_and_refusals(self):
+        path = "/app/v1/push/widgets"
+        data = {"token": "ab" * 32, "env": "sandbox", "topic": apns.TOPIC}
+        self.error(self.api(path, "POST", data, bearer=False), 401, "unpaired")
+        self.error(self.api(path, "DELETE", bearer=False), 401, "unpaired")
+        for change in ({"token": "bad"}, {"env": "dev"}, {"topic": "other"}, {"token": None}):
+            self.error(self.api(path, "POST", {**data, **change}), 400, "bad_request")
+        self.apns.problem = "push disabled"
+        self.error(self.api(path, "POST", data), 503, "push_off")
+        self.apns.problem = None
+        self.assertEqual(self.get(path, method="POST", data=data), {"on": True})
+        self.assertEqual(apns.widget_devices()[self.device]["token"], data["token"])
+        self.assertEqual(self.apns.devices(), {})
+        self.assertEqual(self.get(path, method="DELETE"), {"removed": True})
+        self.assertEqual(self.get(path, method="DELETE"), {"removed": False})
+
+    def test_operator_reminder_actions_refresh_widgets(self):
+        path = "/app/v1/reminders"
+        row = self.get(path, method="POST", data={"title": "Review"})["reminder"]
+        apns.refresh_widgets.assert_called_once_with()
+        for action, data in (("update", {"title": "Read"}), ("snooze", {"preset": "15m"}),
+                             ("complete", {}), ("reopen", {}), ("cancel", {})):
+            apns.refresh_widgets.reset_mock()
+            self.get(f"{path}/{row['id']}/{action}", method="POST", data=data)
+            apns.refresh_widgets.assert_called_once_with()
+
+    def test_ignored_question_refreshes_widgets_and_a_read_mark_does_not(self):
+        self.message("2026-11-03T14:02:00", "choice.md", "When should I start?", kind="question", read=False,
+                     talk=None)
+        self.assertEqual(self.get("/app/v1/waiting/ignore", method="POST", data={"questions": ["schoice.md"]})
+                         ["ignored"], 1)
+        apns.refresh_widgets.assert_called_once_with()
+        apns.refresh_widgets.reset_mock()
+        self.chat([turn("assistant", "2026-11-03T14:10:00", "Reply")])
+        self.assertEqual(self.get("/app/v1/unread/read", method="POST", data={"conversations": [
+            {"instance": "wisp", "cid": CID, "last": "2026-11-03T14:10:00"}]})["marked"], 1)
+        apns.refresh_widgets.assert_not_called()
+
     def test_latest_takes_this_devices_events_with_the_chat_to_open(self):
         webpush._save_queue({self.device: {"pending": [
             {"title": "wisp replied", "body": "Done.", "url": "/i/wisp/chat", "tag": "wisp", "at": time.time()}]}})
@@ -2032,6 +2081,7 @@ class PushTest(AppTest):
             self.error(post("a" * 32, "approve"), 404, "not_found")
         reject.assert_called_once_with("wisp", "example-action")
         self.assertEqual(submit.call_count, 2)
+        self.assertEqual(apns.refresh_widgets.call_count, 4)
 
     def test_latest_by_approval_and_apns_payload_keep_other_pushes_queued(self):
         pid = "b" * 32

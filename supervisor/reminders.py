@@ -230,6 +230,9 @@ def create(instance: str | None, title, due_at, *, body="", tz: str | None = Non
         rows[row["id"]] = row
         _prune(rows, now)
     _audit(row, "create", by)
+    if by == "operator":
+        from . import apns
+        apns.refresh_widgets()
     return public(row)
 
 
@@ -312,6 +315,9 @@ def _change(rid: str, by: str, instance: str | None, expect_rev: int | None, op:
         row["updated_at"] = now.isoformat(timespec="seconds")
         saved = dict(row)
     _audit(saved, op, by, note)
+    if by == "operator":
+        from . import apns
+        apns.refresh_widgets()
     return public(saved)
 
 

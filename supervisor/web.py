@@ -240,6 +240,7 @@ def unpair(device: str | None = None) -> int:
     for k in gone:
         webpush.unsubscribe(k)
         apns.unregister(k)
+        apns.unregister_widgets(k)
         web_seen.forget(k)
     if gone:
         log(f"web: unpaired {', '.join(gone)}")

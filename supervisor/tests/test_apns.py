@@ -67,6 +67,118 @@ class APNsTest(unittest.TestCase):
             said = apns._send_one("phone", sub, EVENT)
         return said, curl
 
+    def test_widget_store_and_transport_are_independent(self):
+        alert = self.register()
+        for token, env, topic in (("xyz", "sandbox", TOPIC), (TOKEN, "dev", TOPIC), (TOKEN, "sandbox", "other")):
+            with self.assertRaises(ValueError):
+                apns.register_widgets("phone", token, env, topic)
+        for env, host in (("sandbox", "api.sandbox.push.apple.com"), ("production", "api.push.apple.com")):
+            apns.register_widgets("phone", TOKEN.upper(), env, TOPIC)
+            sub = apns.widget_devices()["phone"]
+            self.assertEqual(sub, {"token": TOKEN, "env": env, "topic": TOPIC, "registered": sub["registered"]})
+            result = subprocess.CompletedProcess([], 0, b"\n200", b"")
+            with mock.patch.object(apns, "provider_token", return_value="signed.jwt"), \
+                    mock.patch.object(apns.subprocess, "run", return_value=result) as curl:
+                self.assertTrue(apns._send_widget("phone", sub).startswith("200"))
+            argv = curl.call_args.args[0]
+            self.assertEqual(argv[:2], ["/usr/bin/curl", "--http2"])
+            self.assertEqual(argv[-1], f"https://{host}/3/device/{TOKEN}")
+            self.assertEqual([argv[i + 1] for i, arg in enumerate(argv) if arg == "--header"], [
+                "authorization: bearer signed.jwt", f"apns-topic: {TOPIC}.push-type.widgets",
+                "apns-push-type: widgets", "apns-priority: 10", "content-type: application/json"])
+            self.assertEqual(curl.call_args.kwargs["input"], b'{"aps":{"content-changed":true}}')
+        self.seen.badge.assert_not_called()
+        self.assertEqual(apns._widget_path().stat().st_mode & 0o777, 0o600)
+        self.assertTrue(apns.unregister_widgets("phone"))
+        self.assertFalse(apns.unregister_widgets("phone"))
+        self.assertEqual(apns.devices(), {"phone": alert})
+
+    def test_widget_rejection_only_removes_matching_widget_registration(self):
+        alert = self.register()
+        for code, reason in (("410", ""), ("400", "BadDeviceToken"), ("400", "DeviceTokenNotForTopic"),
+                             ("400", "Unregistered"), ("403", "ExpiredProviderToken"),
+                             ("403", "InvalidProviderToken")):
+            with self.subTest(reason=reason, code=code):
+                apns.register_widgets("phone", TOKEN, "sandbox", TOPIC)
+                sub = apns.widget_devices()["phone"]
+                result = subprocess.CompletedProcess([], 0, (json.dumps({"reason": reason}) + "\n" + code).encode(), b"")
+                with mock.patch.object(apns, "provider_token", return_value="signed.jwt"), \
+                        mock.patch.object(apns.subprocess, "run", return_value=result):
+                    apns._cached = ("cached",)
+                    apns._send_widget("phone", sub)
+                    if code == "403":
+                        self.assertEqual(apns._cached, ())
+                        self.assertEqual(apns.widget_devices(), {"phone": sub})
+                    else:
+                        self.assertEqual(apns.widget_devices(), {})
+                    apns.register_widgets("phone", "cd" * 32, "sandbox", TOPIC)
+                    apns._send_widget("phone", sub)
+                    self.assertEqual(apns.widget_devices()["phone"]["token"], "cd" * 32)
+                self.assertEqual(apns.devices(), {"phone": alert})
+
+    def test_widget_refresh_coalesces_and_sends_trailing_changes(self):
+        for name in ("phone", "revoked"):
+            apns.register_widgets(name, TOKEN, "sandbox", TOPIC)
+        now = 100.0
+        sends = []
+        workers = []
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+            apns.refresh_widgets()  # calls during the debounce and cooldown merge into the pending batch
+
+        def send(device, sub):
+            sends.append((device, now))
+            if len(sends) == 1:
+                apns.refresh_widgets()  # a change during the send must get another batch
+
+        with mock.patch.object(apns, "_widget_last", None), \
+                mock.patch.object(apns, "_widget_pending", False), \
+                mock.patch.object(apns, "_widget_running", False), \
+                mock.patch.object(webpush, "_paired", return_value={"phone"}), \
+                mock.patch.object(apns.time, "monotonic", side_effect=lambda: now), \
+                mock.patch.object(apns.time, "sleep", side_effect=sleep), \
+                mock.patch.object(apns, "_send_widget", side_effect=send), \
+                mock.patch.object(apns.threading, "Thread", side_effect=lambda **kw:
+                                  types.SimpleNamespace(start=lambda: workers.append(kw["target"]))) as thread:
+            apns.refresh_widgets()
+            apns.refresh_widgets()
+            self.assertEqual(len(workers), 1)
+            self.assertTrue(thread.call_args.kwargs["daemon"])
+            workers.pop()()
+            self.assertEqual(sends, [("phone", 103), ("phone", 163)])
+            self.assertEqual(set(apns.widget_devices()), {"phone"})
+            now += 10
+            apns.refresh_widgets()
+            workers.pop()()
+            self.assertEqual(sends[-1], ("phone", 223))
+            with mock.patch.object(webpush, "_paired", return_value=None):
+                now += 61
+                apns.refresh_widgets()
+                workers.pop()()
+            self.assertEqual(sends[-1], ("phone", 287))
+            self.assertIn("phone", apns.widget_devices())
+
+    def test_widget_refresh_off_and_empty_do_not_start_worker(self):
+        with mock.patch.object(apns.threading, "Thread") as thread:
+            apns.refresh_widgets()
+            apns.register_widgets("phone", TOKEN, "sandbox", TOPIC)
+            with mock.patch.object(apns, "configured", return_value="off"):
+                apns.refresh_widgets()
+            with mock.patch.object(apns, "widget_devices", side_effect=OSError("unreadable")):
+                apns.refresh_widgets()
+            thread.assert_not_called()
+
+    def test_notify_refreshes_widgets_even_when_no_alert_is_sent(self):
+        with mock.patch.object(apns, "refresh_widgets") as refresh, \
+                mock.patch.object(webpush, "_paired", return_value={"phone"}):
+            self.assertEqual(webpush.notify(EVENT), [])
+            refresh.assert_called_once_with()
+            self.register()
+            self.assertEqual(webpush.notify(EVENT, skip={"phone"}), [])
+            self.assertEqual(refresh.call_count, 2)
+
     def test_jwt_verifies_with_openssl_and_renews_after_fifty_minutes(self):
         token = apns.provider_token(now=1_800_000_000)
         head, claims, sig = token.split(".")

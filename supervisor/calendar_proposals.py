@@ -309,4 +309,6 @@ def _decide(pid, approve, *, secrets=None, reason=''):
                 row.update(state='failed', outcome=f'{type(e).__name__}: {e}')
         _save(stream, row)
     _outcome(row)
+    from . import apns
+    apns.refresh_widgets()
     return row
