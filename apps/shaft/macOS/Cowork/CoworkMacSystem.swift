@@ -99,6 +99,30 @@ final class CoworkMacSystem: NSObject, CoworkSystem, NSSoundDelegate {
         }
     }
 
+    func speakSentence(id: String, body: String, voice: String?, speed: Double, language: VoiceLanguage,
+                       client: APIClient, waitToPlay: @escaping @MainActor () async -> Bool,
+                       onFinish: @escaping @MainActor (Bool, Bool) -> Void) {
+        spoken.append(id)
+        guard !silent else { onFinish(false, false); return }
+        synth.coworkPlaybackGate = waitToPlay
+        synth.resetCoworkResult()
+        player.readSentence(id: id, text: body, voiceIdentifier: voice, language: language, speed: speed, client: client)
+        if player.playing == nil { onFinish(false, false); return }
+        withObservationTracking {
+            _ = player.playing
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                onFinish(self?.synth.coworkSpoke == true, self?.synth.coworkCompleted == true)
+            }
+        }
+    }
+
+    var sentenceWasHeard: Bool { synth.coworkSpoke }
+
+    func followReply(client: APIClient, target: ChatTarget, reply: String) -> AsyncThrowingStream<ChatStreamEvent, Error> {
+        client.followReply(target.instance, reply: reply, cid: target.cid)
+    }
+
     func stopOutput() {
         cue?.delegate = nil
         cue?.stop()

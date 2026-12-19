@@ -76,6 +76,12 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
     private var coworkAdmission: Task<Void, Never>?
     public var coworkPlaybackGate: (@MainActor () async -> Bool)?
     public private(set) var coworkSpoke = false
+    public private(set) var coworkCompleted = false
+
+    public func resetCoworkResult() {
+        coworkSpoke = false
+        coworkCompleted = false
+    }
 
     public convenience init(coworkPlayback: Bool) {
         self.init()
@@ -131,7 +137,7 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
                       onFinish: @escaping @MainActor () -> Void) {
         stop()
         #if os(macOS)
-        coworkSpoke = false
+        resetCoworkResult()
         #endif
         self.onProgress = onProgress
         self.onFinish = onFinish
@@ -170,7 +176,7 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
                       onFinish: @escaping @MainActor () -> Void) {
         stop()
         #if os(macOS)
-        coworkSpoke = false
+        resetCoworkResult()
         #endif
         self.onProgress = onProgress
         self.onFinish = onFinish
@@ -230,7 +236,12 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
                 Task { @MainActor in
                     guard let self, let output, self.output === output else { return }
                     self.left -= 1
-                    if self.left == 0 { self.finish() }
+                    if self.left == 0 {
+                        #if os(macOS)
+                        self.coworkCompleted = !self.serverFailed && output.hasPlayedBuffer
+                        #endif
+                        self.finish()
+                    }
                 }
             })
         }
@@ -355,6 +366,9 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
         #endif
         pending.remove(at: index)
         guard pending.isEmpty else { return }
+        #if os(macOS)
+        coworkCompleted = spoken
+        #endif
         finish()
     }
 
@@ -450,10 +464,22 @@ public final class ReadAloudPlayer {
         let wasPlaying = playing == id
         stop()
         guard !wasPlaying else { return }
-        synth.speed = VoiceSpeed.clamped(speed)
         var chunker = SpeechChunker(language: language)
         let utterances = chunker.feed(markdown) + chunker.finish()
+        read(id: id, utterances: utterances, voiceIdentifier: voiceIdentifier, language: language, speed: speed, client: client)
+    }
+
+    /// The caller already chunked the streamed markdown.
+    public func readSentence(id: String, text: String, voiceIdentifier: String?, language: VoiceLanguage,
+                             speed: Double, client: APIClient) {
+        stop()
+        read(id: id, utterances: [text], voiceIdentifier: voiceIdentifier, language: language, speed: speed, client: client)
+    }
+
+    private func read(id: String, utterances: [String], voiceIdentifier: String?, language: VoiceLanguage,
+                      speed: Double, client: APIClient?) {
         guard !utterances.isEmpty else { return }
+        synth.speed = VoiceSpeed.clamped(speed)
         let installed = voiceIdentifier.flatMap { AVSpeechSynthesisVoice(identifier: $0) }
         let mine = generation
         playing = id

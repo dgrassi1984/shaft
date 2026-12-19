@@ -18,6 +18,11 @@ protocol CoworkSystem: AnyObject {
     func endListening()
     func speak(id: String, body: String, voice: String?, speed: Double, language: VoiceLanguage, client: APIClient,
                waitToPlay: @escaping @MainActor () async -> Bool, onFinish: @escaping @MainActor (Bool) -> Void)
+    func speakSentence(id: String, body: String, voice: String?, speed: Double, language: VoiceLanguage,
+                       client: APIClient, waitToPlay: @escaping @MainActor () async -> Bool,
+                       onFinish: @escaping @MainActor (Bool, Bool) -> Void)
+    var sentenceWasHeard: Bool { get }
+    func followReply(client: APIClient, target: ChatTarget, reply: String) -> AsyncThrowingStream<ChatStreamEvent, Error>
     func stopOutput()
     func notify(id: String, target: ChatTarget, line: String)
 }
@@ -263,8 +268,25 @@ final class CoworkSession {
     private var following: [String: Task<Void, Never>] = [:]
     private var deliveries: [Delivery] = []
     private var deferredNotes: [Answer] = []
-    private var preparingVoice: Task<Void, Never>?
-    private var voicePreparedFor: String?
+    private struct LiveReply {
+        let target: ChatTarget
+        let language: VoiceLanguage
+        var speech: CoworkSpeech
+        var completion: CoworkSpeech.Completion?
+    }
+
+    private struct LivePlayback {
+        let id: String
+        let token = UUID()
+        let sentence: CoworkSpeech.Sentence
+        var admitted = false
+    }
+
+    private var liveReplies: [String: LiveReply] = [:]
+    private var streaming: [String: Task<Void, Never>] = [:]
+    private var preparingVoices: [String: Task<Void, Never>] = [:]
+    private var livePlayback: LivePlayback?
+    private var quietWake: Task<Void, Never>?
     private var playing = false
     private var playingCue = false
     private var speechInterruption: CoworkSpeechInterruption?
@@ -660,7 +682,8 @@ final class CoworkSession {
             lastHeard = now
         }
         if speechInterruption != nil {
-            if speechInterruption?.shouldStop(for: event, name: deliveries[0].target.instance) == true {
+            let name = livePlayback.flatMap { liveReplies[$0.id]?.target.instance } ?? deliveries.first?.target.instance ?? instance
+            if speechInterruption?.shouldStop(for: event, name: name) == true {
                 interruptDelivery()
                 routeDelivery(at: now)
             }
@@ -858,6 +881,10 @@ final class CoworkSession {
 
     private func send(_ work: Outgoing, client: APIClient) async {
         let id = work.message.mid
+        preparingVoices[id] = Task {
+            _ = await client.voices(work.instance, within: .seconds(2))
+            if !Task.isCancelled { preparingVoices[id] = nil }
+        }
         do {
             let day = Calendar.current.startOfDay(for: Date())
             let device = client.credential.device
@@ -887,7 +914,10 @@ final class CoworkSession {
                 if !Task.isCancelled { following[id] = nil }
             }
         } catch {
-            if !Task.isCancelled { queue.transition(id: id, to: .failed(reason: error.localizedDescription)) }
+            if !Task.isCancelled {
+                preparingVoices.removeValue(forKey: id)?.cancel()
+                queue.transition(id: id, to: .failed(reason: error.localizedDescription))
+            }
         }
     }
 
@@ -906,12 +936,15 @@ final class CoworkSession {
     }
 
     private func follow(id: String, language: VoiceLanguage, target: ChatTarget, client: APIClient) async {
+        defer { streaming.removeValue(forKey: id)?.cancel() }
         do {
             for try await event in FeedPoll(client: client, instance: target.instance, cid: target.cid) {
                 guard !Task.isCancelled, pairedStore()?.client === client else { return }
                 guard case .feed(let feed) = event else { continue }
                 if let reply = feed.coworkReply(to: id) {
+                    streaming.removeValue(forKey: id)?.cancel()
                     if let failure = reply.failure {
+                        discardLive(id)
                         queue.transition(id: id, to: .failed(reason: failure.detail))
                         return
                     }
@@ -924,22 +957,134 @@ final class CoworkSession {
                     case .meeting: true
                     default: !enabled
                     }
+                    if let live = liveReplies[id] {
+                        var updated = live
+                        updated.completion = updated.speech.complete(body: parsed.body, kind: kind, at: now)
+                        liveReplies[id] = updated
+                    }
                     deliveries.append(Delivery(id: id, target: target, body: parsed.body, language: language,
                                                arrived: now, kind: CoworkDeliveryRoute.deferAsNote(
                                                    kind, microphoneBusy: deferAsNote)))
                     routeDelivery(at: now)
                     return
                 }
-                if feed.coworkIsWorking(on: id) { queue.transition(id: id, to: .working) }
+                if feed.coworkIsWorking(on: id) {
+                    queue.transition(id: id, to: .working)
+                    if liveReplies[id] == nil, let reply = feed.coworkStreamID(on: id) {
+                        beginStream(id: id, reply: reply, language: language, target: target, client: client)
+                    }
+                }
             }
         } catch {
-            if !Task.isCancelled { queue.transition(id: id, to: .failed(reason: error.localizedDescription)) }
+            if !Task.isCancelled {
+                streaming.removeValue(forKey: id)?.cancel()
+                discardLive(id)
+                queue.transition(id: id, to: .failed(reason: error.localizedDescription))
+            }
         }
     }
 
+    private func beginStream(id: String, reply: String, language: VoiceLanguage, target: ChatTarget, client: APIClient) {
+        liveReplies[id] = LiveReply(target: target, language: language, speech: CoworkSpeech(language: language))
+        streaming[id] = Task {
+            var ended = false
+            do {
+                for try await event in system.followReply(client: client, target: target, reply: reply) {
+                    guard !Task.isCancelled, liveReplies[id] != nil else { return }
+                    guard event.reply == reply else { break }
+                    let pending = liveReplies[id]?.speech.pending.first
+                    liveReplies[id]?.speech.receive(event, at: VoiceClock.now())
+                    if event.type == .end { ended = event.failure == nil }
+                    if pending != liveReplies[id]?.speech.pending.first || event.type == .stepEnd || event.type == .answer {
+                        tick()
+                    }
+                }
+            } catch { }
+            guard !Task.isCancelled else { return }
+            if !ended { liveReplies[id]?.speech.streamFailed() }
+            tick()
+        }
+    }
+
+    private func discardLive(_ id: String) {
+        if livePlayback?.id == id { interruptDelivery() }
+        liveReplies[id] = nil
+        preparingVoices.removeValue(forKey: id)?.cancel()
+    }
+
+    private func scheduleQuiet(at now: TimeInterval) {
+        quietWake?.cancel()
+        let delay = lastHeard + 2 - now
+        guard delay > 0 else { return }
+        quietWake = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            self?.tick()
+        }
+    }
+
+    private func routeLive(_ id: String, at now: TimeInterval, client: APIClient) {
+        guard let live = liveReplies[id], let sentence = live.speech.pending.first,
+              live.speech.canStart(sentence, at: now),
+              enabled, voiceReplies, blockage == nil else { return }
+        guard quietForSpeech(at: now) >= 2 else { scheduleQuiet(at: now); return }
+        let playback = LivePlayback(id: id, sentence: sentence)
+        livePlayback = playback
+        playing = true
+        system.speakSentence(id: id, body: sentence.text,
+                             voice: client.cachedVoice(live.target.instance, language: live.language)?.identifier,
+                             speed: client.cachedSpeed(live.target.instance), language: live.language, client: client,
+                             waitToPlay: { [weak self] in
+            guard let self else { return false }
+            return await self.waitToSpeakLive(playback)
+        }) { [weak self] heard, finished in
+            guard let self, livePlayback?.token == playback.token else { return }
+            let admitted = livePlayback?.admitted == true
+            livePlayback = nil
+            playing = false
+            speechInterruption = nil
+            if !finished, admitted {
+                if !heard { liveReplies[id]?.speech.didNotSpeak(sentence) }
+                interruptLive(id)
+            } else if !finished, liveReplies[id]?.speech.canStart(sentence, at: VoiceClock.now()) == true {
+                interruptLive(id)
+            }
+            tick()
+        }
+    }
+
+    private func interruptLive(_ id: String) {
+        liveReplies[id]?.speech.interrupt()
+        if liveReplies[id]?.completion == .spoken {
+            liveReplies[id]?.completion = liveReplies[id]?.speech.hasSpoken == true ? .note : .regular
+        }
+    }
+
+    private func waitToSpeakLive(_ playback: LivePlayback) async -> Bool {
+        while !Task.isCancelled, livePlayback?.token == playback.token {
+            let now = VoiceClock.now()
+            updateBlockage(at: now)
+            guard livePlayback?.token == playback.token, enabled, voiceReplies,
+                  liveReplies[playback.id]?.speech.canStart(playback.sentence, at: now) == true else { return false }
+            if let delivery = deliveries.first, delivery.id == playback.id, now - delivery.arrived >= 30 { return false }
+            if blockage == nil, quietForSpeech(at: now) >= 2 {
+                clearSegment()
+                liveReplies[playback.id]?.speech.start(playback.sentence)
+                livePlayback?.admitted = true
+                speechInterruption = CoworkSpeechInterruption(playbackStartedAt: now)
+                return true
+            }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return false }
+        }
+        return false
+    }
+
     private func routeDelivery(at now: TimeInterval) {
-        if let next = deliveries.first, next.kind == .voice, speechInterruption == nil,
-           now - next.arrived >= 30 {
+        if let playback = livePlayback, !playback.admitted,
+           liveReplies[playback.id]?.speech.canStart(playback.sentence, at: now) != true {
+            interruptDelivery()
+        }
+        if livePlayback == nil, let next = deliveries.first, next.kind == .voice, speechInterruption == nil,
+           liveReplies[next.id]?.completion != .spoken, now - next.arrived >= 30 {
             interruptDelivery()
             deliveries[0].kind = .note
         }
@@ -949,11 +1094,49 @@ final class CoworkSession {
             system.notify(id: note.id, target: note.target, line: note.line)
             return
         }
-        guard let next = deliveries.first, let client else { return }
+        guard let client else { return }
+        if let first = queue.active.first?.id, liveReplies[first]?.speech.hasSpoken == true,
+           let index = deliveries.firstIndex(where: { $0.id == first }), index > 0 {
+            let delivery = deliveries.remove(at: index)
+            deliveries.insert(delivery, at: 0)
+        }
+        guard let next = deliveries.first else {
+            if let id = queue.active.first?.id { routeLive(id, at: now, client: client) }
+            return
+        }
+        if let earliest = queue.active.first?.id, earliest != next.id,
+           liveReplies[earliest]?.speech.hasSpoken == true, !deliveries.contains(where: { $0.id == earliest }) {
+            routeLive(earliest, at: now, client: client)
+            return
+        }
+        if let live = liveReplies[next.id] {
+            switch live.completion {
+            case .spoken:
+                if live.speech.pending.isEmpty {
+                    deliveries[0].kind = .voice
+                    finishDelivery(spoken: true)
+                    routeDelivery(at: now)
+                } else if !voiceReplies || next.kind != .voice || now - next.arrived >= 30 {
+                    liveReplies[next.id]?.completion = .note
+                    routeDelivery(at: now)
+                } else {
+                    routeLive(next.id, at: now, client: client)
+                }
+                return
+            case .note:
+                liveReplies[next.id]?.completion = .regular
+                deliveries[0].kind = .note
+                routeDelivery(at: now)
+                return
+            default:
+                break
+            }
+        }
         let quiet = quietForSpeech(at: now)
         switch CoworkDeliveryRoute.resolve(next.kind, voiceReplies: voiceReplies, paused: !enabled || blockage != nil,
                                            quietFor: quiet, waitingFor: now - next.arrived) {
         case .wait:
+            if enabled, blockage == nil, quiet < 2 { scheduleQuiet(at: now) }
             return
         case .sound:
             playingCue = true
@@ -966,17 +1149,6 @@ final class CoworkSession {
             system.notify(id: next.id, target: next.target, line: Self.line(next.body))
             finishDelivery()
         case .speak:
-            guard next.id == voicePreparedFor else {
-                guard preparingVoice == nil else { return }
-                preparingVoice = Task {
-                    _ = await client.voices(next.target.instance, within: .seconds(2))
-                    guard !Task.isCancelled else { return }
-                    preparingVoice = nil
-                    voicePreparedFor = next.id
-                    tick()
-                }
-                return
-            }
             playing = true
             system.speak(id: next.id, body: next.body,
                          voice: client.cachedVoice(next.target.instance, language: next.language)?.identifier,
@@ -1019,9 +1191,20 @@ final class CoworkSession {
     }
 
     private func interruptDelivery() {
-        preparingVoice?.cancel()
-        preparingVoice = nil
-        voicePreparedFor = nil
+        if let playback = livePlayback {
+            livePlayback = nil
+            playing = false
+            speechInterruption = nil
+            system.stopOutput()
+            if playback.admitted {
+                let now = VoiceClock.now()
+                capture.discard(before: now)
+                segmentAudio.discard(before: now)
+                if !system.sentenceWasHeard { liveReplies[playback.id]?.speech.didNotSpeak(playback.sentence) }
+                interruptLive(playback.id)
+            }
+            return
+        }
         if playing || playingCue {
             if speechInterruption != nil {
                 let now = VoiceClock.now()
@@ -1040,10 +1223,8 @@ final class CoworkSession {
         playing = false
         playingCue = false
         speechInterruption = nil
-        preparingVoice?.cancel()
-        preparingVoice = nil
-        voicePreparedFor = nil
         let delivery = deliveries.removeFirst()
+        discardLive(delivery.id)
         if CoworkDeliveryRoute.opensFollowUp(delivery.kind, spoken: spoken) {
             let now = VoiceClock.now()
             capture.discard(before: now)
@@ -1067,6 +1248,13 @@ final class CoworkSession {
         sending = nil
         for job in following.values { job.cancel() }
         following.removeAll()
+        for job in streaming.values { job.cancel() }
+        streaming.removeAll()
+        liveReplies.removeAll()
+        for job in preparingVoices.values { job.cancel() }
+        preparingVoices.removeAll()
+        quietWake?.cancel()
+        quietWake = nil
         threads = nil
         refreshingInstances?.cancel()
         refreshingInstances = nil

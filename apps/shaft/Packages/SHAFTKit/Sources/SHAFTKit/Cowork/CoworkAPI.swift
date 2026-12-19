@@ -51,6 +51,10 @@ extension Feed {
             && turn.ts <= reply.started
     }
 
+    public func coworkStreamID(on mid: String) -> String? {
+        coworkIsWorking(on: mid) ? reply?.streamId : nil
+    }
+
     private func coworkUserTurn(to mid: String) -> UserItem? {
         for case .user(let user) in content?.items ?? [] {
             if user.mid == mid || user.watchMids?.contains(mid) == true || user.mids?.contains(mid) == true {
