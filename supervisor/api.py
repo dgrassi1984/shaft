@@ -575,19 +575,21 @@ class TalkHolds:
     after its last sign of life (Talk opened, words being said, an answer given); the instance itself is taken only by
     the replies and their preparation."""
 
-    def __init__(self):
+    def __init__(self, running=lambda: set()):
+        """`running()`: the talk ids with a reply outstanding. A conversation's time does not run out under its reply."""
         self.lock = threading.Lock()
-        self.held: dict[str, list] = {}          # talk id -> [its registration, when it runs out]
+        self.held: dict[str, list] = {}          # talk id -> [its registration, when it runs out, its time, its model]
+        self.running = running
 
     def keep(self, model: str, talk_id: str, seconds: float) -> None:
-        if seconds <= 0:
+        if seconds <= 0 or paused(model):
             return
         with self.lock:
             until = time.monotonic() + seconds
             if talk_id in self.held:
-                self.held[talk_id][1] = max(until, self.held[talk_id][1])
+                self.held[talk_id][1:3] = [until, seconds]
                 return
-            self.held[talk_id] = [Reply(model, "talking").__enter__(), until]
+            self.held[talk_id] = [Reply(model, "talking").__enter__(), until, seconds, model]
             if len(self.held) == 1:
                 threading.Thread(target=self._expire, daemon=True, name="talk-holds").start()
         log(f"{model}: its cycles wait while the operator talks with it")
@@ -595,6 +597,10 @@ class TalkHolds:
     def holds(self, talk_id: str) -> bool:
         with self.lock:
             return talk_id in self.held
+
+    def ids(self) -> set[str]:
+        with self.lock:
+            return set(self.held)
 
     def end(self, talk_id: str) -> None:
         with self.lock:
@@ -604,9 +610,14 @@ class TalkHolds:
     def _expire(self) -> None:
         while True:
             with self.lock:
-                now = time.monotonic()
-                for talk_id in [t for t, (_, until) in self.held.items() if until <= now]:
-                    self.held.pop(talk_id)[0].__exit__(None, None, None)
+                now, running = time.monotonic(), self.running()
+                for talk_id, held in list(self.held.items()):
+                    if paused(held[3]):                  # `shaft kill` waits for what is registered
+                        held[1] = now
+                    elif talk_id in running:
+                        held[1] = now + held[2]
+                    if held[1] <= now:
+                        self.held.pop(talk_id)[0].__exit__(None, None, None)
                 if not self.held:
                     return
             threading.Event().wait(0.5)
@@ -739,7 +750,7 @@ class Handler(BaseHTTPRequestHandler):
     conversations: Conversations
     live: Live
     answered: Answered | None = None
-    holds = TalkHolds()                    # the conversations being had aloud now
+    holds = TalkHolds()                    # the conversations being had aloud now (serve gives it the live replies)
     voice: VoiceSessions | None = None     # the warm voice sessions (serve makes them; None: every turn runs cold)
 
     def log_message(self, fmt, *args):
@@ -982,6 +993,7 @@ class Handler(BaseHTTPRequestHandler):
         if talk_id in self.live.replies:
             return self._error(409, f"{model} is still replying: stop the reply first", "conflict")
         self.conversations.end(model, messages, cid)
+        self.holds.end(talk_id)
         if Handler.voice is not None:
             Handler.voice.end(talk_id, "its conversation was ended by its client")
         spawn_recover(model)
@@ -1030,6 +1042,7 @@ class Handler(BaseHTTPRequestHandler):
                 log(f"api: could not pass held messages to {model}: {e}")
 
         said: list[str] = []                      # the step being written: at the end, the answer
+        whole = threading.Event()                 # it ended as an answer, neither stopped nor failed
 
         def on_event(ev: dict) -> None:
             if ev.get("type") == "done":          # the supervisor's own word
@@ -1040,6 +1053,8 @@ class Handler(BaseHTTPRequestHandler):
                 said.append(ev["text"])
             if ev.get("type") in ("content", "turn_end"):
                 answered.set()
+            if ev.get("type") == "turn_end":
+                whole.set()
             if ev.get("type") == "error":
                 errored.set()
             events.put(ev)
@@ -1055,15 +1070,16 @@ class Handler(BaseHTTPRequestHandler):
         else:
             raise RuntimeError(f"{model}'s voice session kept ending before it could take the turn")
         stops.clear()                             # over: a late Stop must not reach the next turn
-        if code is None and said and self.holds.holds(talk_id):
+        if code is None and said and whole.is_set() and not errored.is_set():
             request["answer"] = "".join(said)     # _get_ready_again
         return code, (session.stderr_tail() if code is not None else None)
 
-    def _get_ready_again(self, model: str, talk_id: str, request: dict) -> None:
+    def _get_ready_again(self, model: str, talk_id: str, request: dict, pick: dict | None = None) -> None:
         """An answer was given in a conversation the operator is having aloud: what it changed (a promise, a correction)
         is put in the kept prompt now, while he listens, not when he has spoken again."""
-        self.holds.keep(model, talk_id, TALK_HOLD_S)
-        session = Handler.voice.get(model, talk_id)
+        if not self.holds.holds(talk_id):         # he closed Talk, or no Talk holds it: nothing to get ready for
+            return
+        session = Handler.voice.get(model, talk_id, **({"pick": pick} if pick else {}))
         again = {**{k: v for k, v in request.items() if k != "answer"}, "type": "warm", "again": True,
                  "messages": [*request["messages"], {"role": "assistant", "content": request["answer"]}]}
         try:
@@ -1167,6 +1183,8 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(e, core.Restarting):
                 return self._error(503, str(e), "server_error")
             raise
+        if cowork:
+            self.holds.end(talk_id)              # the request is said: its reply is what the cycles wait for now
         try:
             ticket = self.reply_queue.join(model, title, talk_id)
         except BaseException:
@@ -1248,8 +1266,8 @@ class Handler(BaseHTTPRequestHandler):
                             served.wait(SERVED_WAIT_S)
                         finally:
                             reply.__exit__(None, None, None)
-                            if warm and not cowork and request.get("answer") and not pick:
-                                self._get_ready_again(model, talk_id, request)
+                            if warm and not cowork and request.get("answer"):
+                                self._get_ready_again(model, talk_id, request, pick)
 
         try:
             threading.Thread(target=work, daemon=True).start()
@@ -1421,6 +1439,7 @@ def serve() -> int:
     record_service("api", {"port": PORT, "idle_minutes": IDLE_MINUTES})
     Handler.conversations = Conversations()
     Handler.live = Live()
+    Handler.holds = TalkHolds(Handler.live.running)
     Handler.voice = VoiceSessions(Handler.conversations.is_open)
     stop_runs_on_signal()                        # stopped (launchd), it ends its replies' agents first (warm ones too)
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
@@ -1430,7 +1449,7 @@ def serve() -> int:
         while True:
             time.sleep(60)
             try:
-                Handler.conversations.write_up_idle(Handler.live.running)
+                Handler.conversations.write_up_idle(lambda: Handler.live.running() | Handler.holds.ids())
             except Exception as e:
                 log(f"api janitor: {e}")
 

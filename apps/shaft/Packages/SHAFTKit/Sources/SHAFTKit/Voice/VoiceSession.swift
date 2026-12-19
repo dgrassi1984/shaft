@@ -386,7 +386,7 @@ public final class VoiceSession {
             let photos = message.files
             defer { self.sendingPhotoCount -= photos.count }
             do {
-                let answer = try await client.send(instance, message)
+                let answer = try await Self.deliver(message, to: instance, client)
                 for file in photos { try? FileManager.default.removeItem(at: file.fileURL) }
                 if let chat = answer.chat { self.chat = chat }
                 post.yield(.sendAnswered(said: answer.said, at: VoiceClock.now()))
@@ -414,6 +414,18 @@ public final class VoiceSession {
                 }
             }
         }
+    }
+
+    /// Send it, and again a moment later when the connection dropped: the same message with the same id, which the server
+    /// takes once. Its answer lost on the way, a photo that had arrived would go again with your next words.
+    private static func deliver(_ message: OutgoingMessage, to instance: String,
+                                _ client: APIClient) async throws -> SendResponse {
+        for delay in [0.3, 1.0] {
+            do { return try await client.send(instance, message) } catch APIError.transport {
+                try await Task.sleep(for: .seconds(delay))
+            }
+        }
+        return try await client.send(instance, message)
     }
 
     private func stopReply() {

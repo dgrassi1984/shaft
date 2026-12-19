@@ -370,7 +370,7 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
             self.addCleanup(p.stop)
         api.Handler.voice = api.VoiceSessions(api.Handler.conversations.is_open)
         self.addCleanup(setattr, api.Handler, "voice", None)
-        self.enterContext(mock.patch.object(api.Handler, "holds", api.TalkHolds()))
+        self.enterContext(mock.patch.object(api.Handler, "holds", api.TalkHolds(lambda: api.Handler.live.running())))
 
         def close_all():
             for talk_id in list(api.Handler.holds.held):
@@ -460,6 +460,37 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
         with mock.patch.object(api, "TALK_HOLD_S", 0), runner.run_lock(self.name, wait=False, kind="live"):
             self.assertEqual(self.prepare(), {"warming": False, "why": "the instance or voice session is busy"})
             self.assertEqual(runner.replying(self.name), [])
+
+    def test_a_hold_lasts_through_a_long_reply_and_ends_with_a_pause_or_the_conversation(self):
+        """Bugs guarded (Codex review): a reply longer than the hold let the cycles back in under the conversation;
+        `shaft kill` waited for a conversation nobody was having; a held conversation was written up as idle."""
+        holds = api.Handler.holds
+        with mock.patch.object(holds, "running", lambda: {"t1"}):
+            holds.keep(self.name, "t1", 0.2)
+            time.sleep(1.2)
+            self.assertTrue(holds.holds("t1"))
+            self.paused = True
+            self.assertTrue(wait_for(lambda: not holds.holds("t1"), 2))
+            holds.keep(self.name, "t1", 60)                     # nor does one begin while it is paused
+            self.assertFalse(holds.holds("t1"))
+        self.paused = False
+        self.prepare()
+        self.turn([{"role": "user", "content": "hello"}])
+        self.assertTrue(holds.ids())
+        with self.post("/chat/end", {"model": self.name}), mock.patch.object(api, "spawn_recover"):
+            pass
+        self.assertEqual(holds.ids(), set())
+
+    def test_closing_talk_while_it_answers_prepares_nothing_more(self):
+        """Bug guarded (Codex review): the end of the answer took the hold again for two minutes after Talk was closed."""
+        self.prepare()
+        with mock.patch.object(api, "SERVED_WAIT_S", 0):
+            talk_id = self.session().talk_id
+            api.Handler.holds.end(talk_id)
+            self.turn([{"role": "user", "content": "hello"}])
+            time.sleep(0.5)
+        self.assertEqual(len((self.root / ".tmp/requests.jsonl").read_text().splitlines()), 2)
+        self.assertEqual(api.Handler.holds.ids(), set())
 
     def test_co_work_holds_the_cycles_only_for_a_request_being_said(self):
         """Bug guarded: Co-work listens all day, and its instance would never run a cycle again."""

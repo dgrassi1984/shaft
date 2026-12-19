@@ -1579,6 +1579,11 @@ class Broker:
                         body = vision.prepare(body)
                         broker._log(f"{broker.name} llm {body.get('model')} carries {images} image(s)")
                     original = body.get("model")
+                    # A spoken conversation's session opened before anything is asked (template talk._open): the plan
+                    # opens it or nobody does. Never a paid fallback for a question nobody put, and no outage from it.
+                    opening = body.pop("shaft_opening", None) is True
+                    if opening and (not planchannel.serves(original) or broker.channel_down is not None):
+                        return self._reply(400, {"error": {"message": "no plan session to open"}})
                     if planchannel.serves(original) and broker.channel_down is None:
                         # One hung model step (11-16 and 11-19: 900 s, then the cycle lost) is retried once on a
                         # new session, two step limits inside the instance's call limit; only then an alert (#241).
@@ -1603,7 +1608,7 @@ class Broker:
                                             except planchannel.ChannelFailure as e:
                                                 if not sent:
                                                     raise
-                                                if not isinstance(e, planchannel.ChannelClosed):
+                                                if not opening and not isinstance(e, planchannel.ChannelClosed):
                                                     broker._channel_report(e, original)
                                                 msg = {"error": {"message": e.reason}}
                                                 yield b"data: " + json.dumps(msg).encode() + b"\n"
@@ -1624,6 +1629,13 @@ class Broker:
                             except planchannel.ChannelClosed as e:
                                 return self._reply(503, {"error": {"message": e.reason}})
                             except planchannel.ChannelFailure as e:
+                                if opening:
+                                    broker._log(f"{broker.name}: session not opened ahead: {e.reason.split('; stderr:', 1)[0]!r}")
+                                    with broker._channel_lock:
+                                        if broker.channel is channel:       # the reply starts one of its own
+                                            broker.channel = None
+                                    channel.close()
+                                    return self._reply(400, {"error": {"message": "the plan session did not open"}})
                                 if attempt == 1 and e.step_timeout:   # a hung step is asked again on a new session
                                     broker._channel_retry(original, channel)
                                     continue

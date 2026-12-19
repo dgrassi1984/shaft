@@ -311,6 +311,20 @@ class WarmPreparationTest(unittest.TestCase):
         self.assertEqual(len(turn), 6)
         self.assertIn("plan_reply", [t["function"]["name"] for t in tools])      # the same tools, or it is another session
 
+    def test_a_session_opened_before_something_else_was_said_is_not_gone_on_from(self):
+        """Bug guarded (Codex review): a typed message and its answer after the opening reached no one: the session
+        went on from its opening with the spoken message alone."""
+        from types import SimpleNamespace
+        self.client.stream.side_effect = lambda *a, **kw: SimpleNamespace(content="ok", tool_calls=[])
+        self.cfg.LLM_MODEL = "codex/gpt-6-astra"
+        typed = [{"role": "user", "content": "The code is 42"}, {"role": "assistant", "content": "Noted."}]
+        asked = request([*typed, {"role": "user", "content": "What is the code?"}])
+        inp = io.StringIO("".join(json.dumps(item) + "\n" for item in ({**request([]), "type": "warm"}, asked)))
+        talk.answer_loop(self.cfg, self.state, self.client, inp)
+        turn = self.respond.call_args.args[3]
+        self.assertEqual([m["role"] for m in turn], ["system", "user", "assistant", "user"])
+        self.assertEqual(turn[2]["content"], "Noted.")
+
     def test_a_model_without_sessions_is_not_asked_to_open_one(self):
         talk.answer_loop(self.cfg, self.state, self.client, io.StringIO(json.dumps({**request([]), "type": "warm"}) + "\n"))
         self.client.stream.assert_not_called()

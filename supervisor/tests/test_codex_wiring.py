@@ -102,6 +102,30 @@ class BrokerTest(Case):
         cloudllm._record(instance, body["model"], 12, 3, .125, time.monotonic(), "stop", None)
         return reply(body["model"])
 
+    def test_a_session_opened_ahead_never_falls_back_nor_takes_the_plan_down(self):
+        """Bug guarded (Codex review): a spoken conversation's session, opened before anything was asked, paid another
+        provider when the plan failed, and sent the replies after it there too."""
+        self.b.local_fallback = True
+        original = self.call
+        self.channel.stream.side_effect = codexcli.CodexFailure("plan is full")
+        h = self.handler.__new__(self.handler)
+        data = json.dumps({"model": MODEL, "messages": [{"role": "user", "content": "x"}], "stream": True,
+                           "shaft_opening": True}).encode()
+        h.rfile, h.wfile, h.headers = io.BytesIO(data), io.BytesIO(), {"Content-Length": str(len(data))}
+        h.send_response, h.send_header, h.end_headers = mock.Mock(), mock.Mock(), mock.Mock()
+        with mock.patch.object(cloudllm, "openrouter_stream") as paid, mock.patch.object(cloudllm, "complete") as paid_too:
+            h._llm()
+        h.send_response.assert_called_with(400)          # not one the instance asks again after a wait
+        paid.assert_not_called()
+        paid_too.assert_not_called()
+        self.assertIsNone(self.b.channel_down)
+        self.assertIsNone(self.b.channel)                # the reply starts a session of its own
+        self.desktop.assert_not_called()
+        self.channel.stream.side_effect = None
+        self.channel.stream.return_value = iter_stream(*cloudllm.as_sse(reply()).splitlines(keepends=True))
+        h, _ = original(stream=True)
+        self.assertIn(b"hello", h.wfile.getvalue())
+
     def test_channel_stream_and_nonstream_routes(self):
         """Guard against buffering a channel stream through _llm_reply."""
         delivered = []
