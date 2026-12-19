@@ -276,7 +276,7 @@ class IncrementalMemoryTest(InstanceFixture, unittest.TestCase):
     def test_row_25_loaded_vectors_decode_once_and_roots_do_not_mix(self):
         """Loading the new binary cache must not decode vectors again on an unchanged query."""
         memory.search(self.root, "orchard")
-        memory._vector_root = None   # simulate the next process loading the disk cache
+        memory._vector_root = memory._ranked = None   # simulate the next process loading the disk cache
         self.embed.reset_mock()
         with mock.patch.object(memory, "array", wraps=memory.array) as decode:
             expected = memory.search(self.root, "orchard")
