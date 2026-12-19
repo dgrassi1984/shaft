@@ -1100,11 +1100,15 @@ Call it again while the operator is speaking, with `text`: the process starts if
 up to date, and memory is searched for those words, so the reply does not wait for any of it. At most one such call
 every few seconds helps; one made while the last still prepares is skipped.
 
-- **Body:** `{"cid": str, "text": str}`, both optional. Omit `cid` for Main. `text` is what was heard so far, at most
-  4000 characters.
-- **Response 202:** `{"warming": true}`. The server accepted the request. It skips preparation if the instance is
-  busy or paused, warm sessions are off, this conversation has a reply in flight, or it already has a warm process and
-  no `text` was given.
+From the first call until voice mode is closed, the instance's cycles wait: a running one pauses, and none starts, so no
+turn waits for a cycle. Call with `over` when voice mode closes. Without it the cycles go on `SHAFT_TALK_HOLD_S` (120)
+seconds after the last call or answer. In a Co-work thread only a call with `text` does this, for 30 seconds.
+
+- **Body:** `{"cid": str, "text": str, "over": bool}`, all optional. Omit `cid` for Main. `text` is what was heard so
+  far, at most 4000 characters.
+- **Response 202:** `{"warming": true}` (`false` with `over`). The server accepted the request. It skips preparation if
+  the instance is paused, warm sessions are off, this conversation has a reply in flight, or it already has a warm
+  process and no `text` was given.
 - **Response 200:** `{"warming": false, "why": str}` if there is no open chat to prepare.
 - **Errors:** `400 bad_request` for an invalid body, `409 refused` when voice mode is off for the instance (a Co-work
   thread is prepared all the same).
@@ -1128,8 +1132,10 @@ Pocket uses its Italian model for those clauses if its English model or voice is
 Call once per spoken turn, when the first sound of its answer plays (the instance's own words, not a status line).
 
 - **Auth:** §1.2.
-- **Body:** `{"cid": str, "mid": str, "turn_end_s": number, "total_s": number}`. `mid` is the message's (§5). Both
-  times start at the operator's last word: `turn_end_s` ends when the turn was sent, `total_s` at the first sound.
+- **Body:** `{"cid": str, "mid": str, "turn_end_s": number, "total_s": number, "marks": object}`. `mid` is the message's
+  (§5). All times start at the operator's last word: `turn_end_s` ends when the turn was sent, `total_s` at the first
+  sound. `marks` is optional: `taken_s` (the server took the turn), `text_s` (the reply's first text), `sentence_s` (its
+  first sentence, ready to be said).
 - **Response 200:** `{"kept": true}`. The answer's `timing.lines` (§4.6) then begin with it.
 - **Errors:** `400 bad_request`, `404 not_found` if the chat has no such spoken message. A second report of the
   same message changes nothing.
@@ -2286,7 +2292,7 @@ language, an unavailable voice, or a voice another instance holds.
 | POST | `/voices/<n>` | `{"language", "identifier"}`: pick that voice (`by: "operator"`); `{"language", "clear": true}`: no voice for that language; or `{"speed": number}`: playback speed (`0.5`–`2.0`, default `1.0`) | 200, the voices object |
 | POST | `/voices/<n>/proposals/<id>` | `{"accept": bool, "reason": str}` (`reason` optional): the instance is told either way, with the reason on a rejection | 200, the voices object |
 | POST | `/voices/report` | `{"platform": "ios" or "macos", "voices": [{identifier, name, language, quality}]}`: the device's installed voices (`AVSpeechSynthesisVoice.speechVoices()`), replacing that platform's list | 200, `{"available": …}` |
-| POST | `/chat/<n>/voice/warm` | Optional `cid`, `text` (§6.2) | 200 or 202, preparation status |
+| POST | `/chat/<n>/voice/warm` | Optional `cid`, `text`, `over` (§6.2) | 200 or 202, preparation status |
 | POST | `/chat/<n>/voice/heard` | `cid`, `mid`, `turn_end_s`, `total_s` (§6.4) | 200 |
 | POST | `/speech` | `{"voice": str, "text": str}` (§6.3) | 200, streamed PCM |
 

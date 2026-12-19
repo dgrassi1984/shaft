@@ -195,6 +195,8 @@ public enum VoiceAction: Sendable, Equatable {
     /// What you waited, from your last word (where the microphone tells when that was): until your turn was sent, and
     /// until the reply's first spoken word. Once per turn, with `latency`; kept with the answer on the server.
     case waited(turnEnd: TimeInterval, total: TimeInterval)
+    /// Nothing was said for `VoiceTurn.silenceS`, and you were told: close the conversation.
+    case hangUp
 }
 
 /// Markdown pieces of a reply in (as they stream), sentences ready to speak out. SpeechText.swift has the real one;
@@ -205,6 +207,12 @@ public protocol SpeechChunking: Sendable {
     mutating func feed(_ markdown: String) -> [String]
     /// The reply's text ended: whatever is still open, rendered.
     mutating func finish() -> [String]
+    /// What is still open reads as a finished sentence: it only waits for the next character to be sure.
+    var restsOnASentence: Bool { get }
+}
+
+public extension SpeechChunking {
+    var restsOnASentence: Bool { false }
 }
 
 /// The microphone and transcriber, or a recorded file standing in for them (Debug test hook).

@@ -99,6 +99,11 @@ public struct VoiceTurn: Sendable {
 
     /// When the microphone last picked up a voice (`.voiced`); nil when the source does not tell.
     private var voicedUntil: TimeInterval?
+    /// When the reply's last piece of text came; nil once what it left open was said or closed.
+    private var draftAt: TimeInterval?
+    /// Since when nobody has said anything, and whether it was said that the conversation closes.
+    private var silentSince: TimeInterval?
+    private var closing = false
     private var sentAt: TimeInterval?
     /// When your last word of the turn sent ended, as the microphone heard it.
     private var lastWordAt: TimeInterval?
@@ -129,7 +134,7 @@ public struct VoiceTurn: Sendable {
         handle(input, endpointing: true)
     }
 
-    mutating func handle(_ input: VoiceInput, endpointing: Bool) -> [VoiceAction] {
+    mutating func handle(_ input: VoiceInput, endpointing: Bool, hasPhotos: Bool = false) -> [VoiceAction] {
         guard state != .ended else { return [] }
         out = []
         switch input {
@@ -151,7 +156,7 @@ public struct VoiceTurn: Sendable {
             setState(.ended)
         default:
             guard state != .idle else { return [] }
-            step(input, endpointing: endpointing)
+            step(input, endpointing: endpointing, hasPhotos: hasPhotos)
             // The clock turns the waiting sound on, or a wait for a cycle at once; anything may turn it off.
             if case .tick(let at) = input { syncWaiting(at: at) } else { syncWaiting(at: nil) }
         }
@@ -160,7 +165,7 @@ public struct VoiceTurn: Sendable {
 
     // MARK: - Inputs
 
-    private mutating func step(_ input: VoiceInput, endpointing: Bool) {
+    private mutating func step(_ input: VoiceInput, endpointing: Bool, hasPhotos: Bool) {
         switch input {
         case .start, .end, .announceVoiceSubstitution:
             break
@@ -170,8 +175,10 @@ public struct VoiceTurn: Sendable {
             if state != .speaking { voicedUntil = until }      // while it speaks, its own voice may be what was heard
         case .tick(let at):
             if endpointing && !muted { endTurnIfDue(at: at) }
+            speakWhatRests(at: at)
             syncWorking(at: at)
             fillIfQuiet(at: at)
+            hangUpIfSilent(at: at)
         case .sendAnswered(let said, _):
             if !said.isEmpty { out.append(.showStatus(said)) }
         case .sendFailed(let message, let at):
@@ -226,7 +233,7 @@ public struct VoiceTurn: Sendable {
                 forgetPromoted()       // this capture has ended, so there is no late final to match
             }
         case .submit(let at):
-            submit(at: at)
+            submit(at: at, allowEmpty: hasPhotos)
         case .add(let at):
             guard !muted, !heard.visible, state == .thinking || state == .speaking else { return }
             heard = Heard()                // what was heard of it so far was its own voice, or a backchannel
@@ -393,8 +400,8 @@ public struct VoiceTurn: Sendable {
 
     /// Send: what you said so far is your turn now. Said while it thinks or speaks, it talks over it, whatever its
     /// length.
-    private mutating func submit(at: TimeInterval) {
-        guard !heard.isEmpty else { return }
+    private mutating func submit(at: TimeInterval, allowEmpty: Bool = false) {
+        guard !heard.isEmpty || allowEmpty else { return }
         if !heard.visible {
             if state == .thinking || state == .speaking { bargeIn(at: at) } else { becomeVisible() }
         }
@@ -403,7 +410,7 @@ public struct VoiceTurn: Sendable {
             stop(at: at)
             return
         }
-        sendTurn(at: at)
+        sendTurn(at: at, allowEmpty: allowEmpty)
     }
 
     /// The transcriber's volatile results come about once a second: a pause of `endpointS` shows as up to this much
@@ -476,12 +483,12 @@ public struct VoiceTurn: Sendable {
     }
 
     /// What was heard is your turn: sent, unless it was only a backchannel or echo while it replied.
-    private mutating func sendTurn(at: TimeInterval) {
+    private mutating func sendTurn(at: TimeInterval, allowEmpty: Bool = false) {
         let text = heard.finalText.trimmingCharacters(in: .whitespacesAndNewlines)
         let visible = heard.visible
         lastWordAt = wordEnd.map { min($0, at) }
         heard = Heard()
-        guard visible, !text.isEmpty else { return }       // a backchannel or echo while it replied: not sent
+        guard visible, !text.isEmpty || allowEmpty else { return }       // a backchannel or echo while it replied: not sent
         let added = adding
         out.append(added && replyOpen ? .sendAddition(text: text) : .send(text: text))
         show("")
@@ -582,6 +589,7 @@ public struct VoiceTurn: Sendable {
                 return
             }
             guard !reply.dropStep else { return }
+            draftAt = at
             speak(chunker.feed(text), status: false)
         case .stepEnd:
             reply.waiting = false
@@ -686,6 +694,42 @@ public struct VoiceTurn: Sendable {
         latencyFrom = nil
         syncWorking(at: at)
         settle()
+    }
+
+    /// A finished sentence with nothing after it for this long is said: "Guardo il calendario." is followed by a tool
+    /// call the model takes seconds to write, and it waited for all of it (2026-12-19: 5 to 8 s from the first text to
+    /// the first sound).
+    static let restS: TimeInterval = 0.4
+
+    private mutating func speakWhatRests(at: TimeInterval) {
+        guard let since = draftAt, at - since >= Self.restS else { return }
+        draftAt = nil
+        guard reply.running, reply.stepHasText, !reply.dropStep, !talkingOver, chunker.restsOnASentence else { return }
+        speak(chunker.finish(), status: false)
+    }
+
+    /// With nobody talking for this long the conversation is closed, after saying so: while it is open the instance's
+    /// cycles wait for it.
+    public static let silenceS: TimeInterval = 60
+    /// And this long after saying so, to be told otherwise.
+    static let hangUpS: TimeInterval = 4
+
+    private mutating func hangUpIfSilent(at: TimeInterval) {
+        guard state == .listening, heard.isEmpty, !replyOpen, queued.isEmpty else {
+            // What says it is closing is not a sign of life; your words over it are.
+            if state != .speaking || replyOpen || !heard.isEmpty { silentSince = nil; closing = false }
+            return
+        }
+        guard let since = silentSince else { silentSince = at; return }
+        if closing {
+            if at - since >= Self.hangUpS { closing = false; silentSince = nil; out.append(.hangUp) }
+        } else if at - since >= Self.silenceS {
+            closing = true
+            silentSince = nil                    // counted again once it has been said
+            speak([language == .en ? "I have not heard anything for a minute, so I am closing the conversation."
+                                   : "Non sento niente da un minuto, quindi chiudo la conversazione."], status: true)
+            setState(.speaking)
+        }
     }
 
     /// The reply is over and nothing is left to say: listening.

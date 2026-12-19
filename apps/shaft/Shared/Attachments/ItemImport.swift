@@ -70,8 +70,14 @@ enum ItemImport {
     /// Attach a photo shot with the camera, encoded as JPEG so the server shows it as a picture (§4.4).
     @MainActor
     static func attach(photo image: UIImage, to chat: ChatStore) -> Bool {
-        guard let data = image.jpegData(compressionQuality: 0.85) else { return false }
-        return chat.attach(data: data, name: "photo-\(stamp()).jpg")
+        guard let (data, name) = cameraPhoto(image) else { return false }
+        return chat.attach(data: data, name: name)
+    }
+
+    @MainActor
+    static func cameraPhoto(_ image: UIImage) -> (Data, String)? {
+        guard let data = image.jpegData(compressionQuality: 0.85) else { return nil }
+        return (data, "photo-\(stamp()).jpg")
     }
     #endif
 
