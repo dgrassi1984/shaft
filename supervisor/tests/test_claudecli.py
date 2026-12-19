@@ -560,6 +560,108 @@ class MappingTest(unittest.TestCase):
             self.assertTrue(self.c._answer_calls(old.pending, {old.calls[0]['id']: text}, '', []))
         self.assertEqual(answer.get_nowait(), {'isError': False, 'content': [{'type': 'text', 'text': text}]})
 
+    def stream_event(self, event, parent=None):
+        self.dispatch({'type': 'stream_event', 'event': event, 'parent_tool_use_id': parent})
+
+    def start_message(self, ident='a', parent=None):
+        self.stream_event({'type': 'message_start', 'message': {'id': ident}}, parent)
+
+    def text_delta(self, index, text, parent=None):
+        self.stream_event({'type': 'content_block_delta', 'index': index,
+                           'delta': {'type': 'text_delta', 'text': text}}, parent)
+
+    def test_text_deltas_are_published_before_the_assistant_line(self):
+        self.start_message()
+        step = self.c._step
+        self.text_delta(0, 'hel')
+        self.assertEqual(step.deltas, ['hel'])
+        with mock.patch.object(self.c, '_select', return_value=step):
+            stream = self.c.stream(body())
+            self.assertEqual(json.loads(next(stream).removeprefix(b'data: '))['choices'][0]['delta'],
+                             {'content': 'hel'})
+            self.assertEqual(next(stream), b'\n')
+            self.text_delta(0, 'lo')
+            self.assertEqual(json.loads(next(stream).removeprefix(b'data: '))['choices'][0]['delta'],
+                             {'content': 'lo'})
+            stream.close()
+        self.response(blocks=[{'type': 'text', 'text': 'hello'}])
+        self.assertEqual(step.text, 'hello')
+        self.assertEqual(step.deltas, ['hel', 'lo'])
+
+    def test_missing_deltas_are_filled_from_the_assistant_line(self):
+        self.start_message()
+        self.text_delta(0, 'hel')
+        self.response(blocks=[{'type': 'text', 'text': 'hello'}])
+        self.start_message('b')
+        self.response('b', [{'type': 'text', 'text': ' world'}])
+        self.assertEqual(self.c._step.deltas, ['hel', 'lo', ' world'])
+        self.assertEqual(self.c._step.text, 'hello world')
+
+    def test_text_blocks_around_a_tool_call(self):
+        for split in (False, True):
+            with self.subTest(split=split):
+                ident = str(split)
+                self.start_message(ident)
+                blocks = [{'type': 'text', 'text': 'before'}, {'type': 'tool_use', 'name': 'mcp__shaft__echo'},
+                          {'type': 'text', 'text': 'after'}]
+                self.text_delta(0, 'before')
+                if split:
+                    self.response(ident, blocks[:1])
+                self.stream_event({'type': 'content_block_delta', 'index': 1,
+                                   'delta': {'type': 'input_json_delta', 'partial_json': '{}'}})
+                if split:
+                    self.response(ident, blocks[1:2])
+                self.text_delta(2, 'aft')
+                self.response(ident, blocks[2:] if split else blocks)
+        self.assertEqual(self.c._step.deltas, ['before', 'aft', 'er'] * 2)
+
+    def test_disagreeing_text_deltas_fail(self):
+        self.start_message()
+        self.text_delta(0, 'hello')
+        with self.assertRaisesRegex(planchannel.ChannelFailure, 'text disagrees with deltas'):
+            self.response(blocks=[{'type': 'text', 'text': 'goodbye'}])
+
+    def test_late_text_deltas_are_ignored_and_usage_is_still_booked(self):
+        self.start_message()
+        self.text_delta(0, 'hello')
+        step = self.c._step
+        with self.c._cv:
+            self.c._finish(step, 'tool_calls')
+        self.text_delta(0, ' late')
+        self.response(blocks=[{'type': 'text', 'text': 'hello late'}])
+        self.stream_event({'type': 'message_delta', 'usage': {'output_tokens': 40}})
+        self.assertEqual(step.deltas, ['hello'])
+        self.assertEqual(step.usage['completion_tokens'], 40)
+
+    def test_text_reconciliation_survives_a_held_call(self):
+        self.start_message()
+        self.text_delta(0, 'before')
+        old = self.c._step
+        self.advance(self.call(1), 'ready')
+        self.response(blocks=[{'type': 'text', 'text': 'before'},
+                              {'type': 'tool_use', 'name': 'mcp__shaft__echo'}])
+        self.start_message('b')
+        self.text_delta(0, 'after')
+        self.response('b', [{'type': 'text', 'text': 'after'}])
+        self.assertEqual(old.deltas, ['before'])
+        self.assertEqual(self.c._step.deltas, ['after'])
+
+    def test_other_parent_and_non_text_deltas_do_not_publish_text(self):
+        self.start_message()
+        self.start_message('child', 'tool')
+        self.text_delta(0, 'private', 'tool')
+        self.dispatch({'type': 'assistant', 'parent_tool_use_id': 'tool',
+                       'message': {'id': 'child', 'content': [{'type': 'text', 'text': 'private'}]}})
+        for delta in ({'type': 'thinking_delta', 'thinking': 'private'},
+                      {'type': 'signature_delta', 'signature': 'private'}):
+            self.stream_event({'type': 'content_block_delta', 'index': 0, 'delta': delta})
+        self.text_delta(1, 'hello')
+        self.response(blocks=[{'type': 'thinking'}, {'type': 'text', 'text': 'hello'}])
+        self.assertEqual(self.c._step.deltas, ['hello'])
+        with self.assertRaises(planchannel.ChannelSecurity):
+            self.dispatch({'type': 'assistant', 'parent_tool_use_id': 'tool',
+                           'message': {'id': 'child', 'content': [{'type': 'tool_use', 'name': 'Bash'}]}})
+
     def test_sequential_calls_usage_and_duplicate_assistant_inputs(self):
         self.response()
         self.response()  # Separate tool blocks repeat the same message's usage.

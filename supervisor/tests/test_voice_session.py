@@ -459,6 +459,16 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
         self.assertEqual(api.Handler.voice.sessions, {})
         self.assertFalse(api.TALKS.exists())
 
+    def test_words_being_said_prepare_a_running_session_again(self):
+        """Bug guarded: a session already up ignored the words being said, so the reply searched memory for them only
+        after the operator had finished."""
+        self.assertEqual(self.prepare(), {"warming": True})
+        with self.post("/chat/warm", {"model": self.name, "messages": [], "text": "che impegni ho"}) as r:
+            self.assertEqual(json.load(r), {"warming": True})
+        rows = [json.loads(line) for line in (self.root / ".tmp/requests.jsonl").read_text().splitlines()]
+        self.assertEqual([row.get("text") for row in rows], [None, "che impegni ho"])
+        self.assertEqual(len(self.launched), 1)
+
     def test_a_spoken_turn_arriving_during_preparation_uses_the_same_process(self):
         """Bug guarded: the queued reply and warm-up deadlock, or the reply starts another process."""
         hold = self.root / ".tmp/hold-warm"

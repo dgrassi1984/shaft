@@ -246,7 +246,7 @@ def _user_key(content):
 
 def _key(message: dict):
     calls = message.get("tool_calls") or []
-    return [c["id"] for c in calls] if calls else _text(message.get("content"))
+    return [c["id"] for c in calls] if calls else _text(message.get("content")).strip()   # a client may trim it
 
 
 def _anchor(messages: list[dict]) -> tuple[str, int]:
@@ -489,7 +489,7 @@ class Channel:
                 self._check_rate()
                 extend = (signature == self._signature and old and old.event.is_set() and not old.error
                           and not (self.calls_need_turn and old.pending and old.turn_ended)
-                          and index >= 0 and _key(messages[index]) == ([c["id"] for c in old.calls] if old.calls else old.text))
+                          and index >= 0 and _key(messages[index]) == ([c["id"] for c in old.calls] if old.calls else old.text.strip()))
                 if old:
                     if not extend and not old.event.is_set():
                         old.error = self._failure(f"{self.label} step abandoned on rebuild")

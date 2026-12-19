@@ -2593,7 +2593,8 @@ class Warm:
         request; stop() interrupts this reply (the client left) and nothing else. Returns None when the reply ended
         and the process is still up for the next, its exit code when the process ended, REFUSED when the run could
         not start (its code could not be checked), Warm.CLOSED when the session was ended before taking it.
-        For a warm request, returns Warm.BUSY if either lock is held, or Warm.ALREADY if the process is alive."""
+        For a warm request, returns Warm.BUSY if either lock is held, or Warm.ALREADY if the process is alive and the
+        request brings no `text` (words being spoken now, to prepare for)."""
         warming = request.get("type") == "warm"
         while not self.lock.acquire(timeout=0 if warming else 0.5):
             if warming:
@@ -2607,7 +2608,7 @@ class Warm:
                 return None
             try:
                 if warming:
-                    if self.alive():
+                    if self.alive() and not request.get("text"):
                         return Warm.ALREADY
                     self.turn.try_begin_warm(self.talk_id)
                 else:

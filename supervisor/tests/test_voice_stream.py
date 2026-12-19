@@ -733,6 +733,69 @@ class CoworkTest(VoiceTest):
         item = [i for i in self.get(f"/app/v1/chat/wisp/{cid}")["items"] if i["type"] == "assistant"][0]
         self.assertEqual((item["content"], item["delivery"]), ("You have a call at three.", "voice"))
 
+    def test_the_next_request_carries_the_answer_with_its_tag(self):
+        """Bug guarded (2026-12-19): the history said "You have…" where the plan's model session held "[voice] You
+        have…", so every Co-work turn after a tagged answer opened a new model session: 3.5 s to its first word
+        against 1.5 s."""
+        cid = json.loads(self.api("/app/v1/chat/wisp/cowork", "POST", {}).body)["chat"]["id"]
+        for k, said in enumerate(("**[voce]** Hai una chiamata alle tre.", "A plain short answer.")):
+            self.fake.script = [chunk({"content": said}), chunk({}, "stop"), DONE]
+            self.sent(self.send(text="Wisp, and next?", mid=f"t-{k}", voice="1", cid=cid))
+            self.wait_idle(cid)
+        self.sent(self.send(text="Thanks", mid="t-9", voice="1", cid=cid))
+        self.wait_idle(cid)
+        said = [m["content"] for m in self.fake.bodies()[-1]["messages"] if m["role"] == "assistant"]
+        self.assertEqual(said, ["**[voce]** Hai una chiamata alle tre.", "A plain short answer."])
+        self.assertEqual(web_chat.load(cid)["turns"][1]["content"], "Hai una chiamata alle tre.")   # shown without it
+
+    def test_an_opening_sentence_is_shown_without_its_tag(self):
+        """Bug guarded: "[voice] Guardo il calendario." read with its tag in the thread while the reply runs."""
+        cid = json.loads(self.api("/app/v1/chat/wisp/cowork", "POST", {}).body)["chat"]["id"]
+        hold = threading.Event()
+        self.fake.script = [chunk({"reasoning_content": "[voice] Guardo il calendario.\n"}),
+                            chunk({}, shaft_event={"type": "said", "text": "[voice] Guardo il calendario."}), hold,
+                            chunk({"content": "[voice] Sei libero."}), chunk({}, "stop"), DONE]
+        self.sent(self.send(text="Wisp, am I free?", mid="o-1", voice="1", cid=cid))
+        self.wait_for(lambda: (web_chat.load(cid).get("reply") or {}).get("said"), what="the opening sentence")
+        reply = web_chat.reply_of(web_chat.load(cid))
+        self.assertEqual(reply["said"], ["Guardo il calendario."])
+        self.assertEqual(reply["activity"], ["Guardo il calendario."])
+        hold.set()
+        self.assertEqual(self.wait_idle(cid)["turns"][1]["content"], "Sei libero.")
+
+    def test_cowork_is_prepared_with_the_words_being_said_whatever_the_voice_mode(self):
+        """Bug guarded: a Co-work request always met a cold process (median 2.6 s of prompt, 4.4 s of memory), or
+        its preparation was refused because Talk is off for the instance."""
+        from supervisor import speech
+        cid = json.loads(self.api("/app/v1/chat/wisp/cowork", "POST", {}).body)["chat"]["id"]
+        self.fake.warm_hold.set()
+        with mock.patch.object(speech, "warm") as engine:
+            r = self.api("/app/v1/chat/wisp/voice/warm", "POST", {"cid": cid, "text": " che impegni ho "})
+        self.assertEqual(r.status, 202, r.body)
+        self.wait_for(lambda: self.fake.bodies("/v1/chat/warm"), what="the warm request")
+        (warm,) = self.fake.bodies("/v1/chat/warm")
+        self.assertEqual((warm["text"], warm["cowork"]), ("che impegni ho", True))
+        engine.assert_not_called()                       # a sample sentence would hold the engine the answer needs
+        self.error(self.api("/app/v1/chat/wisp/voice/warm", "POST", {"cid": cid, "text": "x" * 4001}), 400, "bad_request")
+
+    def test_how_long_a_spoken_turn_took_is_kept_and_shown_with_its_answer(self):
+        """Bug guarded: nobody could say how long a spoken turn took from the operator's side: the server's times
+        start at the send, and the wait before it was measured nowhere."""
+        cid = json.loads(self.api("/app/v1/chat/wisp/cowork", "POST", {}).body)["chat"]["id"]
+        self.fake.script = [chunk({"content": "[voice] Yes."}),
+                            chunk({}, "stop", timing={"total_s": 3.0, "model_s": 2.0, "model_calls": 1}), DONE]
+        self.sent(self.send(text="Wisp, ready?", mid="h-1", voice="1", cid=cid))
+        self.wait_idle(cid)
+        heard = {"cid": cid, "mid": "h-1", "turn_end_s": 1.21, "total_s": 3.94}
+        self.assertEqual(self.api("/app/v1/chat/wisp/voice/heard", "POST", heard).status, 200)
+        item = [i for i in self.get(f"/app/v1/chat/wisp/{cid}")["items"] if i["type"] == "assistant"][0]
+        self.assertEqual(item["timing"]["lines"][0],
+                         "3.9s from your last word to the first sound (1.2s to know you had finished)")
+        (row,) = [json.loads(x) for x in (self.sup / web_chat.VOICE_TIMINGS).read_text().splitlines()]
+        self.assertEqual((row["mid"], row["cowork"], row["total_s"]), ("h-1", True, 3.94))
+        self.error(self.api("/app/v1/chat/wisp/voice/heard", "POST", {**heard, "mid": "none"}), 404, "not_found")
+        self.error(self.api("/app/v1/chat/wisp/voice/heard", "POST", {**heard, "total_s": True}), 400, "bad_request")
+
     def test_typed_in_cowork_or_spoken_elsewhere_carries_no_cowork(self):
         cid = json.loads(self.api("/app/v1/chat/wisp/cowork", "POST", {}).body)["chat"]["id"]
         self.sent(self.send(text="typed", mid="c-2", cid=cid))

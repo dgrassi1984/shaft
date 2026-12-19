@@ -236,7 +236,7 @@ class WarmPreparationTest(unittest.TestCase):
                 location.assert_not_called()
                 search.assert_called_once_with(self.root, "conversation")
                 yield warm
-                search.assert_called_once()
+                self.assertEqual(search.call_count, 2)     # its prompt is kept: only looked at again
                 yield json.dumps(request(ASKED))
                 yield ""
 
@@ -248,6 +248,29 @@ class WarmPreparationTest(unittest.TestCase):
                        "The operator is in Rome."):
             self.assertIn(marker, first)
 
+    def test_memory_searched_while_speaking_is_not_searched_again_by_the_reply(self):
+        """Bug guarded: the reply's own record of the message was written before its searches, so it made what had been
+        ranked while the operator spoke stale, and everything was ranked again after he finished."""
+        self.state.append_journal("Cycle: checked the orchard", "Pruned two trees in the north row.")
+        heard = {**request([]), "type": "warm", "text": "how is the orchard"}
+        asked = [{"role": "user", "content": "How is the orchard?"}]
+        inp = io.StringIO("".join(json.dumps(item) + "\n" for item in (heard, request(asked))))
+        with mock.patch.object(talk.memory, "_bm25", wraps=talk.memory._bm25) as words, \
+                mock.patch.object(talk.memory, "_embed", side_effect=lambda texts, query: [[1.0, 0.0] for _ in texts]):
+            talk.answer_loop(self.cfg, self.state, self.client, inp)
+        self.assertEqual(words.call_count, 1)
+        self.assertIn("north row", self.respond.call_args.args[3][-1]["content"])       # and the reply has it
+        talks = [r for day in self.state.episodes_dir.glob("*.jsonl") for r in map(json.loads, day.read_text().splitlines())]
+        self.assertEqual([(r["role"], r["content"]) for r in talks], [("user", "How is the orchard?")])
+
+    def test_the_message_is_recorded_even_when_its_search_fails(self):
+        """Bug guarded: recording the message after the searches loses it when one of them breaks."""
+        with mock.patch.object(talk.memory, "recall", side_effect=RuntimeError("index failed")), \
+                self.assertRaises(RuntimeError):
+            talk.answer_loop(self.cfg, self.state, self.client, io.StringIO(json.dumps(request(ASKED)) + "\n"))
+        (day,) = self.state.episodes_dir.glob("*.jsonl")
+        self.assertIn("Weather in Rome?", day.read_text())
+
     def test_failed_or_interrupted_warm_can_retry_without_a_partial_prompt(self):
         """Bug guarded: failed warm kills the process, misses request_done, or skips preparation on retry."""
         warm = {**request([]), "type": "warm"}
@@ -257,7 +280,7 @@ class WarmPreparationTest(unittest.TestCase):
             talk.answer_loop(self.cfg, self.state, self.client, inp)
         self.assertIn("index failed", self.err.getvalue())
         self.assertEqual(self.events(), ["error", "request_done", "interrupted", "request_done", "request_done",
-                                         "ready", "request_done"])
+                                         "ready", "prepared", "request_done"])
         self.assertEqual(search.call_count, 4)
         self.respond.assert_called_once()
 
@@ -301,6 +324,32 @@ class KeptPromptFreshnessTest(unittest.TestCase):
         described = [json.dumps(b["tools"]) for b in bodies]
         self.assertNotIn("ORDER-MARKER", described[0])
         self.assertIn("ORDER-MARKER", described[1])
+
+    def test_another_thread_moving_keeps_the_prompt_and_is_told_with_the_message(self):
+        """Bug guarded (2026-12-19): the digest of the other open threads sat in the kept prompt, so any answer in
+        another thread cost the next spoken reply its prompt and its model session."""
+        from supervisor import web_chat
+        self.assertEqual(talk.THREADS_DIGEST, web_chat.THREADS_DIGEST)      # two programs, one spelling
+        held: dict = {}
+
+        def rules(digest):
+            return talk._app_rules({"messages": [{"role": "system", "content": digest}, {"role": "system", "content": "Be brief."}]}, held)
+        one, two = rules(talk.THREADS_DIGEST + "- a (last moved 10:00)"), rules(talk.THREADS_DIGEST + "- a (last moved 10:05)")
+        self.assertEqual((one[0], two[0]), ("Be brief.", "Be brief."))
+        self.assertNotEqual(one[1], two[1])
+        held = None
+        self.assertIn("10:00", rules(talk.THREADS_DIGEST + "- a (last moved 10:00)")[0])   # one reply: in its prompt
+
+    def test_the_digest_is_told_when_it_changes_and_when_it_is_gone(self):
+        """Bug guarded: the digest repeated with every message, or a closed thread still thought open."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(talk.recovery, "unwritten_context", return_value=""), \
+                mock.patch.object(talk.prompts, "location_line", return_value=""):
+            root = Path(tmp)
+            (root / "memory").mkdir()
+            cfg = config.load(root, environ={"LLM_BASE_URL": "http://127.0.0.1:1/v1", "LLM_MODEL": "fake"})
+            held: dict = {}
+            said = [talk._turn_context(cfg, State(root), "t", held, d) for d in ("Other: A", "Other: A", "Other: B", "", "")]
+        self.assertEqual(["Other: " in s or "No other thread" in s for s in said], [True, False, True, True, False])
 
     def test_a_journal_entry_or_new_stats_alone_keep_the_prompt(self):
         """Bug guarded the other way: a prompt written again for what each message already brings (a journal entry)
