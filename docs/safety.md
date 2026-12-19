@@ -349,13 +349,15 @@ shared by a trial's pair like the other reads.
 host:port pairs with host-bound authentication; `body_file` sends a file
 of its folder as the body byte for byte and `save_to` writes the answer to a new file of its folder (2xx only,
 whole or not at all; 50 MB each way), for files that are not text. **Its own
-keys** (`secret_set` / `secret_list` / `secret_delete`, or `shaft secret <name> set <key> --hosts …` from
-your terminal): kept in its folder under `secrets/` but handled only by the supervisor; the broker adds a
+keys** (`secret_set` / `secret_list` / `secret_delete`, the instance's app Settings → Keys, or
+`shaft secret <name> set <key> --hosts …` from your terminal): kept in its folder under `secrets/` but handled only by the supervisor; the broker adds a
 key to requests to the hosts it is bound to, never through a redirect, and masks it in responses; the
 instance's own process, plugins, `run` and the coder cannot read the file, git never sees it. A change is made
 under a lock and written whole (a new 0600 file renamed over the old one); a store that cannot be read is never
 written over, the change is refused, naming the file and the error, and the keys go unused until you repair it
-(`KEY STORE UNREADABLE` in `.supervisor/supervisor.log`). A **Google key**
+(`KEY STORE UNREADABLE` in `.supervisor/supervisor.log`). Any paired app can add, replace or delete an instance's keys.
+The app sends a new value on the CLI verb's stdin, and it never appears in argv, logs, answers or errors. It cannot
+replace a Google login. A **Google key**
 (`shaft secret <name> google`, the instance's own Google account) is refreshed by the supervisor per run.
 
 ### Configuration and call budget

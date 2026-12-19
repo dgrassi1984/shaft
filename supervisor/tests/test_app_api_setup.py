@@ -91,6 +91,12 @@ class SetupTest(LocalTest):
             mind.commit(name, f"{name}: created from the SHAFT template", root)
             return 0, [{"ok": True, "name": name, "branch": f"instance/{name}", "worktree": str(root),
                         "paused": "--paused-until-first-reply" in args}]
+        if args[0] == "secret":
+            from supervisor.__main__ import main
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), mock.patch("sys.stdin", io.StringIO(input or "")):
+                code = main(args)
+            return code, [json.loads(out.getvalue())]
         if args[:2] == ["secrets", "set"]:
             return 0, [{"ok": True, "name": args[2]}]
         if args == ["secrets", "list", "--json"]:
@@ -423,6 +429,113 @@ class SecretTest(SetupTest):
         err = self.error(self.api("/app/v1/setup/telegram", "POST", {"name": "wisp", "token": TOKEN}), 409, "refused")
         self.assertIn("Telegram refused", err["message"])
         self.error(self.api("/app/v1/setup/telegram", "POST", {"name": "nobody", "token": TOKEN}), 404, "not_found")
+
+
+class InstanceKeysTest(SetupTest):
+    path = "/app/v1/keys/wisp"
+
+    def set_key(self, **fields):
+        return self.api(self.path, "POST", {"name": "github", "value": KEY, "hosts": ["api.github.com"], **fields})
+
+    def test_tailnet_list_add_replace_delete_and_google_login(self):
+        root = self.inst / "wisp"
+        core.store_google_key(root, "drive", {"kind": "google", "client": "example", "address": "assistant@example.com",
+                                              "refresh_token": TOKEN, "scope": google.DRIVE, "hosts": ["www.googleapis.com"]})
+        r = self.set_key(hosts=["https://API.GITHUB.COM/x", "box.tail-net.ts.net", "api.github.com"])
+        self.assertEqual(r.status, 200, r.body)
+        rows = json.loads(r.body)["keys"]
+        self.assertEqual([row["name"] for row in rows], ["drive", "github"])
+        self.assertEqual(rows[1], {"name": "github", "kind": "key", "address": None,
+                                   "hosts": ["api.github.com", "box.tail-net.ts.net"], "header": "Authorization",
+                                   "scheme": "Bearer", "created": rows[1]["created"]})
+        self.assertIsInstance(rows[1]["created"], str)
+        self.assertEqual((root / "secrets" / "secrets.json").stat().st_mode & 0o777, 0o600)
+        self.assertEqual(rows[0]["address"], "assistant@example.com")
+        self.assertEqual(rows[0]["kind"], "google")
+        self.assertEqual(self.get(self.path), json.loads(r.body))
+        self.assertEqual(self.calls[-1]["args"], ["secret", "wisp", "list", "--json"])
+        self.assertTrue(all(call["who"] == "app iphone-app" for call in self.calls))
+        self.assertNotIn(KEY.encode(), r.body)
+        self.assertNotIn(TOKEN.encode(), r.body)
+        err = self.error(self.set_key(value="new-value"), 409, "exists")
+        self.assertIn("already there", err["message"])
+        self.assertEqual(core.read_secrets(root)["github"]["value"], KEY)
+        for replace in (False, True):
+            self.error(self.set_key(name="drive", replace=replace), 409, "refused")
+        self.assertEqual(core.read_secrets(root)["drive"]["refresh_token"], TOKEN)
+        r = self.set_key(value="  new-value  ", header="X-Key", scheme="", replace=True)
+        self.assertEqual(r.status, 200, r.body)
+        self.assertEqual(core.read_secrets(root)["github"]["value"], "new-value")
+        row = json.loads(r.body)["keys"][1]
+        self.assertEqual((row["header"], row["scheme"]), ("X-Key", ""))
+        for name in ("github", "drive"):
+            r = self.api(self.path + "/delete", "POST", {"name": name})
+            self.assertEqual(r.status, 200, r.body)
+            self.assertEqual(self.calls[-1]["args"], ["secret", "wisp", "delete", name, "--json"])
+        self.assertEqual(json.loads(r.body), {"keys": []})
+        self.error(self.api(self.path + "/delete", "POST", {"name": "github"}), 404, "not_found")
+
+    def test_paired_device_required_and_old_metadata_still_lists(self):
+        root = self.inst / "wisp"
+        core._write_secrets(root, {"old": {"value": KEY, "hosts": ["old_host.example"]}})
+        self.assertEqual(self.get(self.path), {"keys": [{"name": "old", "kind": "key", "address": None,
+                                                         "hosts": ["old_host.example"], "header": "Authorization",
+                                                         "scheme": "Bearer", "created": None}]})
+        self.calls.clear()
+        for path, method, data in ((self.path, "GET", None), (self.path, "POST", {}), (self.path + "/delete", "POST", {})):
+            self.error(self.api(path, method, data, bearer=False), 401, "unpaired")
+        self.error(self.api("/app/v1/keys/nobody"), 404, "not_found")
+        self.assertEqual(self.calls, [])
+
+    def test_bad_inputs_never_run_a_verb(self):
+        for fields in ({"name": "A"}, {"name": "a\n"}, {"name": "a" * 42}, {"name": None},
+                       {"value": ""}, {"value": "  "}, {"value": KEY + "\nother"}, {"value": KEY + "é"},
+                       {"value": KEY + "\rother"}, {"value": 4}, {"hosts": []}, {"hosts": "api.github.com"},
+                       {"hosts": [None]}, {"hosts": ["https:///x"]}, {"hosts": ["bad host"]},
+                       {"hosts": ["*.example.com"]}, {"hosts": ["api.github.com,other.example"]},
+                       {"header": "Bad Header"}, {"header": ""}, {"scheme": "Bearer\n"}, {"scheme": "é"},
+                       {"replace": 1}, {"other": True}):
+            with self.subTest(fields=fields):
+                err = self.error(self.set_key(**fields), 400, "bad_request")
+                self.assertNotIn(KEY, err["message"])
+        self.error(self.api(self.path + "/delete", "POST", {"name": "bad name"}), 400, "bad_request")
+        self.error(self.api(self.path + "/delete", "POST", {"name": "github", "extra": KEY}), 400, "bad_request")
+        self.assertEqual(self.calls, [])
+
+    def test_unreadable_store_refuses_all_three_routes(self):
+        root = self.inst / "wisp"
+        core.store_secret(root, "github", KEY, ["api.github.com"])
+        path = root / "secrets" / "secrets.json"
+        path.write_text("{")
+        for r in (self.api(self.path), self.set_key(replace=True), self.api(self.path + "/delete", "POST", {"name": "github"})):
+            err = self.error(r, 409, "refused")
+            self.assertIn("cannot be read as a key store", err["message"])
+            self.assertNotIn(KEY, err["message"])
+        self.assertEqual(path.read_text(), "{")
+
+    def test_loopback_value_only_on_stdin_and_never_in_logs_or_answers(self):
+        def fake_run(argv, **kw):
+            self.assertNotIn(KEY, " ".join(argv))
+            if "set" in argv:
+                self.assertEqual(kw["input"], KEY + "\n")
+            code, rows = self.run_json(argv[argv.index("secret"):], input=kw.get("input"))
+            return mock.Mock(returncode=code, stdout=json.dumps(rows[0]) + "\n", stderr="")
+
+        with mock.patch.object(actions, "run_json", self.real_run_json), \
+                mock.patch.object(actions.subprocess, "run", side_effect=fake_run):
+            r = self.local_api(self.path, "POST", data={"name": "github", "value": KEY,
+                                                        "hosts": ["https://api.github.com/" + KEY]})
+            self.assertEqual(r.status, 200, r.body)
+            self.assertNotIn(KEY.encode(), r.body)
+            r = self.local_api(self.path)
+            self.assertEqual(r.status, 200, r.body)
+            self.assertNotIn(KEY.encode(), r.body)
+            r = self.local_api(self.path + "/delete", "POST", data={"name": "github"})
+            self.assertEqual(r.status, 200, r.body)
+            self.assertEqual(json.loads(r.body), {"keys": []})
+        logged = (self.sup / "supervisor.log").read_text() + repr(app_api.log.call_args_list)
+        self.assertIn("app mac-app: operator ran shaft secret wisp set github", logged)
+        self.assertNotIn(KEY, logged)
 
 
 class TelegramTest(SetupTest):
@@ -1162,6 +1275,17 @@ class SetupFixturesTest(SetupTest):
                 {"id": "team@group.calendar.google.com", "title": "Team", "summary": "Team", "primary": False,
                  "access": "reader"}]):
             out["google-calendars"] = self.get("/app/v1/google/work/calendars")
+        root = self.inst / "wisp"
+        core.delete_secret(root, "box-ro")
+        core.store_google_key(root, "drive", {"kind": "google", "client": "example", "address": "assistant@example.com",
+                                              "refresh_token": TOKEN, "scope": google.DRIVE,
+                                              "hosts": ["docs.googleapis.com", "www.googleapis.com"],
+                                              "created": "2026-10-19T17:43:55"})
+        created = core.datetime.fromisoformat("2026-12-19T11:51:32")
+        with mock.patch.object(core, "datetime") as clock:
+            clock.now.return_value = created
+            core.store_secret(root, "github", KEY, ["api.github.com"])
+        out["instance-keys"] = self.get("/app/v1/keys/wisp")
         self.calls.clear()
         self.refuse["config"] = (False, "refused: LLM_MODEL: no such model")
         refused = self.create(name="other")

@@ -112,6 +112,18 @@ class KeysAndHttpTest(unittest.TestCase):
         self.assertTrue(self.call("secret_delete", name="github")["ok"])
         self.assertEqual(self.call("secret_list")["result"], "no keys yet")
 
+    def test_key_validation_is_shared_with_the_broker(self):
+        out = self.call("secret_set", name="github", value=TOKEN, hosts=["https://API.GITHUB.COM/x", "box.ts.net"])
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(core.read_secrets(self.root)["github"]["hosts"], ["api.github.com", "box.ts.net"])
+        for fields in ({"value": TOKEN + "\nother"}, {"value": TOKEN + "é"}, {"hosts": ["https:///x"]},
+                       {"header": "Bad Header"}, {"scheme": "Bearer\n"}):
+            args = {"name": "github", "value": TOKEN, "hosts": ["api.github.com"], **fields}
+            out = self.call("secret_set", **args)
+            self.assertFalse(out["ok"], out)
+            self.assertNotIn(TOKEN, out["error"])
+        self.assertEqual(core.read_secrets(self.root)["github"]["value"], TOKEN)
+
     def test_a_key_goes_only_to_its_hosts_and_never_through_a_redirect(self):
         self.call("secret_set", name="github", value=TOKEN, hosts=["api.github.com"])
         out = self.call("http_request", url=self.api.base + "/user", auth="github")
@@ -291,6 +303,26 @@ class KeyStoreDurabilityTest(unittest.TestCase):
         core.store_secret(self.root, "mail", "other-value", ["api.example.com"])
         self.assertEqual(stat.S_IMODE(os.stat(self.store).st_mode), 0o600)
 
+    def test_two_creates_with_the_same_name_only_one_succeeds(self):
+        results = []
+        barrier = threading.Barrier(2)
+
+        def create(value):
+            barrier.wait()
+            try:
+                core.store_secret(self.root, "new", value, ["api.example.com"], refuse_existing=True)
+                results.append(value)
+            except core.KeyExists:
+                results.append(None)
+
+        ts = [threading.Thread(target=create, args=(value,)) for value in ("one", "two")]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual(results.count(None), 1)
+        self.assertEqual(core.read_secrets(self.root)["new"]["value"], next(v for v in results if v))
+
     def test_two_changes_at_once_both_survive(self):
         real = core.read_secrets
 
@@ -391,6 +423,24 @@ class InstanceSideTest(unittest.TestCase):
         self.assertIn("secrets/", (self.TEMPLATE / ".gitignore").read_text().split())
 
 
+class ValidateSecretTest(unittest.TestCase):
+    def test_pasted_line_break_trailing_comma_and_root_dot_are_tidied(self):
+        # A key pasted with its line break, "a.com," and "a.com." were stored or used before: none may be refused,
+        # nor kept in a form http_request never matches.
+        value, hosts = core.validate_secret("github", " tok\r\n", ["api.github.com.", ""], "Authorization", "Bearer")
+        self.assertEqual((value, hosts), ("tok", ["api.github.com"]))
+        for spelt, asked in (("https://m\u00fcnchen.example/a", "m\u00fcnchen.example"), ("api.github.com", "api.github.com."),
+                             ("http://[0:0:0:0:0:0:0:1]/", "::1")):
+            _, hosts = core.validate_secret("k", "v", [spelt], "Authorization", "Bearer")
+            self.assertTrue(core.key_allows({"hosts": hosts}, asked), asked)
+        self.assertFalse(core.key_allows({"hosts": ["api.github.com"]}, "evil.example"))
+        with self.assertRaises(ValueError):     # reads as GitHub, is evil.example
+            core.validate_secret("k", "v", ["https://api.github.com@evil.example/v1"], "Authorization", "Bearer")
+        for bad in ("a\nb", "", " ", "caf\u00e9", None):
+            with self.assertRaises(ValueError):
+                core.validate_secret("github", bad, ["a.com"], "Authorization", "Bearer")
+
+
 class OperatorCommandTest(unittest.TestCase):
     def test_shaft_secret_set_from_stdin_never_prints_the_value(self):
         tmp = Path(tempfile.mkdtemp(prefix="shaft-sec-")).resolve()
@@ -406,6 +456,44 @@ class OperatorCommandTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertNotIn(TOKEN, out.getvalue())
         self.assertEqual(core.read_secrets(root)["github"]["value"], TOKEN)
+
+    def test_json_commands_and_plain_cli_replacement(self):
+        import io
+        from supervisor import __main__ as cli
+        tmp = Path(tempfile.mkdtemp(prefix="shaft-sec-")).resolve()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        root = tmp / "example"
+        root.mkdir()
+        self.enterContext(mock.patch.object(core, "SUP_DIR", tmp / "supervisor"))
+        self.enterContext(mock.patch.object(cli, "instance_root", return_value=root))
+        self.enterContext(mock.patch.object(cli, "log"))
+
+        def run(*args, value=""):
+            with mock.patch("sys.stdin", io.StringIO(value)), mock.patch("sys.stdout", io.StringIO()) as out, \
+                    mock.patch("sys.stderr", io.StringIO()) as err:
+                rc = cli.main(["secret", "example", *args])
+            self.assertNotIn(TOKEN, out.getvalue() + err.getvalue())
+            return rc, out.getvalue()
+
+        self.assertEqual(run("list", "--json"), (0, '{"ok": true, "keys": []}\n'))
+        args = ("set", "github", "--hosts", "https://api.github.com/x")
+        rc, out = run(*args, "--json", value=TOKEN + "\n")
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out)["keys"][0]["hosts"], ["api.github.com"])
+        rc, out = run(*args, "--json", "--refuse-existing", value="replacement\n")
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(json.loads(out)["code"], "exists")
+        self.assertEqual(run(*args, value="replacement\n")[0], 0)
+        self.assertEqual(core.read_secrets(root)["github"]["value"], "replacement")
+        for value in (TOKEN + "\nother\n", TOKEN + "é\n"):
+            rc, out = run(*args, "--json", value=value)
+            self.assertNotEqual(rc, 0)
+            self.assertEqual(json.loads(out)["code"], "bad_request")
+        rc, out = run("delete", "github", "--json")
+        self.assertEqual((rc, json.loads(out)), (0, {"ok": True, "keys": []}))
+        rc, out = run("delete", "github", "--json")
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(json.loads(out)["code"], "not_found")
 
 
 if __name__ == "__main__":

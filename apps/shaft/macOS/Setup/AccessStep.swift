@@ -16,6 +16,8 @@ struct AccessStepView: View {
     @State private var messengerCheck = 0
     @State private var messengerError: String?
     @State private var settingUpGoogle = false
+    @State private var addingKey = false
+    @State private var keysStore: InstanceKeysStore?
 
     static let botFather = URL(string: "https://t.me/BotFather")!
     static let scrapeBadger = URL(string: "https://scrapebadger.com")!
@@ -87,11 +89,38 @@ struct AccessStepView: View {
                     + "\(name) never sees it.") { webSearch }
                 row(.telegram, detail: "Talk with \(name) from Telegram, through a bot of its own: you create the bot, "
                     + "SHAFT turns it on and pairs your account.") { telegram }
+                if let client = session.store?.client, let instance = setup.state.createdInstance {
+                    VStack(alignment: .leading, spacing: Design.Space.s4) {
+                        HStack(spacing: Design.Space.s8) {
+                            Text("Keys for other services").foregroundStyle(Color.textPrimary)
+                            Button("Add Key…") {
+                                let store = keysStore?.instance == instance
+                                    ? keysStore!
+                                    : InstanceKeysStore(client: client, instance: instance)
+                                keysStore = store
+                                addingKey = true
+                            }
+                            .disabled(steps.granting.running)
+                        }
+                        Text("You can add more later in its Settings › Keys.")
+                            .font(.callout).foregroundStyle(Color.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let added = keysStore?.keys, !added.isEmpty {
+                            Text("Added: \(added.map(\.name).joined(separator: ", "))")
+                                .font(.caption).foregroundStyle(Color.brand)
+                        }
+                    }
+                }
             }
         }
         .onAppear(perform: prepare)
         .sheet(isPresented: $settingUpGoogle) {
             GoogleSetupSheet(setup: setup, session: session, steps: steps) { settingUpGoogle = false }
+        }
+        .sheet(isPresented: $addingKey) {
+            if let keysStore {
+                InstanceKeySheet(store: keysStore)
+            }
         }
     }
 

@@ -523,3 +523,52 @@ public struct MessengerChats: Codable, Sendable, Equatable {
         public var last: String?
     }
 }
+
+/// `GET|POST /keys/<n>` and `POST /keys/<n>/delete`: an instance's stored keys (metadata only, never a value).
+public struct InstanceKeys: Codable, Sendable, Equatable {
+    public var keys: [InstanceKey]
+
+    public init(keys: [InstanceKey]) {
+        self.keys = keys
+    }
+}
+
+public struct InstanceKey: Codable, Sendable, Equatable, Identifiable {
+    public var name: String
+    /// `"key"` or `"google"` (future kinds still decode without failing the list).
+    public var kind: String
+    public var hosts: [String]
+    public var header: String
+    public var scheme: String
+    public var address: String?
+    public var created: String?
+
+    public var id: String { name }
+    public var isGoogle: Bool { kind == "google" }
+
+    public init(name: String, kind: String = "key", hosts: [String] = [], header: String = "Authorization",
+                scheme: String = "Bearer", address: String? = nil, created: String? = nil) {
+        self.name = name
+        self.kind = kind
+        self.hosts = hosts
+        self.header = header
+        self.scheme = scheme
+        self.address = address
+        self.created = created
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name, kind, hosts, header, scheme, address, created
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        name = try fields.decode(String.self, forKey: .name)
+        kind = try fields.decodeIfPresent(String.self, forKey: .kind) ?? "key"
+        hosts = try fields.decodeIfPresent([String].self, forKey: .hosts) ?? []
+        header = try fields.decodeIfPresent(String.self, forKey: .header) ?? "Authorization"
+        scheme = try fields.decodeIfPresent(String.self, forKey: .scheme) ?? "Bearer"
+        address = try fields.decodeIfPresent(String.self, forKey: .address)
+        created = try fields.decodeIfPresent(String.self, forKey: .created)
+    }
+}

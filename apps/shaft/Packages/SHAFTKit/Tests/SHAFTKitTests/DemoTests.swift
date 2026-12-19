@@ -519,6 +519,46 @@ struct DemoTests {
         #expect(!FileManager.default.fileExists(atPath: directory.path))
     }
 
+    @Test func demoInstanceKeysManageMetadataInMemory() async throws {
+        let (session, root) = try session()
+        defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
+        let client = try #require(session.store?.client)
+
+        let initial = try await client.instanceKeys("tundra")
+        #expect(initial.keys.map(\.name) == ["drive", "github"])
+        #expect(try await client.instanceKeys("ada").keys.isEmpty)
+
+        let added = try await client.setInstanceKey("tundra", name: "linear", value: "demo-secret",
+                                                    hosts: ["https://api.linear.app/graphql"])
+        #expect(added.keys.map(\.name) == ["drive", "github", "linear"])
+        #expect(added.keys.last?.hosts == ["api.linear.app"])
+
+        let exists = await #expect(throws: APIError.self) {
+            _ = try await client.setInstanceKey("tundra", name: "linear", value: "other", hosts: ["api.linear.app"])
+        }
+        #expect(exists?.status == 409 && exists?.code == "exists")
+
+        let replaced = try await client.setInstanceKey("tundra", name: "linear", value: "other",
+                                                       hosts: ["api.linear.app"], header: "X-Api-Key",
+                                                       scheme: "", replace: true)
+        #expect(replaced.keys.first { $0.name == "linear" }?.header == "X-Api-Key")
+        #expect(replaced.keys.first { $0.name == "linear" }?.scheme == "")
+
+        let refusedGoogle = await #expect(throws: APIError.self) {
+            _ = try await client.setInstanceKey("tundra", name: "drive", value: "other",
+                                                hosts: ["docs.googleapis.com"], replace: true)
+        }
+        #expect(refusedGoogle?.status == 409 && refusedGoogle?.code == "refused")
+
+        let afterDelete = try await client.deleteInstanceKey("tundra", name: "linear")
+        #expect(afterDelete.keys.map(\.name) == ["drive", "github"])
+
+        let missing = await #expect(throws: APIError.self) {
+            _ = try await client.deleteInstanceKey("tundra", name: "linear")
+        }
+        #expect(missing?.status == 404 && missing?.code == "not_found")
+    }
+
 }
 
 /// The reply stays running until the test has inspected it, even when requests take a long time.

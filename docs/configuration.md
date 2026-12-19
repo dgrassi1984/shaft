@@ -27,7 +27,7 @@ a command you run from a shell that sets it.
 - Every `knob()` call registers its description, Settings group and readers; `test_settings` fails on a knob that is
   not registered, and on a `SHAFT_` variable read straight from the environment.
 - Ports, interpreter paths, `SHAFT_WEB_HOSTS`, `SHAFT_WEB_LOCAL` and `SHAFT_TELEGRAM_API` are set from a terminal only: a wrong value there
-  cuts the web UI off or breaks a service. Secrets stay in `.env` (`shaft secret` for an instance's own keys).
+  cuts the web UI off or breaks a service. Secrets stay in `.env` (for an instance's own keys, use `shaft secret` or its app Settings → Keys).
 
 Sources: [settings registry and writes](../supervisor/settings.py),
 [knob precedence](../supervisor/core.py).
