@@ -459,6 +459,23 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
         self.assertEqual(api.Handler.voice.sessions, {})
         self.assertFalse(api.TALKS.exists())
 
+    def test_a_reply_stops_a_preparation_that_hangs(self):
+        """Bug guarded (Codex review): a preparation stuck on the embedding service (120 s a call) held the very reply it
+        was made for."""
+        hold = self.root / ".tmp/hold-warm"
+        hold.touch()
+        self.addCleanup(hold.unlink, missing_ok=True)
+        requests = self.root / ".tmp/requests.jsonl"
+        prewarm = threading.Thread(target=self.prepare, daemon=True)
+        with mock.patch.object(runner, "WARM_PREPARE_GRACE_S", 0.2):
+            prewarm.start()
+            self.assertTrue(wait_for(lambda: requests.exists() and requests.stat().st_size, 3))
+            began = time.monotonic()
+            self.content(self.turn([{"role": "user", "content": "hello"}]))
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertTrue(any("its preparation is stopped" in line for line in self.logged))
+        prewarm.join(3)
+
     def test_words_being_said_prepare_a_running_session_again(self):
         """Bug guarded: a session already up ignored the words being said, so the reply searched memory for them only
         after the operator had finished."""

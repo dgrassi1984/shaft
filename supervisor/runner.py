@@ -2532,6 +2532,7 @@ def _conversation(name: str, root: Path, kind: str, agent_args: list[str], talk_
 # -- a warm conversation: one agent process kept between the replies of an API conversation ----------
 WARM_DONE = "request_done"   # the agent's end of one reply in `answer --loop` (template talk.answer_loop)
 WARM_STOP_GRACE_S = 15       # a stopped reply must say it is done within this, or its process is ended
+WARM_PREPARE_GRACE_S = 3     # how long a reply waits for the preparation made for it, before it is stopped
 WARM_END_S = 5               # how long a quiet process has to leave on its own (EOF on stdin) before its group is ended
 
 
@@ -2570,6 +2571,7 @@ class Warm:
         self.events: queue.Queue | None = None
         self.err: list[str] = []
         self.current = None                   # the reply running now (its token)
+        self.stop_preparing = None            # stops the preparation running now; None while none does
         self.stopped_at: float | None = None
         self.last = time.monotonic()          # when its last reply ended (or it was made)
         self.closed = False
@@ -2596,11 +2598,19 @@ class Warm:
         For a warm request, returns Warm.BUSY if either lock is held, or Warm.ALREADY if the process is alive and the
         request brings no `text` (words being spoken now, to prepare for)."""
         warming = request.get("type") == "warm"
+        waited = time.monotonic()
         while not self.lock.acquire(timeout=0 if warming else 0.5):
             if warming:
                 return Warm.BUSY
             if cancelled():
                 return None
+            # What a preparation does the reply would do itself, so it may finish; one that hangs (the embedding service)
+            # must not hold the reply it is for.
+            stop, over = self.stop_preparing, time.monotonic() - waited > WARM_PREPARE_GRACE_S
+            if stop and over:
+                self.stop_preparing = None
+                log(f"{self.name}: warm {self.talk_id}: its preparation is stopped, a reply waits for it")
+                stop()
         try:
             if self.closed:
                 return Warm.CLOSED
@@ -2640,6 +2650,7 @@ class Warm:
                                 os.killpg(proc.pid, signal.SIGINT)   # as a run of its own is stopped
                             except OSError:
                                 pass
+                self.stop_preparing = stop if warming else None
                 if on_start:
                     on_start(stop)
                 try:
@@ -2656,6 +2667,7 @@ class Warm:
                     self.turn.release()
                 return _refused(self.name, e)
             finally:
+                self.stop_preparing = None
                 with self._sig:
                     self.current = None
                 try:

@@ -747,6 +747,12 @@ class CoworkTest(VoiceTest):
         said = [m["content"] for m in self.fake.bodies()[-1]["messages"] if m["role"] == "assistant"]
         self.assertEqual(said, ["**[voce]** Hai una chiamata alle tre.", "A plain short answer."])
         self.assertEqual(web_chat.load(cid)["turns"][1]["content"], "Hai una chiamata alle tre.")   # shown without it
+        self.fake.script = [chunk({"content": "[done]"}), chunk({}, "stop"), DONE]      # a bare tag is an answer too
+        self.sent(self.send(text="Good", mid="t-10", voice="1", cid=cid))
+        self.wait_idle(cid)
+        self.sent(self.send(text="Bye", mid="t-11", voice="1", cid=cid))
+        self.wait_idle(cid)
+        self.assertEqual(self.fake.bodies()[-1]["messages"][-2], {"role": "assistant", "content": "[done]"})
 
     def test_an_opening_sentence_is_shown_without_its_tag(self):
         """Bug guarded: "[voice] Guardo il calendario." read with its tag in the thread while the reply runs."""
@@ -793,6 +799,9 @@ class CoworkTest(VoiceTest):
                          "3.9s from your last word to the first sound (1.2s to know you had finished)")
         (row,) = [json.loads(x) for x in (self.sup / web_chat.VOICE_TIMINGS).read_text().splitlines()]
         self.assertEqual((row["mid"], row["cowork"], row["total_s"]), ("h-1", True, 3.94))
+        self.assertEqual(self.api("/app/v1/chat/wisp/voice/heard", "POST", {**heard, "total_s": 9}).status, 200)
+        self.assertEqual(len((self.sup / web_chat.VOICE_TIMINGS).read_text().splitlines()), 1)     # the first counts
+        self.error(self.api("/app/v1/chat/wisp/voice/heard", "POST", {**heard, "turn_end_s": 5}), 400, "bad_request")
         self.error(self.api("/app/v1/chat/wisp/voice/heard", "POST", {**heard, "mid": "none"}), 404, "not_found")
         self.error(self.api("/app/v1/chat/wisp/voice/heard", "POST", {**heard, "total_s": True}), 400, "bad_request")
 

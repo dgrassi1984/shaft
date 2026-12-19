@@ -1131,7 +1131,8 @@ Call once per spoken turn, when the first sound of its answer plays (the instanc
 - **Body:** `{"cid": str, "mid": str, "turn_end_s": number, "total_s": number}`. `mid` is the message's (§5). Both
   times start at the operator's last word: `turn_end_s` ends when the turn was sent, `total_s` at the first sound.
 - **Response 200:** `{"kept": true}`. The answer's `timing.lines` (§4.6) then begin with it.
-- **Errors:** `400 bad_request`, `404 not_found` if the chat has no such message.
+- **Errors:** `400 bad_request`, `404 not_found` if the chat has no such spoken message. A second report of the
+  same message changes nothing.
 
 ## 7. Chat actions
 

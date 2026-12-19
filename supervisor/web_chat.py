@@ -773,7 +773,7 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
                 items.append({"key": f"a{k}", "type": "retried", "k": k, "ts": t["ts"]})
             continue
         if t["role"] == "user":
-            listened = t.get("heard")
+            listened = t.get("heard") or (listened if t.get("interjected") else None)
             items.append({"key": f"u{k}", "type": "user", "k": k, "ts": t["ts"],
                           "text": t.get("shown", t.get("content", "")), "mid": t.get("mid") or None,
                           **({"looking": t["looking"]} if t.get("looking") else {}),
@@ -804,6 +804,7 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
                       "opened": [{"id": c["id"], "doc": c["doc"]} for c in t.get("opened") or []],
                       "rating": _rating(ratings.get(feedback.key({"kind": "chat", "chat": chat["id"], "k": k})), pending),
                       "reactions": held(k), "last": k == last_answer})
+        listened = None                          # it was that answer's
     return items
 
 
@@ -1613,7 +1614,8 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
         return f"{text}\n{line}" if line else text
     own = []
     for k, t in enumerate(turns):
-        if t.get("retried") or not (t.get("content") or t["role"] == "user" or t.get("reaction_only")):
+        if t.get("retried") or not (t.get("content") or t["role"] == "user" or t.get("reaction_only")
+                                    or (fresh and t.get("tag"))):
             continue
         if mark and k < mark["turn"]:
             continue
@@ -1982,14 +1984,16 @@ VOICE_TIMINGS = "voice_timings.jsonl"   # one row per spoken turn whose answer w
 
 def voice_heard(name: str, cid: str, mid: str, turn_end_s: float, total_s: float) -> bool:
     """A device says how long a spoken turn took, from the operator's last word: to the turn being sent
-    (`turn_end_s`) and to the first sound of the answer (`total_s`). Only the device knows either. Kept on the turn,
-    so the answer shows it above its other times (_heard_line), and in VOICE_TIMINGS. False: no such turn."""
+    (`turn_end_s`) and to the first sound of the answer (`total_s`). Only the device knows either. The first report counts. Kept on the turn,
+    so the answer shows it above its other times (_heard_line), and in VOICE_TIMINGS. False: no such spoken turn."""
     with _lock(cid):
         chat = load(cid)
         turn = next((t for t in reversed(chat["turns"]) if t["role"] == "user"
                      and mid in (t.get("mid"), *(t.get("mids") or []))), None) if chat["instance"] == name else None
-        if turn is None:
+        if turn is None or turn.get("via") != "voice":
             return False
+        if "heard" in turn:                      # the first sound is heard once
+            return True
         turn["heard"] = {"turn_end_s": round(turn_end_s, 2), "total_s": round(total_s, 2)}
         save(chat)
     row = {"ts": _now(), "instance": name, "chat": cid, "mid": mid, "cowork": bool(chat.get("cowork")), **turn["heard"]}
@@ -2123,7 +2127,7 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
         if chat.get("cowork") and spoken(chat) and not note:   # a typed message there gets an ordinary answer
             whole = answer.strip()
             how, answer = delivery(whole)
-            tag = whole[:len(whole) - len(answer)] if answer else ""
+            tag = whole[:len(whole) - len(answer)] if answer else whole      # a bare tag is all it said
         quiet = not note and reaction_only(chat, reply, answer)
         chat["turns"].append({"role": "assistant", "content": answer.strip(), "ts": _now(), **({"delivery": how} if how else {}),
                               **({"tag": tag} if tag else {}),

@@ -1298,12 +1298,14 @@ def _voice_heard(req: Request, n: str) -> Response:
     spent = [body.get(k) for k in ("turn_end_s", "total_s")]
     if any(isinstance(s, bool) or not isinstance(s, (int, float)) or not 0 <= s <= 3600 for s in spent):
         raise Refusal(400, "bad_request", "turn_end_s and total_s are seconds, 0 to 3600.")
+    if spent[0] > spent[1]:
+        raise Refusal(400, "bad_request", "turn_end_s is a part of total_s.")
     try:
         chat = web_chat.target(n, cid, writing=False)
     except web_chat.Refused:
         chat = None
     if not chat or not web_chat.voice_heard(n, chat["id"], mid, *map(float, spent)):
-        raise Refusal(404, "not_found", "There is no such message in this chat.")
+        raise Refusal(404, "not_found", "There is no such spoken message in this chat.")
     return _json(200, {"kept": True})
 
 

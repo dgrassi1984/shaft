@@ -263,6 +263,17 @@ class WarmPreparationTest(unittest.TestCase):
         talks = [r for day in self.state.episodes_dir.glob("*.jsonl") for r in map(json.loads, day.read_text().splitlines())]
         self.assertEqual([(r["role"], r["content"]) for r in talks], [("user", "How is the orchard?")])
 
+    def test_a_ranking_is_kept_for_the_same_words_only(self):
+        """Bug guarded (Codex review): "C#" answered with what was ranked for "C++", since only letters were compared."""
+        (self.root / "memory" / "facts.md").write_text("- [2026-12-01] Uses C++ at work (src: a)\n")
+        with mock.patch.object(talk.memory, "_bm25", wraps=talk.memory._bm25) as words, \
+                mock.patch.object(talk.memory, "_embed", side_effect=lambda texts, query: [[1.0, 0.0] for _ in texts]):
+            counts = []
+            for query in ("what about C++", "What about C++?", "what about C#"):
+                talk.memory.search(self.root, query)
+                counts.append(words.call_count)
+        self.assertEqual(counts, [1, 1, 2])
+
     def test_the_message_is_recorded_even_when_its_search_fails(self):
         """Bug guarded: recording the message after the searches loses it when one of them breaks."""
         with mock.patch.object(talk.memory, "recall", side_effect=RuntimeError("index failed")), \
@@ -340,16 +351,17 @@ class KeptPromptFreshnessTest(unittest.TestCase):
         held = None
         self.assertIn("10:00", rules(talk.THREADS_DIGEST + "- a (last moved 10:00)")[0])   # one reply: in its prompt
 
-    def test_the_digest_is_told_when_it_changes_and_when_it_is_gone(self):
-        """Bug guarded: the digest repeated with every message, or a closed thread still thought open."""
+    def test_the_digest_comes_with_every_message(self):
+        """Bug guarded (Codex review): told only when it changed, it was lost from the second message on by a model
+        that is sent the whole conversation each time, without what was added to the earlier messages."""
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(talk.recovery, "unwritten_context", return_value=""), \
                 mock.patch.object(talk.prompts, "location_line", return_value=""):
             root = Path(tmp)
             (root / "memory").mkdir()
             cfg = config.load(root, environ={"LLM_BASE_URL": "http://127.0.0.1:1/v1", "LLM_MODEL": "fake"})
             held: dict = {}
-            said = [talk._turn_context(cfg, State(root), "t", held, d) for d in ("Other: A", "Other: A", "Other: B", "", "")]
-        self.assertEqual(["Other: " in s or "No other thread" in s for s in said], [True, False, True, True, False])
+            said = [talk._turn_context(cfg, State(root), "t", held, d) for d in ("Other: A", "Other: A", "")]
+        self.assertEqual(["Other: " in s for s in said], [True, True, False])
 
     def test_a_journal_entry_or_new_stats_alone_keep_the_prompt(self):
         """Bug guarded the other way: a prompt written again for what each message already brings (a journal entry)
