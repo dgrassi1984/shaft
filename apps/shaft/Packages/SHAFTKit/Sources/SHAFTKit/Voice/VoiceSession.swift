@@ -32,6 +32,37 @@ public final class VoiceSession {
     /// tell when that word ended.
     public private(set) var latency: TimeInterval?
     public private(set) var muted = false
+    public var pendingPhotos: [OutgoingFile] { failedPhotos + photos }
+    private var photos: [OutgoingFile] = []
+    private var failedPhotos: [OutgoingFile] = []
+    private var sendingPhotoCount = 0
+    /// Hold a pause while the shutter's photo is being processed, so it joins the words being said.
+    public var takingPhoto = false
+
+    public var canAttachPhoto: Bool {
+        !ended && pendingPhotos.count + sendingPhotoCount < Draft.photoSelectionLimit
+    }
+
+    @discardableResult
+    public func attachPhoto(data: Data, name: String) -> Bool {
+        guard canAttachPhoto else { return false }
+        let url = FileManager.default.temporaryDirectory.appending(path: "shaft-voice-\(UUID().uuidString).jpg")
+        do {
+            try data.write(to: url, options: .atomic)
+            photos.append(OutgoingFile(name: name, mimeType: "image/jpeg", fileURL: url))
+            return true
+        } catch {
+            statusLine = Self.describe(error)
+            return false
+        }
+    }
+
+    public func removePhoto(_ file: OutgoingFile) {
+        guard pendingPhotos.contains(file) else { return }
+        photos.removeAll { $0 == file }
+        failedPhotos.removeAll { $0 == file }
+        try? FileManager.default.removeItem(at: file.fileURL)
+    }
     public let language: VoiceLanguage
     public let instance: String
     /// The thread the session was started from (§3.5): its turns go there and its replies are followed there. Nil for
@@ -241,6 +272,9 @@ public final class VoiceSession {
         ended = true
         // On its own: closing does not wait for the network, and without it the server notices the silence.
         Task { [client, instance, cid] in try? await client.voiceOver(instance, cid: cid) }
+        for file in pendingPhotos { try? FileManager.default.removeItem(at: file.fileURL) }
+        photos.removeAll()
+        failedPhotos.removeAll()
         follow?.cancel()
         voiceRefresh?.cancel()
         tasks.forEach { $0.cancel() }
@@ -263,7 +297,8 @@ public final class VoiceSession {
             }
             if case .speechFinished(let id, _) = input { texts[id] = nil }       // dropped before it began
             // A pause during the flush must wait for the remaining transcript before sending.
-            apply(turn.handle(input, endpointing: !muted && flushing == nil))
+            apply(turn.handle(input, endpointing: !muted && flushing == nil && !takingPhoto,
+                              hasPhotos: !pendingPhotos.isEmpty))
         }
     }
 
@@ -330,7 +365,11 @@ public final class VoiceSession {
     private static let readyEveryS: TimeInterval = 5
 
     private func send(_ text: String, adding: Bool = false) {
-        let message = OutgoingMessage(text: text, mode: .now, voice: true, cid: cid)
+        let reserved = pendingPhotos
+        photos.removeAll()
+        failedPhotos.removeAll()
+        sendingPhotoCount += reserved.count
+        let message = OutgoingMessage(text: text, mode: .now, files: reserved, voice: true, cid: cid)
         if !adding { sent = message.mid }
         if follow != nil && !adding { interjected = true }
         let post = post
@@ -339,8 +378,16 @@ public final class VoiceSession {
         let mine = decided
         serverStep = Task { [client, instance] in      // on the main actor, as this method
             await before?.value
+            var message = message
+            // A preceding send may have failed while this turn was already waiting to send.
+            message.files.insert(contentsOf: self.failedPhotos, at: 0)
+            self.sendingPhotoCount += self.failedPhotos.count
+            self.failedPhotos.removeAll()
+            let photos = message.files
+            defer { self.sendingPhotoCount -= photos.count }
             do {
                 let answer = try await client.send(instance, message)
+                for file in photos { try? FileManager.default.removeItem(at: file.fileURL) }
                 if let chat = answer.chat { self.chat = chat }
                 post.yield(.sendAnswered(said: answer.said, at: VoiceClock.now()))
                 if adding {
@@ -355,6 +402,11 @@ public final class VoiceSession {
                 // followed takes this turn as an interjection, or a later stop or send superseded it.
                 if !self.ended, self.follow == nil, mine == self.decided { self.followReply(fresh: true) }
             } catch {
+                if self.ended {
+                    for file in photos { try? FileManager.default.removeItem(at: file.fileURL) }
+                } else {
+                    self.failedPhotos.insert(contentsOf: photos, at: 0)
+                }
                 if adding {
                     post.yield(.additionFailed(message: Self.describe(error), at: VoiceClock.now()))
                 } else if mine == self.decided {

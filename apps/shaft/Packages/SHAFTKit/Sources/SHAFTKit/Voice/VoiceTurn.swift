@@ -129,7 +129,7 @@ public struct VoiceTurn: Sendable {
         handle(input, endpointing: true)
     }
 
-    mutating func handle(_ input: VoiceInput, endpointing: Bool) -> [VoiceAction] {
+    mutating func handle(_ input: VoiceInput, endpointing: Bool, hasPhotos: Bool = false) -> [VoiceAction] {
         guard state != .ended else { return [] }
         out = []
         switch input {
@@ -151,7 +151,7 @@ public struct VoiceTurn: Sendable {
             setState(.ended)
         default:
             guard state != .idle else { return [] }
-            step(input, endpointing: endpointing)
+            step(input, endpointing: endpointing, hasPhotos: hasPhotos)
             // The clock turns the waiting sound on, or a wait for a cycle at once; anything may turn it off.
             if case .tick(let at) = input { syncWaiting(at: at) } else { syncWaiting(at: nil) }
         }
@@ -160,7 +160,7 @@ public struct VoiceTurn: Sendable {
 
     // MARK: - Inputs
 
-    private mutating func step(_ input: VoiceInput, endpointing: Bool) {
+    private mutating func step(_ input: VoiceInput, endpointing: Bool, hasPhotos: Bool) {
         switch input {
         case .start, .end, .announceVoiceSubstitution:
             break
@@ -226,7 +226,7 @@ public struct VoiceTurn: Sendable {
                 forgetPromoted()       // this capture has ended, so there is no late final to match
             }
         case .submit(let at):
-            submit(at: at)
+            submit(at: at, allowEmpty: hasPhotos)
         case .add(let at):
             guard !muted, !heard.visible, state == .thinking || state == .speaking else { return }
             heard = Heard()                // what was heard of it so far was its own voice, or a backchannel
@@ -393,8 +393,8 @@ public struct VoiceTurn: Sendable {
 
     /// Send: what you said so far is your turn now. Said while it thinks or speaks, it talks over it, whatever its
     /// length.
-    private mutating func submit(at: TimeInterval) {
-        guard !heard.isEmpty else { return }
+    private mutating func submit(at: TimeInterval, allowEmpty: Bool = false) {
+        guard !heard.isEmpty || allowEmpty else { return }
         if !heard.visible {
             if state == .thinking || state == .speaking { bargeIn(at: at) } else { becomeVisible() }
         }
@@ -403,7 +403,7 @@ public struct VoiceTurn: Sendable {
             stop(at: at)
             return
         }
-        sendTurn(at: at)
+        sendTurn(at: at, allowEmpty: allowEmpty)
     }
 
     /// The transcriber's volatile results come about once a second: a pause of `endpointS` shows as up to this much
@@ -476,12 +476,12 @@ public struct VoiceTurn: Sendable {
     }
 
     /// What was heard is your turn: sent, unless it was only a backchannel or echo while it replied.
-    private mutating func sendTurn(at: TimeInterval) {
+    private mutating func sendTurn(at: TimeInterval, allowEmpty: Bool = false) {
         let text = heard.finalText.trimmingCharacters(in: .whitespacesAndNewlines)
         let visible = heard.visible
         lastWordAt = wordEnd.map { min($0, at) }
         heard = Heard()
-        guard visible, !text.isEmpty else { return }       // a backchannel or echo while it replied: not sent
+        guard visible, !text.isEmpty || allowEmpty else { return }       // a backchannel or echo while it replied: not sent
         let added = adding
         out.append(added && replyOpen ? .sendAddition(text: text) : .send(text: text))
         show("")
