@@ -54,6 +54,10 @@ struct SHAFTApp: App {
                         delegate.model.openContacts = true
                         return
                     }
+                    if ChatStartLink.matches(url) {
+                        delegate.model.start(from: url)
+                        return
+                    }
                     if let destination = AppLinks.destination(in: url) {
                         delegate.model.open(destination)
                         return

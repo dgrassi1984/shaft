@@ -445,6 +445,24 @@ struct WidgetSnapshotTests {
         #expect(model.startChat == nil && model.openChat == nil)
     }
 
+    /// Any app can open a `shaft://` link: only one made with this pairing may start the microphone.
+    @Test func aStartLinkWorksOnlyWithThisPairingsKey() throws {
+        let credential = StubServer { _ in throw StubServer.NetworkDown() }.credential
+        let url = try #require(ChatStartLink.url(.talk, instance: "wisp", credential: credential))
+        #expect(!url.absoluteString.contains(credential.secret))
+        let request = try #require(ChatStartLink.request(from: url, credential: credential))
+        #expect(request.start == .talk && request.instance == "wisp")
+        let any = try #require(ChatStartLink.url(.talk, instance: nil, credential: credential))
+        #expect(ChatStartLink.request(from: any, credential: credential)?.instance == nil)
+        var other = credential
+        other.secret = "another"
+        #expect(ChatStartLink.request(from: url, credential: other) == nil)
+        for text in ["shaft://start/talk", "shaft://start/talk?key=", "shaft://start/talk?instance=wisp&key=00"] {
+            let link = try #require(URL(string: text))
+            #expect(ChatStartLink.matches(link) && ChatStartLink.request(from: link, credential: credential) == nil)
+        }
+    }
+
     @Test func anAimedRequestKeepsItsIdentityAndItsAge() {
         let request = ChatStartRequest(instance: nil, start: .dictate, asked: Self.now)
         let aimed = request.aimed(at: "wisp", .thread("web-a"))

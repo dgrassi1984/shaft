@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// What the Home Screen and Lock Screen widgets draw: everything waiting for the operator, and the instances' rows.
@@ -260,6 +261,42 @@ public struct ChatStartRequest: Sendable, Equatable {
     /// The tap still stands. One whose chat never came (an instance deleted since) must not open the microphone when
     /// a chat is opened much later.
     public func stands(now: Date = .now) -> Bool { now.timeIntervalSince(asked) < 15 }
+}
+
+/// The Lock Screen's Talk as a link: there the system opens a widget's link and does not run its button. Any app or web
+/// page can open a `shaft://` link and none may start the microphone, so this one carries a key only this app and its
+/// widgets can make, from the pairing they share.
+public enum ChatStartLink {
+    public static func url(_ start: ChatStart, instance: String?, credential: ServerCredential) -> URL? {
+        var parts = URLComponents()
+        parts.scheme = "shaft"
+        parts.host = "start"
+        parts.path = "/\(start.rawValue)"
+        parts.queryItems = [URLQueryItem(name: "key", value: key(credential))]
+            + (instance.map { [URLQueryItem(name: "instance", value: $0)] } ?? [])
+        return parts.url
+    }
+
+    public static func matches(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "shaft" && url.host()?.lowercased() == "start"
+    }
+
+    /// Nil for a link without this pairing's key.
+    public static func request(from url: URL, credential: ServerCredential) -> ChatStartRequest? {
+        guard matches(url), let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              items.first(where: { $0.name == "key" })?.value == key(credential),
+              let start = ChatStart(rawValue: url.lastPathComponent) else { return nil }
+        let instance = items.first { $0.name == "instance" }?.value
+        guard instance.map(AppLinks.isName) ?? true else { return nil }
+        return ChatStartRequest(instance: instance, start: start)
+    }
+
+    /// One way: the link names no part of the pairing's secret.
+    private static func key(_ credential: ServerCredential) -> String {
+        let code = HMAC<SHA256>.authenticationCode(for: Data("widget start".utf8),
+                                                   using: SymmetricKey(data: Data(credential.secret.utf8)))
+        return code.map { String(format: "%02x", $0) }.joined()
+    }
 }
 
 /// Where a `shaft://` link other than a chat leads: the widgets' rows.

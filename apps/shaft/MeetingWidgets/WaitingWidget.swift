@@ -567,7 +567,7 @@ private struct WaitingAccessoryCircularView: View {
                     .minimumScaleFactor(0.7)
             }
             .opacity(unreachable ? 0.6 : 1)
-            .padding(4)
+            .padding(.horizontal, 8)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)

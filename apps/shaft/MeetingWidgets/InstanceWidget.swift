@@ -288,15 +288,13 @@ private struct InstanceActionButton: View {
 struct TalkWidget: Widget {
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: "Talk", intent: ChooseInstanceIntent.self, provider: TalkProvider()) { entry in
-            Button(intent: StartChatIntent(.talk, instance: entry.instance.map(InstanceEntity.init(id:)))) {
-                Image(systemName: "waveform")
-                    .font(.title2)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background { AccessoryWidgetBackground().clipShape(Circle()) }
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Talk")
-            .containerBackground(.clear, for: .widget)
+            Image(systemName: "waveform")
+                .font(.title2)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background { AccessoryWidgetBackground().clipShape(Circle()) }
+                .widgetURL(entry.link)
+                .accessibilityLabel("Talk")
+                .containerBackground(.clear, for: .widget)
         }
         .configurationDisplayName("Talk")
         .description("Open SHAFT ready to talk with an instance.")
@@ -304,12 +302,16 @@ struct TalkWidget: Widget {
     }
 }
 
-/// Nothing to read and nothing to refresh: only the instance chosen.
+/// Nothing to read and nothing to refresh: only the instance chosen. The app reloads it when the pairing changes.
 struct TalkProvider: AppIntentTimelineProvider {
     func placeholder(in context: Context) -> SHAFTEntry { SHAFTEntry(date: .now, content: .unavailable) }
 
     func snapshot(for configuration: ChooseInstanceIntent, in context: Context) async -> SHAFTEntry {
-        SHAFTEntry(date: .now, content: .unavailable, instance: configuration.instance?.id)
+        let credential = try? KeychainStore.forMainBundle().load()
+        return SHAFTEntry(date: .now, content: .unavailable, instance: configuration.instance?.id,
+                          link: credential.flatMap {
+                              ChatStartLink.url(.talk, instance: configuration.instance?.id, credential: $0)
+                          })
     }
 
     func timeline(for configuration: ChooseInstanceIntent, in context: Context) async -> Timeline<SHAFTEntry> {

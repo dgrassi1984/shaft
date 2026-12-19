@@ -44,6 +44,13 @@ public final class AppModel {
         if let instance = request.instance { openChat = ChatTarget(instance: instance) }
     }
 
+    /// The Lock Screen's Talk. A link another app made starts nothing.
+    public func start(from url: URL) {
+        guard let credential = session?.credential,
+              let request = ChatStartLink.request(from: url, credential: credential) else { return }
+        start(request)
+    }
+
     /// Open what a widget's row links to.
     public func open(_ destination: AppDestination) {
         switch destination {

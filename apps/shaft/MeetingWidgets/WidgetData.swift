@@ -9,6 +9,8 @@ struct SHAFTEntry: TimelineEntry {
     let content: WidgetContent
     /// The instance the widget is set to; nil for the first one.
     var instance: String?
+    /// What a tap opens, for a widget that only leads into the app.
+    var link: URL?
 }
 
 /// Reads the server for a timeline, and tells it where to send the widgets' refresh.
