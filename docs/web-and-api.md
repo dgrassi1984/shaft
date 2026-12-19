@@ -147,7 +147,10 @@ When a reply ends, the API logs where all its time went (`supervisor.api.Timing`
 events): waited, start-up, its context (launch to `ready`), memory recall (`ready` to its first model call), the model
 (each call's seconds and time to first token), the tools by name, saving and commit (the answer to the end) and the
 rest, for example `ember: reply «Budget» took 121s: waited 44s, start-up 1s, prompt 8s, memory 2s, model 46s in 9 calls
-(first token 3.2s), tools 13s (commit_to 5s), finish 3s, other 4s`. Each row also goes to
+(first token 3.2s), tools 13s (commit_to 5s), finish 3s, other 4s`. A row of a spoken turn says `spoken`
+(`talk` or `cowork`), and `first_words_s` is when its first text came. What only the device knows, the time from the
+operator's last word to the turn's send and to the first sound, comes from the app and goes to
+`.supervisor/voice_timings.jsonl` ([app API](app-api.md) §6.4). Each row also goes to
 `.supervisor/reply_timings.jsonl`, and the web chat's stream gets it in its last chunk (`timing`): the chat keeps it on
 the answer, with `web_s` from the send, and shows it under the answer as `⏱ 2m 01s`, collapsed (the apps:
 [app API](app-api.md) §4.6). A settle that takes 5 s or more logs its phases (`core.timed_phases`), so a slow one
@@ -247,15 +250,19 @@ between turns cycles run. Its system prompt is kept from turn to turn, so the mo
 again (and the model session starts again) only when something it shows changed — goals, facts, digests, self-model,
 personality, skills, drive, improvement plan, last sleep, projects, corrections, open surprises, commitments — or the
 tools and their descriptions (the standing orders are in `record_order`'s). It is written as of its own time and says
-so in its "Now" section. The current time, new journal entries, inbox messages and unwritten conversations come with
-each message instead; rewrites of `self/stats.md` do not count as a change. Before a turn, a process started from code or a
+so in its "Now" section. The current time, new journal entries, inbox messages, unwritten conversations and
+the digest of the other open threads come with each message instead; rewrites of `self/stats.md` do not count as a change. Before a turn, a process started from code or a
 `config.env` that is no longer the instance's (a cycle in the pause kept a code change, `shaft update`, a changed
 setting) is ended and a new one answers. The session ends after `SHAFT_VOICE_SESSION_IDLE_S` (300) without a turn,
 when its conversation ends (`/v1/chat/end`, or the idle write-up), when the instance is paused (a kill pauses it first),
 updated or deleted, when its process is killed, and with the API. Stop (the client hanging up) interrupts the turn,
 not the process; a turn that does not stop within 15 s ends the process and the next turn starts a new one. Typed
 turns, non-streamed requests, every turn of a paused instance and every turn with `SHAFT_VOICE_SESSION_IDLE_S=0` run in a
-process of their own, as before, and stream exactly as before. Source: `supervisor/api.py` `VoiceSessions`,
+process of their own, as before, and stream exactly as before. 
+While the operator is still speaking, the app sends the words heard so far (`/app/v1/chat/<n>/voice/warm`, `text`): a
+`warm` request makes the process bring its prompt up to date and rank its memory for them (`talk.prepare`), as one that
+opens the session does, and the reply finds both done. It never pauses a cycle, waits for nothing, and is skipped when
+anything else holds the instance. Source: `supervisor/api.py` `VoiceSessions`,
 `supervisor/runner.py` `Warm`, `template/shaft/talk.py` `answer_loop`.
 
 | Header | Meaning |
