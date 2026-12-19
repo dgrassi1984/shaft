@@ -792,16 +792,18 @@ class CoworkTest(VoiceTest):
                             chunk({}, "stop", timing={"total_s": 3.0, "model_s": 2.0, "model_calls": 1}), DONE]
         self.sent(self.send(text="Wisp, ready?", mid="h-1", voice="1", cid=cid))
         self.wait_idle(cid)
-        heard = {"cid": cid, "mid": "h-1", "turn_end_s": 1.21, "total_s": 3.94}
+        heard = {"cid": cid, "mid": "h-1", "turn_end_s": 1.21, "total_s": 3.94, "marks": {"text_s": 3.0}}
         self.assertEqual(self.api("/app/v1/chat/wisp/voice/heard", "POST", heard).status, 200)
         item = [i for i in self.get(f"/app/v1/chat/wisp/{cid}")["items"] if i["type"] == "assistant"][0]
         self.assertEqual(item["timing"]["lines"][0],
-                         "3.9s from your last word to the first sound (1.2s to know you had finished)")
+                         "3.9s from your last word to the first sound (1.2s to know you had finished, "
+                         "0.9s from the first text to its voice)")
         (row,) = [json.loads(x) for x in (self.sup / web_chat.VOICE_TIMINGS).read_text().splitlines()]
         self.assertEqual((row["mid"], row["cowork"], row["total_s"]), ("h-1", True, 3.94))
         self.assertEqual(self.api("/app/v1/chat/wisp/voice/heard", "POST", {**heard, "total_s": 9}).status, 200)
         self.assertEqual(len((self.sup / web_chat.VOICE_TIMINGS).read_text().splitlines()), 1)     # the first counts
         self.error(self.api("/app/v1/chat/wisp/voice/heard", "POST", {**heard, "turn_end_s": 5}), 400, "bad_request")
+        self.error(self.api("/app/v1/chat/wisp/voice/heard", "POST", {**heard, "marks": {"x": 1}}), 400, "bad_request")
         self.error(self.api("/app/v1/chat/wisp/voice/heard", "POST", {**heard, "mid": "none"}), 404, "not_found")
         self.error(self.api("/app/v1/chat/wisp/voice/heard", "POST", {**heard, "total_s": True}), 400, "bad_request")
 

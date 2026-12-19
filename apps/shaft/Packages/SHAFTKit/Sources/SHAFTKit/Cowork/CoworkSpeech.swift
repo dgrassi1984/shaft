@@ -73,6 +73,13 @@ public struct CoworkSpeech {
         }
     }
 
+    /// No text came for a moment after a finished sentence: it is said now, not when the tool call after it is written
+    /// (VoiceTurn.speakWhatRests).
+    public mutating func rest(at now: TimeInterval) {
+        guard kind == .voice, !endedStep, !unavailable, !interrupted, chunker.restsOnASentence else { return }
+        append(chunker.finish(), at: now)
+    }
+
     private mutating func append(_ texts: [String], at now: TimeInterval) {
         pending += texts.map { Sentence(step: step, text: $0, arrived: now) }
     }

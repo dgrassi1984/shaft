@@ -274,6 +274,70 @@ class WarmPreparationTest(unittest.TestCase):
                 counts.append(words.call_count)
         self.assertEqual(counts, [1, 1, 2])
 
+    def test_a_prompt_just_prepared_is_not_read_again_by_its_reply_only(self):
+        """Bug guarded (2026-12-19): the reply read every file of its prompt again, a second after the operator's last
+        word; and a prompt taken as it is for longer than its reply would go stale."""
+        heard = {**request([]), "type": "warm", "text": "how is the orchard"}
+        inp = io.StringIO("".join(json.dumps(item) + "\n" for item in (heard, request(ASKED), request(AGAIN))))
+        with mock.patch.object(talk.prompts, "sources", wraps=talk.prompts.sources) as read:
+            counts = []
+            self.respond.side_effect = lambda *a, **k: counts.append(read.call_count)
+            talk.answer_loop(self.cfg, self.state, self.client, inp)
+        self.assertEqual(counts[0], 1)                # by the preparation
+        self.assertGreater(counts[1], counts[0])      # the next turn looks again
+
+    def test_the_model_session_is_opened_before_the_operator_speaks(self):
+        """Bug guarded (2026-12-19): the first turn of a spoken conversation, and any turn after the prompt changed,
+        made the model read the whole prompt after the operator's last word: 4.3 s to its first word against 1.9 s."""
+        from types import SimpleNamespace
+        said = [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello."}]
+        opened = []
+
+        def stream(messages, *a, **kw):
+            opened.append((messages, kw["tools"]))
+            return SimpleNamespace(content="ok", tool_calls=[])
+        self.client.stream.side_effect = stream
+        self.cfg.LLM_MODEL = "codex/gpt-6-astra"
+        warm = {**request(said), "type": "warm"}
+        asked = request([*said, {"role": "user", "content": "Weather in Rome?"}])
+        inp = io.StringIO("".join(json.dumps(item) + "\n" for item in (warm, {**warm, "again": True}, asked)))
+        talk.answer_loop(self.cfg, self.state, self.client, inp)
+        ((messages, tools),) = opened                 # once: the prompt did not change
+        self.assertEqual([m["role"] for m in messages], ["system", "user", "assistant", "user"])
+        turn = self.respond.call_args.args[3]
+        self.assertEqual(turn[:4], messages)          # the request goes on from the very session opened
+        self.assertEqual(turn[4], {"role": "assistant", "content": "ok"})
+        self.assertIn("Weather in Rome?", turn[5]["content"])
+        self.assertEqual(len(turn), 6)
+        self.assertIn("plan_reply", [t["function"]["name"] for t in tools])      # the same tools, or it is another session
+
+    def test_a_session_opened_before_something_else_was_said_is_not_gone_on_from(self):
+        """Bug guarded (Codex review): a typed message and its answer after the opening reached no one: the session
+        went on from its opening with the spoken message alone."""
+        from types import SimpleNamespace
+        self.client.stream.side_effect = lambda *a, **kw: SimpleNamespace(content="ok", tool_calls=[])
+        self.cfg.LLM_MODEL = "codex/gpt-6-astra"
+        typed = [{"role": "user", "content": "The code is 42"}, {"role": "assistant", "content": "Noted."}]
+        asked = request([*typed, {"role": "user", "content": "What is the code?"}])
+        inp = io.StringIO("".join(json.dumps(item) + "\n" for item in ({**request([]), "type": "warm"}, asked)))
+        talk.answer_loop(self.cfg, self.state, self.client, inp)
+        turn = self.respond.call_args.args[3]
+        self.assertEqual([m["role"] for m in turn], ["system", "user", "assistant", "user"])
+        self.assertEqual(turn[2]["content"], "Noted.")
+
+    def test_a_model_without_sessions_is_not_asked_to_open_one(self):
+        talk.answer_loop(self.cfg, self.state, self.client, io.StringIO(json.dumps({**request([]), "type": "warm"}) + "\n"))
+        self.client.stream.assert_not_called()
+
+    def test_a_session_that_cannot_be_opened_costs_the_preparation_nothing(self):
+        self.cfg.LLM_MODEL = "codex/gpt-6-astra"
+        self.client.stream.side_effect = RuntimeError("plan busy")
+        inp = io.StringIO("".join(json.dumps(item) + "\n" for item in ({**request([]), "type": "warm"}, request(ASKED))))
+        with mock.patch.object(talk.prompts, "system_prompt", wraps=talk.prompts.system_prompt) as build:
+            talk.answer_loop(self.cfg, self.state, self.client, inp)
+        build.assert_called_once()
+        self.assertEqual(len(self.respond.call_args.args[3]), 2)
+
     def test_the_message_is_recorded_even_when_its_search_fails(self):
         """Bug guarded: recording the message after the searches loses it when one of them breaks."""
         with mock.patch.object(talk.memory, "recall", side_effect=RuntimeError("index failed")), \

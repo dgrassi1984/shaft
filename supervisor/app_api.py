@@ -1267,7 +1267,9 @@ VOICE_WARM_CHARS = 4000
 def _voice_warm(req: Request, n: str) -> Response:
     from . import core, opconfig, speech, voices, web_chat
     body = _body(req)
-    cid, text = _str(body, "cid", ""), _str(body, "text", "").strip()
+    cid, text, over = _str(body, "cid", ""), _str(body, "text", "").strip(), body.get("over", False)
+    if not isinstance(over, bool):
+        raise Refusal(400, "bad_request", "over is true when voice mode was closed.")
     if len(text) > VOICE_WARM_CHARS:
         raise Refusal(400, "bad_request", f"text is at most {VOICE_WARM_CHARS} characters.")
     try:
@@ -1278,7 +1280,7 @@ def _voice_warm(req: Request, n: str) -> Response:
     if opconfig.voice_mode(core.instance_config(n)) != "on" and not (chat and chat.get("cowork")):
         log(f"{n}: voice session not warmed (voice mode is off)")
         raise Refusal(409, "refused", "Voice mode is off for this instance.")
-    if not text:                 # while the operator speaks, the engine is already up: it was warmed when Talk opened
+    if not text and not over:    # while the operator speaks, the engine is already up: it was warmed when Talk opened
         for voice in voices.get(n).values():
             if voice and voice["identifier"].startswith("server:"):
                 speech.warm(voice["identifier"])
@@ -1286,8 +1288,8 @@ def _voice_warm(req: Request, n: str) -> Response:
         why = "there is no open chat"
         log(f"{n}: voice session not warmed ({why})")
         return _json(200, {"warming": False, "why": why})
-    threading.Thread(target=web_chat.warm_voice, args=(chat, text), daemon=True).start()
-    return _json(202, {"warming": True})
+    threading.Thread(target=web_chat.warm_voice, args=(chat, text, over), daemon=True).start()
+    return _json(202, {"warming": not over})
 
 
 def _voice_heard(req: Request, n: str) -> Response:
@@ -1300,11 +1302,16 @@ def _voice_heard(req: Request, n: str) -> Response:
         raise Refusal(400, "bad_request", "turn_end_s and total_s are seconds, 0 to 3600.")
     if spent[0] > spent[1]:
         raise Refusal(400, "bad_request", "turn_end_s is a part of total_s.")
+    marks = body.get("marks") or {}
+    if not isinstance(marks, dict) or any(k not in web_chat.VOICE_MARKS or isinstance(s, bool)
+                                          or not isinstance(s, (int, float)) or not 0 <= s <= 3600
+                                          for k, s in marks.items()):
+        raise Refusal(400, "bad_request", "marks are seconds, 0 to 3600, by name: " + ", ".join(web_chat.VOICE_MARKS))
     try:
         chat = web_chat.target(n, cid, writing=False)
     except web_chat.Refused:
         chat = None
-    if not chat or not web_chat.voice_heard(n, chat["id"], mid, *map(float, spent)):
+    if not chat or not web_chat.voice_heard(n, chat["id"], mid, *map(float, spent), marks=marks):
         raise Refusal(404, "not_found", "There is no such spoken message in this chat.")
     return _json(200, {"kept": True})
 

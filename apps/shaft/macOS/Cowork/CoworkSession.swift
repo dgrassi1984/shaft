@@ -1035,7 +1035,8 @@ final class CoworkSession {
     private func beginStream(id: String, language: VoiceLanguage, target: ChatTarget, client: APIClient) {
         liveReplies[id] = LiveReply(target: target, language: language, speech: CoworkSpeech(language: language))
         streaming[id] = Task {
-            var ended = false, named: String?
+            var ended = false, named: String?, resting: Task<Void, Never>?
+            defer { resting?.cancel() }
             do {
                 for try await event in system.followReply(client: client, target: target) {
                     guard !Task.isCancelled, liveReplies[id] != nil else { return }
@@ -1044,6 +1045,14 @@ final class CoworkSession {
                     let pending = liveReplies[id]?.speech.pending.first
                     liveReplies[id]?.speech.receive(event, at: VoiceClock.now())
                     if event.type == .end { ended = event.failure == nil }
+                    resting?.cancel()
+                    if event.type == .draft {
+                        resting = Task {
+                            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+                            liveReplies[id]?.speech.rest(at: VoiceClock.now())
+                            tick()
+                        }
+                    }
                     if pending != liveReplies[id]?.speech.pending.first || event.type == .stepEnd || event.type == .answer {
                         tick()
                     }

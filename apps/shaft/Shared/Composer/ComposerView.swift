@@ -237,7 +237,7 @@ struct ComposerView: View {
         .padding(.horizontal, Design.Space.gutter)
         .padding(.vertical, Design.Space.s8)
         .frame(maxWidth: .infinity)
-        .photosPicker(isPresented: $picking, selection: $photos, maxSelectionCount: 10,
+        .photosPicker(isPresented: $picking, selection: $photos, maxSelectionCount: Draft.photoSelectionLimit,
                       matching: .any(of: [.images, .videos]))
         .onChange(of: photos) { _, items in
             guard !items.isEmpty else { return }
@@ -599,14 +599,7 @@ private extension View {
             )
             .ignoresSafeArea()
         }
-        .alert("Camera access is off", isPresented: denied) {
-            Button("Open Settings") {
-                if let url = CameraAccess.settingsURL { UIApplication.shared.open(url) }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("To take a photo here, allow SHAFT to use the camera in Settings.")
-        }
+        .cameraPermissionAlert(denied: denied)
     }
 
     /// A field scrolled past its height: the line at its edge dissolves in `textInset`, which is empty at rest, and

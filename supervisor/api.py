@@ -86,6 +86,11 @@ COWORK_SESSION_IDLE_S, _ = knob(
     "SHAFT_COWORK_SESSION_IDLE_S", "1800", whole, "seconds a Co-work conversation (the Mac's always-listening mode) "
     "keeps its instance's process up between requests, which come minutes apart; capped by SHAFT_IDLE_MINUTES",
     group="Runs and conversations", services=("api",))
+TALK_HOLD_S, _ = knob(
+    "SHAFT_TALK_HOLD_S", "120", whole, "seconds an instance's cycles wait after the last sign of a conversation the "
+    "operator is having with it aloud (Talk); 0: they wait only while it replies",
+    group="Runs and conversations", services=("api",))
+COWORK_HOLD_S = 30        # a Co-work request being spoken: until it is sent, or given up
 DOORBELL_LOG = "doorbell.jsonl"
 CONVERSATION_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")   # X-Shaft-Conversation: a client's own name for a conversation
 CLIENT_CHANNELS = ("web", "telegram")    # X-Shaft-Channel: where the operator is talking (channel.py routes alerts there)
@@ -391,6 +396,11 @@ class Conversations:
                 self.talks[key] = t
                 return self._touch(t, channel, cid)
 
+    def reserved(self, model: str, cid: str) -> str | None:
+        """The talk id kept for a conversation prepared and not spoken in yet."""
+        with self.lock:
+            return (self.prepared.get(self._key(model, [], cid)) or (None,))[0]
+
     def _touch(self, t: dict, channel: str, cid: str | None) -> str:
         """Under self.lock."""
         t["last"] = time.time()
@@ -558,6 +568,61 @@ class Live:
                 self._drop(entry["model"], entry["talk_id"])
 
 
+class TalkHolds:
+    """The conversations the operator is having aloud now, by talk id. Each is registered as a reply is (runner.Reply),
+    so a running cycle pauses and no other starts until it ends: with Talk open, pausing the cycle that had begun
+    between two turns took 9 to 14 s of every answer (2026-12-19). It ends when the operator closes Talk, or TALK_HOLD_S
+    after its last sign of life (Talk opened, words being said, an answer given); the instance itself is taken only by
+    the replies and their preparation."""
+
+    def __init__(self, running=lambda: set()):
+        """`running()`: the talk ids with a reply outstanding. A conversation's time does not run out under its reply."""
+        self.lock = threading.Lock()
+        self.held: dict[str, list] = {}          # talk id -> [its registration, when it runs out, its time, its model]
+        self.running = running
+
+    def keep(self, model: str, talk_id: str, seconds: float) -> None:
+        if seconds <= 0 or paused(model):
+            return
+        with self.lock:
+            until = time.monotonic() + seconds
+            if talk_id in self.held:
+                self.held[talk_id][1:3] = [until, seconds]
+                return
+            self.held[talk_id] = [Reply(model, "talking").__enter__(), until, seconds, model]
+            if len(self.held) == 1:
+                threading.Thread(target=self._expire, daemon=True, name="talk-holds").start()
+        log(f"{model}: its cycles wait while the operator talks with it")
+
+    def holds(self, talk_id: str) -> bool:
+        with self.lock:
+            return talk_id in self.held
+
+    def ids(self) -> set[str]:
+        with self.lock:
+            return set(self.held)
+
+    def end(self, talk_id: str) -> None:
+        with self.lock:
+            if held := self.held.pop(talk_id, None):
+                held[0].__exit__(None, None, None)
+
+    def _expire(self) -> None:
+        while True:
+            with self.lock:
+                now, running = time.monotonic(), self.running()
+                for talk_id, held in list(self.held.items()):
+                    if paused(held[3]):                  # `shaft kill` waits for what is registered
+                        held[1] = now
+                    elif talk_id in running:
+                        held[1] = now + held[2]
+                    if held[1] <= now:
+                        self.held.pop(talk_id)[0].__exit__(None, None, None)
+                if not self.held:
+                    return
+            threading.Event().wait(0.5)
+
+
 class VoiceSessions:
     """The voice conversations' warm processes (runner.Warm), by talk id: a spoken, streamed request in
     a conversation that has one is answered by its process, which stays up between turns; one that has none starts it.
@@ -685,6 +750,7 @@ class Handler(BaseHTTPRequestHandler):
     conversations: Conversations
     live: Live
     answered: Answered | None = None
+    holds = TalkHolds()                    # the conversations being had aloud now (serve gives it the live replies)
     voice: VoiceSessions | None = None     # the warm voice sessions (serve makes them; None: every turn runs cold)
 
     def log_message(self, fmt, *args):
@@ -826,7 +892,16 @@ class Handler(BaseHTTPRequestHandler):
             text = body.get("text", "")
             if not isinstance(text, str):
                 return self._error(400, "text is what the operator has said so far")
-            return self._warm(model, messages, app, cid, channel, body.get("cowork") is True, pick, text.strip())
+            if body.get("over") is True:          # the operator closed Talk
+                if talk_id := self.conversations.current(model, messages, cid) or self.conversations.reserved(model, cid):
+                    self.holds.end(talk_id)
+                return self._json(200, {"warming": False, "why": "the conversation is over"})
+            history = body.get("history", [])
+            if not isinstance(history, list) or any(not isinstance(m, dict) or m.get("role") not in ("user", "assistant")
+                                                    for m in history):
+                return self._error(400, "history is the conversation so far: user and assistant messages")
+            return self._warm(model, messages + history, app, cid, channel, body.get("cowork") is True, pick,
+                              text.strip())
         messages = body.get("messages") or []
         if route == "/v1/chat/end":
             return self._end(model, messages, cid)
@@ -868,9 +943,12 @@ class Handler(BaseHTTPRequestHandler):
                 # None starts while a deploy restarts the services. One running never holds a restart up (it ends with
                 # the API): preparing takes seconds, and the barrier gives up after ten.
                 with core.admitting():
-                    talk_id = self.conversations.talk_id(model, messages, cid, channel)
+                    talk_id = self.conversations.talk_id(
+                        model, [m for m in messages if m.get("role") == "system"], cid, channel)
                 request = {**self._request(messages, talk_id, app, voice=True, cowork=cowork), "type": "warm",
                            **({"text": text} if text else {})}
+                if not cowork or text:            # Co-work listens all day: only a request being said holds
+                    self.holds.keep(model, talk_id, COWORK_HOLD_S if cowork else TALK_HOLD_S)
 
                 def skip() -> bool:
                     nonlocal why
@@ -888,7 +966,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not skip():
                     session = Handler.voice.get(model, talk_id, COWORK_SESSION_IDLE_S if cowork else None,
                                                 **({"pick": pick} if pick else {}))
-                    code = session.reply(request, on_event, cancelled=skip)
+                    code = session.reply(request, on_event, cancelled=skip, on_wait=lambda: self.holds.holds(talk_id))
                     if code is not None:
                         why = {Warm.BUSY: "the instance or voice session is busy",
                                Warm.ALREADY: "the voice session is already running",
@@ -915,6 +993,7 @@ class Handler(BaseHTTPRequestHandler):
         if talk_id in self.live.replies:
             return self._error(409, f"{model} is still replying: stop the reply first", "conflict")
         self.conversations.end(model, messages, cid)
+        self.holds.end(talk_id)
         if Handler.voice is not None:
             Handler.voice.end(talk_id, "its conversation was ended by its client")
         spawn_recover(model)
@@ -962,11 +1041,20 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, UnsafePath) as e:
                 log(f"api: could not pass held messages to {model}: {e}")
 
+        said: list[str] = []                      # the step being written: at the end, the answer
+        whole = threading.Event()                 # it ended as an answer, neither stopped nor failed
+
         def on_event(ev: dict) -> None:
             if ev.get("type") == "done":          # the supervisor's own word
                 return
+            if ev.get("type") == "tool_start":
+                said.clear()
+            if ev.get("type") == "content":
+                said.append(ev["text"])
             if ev.get("type") in ("content", "turn_end"):
                 answered.set()
+            if ev.get("type") == "turn_end":
+                whole.set()
             if ev.get("type") == "error":
                 errored.set()
             events.put(ev)
@@ -982,7 +1070,22 @@ class Handler(BaseHTTPRequestHandler):
         else:
             raise RuntimeError(f"{model}'s voice session kept ending before it could take the turn")
         stops.clear()                             # over: a late Stop must not reach the next turn
+        if code is None and said and whole.is_set() and not errored.is_set():
+            request["answer"] = "".join(said)     # _get_ready_again
         return code, (session.stderr_tail() if code is not None else None)
+
+    def _get_ready_again(self, model: str, talk_id: str, request: dict, pick: dict | None = None) -> None:
+        """An answer was given in a conversation the operator is having aloud: what it changed (a promise, a correction)
+        is put in the kept prompt now, while he listens, not when he has spoken again."""
+        if not self.holds.holds(talk_id):         # he closed Talk, or no Talk holds it: nothing to get ready for
+            return
+        session = Handler.voice.get(model, talk_id, **({"pick": pick} if pick else {}))
+        again = {**{k: v for k, v in request.items() if k != "answer"}, "type": "warm", "again": True,
+                 "messages": [*request["messages"], {"role": "assistant", "content": request["answer"]}]}
+        try:
+            session.reply(again, lambda ev: None, cancelled=lambda: paused(model))
+        except Exception as e:
+            log(f"{model}: voice session not prepared for the next turn ({type(e).__name__}: {e})")
 
     @staticmethod
     def _timed(model: str, title: str, talk_id: str, channel: str, timing: Timing, answered: bool,
@@ -1080,6 +1183,8 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(e, core.Restarting):
                 return self._error(503, str(e), "server_error")
             raise
+        if cowork:
+            self.holds.end(talk_id)              # the request is said: its reply is what the cycles wait for now
         try:
             ticket = self.reply_queue.join(model, title, talk_id)
         except BaseException:
@@ -1117,7 +1222,7 @@ class Handler(BaseHTTPRequestHandler):
                         if cancelled.is_set():          # the client left while waiting: never run it later
                             log_wait("left")
                             return
-                        time.sleep(1)
+                        time.sleep(0.2)
                 if cancelled.is_set():
                     log_wait("left")
                     return
@@ -1161,6 +1266,8 @@ class Handler(BaseHTTPRequestHandler):
                             served.wait(SERVED_WAIT_S)
                         finally:
                             reply.__exit__(None, None, None)
+                            if warm and not cowork and request.get("answer"):
+                                self._get_ready_again(model, talk_id, request, pick)
 
         try:
             threading.Thread(target=work, daemon=True).start()
@@ -1332,6 +1439,7 @@ def serve() -> int:
     record_service("api", {"port": PORT, "idle_minutes": IDLE_MINUTES})
     Handler.conversations = Conversations()
     Handler.live = Live()
+    Handler.holds = TalkHolds(Handler.live.running)
     Handler.voice = VoiceSessions(Handler.conversations.is_open)
     stop_runs_on_signal()                        # stopped (launchd), it ends its replies' agents first (warm ones too)
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
@@ -1341,7 +1449,7 @@ def serve() -> int:
         while True:
             time.sleep(60)
             try:
-                Handler.conversations.write_up_idle(Handler.live.running)
+                Handler.conversations.write_up_idle(lambda: Handler.live.running() | Handler.holds.ids())
             except Exception as e:
                 log(f"api janitor: {e}")
 

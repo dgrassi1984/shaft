@@ -1537,13 +1537,17 @@ def _model_body(sel: dict | None) -> dict:
     return {"shaft_model": {"model": sel["model"], "effort": sel.get("effort")}} if sel else {}
 
 
-def warm_voice(chat: dict, text: str = "") -> None:
-    """Prepare the voice process with the system part of the next reply's request. `text`: what the operator has said
-    so far of the message still being spoken, for which memory is searched already."""
+def warm_voice(chat: dict, text: str = "", over: bool = False) -> None:
+    """Prepare the voice process with the next reply's request, all but the message to come. `text`: what the operator
+    has said so far of it, for which memory is searched already. `over`: he closed Talk, so nothing waits for him."""
     name = chat["instance"]
     try:
-        messages = [m for m in _api_messages(chat) if m["role"] == "system"]
+        so_far = [] if over else _api_messages(chat)
+        messages = [m for m in so_far if m["role"] == "system"]
+        history = [m for m in so_far if m["role"] != "system"]
         status, body = _post(chat, "warm", {"model": name, "messages": messages,   # it answers once ready
+                                            **({"history": history} if history else {}),
+                                            **({"over": True} if over else {}),
                                             **_model_body(chat.get("model_once") or chat.get("model")),
                                             **({"text": text} if text else {}),
                                             **({"cowork": True} if chat.get("cowork") else {})}, timeout=120)
@@ -1982,7 +1986,12 @@ def _timing_item(t: dict, heard: dict | None = None) -> dict:
 VOICE_TIMINGS = "voice_timings.jsonl"   # one row per spoken turn whose answer was heard, as its device measured it
 
 
-def voice_heard(name: str, cid: str, mid: str, turn_end_s: float, total_s: float) -> bool:
+# What the device saw on the way, from the operator's last word too: the server took the turn, the reply's first text
+# came, its first sentence was ready to be said (the rest, to `total_s`, is the voice's).
+VOICE_MARKS = ("taken_s", "text_s", "sentence_s")
+
+
+def voice_heard(name: str, cid: str, mid: str, turn_end_s: float, total_s: float, marks: dict | None = None) -> bool:
     """A device says how long a spoken turn took, from the operator's last word: to the turn being sent
     (`turn_end_s`) and to the first sound of the answer (`total_s`). Only the device knows either. The first report counts. Kept on the turn,
     so the answer shows it above its other times (_heard_line), and in VOICE_TIMINGS. False: no such spoken turn."""
@@ -1994,7 +2003,8 @@ def voice_heard(name: str, cid: str, mid: str, turn_end_s: float, total_s: float
             return False
         if "heard" in turn:                      # the first sound is heard once
             return True
-        turn["heard"] = {"turn_end_s": round(turn_end_s, 2), "total_s": round(total_s, 2)}
+        turn["heard"] = {"turn_end_s": round(turn_end_s, 2), "total_s": round(total_s, 2),
+                         **{k: round(float(s), 2) for k, s in (marks or {}).items()}}
         save(chat)
     row = {"ts": _now(), "instance": name, "chat": cid, "mid": mid, "cowork": bool(chat.get("cowork")), **turn["heard"]}
     log(f"{name}: spoken turn heard after {total_s:.1f}s (its end took {turn_end_s:.1f}s)")
@@ -2007,8 +2017,10 @@ def voice_heard(name: str, cid: str, mid: str, turn_end_s: float, total_s: float
 
 
 def _heard_line(heard: dict) -> str:
+    voice = heard["total_s"] - heard["text_s"] if "text_s" in heard else None
     return (f"{heard['total_s']:.1f}s from your last word to the first sound "
-            f"({heard['turn_end_s']:.1f}s to know you had finished)")
+            f"({heard['turn_end_s']:.1f}s to know you had finished"
+            + (f", {voice:.1f}s from the first text to its voice" if voice is not None and voice >= 0 else "") + ")")
 
 
 def _spent(timing: dict | None, started: str | None) -> dict | None:
