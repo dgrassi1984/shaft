@@ -172,6 +172,117 @@ struct VoiceSessionOrderTests {
         #expect(speech.said == (hasStandIn ? expected : []))
     }
 
+    @Test(arguments: [false, true])
+    func photoGoesWithNextTurnOnlyOnce(firstFails: Bool) async throws {
+        let server = StubServer { request in
+            if request.path.hasSuffix("/send") {
+                let body = String(decoding: request.body, as: UTF8.self)
+                return .json(firstFails && body.contains("first question") ? 503 : 200,
+                             #"{"said":"sent","chat":"web-1","file":null}"#)
+            }
+            if request.path.hasSuffix("/stream") { return events("aaaaaaaaaaaaaaaa", "Answer.") }
+            return .json(404, "{}")
+        }
+        let transcriber = PushedTranscriber()
+        let speech = LoggedSpeech()
+        let session = VoiceSession(client: server.client, instance: "example", instanceName: "Example", language: .en,
+                                   tuning: VoiceTuning(endpointS: 0.7), transcriber: transcriber,
+                                   speech: speech, sounds: NoSounds())
+        try await session.start()
+        defer { Task { await session.end() } }
+        transcriber.say("first question")
+        try await waitFor("first words") { session.transcript == "first question" }
+        try #require(session.attachPhoto(data: Data("photo bytes".utf8), name: "photo.jpg"))
+        let file = try #require(session.pendingPhotos.first)
+        try await waitFor("first send started") { server.requests.contains { $0.path.hasSuffix("/send") } }
+        try await waitFor("first send complete") {
+            firstFails ? session.pendingPhotos == [file] : !FileManager.default.fileExists(atPath: file.fileURL.path)
+        }
+        try await waitFor("listening again") { session.state == .listening }
+        transcriber.say("second question")
+        try await waitFor("second words") { session.transcript == "second question" }
+        try await waitFor("two sends") { server.requests.filter { $0.path.hasSuffix("/send") }.count == 2 }
+        let bodies = server.requests.filter { $0.path.hasSuffix("/send") }.map { String(decoding: $0.body, as: UTF8.self) }
+        #expect(bodies[0].contains("photo bytes"))
+        #expect(bodies[0].contains("filename=\"photo.jpg\""))
+        #expect(bodies[1].contains("photo bytes") == firstFails)
+        try await waitFor("photo deleted") { !FileManager.default.fileExists(atPath: file.fileURL.path) }
+        #expect(session.pendingPhotos.isEmpty)
+    }
+
+    @Test func photoAloneWaitsForSendAndEndDropsPendingPhotos() async throws {
+        let server = StubServer { request in
+            if request.path.hasSuffix("/send") { return .json(200, #"{"said":"sent","chat":"web-1","file":null}"#) }
+            if request.path.hasSuffix("/stream") { return events("aaaaaaaaaaaaaaaa", "Answer.") }
+            return .json(404, "{}")
+        }
+        let session = VoiceSession(client: server.client, instance: "example", instanceName: "Example", language: .en,
+                                   tuning: VoiceTuning(endpointS: 0.3), transcriber: PushedTranscriber(),
+                                   speech: LoggedSpeech(), sounds: NoSounds())
+        try await session.start()
+        defer { Task { await session.end() } }
+        try await waitFor("listening") { session.state == .listening }
+        try #require(session.attachPhoto(data: Data("removed bytes".utf8), name: "removed.jpg"))
+        let removed = try #require(session.pendingPhotos.first)
+        session.removePhoto(removed)
+        #expect(!FileManager.default.fileExists(atPath: removed.fileURL.path))
+        try #require(session.attachPhoto(data: Data("photo bytes".utf8), name: "photo.jpg"))
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(!server.requests.contains { $0.path.hasSuffix("/send") })
+        session.setAutoSend(false)
+        session.submit()
+        try await waitFor("photo-only send") { server.requests.contains { $0.path.hasSuffix("/send") } }
+        let send = try #require(server.requests.first { $0.path.hasSuffix("/send") })
+        let body = String(decoding: send.body, as: UTF8.self)
+        #expect(body.contains("name=\"text\"\r\n\r\n\r\n"))
+        #expect(body.contains("photo bytes"))
+        #expect(!body.contains("removed bytes"))
+        try #require(session.attachPhoto(data: Data("unsent bytes".utf8), name: "unsent.jpg"))
+        let unsent = try #require(session.pendingPhotos.first)
+        await session.end()
+        #expect(session.pendingPhotos.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: unsent.fileURL.path))
+        #expect(server.requests.filter { $0.path.hasSuffix("/send") }.count == 1)
+    }
+
+    @Test func anAdditionCarriesThePendingPhoto() async throws {
+        let gate = Gate()
+        let server = StubServer { request in
+            if request.path.hasSuffix("/send") {
+                var response = StubServer.Response.json(200, #"{"said":"sent","chat":"web-1","file":null}"#)
+                if String(decoding: request.body, as: UTF8.self).contains("first question") {
+                    response.beforeReply = { await gate.wait() }
+                }
+                return response
+            }
+            if request.path.hasSuffix("/stream") { return events("aaaaaaaaaaaaaaaa", "Answer.") }
+            return .json(404, "{}")
+        }
+        let transcriber = PushedTranscriber()
+        let session = VoiceSession(client: server.client, instance: "example", instanceName: "Example", language: .en,
+                                   tuning: VoiceTuning(autoSend: false), transcriber: transcriber,
+                                   speech: LoggedSpeech(), sounds: NoSounds())
+        try await session.start()
+        defer { Task { await session.end() } }
+        defer { gate.release() }
+        transcriber.say("first question")
+        try await waitFor("first words") { session.transcript == "first question" }
+        session.submit()
+        try await waitFor("thinking") { session.state == .thinking }
+        session.add()
+        try await waitFor("adding") { session.state == .userTalking }
+        try #require(session.attachPhoto(data: Data("photo bytes".utf8), name: "photo.jpg"))
+        transcriber.say("look at this")
+        try await waitFor("addition words") { session.transcript == "look at this" }
+        session.submit()
+        gate.release()
+        try await waitFor("two sends") { server.requests.filter { $0.path.hasSuffix("/send") }.count == 2 }
+        let bodies = server.requests.filter { $0.path.hasSuffix("/send") }.map { String(decoding: $0.body, as: UTF8.self) }
+        #expect(!bodies[0].contains("photo bytes"))
+        #expect(bodies[1].contains("photo bytes"))
+        #expect(!server.requests.contains { $0.path.hasSuffix("/stop") })
+    }
+
     @Test func mutingRightAfterSpeakingSendsTheFlushedFinal() async throws {
         let server = StubServer { request in
             if request.path.hasSuffix("/send") {

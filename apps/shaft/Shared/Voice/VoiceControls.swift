@@ -436,7 +436,7 @@ struct VoiceSendButton: View {
     let compact: Bool
 
     var body: some View {
-        if session.state == .userTalking {
+        if session.state == .userTalking || !session.pendingPhotos.isEmpty {
             Button { model.submit() } label: {
                 Label("Send", systemImage: "arrow.up.circle.fill")
             }
@@ -483,6 +483,7 @@ struct VoiceEndButton: View {
 struct VoiceBottomBar: View {
     let model: VoiceScreenModel
     var end: () -> Void
+    var takePhoto: (() -> Void)? = nil
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -501,6 +502,16 @@ struct VoiceBottomBar: View {
             VoiceSendButton(model: model, session: session, compact: false)
             VoiceAddButton(model: model, session: session, compact: false)
             VoiceMuteButton(model: model, session: session, compact: false)
+            #if os(iOS)
+            if let takePhoto {
+                Button(action: takePhoto) {
+                    Label("Photo", systemImage: "camera.fill")
+                }
+                .buttonStyle(VoiceControlStyle(tone: .plain, compact: false))
+                .accessibilityLabel("Take a photo for \(model.instance)")
+                .disabled(!session.canAttachPhoto)
+            }
+            #endif
         }
         VoiceEndButton(compact: false, end: end)
     }

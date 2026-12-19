@@ -2,6 +2,8 @@ import Foundation
 
 /// What the composer holds for one instance: the text, the ↩ Reply cards with their answers, and the files attached.
 public struct Draft: Codable, Sendable, Equatable {
+    public static let photoSelectionLimit = 10
+
     public var text: String
     public var quotes: [Quote]
     public var attachments: [DraftAttachment]

@@ -1,5 +1,8 @@
 import SHAFTKit
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// Voice mode for one instance: what runs it, apart from how it is drawn. It asks for a voice
 /// first when the instance has none for the language, builds and starts the session (`VoiceSetup`), turns a start
@@ -363,6 +366,11 @@ struct VoiceScreen: View {
 private struct VoiceFullScreen: View {
     let model: VoiceScreenModel
     var end: () -> Void
+    #if os(iOS)
+    @State private var cameraSession: VoiceSession?
+    @State private var cameraDenied = false
+    @State private var photoError = false
+    #endif
 
     var body: some View {
         VStack(spacing: 0) {
@@ -380,6 +388,9 @@ private struct VoiceFullScreen: View {
                                                   size: .large)
                                 VoiceLines(session: session, instance: model.instance, size: .large)
                                 VoiceDelay(latency: session.latency)
+                                #if os(iOS)
+                                if !session.pendingPhotos.isEmpty { pendingPhotos(session) }
+                                #endif
                             }
                             .padding(.horizontal, Design.Space.gutter)
                             .padding(.vertical, Design.Space.s24)
@@ -400,10 +411,104 @@ private struct VoiceFullScreen: View {
                 }
             }
             .frame(maxHeight: .infinity)
+            #if os(iOS)
+            VoiceBottomBar(model: model, end: end, takePhoto: cameraAvailable ? { takePhoto() } : nil)
+            #else
             VoiceBottomBar(model: model, end: end)
+            #endif
         }
         .background(Color.canvas.ignoresSafeArea())
+        #if os(iOS)
+        .accessibilityHidden(cameraSession != nil)
+        .overlay {
+            if let session = cameraSession {
+                VoiceCameraView(onShutter: { session.takingPhoto = true },
+                                onCapture: { image in
+                                    guard cameraSession === session else { return }
+                                    attachPhoto(image, to: session)
+                                    closeCamera()
+                                },
+                                onFailure: { session.takingPhoto = false },
+                                onClose: closeCamera)
+            }
+        }
+        .onChange(of: model.session.map(ObjectIdentifier.init)) { _, _ in closeCamera() }
+        .onDisappear { closeCamera() }
+        .cameraPermissionAlert(denied: $cameraDenied)
+        .alert("Could not attach the photo", isPresented: $photoError) {
+            Button("OK", role: .cancel) {}
+        }
+        #endif
     }
+
+    #if os(iOS)
+    private var debugPhoto: String? {
+        #if DEBUG
+        if let path = ProcessInfo.processInfo.environment["SHAFT_DEV_VOICE_PHOTO"], !path.isEmpty { return path }
+        #endif
+        return nil
+    }
+
+    private var cameraAvailable: Bool { debugPhoto != nil || CameraAccess.isAvailable }
+
+    private func takePhoto() {
+        guard let session = model.session, session.canAttachPhoto else { return }
+        if let path = debugPhoto {
+            let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : URL.documentsDirectory.appending(path: path)
+            if let image = UIImage(contentsOfFile: url.path) { attachPhoto(image, to: session) }
+            else { photoError = true }
+            return
+        }
+        Task {
+            let allowed = await CameraAccess.request()
+            guard model.session === session, !model.closed else { return }
+            if allowed { cameraSession = session } else { cameraDenied = true }
+        }
+    }
+
+    private func attachPhoto(_ image: UIImage, to session: VoiceSession) {
+        guard let (data, name) = ItemImport.cameraPhoto(image), session.attachPhoto(data: data, name: name) else {
+            photoError = true
+            return
+        }
+    }
+
+    private func closeCamera() {
+        cameraSession?.takingPhoto = false
+        cameraSession = nil
+    }
+
+    private func pendingPhotos(_ session: VoiceSession) -> some View {
+        VStack(alignment: .leading, spacing: Design.Space.s8) {
+            Text("Goes with what you say next")
+                .font(.footnote)
+                .foregroundStyle(Color.textSecondary)
+            ScrollView(.horizontal) {
+                HStack {
+                    ForEach(session.pendingPhotos, id: \.fileURL) { file in
+                        ZStack(alignment: .topTrailing) {
+                            if let image = UIImage(contentsOfFile: file.fileURL.path) {
+                                Image(uiImage: image)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 76, height: 76)
+                                    .clipped()
+                                    .accessibilityHidden(true)
+                            }
+                            Button { session.removePhoto(file) } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.white, .black)
+                                    .font(.title2)
+                                    .padding(4)
+                            }
+                            .accessibilityLabel("Remove photo")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #endif
 
     private var topBar: some View {
         HStack(spacing: Design.Space.s12) {

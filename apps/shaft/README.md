@@ -313,6 +313,7 @@ Debug builds take two test hooks from the environment (`Shared/Voice/VoiceSetup.
 | Variable | What |
 |---|---|
 | `SHAFT_DEV_VOICE_FILES=<path>@<seconds>[,<path>@<seconds>…]` | recorded speech instead of the microphone: each file is heard at its offset from the session's start, at real time, with silence between and after. No permission is asked. A relative path is taken from `SHAFT_DEV_DIR` (the Mac), else from the app's Documents folder |
+| `SHAFT_DEV_VOICE_PHOTO=<path>` | shows Photo in voice mode on the iPhone or iPad simulator and attaches the image at that path when tapped. An absolute path or a path relative to the app’s Documents folder |
 | `SHAFT_DEV_VOICE_SILENT=1` | the silent audio graph: nothing is played aloud and the microphone is never opened. Alone, the session hears silence |
 
 Use both together for a run that neither listens nor plays aloud. A value that cannot be used (a malformed item, a

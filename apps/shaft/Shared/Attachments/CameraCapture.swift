@@ -75,4 +75,17 @@ enum CameraAccess {
     /// SHAFT's page in the system Settings app, where denied camera permission can be turned back on.
     static var settingsURL: URL? { URL(string: UIApplication.openSettingsURLString) }
 }
+
+extension View {
+    func cameraPermissionAlert(denied: Binding<Bool>) -> some View {
+        alert("Camera access is off", isPresented: denied) {
+            Button("Open Settings") {
+                if let url = CameraAccess.settingsURL { UIApplication.shared.open(url) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("To take a photo here, allow SHAFT to use the camera in Settings.")
+        }
+    }
+}
 #endif
