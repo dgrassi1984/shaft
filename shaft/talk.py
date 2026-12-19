@@ -367,6 +367,9 @@ def _app_rules(request: dict, held: dict | None) -> tuple[str, str]:
             "\n\n".join(t for t in texts if t.startswith(THREADS_DIGEST)))
 
 
+FRESH_S = 20    # a kept prompt that `prepare` checked this recently is taken as it is by the one reply after it
+
+
 def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dict | None) -> str:
     app = request.get("client") or "an app"
     voice = request.get("voice") is True
@@ -377,6 +380,11 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
     def made_of(at) -> str:
         return json.dumps([voice, cowork, app, app_rules, specs, prompts.sources(state, cfg, at)], default=str)
 
+    asked = json.dumps([voice, cowork, app, app_rules, specs], default=str)
+    if held is not None:
+        prepared, held["asked"] = held.pop("prepared", None), asked
+        if prepared and prepared[0] == asked and time.monotonic() - prepared[1] < FRESH_S:
+            return held["system"]     # prepared for this very reply: not read all over again after the last word
     if held is not None and "at" in held and held.get("kept") == made_of(held["at"]):
         return held["system"]
 
@@ -458,10 +466,12 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
                                   "via": app, **spoken})
         view.prepared(**{name: round(b - a, 2) for name, a, b in zip(("context_s", "recall_s", "corrections_s"),
                                                                      laps, laps[1:])})
-    turn = [{"role": "system", "content": system}, *dialogue]
+    turn = [{"role": "system", "content": system}, *_opened(held, system, toolbox, dialogue)]
     log_start = len(toolbox.log)
     reply = _respond(client, cfg, toolbox, turn, view, Interjections(cfg, state, talk_id, app, view),
                      effort=getattr(cfg, "VOICE_REASONING_EFFORT", "") if voice else "")
+    if held is not None and (reply is None or toolbox.reply_plan.get("cut")):
+        held["open"] = None      # stopped half way, or ended with fewer tools: the session is not one to go on from
     if reply is not None:
         archive_read_inbox(state, toolbox.log[log_start:])
         state.append_episode({"kind": "talk", "talk_id": talk_id, "role": "assistant", "content": reply.content,
@@ -514,13 +524,53 @@ def _turn_context(cfg, state: State, talk_id: str, held: dict, threads: str = ""
     return prompts.TURN_CONTEXT.format(operator=cfg.OPERATOR_NAME, context="\n\n".join(parts))
 
 
-def prepare(cfg, state: State, request: dict, held: dict) -> dict:
+# What opens a model session before the operator has spoken (_open). The answer is dropped.
+OPENING = ("[SHAFT] The operator is about to speak to you in this conversation. Nothing is asked of you yet. "
+           "Answer with exactly: ok")
+SESSION_CHANNELS = ("codex", "claudecode", "grok", "antigravity")   # plans whose model session stays open between requests
+
+
+def _open(cfg, client: Client, toolbox: Toolbox, request: dict, held: dict) -> None:
+    """Have the model read the kept prompt and the conversation so far before the operator has spoken: a session that
+    starts with his message gave its first word after 4.3 s at the median, one already open after 1.9 s (2026-12-19).
+    Only where the session stays open (SESSION_CHANNELS) and only when the one open has another prompt. The exchange
+    stays in the first request that follows (_opened), so that the channel goes on from it."""
+    if cfg.LLM_MODEL.partition("/")[0] not in SESSION_CHANNELS:
+        return
+    key = hash((held["system"], json.dumps(_offered(toolbox), default=str)))
+    if held.get("open") == key:
+        return
+    so_far = [{"role": m["role"], "content": _text(m.get("content"))}
+              for m in request.get("messages", []) if m.get("role") in ("user", "assistant")]
+    ask = {"role": "user", "content": OPENING}
+    reply = client.stream([{"role": "system", "content": held["system"]}, *so_far, ask], 1024, purpose="talk-open",
+                          tools=_offered(toolbox),
+                          **({"reasoning_effort": effort} if (effort := cfg.VOICE_REASONING_EFFORT) else {}))
+    if reply.tool_calls:          # it did something else: the next request starts a session of its own, as before
+        return
+    held.update(open=key, opening=[ask, {"role": "assistant", "content": reply.content}])
+
+
+def _opened(held: dict | None, system: str, toolbox: Toolbox, dialogue: list[dict]) -> list[dict]:
+    """The conversation as the open model session knows it: with the exchange that opened it, right before the message
+    that follows, once. After this reply the session holds the reply itself, and goes on from that."""
+    if held is None:
+        return dialogue
+    key = hash((system, json.dumps(_offered(toolbox), default=str)))
+    opening = held.pop("opening", None) if held.get("open") == key else None
+    held.pop("opening", None)
+    held["open"] = key
+    return [*dialogue[:-1], *opening, dialogue[-1]] if opening else dialogue
+
+
+def prepare(cfg, state: State, request: dict, held: dict, client: Client | None = None) -> dict:
     """Do now what the next spoken reply would do before its first model call, and say nothing: at Talk's opening, and
     again while the operator is still speaking (`text`: what was heard so far). The kept prompt is written again only
     when something in it changed, the conversations not written up are read, and memory is searched for the words
-    heard, so the reply finds them ranked (memory._rankings). It consumes nothing that is said once (_turn_context).
+    heard, so the reply finds them ranked (memory._rankings); when nothing is being said yet, the model session is
+    opened too (_open). It consumes nothing that is said once (_turn_context).
     Returns the new `held`: one that failed or was stopped half way leaves the old one as it was."""
-    ready = dict(held)
+    ready = {k: v for k, v in held.items() if k != "prepared"}
     talk_id = str(request.get("talk_id") or "")
     toolbox = _answer_toolbox(cfg, state, talk_id)
     with surprises.parsed_once(keep=True):
@@ -530,6 +580,14 @@ def prepare(cfg, state: State, request: dict, held: dict) -> dict:
         memory.search(state.root, text or "conversation")
         if text:
             corrections.closest(state.root, text)
+    ready["prepared"] = (ready["asked"], time.monotonic())
+    if not text and client is not None:
+        try:
+            _open(cfg, client, toolbox, request, ready)
+        except KeyboardInterrupt:     # the operator's message came first: the rest is ready for it
+            pass
+        except Exception as e:        # the reply opens it, as before
+            print(f"voice warm-up: model session not opened ({type(e).__name__}: {e})", file=sys.stderr)
     return ready
 
 
@@ -567,7 +625,7 @@ def answer_loop(cfg, state: State, client: Client, inp=None) -> None:
             if not warming:
                 answer(cfg, state, client, request, held)
             else:
-                held = prepare(cfg, state, request, held)
+                held = prepare(cfg, state, request, held, client)
         except KeyboardInterrupt:           # stopped outside a model call (_respond handles those)
             view.interrupted()
         except Exception as e:
@@ -577,6 +635,18 @@ def answer_loop(cfg, state: State, client: Client, inp=None) -> None:
                 raise
             print(f"voice warm-up: {type(e).__name__}: {e}", file=sys.stderr)
         view._emit(type=REQUEST_DONE)
+
+
+QUEUE_SPEC = _spec("queue_for_next_cycle", "Queue unfinished conversation work for my next live cycle; sends no reply.",
+                   {"task": {"type": "string"}, "why": {"type": "string"}})
+PLAN_SPEC = _spec("plan_reply", "Set this reply's budget, counted from its start, within the configured ceilings.",
+                  {"calls": {"type": "integer", "minimum": 1}, "seconds": {"type": "integer", "minimum": 1},
+                   "why": {"type": "string"}})
+
+
+def _offered(toolbox: Toolbox) -> list[dict]:
+    """The tools a reply's model calls offer."""
+    return toolbox.specs() + [QUEUE_SPEC, PLAN_SPEC]
 
 
 def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, interjections=None, effort: str = ""):
@@ -639,14 +709,9 @@ def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, 
         return (f"Queued in inbox/{path.name} for my next cycle"
                 + ("; its answer will come back in this conversation." if conv else "."))
 
-    controls = {"queue_for_next_cycle": agent.Control(_spec(
-        "queue_for_next_cycle", "Queue unfinished conversation work for my next live cycle; sends no reply.",
-        {"task": {"type": "string"}, "why": {"type": "string"}}), queue),
-        "plan_reply": agent.Control(_spec(
-            "plan_reply", "Set this reply's budget, counted from its start, within the configured ceilings.",
-            {"calls": {"type": "integer", "minimum": 1}, "seconds": {"type": "integer", "minimum": 1},
-             "why": {"type": "string"}}), plan_reply, repeatable=True)}
-    tools = toolbox.specs() + [c.spec for c in controls.values()]
+    controls = {"queue_for_next_cycle": agent.Control(QUEUE_SPEC, queue),
+                "plan_reply": agent.Control(PLAN_SPEC, plan_reply, repeatable=True)}
+    tools = _offered(toolbox)
     toolbox.loop_guard = loopguard.Guard(cfg.LOOP_GUARD, cfg.LOOP_EFFECT_ROUNDS)
 
     def on_progress(processed: int, total: int) -> None:
@@ -662,6 +727,7 @@ def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, 
         if (calls > 0 and used_calls() >= calls
                 or seconds > 0 and time.monotonic() - began >= seconds):
             t = [controls["queue_for_next_cycle"].spec]   # the rest waits for a cycle
+            plan["cut"] = True
             msgs = [*msgs, {"role": "user", "content": "[runtime] Reply now, saying what you will do next. "
                            "The reply-first budget is used: no more tools, except queue_for_next_cycle for "
                            "the work you have not done."}]
