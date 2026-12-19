@@ -490,8 +490,11 @@ COWORK_NOTE = ("\n\nThe operator is working at his Mac and spoke this to you by 
                "talking with others, and he hears you only when you choose to speak. Begin your final answer with exactly "
                "one tag. [done] then one short line, when you did what he asked and nothing more needs saying. [voice] "
                "then one or two short spoken sentences, in the language he spoke, when he asked something he wants to hear "
-               "now. [note] then the full answer, when it is long or has tables, links or details he will read later. Use "
-               "your tools as you normally would, and look at his screen when he points at it.")
+               "now. [note] then the full answer, when it is long or has tables, links or details he will read later. "
+               "When he asked something and you need tools before you can answer, first write [voice] and one short, "
+               "natural sentence in the language he spoke, saying what you are about to check, then call them: he "
+               "hears it at once instead of silence. Say it once for the whole reply, and not when he only asked you "
+               "to do something. Use your tools as you normally would, and look at his screen when he points at it.")
 
 # The operator's location (supervisor/location.py), when he lets me see it: the supervisor writes the sentence.
 LOCATION = "{operator}'s location, as his iPhone and Mac share it: {text}"

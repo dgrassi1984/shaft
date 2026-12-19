@@ -181,6 +181,10 @@ class JsonView:
     def ready(self, info: dict) -> None:
         self._emit(type="ready", **info)
 
+    def prepared(self, **seconds) -> None:
+        """What getting ready for the first model call cost, by part (the supervisor's reply timings)."""
+        self._emit(type="prepared", **seconds)
+
     def usage(self, **numbers) -> None:
         """One model call's numbers, for the client's status bar."""
         self._emit(type="usage", **numbers)
@@ -348,11 +352,26 @@ def _answer_toolbox(cfg, state: State, talk_id: str) -> Toolbox:
     return toolbox
 
 
+# How the web chat's digest of the other open threads begins (the supervisor's web_chat.THREADS_DIGEST, the same words).
+THREADS_DIGEST = "Other open threads:\n"
+
+
+def _app_rules(request: dict, held: dict | None) -> tuple[str, str]:
+    """(the app's instructions, its digest of the other open threads). One reply: the digest is one of the
+    instructions. A kept prompt leaves it to the messages (_turn_context): it changes whenever another thread moves,
+    and in the prompt each move cost a spoken reply its prompt and its model session (2026-12-19)."""
+    texts = [_text(m.get("content")) for m in request.get("messages", []) if m.get("role") == "system"]
+    if held is None:
+        return "\n\n".join(texts), ""
+    return ("\n\n".join(t for t in texts if not t.startswith(THREADS_DIGEST)),
+            "\n\n".join(t for t in texts if t.startswith(THREADS_DIGEST)))
+
+
 def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dict | None) -> str:
     app = request.get("client") or "an app"
     voice = request.get("voice") is True
     cowork = voice and request.get("cowork") is True   # spoken in the Mac's Co-work mode: COWORK_NOTE
-    app_rules = "\n\n".join(_text(m.get("content")) for m in request.get("messages", []) if m.get("role") == "system")
+    app_rules, _ = _app_rules(request, held)
     specs = toolbox.specs()
 
     def made_of(at) -> str:
@@ -420,14 +439,25 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
         view.ready({"name": cfg.NAME, "model": cfg.LLM_MODEL, "journal_entries": len(state.journal_entries()),
                     "tools": len(toolbox.specs())})
         toolbox.reply_started = reply_started
-        state.append_episode({"kind": "talk", "talk_id": talk_id, "role": "user", "content": dialogue[-1]["content"],
-                              "via": app, **spoken})
         asked = dialogue[-1]["content"]
-        now = _turn_context(cfg, state, talk_id, held) if held is not None else ""
-        dialogue[-1] = {**dialogue[-1], "content": images.with_attached(now + asked + memory.recall(
-            state.root, asked, shown=system + "\n" + now + "\n".join(m["content"] for m in dialogue))
-            + corrections.closest(state.root, asked), state.root,
-            listed_in=asked)}   # recall: not this dialogue; corrections: before every reply (#11); images: those it lists
+        laps = [time.monotonic()]
+        try:
+            now = _turn_context(cfg, state, talk_id, held, _app_rules(request, held)[1]) if held is not None else ""
+            laps.append(time.monotonic())
+            recalled = memory.recall(state.root, asked,
+                                     shown=system + "\n" + now + "\n".join(m["content"] for m in dialogue))
+            laps.append(time.monotonic())
+            dialogue[-1] = {**dialogue[-1], "content": images.with_attached(
+                now + asked + recalled + corrections.closest(state.root, asked), state.root,
+                listed_in=asked)}   # recall: not this dialogue; corrections: before every reply (#11); images: those it lists
+            laps.append(time.monotonic())
+        finally:
+            # Recorded after the searches: the record is itself memory, and written first it made what `prepare` had
+            # already ranked stale. Recorded whatever they met: the operator said it.
+            state.append_episode({"kind": "talk", "talk_id": talk_id, "role": "user", "content": asked,
+                                  "via": app, **spoken})
+        view.prepared(**{name: round(b - a, 2) for name, a, b in zip(("context_s", "recall_s", "corrections_s"),
+                                                                     laps, laps[1:])})
     turn = [{"role": "system", "content": system}, *dialogue]
     log_start = len(toolbox.log)
     reply = _respond(client, cfg, toolbox, turn, view, Interjections(cfg, state, talk_id, app, view),
@@ -445,12 +475,12 @@ def _inbox_names(state: State) -> set[str]:
     return {p.name for p in inbox.glob("*.md")} if inbox.is_dir() else set()
 
 
-def _turn_context(cfg, state: State, talk_id: str, held: dict) -> str:
+def _turn_context(cfg, state: State, talk_id: str, held: dict, threads: str = "") -> str:
     """What a voice session's kept system prompt cannot say (answer, `held`), read again at every reply: the time; at
     the first reply what I did since my last conversation (as a one-reply prompt says it); later, the journal entries
     and inbox messages that came while the session was quiet (a cycle runs in the pauses), and the unwritten
-    conversations whenever they changed; the operator's location when he shares it. Each is said once, at the reply
-    it is new for."""
+    conversations whenever they changed; the app's digest of the other open threads (`threads`) likewise; the
+    operator's location when he shares it. Each is said once, at the reply it is new for."""
     parts = [f"It is now {clock.now():%A %Y-%m-%d %H:%M}."]
     entries, inbox = state.journal_entries(), _inbox_names(state)
     if "journal" not in held:
@@ -468,6 +498,9 @@ def _turn_context(cfg, state: State, talk_id: str, held: dict) -> str:
     if unwritten and unwritten != held.get("unwritten"):
         parts.append("## Recent conversations I have not written up yet (transcripts)\n\n" + unwritten)
     held["unwritten"] = unwritten
+    if threads != held.get("threads", ""):
+        parts.append(threads or "No other thread is open any more.")
+    held["threads"] = threads
     # The operator's location, never in the kept prompt (prompts.location_line): said at the first reply, again only
     # when a new report came, and withdrawn when he stops sharing it.
     where = prompts.location_line(cfg.OPERATOR_NAME)
@@ -480,13 +513,32 @@ def _turn_context(cfg, state: State, talk_id: str, held: dict) -> str:
     return prompts.TURN_CONTEXT.format(operator=cfg.OPERATOR_NAME, context="\n\n".join(parts))
 
 
+def prepare(cfg, state: State, request: dict, held: dict) -> dict:
+    """Do now what the next spoken reply would do before its first model call, and say nothing: at Talk's opening, and
+    again while the operator is still speaking (`text`: what was heard so far). The kept prompt is written again only
+    when something in it changed, the conversations not written up are read, and memory is searched for the words
+    heard, so the reply finds them ranked (memory._rankings). It consumes nothing that is said once (_turn_context).
+    Returns the new `held`: one that failed or was stopped half way leaves the old one as it was."""
+    ready = dict(held)
+    talk_id = str(request.get("talk_id") or "")
+    toolbox = _answer_toolbox(cfg, state, talk_id)
+    with surprises.parsed_once(keep=True):
+        _answer_prompt(cfg, state, toolbox, request, ready)
+        recovery.unwritten_context(state, cfg.OPERATOR_NAME, exclude=talk_id)
+        text = str(request.get("text") or "").strip()
+        memory.search(state.root, text or "conversation")
+        if text:
+            corrections.closest(state.root, text)
+    return ready
+
+
 REQUEST_DONE = "request_done"   # answer_loop: one request's reply is over (answered, interrupted or failed)
 
 
 def answer_loop(cfg, state: State, client: Client, inp=None) -> None:
     """The replies of one voice session of the supervisor's API (`answer --loop`, PLAN-voice §7): one process for the
     whole conversation, so its model session, its memory index and its broker stay up between replies. Each stdin
-    line warms the prompt and memory index or answers as `answer` does, then emits `request_done`.
+    line prepares the next reply (`prepare`) or answers as `answer` does, then emits `request_done`.
     EOF or {"type": "end"} ends it. The supervisor holds the instance during each request. A cycle may run in a
     pause, so the next reply checks for changes (State reads files, caches check revisions and _turn_context runs).
     SIGINT stops the request in progress. A late SIGINT while waiting for the next request is ignored. A failed
@@ -513,13 +565,8 @@ def answer_loop(cfg, state: State, client: Client, inp=None) -> None:
         try:
             if not warming:
                 answer(cfg, state, client, request, held)
-            elif "at" not in held:
-                prepared: dict = {}
-                toolbox = _answer_toolbox(cfg, state, str(request.get("talk_id") or ""))
-                with surprises.parsed_once(keep=True):
-                    _answer_prompt(cfg, state, toolbox, request, prepared)
-                memory.search(state.root, "conversation")
-                held = prepared
+            else:
+                held = prepare(cfg, state, request, held)
         except KeyboardInterrupt:           # stopped outside a model call (_respond handles those)
             view.interrupted()
         except Exception as e:
