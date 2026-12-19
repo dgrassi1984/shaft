@@ -562,6 +562,24 @@ def _semantic(root: Path, docs: list[tuple[str, str]], query: str, top: int) -> 
     return [i for _, i in sims[:top]]
 
 
+_ranked: tuple | None = None
+
+
+def _rankings(root: Path, docs: list[tuple[str, str]], query: str) -> tuple[list[int], list[int]]:
+    """Every document by words and by meaning, best first. The last answer is kept while nothing I remember changes:
+    automatic recall and the corrections rank the same message twice in a row, and a spoken message is ranked while
+    it is still being said (talk.prepare). Its words decide, not its commas, stops or capitals: the transcriber adds
+    those last. A ranking by words only (the embedding service failed) is never kept."""
+    global _ranked
+    words = " ".join(re.findall(r"\w+|[^\w\s.,;:!?…'\"’]", query)).lower()      # "C++" is not "C#"
+    key = (_snapshot, _snapshot_expiry, words, os.environ.get("SHAFT_EMBED_URL"), _embed)
+    if _ranked is not None and _ranked[0] == key:
+        return _ranked[1]
+    found = _bm25(docs, query), _semantic(root, docs, query, len(docs))
+    _ranked = (key, found) if not semantic_error else None
+    return found
+
+
 def search(root: Path, query: str, k: int = 5, where=None) -> list[Hit]:
     """`where(source)`: only documents whose source it accepts, ranked among themselves (search_corrections)."""
     global mode
@@ -570,7 +588,7 @@ def search(root: Path, query: str, k: int = 5, where=None) -> list[Hit]:
     docs = corpus(root)
     if not docs or not query.strip():
         return []
-    rankings = (_bm25(docs, query), _semantic(root, docs, query, 50 if where is None else len(docs)))
+    rankings = _rankings(root, docs, query)
     if where is not None:
         rankings = tuple([i for i in ranking if where(docs[i][0])] for ranking in rankings)
     fused: dict[int, float] = {}
