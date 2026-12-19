@@ -23,6 +23,20 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
         return instances.first { $0.name == name }
     }
 
+    /// The items a widget with room for a few shows: the oldest of each kind before a second of any, a due reminder
+    /// first, as it can be completed right there. In the list's own order two approvals would hide everything else.
+    public func highlights(_ limit: Int) -> [WaitingItem] {
+        let order: [WaitingItem.Kind?] = [.reminder, .approval, .question, .contact, nil]
+        var queues = order.map { kind in waiting.filter { $0.knownKind == kind } }
+        var out: [WaitingItem] = []
+        while out.count < limit, queues.contains(where: { !$0.isEmpty }) {
+            for index in queues.indices where !queues[index].isEmpty && out.count < limit {
+                out.append(queues[index].removeFirst())
+            }
+        }
+        return out
+    }
+
     /// How many items of each kind wait, in the list's order; kinds of a newer server count as "Other".
     public var waitingByKind: [(kind: WaitingItem.Kind?, count: Int)] {
         let known = WaitingItem.Kind.allCases.map { kind in (Optional(kind), waiting.count { $0.knownKind == kind }) }
@@ -96,7 +110,7 @@ public struct WidgetLoader: Sendable {
                   case .value(let instances, _) = try await instancesAnswer else { throw URLError(.badServerResponse) }
             var next: Date?
             if waiting.items.isEmpty, case .value(let list, _)? = try? await client.reminders() {
-                next = list.reminders.filter { $0.active && !$0.due }.compactMap(\.fireAt).filter { $0 > now }.min()
+                next = (list.reminders + list.undated).filter { $0.active && !$0.due }.compactMap(\.fireAt).filter { $0 > now }.min()
             }
             let snapshot = WidgetSnapshot(fetchedAt: now, waiting: waiting.items, instances: instances.instances,
                                           nextReminder: next)

@@ -387,7 +387,7 @@ private struct WaitingMediumView: View {
     }
 
     private func itemList(maxItems: Int, showDetail: Bool, titleFont: Font, detailFont: Font) -> some View {
-        let shown = Array(snapshot.waiting.prefix(maxItems))
+        let shown = snapshot.highlights(maxItems)
         let extra = snapshot.waiting.count - shown.count
         return VStack(alignment: .leading, spacing: 0) {
             header
@@ -526,7 +526,7 @@ private struct WaitingAccessoryRectangularView: View {
                     .font(.footnote.weight(.semibold))
                     .lineLimit(1)
 
-                    ForEach(Array(snapshot.waiting.prefix(unreachable ? 1 : 2))) { item in
+                    ForEach(snapshot.highlights(unreachable ? 1 : 2)) { item in
                         Text(item.title)
                             .font(.caption)
                             .lineLimit(1)

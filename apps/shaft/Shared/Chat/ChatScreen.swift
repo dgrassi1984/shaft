@@ -301,7 +301,7 @@ struct ChatScreen: View {
         }
         #if os(iOS)
         // Write, Dictate or Talk from a widget or Control Center.
-        .task(id: model.startChat?.id) { await startFromWidget() }
+        .task(id: startable) { await startFromWidget() }
         .alert("Voice mode is off for \(chat.instance)", isPresented: $talkIsOff) {
             Button("OK") {}
         } message: {
@@ -396,23 +396,25 @@ struct ChatScreen: View {
 
     #if os(iOS)
     /// What a widget's or a control's button asked for, once this chat is in sight: at a cold start that takes the
-    /// list, the chat and its composer; over another screen, the time that screen takes to go.
-    private func startFromWidget() async {
+    /// list, the chat and its composer. A value of the body, which is made again as each arrives: a loop waiting for
+    /// them read the scene phase it had started with and never saw the app come to the front (2026-12-19).
+    private var startable: ChatStartRequest? {
         guard let request = model.startChat, !chat.isEarlier,
-              request.instance == nil || (request.instance == chat.instance && chat.ref == .from) else { return }
-        func ready() -> Bool {
-            watched && chat.feed != nil && (request.start != .talk || store.row(chat.instance) != nil)
-        }
-        while !ready(), !screen.showVoice, request.stands() {
-            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-        }
+              request.instance == nil || (request.instance == chat.instance && chat.ref == .from),
+              screen.showVoice || (watched && chat.feed != nil),
+              request.start != .talk || store.row(chat.instance) != nil else { return nil }
+        return request
+    }
+
+    private func startFromWidget() async {
+        guard let request = startable else { return }
         // A sheet or an alert that closes for this is off the screen only after its animation; a cover asked for
         // during it is dropped.
         do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
         guard model.startChat == request else { return }
         model.startChat = nil
         // Voice mode already open keeps the microphone and the screen.
-        guard ready(), !screen.showVoice, request.stands() else { return }
+        guard !screen.showVoice, request.stands() else { return }
         switch request.start {
         case .write: screen.focusComposerRequest += 1
         case .dictate:

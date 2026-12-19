@@ -22,8 +22,16 @@ enum WidgetData {
         return await content
     }
 
-    /// What a widget being added shows: the operator's own last data, nothing made up.
-    static func kept() -> WidgetContent {
+    /// What the widget gallery shows: the operator's own data, nothing made up; the last kept, at once, or before the
+    /// first widget the server's.
+    static func preview() async -> WidgetContent {
+        guard let loader = try? WidgetLoader.forExtension() else { return .unavailable }
+        guard let snapshot = loader.keptSnapshot() else { return await loader.load() }
+        return .snapshot(snapshot, unreachable: false)
+    }
+
+    /// The system draws a placeholder redacted: only its shape shows.
+    static func placeholder() -> WidgetContent {
         guard let snapshot = (try? WidgetLoader.forExtension())?.keptSnapshot() else { return .unavailable }
         return .snapshot(snapshot, unreachable: false)
     }
@@ -58,10 +66,10 @@ struct SHAFTWidgetPush: WidgetPushHandler {
 }
 
 struct WaitingProvider: TimelineProvider {
-    func placeholder(in context: Context) -> SHAFTEntry { SHAFTEntry(date: .now, content: WidgetData.kept()) }
+    func placeholder(in context: Context) -> SHAFTEntry { SHAFTEntry(date: .now, content: WidgetData.placeholder()) }
 
     func getSnapshot(in context: Context, completion: @escaping @Sendable (SHAFTEntry) -> Void) {
-        completion(SHAFTEntry(date: .now, content: WidgetData.kept()))
+        Task { completion(SHAFTEntry(date: .now, content: await WidgetData.preview())) }
     }
 
     func getTimeline(in context: Context, completion: @escaping @Sendable (Timeline<SHAFTEntry>) -> Void) {
@@ -81,10 +89,10 @@ struct ChooseInstanceIntent: WidgetConfigurationIntent {
 }
 
 struct InstanceProvider: AppIntentTimelineProvider {
-    func placeholder(in context: Context) -> SHAFTEntry { SHAFTEntry(date: .now, content: WidgetData.kept()) }
+    func placeholder(in context: Context) -> SHAFTEntry { SHAFTEntry(date: .now, content: WidgetData.placeholder()) }
 
     func snapshot(for configuration: ChooseInstanceIntent, in context: Context) async -> SHAFTEntry {
-        SHAFTEntry(date: .now, content: WidgetData.kept(), instance: configuration.instance?.id)
+        SHAFTEntry(date: .now, content: await WidgetData.preview(), instance: configuration.instance?.id)
     }
 
     func timeline(for configuration: ChooseInstanceIntent, in context: Context) async -> Timeline<SHAFTEntry> {
