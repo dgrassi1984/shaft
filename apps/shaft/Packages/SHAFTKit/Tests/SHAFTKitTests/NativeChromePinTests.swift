@@ -558,9 +558,9 @@ struct NativeChromePinTests {
             }
             return found
         }
-        for path in ["Shared/Settings/InstanceSettingsView.swift", "Shared/Settings/ServerSection.swift",
-                     "Shared/Settings/ServerKeysSection.swift", "Shared/Settings/SettingsView.swift",
-                     "Shared/Settings/AppearancePane.swift"] {
+        for path in ["Shared/Settings/InstanceSettingsView.swift", "Shared/Settings/InstanceKeysSection.swift",
+                     "Shared/Settings/ServerSection.swift", "Shared/Settings/ServerKeysSection.swift",
+                     "Shared/Settings/SettingsView.swift", "Shared/Settings/AppearancePane.swift"] {
             let source = try shared(path)
             #expect(offenders(source).isEmpty,
                     "Attach presentation and load modifiers to a single row or the Form in \(path): \(offenders(source))")

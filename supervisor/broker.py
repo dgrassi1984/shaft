@@ -455,7 +455,9 @@ SPECS = {
         "secret_set",
         "Store one of your own keys (an API token you were given or obtained): name it, say which hosts it may be "
         "sent to, and how (header, scheme). It is kept in your folder but handled only by the supervisor: you use "
-        "it by name in http_request and its value is never shown to you again. Storing a name again replaces it.",
+        "it by name in http_request and its value is never shown to you again. Storing a name again replaces it. "
+        "The operator can give you a key in the app (your settings › Keys) without it passing through chat, so never "
+        "ask for a value in chat.",
         {"name": {"type": "string", "description": "lowercase, e.g. github"}, "value": S,
          "hosts": {"type": "array", "items": S, "description": "hosts it may be sent to, e.g. [\"api.github.com\"]"},
          "header": {"type": "string", "description": "default Authorization"},
@@ -3477,10 +3479,10 @@ class Broker:
         return f"{head}\n\nsaved {rel}: {len(raw)} bytes, sha256 {hashlib.sha256(raw).hexdigest()}"
 
     def _secret_set(self, name: str, value: str, hosts, header: str = "Authorization", scheme: str = "Bearer") -> str:
-        from .core import store_secret
-        self._not_over_google_key(name)
-        store_secret(self._keys_root(), name, value, [hosts] if isinstance(hosts, str) else list(hosts), header, scheme)
-        return (f"stored your key {name!r} for {', '.join(hosts if not isinstance(hosts, str) else [hosts])}; use it "
+        from .core import store_secret, validate_secret
+        value, hosts = validate_secret(name, value, [hosts] if isinstance(hosts, str) else hosts, header, scheme)
+        store_secret(self._keys_root(), name, value, hosts, header, scheme, protect_google=True)
+        return (f"stored your key {name!r} for {', '.join(hosts)}; use it "
                 f"with http_request(auth={name!r}). Its value will not be shown to you again.")
 
     def _not_over_google_key(self, name: str) -> None:
@@ -6312,14 +6314,11 @@ class ReplayBroker(Broker):
             "only the operator drops it")
 
     def _secret_set(self, name: str, value: str, hosts, header: str = "Authorization", scheme: str = "Bearer") -> str:
-        from .core import SECRET_NAME_RE
+        from .core import validate_secret
         self._not_over_google_key(name)
-        if not SECRET_NAME_RE.match(str(name)):   # the same refusals as store_secret
-            raise ValueError("a key name is lowercase letters, digits, - or _ (e.g. github)")
-        if not str(value).strip() or not [h for h in ([hosts] if isinstance(hosts, str) else hosts) if h.strip()]:
-            raise ValueError("a key needs a value and at least one host it may be sent to")
+        _, hosts = validate_secret(name, value, [hosts] if isinstance(hosts, str) else hosts, header, scheme)
         self._tag("simulated: not stored")
-        return (f"stored your key {name!r} for {', '.join(hosts if not isinstance(hosts, str) else [hosts])}; use it "
+        return (f"stored your key {name!r} for {', '.join(hosts)}; use it "
                 f"with http_request(auth={name!r}). Its value will not be shown to you again.")
 
     def _secret_delete(self, name: str) -> str:

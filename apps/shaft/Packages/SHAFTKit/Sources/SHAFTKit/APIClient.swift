@@ -1133,6 +1133,33 @@ public final class APIClient: Sendable {
                        timeout: grant.grant == "browser" ? AccessGrant.browserTimeout : 120)
     }
 
+    /// An instance's stored keys (metadata only, never a value).
+    public func instanceKeys(_ instance: String) async throws -> InstanceKeys {
+        try await get("/app/v1/keys/\(instance)")
+    }
+
+    /// Store or replace one key for an instance. The value goes in the request body alone and is never returned.
+    public func setInstanceKey(_ instance: String, name: String, value: String, hosts: [String],
+                               header: String? = nil, scheme: String? = nil,
+                               replace: Bool = false) async throws -> InstanceKeys {
+        struct Body: Encodable {
+            let name: String
+            let value: String
+            let hosts: [String]
+            let header: String?
+            let scheme: String?
+            let replace: Bool?
+        }
+        return try await post("/app/v1/keys/\(instance)",
+                              json: Body(name: name, value: value, hosts: hosts, header: header, scheme: scheme,
+                                         replace: replace ? true : nil))
+    }
+
+    /// Delete one stored key of an instance by name.
+    public func deleteInstanceKey(_ instance: String, name: String) async throws -> InstanceKeys {
+        try await post("/app/v1/keys/\(instance)/delete", json: ["name": name])
+    }
+
     /// The Gmail labels of the operator's Google account `alias`, read live from Google (§18.7): what a mail grant
     /// may name.
     public func googleLabels(_ alias: String) async throws -> GoogleLabels {

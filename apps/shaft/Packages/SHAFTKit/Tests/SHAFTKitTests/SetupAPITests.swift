@@ -339,4 +339,67 @@ struct SetupAPITests {
         #expect(requests[0].json as? [String: String] == ["then": "stay"])
         #expect(requests.allSatisfy { $0.method == "POST" })
     }
+
+    @Test func instanceKeysListSetReplaceAndDeleteSendExactPathsAndBodies() async throws {
+        let server = StubServer { request in
+            switch (request.method, request.path) {
+            case ("GET", "/app/v1/keys/wisp"):
+                return .json(200, Self.fixture("instance-keys"))
+            case ("POST", "/app/v1/keys/wisp"):
+                if request.json?["replace"] as? Bool != true, request.json?["name"] as? String == "github" {
+                    return .json(409, #"{"error":{"code":"exists","message":"A key named github already exists."}}"#)
+                }
+                return .json(200, Self.fixture("instance-keys"))
+            case ("POST", "/app/v1/keys/wisp/delete"):
+                if request.json?["name"] as? String == "missing" {
+                    return .json(404, #"{"error":{"code":"not_found","message":"No key named missing."}}"#)
+                }
+                return .json(200, #"{"keys":[]}"#)
+            default:
+                return .json(404, #"{"error":{"code":"not_found","message":"no"}}"#)
+            }
+        }
+
+        let listed = try await server.client.instanceKeys("wisp")
+        #expect(listed.keys.map(\.name) == ["drive", "github"])
+
+        let conflict = await #expect(throws: APIError.self) {
+            _ = try await server.client.setInstanceKey("wisp", name: "github", value: "ghp_secret_123",
+                                                       hosts: ["api.github.com"])
+        }
+        #expect(conflict?.status == 409)
+        #expect(conflict?.code == "exists")
+
+        let replaced = try await server.client.setInstanceKey("wisp", name: "github", value: "ghp_secret_456",
+                                                              hosts: ["https://api.github.com/x"],
+                                                              header: "X-Api-Key", scheme: "", replace: true)
+        #expect(replaced.keys.count == 2)
+
+        let deleted = try await server.client.deleteInstanceKey("wisp", name: "github")
+        #expect(deleted.keys.isEmpty)
+
+        let missing = await #expect(throws: APIError.self) {
+            _ = try await server.client.deleteInstanceKey("wisp", name: "missing")
+        }
+        #expect(missing?.status == 404)
+        #expect(missing?.code == "not_found")
+
+        let requests = server.requests
+        #expect(requests.map { "\($0.method) \($0.path)" } == [
+            "GET /app/v1/keys/wisp",
+            "POST /app/v1/keys/wisp",
+            "POST /app/v1/keys/wisp",
+            "POST /app/v1/keys/wisp/delete",
+            "POST /app/v1/keys/wisp/delete",
+        ])
+        #expect(!requests[1].url.absoluteString.contains("ghp_secret_123"))
+        #expect(NSDictionary(dictionary: requests[1].json ?? [:]) == NSDictionary(dictionary: [
+            "name": "github", "value": "ghp_secret_123", "hosts": ["api.github.com"],
+        ]))
+        #expect(NSDictionary(dictionary: requests[2].json ?? [:]) == NSDictionary(dictionary: [
+            "name": "github", "value": "ghp_secret_456", "hosts": ["https://api.github.com/x"],
+            "header": "X-Api-Key", "scheme": "", "replace": true,
+        ]))
+        #expect(requests[3].json as? [String: String] == ["name": "github"])
+    }
 }

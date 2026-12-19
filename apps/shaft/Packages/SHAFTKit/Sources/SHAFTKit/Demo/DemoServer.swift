@@ -173,6 +173,16 @@ private final class DemoState: @unchecked Sendable {
         let port: Int
     }
 
+    private struct DemoKey {
+        var name: String
+        var kind: String
+        var hosts: [String]
+        var header: String
+        var scheme: String
+        var address: String?
+        var created: String?
+    }
+
     private static let sampleTailnetHost = TailnetHost(host: "box.tail-net.ts.net", port: 443)
     private let lock = NSRecursiveLock()
     private let now = Date()
@@ -188,6 +198,7 @@ private final class DemoState: @unchecked Sendable {
     private var eventThreadsEnabled: Set<String> = ["ada"]
     private var eventThreadsQuiet: Set<String> = []
     private var tailnetHosts: [String: Set<TailnetHost>] = [:]
+    private var instanceKeys: [String: [DemoKey]] = [:]
     private var feeds: [String: [String: Any]] = [:]
     private var order: [String: [String]] = [:]
     private var unread: Set<String> = ["wisp", "ada"]
@@ -265,6 +276,14 @@ private final class DemoState: @unchecked Sendable {
         meetingThreads.insert(eventID)
         order["ada"]?.append(eventID)
         feeds[eventID] = DemoData.feed("ada", cid: eventID, title: "Quarterly review with Ann", at: now)
+        instanceKeys["tundra"] = [
+            DemoKey(name: "drive", kind: "google", hosts: ["docs.googleapis.com", "www.googleapis.com"],
+                    header: "Authorization", scheme: "Bearer", address: "assistant@example.com",
+                    created: "2026-10-19T17:43:55"),
+            DemoKey(name: "github", kind: "key", hosts: ["api.github.com"],
+                    header: "Authorization", scheme: "Bearer", address: nil,
+                    created: "2026-12-19T11:51:32"),
+        ]
     }
 
     private func calendarAgenda(_ name: String, from: String?, to: String?) -> DemoResponse {
@@ -697,6 +716,112 @@ private final class DemoState: @unchecked Sendable {
                 "tailnet": ["hosts": hosts, "not_live": [], "problem": NSNull(), "editable": true]]
     }
 
+    private func instanceKeysJSON(_ name: String) -> [String: Any] {
+        let rows = instanceKeys[name, default: []]
+            .sorted { $0.name < $1.name }
+            .map { key -> [String: Any] in
+                ["name": key.name, "kind": key.kind, "hosts": key.hosts, "header": key.header, "scheme": key.scheme,
+                 "address": key.address as Any? ?? NSNull(), "created": key.created as Any? ?? NSNull()]
+            }
+        return ["keys": rows]
+    }
+
+    private static func demoKeyHost(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let host: String
+        if trimmed.contains("://") {
+            guard let parsed = URLComponents(string: trimmed)?.host, !parsed.isEmpty else { return nil }
+            host = parsed
+        } else {
+            guard !trimmed.contains("/"), !trimmed.contains(":"),
+                  !trimmed.unicodeScalars.contains(where: { $0.value <= 0x20 || $0.value >= 0x7f }) else { return nil }
+            host = trimmed
+        }
+        let lower = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        guard !lower.isEmpty, lower.count <= 253 else { return nil }
+        let labels = lower.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.allSatisfy({ label in
+            !label.isEmpty && label.count <= 63 && !label.hasPrefix("-") && !label.hasSuffix("-")
+                && label.unicodeScalars.allSatisfy { ($0.value >= 97 && $0.value <= 122) || ($0.value >= 48 && $0.value <= 57) || $0.value == 45 }
+        }) else { return nil }
+        return lower
+    }
+
+    private func setDemoInstanceKey(_ instance: String, json: [String: Any]) -> DemoResponse {
+        guard let keyName = json["name"] as? String,
+              keyName.range(of: "^[a-z][a-z0-9_-]{0,40}$", options: .regularExpression) != nil else {
+            return .error(400, code: "bad_request", message: "Key name must be lowercase letters, digits, hyphens or underscores.")
+        }
+        guard let rawValue = json["value"] as? String else {
+            return .error(400, code: "bad_request", message: "A key value is required.")
+        }
+        let trimmedValue = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedValue.isEmpty,
+              trimmedValue.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value <= 0x7e }) else {
+            return .error(400, code: "bad_request", message: "Key value must be one non-empty line of printable ASCII.")
+        }
+        guard let rawHosts = json["hosts"] as? [String], !rawHosts.isEmpty else {
+            return .error(400, code: "bad_request", message: "List at least one valid host.")
+        }
+        var hosts: [String] = []
+        for entry in rawHosts {
+            guard let host = Self.demoKeyHost(entry) else {
+                return .error(400, code: "bad_request", message: "Every host must be a valid hostname or URL.")
+            }
+            if !hosts.contains(host) { hosts.append(host) }
+        }
+        let header: String
+        if let rawHeader = json["header"] {
+            guard let h = rawHeader as? String,
+                  h.range(of: "^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$", options: .regularExpression) != nil else {
+                return .error(400, code: "bad_request", message: "Header must be a valid HTTP header name.")
+            }
+            header = h
+        } else {
+            header = "Authorization"
+        }
+        let scheme: String
+        if let rawScheme = json["scheme"] {
+            guard let s = rawScheme as? String,
+                  s.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value <= 0x7e }) else {
+                return .error(400, code: "bad_request", message: "Scheme must be printable ASCII without line breaks.")
+            }
+            scheme = s
+        } else {
+            scheme = "Bearer"
+        }
+        let replace = json["replace"] as? Bool ?? false
+        var list = instanceKeys[instance, default: []]
+        if let existing = list.firstIndex(where: { $0.name == keyName }) {
+            if list[existing].kind == "google" {
+                return .error(409, code: "refused", message: "\(keyName) holds a Google login and cannot be replaced here.")
+            }
+            guard replace else {
+                return .error(409, code: "exists", message: "A key named \(keyName) already exists.")
+            }
+            list.remove(at: existing)
+        }
+        let stamp = String(DemoData.stamp(Date()).prefix(19))
+        list.append(DemoKey(name: keyName, kind: "key", hosts: hosts, header: header, scheme: scheme,
+                            address: nil, created: stamp))
+        instanceKeys[instance] = list
+        return .json(instanceKeysJSON(instance))
+    }
+
+    private func deleteDemoInstanceKey(_ instance: String, json: [String: Any]) -> DemoResponse {
+        guard let keyName = json["name"] as? String, !keyName.isEmpty else {
+            return .error(400, code: "bad_request", message: "A key name is required.")
+        }
+        var list = instanceKeys[instance, default: []]
+        guard let index = list.firstIndex(where: { $0.name == keyName }) else {
+            return .error(404, code: "not_found", message: "No key named \(keyName).")
+        }
+        list.remove(at: index)
+        instanceKeys[instance] = list
+        return .json(instanceKeysJSON(instance))
+    }
+
     private func supervisorSettingsJSON() -> [String: Any] {
         let settings: [[String: Any]] = [
             ["name": "SHAFT_JUDGE_MODELS", "value": "example", "source": "default", "default": "example",
@@ -919,6 +1044,12 @@ private final class DemoState: @unchecked Sendable {
             switch (method, parts[0]) {
             case ("GET", "access") where parts.count == 2:
                 return .json(accessJSON(name))
+            case ("GET", "keys") where parts.count == 2:
+                return .json(instanceKeysJSON(name))
+            case ("POST", "keys") where parts.count == 2:
+                return setDemoInstanceKey(name, json: json)
+            case ("POST", "keys") where parts.count == 3 && action == "delete":
+                return deleteDemoInstanceKey(name, json: json)
             case ("POST", "access") where parts.count == 2 && json["grant"] as? String == "event_threads":
                 switch json["action"] as? String {
                 case "grant": eventThreadsEnabled.insert(name)

@@ -778,43 +778,77 @@ def cmd_orders(name: str, action: str | None, value: list[str], via: str = "cli"
 def cmd_secret(args) -> int:
     """Give an instance a key without it passing through a conversation (and so through transcripts, journal
     write-ups and, for a cloud-brained instance, the provider's prompt)."""
-    from .core import delete_secret, describe_key, read_secrets, store_secret
-    root = instance_root(args.name)
-    if args.action == "list":
-        try:
-            store = read_secrets(root, strict=True)       # an unreadable store is said, not shown as "no keys"
-        except ValueError as e:
-            print(e, file=sys.stderr)
-            return 1
-        for k, e in sorted(store.items()):
-            print(describe_key(k, e))
-        if not store:
-            print(f"{args.name} has no keys")
+    from .core import (GoogleKeyRefused, KeyExists, KeyStoreUnreadable, UnsafePath, SECRET_NAME_RE,
+                       delete_secret, describe_key, is_google_key, read_secrets, store_secret, validate_secret)
+
+    def fail(code, message, status=1):
+        if args.json:
+            print(json.dumps({"ok": False, "code": code, "error": message}))
+        else:
+            print(message, file=sys.stderr)
+        return status
+
+    def listing():
+        store = read_secrets(root, strict=True)
+        if args.json:
+            print(json.dumps({"ok": True, "keys": [
+                {"name": k, "kind": "google" if is_google_key(e) else "key", "hosts": e.get("hosts", []),
+                 "header": e.get("header", "Authorization"), "scheme": e.get("scheme", "Bearer"),
+                 "address": e.get("address") if is_google_key(e) else None,
+                 "created": e.get("created") if isinstance(e.get("created"), str) else None}
+                for k, e in sorted(store.items())]}))
+        else:
+            for k, e in sorted(store.items()):
+                print(describe_key(k, e))
+            if not store:
+                print(f"{args.name} has no keys")
         return 0
-    if not args.key:
-        print("which key? e.g. shaft secret wisp set github --hosts api.github.com", file=sys.stderr)
-        return 2
-    if args.action == "delete":
-        try:
-            found = delete_secret(root, args.key)
-        except ValueError as e:                           # KeyStoreUnreadable: nothing was changed
-            print(e, file=sys.stderr)
-            return 1
-        print(f"deleted {args.name}'s key {args.key}" if found else f"{args.name} has no key {args.key}")
-        return 0 if found else 1
-    if args.action == "google":
-        return _secret_google(args, root)
-    import getpass
-    value = getpass.getpass(f"value for {args.name}'s key {args.key} (not echoed): ") if sys.stdin.isatty() \
-        else sys.stdin.readline()
+
     try:
-        store_secret(root, args.key, value, args.hosts.split(","), args.header, args.scheme)
+        root = instance_root(args.name)
+    except SystemExit as e:
+        if not args.json:
+            raise
+        return fail("not_found", str(e))
+    try:
+        if args.action == "list":
+            return listing()
+        if not args.key:
+            return fail("bad_request", "A valid key name is required.", 2)
+        if args.action == "delete":
+            if args.json and not SECRET_NAME_RE.fullmatch(args.key):
+                return fail("bad_request", "A valid key name is required.", 2)
+            if not delete_secret(root, args.key):
+                if args.json:
+                    return fail("not_found", f"{args.name} has no key {args.key}.")
+                print(f"{args.name} has no key {args.key}")
+                return 1
+            if args.json:
+                return listing()
+            print(f"deleted {args.name}'s key {args.key}")
+            return 0
+        if args.action == "google":
+            return _secret_google(args, root)
+        import getpass
+        value = getpass.getpass(f"value for {args.name}'s key {args.key} (not echoed): ") if sys.stdin.isatty() \
+            else sys.stdin.read().removesuffix("\n").removesuffix("\r")
+        value, hosts = validate_secret(args.key, value, args.hosts.split(","), args.header, args.scheme)
+        store_secret(root, args.key, value, hosts, args.header, args.scheme,
+                     refuse_existing=args.refuse_existing, protect_google=args.protect_google)
+        shown_hosts = ",".join(hosts)
+        log(f"{args.name}: operator gave it a key named {args.key} for {shown_hosts}")
+        if args.json:
+            return listing()
+        print(f"stored: {args.name} can use it as http_request(auth={args.key!r}) to {shown_hosts}; it never sees the value")
+        return 0
+    except KeyExists as e:
+        return fail("exists", str(e))
+    except (KeyStoreUnreadable, GoogleKeyRefused) as e:
+        return fail("refused", str(e))
+    except (OSError, UnsafePath):
+        return fail("refused", "Cannot access the key store.")
     except ValueError as e:
-        print(e, file=sys.stderr)
-        return 2
-    log(f"{args.name}: operator gave it a key named {args.key} for {args.hosts}")
-    print(f"stored: {args.name} can use it as http_request(auth={args.key!r}) to {args.hosts}; it never sees the value")
-    return 0
+        return fail("bad_request", str(e), 2)
 
 
 def _secret_google(args, root) -> int:
@@ -2693,6 +2727,9 @@ def main(argv: list[str]) -> int:
                         "Slides)")
     p.add_argument("--header", default="Authorization")
     p.add_argument("--scheme", default="Bearer", help="e.g. Bearer, token; '' for the raw value")
+    p.add_argument("--json", action="store_true", help="set, list and delete: one JSON object with key metadata")
+    p.add_argument("--refuse-existing", action="store_true", help="set: refuse a name that already exists")
+    p.add_argument("--protect-google", action="store_true", help="set: refuse to replace a Google login")
     p = sub.add_parser("share", help="folders of yours an instance may read (read-only, each seen as shared/<name>/): "
                                      "give folders to add them; 'off <folder>' removes one, 'off' alone all")
     p.add_argument("name")

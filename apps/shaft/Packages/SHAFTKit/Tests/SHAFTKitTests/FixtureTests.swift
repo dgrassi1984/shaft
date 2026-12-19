@@ -209,9 +209,29 @@ struct FixtureTests {
                      "send", "feedback-response", "retried", "plan", "cycles", "cycle", "stream", "from",
                      "setup-instance", "setup-drives", "setup-provider", "setup-check", "setup-autonomy", "setup-hello",
                      "setup-errors", "setup-telegram-pair", "setup-secrets", "setup-models", "instance-delete",
-                     "access", "google-labels", "google-calendars", "version", "changelog", "server-restart"] {
+                     "instance-keys", "access", "google-labels", "google-calendars", "version", "changelog",
+                     "server-restart"] {
             #expect(names.contains("\(name).json"), "missing fixture \(name)")
         }
+    }
+
+    @Test func instanceKeysDecodeFromServerFixtureAndTolerateMissingDefaults() throws {
+        let decoder = SHAFTJSON.decoder()
+        let listed = try decoder.decode(InstanceKeys.self, from: DecodingTests.fixture("instance-keys"))
+        #expect(listed.keys.map(\.name) == ["drive", "github"])
+        #expect(listed.keys[0].isGoogle)
+        #expect(listed.keys[0].address == "assistant@example.com")
+        #expect(listed.keys[0].hosts == ["docs.googleapis.com", "www.googleapis.com"])
+        #expect(listed.keys[0].created == "2026-10-19T17:43:55")
+        #expect(!listed.keys[1].isGoogle)
+        #expect(listed.keys[1].address == nil)
+        #expect(listed.keys[1].header == "Authorization")
+        #expect(listed.keys[1].scheme == "Bearer")
+
+        let minimal = try decoder.decode(InstanceKeys.self, from: Data(#"{"keys":[{"name":"custom"}]}"#.utf8))
+        let key = try #require(minimal.keys.first)
+        #expect(key == InstanceKey(name: "custom", kind: "key", hosts: [], header: "Authorization",
+                                   scheme: "Bearer", address: nil, created: nil))
     }
 
     @Test func claudeNotesDecodeFromAccessAndAreOptionalForOlderServers() throws {
@@ -522,6 +542,7 @@ enum FixtureShape {
         if keys == ["value", "choices", "backend", "backends"] { return roundTrip(InstanceSettings.Model.self) }
         if keys == ["deleted", "archive"] { return roundTrip(DeleteInstanceResponse.self) }
         if keys == ["names"] { return roundTrip(SetupSecretNames.self) }
+        if keys == ["keys"] { return roundTrip(InstanceKeys.self) }
         if has("provider", "covers", "off") { return roundTrip(ProviderUseResponse.self) }
         if has("provider", "ok", "models") { return roundTrip(ProviderCheckResponse.self) }
         if has("instance", "browser", "google_accounts") { return roundTrip(AccessResponse.self) }
@@ -542,7 +563,7 @@ enum FixtureShape {
                     "login": 403, "host": 403, "pair_expired": 403,
                     "not_found": 404, "method": 405,
                     "refused": 409, "not_replying": 409, "stale": 409, "too_big": 409, "stale_version": 409,
-                    "changed": 409, "secret": 409,
+                    "changed": 409, "secret": 409, "exists": 409,
                     "too_large": 413, "internal": 500, "mailbox": 502, "push_off": 503,
                 ]
                 let expected = try #require(statuses[decoded.error.code], "\(name): undocumented error code")

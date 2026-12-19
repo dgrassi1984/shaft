@@ -89,6 +89,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest import mock
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[3]
 ME = "operator@example.com"
@@ -514,6 +515,105 @@ def setup(base: Path, port: int):
             return app_api._json(200, {"muted": body["muted"]})
 
     # Keep the real dispatcher's device and verb checks for the faked actions.
+    key_name_re = re.compile(r"^[a-z][a-z0-9_-]{0,40}$")
+    header_token_re = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+    host_label_re = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+    keys_lock = threading.Lock()
+    keys_store: dict[str, dict[str, dict]] = {
+        "tundra": {
+            "drive": {
+                "name": "drive", "kind": "google", "hosts": ["docs.googleapis.com", "www.googleapis.com"],
+                "header": "Authorization", "scheme": "Bearer", "address": "assistant@example.com",
+                "created": "2026-10-19T17:43:55",
+            },
+            "github": {
+                "name": "github", "kind": "key", "hosts": ["api.github.com"],
+                "header": "Authorization", "scheme": "Bearer", "address": None,
+                "created": "2026-12-19T11:51:32",
+            },
+        },
+    }
+
+    def printable_ascii(text: str) -> bool:
+        return all(0x20 <= ord(ch) <= 0x7e for ch in text)
+
+    def normalize_key_host(raw) -> str:
+        if not isinstance(raw, str):
+            raise app_api.Refusal(400, "bad_request", "Every host must be a valid hostname or URL.")
+        text = raw.strip()
+        if not text:
+            raise app_api.Refusal(400, "bad_request", "Every host must be a valid hostname or URL.")
+        if "://" in text:
+            parsed = urlsplit(text)
+            host = parsed.hostname or ""
+        else:
+            if any(ch in text for ch in "/:?#@") or not printable_ascii(text) or any(ch.isspace() for ch in text):
+                raise app_api.Refusal(400, "bad_request", "Every host must be a valid hostname or URL.")
+            host = text
+        host = host.lower().rstrip(".")
+        if not host or len(host) > 253 or not all(host_label_re.match(label) for label in host.split(".")):
+            raise app_api.Refusal(400, "bad_request", "Every host must be a valid hostname or URL.")
+        return host
+
+    def keys_payload(n: str) -> dict:
+        rows = [dict(row, hosts=list(row["hosts"])) for _, row in sorted(keys_store.get(n, {}).items())]
+        return {"keys": rows}
+
+    def instance_keys_route(req, n):
+        if req.method == "GET":
+            with keys_lock:
+                return app_api._json(200, keys_payload(n))
+        body = app_api._body(req)
+        key_name = body.get("name")
+        if not isinstance(key_name, str) or not key_name_re.match(key_name):
+            raise app_api.Refusal(400, "bad_request",
+                                  "Key name must start with a lowercase letter and use only a-z, 0-9, _ or -.")
+        raw_value = body.get("value")
+        if not isinstance(raw_value, str):
+            raise app_api.Refusal(400, "bad_request", "Key value must be a non-empty single line of printable ASCII.")
+        trimmed_value = raw_value.strip()
+        if not trimmed_value or not printable_ascii(trimmed_value):
+            raise app_api.Refusal(400, "bad_request", "Key value must be a non-empty single line of printable ASCII.")
+        raw_hosts = body.get("hosts")
+        if not isinstance(raw_hosts, list) or not raw_hosts:
+            raise app_api.Refusal(400, "bad_request", "List at least one valid host.")
+        hosts = list(dict.fromkeys(normalize_key_host(item) for item in raw_hosts))
+        header = body.get("header", "Authorization")
+        if not isinstance(header, str) or not header_token_re.match(header):
+            raise app_api.Refusal(400, "bad_request", "Header must be a valid HTTP header name.")
+        scheme = body.get("scheme", "Bearer")
+        if not isinstance(scheme, str) or not printable_ascii(scheme):
+            raise app_api.Refusal(400, "bad_request", "Scheme must be printable ASCII without line breaks.")
+        replace = body.get("replace", False)
+        if not isinstance(replace, bool):
+            raise app_api.Refusal(400, "bad_request", "replace must be a boolean.")
+        with keys_lock:
+            bucket = keys_store.setdefault(n, {})
+            existing = bucket.get(key_name)
+            if existing is not None:
+                if existing["kind"] == "google":
+                    raise app_api.Refusal(409, "refused",
+                                          f"{key_name} holds a Google login and cannot be replaced here.")
+                if not replace:
+                    raise app_api.Refusal(409, "exists", f"A key named {key_name} already exists.")
+            bucket[key_name] = {
+                "name": key_name, "kind": "key", "hosts": hosts, "header": header, "scheme": scheme,
+                "address": None, "created": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+            }
+            return app_api._json(200, keys_payload(n))
+
+    def delete_instance_key_route(req, n):
+        body = app_api._body(req)
+        key_name = body.get("name")
+        if not isinstance(key_name, str) or not key_name:
+            raise app_api.Refusal(400, "bad_request", "Key name must be a non-empty string.")
+        with keys_lock:
+            bucket = keys_store.get(n, {})
+            if key_name not in bucket:
+                raise app_api.Refusal(404, "not_found", f"No key named {key_name}.")
+            del bucket[key_name]
+            return app_api._json(200, keys_payload(n))
+
     def chat_model_menu(name):
         own, effort = chatmodel._own(name)
         models = ("codex/gpt-6.2-sol", "claudecode/claude-opus-5-5")
@@ -528,11 +628,14 @@ def setup(base: Path, port: int):
         r"/messengers/signal/allow": {"POST": allow_signal},
         r"/server/restart": {"GET": server_restart, "POST": server_restart},
     }
+    key_patterns = {rf"/keys/{app_api.N}", rf"/keys/{app_api.N}/delete"}
     routes = [(pattern, fixture_routes.get(pattern, methods))
-              for pattern, methods in app_api.ROUTES if pattern != r"/heartbeat"]
+              for pattern, methods in app_api.ROUTES if pattern != r"/heartbeat" and pattern not in key_patterns]
     routes = [
         (rf"/calendar/{app_api.N}", {"GET": calendar_listing}),
         (rf"/calendar/{app_api.N}/(?P<action>thread|mute)", {"POST": calendar_action}),
+        (rf"/keys/{app_api.N}", {"GET": instance_keys_route, "POST": instance_keys_route}),
+        (rf"/keys/{app_api.N}/delete", {"POST": delete_instance_key_route}),
         (r"/heartbeat", {"GET": heartbeat}),
         *routes,
     ]

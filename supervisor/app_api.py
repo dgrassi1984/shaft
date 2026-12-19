@@ -3448,6 +3448,49 @@ def _google_calendars(req: Request, alias: str) -> Response:
                                                      for c in cals]})
 
 
+# -- instance keys (§18.6.1) -----------------------------------------------------------------------------------------
+def _keys_verb(req: Request, n: str, args: list[str], value: str | None = None) -> Response:
+    """The key verb's metadata or refusal. A value travels only on stdin."""
+    from . import actions
+    code, rows = actions.run_json(["secret", n, *args, "--json"], who=_who(req), input=value)
+    last = rows[-1] if rows else {}
+    if code != 0 or not last.get("ok"):
+        kind = last.get("code")
+        status = {"bad_request": 400, "not_found": 404, "exists": 409}.get(kind, 409)
+        raise Refusal(status, kind if kind in ("bad_request", "not_found", "exists") else "refused", _verb_said(rows))
+    return _json(200, {"keys": last["keys"]})
+
+
+def _get_keys(req: Request, n: str) -> Response:
+    return _keys_verb(req, n, ["list"])
+
+
+def _set_key(req: Request, n: str) -> Response:
+    from .core import validate_secret
+    data = _body(req)
+    if set(data) - {"name", "value", "hosts", "header", "scheme", "replace"} or type(data.get("replace", False)) is not bool:
+        raise Refusal(400, "bad_request", "A key takes name, value, hosts, optional header and scheme, and a boolean replace.")
+    name = data.get("name")
+    header, scheme = data.get("header", "Authorization"), data.get("scheme", "Bearer")
+    try:
+        value, hosts = validate_secret(name, data.get("value"), data.get("hosts"), header, scheme)
+    except ValueError as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    args = ["set", name, "--hosts=" + ",".join(hosts), "--header=" + header, "--scheme=" + scheme, "--protect-google"]
+    if not data.get("replace", False):
+        args.append("--refuse-existing")
+    return _keys_verb(req, n, args, value + "\n")
+
+
+def _delete_key(req: Request, n: str) -> Response:
+    from .core import SECRET_NAME_RE
+    data = _body(req)
+    name = data.get("name")
+    if set(data) != {"name"} or not isinstance(name, str) or not SECRET_NAME_RE.fullmatch(name):
+        raise Refusal(400, "bad_request", "A valid key name is required.")
+    return _keys_verb(req, n, ["delete", name])
+
+
 # -- meetings (§20) ---------------------------------------------------------------------------------------------------
 MEETING_ID = rf"(?P<meeting_id>{meetings.ID})"
 MEETING_ERRORS = {
@@ -3766,6 +3809,8 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/setup/hello/{N}", {"POST": _setup_hello}),
     (rf"/setup/autonomy/{N}", {"POST": _setup_autonomy}),
     (rf"/access/{N}", {"GET": _get_access, "POST": _set_access}),
+    (rf"/keys/{N}", {"GET": _get_keys, "POST": _set_key}),
+    (rf"/keys/{N}/delete", {"POST": _delete_key}),
     (r"/messengers/(?P<app>signal|whatsapp)/chats", {"GET": _messenger_chats}),
     (r"/messengers/signal/allow", {"POST": _allow_signal}),
     (rf"/google/{ALIAS}/labels", {"GET": _google_labels}),

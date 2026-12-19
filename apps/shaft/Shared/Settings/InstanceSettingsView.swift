@@ -7,7 +7,7 @@ import SwiftUI
 /// An instance's settings, one pane per job, as the app's Settings: a sidebar of panes beside the pane open in a wide
 /// sheet on the Mac and an iPad; on an iPhone the same list pushes each pane.
 enum InstanceSettingsPane: String, CaseIterable, Identifiable {
-    case general, model, usage, voice, access, watches, server
+    case general, model, usage, voice, access, keys, watches, server
 
     var id: String { rawValue }
 
@@ -21,6 +21,7 @@ enum InstanceSettingsPane: String, CaseIterable, Identifiable {
         case .usage: "Usage"
         case .voice: "Voice"
         case .access: "Access"
+        case .keys: "Keys"
         case .watches: "Watches"
         case .server: "Server"
         }
@@ -33,6 +34,7 @@ enum InstanceSettingsPane: String, CaseIterable, Identifiable {
         case .usage: String(localized: "Usage")
         case .voice: String(localized: "Voice")
         case .access: String(localized: "Access")
+        case .keys: String(localized: "Keys")
         case .watches: String(localized: "Watches")
         case .server: String(localized: "Server")
         }
@@ -45,6 +47,7 @@ enum InstanceSettingsPane: String, CaseIterable, Identifiable {
         case .usage: "chart.bar.xaxis"
         case .voice: "waveform"
         case .access: "lock.shield.fill"
+        case .keys: "key.fill"
         case .watches: "eye.fill"
         case .server: "server.rack"
         }
@@ -57,6 +60,7 @@ enum InstanceSettingsPane: String, CaseIterable, Identifiable {
         case .usage: .teal
         case .voice: .pink
         case .access: .blue
+        case .keys: .yellow
         case .watches: .orange
         case .server: .green
         }
@@ -83,6 +87,9 @@ struct InstanceSettingsView: View {
     /// Voice pane's last results are there when it comes back.
     @State private var accessSaving = false
     @State private var voice = VoiceSettingsModel()
+    @State private var keysStore: InstanceKeysStore?
+    @State private var keySheet: InstanceKeySheetTarget?
+    @State private var confirmingDeleteKey: InstanceKey?
     #if os(macOS)
     @AppStorage(InstanceSettingsPane.storageKey) private var rawPane = InstanceSettingsPane.general.rawValue
     #else
@@ -122,7 +129,9 @@ struct InstanceSettingsView: View {
         #endif
         .task { await store.load() }
         .task { await loadAccess() }
+        .task { await loadKeys() }
         .modifier(ServiceSettingsControls(store: services, confirming: $confirmingRestart))
+        .modifier(InstanceKeysControls(store: keysStore, sheet: $keySheet, confirmingDelete: $confirmingDeleteKey))
         .onDisappear {
             // stop() cancels every watcher, including the API's bounded confirmation watch.
             if services.restarting.contains("scheduler"), !services.restarting.contains("api") { services.stop() }
@@ -251,6 +260,13 @@ struct InstanceSettingsView: View {
                 InstanceAccessSection(client: instances.client, instance: store.instance,
                                       access: $access, error: $accessError, saving: $accessSaving,
                                       changeError: $accessChangeError, load: loadAccess)
+            case .keys:
+                if let keysStore {
+                    InstanceKeysSection(store: keysStore, sheet: $keySheet, confirmingDelete: $confirmingDeleteKey)
+                } else {
+                    Section("Keys") { ProgressView("Loading keys…") }
+                        .listRowBackground(Color.elevated)
+                }
             case .watches: watches(settings)
             case .server:
                 ServerSection(store: services, restarter: instances.serverRestarter, confirming: $confirmingRestart)
@@ -399,6 +415,12 @@ struct InstanceSettingsView: View {
         } catch {
             accessError = APIError.from(error)?.message
         }
+    }
+
+    private func loadKeys() async {
+        let store = keysStore ?? InstanceKeysStore(client: instances.client, instance: store.instance)
+        keysStore = store
+        await store.load()
     }
 
     private func stringBinding(_ field: SettingField, read: @escaping () -> String) -> Binding<String> {

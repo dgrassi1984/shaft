@@ -6,6 +6,7 @@ import dataclasses
 import fcntl
 import hashlib
 import http.client
+import ipaddress
 import json
 import os
 import re
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.error
+import urllib.parse
 from datetime import datetime
 from pathlib import Path
 
@@ -1552,16 +1554,69 @@ def _change_secrets(root: Path, change) -> dict:
         return store
 
 
+class KeyExists(ValueError):
+    pass
+
+
+class GoogleKeyRefused(ValueError):
+    pass
+
+
+def _key_host(host: str) -> str:
+    if not isinstance(host, str) or any(ord(c) < 32 or ord(c) == 127 for c in host):
+        raise ValueError("Each host must be a valid hostname or URL.")
+    host = host.strip().lower().removesuffix(".")       # http_request compares the name without its root dot
+    try:
+        if "://" in host:
+            host = (urllib.parse.urlsplit(host).hostname or "").removesuffix(".")
+        ipaddress.ip_address(host)
+        if "%" not in host:
+            return host
+    except ValueError:
+        pass
+    try:
+        host = host.encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        raise ValueError("Each host must be a valid hostname or URL.") from None
+    if len(host) > 253 or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                                  for label in host.split(".")):
+        raise ValueError("Each host must be a valid hostname or URL.")
+    return host
+
+
+def validate_secret(key: str, value: str, hosts: list[str], header: str, scheme: str) -> tuple[str, list[str]]:
+    """Validate a new key and return its trimmed value and canonical hosts. Never include a value in a refusal."""
+    if not isinstance(key, str) or not SECRET_NAME_RE.fullmatch(key):
+        raise ValueError("A key name must start with a lowercase letter and have at most 41 lowercase letters, "
+                         "digits, - or _.")
+    value = value.strip() if isinstance(value, str) else ""       # a pasted key often ends in a line break
+    if not re.fullmatch(r"[ -~]+", value):
+        raise ValueError("A key value must be one non-empty line of printable ASCII.")
+    hosts = [h for h in hosts if not isinstance(h, str) or h.strip()] if isinstance(hosts, (list, tuple)) else []
+    if not hosts:
+        raise ValueError("A key needs at least one host it may be sent to.")
+    hosts = sorted({_key_host(h) for h in hosts})
+    if not isinstance(header, str) or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", header):
+        raise ValueError("The header must be an HTTP header token.")
+    if not isinstance(scheme, str) or not re.fullmatch(r"[ -~]*", scheme):
+        raise ValueError("The scheme must contain only printable ASCII.")
+    return value, hosts
+
+
 def store_secret(root: Path, key: str, value: str, hosts: list[str], header: str = "Authorization",
-                 scheme: str = "Bearer") -> None:
-    if not SECRET_NAME_RE.match(key):
-        raise ValueError("a key name is lowercase letters, digits, - or _ (e.g. github)")
-    hosts = sorted({h.strip().lower() for h in hosts if h.strip()})
-    if not value.strip() or not hosts:
-        raise ValueError("a key needs a value and at least one host it may be sent to")
-    entry = {"value": value.strip(), "hosts": hosts, "header": header, "scheme": scheme,
+                 scheme: str = "Bearer", *, refuse_existing: bool = False, protect_google: bool = False) -> None:
+    value, hosts = validate_secret(key, value, hosts, header, scheme)
+    entry = {"value": value, "hosts": hosts, "header": header, "scheme": scheme,
              "created": datetime.now().isoformat(timespec="seconds")}
-    _change_secrets(root, lambda store: store.__setitem__(key, entry))
+
+    def put(store: dict) -> None:
+        if protect_google and is_google_key(store.get(key)):
+            raise GoogleKeyRefused("This key is your Google login, made by the operator, and cannot be replaced here.")
+        if refuse_existing and key in store:
+            raise KeyExists("A key with that name is already there.")
+        store[key] = entry
+
+    _change_secrets(root, put)
 
 
 def store_google_key(root: Path, key: str, data: dict) -> None:

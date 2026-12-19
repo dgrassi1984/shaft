@@ -49,7 +49,7 @@ and "Forget the pairing here only" when the server cannot be reached.
 
 In a current chat, "Settings for <name>" is first in ⋯ and also in the title's model/spend popover. It opens a
 sheet on every platform; while it is open the chat is covered for read tracking. Archived chats omit both entries.
-The sheet has General, Model, Voice, Access and Server panes. Watches appears when the server offers watch settings.
+The sheet has General, Model, Usage, Voice, Access, Keys and Server panes. Watches appears when the server offers watch settings.
 The Mac shows the panes in a sidebar and remembers the last one shown. The form reads values and choices from `InstanceSettingsStore`. Text edits save on submit, focus loss and disappearance.
 Successful saves show the server's value; refused saves preserve the draft. Pausing asks first; empty cloud cap
 removes the instance override, so the default cap still applies. Loading, load errors and older servers each have an explicit state.

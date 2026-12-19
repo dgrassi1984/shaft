@@ -1126,7 +1126,8 @@ def access_page(name: str, a: dict, row: str = "", alias: str | None = None) -> 
                    ("tailnet", "Your tailnet hosts it may call (shaft tailnet)", tailnet_access),
                    ("battery-switch", "Capability battery", battery),
                    ("", "Its own keys (shaft secret): names only", join([keys, h(
-                       '<p class="dim">Set or delete a key in your terminal: <code>shaft secret {n} set &lt;key&gt; '
+                       '<p class="dim">Set or delete a key in the app (Settings of the instance › Keys) or in your terminal: '
+                       '<code>shaft secret {n} set &lt;key&gt; '
                        '--hosts …</code>. A value never passes through this page.</p>', n=n)]))])
     if row:
         return first + last

@@ -1,0 +1,22 @@
+{
+  "keys": [
+    {
+      "name": "drive",
+      "kind": "google",
+      "hosts": ["docs.googleapis.com", "www.googleapis.com"],
+      "header": "Authorization",
+      "scheme": "Bearer",
+      "address": "assistant@example.com",
+      "created": "2026-10-19T17:43:55"
+    },
+    {
+      "name": "github",
+      "kind": "key",
+      "hosts": ["api.github.com"],
+      "header": "Authorization",
+      "scheme": "Bearer",
+      "address": null,
+      "created": "2026-12-19T11:51:32"
+    }
+  ]
+}

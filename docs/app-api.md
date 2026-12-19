@@ -2304,6 +2304,9 @@ verb's **stdin**, never into its arguments, a log line or an answer.
 | POST | `/setup/telegram/service` | (empty) | 200, `{"said": <the verb's line>}` (§18.5) |
 | GET | `/access/<n>` | | 200, the access object (§18.6) |
 | POST | `/access/<n>` | `{grant, action, alias?, what?, all?, writable?, signed?, unfiled?}` | 200, the fresh access object, with `granted` after a folder grant (§18.6) |
+| GET | `/keys/<n>` | | 200, `{"keys": [key]}` (§18.6.1) |
+| POST | `/keys/<n>` | `{name, value, hosts, header?, scheme?, replace?}` | 200, the fresh keys object (§18.6.1) |
+| POST | `/keys/<n>/delete` | `{name}` | 200, the fresh keys object (§18.6.1) |
 | GET | `/google/<alias>/labels` | | 200, `{"alias", "labels": [str]}` (§18.7) |
 | GET | `/google/<alias>/calendars` | | 200, `{"alias", "calendars": [{id, title, primary, access}]}` (§18.7) |
 | POST | `/setup/hello/<n>` | (empty) | 200, `{"said", "chat": {"id", "title"}}` (§18.8) |
@@ -2528,6 +2531,34 @@ those labels alone (each while the instance can read it), one without under ever
 `alias` is a Google account alias (`[a-z][a-z0-9-]{0,30}`); `all` and `writable` are booleans. A field another grant
 takes, or a missing one: `400 bad_request`. Web search and Telegram have no grant here: their key and token go
 through `/setup/secret` and `/setup/telegram`.
+
+#### 18.6.1 Keys
+
+The instance's Settings → Keys works on the tailnet and on loopback with any paired bearer.
+`GET /keys/<n>` runs `secret <n> list --json`. The response is `{"keys": [key]}`, sorted by name:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `name` | str | the key's name, used in `http_request(auth=…)` |
+| `kind` | `"key"` or `"google"` | an ordinary key or an instance-owned Google login |
+| `hosts` | [str] | the hosts the key may be sent to |
+| `header` | str | the HTTP header |
+| `scheme` | str | the header's scheme (empty for the raw value) |
+| `address` | str or null | the Google account address, or null for an ordinary key |
+| `created` | str or null | when stored, or null if unknown |
+
+`POST /keys/<n>` takes `{"name", "value", "hosts", "header"?, "scheme"?, "replace"?}` and runs
+`secret <n> set <key> --json --protect-google` with the value on stdin. The name matches
+`[a-z][a-z0-9_-]{0,40}`. The value is a non-empty line of printable ASCII, trimmed before storage. `hosts` is a
+non-empty array of hostnames or URLs (a URL is reduced to its hostname). `header` is an HTTP header token, default
+`Authorization`. `scheme` is printable ASCII, default `Bearer`, and may be empty. `replace` is a boolean, default
+false (`--refuse-existing`). Invalid input is `400 bad_request`. An existing name without `replace: true` is
+`409 exists`. A Google login cannot be replaced here (`409 refused`), even with `replace: true`.
+
+`POST /keys/<n>/delete` takes `{"name": str}` and runs `secret <n> delete <key> --json`. A missing key is
+`404 not_found`. Both POSTs return the fresh keys object. All three routes answer `409 refused` in the verb's words
+if the store cannot be read. Values never appear in arguments, logs, answers or errors. A server without these
+routes answers `404 not_found`. The app says "This needs a newer SHAFT server."
 
 ### 18.7 `GET /google/<alias>/labels` and `/calendars`
 

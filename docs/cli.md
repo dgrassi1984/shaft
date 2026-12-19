@@ -258,8 +258,8 @@ shaft shortcuts <name> off
 shaft shortcuts [name]
 shaft mcp [install|uninstall|serve|status]
 shaft share <name> [<folder>… | off [<folder or label>]]
-shaft secret <name> set <key> --hosts <host> [--header H] [--scheme S]
-shaft secret <name> list|delete [<key>]
+shaft secret <name> set <key> --hosts <host> [--header H] [--scheme S] [--refuse-existing] [--protect-google] [--json]
+shaft secret <name> list|delete [<key>] [--json]
 shaft secret <name> google <key> <address> --client <client> [--scope gmail.modify|drive]
 ```
 
@@ -311,9 +311,14 @@ scope) and Claude Desktop (`claude_desktop_config.json`), `uninstall` removes bo
 
 `shaft share` shows, grants, or revokes read-only shared folders: any number, each seen as `shared/<label>/`; `off`
 with a folder (its path or label) removes that one, `off` alone all of them. `shaft secret set` prompts for a host-bound
-key. Its default header is `Authorization: Bearer <value>`; an empty `--scheme` sends the raw value. `list`
-describes keys without their values, and `delete` removes them. `secret google` authorizes an instance-owned
-Google key.
+key, or reads its value from stdin. The value is a non-empty line of printable ASCII. `--hosts` takes comma-separated
+hostnames or URLs, reduced to their hostnames. Its default header is `Authorization: Bearer <value>`; an empty
+`--scheme` sends the raw value. The header must be an HTTP header token and the scheme printable ASCII. `set`
+replaces an existing key unless `--refuse-existing` is given. `--protect-google` refuses to replace a Google login.
+`list` describes keys without their values, and `delete` removes them. `secret google` authorizes an instance-owned
+Google key. The operator can also manage keys in the instance's app Settings → Keys. The app runs `set`, `list` and
+`delete` with `--json`: one object with `ok` and `keys` on success, or `ok: false`, `code` and `error` on refusal.
+The codes are `exists`, `not_found`, `refused` and `bad_request`.
 
 See [operator Drive access](integrations.md#the-operators-drive-shaft-gdrive) for reach, limits, and deletion
 failures.
