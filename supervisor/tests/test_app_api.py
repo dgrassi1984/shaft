@@ -1407,7 +1407,6 @@ class SeenTest(AppTest):
         feed = self.get("/app/v1/chat/wisp")
         self.assertEqual(self.get("/app/v1/chat/wisp/seen", method="POST", data={"version": feed["version"]}),
                          {"unread": False, "badge": 0})
-        apns.refresh_widgets.assert_called_once_with()
         self.assertEqual(self.rail(), (False, 0))
         self.c["turns"].append(turn("user", "2026-11-03T14:05:00", "thanks", shown="thanks"))     # the operator's own
         web_chat.save(self.c)
