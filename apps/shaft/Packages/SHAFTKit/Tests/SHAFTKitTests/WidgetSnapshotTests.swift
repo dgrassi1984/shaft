@@ -13,7 +13,7 @@ struct WidgetSnapshotTests {
         #"{"name":"\#(name)","state":"idle","since":"","model":"","usd_today":0,"line":"","replying":false,"unread":false,"next_cycle":"","voice_mode":"off"}"#
     }.joined(separator: ",")
     private static let waitingJSON = #"""
-    {"items":[{"kind":"reminder","id":"\#(reminderID)","instance":"wisp","title":"Call back","at":"\#(firing)"},
+    {"items":[{"kind":"reminder","id":"\#(reminderID)","instance":"wisp","title":"Call back","at":"\#(firing)","rev":7},
               {"kind":"approval","id":"a1","instance":"tundra","title":"Move event"}],
      "count":2,"by_instance":{"wisp":1,"tundra":1}}
     """#
@@ -270,7 +270,7 @@ struct WidgetSnapshotTests {
         defer { f.cleanUp() }
         var expected = try await f.fresh()
         try #require(expected.waiting.contains { $0.itemID == Self.reminderID })
-        try await f.loader.completeReminder(Self.reminderID, firedAt: SHAFTJSON.parseStamp(Self.firing))
+        try await f.loader.completeReminder(Self.reminderID, firedAt: SHAFTJSON.parseStamp(Self.firing), rev: 7)
         #expect(f.posts.map(\.path) == [Self.completePath])
         #expect(f.posts.first?.json as? [String: Int] == ["expect_rev": 7])
         expected.waiting.removeAll { $0.itemID == Self.reminderID }
@@ -290,9 +290,50 @@ struct WidgetSnapshotTests {
             default: return Self.reminders()
             }
         }
-        try await f.loader.completeReminder(Self.reminderID, firedAt: SHAFTJSON.parseStamp(Self.firing))
+        try await f.loader.completeReminder(Self.reminderID, firedAt: SHAFTJSON.parseStamp(Self.firing), rev: 7)
         #expect(f.posts.isEmpty)
         #expect(f.server.requests.filter { $0.path == Self.remindersPath }.map(\.method) == ["GET"])
+        #expect(f.loader.keptSnapshot() == snapshot)
+    }
+
+    /// Its title can change while its time does not: the tick is for what the widget showed.
+    @Test func aReminderEditedSinceItWasShownIsNotCompleted() async throws {
+        let f = Fixture()
+        defer { f.cleanUp() }
+        let shown = try await f.fresh()
+        #expect(shown.waiting.first?.rev == 7)
+        try await f.loader.completeReminder(Self.reminderID, firedAt: SHAFTJSON.parseStamp(Self.firing), rev: 6)
+        #expect(f.posts.isEmpty)
+        try await f.loader.completeReminder(Self.reminderID, firedAt: SHAFTJSON.parseStamp(Self.firing), rev: nil)
+        #expect(f.posts.count == 1)         // an older server names no revision
+    }
+
+    @Test func anAnswerAskedForEarlierNeverReplacesANewerOneOrACompletion() async throws {
+        let f = Fixture()
+        defer { f.cleanUp() }
+        let newer = try await f.fresh(now: Self.now.addingTimeInterval(60))
+        #expect(await f.loader.load(now: Self.now) == .snapshot(newer, unreachable: false))
+        #expect(f.loader.keptSnapshot() == newer)
+        try await f.loader.completeReminder(Self.reminderID, firedAt: SHAFTJSON.parseStamp(Self.firing), rev: 7,
+                                            now: Self.now.addingTimeInterval(120))
+        _ = await f.loader.load(now: Self.now.addingTimeInterval(90))
+        #expect(f.loader.keptSnapshot()?.waiting.map(\.kind) == ["approval"])
+    }
+
+    @Test func aPairingChangedDuringALoadGetsTheNewServersData() async throws {
+        let other = StubServer { try Self.answer($0, waiting: false) }
+        let f = Fixture()
+        defer { f.cleanUp() }
+        let store = f.store
+        f.server.setAnswer { request in
+            try store.save(other.credential)
+            return try Self.answer(request)
+        }
+        guard case .snapshot(let snapshot, unreachable: false) = await f.loader.load(now: Self.now) else {
+            Issue.record("no snapshot")
+            return
+        }
+        #expect(snapshot.waiting.isEmpty)
         #expect(f.loader.keptSnapshot() == snapshot)
     }
 
@@ -307,7 +348,7 @@ struct WidgetSnapshotTests {
             return try Self.answer(request)
         }
         let error = await #expect(throws: APIError.self) {
-            try await f.loader.completeReminder(Self.reminderID, firedAt: SHAFTJSON.parseStamp(Self.firing))
+            try await f.loader.completeReminder(Self.reminderID, firedAt: SHAFTJSON.parseStamp(Self.firing), rev: 7)
         }
         #expect(error?.status == 409)
         #expect(f.posts.map(\.path) == [Self.completePath])
@@ -377,8 +418,16 @@ struct WidgetSnapshotTests {
     }
 
     @MainActor
+    private static func model(_ credential: ServerCredential?) -> AppModel {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "widget-model-\(UUID())")
+        return AppModel(session: SHAFTSession(pairing: PairingStore(store: MemoryCredentialStore(credential)),
+                                              outbox: try! Outbox(directory: directory),
+                                              drafts: DraftStore(directory: directory)))
+    }
+
+    @MainActor
     @Test func startingAChatOnlySelectsAnInstanceWhenNamed() {
-        let model = AppModel(start: { throw StubServer.NetworkDown() })
+        let model = Self.model(StubServer { _ in throw StubServer.NetworkDown() }.credential)
         let unnamed = ChatStartRequest(instance: nil, start: .write)
         model.start(unnamed)
         #expect(model.startChat == unnamed)
@@ -387,9 +436,21 @@ struct WidgetSnapshotTests {
         model.start(named)
         #expect(model.startChat == named)
         #expect(model.openChat == ChatTarget(instance: "tundra"))
-        model.start(unnamed)
-        #expect(model.startChat == unnamed)
-        #expect(model.openChat == ChatTarget(instance: "tundra"))
+    }
+
+    @MainActor
+    @Test func nothingWaitsToStartWithoutAPairing() {
+        let model = Self.model(nil)
+        model.start(ChatStartRequest(instance: "tundra", start: .talk))
+        #expect(model.startChat == nil && model.openChat == nil)
+    }
+
+    @Test func anAimedRequestKeepsItsIdentityAndItsAge() {
+        let request = ChatStartRequest(instance: nil, start: .dictate, asked: Self.now)
+        let aimed = request.aimed(at: "wisp", .thread("web-a"))
+        #expect(aimed.id == request.id && aimed.start == .dictate)
+        #expect(aimed.instance == "wisp" && aimed.chat == .thread("web-a"))
+        #expect(!aimed.stands(now: Self.now.addingTimeInterval(15)))
     }
 
     @MainActor

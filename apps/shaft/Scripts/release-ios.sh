@@ -70,7 +70,7 @@ plist_value() {
 
 # The entitlement check is separate so self-test needs no signing identity.
 check_production() {
-  [ "$(plist_value "$1" aps-environment)" = production ] || die "Signed app aps-environment is not production."
+  [ "$(plist_value "$1" aps-environment)" = production ] || die "Signed aps-environment is not production: $1"
 }
 check_bundles() {
   local app=$1 bundle version build rc
@@ -439,8 +439,8 @@ export_archive "$export_dir"
 step 'Verify the exported IPA'
 if [ "$dry" -eq 1 ]; then
   echo '[dry-run] would unzip the exported IPA and require the app, three extensions and Watch app, matching versions, exempt encryption and no NSAllowsLocalNetworking.'
-  echo '[dry-run] would require privacy manifests for the app, ShareExtension, NotificationService and Watch app.'
-  echo '[dry-run] would verify the app signature and production push for iOS and watchOS, plus the Watch CloudKit entitlements.'
+  echo '[dry-run] would require privacy manifests for the app, ShareExtension, NotificationService, MeetingWidgets and Watch app.'
+  echo '[dry-run] would verify the app signature and production push for iOS, its widgets and watchOS, plus the Watch CloudKit entitlements.'
   ipa="$export_dir/SHAFT.ipa"
 else
   shopt -s nullglob
@@ -455,6 +455,11 @@ else
   codesign --verify --deep --strict --verbose=2 "$app"
   codesign -d --entitlements :- "$app" >"$unpack/entitlements.plist"
   check_production "$unpack/entitlements.plist"
+  codesign -d --entitlements :- "$app/PlugIns/MeetingWidgets.appex" >"$unpack/widgets-entitlements.plist"
+  check_production "$unpack/widgets-entitlements.plist"
+  [ "$(plist_value "$unpack/widgets-entitlements.plist" keychain-access-groups.0)" = \
+    "$(plist_value "$app/PlugIns/MeetingWidgets.appex/Info.plist" SHAFTKeychainAccessGroup)" ] ||
+    die 'Signed MeetingWidgets does not share the Keychain group the app keeps its pairing in.'
   watch="$app/Watch/SHAFT.app"
   codesign -d --entitlements :- "$watch" >"$unpack/watch-entitlements.plist"
   check_production "$unpack/watch-entitlements.plist"
@@ -467,7 +472,7 @@ else
   [ "$(plist_value "$watch_ent" 'com\.apple\.developer\.icloud-container-identifiers.0')" = "$container" ] &&
     [ "$(plist_value "$watch/Info.plist" SHAFTCloudContainer)" = "$container" ] ||
     die 'Signed Watch app does not use the SHAFT iCloud container.'
-  echo 'Verified five bundles, four privacy manifests, versions, exempt encryption, Release networking and production push.'
+  echo 'Verified five bundles, five privacy manifests, versions, exempt encryption, Release networking and production push.'
 fi
 if [ "$upload" -eq 1 ]; then
   step 'Upload the verified archive to App Store Connect'

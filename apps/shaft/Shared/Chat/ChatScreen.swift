@@ -400,7 +400,7 @@ struct ChatScreen: View {
     /// them read the scene phase it had started with and never saw the app come to the front (2026-12-19).
     private var startable: ChatStartRequest? {
         guard let request = model.startChat, !chat.isEarlier,
-              request.instance == nil || (request.instance == chat.instance && chat.ref == .from),
+              request.instance == chat.instance, chat.ref == request.chat ?? store.defaultRef(chat.instance),
               screen.showVoice || (watched && chat.feed != nil),
               request.start != .talk || store.row(chat.instance) != nil else { return nil }
         return request
@@ -416,7 +416,7 @@ struct ChatScreen: View {
         // Voice mode already open keeps the microphone and the screen.
         guard !screen.showVoice, request.stands() else { return }
         switch request.start {
-        case .write: screen.focusComposerRequest += 1
+        case .write: screen.focusComposerOnOpen = true
         case .dictate:
             // The request toggles: a dictation under way stays on.
             if FieldDictation.of(chat).phase == .idle { screen.dictateRequest += 1 }

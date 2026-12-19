@@ -31,6 +31,7 @@ struct SHAFTApp: App {
                     }
                 }
                 .onChange(of: meetingClient.map(ObjectIdentifier.init)) {
+                    WidgetCenter.shared.reloadAllTimelines()        // paired, unpaired or paired anew
                     updateMeetingUploads()
                     delegate.locationSharing.updateSession()
                     delegate.watch.updateMailboxKey()

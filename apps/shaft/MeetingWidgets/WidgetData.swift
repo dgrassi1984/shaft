@@ -111,16 +111,18 @@ struct CompleteReminderIntent: AppIntent {
 
     @Parameter(title: "Reminder") var reminder: String
     @Parameter(title: "Due") var firedAt: Date?
+    @Parameter(title: "Revision") var rev: Int?
 
     init() {}
 
     init(_ item: WaitingItem) {
         reminder = item.itemID
         firedAt = item.at
+        rev = item.rev
     }
 
     func perform() async throws -> some IntentResult {
-        try await WidgetLoader.forExtension().completeReminder(reminder, firedAt: firedAt)
+        try await WidgetLoader.forExtension().completeReminder(reminder, firedAt: firedAt, rev: rev)
         return .result()
     }
 }

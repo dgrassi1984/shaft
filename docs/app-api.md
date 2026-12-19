@@ -3050,6 +3050,7 @@ to `count`.
 | `file` | str or null | The question's filename as accepted by `POST /app/v1/chat/<n>/answer` (§6). |
 | `choices` | object or null | The question's choice options, in the form `{options: [{label, detail}], multiple}`, when present. |
 | `text` | str or null | The question text with surrounding whitespace removed, up to 2000 characters plus `…` when cut. |
+| `rev` | int or null | A reminder's revision: sent as `expect_rev`, it completes the reminder as it was shown. |
 
 Timestamps use §1.6.
 

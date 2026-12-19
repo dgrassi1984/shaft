@@ -4,6 +4,8 @@ including DeviceTokenNotForTopic, remove only the matching registration.
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -72,6 +74,18 @@ def _read(path: Path) -> dict:
         return {}
 
 
+@contextlib.contextmanager
+def _changing():
+    """The thread lock and a file lock: the web service registers tokens while any process that pushes drops dead ones,
+    and a save from a stale read would lose the other's change."""
+    with _lock:
+        path = _path().with_name(".apns.lock")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "w") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            yield
+
+
 def _save(data: dict, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.stem}.{os.getpid()}.{threading.get_ident()}")
@@ -97,7 +111,7 @@ def _register(path: Path, device: str, token: str, env: str, topic: str, **extra
         raise ValueError(f"APNs topic must equal SHAFT_APNS_TOPIC={TOPIC!r}")
     if "platform" in extra and extra["platform"] not in {"ios", "macos"}:
         raise ValueError("APNs platform must be ios or macos")
-    with _lock:
+    with _changing():
         data = _read(path)
         data[device] = {"token": token.lower(), "env": env, "topic": topic, **extra,
                         "registered": time.strftime("%Y-%m-%dT%H:%M:%S")}
@@ -113,7 +127,7 @@ def unregister_widgets(device: str) -> bool:
 
 
 def _unregister(path: Path, device: str, sub: dict | None = None) -> bool:
-    with _lock:
+    with _changing():
         data = _read(path)
         if sub is not None and data.get(device) != sub:
             return False

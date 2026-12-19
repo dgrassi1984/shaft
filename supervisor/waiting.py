@@ -12,13 +12,13 @@ from .app_api import stamp
 
 
 def _item(kind, ident, instance, title, *, detail=None, at=None, until=None, cid=None, key=None,
-          file=None, choices=None, text=None):
+          file=None, choices=None, text=None, rev=None):
     # one plain line: the list shows it as text, so Markdown emphasis and code marks would show as symbols
     title = re.sub(r"(\*\*|__|`)", "", " ".join(title.splitlines())).strip()
     if len(title) > 120:
         title = title[:120] + "…"
     return {"kind": kind, "id": ident, "instance": instance, "title": title, "detail": detail,
-            "at": at, "until": until, "cid": cid, "key": key, "file": file, "choices": choices, "text": text}
+            "at": at, "until": until, "cid": cid, "key": key, "file": file, "choices": choices, "text": text, "rev": rev}
 
 
 def _approvals(names):
@@ -192,7 +192,8 @@ def _reminders(names):
     for row in reminders.listing(limit=sys.maxsize):
         if row["due"] and (row["instance"] is None or row["instance"] in names):
             detail = next(iter((row["body"] or "").splitlines()), "").strip() or None
-            yield _item("reminder", row["id"], row["instance"], row["title"], detail=detail, at=row["fire_at"])
+            yield _item("reminder", row["id"], row["instance"], row["title"], detail=detail, at=row["fire_at"],
+                        rev=row["rev"])
 
 
 def _contacts(names):

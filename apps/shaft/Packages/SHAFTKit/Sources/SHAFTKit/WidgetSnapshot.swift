@@ -59,6 +59,8 @@ public struct WidgetLoader: Sendable {
         /// The pairing the snapshot came through: another one's is never shown.
         var pairing: String
         var snapshot: WidgetSnapshot?
+        /// When the snapshot was asked for, or a reminder on it completed: an answer asked for earlier is older.
+        var asOf: Date?
         /// The widget push token the server has, and when it was told.
         var token: String?
         var registeredAt: Date?
@@ -101,7 +103,6 @@ public struct WidgetLoader: Sendable {
         } catch {
             return .unavailable         // before the first unlock after a restart the Keychain cannot be read
         }
-        let kept = read(credential)
         let client = APIClient(credential: credential, session: session)
         do {
             async let waitingAnswer = client.waiting()
@@ -114,14 +115,26 @@ public struct WidgetLoader: Sendable {
             }
             let snapshot = WidgetSnapshot(fetchedAt: now, waiting: waiting.items, instances: instances.instances,
                                           nextReminder: next)
-            update(credential) { $0.snapshot = snapshot }
-            return .snapshot(snapshot, unreachable: false)
+            // Paired anew while this pairing's answer was on its way: the other server's data is asked for.
+            guard try store.load() == credential else { return await load() }
+            var shown = snapshot
+            update(credential) { kept in
+                // Widgets load side by side: an answer overtaken by a newer one, or by a completed reminder, gives way.
+                if let newer = kept.snapshot, let asOf = kept.asOf, asOf > now {
+                    shown = newer
+                } else {
+                    kept.snapshot = snapshot
+                    kept.asOf = now
+                }
+            }
+            return .snapshot(shown, unreachable: false)
         } catch {
+            guard (try? store.load()) == credential else { return await load() }
             if let error = APIError.from(error), error.isUnpaired {
                 forget()
                 return .notPaired
             }
-            guard let snapshot = kept?.snapshot else { return .unavailable }
+            guard let snapshot = read(credential)?.snapshot else { return .unavailable }
             return .snapshot(snapshot, unreachable: true)
         }
     }
@@ -149,16 +162,20 @@ public struct WidgetLoader: Sendable {
         } catch {}                      // an older server, push off, or no answer: the widgets still refresh by time
     }
 
-    /// Complete a reminder as the widget showed it. One moved or finished since is left alone: the next load shows
-    /// what it is now.
-    public func completeReminder(_ id: String, firedAt: Date?) async throws {
+    /// Complete a reminder as the widget showed it. One moved, edited or finished since is left alone: the next load
+    /// shows what it is now. `rev` is nil from an older server.
+    public func completeReminder(_ id: String, firedAt: Date?, rev: Int?, now: Date = .now) async throws {
         guard let credential = try store.load() else { throw APIError.notPaired }
         let client = APIClient(credential: credential, session: session)
         guard case .value(let list, _) = try await client.reminders(),
               let reminder = (list.reminders + list.undated).first(where: { $0.id == id }),
-              reminder.active, reminder.due, reminder.fireAt == firedAt else { return }
+              reminder.active, reminder.due, reminder.fireAt == firedAt,
+              rev == nil || reminder.rev == rev else { return }
         _ = try await client.reminder(id, .complete, ReminderAction(expectRev: reminder.rev))
-        update(credential) { $0.snapshot?.waiting.removeAll { $0.knownKind == .reminder && $0.itemID == id } }
+        update(credential) {
+            $0.snapshot?.waiting.removeAll { $0.knownKind == .reminder && $0.itemID == id }
+            $0.asOf = now
+        }
     }
 
     // MARK: The kept file
@@ -215,16 +232,29 @@ public enum ChatStart: String, Sendable, Codable, CaseIterable {
 }
 
 public struct ChatStartRequest: Sendable, Equatable {
-    public let id = UUID()
-    /// Nil: the chat the app opens by itself (the last one).
+    public let id: UUID
+    /// Nil: the chat last open, until the shell names it (`aimed`).
     public let instance: String?
+    /// The conversation it is for; nil for the instance's default one.
+    public let chat: ChatRef?
     public let start: ChatStart
     private let asked: Date
 
     public init(instance: String?, start: ChatStart, asked: Date = .now) {
+        self.init(id: UUID(), instance: instance, chat: nil, start: start, asked: asked)
+    }
+
+    private init(id: UUID, instance: String?, chat: ChatRef?, start: ChatStart, asked: Date) {
+        self.id = id
         self.instance = instance
+        self.chat = chat
         self.start = start
         self.asked = asked
+    }
+
+    /// The same request, for the chat it turned out to be for.
+    public func aimed(at instance: String, _ chat: ChatRef) -> ChatStartRequest {
+        ChatStartRequest(id: id, instance: instance, chat: chat, start: start, asked: asked)
     }
 
     /// The tap still stands. One whose chat never came (an instance deleted since) must not open the microphone when

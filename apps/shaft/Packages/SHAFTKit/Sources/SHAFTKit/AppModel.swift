@@ -36,8 +36,10 @@ public final class AppModel {
     /// A widget or a control asks to write, dictate or talk: the chat does it once on screen, then sets this to nil.
     public var startChat: ChatStartRequest?
 
-    /// Open the chat a widget's or a control's button names (nil: the one last open) and start there.
+    /// Open the chat a widget's or a control's button names (nil: the one last open) and start there. Without a
+    /// pairing the app opens on its first screen, and nothing waits to start behind it.
     public func start(_ request: ChatStartRequest) {
+        guard let session, session.isPaired, !session.isDemo else { return }
         startChat = request
         if let instance = request.instance { openChat = ChatTarget(instance: instance) }
     }

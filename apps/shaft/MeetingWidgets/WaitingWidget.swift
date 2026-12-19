@@ -48,7 +48,8 @@ struct WaitingWidgetView: View {
             WaitingAccessoryCircularView(count: snapshot.waiting.count, unreachable: unreachable)
                 .widgetURL(AppLinks.waiting)
         case .accessoryInline:
-            Text(snapshot.waiting.isEmpty ? "Nothing waiting" : "\(snapshot.waiting.count) waiting")
+            Text(unreachable ? "Mac not reachable" : snapshot.waiting.isEmpty ? "Nothing waiting"
+                : "\(snapshot.waiting.count) waiting")
                 .widgetURL(AppLinks.waiting)
         default:
             WaitingMediumView(snapshot: snapshot, now: entry.date, unreachable: unreachable)
@@ -166,7 +167,7 @@ private enum WaitingWidgetCopy {
 
     static func symbol(for kind: WaitingItem.Kind?) -> String {
         switch kind {
-        case .approval: "calendar"
+        case .approval: "checkmark.seal"
         case .question: "questionmark.bubble"
         case .reminder: "circle"
         case .contact: "person"
@@ -560,7 +561,7 @@ private struct WaitingAccessoryCircularView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                     .widgetAccentable()
-                Text("waiting")
+                Text(unreachable ? "offline" : "waiting")
                     .font(.caption2)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)

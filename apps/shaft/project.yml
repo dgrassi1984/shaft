@@ -316,6 +316,7 @@ targets:
       - path: Shared/Cards/CardsShown.swift
       - path: Shared/Settings/LabelChecklist.swift
       - path: Shared/Design/Design.swift
+      - path: Shared/Design/Palette.swift
       - path: Shared/Design/Appearance.swift
       - path: Shared/Markdown/TableColumns.swift
       - path: Shared/Documents/CommentHighlight.swift
