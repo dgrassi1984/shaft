@@ -286,6 +286,7 @@ services, as [moving SHAFT to a new Mac](docs/migration.md) describes, including
 | [Native apps](apps/shaft/README.md) | Building, signing and installing the iOS and macOS apps |
 | [Integrations](docs/integrations.md) | Telegram, Google mail/calendar/Drive/Chat, jobs, images, browser |
 | [Meetings](docs/meetings.md) | Recording, local transcription, speaker voiceprints, and transcript grants |
+| [Android device control](docs/android-device-control.md) | Feasibility of phone calls and other app actions from SHAFT Desk |
 | [Local models](docs/local-model.md) | Local MLX model, self-hosted servers, Codex, Grok, Claude and Antigravity plans |
 | [Moving to a new Mac](docs/migration.md) | Backup and migration |
 | [Deploying a release](docs/deploy.md) | Moving a running setup onto a new release |

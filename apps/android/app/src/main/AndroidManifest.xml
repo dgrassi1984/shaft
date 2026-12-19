@@ -9,6 +9,15 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <!-- Android 11+ package visibility requires this for the Tailscale setup check. -->
+    <queries>
+        <package android:name="com.tailscale.ipn" />
+        <!-- Also let TextToSpeech discover installed speech engines. -->
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <application
         android:name=".DeskApp"
         android:allowBackup="false"

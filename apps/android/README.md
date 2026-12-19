@@ -25,6 +25,8 @@ Watch mailbox key (§23), which stays Apple-only.
 - **The screen** stays on while the app is in front, dims after 5 minutes untouched (darker at night, a little
   brighter while something waits), and drifts a few pixels every 3 minutes so a fixed layout does not mark an OLED.
 
+See the [Android device control feasibility study](../../docs/android-device-control.md) for phone calls and other app actions.
+
 ## Pairing and the phone's settings
 
 1. Install Tailscale on the phone, signed in to the same tailnet as the Mac.
