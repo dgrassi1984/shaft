@@ -27,6 +27,7 @@ The stream (§6.1): GET /app/v1/chat/<n>/stream?after= is Server-Sent Events of 
 memory (web_chat.Relay.events), on its own thread of the same server for as long as the reply runs (web.Handler._pour).
 Held, it counts as watching the chat.
 POST /app/v1/chat/<n>/voice/warm prepares the conversation's voice process in the background (§6.2).
+POST /app/v1/chat/<n>/voice/heard keeps how long a spoken turn took to be answered aloud (§6.4).
 """
 from __future__ import annotations
 
@@ -1260,25 +1261,52 @@ def _stream(req: Request, n: str) -> Response:
                     stream=pour())
 
 
+VOICE_WARM_CHARS = 4000
+
+
 def _voice_warm(req: Request, n: str) -> Response:
     from . import core, opconfig, speech, voices, web_chat
-    if opconfig.voice_mode(core.instance_config(n)) != "on":
-        log(f"{n}: voice session not warmed (voice mode is off)")
-        raise Refusal(409, "refused", "Voice mode is off for this instance.")
-    cid = _str(_body(req), "cid", "")
-    for voice in voices.get(n).values():
-        if voice and voice["identifier"].startswith("server:"):
-            speech.warm(voice["identifier"])
+    body = _body(req)
+    cid, text = _str(body, "cid", ""), _str(body, "text", "").strip()
+    if len(text) > VOICE_WARM_CHARS:
+        raise Refusal(400, "bad_request", f"text is at most {VOICE_WARM_CHARS} characters.")
     try:
         chat = web_chat.target(n, cid, writing=False)
     except web_chat.Refused:
         chat = None
+    # Co-work is switched on in the Mac app, whatever the instance's voice mode says
+    if opconfig.voice_mode(core.instance_config(n)) != "on" and not (chat and chat.get("cowork")):
+        log(f"{n}: voice session not warmed (voice mode is off)")
+        raise Refusal(409, "refused", "Voice mode is off for this instance.")
+    if not text:                 # while the operator speaks, the engine is already up: it was warmed when Talk opened
+        for voice in voices.get(n).values():
+            if voice and voice["identifier"].startswith("server:"):
+                speech.warm(voice["identifier"])
     if not chat or chat.get("state") == "ended":
         why = "there is no open chat"
         log(f"{n}: voice session not warmed ({why})")
         return _json(200, {"warming": False, "why": why})
-    threading.Thread(target=web_chat.warm_voice, args=(chat,), daemon=True).start()
+    threading.Thread(target=web_chat.warm_voice, args=(chat, text), daemon=True).start()
     return _json(202, {"warming": True})
+
+
+def _voice_heard(req: Request, n: str) -> Response:
+    """How long a spoken turn took, as the device that said the answer measured it (web_chat.voice_heard)."""
+    from . import web_chat
+    body = _body(req)
+    cid, mid = _str(body, "cid"), _str(body, "mid")
+    spent = [body.get(k) for k in ("turn_end_s", "total_s")]
+    if any(isinstance(s, bool) or not isinstance(s, (int, float)) or not 0 <= s <= 3600 for s in spent):
+        raise Refusal(400, "bad_request", "turn_end_s and total_s are seconds, 0 to 3600.")
+    if spent[0] > spent[1]:
+        raise Refusal(400, "bad_request", "turn_end_s is a part of total_s.")
+    try:
+        chat = web_chat.target(n, cid, writing=False)
+    except web_chat.Refused:
+        chat = None
+    if not chat or not web_chat.voice_heard(n, chat["id"], mid, *map(float, spent)):
+        raise Refusal(404, "not_found", "There is no such spoken message in this chat.")
+    return _json(200, {"kept": True})
 
 
 def _speech(req: Request) -> Response:
@@ -3712,6 +3740,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/chat/{N}/send", {"POST": _send}),
     (rf"/chat/{N}/stream", {"GET": _stream}),
     (rf"/chat/{N}/voice/warm", {"POST": _voice_warm}),
+    (rf"/chat/{N}/voice/heard", {"POST": _voice_heard}),
     (r"/speech", {"POST": _speech}),
     (rf"/chat/{N}/(?P<act>new|cowork|rename|unqueue|requeue|uncycle|recycle|stop|end|reopen|clear|model|seen|away)", {"POST": _action}),
     (rf"/chat/{N}/{CID}", {"GET": _feed}),

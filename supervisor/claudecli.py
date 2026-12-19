@@ -350,8 +350,8 @@ class Channel(planchannel.Channel):
     def _start_turn(self, text, images, effort):
         content = [{'type': 'text', 'text': text}, *self._images(images)]
         self._seq += 1
-        self._turn = {'id': self._seq, 'step': self._step, 'messages': {}, 'current': None, 'initialized': False,
-                      'cancelling': False, **dict.fromkeys(USAGE_KEYS, 0)}
+        self._turn = {'id': self._seq, 'step': self._step, 'messages': {}, 'current': {}, 'initialized': False,
+                      'text': {}, 'cancelling': False, **dict.fromkeys(USAGE_KEYS, 0)}
         self._step.turn = self._seq
         self._send({'type': 'user', 'message': {'role': 'user', 'content': content}})
         return self._seq
@@ -491,24 +491,39 @@ class Channel(planchannel.Channel):
             if not isinstance(ident, str):
                 raise self.failure('malformed Claude message id')
             self._account(ident, response.get('usage') or {}, False)
+            if message.get('parent_tool_use_id') is not None:
+                return
+            # The line repeats what its deltas brought: only the rest is new. A message's text blocks are matched in
+            # their order, not by the deltas' index, which counts blocks (thinking) that a line may leave out.
+            streamed = turn['text'].get(ident) or {}
             for block in blocks:
                 if block['type'] == 'text' and not step.event.is_set():
-                    self._append_text(step, block['text'])
+                    previous = streamed.pop(min(streamed)) if streamed else ''
+                    if not block['text'].startswith(previous):
+                        raise self.failure('Claude assistant text disagrees with deltas')
+                    self._append_text(step, block['text'][len(previous):])
             return
         if kind == 'stream_event':
             event = message['event']
-            if event['type'] not in ('message_start', 'message_delta'):
-                return  # text and tool deltas: the full assistant lines carry the same content
+            text_delta = (event['type'] == 'content_block_delta' and event['delta']['type'] == 'text_delta')
+            if not text_delta and event['type'] not in ('message_start', 'message_delta'):
+                return
             if not turn or not turn['initialized']:
                 raise self.failure('Claude response before init')
+            parent = message.get('parent_tool_use_id')
             if event['type'] == 'message_start':
                 ident = event['message']['id']
                 if not isinstance(ident, str):
                     raise self.failure('malformed Claude message id')
-                turn['current'] = ident
+                turn['current'][parent] = ident
                 self._account(ident, event['message'].get('usage') or {}, False)
-            elif turn['current'] is not None:
-                self._account(turn['current'], event.get('usage') or {}, True)
+            elif (ident := turn['current'].get(parent)) is not None:
+                if event['type'] == 'message_delta':
+                    self._account(ident, event.get('usage') or {}, True)
+                elif parent is None and not turn['step'].event.is_set():
+                    streamed, delta = turn['text'].setdefault(ident, {}), event['delta']['text']
+                    streamed[event['index']] = streamed.get(event['index'], '') + delta
+                    self._append_text(turn['step'], delta)
             return
         if kind == 'result':
             if not turn:

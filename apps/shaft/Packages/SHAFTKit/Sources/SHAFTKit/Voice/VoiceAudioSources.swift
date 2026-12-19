@@ -21,6 +21,7 @@ final class TranscriberPipeline: @unchecked Sendable {
     private var stopped = false
     /// When the first audio fed began, on VoiceClock: the zero of the results' audio ranges.
     private var audioStart: TimeInterval?
+    private var meter = VoiceActivityMeter()
 
     private init(analyzer: SpeechAnalyzer, analyzerFormat: AVAudioFormat,
                  input: AsyncStream<AnalyzerInput>.Continuation,
@@ -119,11 +120,16 @@ final class TranscriberPipeline: @unchecked Sendable {
             if converter == nil || converter?.from != buffer.format {
                 converter = PCMStreamConverter(from: buffer.format, to: analyzerFormat)
             }
-            if let converted = converter?.convert(buffer) { input.yield(AnalyzerInput(buffer: converted)) }
+            if let converted = converter?.convert(buffer) {
+                meter.hear(converted, endingAt: VoiceClock.now())
+                input.yield(AnalyzerInput(buffer: converted))
+            }
             return onAudio
         }
         tap?(buffer)
     }
+
+    var voicedUntil: TimeInterval? { lock.withLock { meter.voicedUntil } }
 
     /// End the input and drain the final results. Cancel analysis and result delivery if the drain takes 3 seconds.
     func finish() async {
@@ -221,6 +227,8 @@ public final class MicTranscriber: RecoverableTranscriptSource, @unchecked Senda
     public func finish() async {
         await removeMicrophone()?.finish()
     }
+
+    public var voicedUntil: TimeInterval? { lock.withLock { pipeline }?.voicedUntil }
 
     private func removeMicrophone() -> TranscriberPipeline? {
         lock.withLock {
@@ -326,6 +334,8 @@ public final class FileTranscriber: RecoverableTranscriptSource, @unchecked Send
         let (running, _) = detachFeeder()
         await running?.finish()
     }
+
+    public var voicedUntil: TimeInterval? { lock.withLock { pipeline }?.voicedUntil }
 
     private func detachFeeder() -> (TranscriberPipeline?, Task<Void, Never>?) {
         lock.withLock {

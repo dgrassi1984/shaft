@@ -131,6 +131,7 @@ class VoiceConfigTest(unittest.TestCase):
         self.assertIn("use your tools as you normally would", cowork)
         for tag in ("[done]", "[voice]", "[note]"):
             self.assertIn(tag, cowork)
+        self.assertIn("first write [voice] and one short", cowork)   # said before the tools, not after a minute
 
 
 if __name__ == "__main__":

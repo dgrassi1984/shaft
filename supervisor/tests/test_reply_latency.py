@@ -72,6 +72,22 @@ class TimingTest(unittest.TestCase):
         self.assertIn("took 86s: waited 30s", api.Timing.line("wisp", "Teal", s))
         self.assertIn("mail_search 10s", api.Timing.line("wisp", "Teal", s))
 
+    def test_the_first_words_and_the_parts_of_memory_are_told(self):
+        """Bug guarded: "first token" counts reasoning and tool calls, so nothing said when a listener could first
+        hear something, nor which part of the memory phase was slow."""
+        with mock.patch("supervisor.api.time.monotonic", return_value=100.0):
+            t = api.Timing(api.Waits())
+        t.event({"type": "status", "phase": "started"}, now=101)
+        t.event({"type": "ready"}, now=102)
+        t.event({"type": "prepared", "context_s": 0.5, "recall_s": 1.25, "corrections_s": 0.25, "other": "x"}, now=104)
+        t.event({"type": "content", "text": "Ecco"}, now=107)
+        t.event({"type": "content", "text": "."}, now=109)
+        s = t.summary(now=110)
+        self.assertEqual((s["first_words_s"], s["context_s"], s["recall_s"], s["corrections_s"]), (7.0, 0.5, 1.25, 0.25))
+        self.assertNotIn("other", s)
+        self.assertIn("(what happened since 0.5s, recall 1.25s, corrections 0.25s)",
+                      " ".join(web_chat.timing_lines({**s, "memory_s": 2.0})))
+
     def test_a_reply_that_never_started_is_all_waiting(self):
         clock = iter([0.0, 0.0, 12.0])
         with mock.patch("supervisor.api.time.monotonic", lambda: next(clock)):

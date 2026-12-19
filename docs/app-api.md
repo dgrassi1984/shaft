@@ -1096,11 +1096,18 @@ It also starts a short generation for each assigned server voice that is availab
 when the instance is busy or there is no open chat. The chat stays as it was.
 
 - **Auth:** §1.2.
-- **Body:** `{"cid": str}`, with optional thread id. Omit `cid` for Main.
+Call it again while the operator is speaking, with `text`: the process starts if it is not up, its prompt is brought
+up to date, and memory is searched for those words, so the reply does not wait for any of it. At most one such call
+every few seconds helps; one made while the last still prepares is skipped.
+
+- **Body:** `{"cid": str, "text": str}`, both optional. Omit `cid` for Main. `text` is what was heard so far, at most
+  4000 characters.
 - **Response 202:** `{"warming": true}`. The server accepted the request. It skips preparation if the instance is
-  busy or paused, warm sessions are off, or this conversation already has a warm process or a reply in flight.
+  busy or paused, warm sessions are off, this conversation has a reply in flight, or it already has a warm process and
+  no `text` was given.
 - **Response 200:** `{"warming": false, "why": str}` if there is no open chat to prepare.
-- **Errors:** `400 bad_request` for an invalid body, `409 refused` when voice mode is off for the instance.
+- **Errors:** `400 bad_request` for an invalid body, `409 refused` when voice mode is off for the instance (a Co-work
+  thread is prepared all the same).
 
 ### 6.3 `POST /app/v1/speech` — synthesize speech on the server
 
@@ -1115,6 +1122,17 @@ when the instance is busy or there is no open chat. The chat stays as it was.
 
 Italian server voices can switch to English for clear English clauses in the same request, preserving the selected voice.
 Pocket uses its Italian model for those clauses if its English model or voice is unavailable.
+
+### 6.4 `POST /app/v1/chat/<n>/voice/heard` — how long a spoken turn took
+
+Call once per spoken turn, when the first sound of its answer plays (the instance's own words, not a status line).
+
+- **Auth:** §1.2.
+- **Body:** `{"cid": str, "mid": str, "turn_end_s": number, "total_s": number}`. `mid` is the message's (§5). Both
+  times start at the operator's last word: `turn_end_s` ends when the turn was sent, `total_s` at the first sound.
+- **Response 200:** `{"kept": true}`. The answer's `timing.lines` (§4.6) then begin with it.
+- **Errors:** `400 bad_request`, `404 not_found` if the chat has no such spoken message. A second report of the
+  same message changes nothing.
 
 ## 7. Chat actions
 
@@ -2250,7 +2268,8 @@ language, an unavailable voice, or a voice another instance holds.
 | POST | `/voices/<n>` | `{"language", "identifier"}`: pick that voice (`by: "operator"`); `{"language", "clear": true}`: no voice for that language; or `{"speed": number}`: playback speed (`0.5`–`2.0`, default `1.0`) | 200, the voices object |
 | POST | `/voices/<n>/proposals/<id>` | `{"accept": bool, "reason": str}` (`reason` optional): the instance is told either way, with the reason on a rejection | 200, the voices object |
 | POST | `/voices/report` | `{"platform": "ios" or "macos", "voices": [{identifier, name, language, quality}]}`: the device's installed voices (`AVSpeechSynthesisVoice.speechVoices()`), replacing that platform's list | 200, `{"available": …}` |
-| POST | `/chat/<n>/voice/warm` | Optional `cid` (§6.2) | 200 or 202, preparation status |
+| POST | `/chat/<n>/voice/warm` | Optional `cid`, `text` (§6.2) | 200 or 202, preparation status |
+| POST | `/chat/<n>/voice/heard` | `cid`, `mid`, `turn_end_s`, `total_s` (§6.4) | 200 |
 | POST | `/speech` | `{"voice": str, "text": str}` (§6.3) | 200, streamed PCM |
 
 Any other shape: `400 bad_request`. `/voices/report` is matched before `/voices/<n>`, so an instance named `report`

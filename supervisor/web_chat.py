@@ -762,6 +762,7 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
     last_answer = max((k for k, t in enumerate(turns) if t["role"] != "user" and not t.get("retried")
                        and not t.get("reaction_only")), default=-1)
     items = []
+    listened = None                              # what the device measured of the spoken turn last shown (voice_heard)
     for k, t in enumerate(turns):
         if t.get("hidden"):                      # the opening (opening): the instance read it, the operator never wrote it
             continue
@@ -772,6 +773,7 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
                 items.append({"key": f"a{k}", "type": "retried", "k": k, "ts": t["ts"]})
             continue
         if t["role"] == "user":
+            listened = t.get("heard") or (listened if t.get("interjected") else None)
             items.append({"key": f"u{k}", "type": "user", "k": k, "ts": t["ts"],
                           "text": t.get("shown", t.get("content", "")), "mid": t.get("mid") or None,
                           **({"looking": t["looking"]} if t.get("looking") else {}),
@@ -789,7 +791,7 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
                       **({"watch_mids": t["watch_mids"]} if "watch_mids" in t else {}),
                       "activity": list(t.get("activity") or []), "incomplete": bool(t.get("content") and t.get("note")),
                       **({"model": chatmodel.shown(t["model"])} if t.get("model") else {}),
-                      **({"timing": _timing_item(t["timing"])} if isinstance(t.get("timing"), dict) else {}),
+                      **({"timing": _timing_item(t["timing"], listened)} if isinstance(t.get("timing"), dict) else {}),
                       **({"delivery": t["delivery"]} if t.get("delivery") else {}),   # Co-work: done, voice or note
                       "failure": failure(name, t, archived or _turn_cleared(chat, k), k, turns[k - 1] if k else None),
                       "docs": [{"path": d["path"], "created": bool(d.get("created"))} for d in t.get("docs") or []],
@@ -802,6 +804,7 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
                       "opened": [{"id": c["id"], "doc": c["doc"]} for c in t.get("opened") or []],
                       "rating": _rating(ratings.get(feedback.key({"kind": "chat", "chat": chat["id"], "k": k})), pending),
                       "reactions": held(k), "last": k == last_answer})
+        listened = None                          # it was that answer's
     return items
 
 
@@ -1482,6 +1485,12 @@ def _group_note(chat: dict) -> str:
         return ""
 
 
+# How the digest of the other open threads begins. A voice session's agent knows it by this (template
+# talk.THREADS_DIGEST, the same words): it reads the digest beside the message, never in its kept prompt, since every
+# move of another thread would otherwise cost the next spoken reply its model session.
+THREADS_DIGEST = "Other open threads:\n"
+
+
 def _api_messages(chat: dict) -> list[dict]:
     """The conversation for the API — without a try that failed and was retried (mark_retried): the model would read the
     question twice and a failed answer between. A short digest names the other open threads."""
@@ -1492,7 +1501,7 @@ def _api_messages(chat: dict) -> list[dict]:
                            if t["role"] == role and not t.get("retried")), "") for role in ("user", "assistant")}
         digest.append(f"- {c['id']} «{title(c)}» (last moved {_activity(c)[0]}): "
                       f"you: {last['user']} / me: {last['assistant']}")
-    prefix = [{"role": "system", "content": "Other open threads:\n" + "\n".join(digest)
+    prefix = [{"role": "system", "content": THREADS_DIGEST + "\n".join(digest)
                + "\nread_thread reads any of them."}] if digest else []
     items = _dialogue(chat, fresh=True)
     if clears := chat.get("clears"):
@@ -1528,13 +1537,15 @@ def _model_body(sel: dict | None) -> dict:
     return {"shaft_model": {"model": sel["model"], "effort": sel.get("effort")}} if sel else {}
 
 
-def warm_voice(chat: dict) -> None:
-    """Prepare the voice process with the system part of the next reply's request."""
+def warm_voice(chat: dict, text: str = "") -> None:
+    """Prepare the voice process with the system part of the next reply's request. `text`: what the operator has said
+    so far of the message still being spoken, for which memory is searched already."""
     name = chat["instance"]
     try:
         messages = [m for m in _api_messages(chat) if m["role"] == "system"]
         status, body = _post(chat, "warm", {"model": name, "messages": messages,   # it answers once ready
                                             **_model_body(chat.get("model_once") or chat.get("model")),
+                                            **({"text": text} if text else {}),
                                             **({"cowork": True} if chat.get("cowork") else {})}, timeout=120)
         if status != 200:
             log(f"{name}: voice session not warmed (API {status}: {body.get('error', {}).get('message', '')})")
@@ -1603,7 +1614,8 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
         return f"{text}\n{line}" if line else text
     own = []
     for k, t in enumerate(turns):
-        if t.get("retried") or not (t.get("content") or t["role"] == "user" or t.get("reaction_only")):
+        if t.get("retried") or not (t.get("content") or t["role"] == "user" or t.get("reaction_only")
+                                    or (fresh and t.get("tag"))):
             continue
         if mark and k < mark["turn"]:
             continue
@@ -1614,6 +1626,8 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
         at, pos = ((turns[after].get("ts", ""), after + .5) if isinstance(after, int) and k < after < len(turns)
                    else (t.get("ts", ""), k))
         text = REACTION_ONLY_TEXT if t.get("reaction_only") else t["content"]
+        if fresh and t.get("tag"):      # the answer as the instance wrote it (COWORK_TAG): a plan's model session goes
+            text = t["tag"] + text      # on only from the very words it holds (planchannel._select)
         own.append((at, pos, t.get("ts", ""), t["role"], said(text, {"kind": "chat", "chat": chat["id"], "k": k}),
                     False, _turn_sender(name, t)))
     own.sort(key=lambda x: x[1])                       # in the order written, never the clock's (in_time, #16)
@@ -1798,6 +1812,9 @@ def _run(relay: Relay) -> None:
     complete = False
     with _lock(cid):
         chat = load(cid)
+        # Co-work's opening sentence carries a delivery tag too (the Mac app says it aloud): never shown
+        tagged = bool(chat.get("cowork")) and spoken(chat)
+        untagged = (lambda line: COWORK_TAG.sub("", line)) if tagged else (lambda line: line)
         sent = chat["reply"].get("interjections", 0)
         relay.upto = len(chat["turns"])             # the turns its request carries (_finish)
         relay.watch_mids = _watch_mids(chat["turns"][k] for k in chat["reply"].get("asked", []))
@@ -1859,14 +1876,14 @@ def _run(relay: Relay) -> None:
                                 chat["reply"].update(_before(chat["instance"]))
                             save(chat)
                 if isinstance(se, dict) and se.get("type") == "said" and str(se.get("text") or "").strip():
-                    said.append(" ".join(str(se["text"]).split()))
+                    said.append(" ".join(untagged(str(se["text"])).split()))
                     last_save = 0.0                      # shown at once, not up to SAVE_EVERY_S later
                 # `started` only tells this relay the reply holds the instance now: not a line for the apps to show
                 if isinstance(se, dict) and se.get("type") in STREAM_EVENTS and se.get("phase") != "started":
                     relay.emit(se["type"], **{k: se.get(k) for k in STREAM_EVENTS[se["type"]]})
                 delta = (ev.get("choices") or [{}])[0].get("delta") or {}
                 if delta.get("reasoning_content"):
-                    activity.append(delta["reasoning_content"].strip())
+                    activity.append(untagged(delta["reasoning_content"]).strip())
                 if delta.get("content"):
                     answer += delta["content"]
                 if time.monotonic() - last_save >= SAVE_EVERY_S:
@@ -1939,9 +1956,11 @@ def timing_lines(t: dict) -> list[str]:
     tools = ", ".join(f"{x['name']} {span(x['s'])}" + (f" ×{x['n']}" if x.get("n", 1) > 1 else "")
                       for x in (t.get("tools") or [])[:5])
     first = t.get("first_token_s")
+    memory = ", ".join(f"{what} {t[k]:g}s" for what, k in (("what happened since", "context_s"), ("recall", "recall_s"),
+                                                           ("corrections", "corrections_s")) if t.get(k))
     phases = [("waited" + (f" ({waited})" if waited else ""), t.get("waited_s")),
               ("start-up", t.get("startup_s")), ("its context", t.get("prompt_s")),
-              ("memory recall", t.get("memory_s")),
+              ("memory recall" + (f" ({memory})" if memory else ""), t.get("memory_s")),
               (f"model, {t.get('model_calls', 0)} calls" + (f", first token {first:g}s" if first is not None else ""),
                t.get("model_s")),
               ("tools" + (f" ({tools})" if tools else ""), t.get("tools_s")),
@@ -1950,12 +1969,46 @@ def timing_lines(t: dict) -> list[str]:
     return [f"{span(v)} {label}" for label, v in sorted(phases, key=lambda p: -(p[1] or 0)) if (v or 0) >= 0.5]
 
 
-def _timing_item(t: dict) -> dict:
-    """A kept breakdown as the feed carries it: its numbers, the whole time as shown ("2m 01s") and its lines."""
+def _timing_item(t: dict, heard: dict | None = None) -> dict:
+    """A kept breakdown as the feed carries it: its numbers, the whole time as shown ("2m 01s") and its lines, what
+    the operator heard first (`heard`, of the spoken turn it answers: voice_heard)."""
     try:
-        return {**t, "whole": span(t.get("web_s", t.get("total_s"))), "lines": timing_lines(t)}
+        return {**t, "whole": span(t.get("web_s", t.get("total_s"))),
+                "lines": ([_heard_line(heard)] if heard else []) + timing_lines(t)}
     except (TypeError, ValueError, KeyError):
         return {}
+
+
+VOICE_TIMINGS = "voice_timings.jsonl"   # one row per spoken turn whose answer was heard, as its device measured it
+
+
+def voice_heard(name: str, cid: str, mid: str, turn_end_s: float, total_s: float) -> bool:
+    """A device says how long a spoken turn took, from the operator's last word: to the turn being sent
+    (`turn_end_s`) and to the first sound of the answer (`total_s`). Only the device knows either. The first report counts. Kept on the turn,
+    so the answer shows it above its other times (_heard_line), and in VOICE_TIMINGS. False: no such spoken turn."""
+    with _lock(cid):
+        chat = load(cid)
+        turn = next((t for t in reversed(chat["turns"]) if t["role"] == "user"
+                     and mid in (t.get("mid"), *(t.get("mids") or []))), None) if chat["instance"] == name else None
+        if turn is None or turn.get("via") != "voice":
+            return False
+        if "heard" in turn:                      # the first sound is heard once
+            return True
+        turn["heard"] = {"turn_end_s": round(turn_end_s, 2), "total_s": round(total_s, 2)}
+        save(chat)
+    row = {"ts": _now(), "instance": name, "chat": cid, "mid": mid, "cowork": bool(chat.get("cowork")), **turn["heard"]}
+    log(f"{name}: spoken turn heard after {total_s:.1f}s (its end took {turn_end_s:.1f}s)")
+    try:
+        with (SUP_DIR / VOICE_TIMINGS).open("a") as f:
+            f.write(json.dumps(row) + "\n")
+    except OSError as e:
+        log(f"{name}: {VOICE_TIMINGS} not written ({e})")
+    return True
+
+
+def _heard_line(heard: dict) -> str:
+    return (f"{heard['total_s']:.1f}s from your last word to the first sound "
+            f"({heard['turn_end_s']:.1f}s to know you had finished)")
 
 
 def _spent(timing: dict | None, started: str | None) -> dict | None:
@@ -2070,11 +2123,14 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
         relay.answered_operator = not note and any(t["role"] == "user" and not t.get("hidden") and not t.get("retried")
                                                    for t in chat["turns"][previous + 1:])
         spent = _spent(timing, reply.get("started"))
-        how = None
+        how, tag = None, ""
         if chat.get("cowork") and spoken(chat) and not note:   # a typed message there gets an ordinary answer
-            how, answer = delivery(answer)
+            whole = answer.strip()
+            how, answer = delivery(whole)
+            tag = whole[:len(whole) - len(answer)] if answer else whole      # a bare tag is all it said
         quiet = not note and reaction_only(chat, reply, answer)
         chat["turns"].append({"role": "assistant", "content": answer.strip(), "ts": _now(), **({"delivery": how} if how else {}),
+                              **({"tag": tag} if tag else {}),
                               **({"reaction_only": True} if quiet else {}),
                               "activity": activity[-200:], "note": note, **cause,
                               **({"model": {**reply["model"], **({"fallback": relay.fallback} if relay.fallback and answer.strip() else {})}}

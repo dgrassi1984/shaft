@@ -62,6 +62,8 @@ final class CoworkMacSystem: NSObject, CoworkSystem, NSSoundDelegate {
     private(set) var cues: [CoworkCue] = []
     /// The replies it began to say, by id (a silent dev run says nothing, but the driver sees that it would have).
     private(set) var spoken: [String] = []
+    /// The sentences a silent dev run would have said as they were written.
+    private(set) var sentences: [String] = []
 
     func playDone(onFinish: @escaping @MainActor () -> Void) {
         guard !silent, let sound = NSSound(named: "Tink")?.copy() as? NSSound else { onFinish(); return }
@@ -97,6 +99,37 @@ final class CoworkMacSystem: NSObject, CoworkSystem, NSSoundDelegate {
         } onChange: { [weak self] in
             Task { @MainActor in onFinish(self?.synth.coworkSpoke == true) }
         }
+    }
+
+    func speakSentence(id: String, body: String, voice: String?, speed: Double, language: VoiceLanguage,
+                       client: APIClient, waitToPlay: @escaping @MainActor () async -> Bool,
+                       onFinish: @escaping @MainActor (Bool, Bool) -> Void) {
+        spoken.append(id)
+        guard !silent else {                     // a dev run: all but the sound, so its driver sees the whole way
+            Task {
+                let admitted = await waitToPlay()
+                if admitted { sentences.append(body) }
+                onFinish(admitted, admitted)
+            }
+            return
+        }
+        synth.coworkPlaybackGate = waitToPlay
+        synth.resetCoworkResult()
+        player.readSentence(id: id, text: body, voiceIdentifier: voice, language: language, speed: speed, client: client)
+        if player.playing == nil { onFinish(false, false); return }
+        withObservationTracking {
+            _ = player.playing
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                onFinish(self?.synth.coworkSpoke == true, self?.synth.coworkCompleted == true)
+            }
+        }
+    }
+
+    var sentenceWasHeard: Bool { synth.coworkSpoke }
+
+    func followReply(client: APIClient, target: ChatTarget) -> AsyncThrowingStream<ChatStreamEvent, Error> {
+        client.followReply(target.instance, cid: target.cid)
     }
 
     func stopOutput() {

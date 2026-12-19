@@ -97,7 +97,11 @@ public struct VoiceTurn: Sendable {
     /// Streams followed for this turn that closed with nothing of its reply (`.followNext`); after a few, it is over.
     private var emptyCloses = 0
 
+    /// When the microphone last picked up a voice (`.voiced`); nil when the source does not tell.
+    private var voicedUntil: TimeInterval?
     private var sentAt: TimeInterval?
+    /// When your last word of the turn sent ended, as the microphone heard it.
+    private var lastWordAt: TimeInterval?
     /// The first utterance id that counts for this turn's latency; nil once measured (or nothing to measure).
     private var latencyFrom: Int?
     /// Text of the reply came since your turn was sent (or since a new reply began): no more fillers.
@@ -162,6 +166,8 @@ public struct VoiceTurn: Sendable {
             break
         case .transcript(let event):
             hear(event)
+        case .voiced(let until):
+            if state != .speaking { voicedUntil = until }      // while it speaks, its own voice may be what was heard
         case .tick(let at):
             if endpointing && !muted { endTurnIfDue(at: at) }
             syncWorking(at: at)
@@ -197,6 +203,7 @@ public struct VoiceTurn: Sendable {
             if let from = latencyFrom, id >= from, let sentAt {
                 latencyFrom = nil
                 out.append(.latency(at - sentAt))
+                if let lastWordAt { out.append(.waited(turnEnd: sentAt - lastWordAt, total: at - lastWordAt)) }
             }
         case .speechFinished(let id, _):
             queued.remove(id)
@@ -245,6 +252,8 @@ public struct VoiceTurn: Sendable {
         var volatile = ""
         /// Where the audio of `volatile` ends.
         var volatileUntil: TimeInterval?
+        /// Where the audio of the last result, volatile or final, ends.
+        var until: TimeInterval?
         /// When its words last changed.
         var lastSpeechAt: TimeInterval = 0
         /// Started while the instance thought or spoke.
@@ -288,6 +297,7 @@ public struct VoiceTurn: Sendable {
             }
         }
         let wasEmpty = heard.isEmpty
+        heard.until = event.audio?.upperBound
         // The transcriber adds a full stop, and confirms its words as final, seconds after you stopped (Italian,
         // 2026-12-10: the final came 2.8 to 4.7 s after the last word): only new words say you are still talking.
         let newWords = Self.normalized(text) != Self.normalized(heard.volatile)
@@ -400,9 +410,32 @@ public struct VoiceTurn: Sendable {
     /// longer between two of them.
     static let volatileEveryS: TimeInterval = 1
 
-    /// The end-of-turn rule (with `autoSend`): `endpointS` without new words once the transcriber's last result is
+    /// What a sentence left hanging ("e", "per", "ehm") adds to the wait: you are looking for the next word.
+    static let hangingS: TimeInterval = 1
+    /// Words that came this recently may still be followed by others of the same breath.
+    public static let settleS: TimeInterval = 0.3
+
+    /// When your last word ended, as the microphone heard it; nil where that has nothing to do with the words heard.
+    private var wordEnd: TimeInterval? {
+        guard let voicedUntil, voicedUntil >= heard.lastSpeechAt - Self.volatileEveryS - Self.settleS else { return nil }
+        return voicedUntil
+    }
+
+    /// You have been silent since then, and the transcriber has written down all you said before: no word came just
+    /// now, and its last result covers the last of your voice. Then the silence counts from your last word,
+    /// with no allowance for the next result. A noise the transcriber has no words for, or one that never stops,
+    /// fails this, and the words alone decide.
+    private func quiet(for pause: TimeInterval, at: TimeInterval) -> Bool {
+        guard let wordEnd, let until = heard.until, until >= wordEnd - Self.settleS else { return false }
+        // Should the microphone have lost your voice before you stopped, the words still get most of the wait.
+        return at - wordEnd >= pause && at - heard.lastSpeechAt >= max(Self.settleS, pause - Self.volatileEveryS)
+    }
+
+    /// The end-of-turn rule (with `autoSend`): `endpointS` of silence after your last word, as the microphone hears it
+    /// (`quiet`). Where that cannot be told: `endpointS` without new words once the transcriber's last result is
     /// final; while it is volatile, `volatileEveryS` more, and then it counts as final. Waiting for the final itself
-    /// and then `endpointS` made every Italian turn go 4.5 to 6 s after its last word (2026-12-10).
+    /// and then `endpointS` made every Italian turn go 4.5 to 6 s after its last word (2026-12-10). Either way a
+    /// sentence that cannot end where it stopped gets `hangingS` more.
     private mutating func endTurnIfDue(at: TimeInterval) {
         guard !heard.isEmpty || heard.visible else { return }
         if heard.isEmpty {
@@ -413,15 +446,17 @@ public struct VoiceTurn: Sendable {
         // Send sends a turn; a backchannel or echo heard while it replied is still dropped at its pause (Codex review:
         // kept, "okay" and a later "right" made two words and stopped the reply).
         guard autoSend || !heard.visible else { return }
+        let pause = tuning.endpointS + (SmartPause.hangs(heard.live, language: language) ? Self.hangingS : 0)
+        let quiet = quiet(for: pause, at: at)
         if !heard.volatile.isEmpty {
-            guard at - heard.lastSpeechAt >= tuning.endpointS + Self.volatileEveryS else { return }
+            guard quiet || at - heard.lastSpeechAt >= pause + Self.volatileEveryS else { return }
             promoteVolatile()
             if heard.interrupting && Self.isStopWord(heard.finalText) {
                 stop(at: at)
                 return
             }
         } else {
-            guard at - heard.lastSpeechAt >= tuning.endpointS else { return }
+            guard quiet || at - heard.lastSpeechAt >= pause else { return }
         }
         sendTurn(at: at)
     }
@@ -444,6 +479,7 @@ public struct VoiceTurn: Sendable {
     private mutating func sendTurn(at: TimeInterval) {
         let text = heard.finalText.trimmingCharacters(in: .whitespacesAndNewlines)
         let visible = heard.visible
+        lastWordAt = wordEnd.map { min($0, at) }
         heard = Heard()
         guard visible, !text.isEmpty else { return }       // a backchannel or echo while it replied: not sent
         let added = adding

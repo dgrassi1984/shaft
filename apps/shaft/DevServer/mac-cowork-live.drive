@@ -1,0 +1,16 @@
+# Co-work says an answer while it is written: an opening sentence before the tools, then the answer, sentence by sentence.
+# Record the speech first: say -o <dev dir>/live.aiff "Please use the tool to look at the garden"
+# Run with SHAFT_DEV_DIR=<dev dir> SHAFT_DEV_VOICE_FILES=live.aiff@7 SHAFT_DEV_VOICE_SILENT=1 (README, Voice).
+# Expect: the first state after the send has live=["I will check the garden notes."] while the queue still works on
+# it; the last has the answer's sentences too, "done(voice)", and no sentence twice. The web log says "spoken turn heard".
+wait 3
+cowork on
+wait 4
+cowork tap
+wait 5
+cowork tap
+wait 4
+cowork state
+wait 6
+cowork state
+quit

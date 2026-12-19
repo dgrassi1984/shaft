@@ -1434,8 +1434,9 @@ class _VoiceAPI:
         # a long think with nothing to say: the waiting sound; "slow minute" outlasts an iPhone's background time
         if "slow" in ask and self.closed.wait(60 if "slow minute" in ask else 4.5):
             return
+        said = "[voice] " if self.body.get("cowork") else ""        # Co-work: each step says how it is delivered
         if "tool" in ask:
-            narration = "I will check the garden notes."
+            narration = said + "I will check the garden notes."
             yield event("draft", text=narration)
             yield event("step_end", answer=False)
             yield chunk({"reasoning_content": narration + "\n"})
@@ -1450,7 +1451,7 @@ class _VoiceAPI:
                 yield chunk({"reasoning_content": _note({"type": "tool_end", "name": name, "ok": True})})
                 yield event("tool_end", name=name, ok=True)
             heard = take_interjections()
-        answer = VOICE_LONG if "long" in ask else VOICE_ANSWER
+        answer = said + (VOICE_LONG if "long" in ask else VOICE_ANSWER)
         pieces = [answer[i:i + 8] for i in range(0, len(answer), 8)]
         delay = 6 / (len(pieces) - 1) if "long" in ask else 0.08
         for i, piece in enumerate(pieces):

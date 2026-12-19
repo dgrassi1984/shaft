@@ -244,6 +244,8 @@ class Timing:
     def __init__(self, waits: Waits):
         self.waits = waits
         self.launched = self.ready = self.asked = self.answered = None
+        self.worded: float | None = None                     # the reply's first text: what a listener hears first
+        self.prepared: dict[str, float] = {}                 # the agent's own parts of `memory`
         self.calls: list[tuple[float, float | None]] = []   # (seconds, first_token_s) of each model call
         self.tools: dict[str, list[float]] = {}              # name -> seconds of each run
         self.running: dict[str, list[float]] = {}            # name -> start times of runs not ended yet
@@ -270,6 +272,11 @@ class Timing:
             starts = self.running.get(str(ev.get("name")))
             if starts:
                 self.tools.setdefault(str(ev.get("name")), []).append(now - starts.pop(0))
+        elif t == "content" and self.worded is None:
+            self.worded = now
+        elif t == "prepared":
+            self.prepared = {k: round(float(v), 2) for k, v in ev.items()
+                             if k in ("context_s", "recall_s", "corrections_s") and isinstance(v, (int, float))}
         elif t == "turn_end" and self.answered is None:
             self.answered = now
 
@@ -297,6 +304,9 @@ class Timing:
                "tools": sorted(({"name": n, "s": r(sum(v)), "n": len(v)} for n, v in self.tools.items()),
                                key=lambda t: -t["s"]),
                "finish_s": r(finish)}
+        if self.worded is not None:
+            out["first_words_s"] = r(self.worded - self.waits.t0)
+        out.update(self.prepared)
         known = sum(out[k] for k in ("waited_s", "startup_s", "prompt_s", "memory_s", "model_s", "tools_s",
                                      "finish_s"))
         out["other_s"] = r(out["total_s"] - known)
@@ -813,7 +823,10 @@ class Handler(BaseHTTPRequestHandler):
             if not cid or not isinstance(messages, list) or any(
                     not isinstance(m, dict) or m.get("role") != "system" for m in messages):
                 return self._error(400, "warm needs X-Shaft-Conversation and a list of system messages")
-            return self._warm(model, messages, app, cid, channel, body.get("cowork") is True, pick)
+            text = body.get("text", "")
+            if not isinstance(text, str):
+                return self._error(400, "text is what the operator has said so far")
+            return self._warm(model, messages, app, cid, channel, body.get("cowork") is True, pick, text.strip())
         messages = body.get("messages") or []
         if route == "/v1/chat/end":
             return self._end(model, messages, cid)
@@ -841,7 +854,9 @@ class Handler(BaseHTTPRequestHandler):
                 **({"cowork": True} if voice and cowork else {})}
 
     def _warm(self, model: str, messages: list[dict], app: str, cid: str, channel: str, cowork: bool = False,
-              pick: dict | None = None) -> None:
+              pick: dict | None = None, text: str = "") -> None:
+        """`text`: the operator is speaking, and this is what was heard so far. A running session then prepares again
+        (template talk.prepare); without it, one already up is left as it is."""
         start = time.monotonic()
         why = None
         if Handler.voice is None or VOICE_SESSION_IDLE_S <= 0:
@@ -854,7 +869,8 @@ class Handler(BaseHTTPRequestHandler):
                 # the API): preparing takes seconds, and the barrier gives up after ten.
                 with core.admitting():
                     talk_id = self.conversations.talk_id(model, messages, cid, channel)
-                request = {**self._request(messages, talk_id, app, voice=True, cowork=cowork), "type": "warm"}
+                request = {**self._request(messages, talk_id, app, voice=True, cowork=cowork), "type": "warm",
+                           **({"text": text} if text else {})}
 
                 def skip() -> bool:
                     nonlocal why
@@ -969,14 +985,17 @@ class Handler(BaseHTTPRequestHandler):
         return code, (session.stderr_tail() if code is not None else None)
 
     @staticmethod
-    def _timed(model: str, title: str, talk_id: str, channel: str, timing: Timing, answered: bool) -> dict | None:
+    def _timed(model: str, title: str, talk_id: str, channel: str, timing: Timing, answered: bool,
+               spoken: str = "") -> dict | None:
         """Log where a finished reply's time went (supervisor.log and REPLY_TIMINGS) and return the breakdown; never
-        costs the reply: a breakdown that cannot be made or written is None."""
+        costs the reply: a breakdown that cannot be made or written is None. `spoken`: "talk" or "cowork" for a turn
+        said aloud, so that voice is measured apart from typing."""
         try:
             spent = timing.summary()
             log(Timing.line(model, title, spent))
             row = {"ts": datetime.now().isoformat(timespec="seconds"), "instance": model, "talk_id": talk_id,
-                   "channel": channel, "title": title[:120], "answered": answered, **spent}
+                   "channel": channel, "title": title[:120], "answered": answered,
+                   **({"spoken": spoken} if spoken else {}), **spent}
             with (SUP_DIR / REPLY_TIMINGS).open("a") as f:
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
             return spent
@@ -1261,7 +1280,8 @@ class Handler(BaseHTTPRequestHandler):
                 content = [f"(no answer: the reply stopped after {ended.get('steps')} steps — {ended['ended_by']})"]
                 if stream:
                     self.wfile.write(_chunk(cid, model, {"content": content[0]}))
-            spent = self._timed(model, title, talk_id, channel, timing, answered=bool(content) and not error)
+            spent = self._timed(model, title, talk_id, channel, timing, answered=bool(content) and not error,
+                                spoken=("cowork" if cowork else "talk") if voice else "")
             if stream:
                 if error and not content:
                     self.wfile.write(_chunk(cid, model, {"content": f"[error: {error}]"}))
