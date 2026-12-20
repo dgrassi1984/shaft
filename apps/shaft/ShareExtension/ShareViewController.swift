@@ -83,11 +83,8 @@ private final class ShareModel {
             defer { loading = false }
             do {
                 // Read the shared items before the network, so a Retry of the instances below keeps the same files.
-                var count = 0
-                for provider in input.flatMap({ $0.attachments ?? [] }) {
-                    try Task.checkCancellation()
-                    if await ShareItemLoader.isFile(provider) { count += 1 }
-                }
+                try Task.checkCancellation()
+                let count = input.flatMap { $0.attachments ?? [] }.filter { ShareItemLoader.isFile($0) }.count
                 if let message = SharedItems.fileCountMessage(count) {
                     items = [.refused(message)]
                     return
@@ -170,6 +167,8 @@ private final class ShareModel {
     }
 
     func cleanUp() { try? FileManager.default.removeItem(at: directory) }
+
+    deinit { try? FileManager.default.removeItem(at: directory) }
 }
 
 @MainActor
