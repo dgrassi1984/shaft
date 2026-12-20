@@ -48,6 +48,11 @@ struct VoiceAndScreenStepView: View {
                 AccessNote("So your instance can look at the window in front or your screen when you ask, as in \"do you see anything wrong here?\". Turn it on per instance in Access.")
                 ScreenRecordingPermissionRows()
             }
+            VStack(alignment: .leading, spacing: Design.Space.s8) {
+                Text("Share menu", tableName: "ShareMenu").font(.headline)
+                ShareMenuToggle.explanation.font(.footnote).foregroundStyle(Color.textSecondary)
+                ShareMenuToggle()
+            }
         }
         .task { await checkItalianModel() }
         .task {

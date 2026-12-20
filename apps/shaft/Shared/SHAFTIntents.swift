@@ -33,6 +33,7 @@ struct SendToInstanceIntent: AppIntent {
             return SharedItem.file(OutgoingFile(name: file.filename, mimeType: mimeType, fileURL: url))
         }
         let content = SharedItems(items, note: text ?? "")
+        if let message = content.refusalMessages.first { throw ShortcutError("\(message)") }
         guard content.isSendable else { throw ShortcutError("Add text or a file to send.") }
 
         do {

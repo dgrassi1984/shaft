@@ -1,4 +1,3 @@
-import ImageIO
 import PhotosUI
 import SHAFTKit
 import SwiftUI
@@ -146,17 +145,7 @@ enum ItemImport {
 
     /// The bytes as the server shows them: a HEIC/HEIF or other non-web picture re-encoded as JPEG.
     static func convert(_ data: Data, type: UTType) -> (Data, String) {
-        let web: [UTType] = [.jpeg, .png, .gif, .webP]
-        if type.conforms(to: .image), !web.contains(where: { type.conforms(to: $0) }),
-           let source = CGImageSourceCreateWithData(data as CFData, nil),
-           let image = CGImageSourceCreateImageAtIndex(source, 0, nil) {
-            let out = NSMutableData()
-            if let destination = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) {
-                CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
-                if CGImageDestinationFinalize(destination) { return (out as Data, "jpg") }
-            }
-        }
-        return (data, type.preferredFilenameExtension ?? "bin")
+        SharedImage.convert(data, type: type)
     }
 
     private static func stamp() -> String {

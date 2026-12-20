@@ -1,23 +1,40 @@
 import Observation
 import SHAFTKit
 import SwiftUI
+#if os(macOS)
+import AppKit
+typealias ShareController = NSViewController
+#else
 import UIKit
+typealias ShareController = UIViewController
+#endif
 
 /// A share card over the host app. Files stay in this extension's container until it finishes or is cancelled.
 @MainActor
-final class ShareViewController: UIViewController {
+final class ShareViewController: ShareController {
     private let model = ShareModel()
+
+    #if os(macOS)
+    override func loadView() {
+        view = NSView(frame: CGRect(x: 0, y: 0, width: 420, height: 440))
+    }
+    #endif
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        let host = UIHostingController(rootView: ShareCard(model: model, cancel: { [weak self] in
+        let card = ShareCard(model: model, cancel: { [weak self] in
             self?.model.cancel()
             self?.extensionContext?.cancelRequest(withError: NSError(domain: NSCocoaErrorDomain,
                                                                       code: NSUserCancelledError))
         }, complete: { [weak self] in
             self?.model.cleanUp()
             self?.extensionContext?.completeRequest(returningItems: nil)
-        }))
+        })
+        #if os(macOS)
+        let host = NSHostingController(rootView: card)
+        #else
+        let host = UIHostingController(rootView: card)
+        #endif
         addChild(host)
         host.view.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(host.view)
@@ -27,7 +44,9 @@ final class ShareViewController: UIViewController {
             host.view.topAnchor.constraint(equalTo: view.topAnchor),
             host.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
+        #if os(iOS)
         host.didMove(toParent: self)
+        #endif
         preferredContentSize = CGSize(width: 420, height: 440)
         let items = extensionContext?.inputItems as? [NSExtensionItem] ?? []
         model.start(items)
@@ -51,6 +70,8 @@ private final class ShareModel {
     private let directory = FileManager.default.temporaryDirectory.appending(path: "shaft-share-\(UUID().uuidString)")
 
     var content: SharedItems { SharedItems(items, note: note) }
+    /// What came from the other app, without the line typed in the field above it.
+    var sharedText: String { SharedItems(items).text }
     var canSend: Bool { !loading && !sending && !sent && client != nil && !selected.isEmpty && content.isSendable }
     /// Loading the pairing or the instances failed (no connection, Tailscale off): Retry loads them again, keeping the
     /// shared items already read, instead of a Send that can't be enabled.
@@ -61,8 +82,13 @@ private final class ShareModel {
         task = Task {
             defer { loading = false }
             do {
-                // The shared items first and once: they come from the host app, not the network, and a Retry of the
-                // instances below must not read them twice.
+                // Read the shared items before the network, so a Retry of the instances below keeps the same files.
+                try Task.checkCancellation()
+                let count = input.flatMap { $0.attachments ?? [] }.filter { ShareItemLoader.isFile($0) }.count
+                if let message = SharedItems.fileCountMessage(count) {
+                    items = [.refused(message)]
+                    return
+                }
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 var index = 0
                 for inputItem in input {
@@ -79,7 +105,7 @@ private final class ShareModel {
                 if Task.isCancelled { cleanUp() }
                 return
             }
-            await loadInstances()
+            if content.refusalMessages.isEmpty { await loadInstances() }
         }
     }
 
@@ -141,6 +167,8 @@ private final class ShareModel {
     }
 
     func cleanUp() { try? FileManager.default.removeItem(at: directory) }
+
+    deinit { try? FileManager.default.removeItem(at: directory) }
 }
 
 @MainActor
@@ -150,46 +178,76 @@ private struct ShareCard: View {
     let complete: @MainActor () -> Void
 
     var body: some View {
+        #if os(macOS)
+        VStack {
+            fields
+                .formStyle(.grouped)
+            HStack {
+                cancelButton
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                sendButton
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding()
+        }
+        .frame(width: 420, height: 440)
+        #else
         NavigationStack {
-            Form {
-                if model.loading {
-                    ProgressView("Loading shared content…")
-                } else {
-                    Picker("To:", selection: $model.selected) {
-                        ForEach(model.instances) { instance in Text(instance.name).tag(instance.name) }
-                    }
+            fields
+                .navigationTitle("SHAFT")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { cancelButton }
+                    ToolbarItem(placement: .confirmationAction) { sendButton }
+                }
+        }
+        #endif
+    }
+
+    private var fields: some View {
+        Form {
+            if model.loading {
+                ProgressView("Loading shared content…")
+            } else if !model.content.refusalMessages.isEmpty {
+                ForEach(Array(model.content.refusalMessages.enumerated()), id: \.offset) { _, message in
+                    Text(message).foregroundStyle(.red)
+                }
+            } else {
+                Picker("To:", selection: $model.selected) {
+                    ForEach(model.instances) { instance in Text(instance.name).tag(instance.name) }
+                }
+                .disabled(model.locked)
+                .onChange(of: model.selected) { _, value in
+                    if !value.isEmpty { UserDefaults.standard.set(value, forKey: "lastSharedInstance") }
+                }
+                TextField("Add a line (optional)", text: $model.note, axis: .vertical)
                     .disabled(model.locked)
-                    .onChange(of: model.selected) { _, value in
-                        if !value.isEmpty { UserDefaults.standard.set(value, forKey: "lastSharedInstance") }
-                    }
-                    TextField("Add a line (optional)", text: $model.note, axis: .vertical)
-                        .disabled(model.locked)
-                    if !model.content.text.isEmpty { Text(model.content.text).lineLimit(6) }
-                    ForEach(Array(model.content.files.enumerated()), id: \.offset) { _, file in
-                        Label(file.name, systemImage: "paperclip")
-                    }
-                    ForEach(Array(model.content.unsupportedMessages.enumerated()), id: \.offset) { _, message in
-                        Text(message).foregroundStyle(.red)
-                    }
-                    if !model.content.isSendable { Text("Nothing to send. Share text, a URL, or a file.") }
+                if !model.sharedText.isEmpty { Text(model.sharedText).lineLimit(6) }
+                ForEach(Array(model.content.files.enumerated()), id: \.offset) { _, file in
+                    Label(file.name, systemImage: "paperclip")
                 }
-                if let error = model.error { Text(error).foregroundStyle(.red) }
-                if model.sending { ProgressView("Sending…") }
-                if model.sent { Label("Sent", systemImage: "checkmark.circle.fill") }
-            }
-            .navigationTitle("SHAFT")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: cancel) }
-                ToolbarItem(placement: .confirmationAction) {
-                    if model.needsReload {
-                        Button("Retry") { model.reload() }
-                    } else {
-                        Button(model.error == nil ? "Send" : "Retry") { model.send(complete: complete) }
-                            .disabled(!model.canSend)
-                    }
+                ForEach(Array(model.content.unsupportedMessages.enumerated()), id: \.offset) { _, message in
+                    Text(message).foregroundStyle(.red)
+                }
+                if !model.content.isSendable {
+                    Text("Nothing to send. Share text, a URL, or a file.")
                 }
             }
+            if let error = model.error { Text(error).foregroundStyle(.red) }
+            if model.sending { ProgressView("Sending…") }
+            if model.sent { Label("Sent", systemImage: "checkmark.circle.fill") }
+        }
+    }
+
+    private var cancelButton: some View { Button("Cancel", action: cancel) }
+
+    @ViewBuilder private var sendButton: some View {
+        if model.needsReload && model.content.refusalMessages.isEmpty {
+            Button("Retry") { model.reload() }
+        } else {
+            Button(model.error == nil ? "Send" : "Retry") { model.send(complete: complete) }
+                .disabled(!model.canSend)
         }
     }
 }

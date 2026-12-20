@@ -355,9 +355,9 @@ else
 fi
 
 # Developer ID apps that use push (aps-environment) or a team keychain group need a provisioning profile.
-# Automatic signing at export time creates and embeds Developer ID profiles for both bundle ids with the account
+# Automatic signing at export time creates and embeds Developer ID profiles for all bundle ids with the account
 # signed in to Xcode (-allowProvisioningUpdates); the exported bundles are checked below, which fails the release if
-# either profile is missing or not production push.
+# a profile is missing or the app profile does not grant production push.
 profile_dirs=("$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles" "$HOME/Library/MobileDevice/Provisioning Profiles")
 found_profiles=0
 for d in "${profile_dirs[@]}"; do
@@ -394,7 +394,11 @@ archive="$out/SHAFT.xcarchive"
 export_dir="$out/export"
 export_plist="$out/ExportOptions.plist"
 app="$export_dir/SHAFT.app"
-appex="$app/Contents/PlugIns/NotificationService.appex"
+extensions=(NotificationService.appex ShareExtension.appex)
+appex_paths=()
+for extension in "${extensions[@]}"; do
+  appex_paths+=("$app/Contents/PlugIns/$extension")
+done
 stage="$out/dmg-stage"
 team=${team:-TEAMID}
 identity=${identity:-DEVELOPER-ID-IDENTITY}
@@ -440,14 +444,16 @@ fi
 # manually managed Developer ID profiles (README.md "Release a signed build") win when each bundle has one that carries
 # the entitlements it was archived with. Prints the plist's provisioningProfiles, nothing when one is missing.
 developer_id_profiles() {
-  python3 - "$archive/Products/Applications/SHAFT.app" "$team" "${profile_dirs[@]}" <<'PYCODE'
+  python3 - "$archive/Products/Applications/SHAFT.app" "$team" "${extensions[@]}" -- "${profile_dirs[@]}" <<'PYCODE'
 import plistlib, subprocess, sys
 from datetime import datetime, timezone
 from pathlib import Path
 from xml.sax.saxutils import escape
-app, team, dirs = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
+app, team = Path(sys.argv[1]), sys.argv[2]
+separator = sys.argv.index('--', 3)
+extensions, dirs = sys.argv[3:separator], sys.argv[separator + 1:]
 needed = {}
-for bundle in (app, app / 'Contents/PlugIns/NotificationService.appex'):
+for bundle in (app, *(app / 'Contents/PlugIns' / extension for extension in extensions)):
     name = plistlib.loads((bundle / 'Contents/Info.plist').read_bytes())['CFBundleIdentifier']
     raw = subprocess.check_output(['codesign', '-d', '--entitlements', ':-', str(bundle)], stderr=subprocess.DEVNULL)
     needed[name] = {k: v for k, v in (plistlib.loads(raw) if raw else {}).items()
@@ -503,13 +509,17 @@ run xcodebuild -exportArchive -archivePath "$archive" -exportOptionsPlist "$expo
 
 step "Verify the signed app"
 if [ "$dry" -eq 1 ]; then
+  for appex in "${appex_paths[@]}"; do
+    echo "[dry-run] would require: codesign -d --entitlements :- $appex  has com.apple.security.app-sandbox = true"
+  done
+  for b in "$app" "${appex_paths[@]}"; do
+    echo "[dry-run] would require: embedded.provisionprofile in $b, codesign -dvv shows 'Authority=Developer ID Application' and flags runtime (hardened)"
+  done
   cat <<EOT
 [dry-run] would run: codesign --verify --deep --strict --verbose=2 $app
 [dry-run] would require: codesign -d --entitlements :- $app  has NO com.apple.security.app-sandbox
-[dry-run] would require: codesign -d --entitlements :- $appex  has com.apple.security.app-sandbox = true
 [dry-run] would require: app signed production push and CloudKit entitlements
-[dry-run] would require: embedded.provisionprofile in the app and the extension, app profile with aps-environment production
-[dry-run] would require: codesign -dvv shows 'Authority=Developer ID Application' and flags runtime (hardened) on both
+[dry-run] would require: app profile with aps-environment production
 [dry-run] would require: plist_value $app/Contents/Info.plist SUFeedURL equals $feed_url, SUPublicEDKey non-empty, SUVerifyUpdateBeforeExtraction and SURequireSignedFeed true
 [dry-run] would require framework: $app/Contents/Frameworks/Sparkle.framework
 [dry-run] would run: codesign -dvv $app/Contents/Frameworks/Sparkle.framework
@@ -521,8 +531,10 @@ else
   codesign --verify --deep --strict --verbose=2 "$app"
   sb=$(ent_of "$app" com.apple.security.app-sandbox)
   [ "$sb" != "true" ] || die "The app is sandboxed; it must not be (project.yml SHAFT-macOS entitlements)."
-  sbx=$(ent_of "$appex" com.apple.security.app-sandbox)
-  [ "$sbx" = "true" ] || die "The notification extension is not sandboxed (app-sandbox is '$sbx'); macOS extensions must be."
+  for appex in "${appex_paths[@]}"; do
+    sbx=$(ent_of "$appex" com.apple.security.app-sandbox)
+    [ "$sbx" = "true" ] || die "$appex is not sandboxed (app-sandbox is '$sbx'); macOS extensions must be."
+  done
   aps=$(ent_of "$app" com.apple.developer.aps-environment)
   [ "$aps" = "production" ] || die "The signed app's aps-environment is '$aps', not production."
   [ "$(ent_of "$app" com.apple.developer.icloud-container-environment)" = Production ] ||
@@ -533,7 +545,7 @@ else
   [ "$(ent_of "$app" com.apple.developer.icloud-container-identifiers 0)" = "$container" ] &&
     [ "$(plist_value "$app/Contents/Info.plist" SHAFTCloudContainer)" = "$container" ] ||
     die 'Signed Mac app does not use the SHAFT iCloud container.'
-  for b in "$app" "$appex"; do
+  for b in "$app" "${appex_paths[@]}"; do
     [ -f "$b/Contents/embedded.provisionprofile" ] ||
       die "$b has no embedded provisioning profile. A Developer ID app using push or a keychain group needs one; see README.md 'Release a signed build'."
     # -dvv: plain -dv prints no Authority= lines, so the check below failed every correctly signed build.
@@ -558,7 +570,7 @@ else
     printf '%s\n' "$info" | grep -q 'Authority=Developer ID Application' || die "$b is not signed with Developer ID Application: $info"
     printf '%s\n' "$info" | grep -q 'flags=.*runtime' || die "$b lacks the hardened runtime: $info"
   done
-  echo "app: not sandboxed, hardened, aps-environment production; extension: sandboxed."
+  echo "app: not sandboxed, hardened, aps-environment production; extensions: sandboxed."
 fi
 
 version="X.Y.Z"

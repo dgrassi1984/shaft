@@ -402,6 +402,14 @@ private struct GeneralPane: View {
             }
             .listRowBackground(Color.elevated)
             #if os(macOS)
+            Section {
+                ShareMenuToggle()
+            } header: {
+                Text("Share menu", tableName: "ShareMenu")
+            } footer: {
+                ShareMenuToggle.explanation.foregroundStyle(Color.textSecondary)
+            }
+            .listRowBackground(Color.elevated)
             if let updates {
                 Section("Updates") { AppUpdatesRows(updates: updates) }
                     .listRowBackground(Color.elevated)
