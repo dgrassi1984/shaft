@@ -1,7 +1,7 @@
 # SHAFT for iPhone, iPad and Mac
 
 The native chat apps: one SwiftUI codebase, an iOS app
-for iPhone and iPad, a native macOS app (not Catalyst), and a notification service extension for each. They talk to
+for iPhone and iPad, a native macOS app (not Catalyst), and a notification service and Share extension for each. They talk to
 the web service's JSON API, `/app/v1` ([app-api.md](../../docs/app-api.md)), over the tailnet.
 
 ## Layout
@@ -15,6 +15,7 @@ the web service's JSON API, `/app/v1` ([app-api.md](../../docs/app-api.md)), ove
 | `macOS/` | the Mac app: its entry point, window, menu commands and Settings, and the AppKit text views of Shared's seams (a message's text selects in place with ↩ Reply; the composer's field) ([macOS/README.md](macOS/README.md)) |
 | `macOSTests/` | `SHAFTMacTests`: the Mac's Markdown text (`MarkdownAttributed`) and its text views' menu items, with no window |
 | `NotificationService/` | the extension both platforms build: it fetches the notification's body |
+| `ShareExtension/` | the shared card and item loader for sending content from other apps |
 | `MeetingWidgets/` | the iOS extension for the widgets, the controls and the meeting Live Activity (below) |
 | `watchOS/` | the Apple Watch app: record meetings on the watch and talk to instances (below) |
 | `Editor/` | the documents' WYSIWYG editor (Milkdown, untouched Markdown kept byte for byte): `npm ci && npm run build` writes `supervisor/web_static/editor/`, which the web serves and both apps copy into their bundle as `editor/`; `npm test` checks the round trip |
@@ -28,6 +29,8 @@ the web service's JSON API, `/app/v1` ([app-api.md](../../docs/app-api.md)), ove
 | `SHAFT-macOS` | macOS 26+ | `$(SHAFT_BUNDLE_PREFIX).shaft` |
 | `NotificationService-iOS` | iOS 26+ | `$(SHAFT_BUNDLE_PREFIX).shaft.NotificationService` |
 | `NotificationService-macOS` | macOS 26+ | `$(SHAFT_BUNDLE_PREFIX).shaft.NotificationService` |
+| `ShareExtension-iOS` | iOS 26+ | `$(SHAFT_BUNDLE_PREFIX).shaft.ShareExtension` |
+| `ShareExtension-macOS` | macOS 26+ | `$(SHAFT_BUNDLE_PREFIX).shaft.ShareExtension` |
 | `MeetingWidgets-iOS` | iOS 26+, embedded in `SHAFT-iOS` | `$(SHAFT_BUNDLE_PREFIX).shaft.MeetingWidgets` |
 | `SHAFT-watchOS` | watchOS 26+, embedded in `SHAFT-iOS` | `$(SHAFT_BUNDLE_PREFIX).shaft.watchkitapp` |
 | `SHAFTMacTests` | macOS 26+ | `$(SHAFT_BUNDLE_PREFIX).shaft.MacTests` (unit tests, the `SHAFT-macOS` scheme's test action) |
@@ -55,7 +58,7 @@ YAML
 ```
 
 The app identifier and APNs topic are `$(SHAFT_BUNDLE_PREFIX).shaft`; extensions append
-`.NotificationService` and tests append `.MacTests`. The shared Keychain group also includes
+`.NotificationService`, `.ShareExtension` or `.MeetingWidgets` and tests append `.MacTests`. The shared Keychain group also includes
 `$(DEVELOPMENT_TEAM)`. For unsigned builds, use illustrative values in the local file.
 
 ```bash
@@ -121,6 +124,16 @@ When ready, **Copy Transcript** copies the full Markdown transcript and **Downlo
   They are intents, not `shaft://` links, which any app can open. The Lock Screen runs no widget button: its Talk is
   a link with a key made from the pairing (`ChatStartLink`).
 - The extension's App ID needs Push Notifications, and its profile must carry it.
+
+## Share from another app
+
+Choose SHAFT in the Share sheet on iPhone, iPad or Mac to send text, links and files to an instance. Pick the
+instance, add an optional note, and send using the app's pairing. Non-web pictures such as HEIC are converted to
+JPEG with their orientation applied. A message takes up to 10 files, each up to 20 MB. Compress folders before sharing.
+
+On the Mac, the Share extension is off by default. Turn on **Show SHAFT in the Share menu** in
+**Settings → General**, or in the setup wizard's **Voice and screen** step. The switch reflects the Mac's current
+setting, including changes made in System Settings.
 
 ## Artifacts
 
@@ -575,17 +588,17 @@ One-time setup, with your paid Apple Developer team:
    ```
 
 3. **Provisioning profiles.** A Developer ID app that uses push (`com.apple.developer.aps-environment`) or a
-   team keychain group needs a provisioning profile that grants it, for the app *and* for the notification extension
-   (`<prefix>.shaft` and `<prefix>.shaft.NotificationService`). In the developer portal, both App IDs need Push
-   Notifications (the app) and Keychain Sharing capabilities; the script lets Xcode create and embed the Developer ID
-   profiles at export (`-allowProvisioningUpdates`, using the account signed in to Xcode). The entitlement's
+   team keychain group needs a provisioning profile that grants it, for the app and both extensions
+   (`<prefix>.shaft`, `<prefix>.shaft.NotificationService` and `<prefix>.shaft.ShareExtension`). In the developer
+   portal, enable Push Notifications for the app and Keychain Sharing for all three App IDs. The script lets Xcode
+   create and embed the Developer ID profiles at export (`-allowProvisioningUpdates`, using the account signed in to Xcode). The entitlement's
    value is the build setting `SHAFT_APS_ENVIRONMENT` in `project.yml`: `development` for every everyday build (Release
    included, signed with your Apple Development identity), and the release script passes
    `SHAFT_APS_ENVIRONMENT=production` for its archive. It checks the exported bundles and fails if a profile is missing,
    the app's does not grant production push, or the signed app's `aps-environment` is not `production`.
    Xcode can't add the iCloud container to its own Developer ID profile without a signed-in account: create manually
-   managed Developer ID profiles for the app and `NotificationService` (portal or App Store Connect API), install them,
-   and the script signs with them.
+   managed Developer ID profiles for the app, `NotificationService` and `ShareExtension` (portal or App Store Connect
+   API), install them, and the script signs with them.
 4. **Update signing key.** Run Sparkle's `generate_keys` once. It comes with the Sparkle package: after any build
    it is in the derived data's `SourcePackages/artifacts/sparkle/Sparkle/bin/` (`release-mac.sh` uses
    `build/release/dd/SourcePackages/artifacts/sparkle/Sparkle/bin/`). It stores the EdDSA private key in the login

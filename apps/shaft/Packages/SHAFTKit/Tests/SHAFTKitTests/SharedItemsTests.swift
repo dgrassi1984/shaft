@@ -61,4 +61,31 @@ struct SharedItemsTests {
         #expect(mixed.isSendable)
         #expect(mixed.unsupportedMessages == ["Could not share item 2."])
     }
+
+    @Test func tooManyFilesCannotSend() {
+        let files = (1...11).map { index in
+            SharedItem.file(OutgoingFile(name: "file-\(index).jpg", mimeType: "image/jpeg",
+                                         fileURL: URL(filePath: "/tmp/file-\(index).jpg")))
+        }
+        let content = SharedItems(files, note: "Photos")
+        let message = "SHAFT takes up to 10 files at a time; you shared 11."
+        #expect(SharedItems.fileCountMessage(files.count) == message)
+        #expect(content.refusalMessages == [message])
+        #expect(!content.isSendable)
+        #expect(SharedItems(Array(files.prefix(10))).isSendable)
+        #expect(SharedItems.fileCountMessage(10) == nil)
+    }
+
+    @Test func fileSizeLimitIsInclusive() throws {
+        let name = "large.mov"
+        let limit = 20 * 1024 * 1024
+        let message = try #require(SharedItems.fileSizeMessage(name: name, bytes: limit + 1))
+        #expect(message == "large.mov is larger than 20 MB.")
+        let content = SharedItems([.refused(message)], note: "Video")
+        #expect(content.refusalMessages == [message])
+        #expect(!content.isSendable)
+        #expect(SharedItems.fileSizeMessage(name: name, bytes: limit) == nil)
+        let file = OutgoingFile(name: name, mimeType: "video/quicktime", fileURL: URL(filePath: "/tmp/large.mov"))
+        #expect(SharedItems([.file(file)]).isSendable)
+    }
 }

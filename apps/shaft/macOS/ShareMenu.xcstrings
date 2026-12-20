@@ -1,0 +1,86 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "SHAFT’s bundle identifier is missing.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manca l’identificatore del bundle di SHAFT."
+          }
+        }
+      }
+    },
+    "Send photos, documents, links and text from other apps to an instance.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invia foto, documenti, link e testo da altre app a un’istanza."
+          }
+        }
+      }
+    },
+    "Share menu": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Menu Condividi"
+          }
+        }
+      }
+    },
+    "Show SHAFT in the Share menu": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostra SHAFT nel menu Condividi"
+          }
+        }
+      }
+    },
+    "The SHAFT Share extension is not registered on this Mac.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’estensione di condivisione di SHAFT non è registrata su questo Mac."
+          }
+        }
+      }
+    },
+    "The Share menu setting cannot be changed in a development session.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’impostazione del menu Condividi non può essere modificata in una sessione di sviluppo."
+          }
+        }
+      }
+    },
+    "The Share menu setting did not change as requested.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’impostazione del menu Condividi non è cambiata come richiesto."
+          }
+        }
+      }
+    },
+    "pluginkit exited with status %@. %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "pluginkit è terminato con il codice %1$@. %2$@"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

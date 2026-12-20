@@ -21,7 +21,8 @@ class AppVersionTest(unittest.TestCase):
         spec = (APP / "project.yml").read_text()
         for value in re.findall(r"(?m)^[ \t]*(?:MARKETING_VERSION|CURRENT_PROJECT_VERSION):[ \t]*(.*)$", spec):
             self.assertRegex(value.strip().strip("\"'"), r"^\$\([^)]+\)$", "Version settings must not be literals")
-        for target in ("SHAFT-iOS", "SHAFT-macOS", "NotificationService-iOS", "NotificationService-macOS"):
+        for target in ("SHAFT-iOS", "SHAFT-macOS", "NotificationService-iOS", "NotificationService-macOS",
+                       "ShareExtension-iOS", "ShareExtension-macOS"):
             with self.subTest(target=target):
                 block = re.search(rf"(?ms)^  {re.escape(target)}:\n(.*?)(?=^  \S|^\S|\Z)", spec)[1]
                 phase = block.split("    postBuildScripts:\n", 1)[1].split("    entitlements:", 1)[0]
