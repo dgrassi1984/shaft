@@ -120,6 +120,8 @@ final class ChatScreenModel {
     var focusComposerOnOpen = false
     /// A quote card's answer should take the keyboard (a message's own Reply).
     var focusQuoteRequest: Int?
+    /// A quote card's answer should start dictating once drawn (the 🎙 beside a Reply or a Quote).
+    var dictateQuoteRequest: Int?
     /// A send asked for from outside the composer (the Mac's menu: Queue after reply, Next cycle): the composer sends
     /// its draft in that mode, through its own send.
     var sendRequest: SendMode?
@@ -242,16 +244,19 @@ final class ChatScreenModel {
     }
 
     /// Reply on a whole message: its Markdown source as a quote card, its answer field focused.
-    func reply(with source: String, doc: String = "", file: String? = nil, card: String? = nil) {
+    /// `dictate`: its answer starts dictating at once (the 🎙 beside Reply).
+    func reply(with source: String, doc: String = "", file: String? = nil, card: String? = nil, dictate: Bool = false) {
         guard !archived else { return }
         let index = chat.addQuote(source.trimmingCharacters(in: .whitespacesAndNewlines), doc: doc, card: card)
         chat.draft.quotes[index].inReplyTo = file
         focusQuoteRequest = index
+        if dictate { dictateQuoteRequest = index }
     }
 
     /// ↩ Reply or + Quote on a selection: a card. On a computer the new card's answer takes the keyboard; a phone or
     /// tablet keeps the keyboard as it is (down until an answer field is tapped).
-    func quote(_ selection: String, doc: String = "", card: String? = nil) {
+    /// `dictate`: the card's answer starts dictating at once (the 🎙 beside the selection's Reply).
+    func quote(_ selection: String, doc: String = "", card: String? = nil, dictate: Bool = false) {
         guard !archived else { return }
         let text = selection.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
@@ -259,8 +264,9 @@ final class ChatScreenModel {
         #if os(macOS)
         focusQuoteRequest = index
         #else
-        _ = index
+        if dictate { focusQuoteRequest = index }
         #endif
+        if dictate { dictateQuoteRequest = index }
     }
 
     func select(_ text: String, doc: String = "") {
@@ -309,8 +315,8 @@ final class ChatScreenModel {
         }
     }
 
-    func replyToPinnedCard(_ card: PinnedCard) {
-        reply(with: card.body, card: card.id)
+    func replyToPinnedCard(_ card: PinnedCard, dictate: Bool = false) {
+        reply(with: card.body, card: card.id, dictate: dictate)
     }
 
     func selectPinnedCard(_ card: PinnedCard) {
