@@ -31,7 +31,7 @@ public struct InstanceCommitments: Codable, Sendable, Equatable {
         public var runningSince: Date?
         public var fails: Int
         public var lastError: String?
-        /// "off", "running", "failing", "not run yet" or "ok".
+        /// "off", "running", "resuming" (a long job that saved its place), "failing", "not run yet" or "ok".
         public var state: String
         public var recent: Recent
         /// The latest runs, newest first.

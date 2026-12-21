@@ -637,6 +637,8 @@ class CommitmentsTest(AppTest):
         rows = [
             {"id": "c1103-1400-1", "promise": "Review", "due": "2099-11-05", "made_to": "self"},
             {"id": "c1103-1400-2", "promise": "Report", "due": "2099-11-04T12:00:00", "made_to": "operator"},
+            # Review 2026-12-21: sorted by the moment it is due, not the text (an offset puts this one first).
+            {"id": "c1103-1400-4", "promise": "Call", "due": "2099-11-04T13:00:00+14:00", "made_to": "thelos"},
             {"id": "c1103-1400-3", "promise": "Done", "due": "2099-11-06", "made_to": "operator"},
         ]
         (root / "memory/commitments.jsonl").write_text("".join(json.dumps({
@@ -662,6 +664,8 @@ class CommitmentsTest(AppTest):
                                 "published": [], "error": None}]}],
             "commitments_error": "",
             "commitments": [
+                {"id": "c1103-1400-4", "promise": "Call", "due": app_api.stamp("2099-11-04T13:00:00+14:00"),
+                 "status": "open", "made_to": "thelos", "criterion": "Checked", "self": False},
                 {"id": "c1103-1400-2", "promise": "Report", "due": due, "status": "open",
                  "made_to": "operator", "criterion": "Checked", "self": False},
                 {"id": "c1103-1400-1", "promise": "Review", "due": "2099-11-05", "status": "open",
@@ -688,7 +692,7 @@ class CommitmentsTest(AppTest):
             self.assertEqual({k: got[k] for k in ("jobs", "jobs_off", "not_run", "changing", "jobs_error")},
                              {"jobs": [], "jobs_off": False, "not_run": [], "changing": [],
                               "jobs_error": f"{type(error).__name__}: {error}"})
-            self.assertEqual((got["commitments_error"], len(got["commitments"])), ("", 2))
+            self.assertEqual((got["commitments_error"], len(got["commitments"])), ("", 3))
 
     def test_fixture_commitments_seed(self):
         from apps.shaft.DevServer import fixture_server

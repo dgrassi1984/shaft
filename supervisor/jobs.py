@@ -947,6 +947,9 @@ def _listing_run(row: dict) -> dict | None:
 def listing(name: str, now: datetime | None = None, runs: int = 10) -> dict:
     """Structured live job state and per-plugin run history for the native apps."""
     root = instance_root(name)
+    changing_now = uncommitted(root)
+    if changing_now is None:   # declared() then runs no job either: say so rather than show an empty schedule
+        raise RuntimeError("git cannot tell which plugins are committed, so no scheduled job runs now")
     declared_jobs, problems = declared(name, root)
     off = jobs_off(name)
     history = {}
@@ -968,7 +971,8 @@ def listing(name: str, now: datetime | None = None, runs: int = 10) -> dict:
         last_start = e.get("last_start")
         last_start = last_start if isinstance(last_start, str) and last_start else None
         next_run = None
-        if last_start:
+        resuming = bool(job["long"] and e.get("resume") and e.get("hash") == job["hash"])
+        if last_start and not resuming:   # a long job to resume goes at the next tick, not after its interval
             try:
                 next_run = (datetime.fromisoformat(last_start) + delay).isoformat(timespec="seconds")
             except (ValueError, OverflowError):
@@ -980,8 +984,8 @@ def listing(name: str, now: datetime | None = None, runs: int = 10) -> dict:
                     running_since = e["running"]
             except OverflowError:
                 pass
-        state = ("off" if off else "running" if running_since else "failing" if fails else
-                 "not run yet" if not last_start else "ok")
+        state = ("off" if off else "running" if running_since else "resuming" if resuming else
+                 "failing" if fails else "not run yet" if not last_start else "ok")
         try:
             manifest = json.loads(_manifest_text(name, plugin))
             description = manifest.get("description") if isinstance(manifest, dict) else None
@@ -991,17 +995,19 @@ def listing(name: str, now: datetime | None = None, runs: int = 10) -> dict:
         if len(description) > 300:
             description = description[:299] + "…"
         plugin_runs = history.get(plugin, [])
+        # last_start also moves when a run is skipped (the previous one still going): the last run is the log's.
+        ran = [r["at"] for r in plugin_runs if r["outcome"] in ("ok", "failed", "stopped")]
         recent = [r for r in plugin_runs if r["outcome"] in ("ok", "failed")][-50:]
         last_ok, last_error = e.get("last_ok"), e.get("last_error")
         result.append({"plugin": plugin, "description": description,
                        "every_minutes": job["every_minutes"], "now_every_minutes": int(delay.total_seconds() // 60),
                        "can_wake": job["can_wake"], "long": job["long"], "publishes": sorted(job["publishes"]),
-                       "last_run": last_start, "last_ok": last_ok if isinstance(last_ok, str) else None,
+                       "last_run": ran[-1] if ran else last_start, "last_ok": last_ok if isinstance(last_ok, str) else None,
                        "next_run": next_run, "running_since": running_since, "fails": fails,
                        "last_error": last_error[:500] if isinstance(last_error, str) else None, "state": state,
                        "recent": {"runs": len(recent), "failed": sum(r["outcome"] == "failed" for r in recent)},
                        "runs": list(reversed(plugin_runs))[:max(0, runs)]})
-    changing = [p for p in sorted(uncommitted(root) or set()) if '"schedule"' in _manifest_text(name, p)]
+    changing = [p for p in sorted(changing_now) if '"schedule"' in _manifest_text(name, p)]
     return {"jobs_off": off, "jobs": result, "not_run": problems, "changing": changing}
 
 

@@ -119,6 +119,13 @@ class DeclaredTest(JobCase):
         self.assertEqual(watch["runs"][0], {"at": "2026-10-16T13:04:00", "outcome": "ok", "seconds": 1.5,
                                            "delivered": True, "woke": True, "published": ["notes/a.md"], "error": None})
         self.assertEqual(watch["runs"][-1]["error"], "e" * 200)
+        # Review 2026-12-21: last_start moves on a skipped tick; the last run is the newest run the log holds.
+        self.assertEqual(watch["last_run"], "2026-10-16T13:04:00")
+        # A long job that saved its place goes at the next tick: no interval-based next run.
+        jobs._update("wisp", "watch", resume=True, running=None)
+        watch = jobs.listing("wisp")["jobs"][1]
+        self.assertEqual((watch["state"], watch["next_run"]), ("resuming", None))
+        jobs._update("wisp", "watch", resume=None, running=start)
         jobs.set_jobs_off("wisp", True)
         self.assertEqual([j["state"] for j in jobs.listing("wisp")["jobs"]], ["off", "off"])
         jobs.set_jobs_off("wisp", False)
@@ -127,6 +134,13 @@ class DeclaredTest(JobCase):
         jobs._update("wisp", "watch", hash="old")
         watch = jobs.listing("wisp")["jobs"][1]
         self.assertEqual((watch["state"], watch["fails"], watch["now_every_minutes"]), ("ok", 0, 10))
+
+    def test_listing_says_when_git_cannot_tell_what_is_committed(self):
+        # Review 2026-12-21: declared() then runs no job and returns ([], []); the page must not read "nothing scheduled".
+        self.plugin("watch", "def run(): return ''", {"every_minutes": 10})
+        with mock.patch.object(jobs, "uncommitted", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "cannot tell which plugins are committed"):
+                jobs.listing("wisp")
 
     def test_listing_tolerates_corrupt_state_and_log_rows(self):
         self.plugin("watch", "def run(): return ''", {"every_minutes": 10})

@@ -287,6 +287,9 @@ private struct JobRow: View {
         case "running": parts.append(String(localized: "running now"))
         case "off": parts.append(String(localized: "switched off"))
         case "not run yet": parts.append(String(localized: "not run yet"))
+        case "resuming":
+            if let last = job.lastRun { parts.append(String(localized: "last \(Stamp.short(last))")) }
+            parts.append(String(localized: "resumes at the next check"))
         default:
             if let last = job.lastRun { parts.append(String(localized: "last \(Stamp.short(last))")) }
             if let next = job.nextRun { parts.append(String(localized: "next \(Stamp.short(next))")) }
@@ -381,7 +384,7 @@ private struct JobRow: View {
         var parts = [run.at.map { Stamp.short($0) } ?? "—", run.outcome]
         if let seconds = run.seconds { parts.append(String(format: "%.1f s", seconds)) }
         if run.delivered { parts.append(String(localized: "sent a message")) }
-        if run.woke { parts.append(String(localized: "woke it")) }
+        if run.woke { parts.append(String(localized: "asked to wake it")) }
         if !run.published.isEmpty { parts.append(String(localized: "updated \(run.published.joined(separator: ", "))")) }
         if let error = run.error, !error.isEmpty { parts.append(error) }
         return parts.joined(separator: " · ")
@@ -401,7 +404,9 @@ private struct PromiseRow: View {
         let when = promise.due.map { due in
             SHAFTJSON.parseStamp(due).map { Stamp.short($0) } ?? due
         }
-        let to = promise.isSelf ? String(localized: "to itself") : String(localized: "to you")
+        // Only a promise made to the operator is "to you": one to another instance names it.
+        let to = promise.isSelf ? String(localized: "to itself")
+            : promise.madeTo == "operator" ? String(localized: "to you") : String(localized: "to \(promise.madeTo)")
         if overdue { return [String(localized: "overdue"), when.map { String(localized: "was due \($0)") }, to]
             .compactMap { $0 }.joined(separator: " · ") }
         return [when.map { String(localized: "due \($0)") } ?? String(localized: "no due time"), to].joined(separator: " · ")

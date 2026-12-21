@@ -521,29 +521,16 @@ def _plan(req: Request, n: str) -> Response:
 
 
 def _commitments(req: Request, n: str) -> Response:
-    from . import commitments, jobs, metrics
-    try:
-        out = jobs.listing(n)
-        for job in out["jobs"]:
-            for key in ("last_run", "last_ok", "next_run", "running_since"):
-                job[key] = stamp(job[key])
-            for run in job["runs"]:
-                run["at"] = stamp(run["at"])
-        out["jobs_error"] = ""
-    except (Exception, SystemExit) as e:
-        out = {"jobs": [], "not_run": [], "changing": [], "jobs_off": False,
-               "jobs_error": f"{type(e).__name__}: {e}"}
-    out["commitments_error"] = ""
-    with metrics.shared_episodes(full=True):
-        try:
-            ledger = commitments.ledger(n, datetime.now())
-        except Exception as e:
-            ledger, out["commitments_error"] = {}, f"{type(e).__name__}: {e}"
-    items = sorted((it for it in ledger.values() if it["status"] in ("open", "overdue")),
-                   key=lambda it: it["due"])
-    out["commitments"] = [{**{key: it[key] for key in ("id", "promise", "status", "made_to", "criterion")},
-                          "due": _due_stamp(it["due"]), "self": it["made_to"] in ("self", "own", n)}
-                         for it in items]
+    """The Commitments page (web_commitments.load, the web page's own read) with every time stamped (§1.6)."""
+    from . import web_commitments
+    out = web_commitments.load(n)
+    for job in out["jobs"]:
+        for key in ("last_run", "last_ok", "next_run", "running_since"):
+            job[key] = stamp(job[key])
+        for run in job["runs"]:
+            run["at"] = stamp(run["at"])
+    for item in out["commitments"]:
+        item["due"] = _due_stamp(item["due"])
     return _etagged(req, out)
 
 

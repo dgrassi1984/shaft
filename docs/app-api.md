@@ -2205,10 +2205,10 @@ uses the same bearer, ETag and unknown-instance response as §16.1.
 | Field | Type | Meaning |
 |---|---|---|
 | `jobs_off` | bool | Whether the operator turned scheduled jobs off for this instance |
-| `jobs` | list | Declared jobs, in declaration order |
+| `jobs` | list | Declared jobs, by plugin name |
 | `not_run`, `changing` | list of str | Reasons schedules are not run, and sorted names of scheduled plugins with uncommitted changes |
-| `jobs_error` | str | Empty when read, otherwise why jobs could not be read, with empty lists and `jobs_off: false` |
-| `commitments` | list | Open and overdue commitments, sorted by due date |
+| `jobs_error` | str | Empty when read, otherwise why jobs could not be read (also when git cannot tell which plugins are committed: then no job runs), with empty lists and `jobs_off: false` |
+| `commitments` | list | Open and overdue commitments, sorted by the moment each is due |
 | `commitments_error` | str | Empty when read, otherwise why the ledger could not be read, with an empty commitments list |
 
 Each job has these fields.
@@ -2219,15 +2219,15 @@ Each job has these fields.
 | `every_minutes`, `now_every_minutes` | int | Declared interval and current interval including failure back-off |
 | `can_wake`, `long` | bool | Whether the job may wake the instance and whether it is a long job |
 | `publishes` | list of str | Sorted publication target paths |
-| `last_run`, `last_ok`, `next_run`, `running_since` | str or null | Offset timestamps (§1.6). Next is the last start plus the current interval. Running since is set while the process is alive. |
+| `last_run`, `last_ok`, `next_run`, `running_since` | str or null | Offset timestamps (§1.6). Last run is the newest run in the log (a skipped one is not a run). Next is the last start plus the current interval, null for a long job waiting to resume (it goes at the next tick). Running since is set while the process is alive. |
 | `fails` | int | Consecutive failures under the current schedule |
 | `last_error` | str or null | Last recorded error, at most 500 characters |
-| `state` | str | In precedence order, `"off"`, `"running"`, `"failing"`, `"not run yet"`, `"ok"` |
+| `state` | str | In precedence order, `"off"`, `"running"`, `"resuming"` (a long job that saved its place), `"failing"`, `"not run yet"`, `"ok"` |
 | `recent` | object | `{runs, failed}` counts (int) over the last 50 finished runs, excluding skips, refusals and runs stopped for resumption |
 | `runs` | list | Up to ten run-log entries for this plugin, newest first |
 
 Each run has `at` (offset timestamp or null), `outcome` (`"ok"`, `"failed"`, `"skipped"`, `"refused"` or
-`"stopped"` for resumption), `seconds` (number or null), `delivered` and `woke` (bool), `published` (list of str)
+`"stopped"` for resumption), `seconds` (number or null), `delivered` and `woke` (bool; `woke`: the run asked to wake the instance), `published` (list of str)
 and `error` (str or null, at most 200 characters).
 
 Each commitment has `id`, `promise`, `due` (offset timestamp, plain date or null), `status` (`"open"` or
