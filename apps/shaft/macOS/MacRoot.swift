@@ -341,6 +341,20 @@ struct MacChats: View {
                 .scrollContentBackground(.hidden)
                 .background(Color.elevated.ignoresSafeArea())
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }
+                .onGeometryChange(for: CGRect.self) { [sidebarVisible = columns != .detailOnly] in
+                    sidebarVisible ? $0.frame(in: .global) : .zero
+                } action: { state.tabs.sidebar = $0 }
+                .onDisappear { state.tabs.sidebar = .zero }
+                .overlay {
+                    if state.tabs.drag?.drop == .sidebar {
+                        RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous)
+                            .fill(Color.brand.opacity(0.14))
+                            .strokeBorder(Color.brand, lineWidth: 2)
+                            .padding(Design.Space.s8)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
                 .navigationSplitViewColumnWidth(min: ChatShell.sidebarMinimum, ideal: 260, max: 360)
         } detail: {
             TabArea(state: state, store: store, model: model, homeTitle: homeTitle, section: { section($0, inTab: true) }) {
@@ -585,6 +599,7 @@ struct MacChats: View {
     /// window's width having hidden it): the documents give way to it. They come back from the toolbar, and the sidebar
     /// yields again then.
     private func sidebarAsked() {
+        if columns == .detailOnly { state.tabs.sidebar = .zero }
         for shell in [state.shell] + state.tabs.shells.values {
             shell.sidebarWidth = columns == .detailOnly ? 0 : sidebarWidth
         }

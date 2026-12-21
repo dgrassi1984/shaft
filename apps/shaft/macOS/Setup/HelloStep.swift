@@ -34,7 +34,8 @@ struct HelloStepView: View {
                 tip("applewatch", "On Apple Watch, SHAFT records in-person meetings, even away from the iPhone. Open it "
                     + "there once and allow the microphone before your first meeting. Turn on Apple Watch without iPhone in Server settings to send messages over iCloud.")
                 tip("square.on.square", "Documents and pages \(name) links open in tabs (⌘-click: behind, ⌥-click: in a "
-                    + "window). Drag a tab onto a side of the page to keep it beside the chat; ⌘T finds anything by name.")
+                    + "window). Drag a tab onto a side of the page to keep it beside the chat, or onto the sidebar to pin it "
+                    + "there. ⌘T finds anything by name.")
                 tip("gearshape", "Settings for \(name), in the chat header's menu: Access grants more (folders, the "
                     + "whole mailbox, Reminders, Shortcuts), and Model → Usage shows what its model used and, "
                     + "where the provider reports it, how much of your plan or credit is used.")

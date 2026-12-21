@@ -34,6 +34,8 @@ final class TabWorkspace {
     /// The pages' area and the strip, in the window's coordinates.
     @ObservationIgnored var area: CGRect = .zero
     @ObservationIgnored var strip: CGRect = .zero
+    /// The sidebar column in the window's coordinates, zero while hidden.
+    @ObservationIgnored var sidebar: CGRect = .zero
     /// The strip `strip` was measured on.
     @ObservationIgnored var stripShown: UUID?
     /// Each tab's own place in the window, for the mouse.
@@ -163,6 +165,39 @@ extension MacState {
     /// Opened from an earlier conversation, or from one that has ended since.
     func readOnly(_ tab: WorkspaceTab) -> Bool {
         tab.archived || tab.content.instance.map { store?.resolve($0, ChatRef(cid: tab.cid)).isEarlier == true } == true
+    }
+
+    func canPinToSidebar(_ tab: WorkspaceTab) -> Bool {
+        guard let store, !readOnly(tab) else { return false }
+        return switch tab.content {
+        case .document: store.docPinsSupported
+        case .artifact: store.pinsSupported
+        case .chat(_, let cid): cid != ChatRef.fromID && threadRow(tab.content) != nil
+        case .meeting, .place: false
+        }
+    }
+
+    func pinnedInSidebar(_ tab: WorkspaceTab) -> Bool {
+        switch tab.content {
+        case .document, .artifact: store?.pins.contains { $0.id == tab.content.pin?.id } == true
+        case .chat: threadRow(tab.content)?.isPinned == true
+        case .meeting, .place: false
+        }
+    }
+
+    func pinToSidebar(_ tab: WorkspaceTab, _ pinned: Bool = true) {
+        guard let store, canPinToSidebar(tab), pinnedInSidebar(tab) != pinned else { return }
+        Task {
+            switch tab.content {
+            case .document(let instance, let path):
+                await store.setDocPin(instance, path: path, pinned: pinned)
+            case .artifact(let instance, let slug):
+                await store.setPin(SidebarPin(instance: instance, slug: slug, title: tab.title, version: ""), pinned: pinned)
+            case .chat(let instance, let cid):
+                await store.setThreadPin(instance, id: cid, pinned: pinned)
+            case .meeting, .place: break
+            }
+        }
     }
 
     /// A page's title as a sidebar pin names it, before its page has loaded.
