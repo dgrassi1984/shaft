@@ -23,7 +23,7 @@ import re
 import sys
 import uuid
 
-from . import agent, clock, corrections, images, loopguard, memory, prompts, recovery, surprises
+from . import agent, clock, corrections, images, loopguard, memory, prompts, recovery, surprises, writes
 from .llm import OPENING as SESSION_OPENING, Client, LLMError
 from .live import QUEUED_RULE, archive_inbox, is_queued, read_whole
 from .state import State, _atomic_write
@@ -137,7 +137,7 @@ class TerminalView:
         self.speaking = False
         self.ui.show(f"running {name}", _brief(args, 60))
 
-    def tool_end(self, name: str, args: str, ok: bool, result: str) -> None:
+    def tool_end(self, name: str, args: str, ok: bool, result: str, wrote=False) -> None:
         self.ui.clear()
         self.ui.write(f"{DIM}  {'✓' if ok else '✗'} {name} {_brief(args, 100)}{RESET}\n")
         self.reasoning = 0
@@ -223,9 +223,16 @@ class JsonView:
     def tool_start(self, name: str, args: str) -> None:
         self._emit(type="tool_start", name=name, args=_brief(args, 300))
 
-    def tool_end(self, name: str, args: str, ok: bool, result: str) -> None:
+    def tool_end(self, name: str, args: str, ok: bool, result: str, wrote=False) -> None:
+        """`wrote`: what the call wrote in notes/docs/ and notes/artifacts/ (writes.moved), None when that could not
+        be seen; left out by a caller that does not look."""
         self.reasoning = 0
-        self._emit(type="tool_end", name=name, args=_brief(args, 300), ok=ok, brief=_brief(result, 200))
+        self._emit(type="tool_end", name=name, args=_brief(args, 300), ok=ok, brief=_brief(result, 200),
+                   **({} if wrote is False else {"wrote": wrote}))
+
+    def writes_tracked(self) -> None:
+        """This reply's tool_end events say what each call wrote: its cards are those (the supervisor's web chat)."""
+        self._emit(type="writes_tracked")
 
     def turn_end(self, steps: int, ended_by: str) -> None:
         self.reasoning = 0
@@ -760,15 +767,29 @@ def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, 
                    tokens_per_s=round(out / gen_s, 1) if gen_s > 0.5 and out else None, cost=u.get("cost"))
         return reply
 
+    # What each call writes in notes/docs/ and notes/artifacts/: the reply's cards are what its own calls wrote, never
+    # what another thread or the operator wrote while it ran (writes.py).
+    watch = writes.Watch(toolbox.root) if hasattr(view, "writes_tracked") else None
+
+    def on_tool_start(name: str, args: str) -> None:
+        view.tool_start(name, args)
+        if watch:
+            watch.start(name)
+
     def on_tool(name: str, args: str, result: str) -> None:
-        view.tool_end(name, args, not result.startswith("ERROR"), result)
+        if watch:
+            view.tool_end(name, args, not result.startswith("ERROR"), result, wrote=watch.end())
+        else:
+            view.tool_end(name, args, not result.startswith("ERROR"), result)
         view.status("waiting for the model")
 
+    if watch:
+        view.writes_tracked()
     view.status("waiting for the model")
     try:
         outcome = agent.run(client, messages, toolbox, max_tokens=cfg.MAX_TOKENS_TALK, purpose="talk",
                             max_steps=cfg.MAX_STEPS_TALK, controls=controls, call=call, on_tool=on_tool,
-                            on_tool_start=view.tool_start, interjections=interjections,
+                            on_tool_start=on_tool_start, interjections=interjections,
                             keep_turns=getattr(cfg, "RESULTS_KEEP_TURNS", 0))
         view.turn_end(outcome.steps, outcome.ended_by)
         return outcome.reply
