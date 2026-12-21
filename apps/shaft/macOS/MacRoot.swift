@@ -329,6 +329,7 @@ struct MacChats: View {
                           contacts: { state.choose(.contacts) },
                           calendar: { state.choose(.calendar) },
                           artifacts: { state.choose(.artifacts) },
+                          commitments: { state.choose(.commitments) },
                           reminders: { state.choose(.reminders) }, place: state.sidebarPlace,
                           recordingSince: recorder.recordingStarted,
                           meetingsWindow: { state.openMeetingsWindow() }, openArtifact: { state.openPage($0) },
@@ -527,6 +528,8 @@ struct MacChats: View {
                 .environment(store)
         case .artifacts:
             ArtifactsScreen(client: store.client, open: { state.openPage($0) }).environment(store)
+        case .commitments:
+            CommitmentsScreen(client: store.client).environment(store)
         case .approvals:
             ApprovalsScreen(client: store.client).environment(store)
         case .waiting:

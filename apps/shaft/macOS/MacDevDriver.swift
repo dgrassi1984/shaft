@@ -1241,6 +1241,7 @@ enum MacDevDriver {
             case "waiting": state.reveal(.waiting)           // as the row does, without bringing the window forward
             case "unread": state.reveal(.unread)
             case "artifacts": state.reveal(.artifacts)
+            case "commitments": state.reveal(.commitments)
             case "contacts": state.reveal(.contacts)
             case let page where page.hasPrefix("pin:"):
                 // A pinned row's click: `pin:<n>`, the sidebar's nth pin (from 0), over the pane.
