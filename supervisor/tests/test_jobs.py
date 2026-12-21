@@ -74,6 +74,90 @@ class DeclaredTest(JobCase):
         self.assertFalse(jobs.due("wisp", job, now + timedelta(minutes=14)))
         self.assertTrue(jobs.due("wisp", job, now + timedelta(minutes=15)))
 
+    def test_listing_state_and_per_plugin_history(self):
+        self.plugin("watch", "def run(): return ''",
+                    {"every_minutes": 10, "can_wake": True, "long": True,
+                     "publishes": {"notes/z.md": "z.md", "notes/a.md": "a.md"}},
+                    description="  Watch\n\t" + "x" * 400)
+        self.plugin("fresh", "def run(): return ''", {"every_minutes": 15}, description=7)
+        self.plugin("changing", "def run(): return ''", {"every_minutes": 10}, commit=False)
+        self.plugin("ordinary", "def run(): return ''", commit=False)
+        self.plugin("bad", "def run(): return ''", {"every_minutes": "often"})
+        job = next(j for j in jobs.declared("wisp")[0] if j["plugin"] == "watch")
+        start = "2026-10-16T12:00:00"
+        jobs._update("wisp", "watch", hash=job["hash"], fails=4, last_start=start,
+                     last_ok="2026-10-16T11:00:00", last_error="e" * 600, running=start, pid=os.getpid())
+        for i in range(52):
+            jobs._log_row("wisp", {"plugin": "watch", "ts": (datetime.fromisoformat(start) + timedelta(minutes=i)
+                                                            ).isoformat(), "exit": 1 if i < 4 else 0})
+        for at, fields in (
+            ("13:00:00", {"timed_out": True, "exit": None, "error": "e" * 300}),
+            ("13:01:00", {"skipped": "busy"}),
+            ("13:02:00", {"refused": "sandbox"}),
+            ("13:03:00", {"timed_out": True, "resuming": True}),
+            ("13:04:00", {"exit": 0, "seconds": 1.5, "delivered": True, "wake": True, "published": ["notes/a.md"]}),
+        ):
+            jobs._log_row("wisp", {"plugin": "watch", "ts": "2026-10-16T" + at, **fields})
+        jobs._log_row("wisp", {"plugin": "fresh", "ts": start, "exit": 0})
+        with mock.patch.object(jobs, "_rows", wraps=jobs._rows) as read:
+            out = jobs.listing("wisp", runs=5)
+        read.assert_called_once_with("wisp", None)
+        self.assertEqual(out["changing"], ["changing"])
+        self.assertIn("every_minutes must be a whole number", out["not_run"][0])
+        self.assertFalse(out["jobs_off"])
+        fresh, watch = out["jobs"]
+        self.assertEqual((fresh["plugin"], fresh["state"], fresh["description"], fresh["next_run"]),
+                         ("fresh", "not run yet", "", None))
+        self.assertEqual(watch["description"], "Watch " + "x" * 293 + "…")
+        self.assertEqual((watch["state"], watch["running_since"], watch["fails"]), ("running", start, 4))
+        self.assertEqual((watch["every_minutes"], watch["now_every_minutes"], watch["next_run"]),
+                         (10, 40, "2026-10-16T12:40:00"))
+        self.assertEqual(watch["publishes"], ["notes/a.md", "notes/z.md"])
+        self.assertEqual(watch["last_error"], "e" * 500)
+        self.assertEqual(watch["recent"], {"runs": 50, "failed": 1})
+        self.assertEqual([r["outcome"] for r in watch["runs"]], ["ok", "stopped", "refused", "skipped", "failed"])
+        self.assertEqual(watch["runs"][0], {"at": "2026-10-16T13:04:00", "outcome": "ok", "seconds": 1.5,
+                                           "delivered": True, "woke": True, "published": ["notes/a.md"], "error": None})
+        self.assertEqual(watch["runs"][-1]["error"], "e" * 200)
+        # Review 2026-12-21: last_start moves on a skipped tick; the last run is the newest run the log holds.
+        self.assertEqual(watch["last_run"], "2026-10-16T13:04:00")
+        # A long job that saved its place goes at the next tick: no interval-based next run.
+        jobs._update("wisp", "watch", resume=True, running=None)
+        watch = jobs.listing("wisp")["jobs"][1]
+        self.assertEqual((watch["state"], watch["next_run"]), ("resuming", None))
+        jobs._update("wisp", "watch", resume=None, running=start)
+        jobs.set_jobs_off("wisp", True)
+        self.assertEqual([j["state"] for j in jobs.listing("wisp")["jobs"]], ["off", "off"])
+        jobs.set_jobs_off("wisp", False)
+        jobs._update("wisp", "watch", running=None)
+        self.assertEqual(jobs.listing("wisp")["jobs"][1]["state"], "failing")
+        jobs._update("wisp", "watch", hash="old")
+        watch = jobs.listing("wisp")["jobs"][1]
+        self.assertEqual((watch["state"], watch["fails"], watch["now_every_minutes"]), ("ok", 0, 10))
+
+    def test_listing_says_when_git_cannot_tell_what_is_committed(self):
+        # Review 2026-12-21: declared() then runs no job and returns ([], []); the page must not read "nothing scheduled".
+        self.plugin("watch", "def run(): return ''", {"every_minutes": 10})
+        with mock.patch.object(jobs, "uncommitted", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "cannot tell which plugins are committed"):
+                jobs.listing("wisp")
+
+    def test_listing_tolerates_corrupt_state_and_log_rows(self):
+        self.plugin("watch", "def run(): return ''", {"every_minutes": 10})
+        jobs._update("wisp", "watch", hash=jobs.declared("wisp")[0][0]["hash"], fails="bad", last_start="bad",
+                     running="bad", pid=10**100, last_error={}, last_ok=[])
+        jobs._log_row("wisp", {"plugin": "watch", "ts": "bad", "exit": 1, "seconds": {}, "published": [1, "x"],
+                              "error": []})
+        with (self.sup / "jobs/wisp.jsonl").open("ab") as log:
+            log.write(b"{torn\nnull\n\xff\n")
+        watch = jobs.listing("wisp")["jobs"][0]
+        self.assertEqual((watch["fails"], watch["next_run"], watch["running_since"], watch["last_error"]),
+                         (0, None, None, None))
+        self.assertEqual(watch["runs"], [{"at": "bad", "outcome": "failed", "seconds": None, "delivered": False,
+                                          "woke": False, "published": ["x"], "error": None}])
+        jobs._save_state({"jobs": None})
+        self.assertEqual(jobs.listing("wisp")["jobs"][0]["state"], "not run yet")
+
     def test_an_uncommitted_plugin_waits_for_its_commit(self):
         # Regression (2026-10-16): wisp's watcher ran mid-conversation, half-written ("NameError: name 'broker' is not
         # defined"), and a plugin.json written before its main.py was reported to it as "no main.py".

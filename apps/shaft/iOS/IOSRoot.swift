@@ -172,6 +172,7 @@ struct ChatsLayout: View {
                 .navigationDestination(isPresented: shows(.contacts)) { contactsScreen() }
                 .navigationDestination(isPresented: shows(.calendar)) { calendarScreen }
                 .navigationDestination(isPresented: shows(.artifacts)) { artifactsScreen }
+                .navigationDestination(isPresented: shows(.commitments)) { commitmentsScreen }
                 .navigationDestination(isPresented: shows(.reminders)) { remindersScreen }
                 // A pinned artifact or document, pushed as the destinations are.
                 .navigationDestination(item: Binding(get: { place.page }, set: { if $0 == nil, place.page != nil { place = .chat } })) { pin in
@@ -201,6 +202,8 @@ struct ChatsLayout: View {
                     leaveSwitcher(for: .calendar)
                 }, artifacts: {
                     leaveSwitcher(for: .artifacts)
+                }, commitments: {
+                    leaveSwitcher(for: .commitments)
                 }, reminders: {
                     leaveSwitcher(for: .reminders)
                 }, openArtifact: { pin in
@@ -242,6 +245,7 @@ struct ChatsLayout: View {
                           contacts: { show(.contacts) },
                           calendar: { show(.calendar) },
                           artifacts: { show(.artifacts) },
+                          commitments: { show(.commitments) },
                           reminders: { show(.reminders) },
                           place: place,
                           recordingSince: recorder.started,
@@ -357,6 +361,7 @@ struct ChatsLayout: View {
         case .unread: unreadScreen
         case .calendar: calendarScreen
         case .artifacts: artifactsScreen
+        case .commitments: commitmentsScreen
         case .page(let pin): pinnedPage(pin)
         }
     }
@@ -435,6 +440,12 @@ struct ChatsLayout: View {
 
     private var artifactsScreen: some View {
         ArtifactsScreen(client: store.client, open: { show(.page($0)) })
+            .environment(store)
+            .modifier(RecordingInset(recorder: recorder, place: $place))
+    }
+
+    private var commitmentsScreen: some View {
+        CommitmentsScreen(client: store.client)
             .environment(store)
             .modifier(RecordingInset(recorder: recorder, place: $place))
     }

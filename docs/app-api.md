@@ -2153,8 +2153,8 @@ live. The app restarts `api` and `scheduler` through §15.2; the others name the
 
 ## 16. Cycles
 
-Three read-only routes use the same `supervisor.cycles` models as the web Cycles page. They need a paired bearer
-(§1.2). Each returns `200` with an `ETag`; a matching `If-None-Match` returns `304` with an empty body.
+The plan and cycle routes use the same `supervisor.cycles` models as the web Cycles page. All routes in this section
+need a paired bearer (§1.2). Each returns `200` with an `ETag`; a matching `If-None-Match` returns `304` with an empty body.
 An unknown instance returns `404 not_found`. Missing cost and duration stay `null`.
 Live `doing`, tool arguments, tool results, and the web-only `where` field do not enter these responses.
 The read-only list and detail routes carry each record's current rating. Rate, send, or clear it through §9.
@@ -2216,6 +2216,43 @@ Projects fields (`supervisor.projects.panel`; an app may get no `projects` from 
 | `rows[].calls`, `usd` | number or null | Open: measured use over its cycles; `usd` is null for a plan-billed model. Closed: null |
 | `rows[].budget_calls`, `budget_usd` | number or null | Its budgets; null is unbounded |
 | `rows[].evidence`, `closed_at` | str or null | Closed: the evidence it gave and the offset timestamp of the close; open: null |
+
+### 16.1a `GET /app/v1/commitments/<n>`
+
+The instance's scheduled plugins and open commitments, including commitments to itself. This read-only route
+uses the same bearer, ETag and unknown-instance response as §16.1.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `jobs_off` | bool | Whether the operator turned scheduled jobs off for this instance |
+| `jobs` | list | Declared jobs, by plugin name |
+| `not_run`, `changing` | list of str | Reasons schedules are not run, and sorted names of scheduled plugins with uncommitted changes |
+| `jobs_error` | str | Empty when read, otherwise why jobs could not be read (also when git cannot tell which plugins are committed: then no job runs), with empty lists and `jobs_off: false` |
+| `commitments` | list | Open and overdue commitments, sorted by the moment each is due |
+| `commitments_error` | str | Empty when read, otherwise why the ledger could not be read, with an empty commitments list |
+
+Each job has these fields.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `plugin`, `description` | str | Plugin name and manifest description (at most 300 characters) |
+| `every_minutes`, `now_every_minutes` | int | Declared interval and current interval including failure back-off |
+| `can_wake`, `long` | bool | Whether the job may wake the instance and whether it is a long job |
+| `publishes` | list of str | Sorted publication target paths |
+| `last_run`, `last_ok`, `next_run`, `running_since` | str or null | Offset timestamps (§1.6). Last run is the newest run in the log (a skipped one is not a run). Next is the last start plus the current interval, null for a long job waiting to resume (it goes at the next tick). Running since is set while the process is alive. |
+| `fails` | int | Consecutive failures under the current schedule |
+| `last_error` | str or null | Last recorded error, at most 500 characters |
+| `state` | str | In precedence order, `"off"`, `"running"`, `"resuming"` (a long job that saved its place), `"failing"`, `"not run yet"`, `"ok"` |
+| `recent` | object | `{runs, failed}` counts (int) over the last 50 finished runs, excluding skips, refusals and runs stopped for resumption |
+| `runs` | list | Up to ten run-log entries for this plugin, newest first |
+
+Each run has `at` (offset timestamp or null), `outcome` (`"ok"`, `"failed"`, `"skipped"`, `"refused"` or
+`"stopped"` for resumption), `seconds` (number or null), `delivered` and `woke` (bool; `woke`: the run asked to wake the instance), `published` (list of str)
+and `error` (str or null, at most 200 characters).
+
+Each commitment has `id`, `promise`, `due` (offset timestamp, plain date or null), `status` (`"open"` or
+`"overdue"`), `made_to`, `criterion` (str), and `self` (bool, true when made to `"self"`, `"own"` or the
+instance's own name).
 
 ### 16.2 `GET /app/v1/cycles/<n>?before=&filter=`
 

@@ -520,6 +520,20 @@ def _plan(req: Request, n: str) -> Response:
     return _etagged(req, out)
 
 
+def _commitments(req: Request, n: str) -> Response:
+    """The Commitments page (web_commitments.load, the web page's own read) with every time stamped (§1.6)."""
+    from . import web_commitments
+    out = web_commitments.load(n)
+    for job in out["jobs"]:
+        for key in ("last_run", "last_ok", "next_run", "running_since"):
+            job[key] = stamp(job[key])
+        for run in job["runs"]:
+            run["at"] = stamp(run["at"])
+    for item in out["commitments"]:
+        item["due"] = _due_stamp(item["due"])
+    return _etagged(req, out)
+
+
 def _cycles(req: Request, n: str) -> Response:
     from . import cycles, feedback
     filt, before = req.query.get("filter", ""), req.query.get("before")
@@ -3773,6 +3787,7 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/instances/move", {"POST": _move}),
     (rf"/instances/{N}/delete", {"POST": _delete_instance}),
     (rf"/plan/{N}", {"GET": _plan}),
+    (rf"/commitments/{N}", {"GET": _commitments}),
     (rf"/cycles/{N}", {"GET": _cycles}),
     (rf"/cycles/{N}/(?P<ts>\d{{4}}-\d{{2}}-\d{{2}}T\d{{2}}:\d{{2}}:\d{{2}})", {"GET": _cycle}),
     (rf"/settings/{N}", {"GET": _get_settings, "POST": _set_settings}),

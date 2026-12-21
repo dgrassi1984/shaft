@@ -192,7 +192,7 @@ def setup(base: Path, port: int):
     sys.path.insert(0, str(ROOT))
     import supervisor
     from supervisor import (actions, autonomy, calendar_proposals, channel, chatmodel, cloudllm, commitments, core, dashboard,
-                            docs, messages, metrics, opconfig, planchannel, version, web, web_chat, web_config,
+                            docs, jobs, messages, metrics, opconfig, planchannel, version, web, web_chat, web_config,
                             webpush, web_settings)
     from supervisor import __main__ as shaft_cli       # the real `first-reply` verb, on this folder (SUP_DIR below)
     from supervisor import setup as setup_access       # GET/POST /access answers (§18.6)
@@ -1147,6 +1147,8 @@ def setup(base: Path, port: int):
               mock.patch.object(autonomy, "event_wake", lambda *a, **k: None),
               mock.patch.object(core, "INSTANCES", inst), mock.patch.object(messages, "INSTANCES", inst),
               mock.patch.object(commitments, "INSTANCES", inst), mock.patch.object(metrics, "INSTANCES", inst),
+              mock.patch.object(jobs, "INSTANCES", inst),
+              mock.patch.object(jobs, "uncommitted", return_value=set()),  # fixture plugins have no real git worktree
               mock.patch.object(docs, "instance_root", lambda n: inst / n),
               mock.patch.object(actions, "run_now", side_effect=run_now),
               mock.patch.object(actions, "run_json", side_effect=run_json),
@@ -1605,6 +1607,10 @@ def _seed_cycles(base: Path, now: datetime) -> None:
         "event": "made", "id": "c1105-0900-1", "at": end.isoformat(), "source": "cycle",
         "promise": "Inviare il registro", "criterion": "Registro consegnato", "made_to": "operator",
         "due": (end + timedelta(days=1)).isoformat(),
+    }) + "\n" + json.dumps({
+        "event": "made", "id": "c1105-0900-2", "at": end.isoformat(), "source": "cycle",
+        "promise": "Rivedere i controlli", "criterion": "Controlli documentati", "made_to": "self",
+        "due": (end + timedelta(days=2)).isoformat(),
     }) + "\n")
     (root / "memory" / "journal.md").write_text(
         f"## {end:%Y-%m-%d %H:%M} — Sleep\n\n**How I will improve:** controllare prima i totali.\n\n"
@@ -1616,6 +1622,40 @@ def _seed_cycles(base: Path, now: datetime) -> None:
         "first_error": "Manca la verifica di novembre.",
         "reasoning": "Manca la verifica di novembre.", "judge": "fixture judge",
     }) + "\n")
+
+
+def _seed_jobs(base: Path, now: datetime) -> None:
+    from supervisor import jobs
+    root = base / "instances" / "tundra"
+    for plugin, description, schedule in (
+        ("watch", "Controllare le nuove ricevute.", {"every_minutes": 10, "can_wake": True}),
+        ("daily", "Aggiornare il riepilogo giornaliero.", {"every_minutes": 1440, "publishes": {"notes/x.md": "x.md"}}),
+    ):
+        folder = root / "plugins" / plugin
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "main.py").write_text("def run(): return ''\n")
+        (folder / "plugin.json").write_text(json.dumps({"name": plugin, "description": description, "schedule": schedule}))
+    declared, _ = jobs.declared("tundra", root, committed=True)
+    hashes = {job["plugin"]: job["hash"] for job in declared}
+    watch_at = (now - timedelta(minutes=3)).isoformat()
+    daily_at = (now - timedelta(hours=2)).isoformat()
+    daily_before = (now - timedelta(hours=26)).isoformat()
+    daily_ok = (now - timedelta(hours=50)).isoformat()
+    error = "exit 1: Could not read the latest receipts"
+    folder = base / "sup" / "jobs"
+    folder.mkdir(exist_ok=True)
+    _write_json(folder / "state.json", {"jobs": {"tundra": {
+        "watch": {"hash": hashes["watch"], "last_start": watch_at, "last_ok": watch_at, "fails": 0},
+        "daily": {"hash": hashes["daily"], "last_start": daily_at, "last_ok": daily_ok, "fails": 2, "last_error": error},
+    }}})
+    rows = [
+        {"plugin": "daily", "ts": daily_ok, "exit": 0, "seconds": 8.2, "published": ["notes/x.md"]},
+        {"plugin": "daily", "ts": daily_before, "exit": 1, "seconds": 2.1, "error": error},
+        {"plugin": "daily", "ts": daily_at, "exit": 1, "seconds": 2.5, "error": error},
+        {"plugin": "watch", "ts": (now - timedelta(minutes=13)).isoformat(), "exit": 0, "seconds": 1.4},
+        {"plugin": "watch", "ts": watch_at, "exit": 0, "seconds": 1.2, "delivered": True, "wake": True},
+    ]
+    (folder / "tundra.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
 
 
 def _invite_approval(name: str, title: str) -> dict:
@@ -1654,6 +1694,7 @@ def seed(base: Path, web, web_chat, messages) -> None:
             (box / file).write_text(text)
 
     _seed_cycles(base, now)
+    _seed_jobs(base, now)
     # a tailnet grant with a key that names its host, and one with none (Access › Tailnet hosts)
     core.store_secret(inst / "tundra", "lab-readonly", "fixture-not-a-secret", ["lab.tail-net.ts.net"])
     (base / "sup" / "settings.env").write_text(
