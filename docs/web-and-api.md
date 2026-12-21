@@ -659,7 +659,8 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   click the tab under it, ⇧⌘T reopens the last one closed,
   ⌘1…⌘8 choose a tab (⌘1 the chat), ⌘9 the last, ⌃Tab the next. Right-click a tab to pin it: pinned tabs are small
   and stay at the left. Drag a tab along the bar to move it, out of the window to give it a window of its own, and that
-  window back onto the bar (or press **Move to Tab**) to make it a tab again. Drag a tab onto the left or right half of
+  window back onto the bar (or press **Move to Tab**) to make it a tab again. Let a document, artifact or thread tab go
+  over the sidebar to pin it there while keeping its tab open. Drag a tab onto the left or right half of
   the page, or press ⌥⌘\, for **split view**: the chat and the page side by side. While they are, what the chat links
   to takes the page's side. Tabs come back as they were when the app opens again. Talk is ⌥⌘T.
   In the native apps, **Open in New Window** on the Mac and **Pop Out** on iPhone and iPad open the document with

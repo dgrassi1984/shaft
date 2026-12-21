@@ -4,7 +4,7 @@ import SwiftUI
 
 /// The main window's tabs, under its toolbar: the chat's first, which never closes, the pinned ones small, the others
 /// sharing the room, and + for the picker. A tab is dragged along the strip to its place, onto a side of the page to
-/// show beside the chat, or out of the window to get one of its own.
+/// show beside the chat, onto the sidebar to pin what it shows there, or out of the window to get one of its own.
 struct TabStrip: View {
     let state: MacState
     let homeTitle: String
@@ -155,6 +155,10 @@ struct TabStrip: View {
             .accessibilityAction(named: "Close Tab") { state.tabs.close(tab.id) }
             .accessibilityAction(named: "Show Beside Chat") { model.split(tab.id, side: model.besideSide) }
             .accessibilityActions {
+                if state.canPinToSidebar(tab) {
+                    let pinned = state.pinnedInSidebar(tab)
+                    Button(pinned ? "Unpin from Sidebar" : "Pin to Sidebar") { state.pinToSidebar(tab, !pinned) }
+                }
                 if tab.content.hasWindow { Button("Open in New Window") { state.popOut(tab.id) } }
             }
     }
@@ -163,7 +167,9 @@ struct TabStrip: View {
         DragGesture(minimumDistance: 6, coordinateSpace: .global)
             .onChanged { value in
                 let size = NSApp.windows.first(where: MacRoot.isMain)?.frame.size ?? .zero
-                let drop = TabDrop.at(value.location, content: state.tabs.area, window: CGRect(origin: .zero, size: size))
+                var drop = TabDrop.at(value.location, content: state.tabs.area, window: CGRect(origin: .zero, size: size),
+                                      sidebar: state.tabs.sidebar)
+                if drop == .sidebar && !state.canPinToSidebar(tab) { drop = .none }
                 state.tabs.drag = TabDrag(id: tab.id, point: value.location, drop: drop)
                 if drop == .strip {
                     let place = layout.index(at: value.location.x - state.tabs.origin, pinned: tab.pinned)
@@ -177,6 +183,7 @@ struct TabStrip: View {
                 case .leading: model.split(tab.id, side: .leading)
                 case .trailing: model.split(tab.id, side: .trailing)
                 case .window: state.popOut(tab.id, at: NSEvent.mouseLocation)
+                case .sidebar: state.pinToSidebar(tab)
                 case .strip, .none: break
                 }
             }
@@ -283,6 +290,10 @@ private struct TabMenu: View {
 
     var body: some View {
         Button(tab.pinned ? "Unpin Tab" : "Pin Tab") { model.setPinned(tab.id, !tab.pinned) }
+        if state.canPinToSidebar(tab) {
+            let pinned = state.pinnedInSidebar(tab)
+            Button(pinned ? "Unpin from Sidebar" : "Pin to Sidebar") { state.pinToSidebar(tab, !pinned) }
+        }
         if model.beside == tab.id {
             Button("Close Split View") { model.unsplit() }
         } else {

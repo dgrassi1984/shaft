@@ -39,6 +39,8 @@ struct TabStripLayout: Equatable {
 
 /// What letting a dragged tab go does, by where the pointer is.
 enum TabDrop: Equatable {
+    /// Over the sidebar: what the tab shows is pinned there.
+    case sidebar
     /// Over the strip: the tab takes its place there.
     case strip
     /// Over the left or right part of the page: the tab shows beside the chat, on that side.
@@ -50,8 +52,9 @@ enum TabDrop: Equatable {
 
     /// `window` and `content` in the same space as `point`; `content` is the page under the strip. The strip keeps a
     /// tab a little past its foot, so a hand that drifts while reordering does not split the window.
-    static func at(_ point: CGPoint, content: CGRect, window: CGRect) -> TabDrop {
+    static func at(_ point: CGPoint, content: CGRect, window: CGRect, sidebar: CGRect = .zero) -> TabDrop {
         guard window.contains(point) else { return .window }
+        if !sidebar.isEmpty, sidebar.contains(point) { return .sidebar }
         if point.y < content.minY + 24 { return .strip }
         guard content.contains(point) else { return .none }
         let share = (point.x - content.minX) / max(1, content.width)

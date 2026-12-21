@@ -1,0 +1,25 @@
+# Tabs let go over the sidebar: a document, an artifact and a thread are pinned there and keep their tabs; one let go
+# in the page's middle pins nothing. Needs an artifact `plan` in the fixture's tundra (notes/artifacts/plan/index.html)
+# and a thread there. Starts best with no tabs or pins left from another run.
+wait 5
+open tundra
+wait 2
+tab open ledger.md
+tab open notes/artifacts/plan/
+tab thread 1
+wait 2
+tabs
+sidepins
+tabdrag 1 680 450
+wait 1
+sidepins
+tabdrag 1 120 450
+wait 2
+sidepins
+tabdrag 2 120 450
+wait 2
+tabdrag 3 120 450
+wait 2
+sidepins
+tabs
+quit

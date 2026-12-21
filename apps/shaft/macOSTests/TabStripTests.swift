@@ -40,6 +40,20 @@ struct TabStripTests {
         #expect(drop(500, -30) == .window)
     }
 
+    @Test func aTabLetGoOverTheSidebarPinsThere() {
+        let window = CGRect(x: 0, y: 0, width: 1100, height: 760)
+        let content = CGRect(x: 260, y: 88, width: 840, height: 672)
+        let sidebar = CGRect(x: 0, y: 0, width: 260, height: 760)
+        func drop(_ x: CGFloat, _ y: CGFloat) -> TabDrop {
+            .at(CGPoint(x: x, y: y), content: content, window: window, sidebar: sidebar)
+        }
+        #expect(drop(100, 400) == .sidebar)
+        #expect(drop(100, 70) == .sidebar)
+        #expect(drop(500, 70) == .strip)
+        #expect(drop(1000, 400) == .trailing)
+        #expect(TabDrop.at(CGPoint(x: 100, y: 400), content: content, window: window, sidebar: .zero) == .none)
+    }
+
     /// Review finding (2026-12-18): suggestions not sent yet went with their page once six others had been shown.
     @Test func aPageThatHoldsSomethingStaysInMemory() {
         var kept: [String] = []

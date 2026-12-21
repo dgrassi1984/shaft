@@ -811,6 +811,12 @@ enum MacDevDriver {
             tab(rest, state: state)
         case "tabs":
             logTabs(state)
+        case "sidepins":
+            // What the sidebar draws as pinned: the pages pinned to it, and each instance's pinned threads.
+            let threads = (state.store?.instances ?? []).flatMap { instance in
+                (state.store?.threads(instance.name)?.threads ?? []).filter(\.isPinned).map { "\(instance.name)/\($0.title)" }
+            }
+            log("sidepins: \((state.store?.pins ?? []).map(\.id)) threads \(threads)")
         case "tabdrag":
             // A tab dragged by the mouse: `tabdrag <n> <x> <y>`, the nth tab (from 1, the chat's aside) let go at that
             // point of the window, from its top left corner.
