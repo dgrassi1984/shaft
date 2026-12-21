@@ -144,6 +144,28 @@ def _artifacts_made(name: str, before: dict | None) -> list[dict]:
         return []
 
 
+def _own_cards(name: str, wrote: dict | str | None, made: list[dict], built: list[dict]) -> tuple[list, list]:
+    """A reply's document and artifact cards: what its own tool calls wrote (Relay.wrote), never what another thread
+    or the operator wrote while it ran. Replies in other threads of the instance run at the same time (2026-12-21: an
+    answer that only made a promise showed a document and an artifact another thread had just rebuilt). `made` and
+    `built` are everything that changed while it ran: they stay the cards when the agent did not say what its calls
+    wrote (an older agent, or a call it could not look at). A document or artifact its calls removed has no card:
+    there is nothing to open."""
+    if not isinstance(wrote, dict):
+        return made, built
+    try:
+        now = _docs_now(name)
+        docs_cards = [{"path": p, "created": p in wrote["docs_created"]} for p in sorted(wrote["docs"]) if p in now]
+        if not wrote["artifacts"]:
+            return docs_cards, []
+        from . import artifacts
+        return docs_cards, [{"slug": a["slug"], "title": a["title"], "created": a["slug"] in wrote["artifacts_created"]}
+                            for a in artifacts.listing(name) if a["slug"] in wrote["artifacts"]]   # last changed first
+    except (Exception, SystemExit) as e:          # noqa: BLE001 — as _docs_now: never fails a reply
+        log(f"web: could not read {name}'s documents or artifacts for a reply's cards: {type(e).__name__}: {e}")
+        return made, built
+
+
 def _dir() -> Path:
     return SUP_DIR / "web" / "chats"
 
@@ -1744,6 +1766,25 @@ class Relay:
         self.watch_mids: list[str] = []             # turns that started this reply
         self.fallback = ""                             # the model that answered when the picked plan failed
         self.upto: int | None = None                   # how many turns its request was built from (_run)
+        # What its own tool calls wrote, as the agent saw each call (template writes.py): {docs, docs_created,
+        # artifacts, artifacts_created} as sets, or "unknown" once a call could not be looked at. None when the agent
+        # does not say: then its cards are every change while it ran, as before (_own_cards).
+        self.wrote: dict | str | None = None
+
+    def note_writes(self, se: dict) -> None:
+        """The agent's `writes_tracked` (this reply's calls say what they wrote) or one call's `wrote`."""
+        if se.get("type") == "writes_tracked":
+            if self.wrote is None:
+                self.wrote = {k: set() for k in ("docs", "docs_created", "artifacts", "artifacts_created")}
+            return
+        if not isinstance(self.wrote, dict):
+            return
+        got = se.get("wrote")
+        if not isinstance(got, dict) or not all(isinstance(got.get(k, []), list) for k in self.wrote):
+            self.wrote = "unknown"           # not seen, or not in the shape the agent sends: every change, as before
+            return
+        for k in self.wrote:
+            self.wrote[k].update(x for x in got.get(k, []) if isinstance(x, str))
 
     def emit(self, kind: str, **fields) -> None:
         """Buffer one event and wake every stream holding this reply. Nothing goes in after `end`."""
@@ -1879,6 +1920,8 @@ def _run(relay: Relay) -> None:
                             if phase == "started":
                                 chat["reply"].update(_before(chat["instance"]))
                             save(chat)
+                if isinstance(se, dict) and se.get("type") in ("writes_tracked", "wrote"):
+                    relay.note_writes(se)
                 if isinstance(se, dict) and se.get("type") == "said" and str(se.get("text") or "").strip():
                     said.append(" ".join(untagged(str(se["text"])).split()))
                     last_save = 0.0                      # shown at once, not up to SAVE_EVERY_S later
@@ -2128,6 +2171,9 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
         from . import docs
         made = [] if reply.get("waiting") else docs.changed(reply.get("docs_before") or {}, _docs_now(chat["instance"]))
         built = [] if reply.get("waiting") else _artifacts_made(chat["instance"], reply.get("artifacts_before"))
+        # A reply stopped or failed mid-call never heard what that call wrote: every change, as before.
+        if not reply.get("waiting") and not relay.stopped and not error:
+            made, built = _own_cards(chat["instance"], relay.wrote, made, built)
         seen = [] if reply.get("waiting") else _screens_made(chat["instance"], reply.get("screens_before"))
         # What this reply answered: the user turns since the previous answer. Only one the operator wrote counts as
         # their reply to the welcome (_first_reply) — never the opening alone.
