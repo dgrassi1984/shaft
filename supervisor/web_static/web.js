@@ -4524,6 +4524,52 @@
       button.title = exact ? `Comment on “${exact.slice(0, 80)}${exact.length > 80 ? "…" : ""}”` : "";
     }
   });
+  // SHAFT.state (artifacts.py STATE_JS): what a page keeps on the server. Only from one of this page's own non-deck
+  // artifact frames; instance and slug come from that frame's dataset, never from the message.
+  window.addEventListener("message", async ev => {
+    const m = ev.data;
+    if (!ev.source || !m || typeof m !== "object" || m.shaft !== "state") return;
+    const frame = [...document.querySelectorAll("iframe.artifact")].find(f => f.contentWindow === ev.source);
+    if (!frame || frame.dataset.artKind === "deck") return;
+    const { artInstance: instance, artSlug: slug } = frame.dataset;
+    if (!instance || !slug) return;
+    const { id, op, key, json } = m;
+    if (typeof id !== "number" || !Number.isFinite(id)) return;
+    if (op !== "get" && op !== "set" && op !== "remove") return;
+    if (op !== "get" && typeof key !== "string") return;
+    if (op === "set" && typeof json !== "string") return;
+    const target = ev.source, shown = frame.getAttribute("src");
+    const reply = payload => {
+      // a frame that has since loaded another page (another artifact, a new version) is not the one that asked
+      if (frame.contentWindow !== target || frame.getAttribute("src") !== shown) return;
+      try { frame.contentWindow.postMessage({ shaft: "state-reply", id, ...payload }, "*"); }
+      catch (e) { /* the frame left meanwhile */ }
+    };
+    const body = op === "get" ? { slug, op } : op === "remove" ? { slug, op, key } : { slug, op, key, json };
+    try {
+      const r = await fetch(`/artifacts/${encodeURIComponent(instance)}/state`, {
+        method: "POST", credentials: "same-origin", cache: "no-store",
+        headers: { "X-CSRF-Token": csrf(), "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (pairAgain(r)) return;
+      const data = await r.json().catch(() => null);
+      if (!r.ok) {
+        const msg = typeof data?.error === "string" && data.error
+          ? data.error
+          : `Could not ${op === "get" ? "read" : "save"} state (HTTP ${r.status}).`;
+        reply({ error: msg });
+        return;
+      }
+      if (typeof data?.json !== "string") {
+        reply({ error: "Unexpected state response from the server." });
+        return;
+      }
+      reply({ json: data.json });
+    } catch (e) {
+      reply({ error: e?.message || "Could not reach SHAFT." });
+    }
+  });
 
   // A text file the instance sent opens read-only in the same panel instead of downloading; ⌘/Ctrl-click still
   // follows the link (a download), and so does a page without the panel.

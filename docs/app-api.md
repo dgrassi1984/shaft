@@ -1666,6 +1666,26 @@ For `kind: "deck"`, the document carries the slide state and the supervisor runt
 runtime scripts by their hashes. A deck comment can also carry `slide`, `el` and `kind` in its anchor, alongside the
 object's words in `exact`. The [deck contract](decks.md) defines the runtime messages and object anchors.
 
+### 10.8.1 `GET|POST /app/v1/artifacts/<n>/state`
+
+What a page keeps with `SHAFT.state` (a ticked box, a filter): one JSON object per page artifact, kept by the
+supervisor in `notes/artifacts/<slug>/state.json`, where the instance reads it with its own file tools. It is not part
+of the page: writing it moves neither `version` nor the artifact's time. Every device reads the same state.
+
+The supervisor's script in every `kind: "page"` document defines `SHAFT.state.get(key)` (the value, or `null`),
+`SHAFT.state.get()` (the whole object), `SHAFT.state.set(key, value)` and `SHAFT.state.remove(key)`, each a promise.
+The page names no artifact and reaches nothing itself: in the apps it calls the one reply handler `shaftState` (main
+frame only) with `{shaft: "state", op: "get" | "set" | "remove", key, json}`, where `json` is the value as JSON text;
+the app adds which artifact it shows and calls this route, and answers the page `{json}` (the whole state as JSON
+text, handed over as it came) or refuses with the error's message. In the web UI the page posts the same message, with
+an `id`, to its frame parent, which answers `{shaft: "state-reply", id, json}` or `{shaft: "state-reply", id, error}`.
+
+`GET ?slug=<slug>` answers `{slug, json}`. `POST {"slug", "op": "set", "key", "json"}` keeps the value; `POST {"slug",
+"op": "remove", "key"}` drops the key; both answer the state after it, as `GET` does. A key is 1–128 characters with no
+control characters; at most 256 keys and 256 KB in all. `400 bad_request` for a bad slug, op, key or value, or a state
+over the limits; `404 not_found` when there is no such artifact; `409 refused` for a deck, or a `state.json` that is not
+one JSON object (the instance can write it too: it is never read as empty and overwritten).
+
 ### 10.9 `POST /app/v1/artifacts/<n>/pin`
 
 Pin one artifact to the sidebar, or unpin it: body `{"slug": str, "pinned": bool}` (`pinned` defaults to true). One

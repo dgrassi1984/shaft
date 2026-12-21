@@ -105,7 +105,7 @@ class ArtifactsTest(unittest.TestCase):
         data = re.search(r"window\.SHAFT_DATA=(.*?);window\.SHAFT_ARTIFACT=", doc)[1]
         self.assertNotIn("<", data)
         self.assertEqual(json.loads(data)["note"], "</script><script>alert(1)</script>")
-        self.assertEqual(doc.count("</script>"), 4)        # the head's three and lib.js's: nothing the data opened
+        self.assertEqual(doc.count("</script>"), 5)        # the head's four and lib.js's: nothing the data opened
 
     def test_print_defaults_precede_the_pages_rules_without_changing_the_version(self):
         source = '<html><head><style>@media print{body{color:green}}</style></head><body>Board</body></html>'

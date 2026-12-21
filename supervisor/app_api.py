@@ -1689,6 +1689,36 @@ def _artifact_page(req: Request, n: str) -> Response:
                        "threads": [_thread(t, page["version"]) for t in threads]})
 
 
+def artifact_state(n: str, method: str, query: dict, data: dict) -> dict:
+    """§10.8.1: what a page kept with SHAFT.state (artifacts.STATE_JS). GET ?slug= answers it; POST {slug, op: "set",
+    key, json} keeps the JSON text `json` under `key`, {slug, op: "remove", key} drops it. Either way the answer is
+    {slug, json}: the whole state as JSON text, which the host hands the page as it is. Shared with the web UI's frame
+    parent (web.py)."""
+    from . import artifacts
+    s = (query.get("slug", "") if method == "GET" else data.get("slug", "")) or ""
+    if not isinstance(s, str) or not artifacts.SLUG.fullmatch(s):
+        raise Refusal(400, "bad_request", "Name the artifact: slug=<folder in notes/artifacts/>.")
+    try:
+        if method == "GET":
+            text = artifacts.state(n, s)
+        else:
+            op = data.get("op")
+            if op not in ("set", "remove"):
+                raise Refusal(400, "bad_request", 'op is "set" or "remove".')
+            text = artifacts.set_state(n, s, data.get("key"), data.get("json"), remove=op == "remove")
+    except artifacts.Missing as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except artifacts.Invalid as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    except artifacts.Refused as e:
+        raise Refusal(409, "refused", str(e)) from None
+    return {"slug": s, "json": text}
+
+
+def _artifact_state(req: Request, n: str) -> Response:
+    return _json(200, artifact_state(n, req.method, req.query, _body(req) if req.method == "POST" else {}))
+
+
 def deck_data(n: str, query: dict, *, image: bool = False) -> Response:
     """The paired web host and the app both get JSON, including when a requested deck file is refused."""
     from . import deck
@@ -3805,6 +3835,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/docs/{N}/comment(?:/(?P<act>edit|delete|send|state))?", {"POST": _comment}),
     (rf"/artifacts/{N}", {"GET": _artifacts}),
     (rf"/artifacts/{N}/page", {"GET": _artifact_page}),
+    (rf"/artifacts/{N}/state", {"GET": _artifact_state, "POST": _artifact_state}),
     (rf"/artifacts/{N}/deck", {"GET": deck_route, "POST": deck_route}),
     (rf"/artifacts/{N}/deck/(?P<action>versions|version)", {"GET": deck_route}),
     (rf"/artifacts/{N}/deck/(?P<action>restore)", {"POST": deck_route}),

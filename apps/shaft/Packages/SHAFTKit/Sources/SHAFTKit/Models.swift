@@ -1364,6 +1364,12 @@ public struct ArtifactPage: Codable, Sendable, Equatable {
     }
 }
 
+/// The whole state a page keeps (§10.8.1), as JSON text.
+public struct ArtifactState: Codable, Sendable {
+    public var slug: String
+    public var json: String
+}
+
 /// The live deck state (§10.10). Image bytes are fetched separately when the runtime asks for them.
 public struct DeckState: Codable, Sendable, Equatable {
     public struct Slide: Codable, Sendable, Equatable {

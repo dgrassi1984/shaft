@@ -294,6 +294,14 @@ public final class ArtifactsStore: CommentWriting {
         }
     }
 
+    public func artifactState(slug: String) async throws -> ArtifactState {
+        try await client.artifactState(instance, slug: slug)
+    }
+
+    public func setArtifactState(slug: String, op: String, key: String, json: String?) async throws -> ArtifactState {
+        try await client.setArtifactState(instance, slug: slug, op: op, key: key, json: json)
+    }
+
     public func deckImage(slug: String, path: String) async throws -> DeckImage {
         try await client.deckImage(instance, slug: slug, path: path)
     }
