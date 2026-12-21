@@ -21,10 +21,21 @@ opaque, so it reaches no cookie, no storage and no page of the web UI. The apps 
 (SELECTION_JS) and a null origin (the HTML is
 loaded as a string, never from the server's address with the app's bearer). A page that names a file it does not have,
 or anything on the network, is told so in `problems`: a dashboard that silently loses its chart library is a bug.
+
+A page can keep what the operator does in it (a ticked box, a filter) with `SHAFT.state` (STATE_JS, put in every page
+before its own scripts): `await SHAFT.state.set(key, value)`, `await SHAFT.state.get(key)` (or `get()` for all of it),
+`await SHAFT.state.remove(key)`. The page names no artifact and reaches nothing itself: it asks the web UI's frame parent
+or the app's one reply handler (shaftState), which knows which artifact it shows and asks the supervisor (`state`,
+`set_state`). One JSON object per artifact, in its folder as state.json, read and written by the supervisor alone on the
+page's behalf (STATE limits) and by the instance with its own file tools; it is not part of the page, so it changes
+neither the version nor the time the artifact last changed. Every device sees the same state: nothing is kept in the
+page.
 """
 from __future__ import annotations
 
 import contextlib
+import errno
+import fcntl
 import hashlib
 import html
 import json
@@ -42,6 +53,7 @@ DIR = "notes/artifacts"
 PAGE = "index.html"
 TEXT = "index.md"                         # a Markdown page, when there is no index.html
 DATA = "data.json"
+STATE = "state.json"                      # what the page saved with SHAFT.state (never part of the page: `_files`)
 SLUG = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")                     # one folder name: what the URL carries
 ASSET = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}\.(js|css)$")    # a file beside index.html it may name
 MAX_PAGE = 4 * 1024 * 1024                # index.html or index.md
@@ -51,6 +63,9 @@ MAX_TOTAL = 32 * 1024 * 1024              # the assembled document
 MAX_ASSETS = 16
 MAX_ARTIFACTS = 100                       # listed, the last changed first
 TITLE_MAX = 120
+MAX_STATE = 256 * 1024                    # state.json, as written
+MAX_STATE_KEYS = 256
+STATE_KEY_MAX = 128                       # code points
 
 # The policy the document carries (in a <meta>, the apps' only way to give it one) and the web UI's header adds to.
 POLICY = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; "
@@ -124,6 +139,10 @@ class Missing(Refused):
     pass
 
 
+class Invalid(Refused):
+    """What the page asked to keep cannot be kept (a bad key, too much): its fault, not the artifact's."""
+
+
 # The supervisor's own script in every assembled page, before the page's: it tells the page around it what the operator
 # selected (the text, at most 2000 characters, and up to 32 before and after it), so a comment can be on that text
 # (doc_comments, as a document's). It sends nothing else and receives nothing: to the web UI's frame parent by
@@ -156,6 +175,39 @@ SELECTION_JS = (
     "function moved(){if(last.indexOf('\"rect\"')>=0)soon(60);}"
     "window.addEventListener('scroll',moved,{capture:true,passive:true});window.addEventListener('resize',moved);"
     "if(window.visualViewport){visualViewport.addEventListener('scroll',moved);visualViewport.addEventListener('resize',moved);}"
+    "})();")
+
+
+# SHAFT.state, in every assembled page before the page's own scripts. The page names no artifact: what it asks goes to
+# the web UI's frame parent ({shaft: 'state', id, op, key, json}, answered {shaft: 'state-reply', id, json | error}) or
+# to the apps' one reply handler (shaftState: {json} or a refusal), and the host that shows the page adds which artifact
+# it is. Values go as JSON text both ways, so no host converts them; every get asks again, so a change made on another
+# device is what it answers.
+STATE_JS = (
+    "(function(){var seq=0,wait={};"
+    "function ask(m){var h=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.shaftState;"
+    "if(h)return Promise.resolve(h.postMessage(m)).then(function(r){"
+    "if(r&&typeof r.error==='string')throw new Error(r.error);return r&&r.json;});"
+    "if(window.parent===window)return Promise.reject(new Error('SHAFT.state works only in a page SHAFT shows'));"
+    "return new Promise(function(ok,no){var id=++seq;m.id=id;wait[id]=[ok,no];window.parent.postMessage(m,'*');});}"
+    "window.addEventListener('message',function(ev){var d=ev.data;"
+    "if(ev.source!==window.parent||!d||d.shaft!=='state-reply')return;var w=wait[d.id];if(!w)return;delete wait[d.id];"
+    "if(typeof d.error==='string')w[1](new Error(d.error));else w[0](d.json);});"
+    "function all(t){var s=typeof t==='string'?JSON.parse(t):null;return s&&typeof s==='object'?s:{};}"
+    "function key(k){if(typeof k!=='string'||!k)throw new TypeError('SHAFT.state: a key is a non-empty string');return k;}"
+    "var state=Object.freeze({"
+    "get:function(k){if(k===undefined)return ask({shaft:'state',op:'get'}).then(all);"
+    "try{key(k);}catch(e){return Promise.reject(e);}"
+    "return ask({shaft:'state',op:'get'}).then(function(t){var s=all(t);"
+    "return Object.prototype.hasOwnProperty.call(s,k)?s[k]:null;});},"
+    "set:function(k,v){var j;try{key(k);"
+    "if(v===undefined)throw new TypeError('SHAFT.state.set: give a value (remove deletes a key)');"
+    "j=JSON.stringify(v);}catch(e){return Promise.reject(e);}"
+    "return ask({shaft:'state',op:'set',key:k,json:j}).then(function(){});},"
+    "remove:function(k){try{key(k);}catch(e){return Promise.reject(e);}"
+    "return ask({shaft:'state',op:'remove',key:k}).then(function(){});}});"
+    "var S=window.SHAFT&&typeof window.SHAFT==='object'?window.SHAFT:{};"
+    "try{Object.defineProperty(S,'state',{value:state,enumerable:true});}catch(e){}window.SHAFT=S;"
     "})();")
 
 
@@ -278,11 +330,12 @@ def _dir_fd(name: str, s: str) -> int:
 
 
 def _files(fd: int) -> dict[str, os.stat_result]:
-    """The plain files in an artifact's folder (no link, no folder, no hidden file): name -> its stat."""
+    """The plain files in an artifact's folder that make the page (no link, no folder, no hidden file, not the page's
+    saved state): name -> its stat."""
     out = {}
     with os.scandir(fd) as scan:
         for e in scan:
-            if e.name.startswith(".") or e.is_symlink():
+            if e.name.startswith(".") or e.name == STATE or e.is_symlink():
                 continue
             try:
                 st = e.stat(follow_symlinks=False)
@@ -693,7 +746,7 @@ def _assemble(name: str, s: str, files: dict[str, os.stat_result]) -> tuple[byte
     head = (f'<meta http-equiv="Content-Security-Policy" content="{POLICY}">'
             f'<script>window.SHAFT_DATA={_safe_js(data_js)};'
             f'window.SHAFT_ARTIFACT={_safe_js(json.dumps(meta, ensure_ascii=True))};</script>'
-            f'<script>{SELECTION_JS}</script>{_PRINT_HEAD}')
+            f'<script>{SELECTION_JS}</script><script>{STATE_JS}</script>{_PRINT_HEAD}')
     doc = _insert_head(text, head).encode("utf-8", errors="replace")
     if len(doc) > MAX_TOTAL:
         raise Refused(f"{DIR}/{s}/ makes a page of {_kb(len(doc))} with its files: at most {_kb(MAX_TOTAL)}")
@@ -712,3 +765,112 @@ def _insert_head(text: str, head: str) -> str:
     if m := _DOCTYPE.match(text):
         text = text[m.end():]
     return "<!doctype html>" + head + text
+
+
+def _state_dir(name: str, s: str) -> int:
+    """notes/artifacts/<s>/ of a page (index.html or index.md), opened as `_dir_fd`: a deck keeps its own state."""
+    found = _summary(name, slug(s))
+    if found is None:
+        raise Missing(f"{DIR}/{s}/ is not there (any more)")
+    if found.get("kind") != "page":
+        raise Refused(f"{DIR}/{s}/ is a deck: SHAFT.state is for pages")
+    try:
+        return _dir_fd(name, s)
+    except (UnsafePath, OSError):
+        raise Missing(f"{DIR}/{s}/ is not there (any more)") from None
+
+
+def _load_state(fd: int, s: str) -> dict:
+    """state.json of the folder `fd` as an object; {} when there is none. Refused when it is not one: the instance can
+    write it too, and a state that cannot be read is never taken for an empty one (a write would lose it)."""
+    where = f"{DIR}/{s}/{STATE}"
+    try:
+        f = os.open(STATE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    except FileNotFoundError:
+        return {}
+    except OSError as e:
+        if e.errno in (errno.ELOOP, errno.EMLINK):
+            raise Refused(f"{where} is a link: the supervisor does not follow links inside instances") from None
+        raise Refused(f"{where} cannot be read ({e.strerror})") from None
+    with os.fdopen(f, "rb") as fh:
+        if not stat_mod.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise Refused(f"{where} is not a plain file")
+        raw = fh.read(MAX_STATE + 1)
+    if len(raw) > MAX_STATE:
+        raise Refused(f"{where} is more than {_kb(MAX_STATE)}")
+    if not raw.strip():
+        return {}
+    try:
+        value = json.loads(raw)
+    except ValueError as e:
+        raise Refused(f"{where} is not valid JSON: {e}") from None
+    if not isinstance(value, dict):
+        raise Refused(f"{where} must be a JSON object (one value per key)")
+    return value
+
+
+def _state_text(value: dict) -> str:
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+def state(name: str, s: str) -> str:
+    """What the page `s` saved with SHAFT.state, as the text of one JSON object ("{}" when nothing yet)."""
+    fd = _state_dir(name, s)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        return _state_text(_load_state(fd, s))
+    finally:
+        os.close(fd)
+
+
+def _no_constant(token: str):
+    raise ValueError(f"{token} is not JSON")
+
+
+def set_state(name: str, s: str, key, value_json=None, *, remove: bool = False) -> str:
+    """Keep `value_json` (the JSON text of one value) under `key` in the page's state, or drop the key (`remove`);
+    the whole state after it, as `state` gives it. One writer at a time (a lock on the folder), the file replaced whole:
+    two devices setting different keys both keep theirs."""
+    if not isinstance(key, str) or not key or len(key) > STATE_KEY_MAX or any(ord(c) < 32 for c in key):
+        raise Invalid(f"a key is a string of 1 to {STATE_KEY_MAX} characters, no control characters")
+    value = None
+    if not remove:
+        if not isinstance(value_json, str):
+            raise Invalid("the value must come as JSON text")
+        if len(value_json.encode()) > MAX_STATE:
+            raise Invalid(f"the value is more than {_kb(MAX_STATE)}: a page keeps at most that")
+        try:
+            value = json.loads(value_json, parse_constant=_no_constant)
+        except ValueError as e:
+            raise Invalid(f"the value is not JSON: {e}") from None
+    fd = _state_dir(name, s)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        now = _load_state(fd, s)
+        if remove:
+            if key not in now:
+                return _state_text(now)
+            now.pop(key)
+        else:
+            now[key] = value
+        if len(now) > MAX_STATE_KEYS:
+            raise Invalid(f"a page keeps at most {MAX_STATE_KEYS} keys")
+        text = _state_text(now)
+        data = text.encode()
+        if len(data) > MAX_STATE:
+            raise Invalid(f"the state would be {_kb(len(data))}: a page keeps at most {_kb(MAX_STATE)}")
+        tmp = f".state-{secrets.token_hex(8)}.tmp"
+        try:
+            with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=fd),
+                           "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, STATE, src_dir_fd=fd, dst_dir_fd=fd)
+        except OSError as e:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp, dir_fd=fd)
+            raise Refused(f"{DIR}/{s}/{STATE} cannot be written ({e.strerror})") from None
+        return text
+    finally:
+        os.close(fd)
