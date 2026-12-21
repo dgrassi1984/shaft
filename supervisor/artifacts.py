@@ -801,11 +801,17 @@ def _load_state(fd: int, s: str) -> dict:
     if not raw.strip():
         return {}
     try:
-        value = json.loads(raw)
+        value = json.loads(raw, parse_constant=_no_constant)
     except (ValueError, RecursionError) as e:
         raise Refused(f"{where} is not valid JSON: {e}") from None
     if not isinstance(value, dict):
         raise Refused(f"{where} must be a JSON object (one value per key)")
+    try:
+        text = _state_text(value)
+    except Invalid as e:                  # NaN, 1e309, too deep: what Python reads but JSON cannot say
+        raise Refused(f"{where} cannot be sent as JSON ({e})") from None
+    if len(text.encode()) > MAX_STATE:
+        raise Refused(f"{where} is more than {_kb(MAX_STATE)}")
     return value
 
 
@@ -815,6 +821,8 @@ def _state_text(value: dict) -> str:
         text = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     except RecursionError:
         raise Invalid("the state is nested too deeply") from None
+    except ValueError as e:
+        raise Invalid(f"the state holds a number JSON cannot say ({e})") from None
     try:
         text.encode()
     except UnicodeEncodeError:
@@ -854,6 +862,7 @@ def set_state(name: str, s: str, key, value_json=None, *, remove: bool = False) 
             raise Invalid("the value is nested too deeply") from None
         except ValueError as e:
             raise Invalid(f"the value is not JSON: {e}") from None
+        _state_text({key: value})         # 1e309 reads as infinity, which JSON cannot say back: refused here
     fd = _state_dir(name, s)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)

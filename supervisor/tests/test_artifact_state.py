@@ -94,6 +94,16 @@ class StateStoreTest(unittest.TestCase):
         (self.dir / "state.json").write_text("[" * 100_000)
         with self.assertRaises(artifacts.Refused):
             artifacts.state("wisp", "wish")
+        with self.assertRaises(artifacts.Invalid):
+            artifacts.set_state("wisp", "wish", "huge", "1e309")
+        # what the instance can write and Python reads but JSON cannot say back: refused (409), never a 500
+        for text in ('{"a": NaN}', '{"a": 1e309}', '{"a": Infinity}', "[" * 10_000 + "]" * 10_000):
+            (self.dir / "state.json").write_text(text)
+            for call in (lambda: artifacts.state("wisp", "wish"), lambda: artifacts.set_state("wisp", "wish", "k", "1")):
+                with self.assertRaises(artifacts.Refused, msg=text[:20]) as e:
+                    call()
+                self.assertNotIsInstance(e.exception, artifacts.Invalid)
+            self.assertEqual((self.dir / "state.json").read_text(), text)
 
     def test_a_state_the_instance_broke_is_refused_never_overwritten(self):
         for text in ("[1, 2]", "{nope", '"s"'):
