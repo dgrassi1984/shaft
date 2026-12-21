@@ -54,6 +54,7 @@ struct MessageMenu: ViewModifier {
                     Button { Clipboard.copy(source) } label: { Label("Copy", systemImage: "doc.on.doc") }
                     if !screen.archived {
                         Button { screen.reply(with: source, file: file) } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
+                        Button { screen.reply(with: source, file: file, dictate: true) } label: { Label("Reply by Dictating", systemImage: "mic") }
                     }
                 }
                 if let key, !screen.archived {
@@ -500,12 +501,23 @@ struct AnswerFooter: View {
             }
             Spacer(minLength: 0)
             if asksReply && (!source.isEmpty || file != nil) && !screen.archived {
-                Button { screen.reply(with: source.isEmpty ? "(a file)" : source, file: file) } label: {
-                    Label("Reply", systemImage: "arrowshape.turn.up.left")
-                        .font(Design.Text.pill)
-                        .foregroundStyle(Color.brand)
-                        .frame(minHeight: Design.Space.s24 + Design.Space.s4)
-                        .quietHitArea()
+                HStack(spacing: Design.Space.s8) {
+                    Button { screen.reply(with: source.isEmpty ? "(a file)" : source, file: file) } label: {
+                        Label("Reply", systemImage: "arrowshape.turn.up.left")
+                            .font(Design.Text.pill)
+                            .foregroundStyle(Color.brand)
+                            .frame(minHeight: Design.Space.s24 + Design.Space.s4)
+                            .quietHitArea()
+                    }
+                    Button { screen.reply(with: source.isEmpty ? "(a file)" : source, file: file, dictate: true) } label: {
+                        Image(systemName: "mic")
+                            .font(Design.Text.pill)
+                            .foregroundStyle(Color.brand)
+                            .frame(minHeight: Design.Space.s24 + Design.Space.s4)
+                            .quietHitArea()
+                    }
+                    .help("Reply by dictating")
+                    .accessibilityLabel("Reply by dictating")
                 }
                 .buttonStyle(.plain)
                 .fixedSize()
@@ -522,10 +534,16 @@ private struct ReplyIcon: View {
     @Environment(ChatScreenModel.self) private var screen
 
     var body: some View {
-        Button { screen.reply(with: source, file: file) } label: { QuietIcon(symbol: "arrowshape.turn.up.left") }
-            .buttonStyle(.plain)
-            .help("Reply")
-            .accessibilityLabel("Reply")
+        HStack(spacing: 0) {
+            Button { screen.reply(with: source, file: file) } label: { QuietIcon(symbol: "arrowshape.turn.up.left") }
+                .buttonStyle(.plain)
+                .help("Reply")
+                .accessibilityLabel("Reply")
+            Button { screen.reply(with: source, file: file, dictate: true) } label: { QuietIcon(symbol: "mic") }
+                .buttonStyle(.plain)
+                .help("Reply by dictating")
+                .accessibilityLabel("Reply by dictating")
+        }
     }
 }
 

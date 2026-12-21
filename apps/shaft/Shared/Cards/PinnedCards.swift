@@ -123,6 +123,9 @@ private struct OpenPinnedCard: View {
                     Button { screen.replyToPinnedCard(card) } label: {
                         Label("Reply", systemImage: "arrowshape.turn.up.left")
                     }
+                    Button { screen.replyToPinnedCard(card, dictate: true) } label: {
+                        Label("Reply by Dictating", systemImage: "mic")
+                    }
                 }
                 Button { screen.selectPinnedCard(card) } label: {
                     Label("Select text", systemImage: "selection.pin.in.out")
@@ -136,6 +139,9 @@ private struct OpenPinnedCard: View {
             Menu {
                 if !screen.archived {
                     Button("Reply") { screen.replyToPinnedCard(card) }
+                    Button { screen.replyToPinnedCard(card, dictate: true) } label: {
+                        Label("Reply by Dictating", systemImage: "mic")
+                    }
                 }
                 Button("Select text") { screen.selectPinnedCard(card) }
                 Button("Copy") { Clipboard.copy(card.body) }

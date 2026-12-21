@@ -173,6 +173,20 @@ struct DocumentDetailView: View {
         composing = draft
     }
 
+    /// A new comment on the whole document, dictating at once when 🎙 asked for it.
+    private func composeWhole(dictate: Bool) {
+        var draft = CommentDraft(anchor: nil)
+        draft.dictates = dictate
+        composing = draft
+    }
+
+    /// A reply in `thread`, dictating at once when 🎙 asked for it.
+    private func composeReply(to thread: String, dictate: Bool) {
+        var draft = CommentDraft(thread: thread)
+        draft.dictates = dictate
+        composing = draft
+    }
+
     /// The pop out's page: the editor in its mode.
     private func surface(_ doc: DocumentDetail, bridge: EditorBridge) -> some View {
         DocumentSurface(path: path, doc: doc, mode: $mode, archived: actions.archived, bridge: bridge,
@@ -279,9 +293,11 @@ struct DocumentDetailView: View {
                 Rectangle().fill(Color.hairline).frame(width: 1).ignoresSafeArea()
                 CommentsSidebar(doc: doc, rendered: rendered, archived: actions.archived, focused: $focusedThread,
                                 reveal: reveal,
-                                reply: { composing = CommentDraft(thread: $0) },
+                                reply: { composeReply(to: $0, dictate: false) },
+                                dictateReply: { composeReply(to: $0, dictate: true) },
                                 edit: { composing = CommentDraft(editing: $0) },
-                                commentWhole: { composing = CommentDraft(anchor: nil) })
+                                commentWhole: { composeWhole(dictate: false) },
+                                dictateWhole: { composeWhole(dictate: true) })
                     .frame(width: min(340, outerWidth * 0.36))
                     .transition(.move(edge: .trailing))
             }
@@ -540,8 +556,11 @@ struct DocumentDetailView: View {
                 // As the web's copy button: the document's Markdown as it is on disk
                 Button { Clipboard.copy(doc.text) } label: { Label("Copy Markdown", systemImage: "doc.on.doc") }
                 if !actions.archived {
-                    Button { composing = CommentDraft(anchor: nil) } label: {
+                    Button { composeWhole(dictate: false) } label: {
                         Label("Comment on the whole document", systemImage: "text.bubble")
+                    }
+                    Button { composeWhole(dictate: true) } label: {
+                        Label("Dictate a comment on the whole document", systemImage: "mic")
                     }
                 }
             }
@@ -687,7 +706,8 @@ struct DocumentDetailView: View {
                 ForEach(pending) { OutgoingCommentView(item: $0, outbox: docs.outbox) }
                 ForEach(open) { thread in
                     CommentThreadView(thread: thread, rendered: rendered, docs: docs,
-                                      reply: { composing = CommentDraft(thread: thread.id) },
+                                      reply: { composeReply(to: thread.id, dictate: false) },
+                                      dictateReply: { composeReply(to: thread.id, dictate: true) },
                                       edit: { post in composing = CommentDraft(editing: post) },
                                       documentArchived: actions.archived)
                         .id(thread.id)
@@ -697,7 +717,8 @@ struct DocumentDetailView: View {
                         VStack(spacing: Design.Space.s12) {
                             ForEach(resolved) { thread in
                                 CommentThreadView(thread: thread, rendered: rendered, docs: docs,
-                                                  reply: { composing = CommentDraft(thread: thread.id) },
+                                                  reply: { composeReply(to: thread.id, dictate: false) },
+                                                  dictateReply: { composeReply(to: thread.id, dictate: true) },
                                                   edit: { post in composing = CommentDraft(editing: post) },
                                                   documentArchived: actions.archived)
                                     .id(thread.id)
@@ -857,7 +878,8 @@ struct DocumentSelectSheet: View {
         NavigationStack {
             SelectableTextView(text: text, selection: $selection,
                                quoteTitle: actions.quoteTitle,
-                               onQuote: quote, onComment: commentOnRange)
+                               onQuote: quote.map { reply in { selected, _ in reply(selected) } },
+                               dictatesQuote: false, onComment: commentOnRange)
                 .background(Color.canvas)
                 #if os(iOS)
                 .navigationTitle("Select text")
@@ -871,6 +893,7 @@ struct DocumentSelectSheet: View {
                     if !actions.archived {
                         ToolbarItemGroup(placement: .primaryAction) {
                             commentButton
+                            dictateCommentButton
                             replyButton
                         }
                     }
@@ -881,6 +904,7 @@ struct DocumentSelectSheet: View {
                         Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
                         if !actions.archived {
                             commentButton
+                            dictateCommentButton
                             replyButton.compactPrimary().keyboardShortcut(.defaultAction)
                         }
                     }
@@ -904,6 +928,13 @@ struct DocumentSelectSheet: View {
         Button { commentOn(selection, dictate: false) } label: { Image(systemName: "text.bubble") }
             .disabled(selection.length == 0)
             .accessibilityLabel("Comment on the selection")
+    }
+
+    private var dictateCommentButton: some View {
+        Button { commentOn(selection, dictate: true) } label: { Image(systemName: "mic") }
+            .disabled(selection.length == 0)
+            .accessibilityLabel("Dictate a comment on the selection")
+            .help("Comment on the selection by dictating")
     }
 
     private var replyButton: some View {

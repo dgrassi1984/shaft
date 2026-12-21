@@ -232,7 +232,10 @@ struct SelectableTextView: UIViewRepresentable {
     let text: String
     @Binding var selection: NSRange
     var quoteTitle: String
-    var onQuote: ((String) -> Void)?
+    /// The quote and whether its answer starts dictating (Dictate Reply).
+    var onQuote: ((String, Bool) -> Void)?
+    /// Dictate Reply is offered: not for a document, whose ↩ Reply goes to a chat that may not be on screen.
+    var dictatesQuote = true
     var onComment: ((String, NSRange, Bool) -> Void)?
 
     func makeUIView(context: Context) -> UITextView {
@@ -275,8 +278,13 @@ struct SelectableTextView: UIViewRepresentable {
             var mine: [UIMenuElement] = []
             if parent.onQuote != nil {
                 mine.append(UIAction(title: parent.quoteTitle, image: UIImage(systemName: "arrowshape.turn.up.left")) {
-                    [weak self] _ in self?.parent.onQuote?(selected)
+                    [weak self] _ in self?.parent.onQuote?(selected, false)
                 })
+                if parent.dictatesQuote {
+                    mine.append(UIAction(title: String(localized: "Dictate Reply"), image: UIImage(systemName: "mic")) {
+                        [weak self] _ in self?.parent.onQuote?(selected, true)
+                    })
+                }
             }
             if let comment = parent.onComment {
                 mine.append(UIAction(title: String(localized: "Comment"), image: UIImage(systemName: "text.bubble")) { _ in

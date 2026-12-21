@@ -11,7 +11,7 @@ struct CommentDraft: Identifiable, Equatable {
     /// A new thread on an artifact: on the whole of it, or on text selected in its page (`anchor`).
     var onArtifact = false
     var quoteHeading: String?
-    /// The composer starts dictating as it opens (🎙 beside Comment on a selection).
+    /// The composer starts dictating as it opens (🎙 beside Comment or Reply).
     var dictates = false
 
     init(anchor: CommentAnchor?) { self.anchor = anchor }
@@ -34,6 +34,7 @@ struct CommentThreadView: View {
     /// Where its actions write: the document's store, or the artifact's.
     let docs: any CommentWriting
     var reply: () -> Void
+    var dictateReply: (() -> Void)? = nil
     var edit: (CommentPost) -> Void
     var quoteHeading: String? = nil
     var showAnchor: (() -> Void)? = nil
@@ -131,7 +132,15 @@ struct CommentThreadView: View {
             if let first = unsent.first {
                 Button("Send") { Task { await docs.sendPost(pid: first.pid, when: .now) } }.compactPrimary()
             } else {
-                Button("Reply", action: reply).compactPrimary()
+                HStack(spacing: Design.Space.s4) {
+                    Button("Reply", action: reply).compactPrimary()
+                    if let dictateReply {
+                        Button(action: dictateReply) { Image(systemName: "mic") }
+                            .compactPrimary()
+                            .accessibilityLabel("Dictate a reply")
+                            .help("Reply by dictating")
+                    }
+                }
             }
             Spacer(minLength: 0)
             // Resolve one click away, as a word processor's ✓ on a comment (Reopen the same way once resolved).
@@ -159,6 +168,9 @@ struct CommentThreadView: View {
                 if !unsent.isEmpty {
                     Divider()
                     Button(action: reply) { Label("Reply", systemImage: "arrowshape.turn.up.left") }
+                    if let dictateReply {
+                        Button(action: dictateReply) { Label("Reply by Dictating", systemImage: "mic") }
+                    }
                 }
             } label: {
                 // Drawn at the row's height, as the footers are; the shape keeps the 44 pt target.
@@ -406,7 +418,8 @@ struct CommentThreadsSheet: View {
                 VStack(spacing: Design.Space.s12) {
                     ForEach(threads) { thread in
                         CommentThreadView(thread: thread, rendered: rendered, docs: docs,
-                                          reply: { composing = CommentDraft(thread: thread.id) },
+                                          reply: { reply(to: thread.id, dictate: false) },
+                                          dictateReply: { reply(to: thread.id, dictate: true) },
                                           edit: { post in composing = CommentDraft(editing: post) },
                                           documentArchived: archived)
                     }
@@ -431,6 +444,13 @@ struct CommentThreadsSheet: View {
         .sheet(item: $composing) { draft in
             CommentComposer(draft: draft, docs: docs, target: docs.open?.path)
         }
+    }
+
+    /// A reply in `thread`, dictating at once when 🎙 asked for it.
+    private func reply(to thread: String, dictate: Bool) {
+        var draft = CommentDraft(thread: thread)
+        draft.dictates = dictate
+        composing = draft
     }
 }
 
