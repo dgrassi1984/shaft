@@ -46,7 +46,7 @@ struct QuickOpenPanel: View {
 
     /// The sidebar's sections, those it shows now.
     private var places: [Entry] {
-        var shown: [SidebarPlace] = [.unread, .calendar, .meetings]
+        var shown: [SidebarPlace] = [.unread, .calendar, .artifacts, .meetings]
         if store.waiting != nil { shown.append(.waiting) }
         if (store.approvals?.pending ?? 0) > 0 { shown.append(.approvals) }
         if store.reminders?.shown == true { shown.append(.reminders) }

@@ -328,6 +328,7 @@ struct MacChats: View {
                           unread: { state.choose(.unread) },
                           contacts: { state.choose(.contacts) },
                           calendar: { state.choose(.calendar) },
+                          artifacts: { state.choose(.artifacts) },
                           reminders: { state.choose(.reminders) }, place: state.sidebarPlace,
                           recordingSince: recorder.recordingStarted,
                           meetingsWindow: { state.openMeetingsWindow() }, openArtifact: { state.openPage($0) },
@@ -510,6 +511,8 @@ struct MacChats: View {
                                try await meetingPrompts.joinAndRecord(url)
                            }, recording: recorder.starting || recorder.isRecording)
                 .environment(store)
+        case .artifacts:
+            ArtifactsScreen(client: store.client, open: { state.openPage($0) }).environment(store)
         case .approvals:
             ApprovalsScreen(client: store.client).environment(store)
         case .waiting:

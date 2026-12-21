@@ -457,6 +457,7 @@ struct InstancesList: View {
     var unread: (() -> Void)? = nil
     var contacts: (() -> Void)? = nil
     var calendar: (() -> Void)? = nil
+    var artifacts: (() -> Void)? = nil
     /// Open Reminders; the row shows only when an instance may set reminders or one is active.
     var reminders: (() -> Void)? = nil
     /// What the detail pane shows: a chat, Meetings or Reminders. Meetings and Reminders are destinations as a chat
@@ -684,6 +685,14 @@ struct InstancesList: View {
                     .listRowBackground(rowFill(selected: place == .calendar))
                     .accessibilityAddTraits(place == .calendar ? .isSelected : [])
                     .modifier(PlaceRowMenu(place: .calendar, openInTab: openPlaceInTab))
+            }
+            if let artifacts {
+                ArtifactsRow(open: artifacts)
+                    .listRowInsets(SidebarMetrics.rowInsets)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(rowFill(selected: place == .artifacts))
+                    .accessibilityAddTraits(place == .artifacts ? .isSelected : [])
+                    .modifier(PlaceRowMenu(place: .artifacts, openInTab: openPlaceInTab))
             }
             if let reminders, let counts = store.reminders, counts.shown {
                 RemindersRow(counts: counts, open: reminders)

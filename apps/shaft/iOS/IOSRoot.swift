@@ -171,6 +171,7 @@ struct ChatsLayout: View {
                 .navigationDestination(isPresented: shows(.unread)) { unreadScreen }
                 .navigationDestination(isPresented: shows(.contacts)) { contactsScreen() }
                 .navigationDestination(isPresented: shows(.calendar)) { calendarScreen }
+                .navigationDestination(isPresented: shows(.artifacts)) { artifactsScreen }
                 .navigationDestination(isPresented: shows(.reminders)) { remindersScreen }
                 // A pinned artifact or document, pushed as the destinations are.
                 .navigationDestination(item: Binding(get: { place.page }, set: { if $0 == nil, place.page != nil { place = .chat } })) { pin in
@@ -198,6 +199,8 @@ struct ChatsLayout: View {
                     leaveSwitcher(for: .contacts)
                 }, calendar: {
                     leaveSwitcher(for: .calendar)
+                }, artifacts: {
+                    leaveSwitcher(for: .artifacts)
                 }, reminders: {
                     leaveSwitcher(for: .reminders)
                 }, openArtifact: { pin in
@@ -238,6 +241,7 @@ struct ChatsLayout: View {
                           unread: { show(.unread) },
                           contacts: { show(.contacts) },
                           calendar: { show(.calendar) },
+                          artifacts: { show(.artifacts) },
                           reminders: { show(.reminders) },
                           place: place,
                           recordingSince: recorder.started,
@@ -352,6 +356,7 @@ struct ChatsLayout: View {
         case .waiting: waitingScreen
         case .unread: unreadScreen
         case .calendar: calendarScreen
+        case .artifacts: artifactsScreen
         case .page(let pin): pinnedPage(pin)
         }
     }
@@ -424,6 +429,12 @@ struct ChatsLayout: View {
 
     private var unreadScreen: some View {
         UnreadScreen(client: store.client)
+            .environment(store)
+            .modifier(RecordingInset(recorder: recorder, place: $place))
+    }
+
+    private var artifactsScreen: some View {
+        ArtifactsScreen(client: store.client, open: { show(.page($0)) })
             .environment(store)
             .modifier(RecordingInset(recorder: recorder, place: $place))
     }
