@@ -31,7 +31,7 @@ class StateStoreTest(unittest.TestCase):
         self.addCleanup(artifacts._cache.clear)
 
     def test_2026_12_21_a_ticked_box_survives_reopening_the_page(self):
-        """Thelos' wishlist: an unticked box came back on reopening, because the page could keep nothing."""
+        """An instance's wishlist: an unticked box came back on reopening, because the page could keep nothing."""
         self.assertEqual(artifacts.state("wisp", "wish"), "{}")
         artifacts.set_state("wisp", "wish", "wishlist", json.dumps(["first edition", "signed"]))
         artifacts.set_state("wisp", "wish", "filter", '"unread"')
