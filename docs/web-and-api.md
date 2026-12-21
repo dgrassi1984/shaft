@@ -324,6 +324,8 @@ as before, that only the last message reaches the operator.
 | `status` | `phase`, `detail` | each status of the reply, the wait for a running cycle included |
 | `tool_start` | `name` | a tool call started |
 | `tool_end` | `name`, `ok` (bool) | it finished |
+| `writes_tracked` | | typed `web` streams, at the start of a reply whose agent says what each call wrote |
+| `wrote` | `wrote`: `{docs, docs_created, artifacts, artifacts_created}` or `null` | typed `web` streams, after each `tool_end`: what that call wrote in `notes/docs/` and `notes/artifacts/` (`null`: it could not be seen). The web chat's document and artifact cards are these, never what another thread or the operator wrote while the reply ran |
 
 For a reply that checks the weather and answers:
 

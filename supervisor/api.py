@@ -1292,10 +1292,12 @@ class Handler(BaseHTTPRequestHandler):
             step's text goes out at once as `draft` pieces (the app speaks them) and is still held in `step` as above;
             `step_end` then says whether it was the answer (its whole text also comes as `content`) or narration
             before a tool call (only reasoning). A typed stream gets none of them, except the web chat's, which gets
-            the status events (waiting for another thread, started) and `said`, a working line confirmed as
-            narration (INTERIM_NOTE), whole: every other client's typed stream is byte for byte what it was before
-            voice and threads (test_voice_api, test_voice_session)."""
-            if spoken or (stream and channel == "web" and shaft_event.get("type") in ("status", "said")):
+            the status events (waiting for another thread, started), `said`, a working line confirmed as
+            narration (INTERIM_NOTE), whole, and `writes_tracked` and `wrote`, what each tool call wrote (its
+            cards): every other client's typed stream is byte for byte what it was before voice and threads
+            (test_voice_api, test_voice_session)."""
+            if spoken or (stream and channel == "web"
+                          and shaft_event.get("type") in ("status", "said", "writes_tracked", "wrote")):
                 self.wfile.write(_chunk(cid, model, {}, shaft_event=shaft_event))
 
         try:
@@ -1376,6 +1378,10 @@ class Handler(BaseHTTPRequestHandler):
                     event(type="tool_start", name=ev["name"])
                 elif t == "tool_end":
                     event(type="tool_end", name=ev["name"], ok=bool(ev["ok"]))
+                    if "wrote" in ev and channel == "web":   # what the call wrote: the web chat's cards (_own_cards)
+                        event(type="wrote", wrote=ev["wrote"])
+                elif t == "writes_tracked" and channel == "web":
+                    event(type="writes_tracked")
                 if stream:
                     self.wfile.flush()
             if not content and step:                     # interrupted before a turn_end: the text so far
