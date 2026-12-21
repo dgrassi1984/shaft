@@ -802,7 +802,7 @@ def _load_state(fd: int, s: str) -> dict:
         return {}
     try:
         value = json.loads(raw)
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         raise Refused(f"{where} is not valid JSON: {e}") from None
     if not isinstance(value, dict):
         raise Refused(f"{where} must be a JSON object (one value per key)")
@@ -810,7 +810,16 @@ def _load_state(fd: int, s: str) -> dict:
 
 
 def _state_text(value: dict) -> str:
-    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    """The state as JSON text: plain UTF-8 to read; escaped when it holds a lone surrogate, which UTF-8 cannot carry."""
+    try:
+        text = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    except RecursionError:
+        raise Invalid("the state is nested too deeply") from None
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        text = json.dumps(value, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+    return text
 
 
 def state(name: str, s: str) -> str:
@@ -841,6 +850,8 @@ def set_state(name: str, s: str, key, value_json=None, *, remove: bool = False) 
             raise Invalid(f"the value is more than {_kb(MAX_STATE)}: a page keeps at most that")
         try:
             value = json.loads(value_json, parse_constant=_no_constant)
+        except RecursionError:
+            raise Invalid("the value is nested too deeply") from None
         except ValueError as e:
             raise Invalid(f"the value is not JSON: {e}") from None
     fd = _state_dir(name, s)

@@ -84,6 +84,17 @@ class StateStoreTest(unittest.TestCase):
         artifacts.set_state("wisp", "wish", "0", "9")          # replacing a key is not one more
         self.assertEqual([p.name for p in self.dir.iterdir() if p.name.startswith(".")], [])   # no temp file left
 
+    def test_deep_nesting_and_lone_surrogates_are_answered_not_crashed_on(self):
+        with self.assertRaises(artifacts.Invalid):
+            artifacts.set_state("wisp", "wish", "deep", "[" * 100_000 + "]" * 100_000)
+        artifacts.set_state("wisp", "wish", "odd", '"\\ud800 ok"')
+        text = artifacts.state("wisp", "wish")
+        text.encode()                                       # UTF-8 all the way to the page
+        self.assertEqual(json.loads(text), {"odd": "\ud800 ok"})
+        (self.dir / "state.json").write_text("[" * 100_000)
+        with self.assertRaises(artifacts.Refused):
+            artifacts.state("wisp", "wish")
+
     def test_a_state_the_instance_broke_is_refused_never_overwritten(self):
         for text in ("[1, 2]", "{nope", '"s"'):
             (self.dir / "state.json").write_text(text)
