@@ -669,14 +669,41 @@ struct ArtifactComments: View {
                 Spacer(minLength: 0)
                 if screen?.archived != true && !readOnly {
                     if let selection {
-                        Button("Comment on selection") { composing = CommentDraft(artifactAnchor: selection) }
+                        HStack(spacing: Design.Space.s4) {
+                            Button("Comment on selection") { composing = CommentDraft(artifactAnchor: selection) }
+                                .compactPrimary()
+                                .disabled(artifacts.open?.slug != slug)
+                                .accessibilityHint("Comments on “\(selection.exact.prefix(80))”")
+                            Button {
+                                var draft = CommentDraft(artifactAnchor: selection)
+                                draft.dictates = true
+                                composing = draft
+                            } label: {
+                                Image(systemName: "mic")
+                            }
                             .compactPrimary()
                             .disabled(artifacts.open?.slug != slug)
+                            .accessibilityLabel("Dictate a comment")
                             .accessibilityHint("Comments on “\(selection.exact.prefix(80))”")
+                            .help("Comment on the selection by dictating")
+                        }
                     } else if deck?.position == nil {      // a deck comments on its slide from its own bar
-                        Button("Comment") { composing = CommentDraft(artifact: ()) }
+                        HStack(spacing: Design.Space.s4) {
+                            Button("Comment") { composing = CommentDraft(artifact: ()) }
+                                .compactPrimary()
+                                .disabled(artifacts.open?.slug != slug)
+                            Button {
+                                var draft = CommentDraft(artifact: ())
+                                draft.dictates = true
+                                composing = draft
+                            } label: {
+                                Image(systemName: "mic")
+                            }
                             .compactPrimary()
                             .disabled(artifacts.open?.slug != slug)
+                            .accessibilityLabel("Dictate a comment")
+                            .help("Comment by dictating")
+                        }
                     }
                 }
             }
@@ -691,6 +718,11 @@ struct ArtifactComments: View {
                             ForEach(threads) { thread in
                                 CommentThreadView(thread: thread, rendered: "", docs: artifacts,
                                                   reply: { composing = CommentDraft(thread: thread.id) },
+                                                  dictateReply: {
+                                                      var draft = CommentDraft(thread: thread.id)
+                                                      draft.dictates = true
+                                                      composing = draft
+                                                  },
                                                   edit: { post in composing = CommentDraft(editing: post) },
                                                   quoteHeading: thread.anchor.flatMap(quoteHeading),
                                                   showAnchor: thread.anchor.flatMap(jumpAction))

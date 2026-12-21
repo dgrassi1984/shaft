@@ -219,3 +219,13 @@ public final class UnreadStore {
         }
     }
 }
+
+extension InstancesStore {
+    /// The chat a reply from Unread goes into: the conversation's own store, so the answer is its draft and the chat
+    /// opened later shows it; nil once the thread has ended (an earlier chat takes no message).
+    public func replyChat(for conversation: UnreadConversation) -> ChatStore? {
+        let ref = resolve(conversation.instance, conversation.chat.ref)
+        guard !ref.isEarlier else { return nil }
+        return chat(conversation.instance, ref)
+    }
+}

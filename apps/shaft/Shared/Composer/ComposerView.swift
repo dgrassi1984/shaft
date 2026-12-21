@@ -691,6 +691,16 @@ struct QuoteCard: View {
         .elevatedBlock()
         // Another quote in this place (the cards changed some other way): dictation does not follow into its answer.
         .onChange(of: quote.quote) { dictation.stopNow() }
+        // 🎙 beside a Reply: this card's answer dictates as soon as the card is drawn.
+        .onChange(of: screen.dictateQuoteRequest, initial: true) { _, request in
+            guard request == index else { return }
+            screen.dictateQuoteRequest = nil
+            guard dictation.phase == .idle else { return }
+            Task {
+                await dictation.start($quote.answer, language: VoicePreferences.language(for: screen.instance),
+                                      client: store?.client, instance: screen.instance)
+            }
+        }
         // Chat → Dictate goes where the keyboard is.
         .onChange(of: screen.dictateRequest) {
             guard focused.wrappedValue == index else { return }

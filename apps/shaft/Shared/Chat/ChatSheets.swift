@@ -17,7 +17,7 @@ struct SelectTextSheet: View {
     var body: some View {
         NavigationStack {
             SelectableTextView(text: selecting.text, selection: $selection, quoteTitle: quoteTitle,
-                               onQuote: screen.archived ? nil : { quote($0) }, onComment: nil)
+                               onQuote: screen.archived ? nil : { quote($0, dictate: $1) }, onComment: nil)
                 #if os(iOS)
                 .navigationTitle("Select text")
                 .navigationBarTitleDisplayMode(.inline)
@@ -30,7 +30,10 @@ struct SelectTextSheet: View {
                         Button("Done") { dismiss() }
                     }
                     if !screen.archived {
-                        ToolbarItem(placement: .primaryAction) { quoteButton }
+                        ToolbarItemGroup(placement: .primaryAction) {
+                            quoteButton
+                            dictateQuoteButton
+                        }
                     }
                 }
                 #endif
@@ -52,6 +55,7 @@ struct SelectTextSheet: View {
                         Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
                         if !screen.archived {
                             quoteButton.compactPrimary().keyboardShortcut(.defaultAction)
+                            dictateQuoteButton
                         }
                     }
                 }
@@ -61,7 +65,13 @@ struct SelectTextSheet: View {
     }
 
     private var quoteButton: some View {
-        Button(quoteTitle) { quote(selected ?? selecting.text) }
+        Button(quoteTitle) { quote(selected ?? selecting.text, dictate: false) }
+            .accessibilityHint(quoteHint)
+    }
+
+    private var dictateQuoteButton: some View {
+        Button { quote(selected ?? selecting.text, dictate: true) } label: { Image(systemName: "mic") }
+            .accessibilityLabel("Reply by dictating")
             .accessibilityHint(quoteHint)
     }
 
@@ -76,13 +86,15 @@ struct SelectTextSheet: View {
         return text.substring(with: selection)
     }
 
-    private func quote(_ text: String) {
+    private func quote(_ text: String, dictate: Bool) {
         guard !screen.archived else { return }
         let passage = Quote.selectionText(text, source: selecting.source)
         guard !passage.isEmpty else { return }
-        screen.quote(passage, doc: selecting.doc, card: selecting.card)
+        screen.quote(passage, doc: selecting.doc, card: selecting.card, dictate: dictate)
         added += 1
         Announce.say(String(localized: "Quoted"))
+        // The card that listens is in the composer under this sheet: it goes, so the words are seen as they come.
+        if dictate { dismiss() }
     }
 }
 

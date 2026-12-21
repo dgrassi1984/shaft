@@ -17,8 +17,10 @@ struct CommentsSidebar: View {
     @Binding var focused: String?
     var reveal: (String) -> Void
     var reply: (String) -> Void
+    var dictateReply: ((String) -> Void)? = nil
     var edit: (CommentPost) -> Void
     var commentWhole: () -> Void
+    var dictateWhole: (() -> Void)? = nil
     @Environment(DocumentsStore.self) private var docs
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showResolved = false
@@ -57,6 +59,12 @@ struct CommentsSidebar: View {
                             Button { commentWhole() } label: { Label("Comment", systemImage: "text.bubble") }
                                 .labelStyle(.iconOnly)
                                 .help("Comment on the whole document")
+                            if let dictateWhole {
+                                Button { dictateWhole() } label: { Label("Dictate a comment", systemImage: "mic") }
+                                    .labelStyle(.iconOnly)
+                                    .accessibilityLabel("Dictate a comment")
+                                    .help("Comment on the whole document by dictating")
+                            }
                         }
                     }
                     if open.isEmpty && resolved.isEmpty && pending.isEmpty {
@@ -97,8 +105,11 @@ struct CommentsSidebar: View {
         #else
         let show: (() -> Void)? = nil
         #endif
+        let dictate: (() -> Void)?
+        if let dictateReply { dictate = { dictateReply(thread.id) } } else { dictate = nil }
         return CommentThreadView(thread: thread, rendered: rendered, docs: docs,
-                                 reply: { reply(thread.id) }, edit: edit, showAnchor: show, documentArchived: archived)
+                                 reply: { reply(thread.id) }, dictateReply: dictate,
+                                 edit: edit, showAnchor: show, documentArchived: archived)
         .overlay {
             RoundedRectangle(cornerRadius: Design.Radius.card)
                 .strokeBorder(focused == thread.id ? Color.accentColor : .clear, lineWidth: 2)
