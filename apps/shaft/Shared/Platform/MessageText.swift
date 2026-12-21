@@ -19,8 +19,22 @@ struct MessageMenuContext {
     var reactionItem: FeedItem? = nil
 }
 
+/// A message's text shown outside its chat (Unread): what ↩ Reply, + Quote and their 🎙 do there, and where a link to a
+/// document goes, since no chat screen is in the environment to take them.
+struct QuoteInPlace {
+    var instance: String
+    /// A card already waits in that chat's draft: a selection is quoted with + Quote rather than ↩ Reply.
+    var hasQuotes: () -> Bool
+    /// The selected text, and whether its answer starts dictating at once.
+    var quote: (_ text: String, _ dictate: Bool) -> Void
+    /// The whole message (the right-click's Reply to message).
+    var reply: (_ source: String, _ dictate: Bool) -> Void
+    var openDocument: (_ path: String) -> Void
+}
+
 extension EnvironmentValues {
     @Entry var messageMenu: MessageMenuContext? = nil
+    @Entry var quoteInPlace: QuoteInPlace? = nil
     /// Where the text is from when it is not a message ("From your plans"): a selection quoted in place says so.
     @Entry var quoteSource = ""
 }

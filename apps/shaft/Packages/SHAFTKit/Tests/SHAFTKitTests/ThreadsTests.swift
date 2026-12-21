@@ -325,6 +325,49 @@ struct ThreadsTests {
         #expect(from.actionError?.message == "already read in a cycle")
     }
 
+    // MARK: Replies from Unread
+
+    /// A reply written in Unread is the conversation's own draft (the chat opened later shows it) and leaves with that
+    /// conversation's cid; a thread that has ended takes none.
+    @Test func aReplyFromUnreadGoesIntoItsOwnConversation() async throws {
+        let folder = try temporaryFolder("unread-reply")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sent = UnreadSends()
+        let instances = fixtureText(try DecodingTests.fixture("instances"))
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/instances": return .json(200, instances)
+            case "/app/v1/threads/wisp": return .json(200, Self.threadsJSON)
+            case "/app/v1/chat/wisp/send":
+                sent.add((try? ParsedMultipart(body: request.body, contentType: request.header("Content-Type") ?? ""))
+                    .map { ["cid": $0.field("cid") ?? "", "quotes": $0.field("quotes") ?? ""] })
+                return .json(200, #"{"said": "sent", "chat": "x"}"#)
+            default: return .json(200, #"{"said": "ok"}"#)
+            }
+        }
+        let store = try makeStore(server, folder: folder)
+        await store.refreshThreads("wisp")
+        func conversation(_ cid: String) -> UnreadConversation {
+            UnreadConversation(instance: "wisp", cid: cid, title: nil, kind: nil, last: nil,
+                               replies: [UnreadReply(key: "a1", ts: nil, text: "Two left.")])
+        }
+        let thread = try #require(store.replyChat(for: conversation(Self.threadB)))
+        #expect(thread === store.chat("wisp", .thread(Self.threadB)))
+        #expect(try #require(store.replyChat(for: conversation("from"))) === store.chat("wisp", .from))
+        #expect(store.replyChat(for: conversation("web-gone000000000009")) == nil)      // ended: read-only
+
+        let index = thread.addQuote("Two left.")
+        thread.draft.quotes[index].answer = "Close them today."
+        guard case .success = await thread.send() else { Issue.record("not sent"); return }
+        let body = try #require(sent.all.first)
+        #expect(body["cid"] == Self.threadB)
+        let quotes = try #require(try JSONSerialization.jsonObject(with: Data((body["quotes"] ?? "").utf8))
+                                  as? [[String: Any]])
+        #expect(quotes.first?["quote"] as? String == "Two left.")
+        #expect(quotes.first?["answer"] as? String == "Close them today.")
+        #expect(thread.draft.isEmpty)
+    }
+
     // MARK: Drafts and the outbox never cross threads
 
     /// Regression: drafts were per instance, so with threads a draft typed in thread A showed in thread B, and B's save
@@ -827,4 +870,12 @@ struct ThreadsTests {
         #expect(model.openMeeting == "m-20261127-0855-8291")
         #expect(model.openChat == nil)
     }
+}
+
+/// What the stub server got at /send, for the test to read.
+private final class UnreadSends: @unchecked Sendable {
+    private let lock = NSLock()
+    private var bodies: [[String: String]] = []
+    func add(_ body: [String: String]?) { lock.withLock { if let body { bodies.append(body) } } }
+    var all: [[String: String]] { lock.withLock { bodies } }
 }

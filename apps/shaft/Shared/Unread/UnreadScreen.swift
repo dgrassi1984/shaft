@@ -7,7 +7,9 @@ import AppKit
 /// Unread (docs/app-api.md §24.2, `GET /app/v1/unread`): every reply not read yet, from every instance's Main and
 /// threads, in one place, the newest conversation first. Each conversation shows its unread replies in full, opens in
 /// its chat, or is marked read here; Mark All as Read marks everything shown. A reply that arrives after the screen drew
-/// stays unread. Opened from the sidebar's Unread row.
+/// stays unread. Each reply can be answered in place: ↩ Reply quotes it (🎙 beside it starts dictating the answer), and
+/// a selection in it is quoted the same way (the Mac's pill, iOS's Quote…); the answer is the chat's own draft, sent
+/// from the card, which then marks the conversation read. Opened from the sidebar's Unread row.
 struct UnreadScreen: View {
     let client: APIClient
     @Environment(AppModel.self) private var model
@@ -100,6 +102,7 @@ struct UnreadScreen: View {
                 }
                 ForEach(store.conversations) { conversation in
                     UnreadConversationCard(conversation: conversation,
+                                           chat: instances.replyChat(for: conversation),
                                            open: { open(conversation) },
                                            openDocument: documentOpener(conversation),
                                            markRead: { markRead([conversation]) })
@@ -198,12 +201,24 @@ enum UnreadLabels {
     }
 }
 
-/// One conversation's unread replies: a header that opens the chat, the replies in full, Mark as Read.
+/// One conversation's unread replies: a header that opens the chat, the replies in full with ↩ Reply and 🎙 under each,
+/// the answer being written, Mark as Read.
 private struct UnreadConversationCard: View {
     let conversation: UnreadConversation
+    /// Where an answer goes; nil once the thread has ended (no Reply then).
+    let chat: ChatStore?
     let open: () -> Void
     let openDocument: @MainActor @Sendable (String) -> Void
     let markRead: () -> Void
+    /// The answer box is open under the replies.
+    @State private var replying = false
+    /// The card whose answer starts dictating as it is drawn (🎙), and the one whose answer takes the keyboard.
+    @State private var dictateAnswer: Int?
+    @State private var focusAnswer: Int?
+    #if os(iOS)
+    /// Quote…: the reply whose text is being selected.
+    @State private var selecting: UnreadReply?
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -235,16 +250,22 @@ private struct UnreadConversationCard: View {
                             .font(Design.Text.metadata)
                             .foregroundStyle(Color.textSecondary)
                     }
-                    if !reply.text.isEmpty {
-                        MarkdownText(source: reply.text)
-                            .environment(\.openURL, ChatLink.action(instance: conversation.instance, open: openDocument))
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
+                    if !reply.text.isEmpty { text(of: reply) }
                     AttachmentsView(attachments: reply.attachments)
+                    if chat != nil { replyActions(reply) }
                 }
                 .padding(Design.Space.s12)
                 if reply.id != conversation.replies.last?.id { Divider().padding(.leading, Design.Space.s12) }
+            }
+            if replying, let chat {
+                Divider()
+                UnreadReplyBox(chat: chat, instance: conversation.instance, dictateAnswer: $dictateAnswer,
+                               focusAnswer: $focusAnswer, open: open,
+                               sent: {
+                                   replying = false
+                                   markRead()
+                               },
+                               close: { replying = false })
             }
         }
         .background(RoundedRectangle(cornerRadius: Design.Radius.card).fill(Color.elevated))
@@ -253,6 +274,87 @@ private struct UnreadConversationCard: View {
             Button("Open", action: open)
             Button("Mark as Read", systemImage: "checkmark.circle", action: markRead)
         }
+        #if os(iOS)
+        .sheet(item: $selecting) { reply in
+            UnreadSelectSheet(text: RenderedText.plain(reply.text), quoteTitle: quoteTitle) { text, dictate in
+                quote(text, dictate: dictate)
+            }
+        }
+        #endif
+    }
+
+    /// The reply's text. On the Mac it selects in place, with ↩ Reply / + Quote and 🎙 beside the selection and Reply
+    /// to message in its right-click menu, as in the chat; on iOS the long-press menu's Quote… selects from it.
+    @ViewBuilder
+    private func text(of reply: UnreadReply) -> some View {
+        #if os(macOS)
+        MessageMarkdown(source: reply.text)
+            .environment(\.messageMenu, MessageMenuContext(source: reply.text, rateable: false))
+            .environment(\.quoteInPlace, chat.map { chat in
+                QuoteInPlace(instance: conversation.instance, hasQuotes: { !chat.draft.quotes.isEmpty },
+                             quote: { quote($0, dictate: $1) }, reply: { quote($0, dictate: $1) },
+                             openDocument: { openDocument($0) })
+            })
+            .frame(maxWidth: .infinity, alignment: .leading)
+        #else
+        MarkdownText(source: reply.text)
+            .environment(\.openURL, ChatLink.action(instance: conversation.instance, open: openDocument))
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        #endif
+    }
+
+    /// ↩ Reply and its 🎙 (always beside it), and on iOS Quote… for a part of it.
+    private func replyActions(_ reply: UnreadReply) -> some View {
+        let source = reply.text.isEmpty ? "(a file)" : reply.text
+        return HStack(spacing: Design.Space.s8) {
+            Spacer(minLength: 0)
+            #if os(iOS)
+            if !reply.text.isEmpty {
+                Button { selecting = reply } label: {
+                    Label("Quote…", systemImage: "text.quote")
+                        .font(Design.Text.pill)
+                        .foregroundStyle(Color.brand)
+                        .frame(minHeight: Design.Space.s24 + Design.Space.s4)
+                        .quietHitArea()
+                }
+                .help("Select a part of this reply to quote")
+            }
+            #endif
+            Button { quote(source, dictate: false) } label: {
+                Label("Reply", systemImage: "arrowshape.turn.up.left")
+                    .font(Design.Text.pill)
+                    .foregroundStyle(Color.brand)
+                    .frame(minHeight: Design.Space.s24 + Design.Space.s4)
+                    .quietHitArea()
+            }
+            .help("Reply to this here")
+            Button { quote(source, dictate: true) } label: {
+                Image(systemName: "mic")
+                    .font(Design.Text.pill)
+                    .foregroundStyle(Color.brand)
+                    .frame(minHeight: Design.Space.s24 + Design.Space.s4)
+                    .quietHitArea()
+            }
+            .help("Reply by dictating")
+            .accessibilityLabel("Reply by dictating")
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var quoteTitle: String {
+        chat?.draft.quotes.isEmpty != false ? String(localized: "\u{21A9}\u{FE0E} Reply") : String(localized: "+ Quote")
+    }
+
+    /// A card with `text` in the chat's draft and the answer box open: its answer dictates (🎙) or takes the keyboard.
+    private func quote(_ text: String, dictate: Bool) {
+        guard let chat else { return }
+        let passage = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !passage.isEmpty else { return }
+        let index = chat.addQuote(passage)
+        if dictate { dictateAnswer = index }
+        focusAnswer = index
+        replying = true
     }
 
     private var header: some View {
@@ -322,3 +424,200 @@ struct UnreadRow: View {
         .help("Every reply you have not read yet")
     }
 }
+
+/// The answer written from Unread: the chat's own draft (its ↩ Reply cards with their answers and 🎙, and its text when
+/// it has any), sent from here. What is left unsent stays the chat's draft.
+private struct UnreadReplyBox: View {
+    let chat: ChatStore
+    let instance: String
+    @Binding var dictateAnswer: Int?
+    @Binding var focusAnswer: Int?
+    let open: () -> Void
+    let sent: () -> Void
+    let close: () -> Void
+    @State private var sending = false
+    @State private var error: String?
+    @FocusState private var focused: Int?
+    /// The main field's place in `focused`.
+    private static let mainField = -1
+
+    private var mainText: Binding<String> {
+        let chat = chat
+        return Binding(get: { chat.draft.text }, set: { chat.draft.text = $0 })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Design.Space.s8) {
+            ForEach(chat.draft.quotes.indices, id: \.self) { index in
+                UnreadQuoteRow(chat: chat, index: index, instance: instance, focused: $focused,
+                               dictates: dictateAnswer == index)
+                    .onAppear {
+                        // Read once by its 🎙 as it is made: cleared after, so a card drawn again does not start anew.
+                        if dictateAnswer == index { DispatchQueue.main.async { dictateAnswer = nil } }
+                    }
+            }
+            if chat.draft.quotes.isEmpty || !chat.draft.text.isEmpty {
+                HStack(alignment: .bottom, spacing: Design.Space.s4) {
+                    TextField("Message", text: mainText, axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .lineLimit(1...8)
+                        .focused($focused, equals: Self.mainField)
+                        .padding(Design.Space.s8)
+                    DictateButton(FieldDictation.of(chat), text: mainText, instance: instance)
+                        .id(ObjectIdentifier(FieldDictation.of(chat)))
+                        .disabled(sending)
+                }
+                .background(Color.canvas, in: RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous))
+            }
+            if !chat.draft.attachments.isEmpty {
+                Text(chat.draft.attachments.count == 1 ? "1 file from the chat's draft goes with it."
+                                                       : "\(chat.draft.attachments.count) files from the chat's draft go with it.")
+                    .font(.footnote)
+                    .foregroundStyle(Color.textSecondary)
+            }
+            if let error {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.footnote)
+                    .foregroundStyle(Color.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: Design.Space.s12) {
+                Button("Open Chat", action: open)
+                    .buttonStyle(.plain)
+                    .font(.footnote)
+                    .foregroundStyle(Color.brand)
+                    .help("Open the chat, with this answer in its composer")
+                Spacer(minLength: 0)
+                Button("Close", action: close)
+                    .help("Keep the answer as the chat's draft")
+                Button("Send", action: send)
+                    .compactPrimary()
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(sending || chat.draft.isEmpty)
+            }
+        }
+        .padding(Design.Space.s12)
+        .onChange(of: focusAnswer, initial: true) { _, index in
+            guard let index else { return }
+            focused = index
+            focusAnswer = nil
+        }
+    }
+
+    /// As the composer sends: dictation stops first (its refinement waited for briefly), its last words kept; the
+    /// conversation is marked read once it has gone.
+    private func send() {
+        guard !sending else { return }
+        sending = true
+        error = nil
+        Task {
+            defer { sending = false }
+            if FieldDictation.hasPendingAudio(in: chat) {
+                _ = await FieldDictation.finishForSend(in: chat, timeout: .seconds(4))
+            } else {
+                await FieldDictation.stop(in: chat)
+            }
+            guard !chat.draft.isEmpty else { return }
+            switch await chat.send() {
+            case .success: sent()
+            case .failure(let failure): error = failure.message
+            }
+        }
+    }
+}
+
+/// One ↩ Reply card in the answer box: the quoted text, ×, and its answer with its 🎙.
+private struct UnreadQuoteRow: View {
+    let chat: ChatStore
+    let index: Int
+    let instance: String
+    var focused: FocusState<Int?>.Binding
+    /// Its answer starts dictating as it is drawn.
+    let dictates: Bool
+
+    private var quote: Quote? { chat.draft.quotes.indices.contains(index) ? chat.draft.quotes[index] : nil }
+
+    private var answer: Binding<String> {
+        let chat = chat, index = index
+        return Binding(get: { chat.draft.quotes.indices.contains(index) ? chat.draft.quotes[index].answer : "" },
+                       set: { if chat.draft.quotes.indices.contains(index) { chat.draft.quotes[index].answer = $0 } })
+    }
+
+    var body: some View {
+        let dictation = FieldDictation.of(chat, answer: index)
+        VStack(alignment: .leading, spacing: Design.Space.s4) {
+            HStack(alignment: .top, spacing: Design.Space.s4) {
+                Text(quote?.quote ?? "")
+                    .font(.callout)
+                    .foregroundStyle(Color.textSecondary)
+                    .lineLimit(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, Design.Space.s8)
+                    .overlay(alignment: .leading) { AccentBar() }
+                Button {
+                    // The cards after it move up a place: no dictation follows into another card's answer.
+                    FieldDictation.stopAnswers(in: chat)
+                    chat.removeQuote(at: index)
+                } label: {
+                    Image(systemName: "xmark").font(.footnote).foregroundStyle(Color.textSecondary).touchTarget()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Remove this quote")
+            }
+            HStack(alignment: .bottom, spacing: Design.Space.s4) {
+                TextField("Your answer to this", text: answer, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .lineLimit(1...8)
+                    .focused(focused, equals: index)
+                    .padding(Design.Space.s8)
+                DictateButton(dictation, text: answer, instance: instance, startsAtOnce: dictates)
+                    .id(ObjectIdentifier(dictation))
+            }
+            .background(Color.canvas, in: RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous))
+        }
+    }
+}
+
+#if os(iOS)
+/// Quote… in Unread: the reply's text to select from; its menu's ↩ Reply (or + Quote) and Dictate Reply quote the
+/// selection, as the buttons below do (the whole reply when nothing is selected).
+private struct UnreadSelectSheet: View {
+    let text: String
+    let quoteTitle: String
+    let quote: (String, Bool) -> Void
+    @State private var selection = NSRange(location: 0, length: 0)
+    @Environment(\.dismiss) private var dismiss
+
+    private var selected: String {
+        let all = text as NSString
+        guard selection.length > 0, NSMaxRange(selection) <= all.length else { return text }
+        return all.substring(with: selection)
+    }
+
+    var body: some View {
+        NavigationStack {
+            SelectableTextView(text: text, selection: $selection, quoteTitle: quoteTitle,
+                               onQuote: { picked, dictate in
+                                   quote(picked, dictate)
+                                   dismiss()
+                               }, onComment: nil)
+                .navigationTitle("Quote")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        Button(quoteTitle) {
+                            quote(selected, false)
+                            dismiss()
+                        }
+                        Button {
+                            quote(selected, true)
+                            dismiss()
+                        } label: { Image(systemName: "mic") }
+                        .accessibilityLabel("Reply by dictating")
+                    }
+                }
+        }
+    }
+}
+#endif

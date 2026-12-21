@@ -1110,6 +1110,15 @@ set by `SHAFT_APP_API_FIXTURES`.
   Old device marks merge by newest timestamp and then highest count. Unmarked conversations count from the
   earliest paired device's pairing time. Main's unread state and the count of unread threads are separate;
   the badge counts instances with either. Push suppression uses watchers, not seen marks.
+- **Answering from Unread (apps).** Under each reply in the Unread page, **↩ Reply** quotes it and opens an answer box
+  in its card, and the **🎙** beside it does the same with the answer already dictating. A selection quotes part of a
+  reply: on the Mac with **↩ Reply** / **+ Quote** and its 🎙 beside the selection, on iPhone and iPad with **Quote…**.
+  The answer is the conversation's own draft, so **Open Chat** shows it in the composer and **Close** keeps it there;
+  **Send** (Cmd-Enter) sends it to that conversation and marks it read. A thread that has ended has no Reply.
+- **🎙 beside every Reply and Comment (apps).** Wherever a Reply or a Comment button shows over a message, a card, a
+  selection, a comment thread or an artifact, a microphone stands beside it: it does the same and starts dictating
+  into the new answer or comment at once (the selection and long-press menus offer **Dictate Reply** and
+  **Dictate Comment**). A document's ↩ Reply, which goes to a chat that may not be on screen, has none.
 - **Settings and restarts.** `GET` and `POST /app/v1/settings/<name>` read or save one setting with `expect`;
   `/pause` and `/resume` share the web action. `GET /app/v1/services` shows API and scheduler status and the server's version.
   Instance settings have **General**, **Model**, **Usage**, **Voice**, **Access**, and **Server** panes, plus **Watches**

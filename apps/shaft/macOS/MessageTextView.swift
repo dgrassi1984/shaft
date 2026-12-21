@@ -51,6 +51,7 @@ struct MessageTextView: NSViewRepresentable {
     private var style = ReadingStyle()
     @Environment(\.messageMenu) private var menu
     @Environment(\.quoteSource) private var quoteSource
+    @Environment(\.quoteInPlace) private var quoteInPlace
     @Environment(\.documentZoom) private var zoom
     @Environment(ChatScreenModel.self) private var screen: ChatScreenModel?
     @Environment(DocumentsStore.self) private var docs: DocumentsStore?
@@ -69,6 +70,7 @@ struct MessageTextView: NSViewRepresentable {
         context.coordinator.openWindow = openWindow
         context.coordinator.menu = menu
         context.coordinator.quoteSource = quoteSource
+        context.coordinator.inPlace = quoteInPlace
         context.coordinator.document = document
         if let find = document?.find {
             view.finder = find
@@ -97,6 +99,8 @@ struct MessageTextView: NSViewRepresentable {
         var openWindow: OpenWindowAction
         var menu: MessageMenuContext?
         var quoteSource = ""
+        /// Outside a chat (Unread): what Reply and Quote do there.
+        var inPlace: QuoteInPlace?
         var document: MessageDocument?
         weak var view: MessageNSView?
         var revealed: DocumentReveal?
@@ -109,12 +113,16 @@ struct MessageTextView: NSViewRepresentable {
 
         var quoteTitle: String {
             if let document { return document.actions.quoteTitle }
+            if screen == nil, let inPlace {
+                return inPlace.hasQuotes() ? String(localized: "+ Quote") : String(localized: "\u{21A9}\u{FE0E} Reply")
+            }
             return screen?.chat.draft.quotes.isEmpty != false ? String(localized: "\u{21A9}\u{FE0E} Reply")
                                                                : String(localized: "+ Quote")
         }
 
         var canQuote: Bool {
             if let document { return !document.actions.archived }
+            if screen == nil, inPlace != nil { return true }
             return screen?.archived == false
         }
 
@@ -169,8 +177,10 @@ struct MessageTextView: NSViewRepresentable {
                     } else {
                         document.actions.openDocument(path)
                     }
+                } else if let screen {
+                    screen.openClickedTarget(path, using: openWindow, flags: flags)
                 } else {
-                    screen?.openClickedTarget(path, using: openWindow, flags: flags)
+                    inPlace?.openDocument(path)
                 }
                 return true
             }
@@ -181,13 +191,16 @@ struct MessageTextView: NSViewRepresentable {
             view?.updateReplyButton()
         }
 
-        /// ↩ Reply / + Quote on the selection: a card in the composer, its answer focused.
-        func quoteSelection() {
+        /// ↩ Reply / + Quote on the selection: a card in the composer, its answer focused; `dictate`, its 🎙: the answer
+        /// starts dictating at once.
+        func quoteSelection(dictate: Bool = false) {
             guard let view, let selected = view.selectedText else { return }
             if let document {
                 document.actions.reply(selected)
+            } else if let screen {
+                screen.quote(Quote.selectionText(selected, source: quoteSource), dictate: dictate)
             } else {
-                screen?.quote(Quote.selectionText(selected, source: quoteSource))
+                inPlace?.quote(Quote.selectionText(selected, source: quoteSource), dictate)
             }
             view.collapseSelection()
         }
@@ -215,6 +228,11 @@ struct MessageTextView: NSViewRepresentable {
                 top.append(MenuAction.item(quoteTitle, symbol: "arrowshape.turn.up.left") { [weak self] in
                     self?.quoteSelection()
                 })
+                if document == nil {
+                    top.append(MenuAction.item(String(localized: "Dictate Reply"), symbol: "mic") { [weak self] in
+                        self?.quoteSelection(dictate: true)
+                    })
+                }
             }
             for (index, item) in top.enumerated() { menu.insertItem(item, at: index) }
             if !top.isEmpty { menu.insertItem(.separator(), at: top.count) }
@@ -237,6 +255,16 @@ struct MessageTextView: NSViewRepresentable {
                 if screen?.archived == false {
                     bottom.append(MenuAction.item(String(localized: "Reply to message"), symbol: "arrowshape.turn.up.left") {
                         [weak self] in self?.screen?.reply(with: source, file: context.file)
+                    })
+                    bottom.append(MenuAction.item(String(localized: "Reply by Dictating"), symbol: "mic") {
+                        [weak self] in self?.screen?.reply(with: source, file: context.file, dictate: true)
+                    })
+                } else if screen == nil, let inPlace {
+                    bottom.append(MenuAction.item(String(localized: "Reply to message"), symbol: "arrowshape.turn.up.left") {
+                        inPlace.reply(source, false)
+                    })
+                    bottom.append(MenuAction.item(String(localized: "Reply by Dictating"), symbol: "mic") {
+                        inPlace.reply(source, true)
                     })
                 }
             }
@@ -522,6 +550,10 @@ final class MessageNSView: NSView {
         coordinator?.commentOnSelection(dictate: true)
     }
 
+    @objc private func dictateReplyClicked(_ sender: Any?) {
+        coordinator?.quoteSelection(dictate: true)
+    }
+
     /// Show Reply (or Quote) beside a chat selection, or Comment and dictation beside a document selection.
     func updateReplyButton() {
         guard let coordinator, coordinator.canQuote, let range = selectedRange, selectedText != nil, holdsKeyboard
@@ -551,22 +583,27 @@ final class MessageNSView: NSView {
         let size = replyButton.frame.size
         let gap: CGFloat = 4
         let micWidth = dictateButton.intrinsicContentSize.width
-        let width = comments ? size.width + gap + micWidth : size.width
+        // The 🎙 stands beside every Reply, Quote and Comment (2026-12-21); a document's ↩ Reply goes to another chat
+        // and has none.
+        let mic = comments || coordinator.document == nil
+        let width = mic ? size.width + gap + micWidth : size.width
         let x = min(max(0, rect.maxX - width / 2), max(0, bounds.width - width))
         let below = rect.maxY + gap
         let y = comments && below + size.height > bounds.height ? max(0, rect.minY - gap - size.height) : below
         replyButton.frame = NSRect(x: x, y: y, width: size.width, height: size.height)
         if replyButton.superview !== self { addSubview(replyButton) }
-        if comments {
-            dictateButton.target = self
-            dictateButton.action = #selector(dictateClicked(_:))
-            dictateButton.setAccessibilityLabel(String(localized: "Dictate a comment"))
-            dictateButton.toolTip = String(localized: "Comment on the selection by dictating")
-            dictateButton.frame = NSRect(x: x + size.width + gap, y: y, width: micWidth, height: size.height)
-            if dictateButton.superview !== self { addSubview(dictateButton) }
-        } else {
+        guard mic else {
             dictateButton.removeFromSuperview()
+            return
         }
+        dictateButton.target = self
+        dictateButton.action = comments ? #selector(dictateClicked(_:)) : #selector(dictateReplyClicked(_:))
+        dictateButton.setAccessibilityLabel(comments ? String(localized: "Dictate a comment")
+                                                     : String(localized: "Reply by dictating"))
+        dictateButton.toolTip = comments ? String(localized: "Comment on the selection by dictating")
+                                         : String(localized: "Quote the selection and dictate your answer")
+        dictateButton.frame = NSRect(x: x + size.width + gap, y: y, width: micWidth, height: size.height)
+        if dictateButton.superview !== self { addSubview(dictateButton) }
     }
 
     private func hideReplyButtons() {

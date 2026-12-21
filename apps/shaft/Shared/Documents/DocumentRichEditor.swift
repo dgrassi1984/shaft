@@ -666,6 +666,8 @@ struct DocumentSurface: View {
         if bridge.selection != nil, !archived {
             Button { commentOnSelection(dictate: false) } label: { Label("Comment", systemImage: "text.bubble") }
                 .help("Comment on the selection")
+            Button { commentOnSelection(dictate: true) } label: { Label("Dictate Comment", systemImage: "mic") }
+                .help("Comment on the selection by dictating")
         }
         switch mode {
         case .view:
