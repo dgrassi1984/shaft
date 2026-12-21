@@ -290,11 +290,12 @@ private struct UnreadConversationCard: View {
         #if os(macOS)
         MessageMarkdown(source: reply.text)
             .environment(\.messageMenu, MessageMenuContext(source: reply.text, rateable: false))
-            .environment(\.quoteInPlace, chat.map { chat in
-                QuoteInPlace(instance: conversation.instance, hasQuotes: { !chat.draft.quotes.isEmpty },
-                             quote: { quote($0, dictate: $1) }, reply: { quote($0, dictate: $1) },
-                             openDocument: { openDocument($0) })
-            })
+            // Always set, so links open even in a thread that has ended (`canReply` false there).
+            .environment(\.quoteInPlace,
+                         QuoteInPlace(instance: conversation.instance, canReply: chat != nil,
+                                      hasQuotes: { chat?.draft.quotes.isEmpty == false },
+                                      quote: { quote($0, dictate: $1) }, reply: { quote($0, dictate: $1) },
+                                      openDocument: { openDocument($0) }))
             .frame(maxWidth: .infinity, alignment: .leading)
         #else
         MarkdownText(source: reply.text)
@@ -450,7 +451,7 @@ private struct UnreadReplyBox: View {
         VStack(alignment: .leading, spacing: Design.Space.s8) {
             ForEach(chat.draft.quotes.indices, id: \.self) { index in
                 UnreadQuoteRow(chat: chat, index: index, instance: instance, focused: $focused,
-                               dictates: dictateAnswer == index)
+                               dictates: dictateAnswer == index, sending: sending)
                     .onAppear {
                         // Read once by its 🎙 as it is made: cleared after, so a card drawn again does not start anew.
                         if dictateAnswer == index { DispatchQueue.main.async { dictateAnswer = nil } }
@@ -490,10 +491,12 @@ private struct UnreadReplyBox: View {
                 Spacer(minLength: 0)
                 Button("Close", action: close)
                     .help("Keep the answer as the chat's draft")
-                Button("Send", action: send)
-                    .compactPrimary()
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(sending || chat.draft.isEmpty)
+                // ⌘↩ only in the box that has the keyboard: with two boxes open, the other's draft never goes.
+                if focused != nil {
+                    sendButton.keyboardShortcut(.return, modifiers: .command)
+                } else {
+                    sendButton
+                }
             }
         }
         .padding(Design.Space.s12)
@@ -502,6 +505,12 @@ private struct UnreadReplyBox: View {
             focused = index
             focusAnswer = nil
         }
+    }
+
+    private var sendButton: some View {
+        Button("Send", action: send)
+            .compactPrimary()
+            .disabled(sending || chat.draft.isEmpty)
     }
 
     /// As the composer sends: dictation stops first (its refinement waited for briefly), its last words kept; the
@@ -534,6 +543,9 @@ private struct UnreadQuoteRow: View {
     var focused: FocusState<Int?>.Binding
     /// Its answer starts dictating as it is drawn.
     let dictates: Bool
+    /// Send is under way (waiting for dictation's last words): no new dictation and no card taken out, which would
+    /// shift the answers under it.
+    let sending: Bool
 
     private var quote: Quote? { chat.draft.quotes.indices.contains(index) ? chat.draft.quotes[index] : nil }
 
@@ -562,6 +574,7 @@ private struct UnreadQuoteRow: View {
                     Image(systemName: "xmark").font(.footnote).foregroundStyle(Color.textSecondary).touchTarget()
                 }
                 .buttonStyle(.plain)
+                .disabled(sending)
                 .accessibilityLabel("Remove this quote")
             }
             HStack(alignment: .bottom, spacing: Design.Space.s4) {
@@ -572,6 +585,7 @@ private struct UnreadQuoteRow: View {
                     .padding(Design.Space.s8)
                 DictateButton(dictation, text: answer, instance: instance, startsAtOnce: dictates)
                     .id(ObjectIdentifier(dictation))
+                    .disabled(sending)
             }
             .background(Color.canvas, in: RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous))
         }

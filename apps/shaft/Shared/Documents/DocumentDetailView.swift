@@ -556,8 +556,11 @@ struct DocumentDetailView: View {
                 // As the web's copy button: the document's Markdown as it is on disk
                 Button { Clipboard.copy(doc.text) } label: { Label("Copy Markdown", systemImage: "doc.on.doc") }
                 if !actions.archived {
-                    Button { composing = CommentDraft(anchor: nil) } label: {
+                    Button { composeWhole(dictate: false) } label: {
                         Label("Comment on the whole document", systemImage: "text.bubble")
+                    }
+                    Button { composeWhole(dictate: true) } label: {
+                        Label("Dictate a comment on the whole document", systemImage: "mic")
                     }
                 }
             }

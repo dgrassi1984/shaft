@@ -23,6 +23,8 @@ struct MessageMenuContext {
 /// document goes, since no chat screen is in the environment to take them.
 struct QuoteInPlace {
     var instance: String
+    /// The conversation takes an answer: false once its thread has ended, where only its links work.
+    var canReply = true
     /// A card already waits in that chat's draft: a selection is quoted with + Quote rather than ↩ Reply.
     var hasQuotes: () -> Bool
     /// The selected text, and whether its answer starts dictating at once.

@@ -122,7 +122,7 @@ struct MessageTextView: NSViewRepresentable {
 
         var canQuote: Bool {
             if let document { return !document.actions.archived }
-            if screen == nil, inPlace != nil { return true }
+            if screen == nil, let inPlace { return inPlace.canReply }
             return screen?.archived == false
         }
 
@@ -167,7 +167,8 @@ struct MessageTextView: NSViewRepresentable {
                 document.opens(threads)
                 return true
             }
-            if let path = ChatLink.document(url, instance: document != nil ? document?.instance : screen?.instance,
+            if let path = ChatLink.document(url, instance: document != nil ? document?.instance
+                                                          : screen?.instance ?? inPlace?.instance,
                                             from: document?.path) {
                 if let document {
                     let click = LinkClick.of(flags)
@@ -259,7 +260,7 @@ struct MessageTextView: NSViewRepresentable {
                     bottom.append(MenuAction.item(String(localized: "Reply by Dictating"), symbol: "mic") {
                         [weak self] in self?.screen?.reply(with: source, file: context.file, dictate: true)
                     })
-                } else if screen == nil, let inPlace {
+                } else if screen == nil, let inPlace, inPlace.canReply {
                     bottom.append(MenuAction.item(String(localized: "Reply to message"), symbol: "arrowshape.turn.up.left") {
                         inPlace.reply(source, false)
                     })

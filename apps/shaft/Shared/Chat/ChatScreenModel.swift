@@ -250,7 +250,8 @@ final class ChatScreenModel {
         let index = chat.addQuote(source.trimmingCharacters(in: .whitespacesAndNewlines), doc: doc, card: card)
         chat.draft.quotes[index].inReplyTo = file
         focusQuoteRequest = index
-        if dictate { dictateQuoteRequest = index }
+        // Not under Talk (the Mac's panel takes the composer's place): the card would start listening when it closes.
+        if dictate && !showVoice { dictateQuoteRequest = index }
     }
 
     /// ↩ Reply or + Quote on a selection: a card. On a computer the new card's answer takes the keyboard; a phone or
@@ -266,7 +267,7 @@ final class ChatScreenModel {
         #else
         if dictate { focusQuoteRequest = index }
         #endif
-        if dictate { dictateQuoteRequest = index }
+        if dictate && !showVoice { dictateQuoteRequest = index }
     }
 
     func select(_ text: String, doc: String = "") {
