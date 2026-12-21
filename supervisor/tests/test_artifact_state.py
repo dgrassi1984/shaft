@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from supervisor import artifacts
+from supervisor import artifacts, web
 from supervisor.tests.node_helpers import NODE, NODE_TIMEOUT_S, requires_node
 
 
@@ -254,6 +254,196 @@ class StateRouteTest(test_app_api.AppTest):
         (self.dir / "state.json").write_text("[]")
         self.error(self.api("/app/v1/artifacts/wisp/state?slug=wish"), 409, "refused")
         self.assertEqual(self.api("/app/v1/artifacts/wisp/state?slug=wish", bearer=False).status in (401, 403), True)
+
+
+class WebStateRouteTest(test_app_api.AppTest):
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(artifacts._cache.clear)
+        d = self.inst / "wisp" / "notes" / "artifacts" / "wish"
+        d.mkdir(parents=True)
+        (d / "index.html").write_text("<!doctype html><title>Wishlist</title>")
+        self.dir = d
+        self.cookie = self.paired()
+
+    def state_post(self, instance: str, data, *, cookie=..., csrf=..., origin: str | None = "same-origin",
+                   headers: dict | None = None):
+        if cookie is ...:
+            cookie = self.cookie
+        if csrf is ...:
+            csrf = self.csrf(cookie) if cookie else None
+        hdrs = {"content-type": "application/json"}
+        if origin is not None:
+            hdrs["sec-fetch-site"] = origin
+        if csrf is not None:
+            hdrs["x-csrf-token"] = csrf
+        if headers:
+            hdrs.update(headers)
+        body = data if isinstance(data, bytes) else json.dumps(data).encode()
+        return self.req(f"/artifacts/{instance}/state", "POST", cookie=cookie, body=body, headers=hdrs)
+
+    def test_web_state_route_round_trip(self):
+        r = self.state_post("wisp", {"slug": "wish", "op": "get"})
+        self.assertEqual(r.status, 200, r.body)
+        self.assertEqual(json.loads(r.body), {"slug": "wish", "json": "{}"})
+        r = self.state_post("wisp", {"slug": "wish", "op": "set", "key": "ticked", "json": '["a"]'})
+        self.assertEqual(r.status, 200, r.body)
+        self.assertEqual(json.loads(r.body), {"slug": "wish", "json": '{"ticked":["a"]}'})
+        self.assertEqual(json.loads((self.dir / "state.json").read_text()), {"ticked": ["a"]})
+        r = self.state_post("wisp", {"slug": "wish", "op": "get"})
+        self.assertEqual(r.status, 200, r.body)
+        self.assertEqual(json.loads(r.body), {"slug": "wish", "json": '{"ticked":["a"]}'})
+        r = self.state_post("wisp", {"slug": "wish", "op": "remove", "key": "ticked"})
+        self.assertEqual(r.status, 200, r.body)
+        self.assertEqual(json.loads(r.body), {"slug": "wish", "json": "{}"})
+
+    def test_web_state_route_refuses_without_csrf_origin_or_paired_cookie(self):
+        self.assertEqual(self.state_post("wisp", {"slug": "wish", "op": "get"}, csrf=None).status, 403)
+        self.assertEqual(self.state_post("wisp", {"slug": "wish", "op": "get"}, csrf="wrong").status, 403)
+        self.assertEqual(self.state_post("wisp", {"slug": "wish", "op": "get"}, origin=None).status, 403)
+        self.assertEqual(self.state_post("wisp", {"slug": "wish", "op": "get"}, origin="cross-site").status, 403)
+        self.assertEqual(self.state_post("wisp", {"slug": "wish", "op": "get"}, cookie=None).status, 403)
+        # Never accepts an app bearer in place of a paired browser cookie.
+        r = self.state_post("wisp", {"slug": "wish", "op": "get"}, cookie=None, csrf="any",
+                            headers={"authorization": f"Bearer {self.device}.{self.secret}"})
+        self.assertEqual(r.status, 403)
+
+    def test_web_state_route_refuses_unknown_instance_deck_missing_and_bad_requests(self):
+        r = self.state_post("ghost", {"slug": "wish", "op": "get"})
+        self.assertEqual(r.status, 404)
+        self.assertIn("ghost", json.loads(r.body)["error"])
+
+        r = self.state_post("wisp", {"slug": "nope", "op": "get"})
+        self.assertEqual(r.status, 404)
+        self.assertIsInstance(json.loads(r.body)["error"], str)
+
+        for bad in ({"slug": "../wish", "op": "get"}, {"op": "get"}, {"slug": "wish", "op": "drop", "key": "k"},
+                    {"slug": "wish", "op": "set", "key": "k", "json": "{bad"}, b"not-json"):
+            r = self.state_post("wisp", bad)
+            self.assertEqual(r.status, 400, (bad, r.body))
+            self.assertIsInstance(json.loads(r.body)["error"], str)
+
+        deck = self.inst / "wisp" / "notes" / "artifacts" / "show"
+        (deck / "slides").mkdir(parents=True)
+        (deck / "deck.json").write_text(json.dumps({"v": 1, "title": "Show", "size": "16:9", "order": ["one"]}))
+        (deck / "slides" / "one.html").write_text('<section id="one"><h2>One</h2></section>')
+        r = self.state_post("wisp", {"slug": "show", "op": "get"})
+        self.assertEqual(r.status, 409)
+        self.assertIn("deck", json.loads(r.body)["error"].lower())
+
+        (self.dir / "state.json").write_text("[]")
+        r = self.state_post("wisp", {"slug": "wish", "op": "get"})
+        self.assertEqual(r.status, 409)
+        self.assertIsInstance(json.loads(r.body)["error"], str)
+
+    def test_popout_hosts_artifact_frame_with_state_dataset_and_web_js(self):
+        r = self.req("/i/wisp/artifacts?a=wish", cookie=self.cookie)
+        self.assertEqual(r.status, 200, r.body)
+        body = r.body.decode()
+        self.assertIn('<meta name="csrf"', body)
+        self.assertIn("/static/web.js", body)
+        self.assertIn('class="artifact"', body)
+        self.assertIn('data-art-instance="wisp"', body)
+        self.assertIn('data-art-slug="wish"', body)
+        self.assertNotIn('data-art-kind="deck"', body)
+
+    @requires_node
+    def test_web_js_state_handler_answers_only_its_own_artifact_frame_and_uses_frame_dataset(self):
+        js = Path(web.__file__).parent / "web_static" / "web.js"
+        script = r"""
+const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
+const msgHandlers = [];
+const pageReplies = [], deckReplies = [], otherReplies = [];
+const pageWin = { postMessage(msg, target) { pageReplies.push([msg, target]); } };
+const deckWin = { postMessage(msg, target) { deckReplies.push([msg, target]); } };
+const otherWin = { postMessage(msg, target) { otherReplies.push([msg, target]); } };
+const pageFrame = { contentWindow: pageWin, dataset: { artInstance: "wisp", artSlug: "wish" },
+                    src: "/i/wisp/artifact?a=wish&v=1", getAttribute(n) { return n === "src" ? this.src : null; } };
+const deckFrame = { contentWindow: deckWin, dataset: { artInstance: "wisp", artSlug: "show", artKind: "deck" },
+                    getAttribute: () => "/i/wisp/artifact?a=show" };
+const document = {
+  readyState: "loading",
+  addEventListener() {},
+  querySelector: sel => sel === 'meta[name="csrf"]' ? { content: "csrf-tok" } : null,
+  querySelectorAll: sel => sel === "iframe.artifact" ? [pageFrame, deckFrame] : [],
+  getElementById: () => null,
+};
+const location = { href: "https://shaft.test/i/wisp/artifacts?a=wish", assign() {} };
+const window = { addEventListener(type, fn) { if (type === "message") msgHandlers.push(fn); } };
+const fetched = [];
+let nextResponse = null;
+async function fetch(url, opts) {
+  fetched.push([url, opts]);
+  return nextResponse;
+}
+vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"),
+                   { document, window, location, fetch, URL, setInterval() {}, setTimeout, clearTimeout });
+
+async function dispatch(source, data) {
+  for (const fn of msgHandlers) await fn({ source, data });
+}
+
+const plain = v => JSON.parse(JSON.stringify(v));
+
+(async () => {
+  // Forged slug/instance in the message are ignored; the frame's dataset wins, and json text passes untouched.
+  nextResponse = { ok: true, status: 200, headers: { get: () => null },
+                   json: async () => ({ slug: "wish", json: '{"k":[1, 2]}' }) };
+  await dispatch(pageWin, { shaft: "state", id: 1, op: "set", key: "k", json: "[1, 2]",
+                            slug: "other", instance: "evil" });
+  assert.equal(fetched.length, 1);
+  assert.equal(fetched[0][0], "/artifacts/wisp/state");
+  assert.equal(fetched[0][1].method, "POST");
+  assert.equal(fetched[0][1].credentials, "same-origin");
+  assert.equal(fetched[0][1].headers["X-CSRF-Token"], "csrf-tok");
+  assert.deepEqual(JSON.parse(fetched[0][1].body), { slug: "wish", op: "set", key: "k", json: "[1, 2]" });
+  assert.deepEqual(plain(pageReplies.shift()), [{ shaft: "state-reply", id: 1, json: '{"k":[1, 2]}' }, "*"]);
+
+  // get and remove
+  nextResponse = { ok: true, status: 200, headers: { get: () => null },
+                   json: async () => ({ slug: "wish", json: "{}" }) };
+  await dispatch(pageWin, { shaft: "state", id: 2, op: "get", slug: "evil" });
+  assert.deepEqual(JSON.parse(fetched[1][1].body), { slug: "wish", op: "get" });
+  assert.deepEqual(plain(pageReplies.shift()), [{ shaft: "state-reply", id: 2, json: "{}" }, "*"]);
+
+  // Server refusal forwards error message.
+  nextResponse = { ok: false, status: 409, headers: { get: () => null },
+                   json: async () => ({ error: "state.json is not valid JSON" }) };
+  await dispatch(pageWin, { shaft: "state", id: 3, op: "remove", key: "k" });
+  assert.deepEqual(JSON.parse(fetched[2][1].body), { slug: "wish", op: "remove", key: "k" });
+  assert.deepEqual(plain(pageReplies.shift()), [{ shaft: "state-reply", id: 3, error: "state.json is not valid JSON" }, "*"]);
+
+  // The frame loaded another page while the request was out: that page did not ask, so it gets no answer.
+  nextResponse = { ok: true, status: 200, headers: { get: () => null },
+                   json: async () => { pageFrame.src = "/i/wisp/artifact?a=other&v=1"; return { slug: "wish", json: "{}" }; } };
+  await dispatch(pageWin, { shaft: "state", id: 1, op: "get" });
+  assert.deepEqual(pageReplies, []);
+  pageFrame.src = "/i/wisp/artifact?a=wish&v=1";
+
+  // Messages from unknown sources, deck frames, or with invalid shapes are ignored without fetching.
+  const countBefore = fetched.length;
+  await dispatch(otherWin, { shaft: "state", id: 4, op: "get" });
+  await dispatch(deckWin, { shaft: "state", id: 5, op: "get" });
+  await dispatch(null, { shaft: "state", id: 6, op: "get" });
+  for (const bad of [
+    { shaft: "state", id: NaN, op: "get" },
+    { shaft: "state", id: Infinity, op: "get" },
+    { shaft: "state", id: "7", op: "get" },
+    { shaft: "state", id: 8, op: "drop", key: "k" },
+    { shaft: "state", id: 9, op: "set", key: 1, json: "1" },
+    { shaft: "state", id: 10, op: "set", key: "k", json: 1 },
+    { shaft: "state", id: 11, op: "remove" },
+  ]) {
+    await dispatch(pageWin, bad);
+  }
+  assert.equal(fetched.length, countBefore);
+  assert.deepEqual(pageReplies, []);
+  assert.deepEqual(deckReplies, []);
+  assert.deepEqual(otherReplies, []);
+})().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+        r = subprocess.run([NODE, "-e", script, str(js)], capture_output=True, text=True, timeout=NODE_TIMEOUT_S)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
 
 if __name__ == "__main__":

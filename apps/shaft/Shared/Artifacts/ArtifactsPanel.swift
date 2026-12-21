@@ -891,6 +891,14 @@ struct ArtifactPageView: View {
                     .padding()
             } else if let page, let rules {
                 ArtifactWebView(page: page, rules: rules, openLink: { link = $0 }, onSelection: selectionHandler,
+                                stateStore: { [artifacts, slug = page.slug] request in
+                                    if request.op == "get" {
+                                        return try await artifacts.artifactState(slug: slug).json
+                                    }
+                                    guard let key = request.key else { throw APIError.badLink("Missing state key.") }
+                                    return try await artifacts.setArtifactState(slug: slug, op: request.op, key: key,
+                                                                                json: request.op == "set" ? request.json : nil).json
+                                },
                                 onComment: floatsComment ? { commentOnSelected(dictate: false) } : nil,
                                 onDictateComment: floatsComment ? { commentOnSelected(dictate: true) } : nil,
                                 zoom: zoom,
@@ -905,7 +913,7 @@ struct ArtifactPageView: View {
                                 fetchDeckImage: { try await artifacts.deckImage(slug: slug, path: $0) },
                                 onDownload: { deckSaver.save($0, name: $1) },
                                 find: presenting ? nil : find)
-                    .id("\(page.slug)\n\(page.kind)")
+                    .id("\(artifacts.instance)\n\(page.slug)\n\(page.kind)")
                     .pageFind(presenting ? nil : find)
                     // Another artifact, or a new version of this one, is another page: its find starts closed.
                     .onChange(of: page.slug) { find.close() }

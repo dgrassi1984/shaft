@@ -213,6 +213,7 @@ private final class DemoState: @unchecked Sendable {
     private var restartFinishesAt: Date?
     /// Comments on the demo artifact, kept on this device only (nothing is sent anywhere in the demo).
     private var artifactThreads: [[String: Any]] = []
+    private var artifactStates: [String: [String: String]] = [:]
     /// The demo artifact pinned to the sidebar (§10.9): only on this device, gone with the demo.
     private var artifactPinned: Bool {
         get { pinned.contains(Self.artifactPinID) }
@@ -1479,6 +1480,7 @@ private final class DemoState: @unchecked Sendable {
                 revision += 1
                 artifactPinned = false
                 artifactThreads.removeAll()
+                artifactStates.removeAll()
                 return .json(["said": "kept on this device: the demo sends nothing", "pins": pinsJSON(),
                               "sidebar_pins": sidebarPinsJSON()])
             case ("POST", "artifacts") where parts.count == 3 && action == "rename":
@@ -1514,6 +1516,41 @@ private final class DemoState: @unchecked Sendable {
                 guard version == current else { return .json(["seen": false]) }
                 seenPages[Self.artifactPinID] = current
                 return .json(["seen": true])
+            case (let verb, "artifacts") where ["GET", "POST"].contains(verb) && parts.count == 3 && action == "state":
+                let requestedSlug = method == "GET" ? value("slug") : json["slug"] as? String
+                guard let slug = requestedSlug, name == "tundra", !artifactDeleted,
+                      slug == Self.artifact["slug"] as? String else {
+                    return .error(404, code: "not_found", message: "Artifact not found.")
+                }
+                var saved = artifactStates[slug] ?? [:]
+                if method == "POST" {
+                    guard let key = json["key"] as? String, !key.isEmpty, key.unicodeScalars.count <= 128,
+                          key.unicodeScalars.allSatisfy({ $0.value >= 32 }) else {
+                        return .error(400, code: "bad_request", message: "Invalid state key.")
+                    }
+                    switch json["op"] as? String {
+                    case "set":
+                        guard let text = json["json"] as? String, text.utf8.count <= 256 * 1024,
+                              (try? JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed])) != nil else {
+                            return .error(400, code: "bad_request", message: "The value must be JSON text.")
+                        }
+                        saved[key] = text
+                    case "remove":
+                        saved[key] = nil
+                    default:
+                        return .error(400, code: "bad_request", message: "Invalid state operation.")
+                    }
+                }
+                let fields = saved.sorted { $0.key < $1.key }.map { key, text in
+                    let encodedKey = String(decoding: try! JSONEncoder().encode(key), as: UTF8.self)
+                    return "\(encodedKey):\(text)"
+                }
+                let text = "{" + fields.joined(separator: ",") + "}"
+                guard saved.count <= 256, text.utf8.count <= 256 * 1024 else {
+                    return .error(400, code: "bad_request", message: "State is too large.")
+                }
+                artifactStates[slug] = saved
+                return .json(["slug": slug, "json": text])
             case ("GET", "artifacts") where parts.count == 3 && action == "page":
                 guard name == "tundra", !artifactDeleted, value("slug") == Self.artifact["slug"] as? String else {
                     return .error(404, code: "not_found", message: "Artifact not found.")

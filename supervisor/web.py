@@ -839,6 +839,21 @@ def _post(req: Request, dev: str) -> Response:
         except order.Refused as e:
             return _html(400, web_pages.h("<p>{t}</p>", t=str(e)))
         return _html(200, web_pages.h("<p>{t}</p>", t="Pinned to the sidebar." if on else "Unpinned."))
+    if m := re.fullmatch(r"/artifacts/([A-Za-z0-9_-]+)/state", req.path):
+        from . import app_api
+        name = m[1]
+        if name not in _names():
+            return app_api._json(404, {"error": f"No instance named {name}."})
+        try:
+            data = app_api._body(req)
+            if data.get("op") == "get":
+                result = app_api.artifact_state(name, "GET", data, {})
+            else:
+                result = app_api.artifact_state(name, "POST", {}, data)
+        except app_api.Refusal as e:
+            err = json.loads(e.response.body)["error"]["message"]
+            return app_api._json(e.response.status, {"error": err})
+        return app_api._json(200, result)
     if m := re.fullmatch(r"/artifacts/([A-Za-z0-9_-]+)/delete", req.path):
         from . import artifacts
         name = m[1]

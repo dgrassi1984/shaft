@@ -762,7 +762,8 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   `await SHAFT.state.set(key, value)`, `await SHAFT.state.get(key)` (`get()` for everything), `await
   SHAFT.state.remove(key)`. The web UI's frame parent and the apps' handler add which artifact asks and keep it on the
   server in `notes/artifacts/<slug>/state.json`, the same on every device and readable by the instance; it is not part
-  of the page, so it changes neither its version nor its time (app API §10.8.1). Each named file is put in once; inlined, a script runs where its tag stands (`defer` and `async` mean
+  of the page, so it changes neither its version nor its time (app API §10.8.1). On the web, the frame parent posts to
+  `POST /artifacts/<name>/state` with the page's CSRF token. Each named file is put in once; inlined, a script runs where its tag stands (`defer` and `async` mean
   nothing there, and are listed as problems). Limits: `index.html` 4 MB, `data.json` 1 MB, each `.js` or `.css`
   8 MB, the page 32 MB, 16 files; the 100 most recently changed folders are read, and any pinned one past them.
   The tab and drawer share a picker ordered by latest change. The tab opens the newest artifact by default and

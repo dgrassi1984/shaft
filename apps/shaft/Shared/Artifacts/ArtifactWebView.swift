@@ -11,6 +11,12 @@ import AppKit
 import UIKit
 #endif
 
+struct ArtifactStateRequest: Sendable {
+    let op: String
+    let key: String?
+    let json: String?
+}
+
 @MainActor
 struct ArtifactWebView {
     var page: ArtifactPage
@@ -19,6 +25,7 @@ struct ArtifactWebView {
     let openLink: (URL) -> Void
     /// The supervisor's selection script reports the selected text, its context and where it ends for an HTML page.
     var onSelection: ((PageSelection?) -> Void)? = nil
+    var stateStore: ((ArtifactStateRequest) async throws -> String)? = nil
     /// 💬 Comment in the selection's own menu (iOS: CommentMenuWebView); the Mac floats it beside the selection instead.
     var onComment: (() -> Void)? = nil
     var onDictateComment: (() -> Void)? = nil
@@ -76,6 +83,7 @@ struct ArtifactWebView {
 
     static let selectionHandler = "shaftSelection"
     static let deckHandler = "shaftDeck"
+    static let stateHandler = "shaftState"
 
     private func makeWebView(_ coordinator: Coordinator, captureKeys: Bool = true) -> WKWebView {
         let configuration = WKWebViewConfiguration()
@@ -90,6 +98,10 @@ struct ArtifactWebView {
             configuration.userContentController.add(WeakHandler(coordinator), name: Self.deckHandler)
         } else if onSelection != nil {
             configuration.userContentController.add(WeakHandler(coordinator), name: Self.selectionHandler)
+        }
+        if page.kind == "page", stateStore != nil {
+            configuration.userContentController.addScriptMessageHandler(WeakReplyHandler(coordinator),
+                                                                        contentWorld: .page, name: Self.stateHandler)
         }
         let view: WKWebView
         #if os(iOS)
@@ -112,11 +124,12 @@ struct ArtifactWebView {
     }
 
     @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKScriptMessageHandlerWithReply, WKDownloadDelegate {
         private var loadedPageKey: String?
         private var awaitingInitialLoad = false
         private let openLink: (URL) -> Void
         var onSelection: ((PageSelection?) -> Void)?
+        private var stateStore: ((ArtifactStateRequest) async throws -> String)?
         private var deckEnabled = false
         private var ready = false
         private var messages: [Outgoing] = []
@@ -188,10 +201,38 @@ struct ArtifactWebView {
                                        end: end))
         }
 
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                                   replyHandler: @escaping @MainActor (Any?, String?) -> Void) {
+            guard message.frameInfo.isMainFrame, message.name == ArtifactWebView.stateHandler,
+                  let store = stateStore else {
+                replyHandler(nil, "State is available only in the artifact page.")
+                return
+            }
+            guard let body = message.body as? [String: Any], body["shaft"] as? String == "state",
+                  let op = body["op"] as? String, ["get", "set", "remove"].contains(op),
+                  op == "get" || body["key"] is String,
+                  op != "set" || body["json"] is String else {
+                replyHandler(nil, "Invalid state request.")
+                return
+            }
+            let request = ArtifactStateRequest(op: op, key: body["key"] as? String, json: body["json"] as? String)
+            // Capture the current page's store before starting asynchronous work.
+            Task { @MainActor in
+                do {
+                    replyHandler(["json": try await store(request)], nil)
+                } catch APIError.server(_, let error) {
+                    replyHandler(nil, error.message)
+                } catch {
+                    replyHandler(nil, APIError.from(error)?.message ?? "State request cancelled.")
+                }
+            }
+        }
+
         fileprivate func update(_ host: ArtifactWebView, in view: WKWebView) {
             self.host = host
             let page = host.page
             onSelection = host.onSelection
+            stateStore = page.kind == "page" ? host.stateStore : nil
             #if os(iOS)
             if let menu = view as? CommentMenuWebView {
                 menu.comment = page.kind == "deck" ? nil : host.onComment
@@ -862,6 +903,9 @@ struct ArtifactWebView {
             downloads = [:]
             view.configuration.userContentController.removeScriptMessageHandler(forName: ArtifactWebView.selectionHandler)
             view.configuration.userContentController.removeScriptMessageHandler(forName: ArtifactWebView.deckHandler)
+            view.configuration.userContentController.removeScriptMessageHandler(forName: ArtifactWebView.stateHandler,
+                                                                                contentWorld: .page)
+            stateStore = nil
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
@@ -1014,6 +1058,21 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         target?.userContentController(controller, didReceive: message)
+    }
+}
+
+private final class WeakReplyHandler: NSObject, WKScriptMessageHandlerWithReply {
+    weak var target: WKScriptMessageHandlerWithReply?
+
+    init(_ target: WKScriptMessageHandlerWithReply) { self.target = target }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping @MainActor (Any?, String?) -> Void) {
+        guard let target else {
+            replyHandler(nil, "Artifact page closed.")
+            return
+        }
+        target.userContentController(controller, didReceive: message, replyHandler: replyHandler)
     }
 }
 

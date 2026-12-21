@@ -9,6 +9,37 @@ struct ArtifactsStoreTests {
     nonisolated private static let page = #"{"slug":"board","title":"Board","version":"v1","problems":[],"html":"<p>x</p>"}"#
     nonisolated private static let empty = #"{"dir":"notes/artifacts","can_delete":true,"artifacts":[]}"#
 
+    @Test func artifactStateClientKeepsJSONText() async throws {
+        let server = StubServer { request in
+            if request.json?["op"] as? String == "remove" {
+                return .json(200, #"{"slug":"board","json":"{}"}"#)
+            }
+            return .json(200, #"{"slug":"board","json":"{ \"k\": [1, null] }"}"#)
+        }
+        let value = try await server.client.artifactState("wisp", slug: "board")
+        let json = "[1, null]"
+        let updated = try await server.client.setArtifactState("wisp", slug: "board", op: "set", key: "k", json: json)
+        let removed = try await server.client.setArtifactState("wisp", slug: "board", op: "remove", key: "k", json: nil)
+        for response in [value, updated] {
+            #expect(response.slug == "board")
+            #expect(response.json == #"{ "k": [1, null] }"#)
+        }
+
+        #expect(removed.slug == "board")
+        #expect(removed.json == "{}")
+
+        let requests = server.requests
+        try #require(requests.count == 3)
+        #expect(requests.allSatisfy { $0.path == "/app/v1/artifacts/wisp/state" })
+        #expect(requests[0].method == "GET")
+        #expect(requests[0].query("slug") == "board")
+        #expect(requests[0].body.isEmpty)
+        #expect(requests[1].method == "POST")
+        #expect(requests[1].json as? [String: String] == ["slug": "board", "op": "set", "key": "k", "json": json])
+        #expect(requests[2].method == "POST")
+        #expect(requests[2].json as? [String: String] == ["slug": "board", "op": "remove", "key": "k"])
+    }
+
     @Test func deletionCapabilityIsOptIn() throws {
         let decoder = SHAFTJSON.decoder()
         #expect(try !decoder.decode(ArtifactsList.self, from: Data(Self.list.utf8)).canDelete)

@@ -619,6 +619,15 @@ public final class APIClient: Sendable {
         try await get("/app/v1/artifacts/\(instance)/page", query: [URLQueryItem(name: "slug", value: slug)])
     }
 
+    public func artifactState(_ instance: String, slug: String) async throws -> ArtifactState {
+        try await get("/app/v1/artifacts/\(instance)/state", query: [URLQueryItem(name: "slug", value: slug)])
+    }
+
+    public func setArtifactState(_ instance: String, slug: String, op: String, key: String, json: String?) async throws -> ArtifactState {
+        struct Body: Encodable { let slug: String; let op: String; let key: String; let json: String? }
+        return try await post("/app/v1/artifacts/\(instance)/state", json: Body(slug: slug, op: op, key: key, json: json))
+    }
+
     public func deck(_ instance: String, slug: String) async throws -> DeckState {
         try await get("/app/v1/artifacts/\(instance)/deck", query: [URLQueryItem(name: "slug", value: slug)])
     }
