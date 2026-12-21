@@ -651,8 +651,9 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   Going to a thread that has a tab shows that tab, and its dot marks a reply not read. In split view two
   chats stand side by side, and the menus, the sidebar and the ⌘ keys follow the one clicked last. An instance's Main
   stays in the first tab, and a thread has no window of its own. A thread ended in its tab closes the tab.
-  The sidebar's sections (Unread, Waiting for You, Contacts, Calendar, Reminders, Meetings, Approvals) can have tabs the
-  same way. The title of the tab under the pointer shows below it, and **Change Icon…** in a tab's menu picks another
+  The sidebar's sections (Unread, Waiting for You, Contacts, Calendar, Artifacts, Reminders, Meetings, Approvals) can have
+  tabs the same way. **Artifacts** lists every instance's pages, decks and documents, newest first, with All, Artifacts
+  and Documents, an instance filter and search; a row opens its page in a tab, and its menu pins or unpins it. The title of the tab under the pointer shows below it, and **Change Icon…** in a tab's menu picks another
   icon and color for it, to tell pinned tabs apart.
   ⌘T finds a chat, a document, an artifact or a meeting by name; ⌘W closes the tab, a middle
   click the tab under it, ⇧⌘T reopens the last one closed,

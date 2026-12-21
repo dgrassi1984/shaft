@@ -231,6 +231,10 @@ struct ArtifactsScreen: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(rowAccessibilityLabel(item, changed: changed, pinned: pinned))
+                    // The context menu and the swipe hold Pin too; VoiceOver reaches it here, as on the sidebar's pins.
+                    .accessibilityAction(named: pinned ? "Unpin from Sidebar" : "Pin to Sidebar") {
+                        if canPin || pinned { Task { await instances.setPin(item.pin, pinned: !pinned) } }
+                    }
                     .listRowBackground(Color.clear)
                     .listRowSeparatorTint(Color.hairline)
                     .contextMenu {
@@ -310,6 +314,8 @@ struct ArtifactsScreen: View {
                          : String(localized: "\(item.openComments) open comments"))
         }
         if pinned { parts.append(String(localized: "pinned to the sidebar")) }
+        // The label replaces the row's own text: the time it is sorted by is said too.
+        parts.append(item.mtime.formatted(.relative(presentation: .named)))
         return parts.joined(separator: ", ")
     }
 }
