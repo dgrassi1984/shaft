@@ -747,6 +747,9 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   show the reason. `secrets/`, `config.env`, `.git/`, `mail/` and `.browser/` are hidden and refused at every
   depth. Links, absolute paths and `..` are refused. Both routes require the tailnet login and paired browser.
   Folder zip downloads are not available),
+  **Commitments** (`/i/<name>/commitments`: scheduled plugin jobs with their frequency,
+  last and next run, state, failures with back-off and last error, recent runs, open and overdue promises to the
+  operator or to itself, and job or ledger notices),
   **Access** (channel, tools, limits, usage, jobs, Google account grants and sign-in, personal grants, shared folders,
   Shortcuts, battery, key names),
   **Judge**, **Changes**, **Benchmarks**, **Cycles**,
@@ -1200,6 +1203,7 @@ families from `supervisor/web.py`; `/app/v1` is specified separately.
 | GET | `/overview`, `/i/<n>[/<tab>]`, `/costs`, `/messages`, `/messages/<file>` | Operator pages and instance tabs |
 | GET | `/i/<n>/files`, `/i/<n>/file`, `/i/<n>/transcript` | File browser, file download, and transcript detail |
 | GET | `/i/<n>/artifacts[?a=<slug>]`, `/i/<n>/artifact?a=<slug>`, `/fragment/artifacts/<n>?a=<slug>&part=list\|frame` | Artifacts tab, one artifact's sandboxed page (its own CSP; only as a frame of this site, `Sec-Fetch-Dest: iframe`), and the tab's two polled parts |
+| GET | `/i/<n>/commitments` | Per-instance Commitments page: scheduled jobs, open promises, and notices (`supervisor.web_commitments`) |
 | GET | `/i/<n>/artifact?print=1` | Sandboxed print shell, served only as a frame of this site (`Sec-Fetch-Dest: iframe`). It receives the current snapshot from the web UI. |
 | GET | `/i/<n>/deck?slug=<slug>`, `/i/<n>/deck/image?slug=<slug>&path=images/<file>` | Deck state and an individual image as JSON for the paired web UI |
 | GET | `/calendar/proposals` | Pending approval queue |

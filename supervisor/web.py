@@ -2038,6 +2038,9 @@ def _instance_page(name: str, tab: str, qs: dict, names: list[str], csrf: str,
         parts = {"list": problem or v.artifacts_list(name, listing, chosen),
                  "frame": problem or v.artifact_frame(name, shown, chosen)}
         return _html(200, v.artifacts_page(name, parts, chosen, names, csrf))
+    if tab == "commitments":
+        from . import web_commitments
+        return _html(200, web_commitments.page(name, web_commitments.load(name), names, csrf))
     if tab == "artifact":
         return _artifact(name, qs, req_dest)
     if tab == "":
