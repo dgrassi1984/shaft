@@ -1121,6 +1121,8 @@ set by `SHAFT_APP_API_FIXTURES`.
   selection, a comment thread or an artifact, a microphone stands beside it: it does the same and starts dictating
   into the new answer or comment at once (the selection and long-press menus offer **Dictate Reply** and
   **Dictate Comment**). A document's ↩ Reply, which goes to a chat that may not be on screen, has none.
+- **Commitments.** `GET /app/v1/commitments/<name>` lists the instance's scheduled jobs with their current state
+  and recent runs, and its open and overdue commitments, including those to itself. See [the contract](app-api.md#161a-get-appv1commitmentsn).
 - **Settings and restarts.** `GET` and `POST /app/v1/settings/<name>` read or save one setting with `expect`;
   `/pause` and `/resume` share the web action. `GET /app/v1/services` shows API and scheduler status and the server's version.
   Instance settings have **General**, **Model**, **Usage**, **Voice**, **Access**, and **Server** panes, plus **Watches**

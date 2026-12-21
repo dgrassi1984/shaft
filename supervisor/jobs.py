@@ -39,6 +39,7 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import resource
@@ -857,7 +858,7 @@ def _known(row: dict) -> str:
 def _rows(name: str, limit: int | None, before: datetime | None = None) -> list[dict]:
     """The job run log, oldest first. Limit the tail if requested, or read all outcomes known before a replay."""
     path = _dir() / f"{name}.jsonl"
-    lines = jsonl_lines(path.read_text()) if path.is_file() else []
+    lines = jsonl_lines(path.read_text(errors="replace")) if path.is_file() else []
     if before is None:
         return _parsed(lines if limit is None else lines[-limit:])
     cut = before.isoformat(timespec="seconds")
@@ -916,6 +917,92 @@ def _running(e: dict) -> bool:
         return bool(e.get("running")) and isinstance(e.get("pid"), int) and (os.kill(e["pid"], 0) or True)
     except OSError:
         return False
+
+
+def _listing_run(row: dict) -> dict | None:
+    if row.get("refused"):
+        outcome = "refused"
+    elif row.get("skipped"):
+        outcome = "skipped"
+    elif row.get("resuming"):
+        outcome = "stopped"
+    elif row.get("timed_out") or row.get("exit") is not None:
+        outcome = "failed" if row.get("timed_out") or row["exit"] != 0 else "ok"
+    else:
+        return None
+    try:
+        seconds = float(row.get("seconds"))
+        if not math.isfinite(seconds):
+            seconds = None
+    except (TypeError, ValueError, OverflowError):
+        seconds = None
+    published = row.get("published")
+    error = row.get("error") or row.get("refused") or row.get("skipped")
+    return {"at": row["ts"], "outcome": outcome, "seconds": seconds,
+            "delivered": bool(row.get("delivered")), "woke": bool(row.get("wake")),
+            "published": [p for p in published if isinstance(p, str)] if isinstance(published, list) else [],
+            "error": error[:200] if isinstance(error, str) else None}
+
+
+def listing(name: str, now: datetime | None = None, runs: int = 10) -> dict:
+    """Structured live job state and per-plugin run history for the native apps."""
+    root = instance_root(name)
+    declared_jobs, problems = declared(name, root)
+    off = jobs_off(name)
+    history = {}
+    for row in _rows(name, None):
+        if (run := _listing_run(row)) is not None:
+            history.setdefault(row["plugin"], []).append(run)
+    result = []
+    for job in declared_jobs:
+        plugin = job["plugin"]
+        try:
+            e = entry(name, plugin)
+        except (AttributeError, TypeError, ValueError):
+            e = {}
+        fails = e.get("fails") if e.get("hash") == job["hash"] else 0
+        if type(fails) is not int or fails < 0:
+            fails = 0
+        # A day of back-off is reached well before 20 failures, even at a one-minute base.
+        delay = interval(job, {**e, "fails": min(fails, 20)})
+        last_start = e.get("last_start")
+        last_start = last_start if isinstance(last_start, str) and last_start else None
+        next_run = None
+        if last_start:
+            try:
+                next_run = (datetime.fromisoformat(last_start) + delay).isoformat(timespec="seconds")
+            except (ValueError, OverflowError):
+                pass
+        running_since = None
+        if isinstance(e.get("running"), str) and type(e.get("pid")) is int and e["pid"] > 0:
+            try:
+                if _running(e):
+                    running_since = e["running"]
+            except OverflowError:
+                pass
+        state = ("off" if off else "running" if running_since else "failing" if fails else
+                 "not run yet" if not last_start else "ok")
+        try:
+            manifest = json.loads(_manifest_text(name, plugin))
+            description = manifest.get("description") if isinstance(manifest, dict) else None
+        except (OSError, ValueError):
+            description = None
+        description = " ".join(description.split()) if isinstance(description, str) else ""
+        if len(description) > 300:
+            description = description[:299] + "…"
+        plugin_runs = history.get(plugin, [])
+        recent = [r for r in plugin_runs if r["outcome"] in ("ok", "failed")][-50:]
+        last_ok, last_error = e.get("last_ok"), e.get("last_error")
+        result.append({"plugin": plugin, "description": description,
+                       "every_minutes": job["every_minutes"], "now_every_minutes": int(delay.total_seconds() // 60),
+                       "can_wake": job["can_wake"], "long": job["long"], "publishes": sorted(job["publishes"]),
+                       "last_run": last_start, "last_ok": last_ok if isinstance(last_ok, str) else None,
+                       "next_run": next_run, "running_since": running_since, "fails": fails,
+                       "last_error": last_error[:500] if isinstance(last_error, str) else None, "state": state,
+                       "recent": {"runs": len(recent), "failed": sum(r["outcome"] == "failed" for r in recent)},
+                       "runs": list(reversed(plugin_runs))[:max(0, runs)]})
+    changing = [p for p in sorted(uncommitted(root) or set()) if '"schedule"' in _manifest_text(name, p)]
+    return {"jobs_off": off, "jobs": result, "not_run": problems, "changing": changing}
 
 
 def describe(name: str, limit: int = 20, as_of: datetime | None = None, root: Path | None = None) -> str:

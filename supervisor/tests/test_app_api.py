@@ -22,7 +22,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-from supervisor import apns, app_api, autonomy, calendar_proposals, commitments, core, dashboard, doc_comments, doc_history, docs, feedback, messages, metrics, panel, projects, web
+from supervisor import apns, app_api, autonomy, calendar_proposals, commitments, core, dashboard, doc_comments, doc_history, docs, feedback, jobs, messages, metrics, panel, projects, web
 from supervisor import listen_setup, mailbox, redact, web_chat, web_seen, webpush, reply_links, outcomes
 from supervisor.tests.test_web import HOST, ME, WebTest, live_snap, snap
 
@@ -614,6 +614,101 @@ class CyclesTest(AppTest):
                 self.assertEqual(plan["now"]["since"], since if since == "12:34" else app_api.stamp(since))
                 self.assertEqual([c["due"] for c in plan["commitments"]],
                                  [app_api.stamp("2099-11-04T12:00:00"), "2099-11-05"])
+
+
+class CommitmentsTest(AppTest):
+    def setUp(self):
+        super().setUp()
+        self.cycles_scenario()
+        for p in (mock.patch.object(jobs, "SUP_DIR", self.sup),
+                  mock.patch.object(jobs, "uncommitted", return_value=set())):
+            p.start()
+            self.addCleanup(p.stop)
+        root = self.inst / "wisp"
+        plugin = root / "plugins/watch"
+        plugin.mkdir(parents=True)
+        (plugin / "plugin.json").write_text(json.dumps({"description": "Check updates",
+                                                       "schedule": {"every_minutes": 10, "can_wake": True}}))
+        (plugin / "main.py").write_text("def run(): return ''\n")
+        at = "2026-11-03T14:00:00"
+        jobs._update("wisp", "watch", hash=jobs.declared("wisp")[0][0]["hash"], last_start=at, last_ok=at,
+                     running=at, pid=os.getpid())
+        jobs._log_row("wisp", {"plugin": "watch", "ts": at, "exit": 0, "seconds": 1.5, "wake": True})
+        rows = [
+            {"id": "c1103-1400-1", "promise": "Review", "due": "2099-11-05", "made_to": "self"},
+            {"id": "c1103-1400-2", "promise": "Report", "due": "2099-11-04T12:00:00", "made_to": "operator"},
+            {"id": "c1103-1400-3", "promise": "Done", "due": "2099-11-06", "made_to": "operator"},
+        ]
+        (root / "memory/commitments.jsonl").write_text("".join(json.dumps({
+            "event": "made", "at": at, "source": "cycle", "criterion": "Checked", **row}) + "\n" for row in rows)
+            + json.dumps({"event": "settled", "id": rows[-1]["id"], "at": at, "status": "kept",
+                          "evidence": "Sent"}) + "\n")
+
+    def test_commitments_shape_and_stamps(self):
+        path = "/app/v1/commitments/wisp"
+        response = self.api(path)
+        self.assertEqual(response.status, 200, response.body)
+        data = json.loads(response.body)
+        at = app_api.stamp("2026-11-03T14:00:00")
+        next_at = app_api.stamp("2026-11-03T14:10:00")
+        due = app_api.stamp("2099-11-04T12:00:00")
+        self.assertEqual(data, {
+            "jobs_off": False, "jobs_error": "", "not_run": [], "changing": [],
+            "jobs": [{"plugin": "watch", "description": "Check updates", "every_minutes": 10,
+                      "now_every_minutes": 10, "can_wake": True, "long": False, "publishes": [],
+                      "last_run": at, "last_ok": at, "next_run": next_at, "running_since": at,
+                      "fails": 0, "last_error": None, "state": "running", "recent": {"runs": 1, "failed": 0},
+                      "runs": [{"at": at, "outcome": "ok", "seconds": 1.5, "delivered": False, "woke": True,
+                                "published": [], "error": None}]}],
+            "commitments_error": "",
+            "commitments": [
+                {"id": "c1103-1400-2", "promise": "Report", "due": due, "status": "open",
+                 "made_to": "operator", "criterion": "Checked", "self": False},
+                {"id": "c1103-1400-1", "promise": "Review", "due": "2099-11-05", "status": "open",
+                 "made_to": "self", "criterion": "Checked", "self": True},
+            ]})
+        for value in (data["jobs"][0]["last_run"], data["jobs"][0]["last_ok"], data["jobs"][0]["next_run"],
+                      data["jobs"][0]["running_since"], data["jobs"][0]["runs"][0]["at"],
+                      data["commitments"][0]["due"]):
+            self.assertIsNotNone(datetime.fromisoformat(value).utcoffset())
+        again = self.api(path, headers={"if-none-match": response.headers["ETag"]})
+        self.assertEqual((again.status, again.body), (304, b""))
+        self.error(self.api("/app/v1/commitments/ghost"), 404, "not_found")
+        self.error(self.api(path, bearer=False), 401, "unpaired")
+
+    def test_commitments_independent_errors(self):
+        path = "/app/v1/commitments/wisp"
+        with mock.patch.object(commitments, "ledger", side_effect=ValueError("broken ledger")):
+            got = self.get(path)
+        self.assertEqual((got["commitments"], got["commitments_error"]), ([], "ValueError: broken ledger"))
+        self.assertEqual((got["jobs_error"], got["jobs"][0]["plugin"]), ("", "watch"))
+        for error in (OSError("broken jobs"), SystemExit("missing worktree")):
+            with mock.patch.object(jobs, "listing", side_effect=error):
+                got = self.get(path)
+            self.assertEqual({k: got[k] for k in ("jobs", "jobs_off", "not_run", "changing", "jobs_error")},
+                             {"jobs": [], "jobs_off": False, "not_run": [], "changing": [],
+                              "jobs_error": f"{type(error).__name__}: {error}"})
+            self.assertEqual((got["commitments_error"], len(got["commitments"])), ("", 2))
+
+    def test_fixture_commitments_seed(self):
+        from apps.shaft.DevServer import fixture_server
+        base = self.sup / "fixture-commitments"
+        (base / "sup").mkdir(parents=True)
+        root = base / "instances" / "tundra"
+        (root / "notes").mkdir(parents=True)
+        now = datetime.now().replace(microsecond=0)
+        fixture_server._seed_cycles(base, now)
+        fixture_server._seed_jobs(base, now)
+        with mock.patch.object(jobs, "instance_root", return_value=root), \
+                mock.patch.object(jobs, "SUP_DIR", base / "sup"):
+            daily, watch = jobs.listing("tundra")["jobs"]
+        self.assertEqual((daily["plugin"], daily["state"], daily["fails"], daily["publishes"]),
+                         ("daily", "failing", 2, ["notes/x.md"]))
+        self.assertEqual(daily["recent"], {"runs": 3, "failed": 2})
+        self.assertEqual((watch["plugin"], watch["state"], watch["every_minutes"], watch["can_wake"]),
+                         ("watch", "ok", 10, True))
+        rows = [json.loads(line) for line in (root / "memory/commitments.jsonl").read_text().splitlines()]
+        self.assertIn("self", [r["made_to"] for r in rows])
 
 
 # -- who may use it (§1.2) -----------------------------------------------------------------------------------------------
