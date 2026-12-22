@@ -535,6 +535,22 @@ def _commitments(req: Request, n: str) -> Response:
     return _etagged(req, out)
 
 
+def _work_group(req: Request, n: str) -> Response:
+    from . import work_groups
+    data = _body(req)
+    key = _str(data, "work")
+    gid = data.get("group_id")
+    if "group_id" not in data or (gid is not None and not isinstance(gid, str)):
+        raise Refusal(400, "bad_request", "group_id must be a string or null.")
+    try:
+        linked = work_groups.link(n, key, gid, "operator")
+    except work_groups.Missing as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except (work_groups.Refused, OSError, thread_groups.Refused) as e:
+        raise Refusal(409, "refused", str(e)) from None
+    return _json(200, {"work": key, **work_groups.fields(linked)})
+
+
 def _cycles(req: Request, n: str) -> Response:
     from . import cycles, feedback
     filt, before = req.query.get("filter", ""), req.query.get("before")
@@ -2505,7 +2521,7 @@ RID = r"(?P<rid>r-[0-9]{8}-[0-9a-f]{8})"
 
 def _reminders(req: Request) -> Response:
     """List dated and undated reminders, with counts and the instances that may set them."""
-    from . import core, reminders
+    from . import core, reminders, thread_groups, work_groups
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(req.target).query)
     instance = query.get("instance", [None])[0]
     if instance is not None and not NAME_RE.fullmatch(instance):
@@ -2514,10 +2530,12 @@ def _reminders(req: Request) -> Response:
         rows = reminders.listing(instance, query.get("status", ["all"])[0], limit=sys.maxsize)
     except reminders.Refused as e:
         raise Refusal(400, "bad_request", str(e)) from None
+    work_groups.reminder_fields(rows)
     # Released apps require dates in every row of "reminders".
     return _etagged(req, {"reminders": [r for r in rows if r["due_at"] is not None][:200],
                           "undated": [r for r in rows if r["due_at"] is None], **reminders.counts(instance),
-                          "enabled": [n for n in web._names() if core.reminders_enabled(n)]})
+                          "enabled": [n for n in web._names() if core.reminders_enabled(n)],
+                          "groups": {n: thread_groups.groups(n) for n in web._names()}})
 
 
 def _reminder_refused(e: Exception):
@@ -2529,7 +2547,7 @@ def _reminder_refused(e: Exception):
 
 def _create_reminder(req: Request) -> Response:
     """The operator's own reminder: {title, due_at?, timezone?, body?, instance?}."""
-    from . import reminders
+    from . import reminders, work_groups
     data = _body(req)
     instance = data.get("instance")
     if instance is not None and (not isinstance(instance, str) or instance not in web._names()):
@@ -2545,13 +2563,13 @@ def _create_reminder(req: Request) -> Response:
     except Exception as e:
         _reminder_refused(e)
     log(f"{_who(req)}: operator set reminder {row['id']}" + (f" for {instance}" if instance else ""))
-    return _json(200, {"reminder": row})
+    return _json(200, {"reminder": work_groups.reminder_fields([row])[0]})
 
 
 def _reminder_action(req: Request, rid: str, act: str) -> Response:
     """complete | cancel | reopen | snooze {preset: 15m|1h|3h|tomorrow|3d|1w | until, timezone?} |
     update {title?, body?, due_at?, timezone?}; each takes expect_rev (409 when it changed)."""
-    from . import reminders
+    from . import reminders, work_groups
     data = _body(req)
     rev = data.get("expect_rev")
     if rev is not None and type(rev) is not int:
@@ -2582,7 +2600,7 @@ def _reminder_action(req: Request, rid: str, act: str) -> Response:
     except Exception as e:
         _reminder_refused(e)
     log(f"{_who(req)}: operator {act} reminder {rid}")
-    return _json(200, {"reminder": row})
+    return _json(200, {"reminder": work_groups.reminder_fields([row])[0]})
 
 
 # -- instance settings and services (§15) -----------------------------------------------------------------------------
@@ -3955,6 +3973,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/instances/{N}/delete", {"POST": _delete_instance}),
     (rf"/plan/{N}", {"GET": _plan}),
     (rf"/commitments/{N}", {"GET": _commitments}),
+    (rf"/work-group/{N}", {"POST": _work_group}),
     (rf"/cycles/{N}", {"GET": _cycles}),
     (rf"/cycles/{N}/(?P<ts>\d{{4}}-\d{{2}}-\d{{2}}T\d{{2}}:\d{{2}}:\d{{2}})", {"GET": _cycle}),
     (rf"/settings/{N}", {"GET": _get_settings, "POST": _set_settings}),

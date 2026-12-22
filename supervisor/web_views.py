@@ -2860,9 +2860,11 @@ def calendar_proposals_page(rows: list[dict], names: list[str], csrf: str, selec
 
 
 def reminders_body(rows: list[dict], selected: str) -> Html:
-    from . import reminders
+    from . import reminders, work_groups
     from .web_actions import button
     from .web_md import linkify
+
+    rows = work_groups.reminder_fields(rows)
 
     def render(row: dict) -> Html:
         fields = {"id": row["id"], "expect_rev": row["rev"]}
@@ -2885,14 +2887,15 @@ def reminders_body(rows: list[dict], selected: str) -> Html:
                   if row["thread_id"] else Html(""))
         return h('<article class="panel reminder" id="{id}"{target}><h3 class="wrap">{title}</h3>'
                  '<p>{instance} · {when}{status}</p>{body}'
-                 '<p class="dim">Made by {creator}{notify}{thread}</p>'
+                 '<p class="dim">Made by {creator}{notify}{thread}{group}</p>'
                  '<div class="actions">{actions}</div></article>',
                  id=row["id"], target=Html(" data-reminder-target") if row["id"] == selected else "",
                  title=linkify(row["title"]), instance=row["instance"] or "you", when=when,
                  status=f" · {row['status'].capitalize()}" if not active else "", body=body,
                  creator="you" if row["created_by"] == "operator" else row["instance"],
                  notify="" if at is None else f" · Operator notification {'on' if row['notify_operator'] else 'off'}",
-                 thread=thread, actions=join(acts))
+                 thread=thread, actions=join(acts),
+                 group=f" · {row['group']['name']}" if row.get("group") else "")
 
     due, upcoming, undated, finished = [], [], [], []
     cutoff = datetime.now().astimezone() - reminders.DONE_KEPT

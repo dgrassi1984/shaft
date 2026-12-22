@@ -267,6 +267,8 @@ private final class DemoState: @unchecked Sendable {
     private var threadOrder: [String: [String]] = [:]
     private var threadGroups: [String: [CustomThreadGroup]] = [:]
     private var groupContexts: [String: GroupContext] = [:]
+    // An entry with a nil value records an explicit choice of None.
+    private var workGroups: [String: [String: String?]] = [:]
     private var contextFiles: [String: [String: Data]] = [:]
     // Membership outlives the open list, including while a thread is archived.
     private var groupMembership: [String: String] = [:]
@@ -301,6 +303,7 @@ private final class DemoState: @unchecked Sendable {
         }
         let group = CustomThreadGroup(id: "grp-0000000000000001", name: "Business plan")
         threadGroups["tundra"] = [group]
+        workGroups["tundra"] = ["job:refresh": group.id]
         groupContexts[group.id] = GroupContext(group: group, rev: 1,
             instructions: "Use the spring launch as the basis for the plan.",
             sources: [.init(id: "src-demo", kind: "link", ref: "https://example.com/market",
@@ -568,6 +571,7 @@ private final class DemoState: @unchecked Sendable {
             if op == "delete" {
                 membership = membership.filter { $0.value != gid }
                 groupContexts[gid] = nil
+                workGroups[name] = workGroups[name]?.filter { $0.value != gid }
             } else {
                 guard let dest = json["after"], dest is NSNull || dest is String else { return bad }
                 if let after = dest as? String {
@@ -1041,6 +1045,66 @@ private final class DemoState: @unchecked Sendable {
         }
     }
 
+    private func workGroupList(_ name: String) -> [[String: String]] {
+        (threadGroups[name] ?? []).map { ["id": $0.id, "name": $0.name] }
+    }
+
+    private func workGroupFields(_ name: String?, work: String) -> [String: Any] {
+        var fields: [String: Any] = ["group": NSNull(), "group_by": NSNull()]
+        if let name, let link = workGroups[name]?[work] {
+            if let link {
+                if let group = workGroupList(name).first(where: { $0["id"] == link }) {
+                    fields["group"] = group
+                    fields["group_by"] = "operator"
+                }
+            } else {
+                fields["group_by"] = "operator"
+            }
+        }
+        return fields
+    }
+
+    private func commitmentsJSON(_ name: String) -> [String: Any] {
+        var page = DemoData.commitments(name, now: now)
+        for (collection, kind, idKey) in [("jobs", "job", "plugin"), ("commitments", "promise", "id")] {
+            let rows = page[collection] as? [[String: Any]] ?? []
+            page[collection] = rows.map { row in
+                row.merging(workGroupFields(name, work: "\(kind):\(row[idKey] as! String)")) { _, new in new }
+            }
+        }
+        page["groups"] = workGroupList(name)
+        return page
+    }
+
+    private func remindersJSON() -> [String: Any] {
+        let rows = DemoData.reminders(now: now).map { row in
+            row.merging(workGroupFields(row["instance"] as? String, work: "reminder:\(row["id"] as! String)")) { _, new in new }
+        }
+        return ["reminders": rows, "undated": [], "due": 0, "open": rows.count, "undated_open": 0,
+                "enabled": ["tundra"], "groups": Dictionary(uniqueKeysWithValues: names.map { ($0, workGroupList($0)) })]
+    }
+
+    private func setWorkGroup(_ name: String, json: [String: Any]) -> DemoResponse {
+        guard let work = json["work"] as? String, let dest = json["group_id"],
+              dest is NSNull || dest is String else {
+            return .error(400, code: "bad_request", message: "Invalid work group fields.")
+        }
+        let page = DemoData.commitments(name, now: now)
+        let jobs = (page["jobs"] as? [[String: Any]] ?? []).compactMap { $0["plugin"] as? String }.map { "job:" + $0 }
+        let promises = (page["commitments"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }.map { "promise:" + $0 }
+        let reminders = DemoData.reminders(now: now).filter { $0["instance"] as? String == name }
+            .compactMap { $0["id"] as? String }.map { "reminder:" + $0 }
+        guard (jobs + promises + reminders).contains(work) else {
+            return .error(404, code: "not_found", message: "That work no longer exists.")
+        }
+        let gid = dest as? String
+        if let gid, !workGroupList(name).contains(where: { $0["id"] == gid }) {
+            return .error(404, code: "not_found", message: Self.groupGone)
+        }
+        workGroups[name, default: [:]][work] = .some(gid)
+        return .json(workGroupFields(name, work: work).merging(["work": work]) { _, new in new })
+    }
+
     func handle(_ request: URLRequest, body: Data) -> DemoResponse {
         lock.withLock {
             completeReplies()
@@ -1082,7 +1146,7 @@ private final class DemoState: @unchecked Sendable {
                      "unread_threads": unread.contains(name) ? 1 : 0, "threads": order[name]!.count,
                      "threads_rev": String(revision), "next_cycle": "for \(name)'s next cycle", "voice_mode": "on"]
                 }, "paused": [], "badge": unread.count, "instances_rev": revision, "pins": pinsJSON(),
-                   "sidebar_pins": sidebarPinsJSON()])
+                   "sidebar_pins": sidebarPinsJSON(), "reminders": ["due": 0, "open": 2, "enabled": true]])
             }
             if parts == ["unread"], method == "GET" {
                 return .json(unreadJSON())
@@ -1162,11 +1226,21 @@ private final class DemoState: @unchecked Sendable {
                 if let platform = json["platform"] as? String { available[platform] = json["voices"] ?? [] }
                 return .json(["available": available])
             }
+            if parts == ["reminders"], method == "GET" {
+                return .json(remindersJSON())
+            }
+            if parts.count == 2, parts[0] == "work-group", method == "POST", !names.contains(parts[1]) {
+                return .error(404, code: "not_found", message: "That instance no longer exists.")
+            }
             guard parts.count >= 2, names.contains(parts[1]) else { return .unavailable }
             let name = parts[1]
             let action = parts.count == 3 ? parts[2] : ""
             let cid = key(name, (json["cid"] as? String) ?? value("cid"))
             switch (method, parts[0]) {
+            case ("GET", "commitments") where parts.count == 2:
+                return .json(commitmentsJSON(name))
+            case ("POST", "work-group") where parts.count == 2:
+                return setWorkGroup(name, json: json)
             case ("GET", "access") where parts.count == 2:
                 return .json(accessJSON(name))
             case ("GET", "keys") where parts.count == 2:

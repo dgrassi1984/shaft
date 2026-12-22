@@ -179,7 +179,7 @@ struct CommitmentsScreen: View {
     private func content(items: [CommitmentsItem], notices: [Notice]) -> some View {
         if !store.loaded {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if store.items.isEmpty && notices.isEmpty {
+        } else if store.items.isEmpty && notices.isEmpty && store.groupError == nil {
             MarkMessage("Nothing scheduled",
                         message: Text("Jobs an instance schedules for itself and the promises it keeps open show here."))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -188,6 +188,11 @@ struct CommitmentsScreen: View {
             let jobs = items.filter { $0.kind == .job }
             let promises = items.filter { $0.kind == .promise }
             List {
+                if let error = store.groupError {
+                    Label(error.message, systemImage: "exclamationmark.triangle")
+                        .font(.footnote).foregroundStyle(Color.warning)
+                        .listRowBackground(Color.clear).listRowSeparator(.hidden)
+                }
                 if !notices.isEmpty {
                     Section {
                         ForEach(notices) { notice in
@@ -229,15 +234,31 @@ struct CommitmentsScreen: View {
     }
 
     private func row<Content: View>(_ item: CommitmentsItem, @ViewBuilder _ label: () -> Content) -> some View {
-        Button {
-            if expanded.contains(item.id) { expanded.remove(item.id) } else { expanded.insert(item.id) }
-        } label: {
-            label()
+        VStack(alignment: .leading, spacing: Design.Space.s4) {
+            Button {
+                if expanded.contains(item.id) { expanded.remove(item.id) } else { expanded.insert(item.id) }
+            } label: {
+                label()
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(expanded.contains(item.id) ? "Hides the details" : "Shows the details")
+            #if os(iOS)
+            if expanded.contains(item.id) {
+                groupMenu(item)
+                    .buttonStyle(.borderless)
+            }
+            #endif
         }
-        .buttonStyle(.plain)
-        .accessibilityHint(expanded.contains(item.id) ? "Hides the details" : "Shows the details")
+        .contextMenu { groupMenu(item) }
         .listRowBackground(Color.clear)
         .listRowSeparatorTint(Color.hairline)
+    }
+
+    private func groupMenu(_ item: CommitmentsItem) -> some View {
+        WorkGroupMenu(groups: store.groups[item.instance] ?? [], current: item.group,
+                      disabled: store.changingGroup.contains(item.id)) { group in
+            Task { await store.setGroup(item, group: group, instances: instanceNames) }
+        }
     }
 
     private func sectionHeader(_ title: LocalizedStringKey, detail: LocalizedStringKey) -> some View {
@@ -294,6 +315,7 @@ private struct JobRow: View {
             if let last = job.lastRun { parts.append(String(localized: "last \(Stamp.short(last))")) }
             if let next = job.nextRun { parts.append(String(localized: "next \(Stamp.short(next))")) }
         }
+        if let group = job.group { parts.append(group.name) }
         return parts.joined(separator: " · ")
     }
 
@@ -426,6 +448,7 @@ private struct PromiseRow: View {
                 HStack(spacing: Design.Space.s8) {
                     Text(due).foregroundStyle(overdue ? Color.danger : Color.textSecondary)
                     if let instance { Text(instance).foregroundStyle(Color.textSecondary) }
+                    if let group = promise.group { Text(group.name).foregroundStyle(Color.textSecondary) }
                 }
                 .font(Design.Text.metadata)
                 if expanded {

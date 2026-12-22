@@ -15,6 +15,7 @@ public struct InstanceCommitments: Codable, Sendable, Equatable {
     public var jobsError: String
     public var commitments: [Promise]
     public var commitmentsError: String
+    public var groups: [WorkGroupRef] = []
 
     public struct Job: Codable, Sendable, Equatable {
         public var plugin: String
@@ -36,6 +37,8 @@ public struct InstanceCommitments: Codable, Sendable, Equatable {
         public var recent: Recent
         /// The latest runs, newest first.
         public var runs: [Run]
+        public var group: WorkGroupRef? = nil
+        public var groupBy: String? = nil
 
         public struct Recent: Codable, Sendable, Equatable {
             public var runs: Int
@@ -65,11 +68,27 @@ public struct InstanceCommitments: Codable, Sendable, Equatable {
         public var criterion: String
         /// Made to itself rather than to the operator.
         public var isSelf: Bool
+        public var group: WorkGroupRef? = nil
+        public var groupBy: String? = nil
 
         private enum CodingKeys: String, CodingKey {
-            case id, promise, due, status, madeTo, criterion
+            case id, promise, due, status, madeTo, criterion, group, groupBy
             case isSelf = "self"
         }
+    }
+}
+
+extension InstanceCommitments {
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        jobsOff = try fields.decode(Bool.self, forKey: .jobsOff)
+        jobs = try fields.decode([Job].self, forKey: .jobs)
+        notRun = try fields.decode([String].self, forKey: .notRun)
+        changing = try fields.decode([String].self, forKey: .changing)
+        jobsError = try fields.decode(String.self, forKey: .jobsError)
+        commitments = try fields.decode([Promise].self, forKey: .commitments)
+        commitmentsError = try fields.decode(String.self, forKey: .commitmentsError)
+        groups = try fields.decodeIfPresent([WorkGroupRef].self, forKey: .groups) ?? []
     }
 }
 
@@ -80,7 +99,9 @@ public struct CommitmentsItem: Identifiable, Equatable, Sendable {
     public var instance: String
     public var job: InstanceCommitments.Job?
     public var promise: InstanceCommitments.Promise?
-    public var id: String { "\(instance)/\(kind.rawValue):\(job?.plugin ?? promise?.id ?? "")" }
+    public var work: String { "\(kind.rawValue):\(job?.plugin ?? promise?.id ?? "")" }
+    public var id: String { "\(instance)/\(work)" }
+    public var group: WorkGroupRef? { job?.group ?? promise?.group }
 
     /// What a search looks in.
     var text: [String] {
@@ -156,6 +177,9 @@ public final class CommitmentsStore {
     public private(set) var failures: [String: String] = [:]
     /// Per instance: the problems it should know about (jobs switched off, schedules not run, plugins being changed).
     public private(set) var notices: [String: [String]] = [:]
+    public private(set) var groups: [String: [WorkGroupRef]] = [:]
+    public private(set) var changingGroup: Set<String> = []
+    public private(set) var groupError: APIError?
     public private(set) var loaded = false
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored private var generation = 0
@@ -172,6 +196,7 @@ public final class CommitmentsStore {
         let client = client
         let previous = Dictionary(grouping: items, by: \.instance)
         var byInstance: [String: [CommitmentsItem]] = [:]
+        var availableGroups: [String: [WorkGroupRef]] = [:]
         var messages: [String: String] = [:]
         var notes: [String: [String]] = [:]
         do {
@@ -190,6 +215,7 @@ public final class CommitmentsStore {
                     switch result {
                     case .success(let page):
                         byInstance[instance] = CommitmentsPage.items(instance: instance, page)
+                        availableGroups[instance] = page.groups
                         let errors = [page.jobsError.isEmpty ? nil : "scheduled jobs: \(page.jobsError)",
                                       page.commitmentsError.isEmpty ? nil : "promises: \(page.commitmentsError)"]
                             .compactMap { $0 }
@@ -205,6 +231,7 @@ public final class CommitmentsStore {
                         if !lines.isEmpty { notes[instance] = lines }
                     case .failure(let failure):
                         byInstance[instance] = previous[instance] ?? []
+                        availableGroups[instance] = groups[instance]
                         messages[instance] = failure.message
                     }
                 }
@@ -214,8 +241,23 @@ public final class CommitmentsStore {
         // Instances in the order they were named, so the page does not reshuffle on each refresh.
         items = instances.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
             .flatMap { byInstance[$0] ?? [] }
+        groups = availableGroups
         failures = messages
         notices = notes
+        groupError = nil
         loaded = true
+    }
+
+    public func setGroup(_ item: CommitmentsItem, group: String?, instances: [String]) async {
+        guard changingGroup.insert(item.id).inserted else { return }
+        defer { changingGroup.remove(item.id) }
+        do {
+            _ = try await client.setWorkGroup(item.instance, work: item.work, group: group)
+            await refresh(instances: instances)
+        } catch {
+            let refused = APIError.from(error)
+            await refresh(instances: instances)
+            if let refused { groupError = refused }
+        }
     }
 }
