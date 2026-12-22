@@ -30,6 +30,60 @@ struct MessageLocationTests {
         LocationReport(latitude: 45, longitude: 9, accuracyM: 20, at: Date(), kind: .moved)
     }
 
+    @Test func failedAccessRefreshRetriesAfterFifteenSecondsInsteadOfTenMinutes() {
+        let checked = Date()
+        for (elapsed, expected) in [(0.0, false), (14, false), (15, true), (600, true)] {
+            let now = checked.addingTimeInterval(elapsed)
+            #expect(MessageLocation.shouldRefreshAccess(lastCheck: checked, lastUpdate: nil,
+                                                         now: now, keptFor: 600) == expected)
+            #expect(MessageLocation.shouldRefreshAccess(lastCheck: checked, lastUpdate: checked.addingTimeInterval(-1),
+                                                         now: now, keptFor: 600) == expected)
+            #expect(MessageLocation.shouldRefreshAccess(lastCheck: checked, lastUpdate: checked,
+                                                         now: now, keptFor: 600) == (elapsed >= 600))
+        }
+        #expect(MessageLocation.shouldRefreshAccess(lastCheck: nil, lastUpdate: nil, now: checked, keptFor: 600))
+    }
+
+    @Test func fixRequestedBeforeCompletedDeletionCannotRecreateHistory() async throws {
+        var generation = 0
+        let started = generation
+        var posted = false
+        try await MessageLocation.reportIfEligible(eligible: {
+            started == generation
+        }, fix: {
+            generation += 1
+            return freshFix()
+        }, post: { _ in posted = true })
+        #expect(!posted)
+    }
+
+    @Test func queuedMessagesDoNotAccumulateLocationDeadlines() async throws {
+        let (entered, entry) = AsyncStream<String>.makeStream()
+        var sent: [String] = []
+        let location = MessageLocation(limit: .milliseconds(500), giveUp: .milliseconds(20)) { _ in
+            try await Task.sleep(for: .seconds(10))
+        }
+        let start = ContinuousClock.now
+        var reader = entered.makeAsyncIterator()
+        var messages: [Task<Bool, any Error>] = []
+        for name in ["first", "second", "third"] {
+            messages.append(Task {
+                entry.yield(name)
+                return try await location.send(to: name) {
+                    sent.append(name)
+                    return true
+                }
+            })
+            _ = await reader.next()
+        }
+        for message in messages {
+            _ = try await message.value
+        }
+        entry.finish()
+        #expect(sent == ["first", "second", "third"])
+        #expect(start.duration(to: .now) < .milliseconds(1200))
+    }
+
     @Test func missingFixDoesNotHoldMessage() async throws {
         // The fix provider ignores cancellation until its callback finally arrives.
         let (completed, done) = AsyncStream<Void>.makeStream()

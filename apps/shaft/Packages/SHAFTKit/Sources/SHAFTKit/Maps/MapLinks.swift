@@ -16,9 +16,15 @@ public enum MapLinks {
 
     private static func waypoints(_ map: ChatMap, road: Int, stops: Set<Int>) -> [String] {
         let selected = map.selectedRoad(road)
-        let vias = map.via + (road == 0 ? [] : selected?.via ?? []).filter { !map.via.contains($0) }
+        let selectedStops = map.stops.indices.filter { stops.contains($0) }
+        let vias: [MapCoordinate]
+        if let selected, road != 0 || map.usual != nil {
+            vias = selected.via
+        } else {
+            vias = map.isExpired && !selectedStops.isEmpty ? [] : map.via
+        }
         let points = vias.map { Waypoint(value: coordinateText($0), coordinate: $0) }
-            + map.stops.indices.filter { stops.contains($0) }.map {
+            + selectedStops.map {
                 let place = map.stops[$0].place
                 return Waypoint(value: value(place, expired: map.isExpired), coordinate: map.isExpired ? nil : place.coordinate)
             }

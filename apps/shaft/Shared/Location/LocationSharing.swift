@@ -52,6 +52,7 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
     private var lastAccessUpdate: Date?
     private var messageAccessRefresh: Task<Void, Never>?
     private var messageAccessGeneration = 0
+    private var messageDeletionGeneration = 0
     private var lastMessageFix: LocationReport?
     private var lastNamedFix: LocationReport?
     private var messagePermissionRequested = false
@@ -97,7 +98,8 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
             await messageAccessRefresh.value
             return
         }
-        if let lastAccessCheck, Date().timeIntervalSince(lastAccessCheck) < Self.accessKept { return }
+        guard MessageLocation.shouldRefreshAccess(lastCheck: lastAccessCheck, lastUpdate: lastAccessUpdate,
+                                                  now: Date(), keptFor: Self.accessKept) else { return }
         let generation = messageAccessGeneration
         let task = Task { await refresh() }
         messageAccessRefresh = task
@@ -108,9 +110,11 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
     private func reportForMessage(to instance: String, using client: APIClient) async throws {
         guard client === self.client, client === pairedClient(), supportsMessageLocation,
               sendWithMessages, isInUse, !deletionPending, !Task.isCancelled else { return }
+        let generation = messageDeletionGeneration
         await refreshMessageAccessIfNeeded()
         try await MessageLocation.reportIfEligible(eligible: {
-            self.mayReportForMessage(to: instance, using: client)
+            generation == self.messageDeletionGeneration
+                && self.mayReportForMessage(to: instance, using: client)
                 && self.lastAccessUpdate.map { Date().timeIntervalSince($0) < Self.accessKept } == true
         }, fix: {
             await self.fixForMessage()
@@ -202,6 +206,7 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         lastAccessCheck = nil
         lastAccessUpdate = nil
         messageAccessGeneration += 1
+        messageDeletionGeneration += 1
         messageAccessRefresh?.cancel()
         messageAccessRefresh = nil
         lastMessageFix = nil
@@ -283,6 +288,9 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
             enableAfterDeletion = false
             defaults.set(true, forKey: key + ".deletionPending")
             deletionPending = true
+            #if os(iOS)
+            messageDeletionGeneration += 1
+            #endif
             clearLocalSharing(key)
             stopMonitoring()
             forget()
@@ -498,8 +506,8 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         loadError = nil
         instances = state.instances
         #if os(iOS)
-        lastAccessUpdate = Date()
         lastAccessCheck = Date()
+        lastAccessUpdate = lastAccessCheck
         #endif
         retentionDays = state.days
         if let places = state.places { watched = places }

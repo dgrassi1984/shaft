@@ -20,6 +20,13 @@ public final class MessageLocation {
         enabled && active && !deletionPending && instances?.contains(instance) == true
     }
 
+    public static func shouldRefreshAccess(lastCheck: Date?, lastUpdate: Date?, now: Date,
+                                           keptFor: TimeInterval) -> Bool {
+        guard let lastCheck else { return true }
+        let succeeded = lastUpdate.map { $0 >= lastCheck } == true
+        return now.timeIntervalSince(lastCheck) >= (succeeded ? keptFor : 15)
+    }
+
     public static func isFresh(_ report: LocationReport, now: Date) -> Bool {
         (0...60).contains(now.timeIntervalSince(report.at))
             && report.kind == .moved
@@ -40,20 +47,22 @@ public final class MessageLocation {
     /// hold the next. The send itself runs once, outside the race.
     public func send<Response: Sendable>(to instance: String,
                                          perform: @escaping @MainActor () async throws -> Response) async throws -> Response {
+        let end = ContinuousClock.now.advanced(by: limit)
         let before = tail
+        let (left, leaving) = AsyncStream<Void>.makeStream()
+        tail = Task { for await _ in left {} }
         let ready = Task {
             await before?.value
-            await waitForLocation(instance)
+            await waitForLocation(instance, until: end)
         }
-        tail = ready
         await ready.value
+        leaving.finish()
         return try await perform()
     }
 
     /// A fix that misses the deadline is still reported when it comes, until `giveUp`: the message is gone, but the
     /// instance reads the last report while it works on its reply.
-    private func waitForLocation(_ instance: String) async {
-        let end = ContinuousClock.now.advanced(by: limit)
+    private func waitForLocation(_ instance: String, until end: ContinuousClock.Instant) async {
         let (events, signal) = AsyncStream<Void>.makeStream()
         let work = Task {
             try? await prepare(instance)
