@@ -559,6 +559,7 @@ struct NativeChromePinTests {
             return found
         }
         for path in ["Shared/Settings/InstanceSettingsView.swift", "Shared/Settings/InstanceKeysSection.swift",
+                     "Shared/Settings/InstanceOrdersSection.swift",
                      "Shared/Settings/ServerSection.swift", "Shared/Settings/ServerKeysSection.swift",
                      "Shared/Settings/SettingsView.swift", "Shared/Settings/AppearancePane.swift"] {
             let source = try shared(path)
@@ -667,5 +668,31 @@ struct NativeChromePinTests {
     @Test func approvalCardsAreNotLazy() throws {
         let source = try shared("Shared/Approvals/ApprovalsScreen.swift")
         #expect(!source.contains("LazyVStack("))
+    }
+
+    @Test func standingOrdersPaneDismissalRefreshOrderAndErrors() throws {
+        let settings = try shared("Shared/Settings/InstanceSettingsView.swift")
+        #expect(settings.contains(".interactiveDismissDisabled(ordersBusy)"))
+        #expect(settings.components(separatedBy: "Button(\"Done\") { dismiss() }.disabled(ordersBusy)").count == 5)
+        #expect(settings.contains("NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)"))
+        #expect(!settings.contains("ordersStore?.busy != true"))
+
+        let section = try shared("Shared/Settings/InstanceOrdersSection.swift")
+        let addHeader = try #require(section.range(of: #"Text("Add")"#))
+        let inForceHeader = try #require(section.range(of: #"Text("In force")"#))
+        let droppedHeader = try #require(section.range(of: #"Section("Dropped recently")"#))
+        #expect(addHeader.lowerBound < inForceHeader.lowerBound)
+        #expect(inForceHeader.lowerBound < droppedHeader.lowerBound)
+        #expect(section.contains("if store.dropped.isEmpty, let error = store.unlistedRestoreError"))
+        #expect(section.contains("if let error = store.unlistedDropError"))
+        #expect(section.contains("if let error = store.unlistedRestoreError"))
+        // Intro text reads at the top of the pane: Add's footer when loaded, In force's footer while loading/errored.
+        let addFooter = try #require(section.range(of: "} footer: {\n                introText"))
+        #expect(addFooter.lowerBound < inForceHeader.lowerBound)
+        #expect(section.contains("if store.orders == nil {\n                introText"))
+
+        let store = try shared("Shared/Settings/InstanceOrdersStore.swift")
+        #expect(store.contains("orders = Array(answer.orders.reversed())"))
+        #expect(store.contains("refreshPending = true"))
     }
 }

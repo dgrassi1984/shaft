@@ -1,0 +1,30 @@
+{
+  "orders": [
+    {
+      "id": "o2",
+      "text": "Use detailed notes.",
+      "by": "instance",
+      "added_at": "2026-12-22T09:00:00+01:00",
+      "refusals": 0,
+      "dropped_at": null,
+      "dropped_by": null,
+      "asked": "",
+      "replaced_by": null
+    }
+  ],
+  "dropped": [
+    {
+      "id": "o1",
+      "text": "Keep notes short.",
+      "by": "operator",
+      "added_at": "2026-12-22T09:00:00+01:00",
+      "refusals": 0,
+      "dropped_at": "2026-12-22T09:00:00+01:00",
+      "dropped_by": "instance",
+      "asked": "Use detailed notes instead.",
+      "replaced_by": "o2"
+    }
+  ],
+  "max_text": 1000,
+  "max_orders": 40
+}

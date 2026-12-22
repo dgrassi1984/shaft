@@ -315,6 +315,14 @@ def orders_panel(name: str) -> Html:
               drop=button("orders-drop", "Drop", f"drop {name}'s standing order {o['id']}? It stops being shown to it "
                           "and its messages stop being checked against it.", {"name": name, "id": o["id"]},
                           cls="small")) for o in orders.listing(name)]
+    dropped = [h('<li><b>{i}</b> {t} <span class="dim">· {at}, {by}{replaced}</span> {restore}</li>',
+                 i=o["id"], t=o["text"], at=o["dropped_at"][:16].replace("T", " "),
+                 by=f"dropped by {name} because you asked: «{o.get('asked', '')}»"
+                 if o.get("dropped_by") == "instance" else "dropped by you",
+                 replaced=f" · replaced by {o['replaced_by']}" if o.get("replaced_by") else "",
+                 restore=button("orders-add", "Restore", f"restore order {o['id']} (as a new order)?",
+                                {"name": name, "text": o["text"]}, cls="small"))
+               for o in orders.recent_dropped(name)]
     held = [h('<li><b>{i}</b> {said} <span class="dim">· {n} of {need} messages passed</span></li>', i=c["id"],
               said=c["what_operator_said"], n=c["passes"], need=orders.CORRECTION_PASSES)
             for c in orders.corrections(name, core.INSTANCES / name)]
@@ -327,8 +335,10 @@ def orders_panel(name: str) -> Html:
     return h('<section class="panel" data-row id="orders"><h2>Standing orders (shaft orders)</h2><p class="dim">'
              'Decisions that stay decided. {n} is shown each one verbatim in every run and conversation; a message it '
              'sends you that goes against one is refused by the judge with the order quoted. It can record an order it '
-             'heard from you; only you drop one.</p>{list}{held}{add}</section>', n=name,
+             'heard from you; it can drop or replace one when you ask in chat.</p>{list}{dropped}{held}{add}</section>', n=name,
              list=h('<ul class="lines">{li}</ul>', li=join(rows)) if rows else h('<p class="dim">none</p>'),
+             dropped=h('<details><summary>Dropped</summary>{rows}</details>',
+                       rows=h('<ul class="lines">{li}</ul>', li=join(dropped)) if dropped else h('<p>none</p>')),
              held=h('<h3>Corrections still checked on its messages (each until {need} in a row pass)</h3>'
                     '<ul class="lines">{li}</ul>', need=orders.CORRECTION_PASSES, li=join(held)) if held else Html(""),
              add=add)

@@ -49,7 +49,7 @@ class ReviewModulesTest(unittest.TestCase):
         with mock.patch.object(b, "_order_source", return_value="conversation"):
             result = b._record_order("KEEP NOTES SHORT.", "conversation")
         self.assertIn("already standing order o1", result)
-        self.assertIn("only the operator drops it", result)
+        self.assertIn("asks you in chat (drop_order)", result)
 
     def test_f5_message_success_survives_check_log_error(self):
         """F5: both delivered message routes retain their normal answer after logging fails."""

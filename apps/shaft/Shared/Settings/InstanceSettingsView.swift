@@ -7,7 +7,7 @@ import SwiftUI
 /// An instance's settings, one pane per job, as the app's Settings: a sidebar of panes beside the pane open in a wide
 /// sheet on the Mac and an iPad; on an iPhone the same list pushes each pane.
 enum InstanceSettingsPane: String, CaseIterable, Identifiable {
-    case general, model, usage, voice, access, keys, watches, server
+    case general, model, usage, orders, voice, access, keys, watches, server
 
     var id: String { rawValue }
 
@@ -19,6 +19,7 @@ enum InstanceSettingsPane: String, CaseIterable, Identifiable {
         case .general: "General"
         case .model: "Model"
         case .usage: "Usage"
+        case .orders: "Standing orders"
         case .voice: "Voice"
         case .access: "Access"
         case .keys: "Keys"
@@ -32,6 +33,7 @@ enum InstanceSettingsPane: String, CaseIterable, Identifiable {
         case .general: String(localized: "General")
         case .model: String(localized: "Model")
         case .usage: String(localized: "Usage")
+        case .orders: String(localized: "Standing orders")
         case .voice: String(localized: "Voice")
         case .access: String(localized: "Access")
         case .keys: String(localized: "Keys")
@@ -45,6 +47,7 @@ enum InstanceSettingsPane: String, CaseIterable, Identifiable {
         case .general: "gearshape.fill"
         case .model: "cpu.fill"
         case .usage: "chart.bar.xaxis"
+        case .orders: "list.bullet.clipboard.fill"
         case .voice: "waveform"
         case .access: "lock.shield.fill"
         case .keys: "key.fill"
@@ -58,6 +61,7 @@ enum InstanceSettingsPane: String, CaseIterable, Identifiable {
         case .general: .gray
         case .model: .purple
         case .usage: .teal
+        case .orders: .indigo
         case .voice: .pink
         case .access: .blue
         case .keys: .yellow
@@ -77,6 +81,7 @@ struct InstanceSettingsView: View {
     @Environment(InstancesStore.self) private var instances
     @Environment(\.dismiss) private var dismiss
     @Environment(\.instanceAccessOnly) private var accessOnly
+    @Environment(\.scenePhase) private var scenePhase
     @State private var confirmingPause = false
     @State private var pausing = false
     @State private var access: AccessResponse?
@@ -90,6 +95,8 @@ struct InstanceSettingsView: View {
     @State private var keysStore: InstanceKeysStore?
     @State private var keySheet: InstanceKeySheetTarget?
     @State private var confirmingDeleteKey: InstanceKey?
+    @State private var ordersStore: InstanceOrdersStore?
+    @State private var confirmingDropOrder: StandingOrder?
     #if os(macOS)
     @AppStorage(InstanceSettingsPane.storageKey) private var rawPane = InstanceSettingsPane.general.rawValue
     #else
@@ -127,11 +134,13 @@ struct InstanceSettingsView: View {
         .frame(minWidth: 680, idealWidth: 780, maxWidth: .infinity, minHeight: 480, idealHeight: 600,
                maxHeight: .infinity)
         #endif
+        .interactiveDismissDisabled(ordersBusy)
         .task { await store.load() }
         .task { await loadAccess() }
         .task { await loadKeys() }
         .modifier(ServiceSettingsControls(store: services, confirming: $confirmingRestart))
         .modifier(InstanceKeysControls(store: keysStore, sheet: $keySheet, confirmingDelete: $confirmingDeleteKey))
+        .modifier(InstanceOrdersControls(store: ordersStore, confirmingDrop: $confirmingDropOrder))
         .onDisappear {
             // stop() cancels every watcher, including the API's bounded confirmation watch.
             if services.restarting.contains("scheduler"), !services.restarting.contains("api") { services.stop() }
@@ -151,6 +160,10 @@ struct InstanceSettingsView: View {
         }
     }
 
+    private var ordersBusy: Bool {
+        ordersStore?.busy == true
+    }
+
     /// Before the settings load: the message alone, titled, with Done.
     private func stack<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         NavigationStack {
@@ -160,7 +173,7 @@ struct InstanceSettingsView: View {
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
                 #endif
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(ordersBusy) } }
                 .background(Color.canvas.ignoresSafeArea())
         }
     }
@@ -212,7 +225,7 @@ struct InstanceSettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if sizeClass == .compact {
-                    ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(ordersBusy) }
                 }
             }
             #endif
@@ -224,11 +237,11 @@ struct InstanceSettingsView: View {
                         #if os(iOS)
                         .navigationBarTitleDisplayMode(.inline)
                         #endif
-                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(ordersBusy) } }
                 } else {
                     MarkMessage("\(store.instance)", message: Text("Choose a section."))
                         #if os(iOS)
-                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(ordersBusy) } }
                         #endif
                 }
             }
@@ -255,6 +268,13 @@ struct InstanceSettingsView: View {
             case .general: general(settings)
             case .model: model(settings)
             case .usage: UsagePane(store: store)
+            case .orders:
+                if let ordersStore {
+                    InstanceOrdersSection(store: ordersStore, confirmingDrop: $confirmingDropOrder)
+                } else {
+                    Section("In force") { ProgressView("Loading standing orders…") }
+                        .listRowBackground(Color.elevated)
+                }
             case .voice: VoiceSettingsSection(store: store, client: instances.client, settings: settings, model: voice)
             case .access:
                 InstanceAccessSection(client: instances.client, instance: store.instance,
@@ -276,6 +296,21 @@ struct InstanceSettingsView: View {
         .disabled(store.saving != nil || pausing)
         .scrollContentBackground(.hidden)
         .background(Color.canvas.ignoresSafeArea())
+        .task(id: pane) {
+            if pane == .orders { await loadOrders() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, pane == .orders {
+                Task { await loadOrders() }
+            }
+        }
+        #if os(macOS)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if pane == .orders {
+                Task { await loadOrders() }
+            }
+        }
+        #endif
     }
 
     @ViewBuilder
@@ -420,6 +455,12 @@ struct InstanceSettingsView: View {
     private func loadKeys() async {
         let store = keysStore ?? InstanceKeysStore(client: instances.client, instance: store.instance)
         keysStore = store
+        await store.load()
+    }
+
+    private func loadOrders() async {
+        let store = ordersStore ?? InstanceOrdersStore(client: instances.client, instance: store.instance)
+        ordersStore = store
         await store.load()
     }
 

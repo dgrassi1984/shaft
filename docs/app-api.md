@@ -2410,6 +2410,9 @@ verb's **stdin**, never into its arguments, a log line or an answer.
 | GET | `/keys/<n>` | | 200, `{"keys": [key]}` (§18.6.1) |
 | POST | `/keys/<n>` | `{name, value, hosts, header?, scheme?, replace?}` | 200, the fresh keys object (§18.6.1) |
 | POST | `/keys/<n>/delete` | `{name}` | 200, the fresh keys object (§18.6.1) |
+| GET | `/orders/<n>` | | 200, the orders object (§18.6.2) |
+| POST | `/orders/<n>` | `{text}` | 200, the fresh orders object (§18.6.2) |
+| POST | `/orders/<n>/drop` | `{id}` | 200, the fresh orders object (§18.6.2) |
 | GET | `/google/<alias>/labels` | | 200, `{"alias", "labels": [str]}` (§18.7) |
 | GET | `/google/<alias>/calendars` | | 200, `{"alias", "calendars": [{id, title, primary, access}]}` (§18.7) |
 | POST | `/setup/hello/<n>` | (empty) | 200, `{"said", "chat": {"id", "title"}}` (§18.8) |
@@ -2662,6 +2665,24 @@ false (`--refuse-existing`). Invalid input is `400 bad_request`. An existing nam
 `404 not_found`. Both POSTs return the fresh keys object. All three routes answer `409 refused` in the verb's words
 if the store cannot be read. Values never appear in arguments, logs, answers or errors. A server without these
 routes answers `404 not_found`. The app says "This needs a newer SHAFT server."
+
+#### 18.6.2 Standing orders
+
+In the SHAFT app, the chat's ⋯ menu → Settings for <instance> → Standing orders. These paired-device routes run the
+`shaft orders <n> ... --json` verb with the device's actor. All three return
+`{"orders": [Order], "dropped": [Order], "max_text": 1000, "max_orders": 40}`.
+Orders in force are oldest first, and the 20 most recently dropped are newest first.
+
+Each Order has `id`, `text`, `by` (operator or instance), `added_at` (stamped time), `refusals` (count),
+`dropped_at` (stamped time or null), `dropped_by` (operator, instance or null), `asked` (the operator's
+words, or empty), and `replaced_by` (order id or null). A dropped row with null `dropped_by` predates
+drop attribution and is treated as operator-dropped.
+
+`POST /orders/<n>` accepts only `{"text": str}`. Empty, oversized or invalid text is 400 bad_request.
+At the cap it returns 409 refused. A text already in force is a no-op. Restore uses this route with the
+dropped text and receives a new id. `POST /orders/<n>/drop` takes only `{"id": str}`. An invalid id is
+400 bad_request, an unknown id 404 not_found, and an already dropped order 409 refused.
+On an older server, GET returns 404. The app says "This needs a newer SHAFT server."
 
 ### 18.7 `GET /google/<alias>/labels` and `/calendars`
 

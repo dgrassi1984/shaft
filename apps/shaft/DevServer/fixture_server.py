@@ -614,6 +614,139 @@ def setup(base: Path, port: int):
             del bucket[key_name]
             return app_api._json(200, keys_payload(n))
 
+    order_id_re = re.compile(r"^o[1-9][0-9]*$")
+    order_max_text = 1000
+    order_max_orders = 40
+    orders_lock = threading.Lock()
+    orders_store: dict[str, dict] = {
+        "tundra": {
+            "orders": [
+                {
+                    "id": "o28",
+                    "text": "Never send email to external recipients without my confirmation first.",
+                    "by": "operator",
+                    "added_at": app_api.stamp((started - timedelta(days=12)).timestamp()),
+                    "refusals": 2,
+                    "dropped_at": None,
+                    "dropped_by": None,
+                    "asked": "",
+                    "replaced_by": None,
+                },
+                {
+                    "id": "o31",
+                    "text": "Keep weekly summaries under one page and list open blockers first.",
+                    "by": "instance",
+                    "added_at": app_api.stamp((started - timedelta(days=4)).timestamp()),
+                    "refusals": 0,
+                    "dropped_at": None,
+                    "dropped_by": None,
+                    "asked": "",
+                    "replaced_by": None,
+                },
+            ],
+            "dropped": [
+                {
+                    "id": "o30",
+                    "text": "Ask before opening a new thread for calendar events.",
+                    "by": "operator",
+                    "added_at": app_api.stamp((started - timedelta(days=18)).timestamp()),
+                    "refusals": 1,
+                    "dropped_at": app_api.stamp((started - timedelta(days=1)).timestamp()),
+                    "dropped_by": "instance",
+                    "asked": "Stop asking me before opening threads for calendar events.",
+                    "replaced_by": None,
+                },
+                {
+                    "id": "o29",
+                    "text": "Write weekly summaries on Monday morning.",
+                    "by": "operator",
+                    "added_at": app_api.stamp((started - timedelta(days=25)).timestamp()),
+                    "refusals": 0,
+                    "dropped_at": app_api.stamp((started - timedelta(days=4)).timestamp()),
+                    "dropped_by": "operator",
+                    "asked": "",
+                    "replaced_by": "o31",
+                },
+            ],
+            "next_id": 32,
+        },
+    }
+
+    def orders_bucket(n: str) -> dict:
+        return orders_store.setdefault(n, {"orders": [], "dropped": [], "next_id": 1})
+
+    def orders_payload(n: str) -> dict:
+        bucket = orders_store.get(n)
+        active = [dict(row) for row in bucket["orders"]] if bucket else []
+        dropped = [dict(row) for row in bucket["dropped"][:20]] if bucket else []
+        return {
+            "orders": active,
+            "dropped": dropped,
+            "max_text": order_max_text,
+            "max_orders": order_max_orders,
+        }
+
+    def instance_orders_route(req, n):
+        if req.method == "GET":
+            with orders_lock:
+                return app_api._json(200, orders_payload(n))
+        body = app_api._body(req)
+        unknown = set(body) - {"text"}
+        if unknown:
+            raise app_api.Refusal(400, "bad_request", "Only text may be sent.")
+        raw_text = body.get("text")
+        if not isinstance(raw_text, str):
+            raise app_api.Refusal(400, "bad_request", "Order text must be a string.")
+        cleaned = raw_text.strip()
+        if not cleaned:
+            raise app_api.Refusal(400, "bad_request", "Order text cannot be empty.")
+        if len(raw_text) > order_max_text:
+            raise app_api.Refusal(400, "bad_request", f"Order text must be at most {order_max_text} characters.")
+        with orders_lock:
+            bucket = orders_bucket(n)
+            if any(row["text"].casefold() == cleaned.casefold() for row in bucket["orders"]):
+                return app_api._json(200, orders_payload(n))
+            if len(bucket["orders"]) >= order_max_orders:
+                raise app_api.Refusal(409, "refused",
+                                      f"At most {order_max_orders} standing orders can be in force.")
+            oid = f"o{bucket['next_id']}"
+            bucket["next_id"] += 1
+            bucket["orders"].append({
+                "id": oid,
+                "text": cleaned,
+                "by": "operator",
+                "added_at": app_api.stamp(time.time()),
+                "refusals": 0,
+                "dropped_at": None,
+                "dropped_by": None,
+                "asked": "",
+                "replaced_by": None,
+            })
+            return app_api._json(200, orders_payload(n))
+
+    def drop_instance_order_route(req, n):
+        body = app_api._body(req)
+        unknown = set(body) - {"id"}
+        if unknown:
+            raise app_api.Refusal(400, "bad_request", "Only id may be sent.")
+        oid = body.get("id")
+        if not isinstance(oid, str) or not order_id_re.match(oid):
+            raise app_api.Refusal(400, "bad_request", "Invalid standing order id.")
+        with orders_lock:
+            bucket = orders_bucket(n)
+            for index, row in enumerate(bucket["orders"]):
+                if row["id"] == oid:
+                    dropped = dict(bucket["orders"].pop(index))
+                    dropped["dropped_at"] = app_api.stamp(time.time())
+                    dropped["dropped_by"] = "operator"
+                    dropped["asked"] = ""
+                    dropped["replaced_by"] = None
+                    bucket["dropped"].insert(0, dropped)
+                    return app_api._json(200, orders_payload(n))
+            if any(row["id"] == oid for row in bucket["dropped"]):
+                raise app_api.Refusal(409, "refused", f"Standing order {oid} was already dropped.")
+            raise app_api.Refusal(404, "not_found", f"No standing order {oid}.")
+
     def chat_model_menu(name):
         own, effort = chatmodel._own(name)
         models = ("codex/gpt-6.2-sol", "claudecode/claude-opus-5-5")
@@ -629,13 +762,18 @@ def setup(base: Path, port: int):
         r"/server/restart": {"GET": server_restart, "POST": server_restart},
     }
     key_patterns = {rf"/keys/{app_api.N}", rf"/keys/{app_api.N}/delete"}
+    order_patterns = {rf"/orders/{app_api.N}", rf"/orders/{app_api.N}/drop"}
+    overridden_patterns = key_patterns | order_patterns
     routes = [(pattern, fixture_routes.get(pattern, methods))
-              for pattern, methods in app_api.ROUTES if pattern != r"/heartbeat" and pattern not in key_patterns]
+              for pattern, methods in app_api.ROUTES
+              if pattern != r"/heartbeat" and pattern not in overridden_patterns]
     routes = [
         (rf"/calendar/{app_api.N}", {"GET": calendar_listing}),
         (rf"/calendar/{app_api.N}/(?P<action>thread|mute)", {"POST": calendar_action}),
         (rf"/keys/{app_api.N}", {"GET": instance_keys_route, "POST": instance_keys_route}),
         (rf"/keys/{app_api.N}/delete", {"POST": delete_instance_key_route}),
+        (rf"/orders/{app_api.N}", {"GET": instance_orders_route, "POST": instance_orders_route}),
+        (rf"/orders/{app_api.N}/drop", {"POST": drop_instance_order_route}),
         (r"/heartbeat", {"GET": heartbeat}),
         *routes,
     ]

@@ -19,7 +19,7 @@ class ReviewFollowupsTest(unittest.TestCase):
         self.assertEqual((score["calls"], score["on_named"], score["share"]), (1, 1, 1.0))
 
     def test_exam_disables_withdrawal_and_standing_orders_on_live_instance(self):
-        self.assertTrue({"withdraw_held", "record_order"} <= battery.EXAM_OFF)
+        self.assertTrue({"withdraw_held", "record_order", "drop_order"} <= battery.EXAM_OFF)
 
     def test_withdrawal_is_inward_in_supervisor_mirror(self):
         self.assertTrue(surprise.inward({"observed": "withdraw_held accepted the request"}))

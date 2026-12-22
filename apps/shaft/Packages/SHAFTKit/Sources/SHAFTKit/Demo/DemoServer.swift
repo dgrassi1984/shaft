@@ -183,6 +183,35 @@ private final class DemoState: @unchecked Sendable {
         var created: String?
     }
 
+    private struct DemoOrder {
+        var id: String
+        var text: String
+        var by: String
+        var addedAt: String
+        var refusals: Int
+        var droppedAt: String?
+        var droppedBy: String?
+        var asked: String
+        var replacedBy: String?
+
+        var json: [String: Any] {
+            [
+                "id": id,
+                "text": text,
+                "by": by,
+                "added_at": addedAt,
+                "refusals": refusals,
+                "dropped_at": droppedAt as Any? ?? NSNull(),
+                "dropped_by": droppedBy as Any? ?? NSNull(),
+                "asked": asked,
+                "replaced_by": replacedBy as Any? ?? NSNull(),
+            ]
+        }
+    }
+
+    private static let orderMaxText = 1000
+    private static let orderMaxOrders = 40
+
     private static let sampleTailnetHost = TailnetHost(host: "box.tail-net.ts.net", port: 443)
     private let lock = NSRecursiveLock()
     private let now = Date()
@@ -199,6 +228,9 @@ private final class DemoState: @unchecked Sendable {
     private var eventThreadsQuiet: Set<String> = []
     private var tailnetHosts: [String: Set<TailnetHost>] = [:]
     private var instanceKeys: [String: [DemoKey]] = [:]
+    private var activeOrders: [String: [DemoOrder]] = [:]
+    private var droppedOrders: [String: [DemoOrder]] = [:]
+    private var nextOrderNumber: [String: Int] = [:]
     private var feeds: [String: [String: Any]] = [:]
     private var order: [String: [String]] = [:]
     private var unread: Set<String> = ["wisp", "ada"]
@@ -285,6 +317,30 @@ private final class DemoState: @unchecked Sendable {
                     header: "Authorization", scheme: "Bearer", address: nil,
                     created: "2026-12-19T11:51:32"),
         ]
+        activeOrders["tundra"] = [
+            DemoOrder(id: "o28",
+                      text: "Never send email to external recipients without my confirmation first.",
+                      by: "operator", addedAt: DemoData.stamp(now.addingTimeInterval(-12 * 86_400)),
+                      refusals: 2, droppedAt: nil, droppedBy: nil, asked: "", replacedBy: nil),
+            DemoOrder(id: "o31",
+                      text: "Keep weekly summaries under one page and list open blockers first.",
+                      by: "instance", addedAt: DemoData.stamp(now.addingTimeInterval(-4 * 86_400)),
+                      refusals: 0, droppedAt: nil, droppedBy: nil, asked: "", replacedBy: nil),
+        ]
+        droppedOrders["tundra"] = [
+            DemoOrder(id: "o30",
+                      text: "Ask before opening a new thread for calendar events.",
+                      by: "operator", addedAt: DemoData.stamp(now.addingTimeInterval(-18 * 86_400)),
+                      refusals: 1, droppedAt: DemoData.stamp(now.addingTimeInterval(-86_400)),
+                      droppedBy: "instance", asked: "Stop asking me before opening threads for calendar events.",
+                      replacedBy: nil),
+            DemoOrder(id: "o29",
+                      text: "Write weekly summaries on Monday morning.",
+                      by: "operator", addedAt: DemoData.stamp(now.addingTimeInterval(-25 * 86_400)),
+                      refusals: 0, droppedAt: DemoData.stamp(now.addingTimeInterval(-4 * 86_400)),
+                      droppedBy: "operator", asked: "", replacedBy: "o31"),
+        ]
+        nextOrderNumber["tundra"] = 32
     }
 
     private func calendarAgenda(_ name: String, from: String?, to: String?) -> DemoResponse {
@@ -823,6 +879,73 @@ private final class DemoState: @unchecked Sendable {
         return .json(instanceKeysJSON(instance))
     }
 
+    private func standingOrdersJSON(_ instance: String) -> [String: Any] {
+        [
+            "orders": activeOrders[instance, default: []].map(\.json),
+            "dropped": Array(droppedOrders[instance, default: []].prefix(20)).map(\.json),
+            "max_text": Self.orderMaxText,
+            "max_orders": Self.orderMaxOrders,
+        ]
+    }
+
+    private func addDemoOrder(_ instance: String, json: [String: Any]) -> DemoResponse {
+        guard Set(json.keys).isSubset(of: ["text"]) else {
+            return .error(400, code: "bad_request", message: "Only text may be sent.")
+        }
+        guard let rawText = json["text"] as? String else {
+            return .error(400, code: "bad_request", message: "Order text must be a string.")
+        }
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .error(400, code: "bad_request", message: "Order text cannot be empty.")
+        }
+        guard rawText.unicodeScalars.count <= Self.orderMaxText else {
+            return .error(400, code: "bad_request", message: "Order text must be at most \(Self.orderMaxText) characters.")
+        }
+        var active = activeOrders[instance, default: []]
+        let folded = trimmed.folding(options: .caseInsensitive, locale: nil)
+        if active.contains(where: { $0.text.folding(options: .caseInsensitive, locale: nil) == folded }) {
+            return .json(standingOrdersJSON(instance))
+        }
+        guard active.count < Self.orderMaxOrders else {
+            return .error(409, code: "refused", message: "At most \(Self.orderMaxOrders) standing orders can be in force.")
+        }
+        let number = nextOrderNumber[instance] ?? 1
+        nextOrderNumber[instance] = number + 1
+        active.append(DemoOrder(id: "o\(number)", text: trimmed, by: "operator",
+                                addedAt: DemoData.stamp(Date()), refusals: 0,
+                                droppedAt: nil, droppedBy: nil, asked: "", replacedBy: nil))
+        activeOrders[instance] = active
+        return .json(standingOrdersJSON(instance))
+    }
+
+    private func dropDemoOrder(_ instance: String, json: [String: Any]) -> DemoResponse {
+        guard Set(json.keys).isSubset(of: ["id"]) else {
+            return .error(400, code: "bad_request", message: "Only id may be sent.")
+        }
+        guard let orderID = json["id"] as? String,
+              orderID.range(of: "^o[1-9][0-9]*$", options: .regularExpression) != nil else {
+            return .error(400, code: "bad_request", message: "Invalid standing order id.")
+        }
+        var active = activeOrders[instance, default: []]
+        if let index = active.firstIndex(where: { $0.id == orderID }) {
+            var order = active.remove(at: index)
+            order.droppedAt = DemoData.stamp(Date())
+            order.droppedBy = "operator"
+            order.asked = ""
+            order.replacedBy = nil
+            activeOrders[instance] = active
+            var dropped = droppedOrders[instance, default: []]
+            dropped.insert(order, at: 0)
+            droppedOrders[instance] = dropped
+            return .json(standingOrdersJSON(instance))
+        }
+        if droppedOrders[instance, default: []].contains(where: { $0.id == orderID }) {
+            return .error(409, code: "refused", message: "Standing order \(orderID) was already dropped.")
+        }
+        return .error(404, code: "not_found", message: "No standing order \(orderID).")
+    }
+
     private func supervisorSettingsJSON() -> [String: Any] {
         let settings: [[String: Any]] = [
             ["name": "SHAFT_JUDGE_MODELS", "value": "example", "source": "default", "default": "example",
@@ -1051,6 +1174,12 @@ private final class DemoState: @unchecked Sendable {
                 return setDemoInstanceKey(name, json: json)
             case ("POST", "keys") where parts.count == 3 && action == "delete":
                 return deleteDemoInstanceKey(name, json: json)
+            case ("GET", "orders") where parts.count == 2:
+                return .json(standingOrdersJSON(name))
+            case ("POST", "orders") where parts.count == 2:
+                return addDemoOrder(name, json: json)
+            case ("POST", "orders") where parts.count == 3 && action == "drop":
+                return dropDemoOrder(name, json: json)
             case ("POST", "access") where parts.count == 2 && json["grant"] as? String == "event_threads":
                 switch json["action"] as? String {
                 case "grant": eventThreadsEnabled.insert(name)

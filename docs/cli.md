@@ -637,7 +637,7 @@ shaft drive <name> reject <id> --reason "…"
 shaft settings [set KEY=VALUE…|unset KEY…] [--expect KEY=VALUE] [--expect-unset KEY] [--json]
 shaft limits [name] [cloud-cap <usd|off>|consult-cap <usd|off>]
 shaft tools <name> [on|off <tool>]
-shaft orders <name> [list|add TEXT|drop ID]
+shaft orders <name> [list|add TEXT|drop ID] [--json]
 shaft actions <name>
 shaft actions <name> restore reversible|staged|irreversible
 shaft actions <name> overreach <action-id>
@@ -686,8 +686,11 @@ restore its default.
 `shaft tools` controls supervisor-tool availability in supervisor-owned state. Instances cannot restore a
 disabled tool. `shaft orders` lists, adds, or drops standing orders shown verbatim in runs and conversations.
 The listing includes per-order refusal counts. An instance can record an order heard from the operator with
-`record_order` and cite the message file or conversation ID. Up to 40 orders can be in force. Only the operator
-can drop an order. Orders and held corrections are
+`record_order` and cite the message file or conversation ID. Up to 40 orders can be in force. The operator can drop one directly
+or ask the instance in chat to drop or replace it with `drop_order`. The listing shows who dropped it, the words
+of the request and its replacement. Add the dropped text again to restore it with a new id. Put `--` before a text that contains options. The `--json` option
+returns the current and 20 most recently dropped orders, with the same fields as the app API (§18.6.2).
+Orders and held corrections are
 checked on messages to the operator or another instance, mail drafts and updates, and calendar creation,
 moves and responses. `http_request` and `run` are not checked.
 
