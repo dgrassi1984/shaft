@@ -754,7 +754,7 @@ def message_item(name: str, m: dict, ratings: dict, pending: set[str] = frozense
                 "edited": m.get("edited") or None,
                 "comments": [{"id": c["id"], "doc": c["doc"]} for c in m.get("comments") or []],
                 "reactions": reactions.listed(held)}
-    from . import core, outbox, questions
+    from . import core, mail_card, outbox, questions
     answer = questions.answers().get(m["file"], {}).get("answer")
     opened = m.get("kind") == "question" and not m.get("read") and answer is None
     draft = None
@@ -764,11 +764,14 @@ def message_item(name: str, m: dict, ratings: dict, pending: set[str] = frozense
             signed = any(g["account"] == found["account"] and g.get("signed") for g in core.gchat_grants(name))
             draft = {"app": "gchat", "label": found["label"], "text": found["text"],
                      "signature": outbox.signed_text(name, "").strip() if signed else None, "max": outbox.TEXT_MAX}
+    mail = outbox.mail_of(name, m) if m.get("choices") else None
+    opened = opened and not (mail and mail["state"] != "pending")   # settled in Gmail, or sent and its answer not kept
     re_chat = load(m["re"]) if m.get("re") else None
     return {"key": f"s{f}", "type": "sent", "file": m["file"], "ts": m["ts"],
             "kind": "question" if m.get("kind") == "question" else "message", "read": bool(m.get("read")),
             "text": messages.text_without_attachments(m), "attachments": atts,
             "choices": m.get("choices"), "answer": answer, "draft": draft,
+            **({"mail_draft": mail_card.shown(mail)} if mail else {}),
             "open": opened,
             # an answer from a cycle to work queued in this thread; in From, the ended thread it was for
             "from_cycle": bool(m.get("thread")) and not m.get("talk"),

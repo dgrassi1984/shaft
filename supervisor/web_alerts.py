@@ -50,12 +50,14 @@ def _cid_of_message(row: dict) -> str:
 def event(m: dict) -> dict:
     """What the notification shows: who, whether it asks, its first line; it opens the instance's From feed."""
     name, cid = m["from"], _cid_of_message(m)
+    from . import outbox
     from .web_md import first_line
     first = first_line(messages.text_without_attachments(m)) or "(a file)"   # the text, not its Markdown
     out = {"title": f"{name} {'asks' if m.get('kind') == 'question' else 'says'}", "body": first[:160],
             "url": f"/i/{name}/chat" if cid == "from" else f"/i/{name}/chat?id={cid}",
             "cid": cid, "tag": f"{name}-{m['file']}"}   # its own: a second never replaces it
-    if m.get("kind") == "question" and m.get("choices"):
+    # An email is never sent from a notification's button, which shows only its first line: the card is opened.
+    if m.get("kind") == "question" and m.get("choices") and not outbox.mail_of(name, m):
         out["question"] = {"file": m["file"], "cid": cid, "choices": m["choices"]}
     return out
 

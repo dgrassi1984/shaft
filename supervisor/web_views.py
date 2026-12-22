@@ -2174,10 +2174,80 @@ def _seen_attrs(name: str, key: str | None, attr: str, ts: str) -> Html:
              k=h(' data-seen-key="{k}"', k=key) if key else Html(""))
 
 
+def _mail_editor(file: str, md: dict) -> Html:
+    sender = md.get("from") or md.get("account") or ""
+    from_line = h('<p class="dim mail-from">From {sender}</p>', sender=sender) if sender else Html("")
+    formatted = (h('<p class="warn mail-formatted">This email has formatting made in Gmail. '
+                   'If you change its text here, it goes out as plain text.</p>')
+                 if md.get("formatted") else Html(""))
+    atts = join(h('<li>{name} <span class="dim">({size})</span></li>',
+                  name=a["name"], size=size_label(int(a["size"]))) for a in md.get("attachments") or [])
+    att_block = h('<div class="mail-attachments"><span class="dim">Attachments</span><ul>{atts}</ul></div>',
+                  atts=atts) if atts else Html("")
+    url = md.get("url")
+    gmail_link = (h('<p class="mail-link"><a href="{url}" target="_blank" rel="noopener">Open in Gmail</a></p>',
+                    url=url)
+                  if isinstance(url, str) and url.startswith(("https://", "http://")) else Html(""))
+    return h(
+        '<div class="question-draft question-mail" data-mail-draft="1">'
+        '<input type="hidden" name="mail_version" value="{version}">'
+        '{from_line}'
+        '<label for="mail-to-{file}">To</label>'
+        '<input id="mail-to-{file}" type="text" name="mail_to" value="{to}">'
+        '<label for="mail-cc-{file}">Cc</label>'
+        '<input id="mail-cc-{file}" type="text" name="mail_cc" value="{cc}">'
+        '<label for="mail-bcc-{file}">Bcc</label>'
+        '<input id="mail-bcc-{file}" type="text" name="mail_bcc" value="{bcc}">'
+        '<label for="mail-subject-{file}">Subject</label>'
+        '<input id="mail-subject-{file}" type="text" name="mail_subject" value="{subject}">'
+        '{formatted}'
+        '<label for="mail-text-{file}">Body</label>'
+        '<textarea id="mail-text-{file}" name="mail_text" maxlength="{max}" rows="8">\n{text}</textarea>'
+        '{att_block}{gmail_link}</div>',
+        file=file, version=md.get("version") or "", from_line=from_line,
+        to=md.get("to") or "", cc=md.get("cc") or "", bcc=md.get("bcc") or "",
+        subject=md.get("subject") or "", formatted=formatted,
+        max=md.get("max") or 50000, text=md.get("text") or "",
+        att_block=att_block, gmail_link=gmail_link)
+
+
+def _mail_settled(md: dict, other: str | None = None) -> Html:
+    state = md.get("state")
+    other_html = h('<p class="question-answer">Other: {other}</p>', other=other) if other else Html("")
+    if state == "sent":
+        at = str(md.get("sent") or "")[11:16]
+        line = (f"Sent from Gmail {at}" if md.get("how") == "gmail" else f"Sent {at}").strip()
+        meta = join([
+            h('<p class="dim">To: {v}</p>', v=md["to"]) if md.get("to") else Html(""),
+            h('<p class="dim">Cc: {v}</p>', v=md["cc"]) if md.get("cc") else Html(""),
+            h('<p class="dim">Bcc: {v}</p>', v=md["bcc"]) if md.get("bcc") else Html(""),
+            h('<p class="dim">Subject: {v}</p>', v=md["subject"]) if md.get("subject") else Html(""),
+        ])
+        body = h('<p class="question-edited">{text}</p>', text=md["text"]) if md.get("text") else Html("")
+        return h('<div class="question-mail-settled"><p class="question-answer">{line}</p>{meta}{body}{other}</div>',
+                 line=line, meta=meta, body=body, other=other_html)
+    labels = {
+        "gone": "No longer in Gmail's Drafts.",
+        "replaced": "Replaced by a newer draft.",
+        "discarded": "Not sent: it is in Gmail's Drafts.",
+    }
+    if label := labels.get(state):
+        url = md.get("url")
+        gmail_link = (h(' <a href="{url}" target="_blank" rel="noopener">Open in Gmail</a>', url=url)
+                      if state == "discarded" and isinstance(url, str) and url.startswith(("https://", "http://"))
+                      else Html(""))
+        return h('<p class="dim question-answer">{label}{link}</p>{other}',
+                 label=label, link=gmail_link, other=other_html)
+    return h('<p class="dim question-answer">No longer waiting for an answer.</p>{other}', other=other_html)
+
+
 def _question_card(name: str, cid: str, it: dict) -> Html:
     choices = it.get("choices")
     if not choices:
         return Html("")
+    mail_draft = it.get("mail_draft")
+    if mail_draft and mail_draft.get("state") != "pending":
+        return _mail_settled(mail_draft, (it.get("answer") or {}).get("other"))
     if (answer := it.get("answer")) is not None:
         labels = "; ".join(choices["options"][i]["label"] for i in answer["picked"])
         other = ("; " if labels else "") + f"Other: {answer['other']}" if answer.get("other") else ""
@@ -2195,7 +2265,9 @@ def _question_card(name: str, cid: str, it: dict) -> Html:
                      if option.get("detail") else Html(""))
                    for i, option in enumerate(choices["options"]))
     editor = Html("")
-    if draft := it.get("draft"):
+    if mail_draft:
+        editor = _mail_editor(it["file"], mail_draft)
+    elif draft := it.get("draft"):
         signature = h('<div class="draft-signature">{text}</div>', text=draft["signature"] or "")
         editor = h('<div class="question-draft"><label for="draft-{file}">Message to send</label>{signature}'
                    '<textarea id="draft-{file}" name="text" maxlength="{max}" rows="5">{text}</textarea></div>',

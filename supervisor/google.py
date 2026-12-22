@@ -39,8 +39,9 @@ CALENDAR = "https://www.googleapis.com/auth/calendar.readonly"
 # messages.modify, which gmail.compose cannot call. modify can also trash and relabel any message: SHAFT's code only
 # ever changes labels on a draft it wrote (tests/test_mail_draft.py fails on any other write URL).
 GMAIL_MODIFY = "https://www.googleapis.com/auth/gmail.modify"
-# Drafts in the operator's mailbox (mail.py). Gmail has no drafts-only scope: compose can also send, and no SHAFT
-# code ever does (tests/test_mail_draft.py fails on any send URL).
+# Drafts in the operator's mailbox (mail.py). Gmail has no drafts-only scope: compose can also send. SHAFT sends only a
+# draft whose card the operator pressed Send on (mail_card.send, through Account.send_gmail_draft); nothing an instance
+# can call does (tests/test_mail_draft.py fails on any send URL reached from the broker).
 GMAIL_COMPOSE = "https://www.googleapis.com/auth/gmail.compose"
 DRIVE = "https://www.googleapis.com/auth/drive"
 DRIVE_READONLY = "https://www.googleapis.com/auth/drive.readonly"
@@ -68,9 +69,11 @@ SCOPE_NAMES = {GMAIL: "gmail.readonly", GMAIL_COMPOSE: "gmail.compose", CALENDAR
 # The only writes any operator account's session makes to Gmail, whatever its token allows: a draft upload (new or
 # replaced) and a label change on one message. Account refuses every other one before a request exists, so no send,
 # insert, import, trash, delete, batch or settings call can leave this process by a later mistake or a new caller.
+# The one exception has its own method, Account.send_gmail_draft: sending one existing draft by its ID.
 # An ID is plain (no escape that could hide a path), and never the word Gmail's own send URL puts in its place.
 _GMAIL_WRITES = re.compile(r"(?:POST|PUT) /upload/gmail/v1/users/me/drafts(?:/(?!send$)[A-Za-z0-9_-]+)?"
                            r"|POST /gmail/v1/users/me/messages/(?!send/)[A-Za-z0-9_-]+/modify")
+GMAIL_DRAFT_SEND = "https://gmail.googleapis.com/upload/gmail/v1/users/me/drafts/send"
 
 
 class ForbiddenWrite(PermissionError):
@@ -486,6 +489,15 @@ class Account:
         return self._response(method, url, body, json.load, 30,
                               headers={"Content-Type": content_type}, **params)
 
+    def send_gmail_draft(self, draft_id: str, body: bytes, content_type: str) -> dict:
+        """Send one existing draft with the message given (mail.send_draft): the operator's Send on its card, and the only
+        send this account makes. Without a draft's ID Google would send a new message, so the body must name it."""
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", str(draft_id or "")) \
+                or f'"id": "{draft_id}"'.encode() not in body.split(b"message/rfc822", 1)[0]:
+            raise ForbiddenWrite("refused: only an existing draft can be sent")
+        return self._response("POST", GMAIL_DRAFT_SEND, body, json.load, 60, headers={"Content-Type": content_type},
+                              operator_send=True, uploadType="multipart")
+
     def patch(self, url: str, body: dict, *, etag: str = "", **params) -> dict:
         return self._request("PATCH", url, body, headers={"If-Match": etag} if etag else {}, **params)
 
@@ -507,10 +519,11 @@ class Account:
 
         return self._response("GET", url, None, read, timeout, **params)
 
-    def _response(self, method, url, body, read, timeout, *, headers=None, **params):
+    def _response(self, method, url, body, read, timeout, *, headers=None, operator_send=False, **params):
         """JSON and byte reads share refresh and quota handling; transport errors propagate unchanged."""
-        check_gmail_write(method, url)
-        check_drive_write(method, url)
+        if not (operator_send and (method, url) == ("POST", GMAIL_DRAFT_SEND)):
+            check_gmail_write(method, url)
+            check_drive_write(method, url)
         drive_create = method == "POST" and url == DRIVE_CREATE
         query = urllib.parse.urlencode({k: v for k, v in params.items() if v not in (None, "")}, doseq=True)
         refreshed, waited, attempt = False, 0.0, 0
