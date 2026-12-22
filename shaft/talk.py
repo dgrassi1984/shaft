@@ -377,17 +377,21 @@ def _app_rules(request: dict, held: dict | None) -> tuple[str, str]:
 FRESH_S = 20    # a kept prompt that `prepare` checked this recently is taken as it is by the one reply after it
 
 
+TONE_MARK = re.compile(r"\[[ \t]*ton[eo][ \t]*:[^\]\n]{0,30}\] ?", re.IGNORECASE)   # prompts.TONE_NOTE: how, not what I said
+
+
 def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dict | None) -> str:
     app = request.get("client") or "an app"
     voice = request.get("voice") is True
     cowork = voice and request.get("cowork") is True   # spoken in the Mac's Co-work mode: COWORK_NOTE
+    tones = voice and request.get("tones") is True     # its voice can say a sentence in a tone: TONE_NOTE
     app_rules, _ = _app_rules(request, held)
     specs = toolbox.specs()
 
     def made_of(at) -> str:
-        return json.dumps([voice, cowork, app, app_rules, specs, prompts.sources(state, cfg, at)], default=str)
+        return json.dumps([voice, cowork, tones, app, app_rules, specs, prompts.sources(state, cfg, at)], default=str)
 
-    asked = json.dumps([voice, cowork, app, app_rules, specs], default=str)
+    asked = json.dumps([voice, cowork, tones, app, app_rules, specs], default=str)
     if held is not None:
         prepared, held["asked"] = held.pop("prepared", None), asked
         if prepared and prepared[0] == asked and time.monotonic() - prepared[1] < FRESH_S:
@@ -404,6 +408,8 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
         mode += prompts.COWORK_NOTE
     elif voice:
         mode += prompts.VOICE_NOTE
+    if tones:
+        mode += prompts.TONE_NOTE
     system = prompts.system_prompt(state, cfg, mode, toolbox.describe(), at)
     if app_rules.strip():
         system += (f"\n\n## Instructions from the app {cfg.OPERATOR_NAME} is using (often generic; follow them "
@@ -481,7 +487,8 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
         held["open"] = None      # stopped half way, or ended with fewer tools: the session is not one to go on from
     if reply is not None:
         archive_read_inbox(state, toolbox.log[log_start:])
-        state.append_episode({"kind": "talk", "talk_id": talk_id, "role": "assistant", "content": reply.content,
+        said = TONE_MARK.sub("", reply.content or "") if voice else reply.content
+        state.append_episode({"kind": "talk", "talk_id": talk_id, "role": "assistant", "content": said,
                               "reasoning": reply.reasoning, "tools": toolbox.log[log_start:], "usage": reply.usage,
                               "reply_plan": toolbox.reply_plan,
                               "via": app, **spoken, **toolbox.loop_guard.record()})
