@@ -643,7 +643,7 @@ def _parse_episode_file(root: Path, stamp: tuple, *, strict: bool = False, retai
     for line in jsonl_lines(contents):
         try:
             rec = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if isinstance(rec, dict):
             rows.append(rec)

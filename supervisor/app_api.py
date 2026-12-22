@@ -376,9 +376,11 @@ def _etagged(req: Request, data: dict) -> Response:
 
 
 def _waiting(req: Request) -> Response:
-    from . import waiting
+    from . import waiting, work
 
     names, paused_names = web._instance_lists(web._names())
+    for name in names + paused_names:
+        work.refresh_later(name)
     items = waiting.items(names + paused_names)
     return _etagged(req, {"items": items, **waiting.count_items(items)})
 
@@ -452,6 +454,18 @@ def _waiting_ignore(req: Request) -> Response:
     from . import waiting
 
     data = _body(req)
+    if set(data) == {"items"}:
+        ids = data["items"]
+        if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+            raise Refusal(400, "bad_request", "items must be a list of item ids.")
+        from . import work
+        try:
+            ignored, skipped = waiting.ignore_items(web._names(), ids)
+        except work.Refused as e:
+            raise Refusal(409, "refused", str(e)) from None
+        if ignored:
+            apns.refresh_widgets()
+        return _json(200, {"ignored": ignored, "skipped": skipped})
     if set(data) == {"questions"}:
         keys = data["questions"]
         if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
@@ -463,7 +477,7 @@ def _waiting_ignore(req: Request) -> Response:
             raise Refusal(400, "bad_request", "older_than_days must be a whole number, 0 or more.")
         keys = None
     else:
-        raise Refusal(400, "bad_request", "Send either questions or older_than_days.")
+        raise Refusal(400, "bad_request", "Send questions, items or older_than_days.")
     who = _who(req)
     names, paused_names = web._instance_lists(web._names())
     ignored, skipped = waiting.ignore(names + paused_names, keys=keys, older_than_days=days)
@@ -533,6 +547,59 @@ def _commitments(req: Request, n: str) -> Response:
     for item in out["commitments"]:
         item["due"] = _due_stamp(item["due"])
     return _etagged(req, out)
+
+
+def _work_stamps(value):
+    if isinstance(value, dict):
+        return {k: _due_stamp(v) if k == "due" else stamp(v) if k in ("at", "since", "delivered_at")
+                else _work_stamps(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_work_stamps(v) for v in value]
+    return value
+
+
+def _work(req: Request, n: str, wid: str | None = None) -> Response:
+    from . import work
+
+    if wid is not None:
+        wid = urllib.parse.unquote(wid)
+    try:
+        if req.method == "POST":
+            data = _body(req)
+            action = _str(data, "action")
+            fields = {"seen_all": {"action", "at"}} if wid is None else {
+                "seen": {"action", "at"}, "merge": {"action", "into"}, "stop": {"action"}, "follow": {"action"}}
+            if action not in fields or set(data) != fields[action]:
+                raise Refusal(400, "bad_request", "Invalid work action or fields.")
+            at = _str(data, "at") if "at" in data else None
+            if at is not None and stamp(at) is None:
+                raise Refusal(400, "bad_request", "at must be a timestamp.")
+            into = _str(data, "into") if "into" in data else None
+            work.change(n, wid, action, into=into, at=at)
+            return _json(200, {"ok": True})
+        out = (work.listing(n, all_rows=req.query.get("all") == "1", background=True)
+               if wid is None else work.detail(n, wid))
+        return _etagged(req, _work_stamps(out))
+    except work.Missing as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except work.Refused as e:
+        raise Refusal(409, "refused", str(e)) from None
+
+
+def _work_group(req: Request, n: str) -> Response:
+    from . import work_groups
+    data = _body(req)
+    key = _str(data, "work")
+    gid = data.get("group_id")
+    if "group_id" not in data or (gid is not None and not isinstance(gid, str)):
+        raise Refusal(400, "bad_request", "group_id must be a string or null.")
+    try:
+        linked = work_groups.link(n, key, gid, "operator")
+    except work_groups.Missing as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except (work_groups.Refused, OSError, thread_groups.Refused) as e:
+        raise Refusal(409, "refused", str(e)) from None
+    return _json(200, {"work": key, **work_groups.fields(linked)})
 
 
 def _cycles(req: Request, n: str) -> Response:
@@ -2505,7 +2572,7 @@ RID = r"(?P<rid>r-[0-9]{8}-[0-9a-f]{8})"
 
 def _reminders(req: Request) -> Response:
     """List dated and undated reminders, with counts and the instances that may set them."""
-    from . import core, reminders
+    from . import core, reminders, thread_groups, work_groups
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(req.target).query)
     instance = query.get("instance", [None])[0]
     if instance is not None and not NAME_RE.fullmatch(instance):
@@ -2514,10 +2581,12 @@ def _reminders(req: Request) -> Response:
         rows = reminders.listing(instance, query.get("status", ["all"])[0], limit=sys.maxsize)
     except reminders.Refused as e:
         raise Refusal(400, "bad_request", str(e)) from None
+    work_groups.reminder_fields(rows)
     # Released apps require dates in every row of "reminders".
     return _etagged(req, {"reminders": [r for r in rows if r["due_at"] is not None][:200],
                           "undated": [r for r in rows if r["due_at"] is None], **reminders.counts(instance),
-                          "enabled": [n for n in web._names() if core.reminders_enabled(n)]})
+                          "enabled": [n for n in web._names() if core.reminders_enabled(n)],
+                          "groups": {n: thread_groups.groups(n) for n in web._names()}})
 
 
 def _reminder_refused(e: Exception):
@@ -2529,7 +2598,7 @@ def _reminder_refused(e: Exception):
 
 def _create_reminder(req: Request) -> Response:
     """The operator's own reminder: {title, due_at?, timezone?, body?, instance?}."""
-    from . import reminders
+    from . import reminders, work_groups
     data = _body(req)
     instance = data.get("instance")
     if instance is not None and (not isinstance(instance, str) or instance not in web._names()):
@@ -2545,13 +2614,13 @@ def _create_reminder(req: Request) -> Response:
     except Exception as e:
         _reminder_refused(e)
     log(f"{_who(req)}: operator set reminder {row['id']}" + (f" for {instance}" if instance else ""))
-    return _json(200, {"reminder": row})
+    return _json(200, {"reminder": work_groups.reminder_fields([row])[0]})
 
 
 def _reminder_action(req: Request, rid: str, act: str) -> Response:
     """complete | cancel | reopen | snooze {preset: 15m|1h|3h|tomorrow|3d|1w | until, timezone?} |
     update {title?, body?, due_at?, timezone?}; each takes expect_rev (409 when it changed)."""
-    from . import reminders
+    from . import reminders, work_groups
     data = _body(req)
     rev = data.get("expect_rev")
     if rev is not None and type(rev) is not int:
@@ -2582,7 +2651,7 @@ def _reminder_action(req: Request, rid: str, act: str) -> Response:
     except Exception as e:
         _reminder_refused(e)
     log(f"{_who(req)}: operator {act} reminder {rid}")
-    return _json(200, {"reminder": row})
+    return _json(200, {"reminder": work_groups.reminder_fields([row])[0]})
 
 
 # -- instance settings and services (§15) -----------------------------------------------------------------------------
@@ -3955,6 +4024,9 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/instances/{N}/delete", {"POST": _delete_instance}),
     (rf"/plan/{N}", {"GET": _plan}),
     (rf"/commitments/{N}", {"GET": _commitments}),
+    (rf"/work/{N}", {"GET": _work, "POST": _work}),
+    (rf"/work/{N}/(?P<wid>[^/]+)", {"GET": _work, "POST": _work}),
+    (rf"/work-group/{N}", {"POST": _work_group}),
     (rf"/cycles/{N}", {"GET": _cycles}),
     (rf"/cycles/{N}/(?P<ts>\d{{4}}-\d{{2}}-\d{{2}}T\d{{2}}:\d{{2}}:\d{{2}})", {"GET": _cycle}),
     (rf"/settings/{N}", {"GET": _get_settings, "POST": _set_settings}),

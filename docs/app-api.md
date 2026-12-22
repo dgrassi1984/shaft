@@ -2254,6 +2254,7 @@ uses the same bearer, ETag and unknown-instance response as §16.1.
 | Field | Type | Meaning |
 |---|---|---|
 | `jobs_off` | bool | Whether the operator turned scheduled jobs off for this instance |
+| `groups` | list | All the instance's groups as `{id, name}`, in display order |
 | `jobs` | list | Declared jobs, by plugin name |
 | `not_run`, `changing` | list of str | Reasons schedules are not run, and sorted names of scheduled plugins with uncommitted changes |
 | `jobs_error` | str | Empty when read, otherwise why jobs could not be read (also when git cannot tell which plugins are committed: then no job runs), with empty lists and `jobs_off: false` |
@@ -2282,6 +2283,89 @@ and `error` (str or null, at most 200 characters).
 Each commitment has `id`, `promise`, `due` (offset timestamp, plain date or null), `status` (`"open"` or
 `"overdue"`), `made_to`, `criterion` (str), and `self` (bool, true when made to `"self"`, `"own"` or the
 instance's own name).
+
+Each job and commitment also has `group` (`{id, name}` or null) and `group_by` (`"operator"`, `"instance"`,
+`"thread"`, or null). An explicit choice of no group has a null group and the author of the choice.
+Otherwise a reminder or promise follows the current group of its origin thread.
+
+### 16.1b `POST /app/v1/work-group/<n>`
+
+Accepts `{work, group_id}`. The work key is `job:<plugin>`, `reminder:<id>`, or `promise:<id>`.
+The group ID is a string or null (explicitly no group). Returns `200 {work, group, group_by}` with
+`group_by: "operator"`. Only the operator can change an operator's choice. A link grants no access.
+Missing work or group returns `404 not_found`, a refused write returns `409 refused`, and missing fields or
+bad types return `400 bad_request`.
+
+### 16.1c Autonomous work
+
+`GET /app/v1/work/<n>?all=1` returns the instance's autonomous work with the same bearer and ETag as §16.1.
+Filing runs in the background. The first filing pass looks back three days, and the store remembers that boundary.
+Reads use the episode index and current cycle activity without calculating daily spend. Filing reads the full
+episodes it is about to classify. Malformed records and facts are skipped. A provider failure stops the pass.
+An invalid classification leaves the record unfiled while the pass continues. After three passes with an invalid
+answer, the record gets its own work, titled with the first eight words of its goal. The store remembers the attempts.
+
+An open operator promise has its own row until a filing record exists. Operator promises must be filed as work.
+The default listing omits quiet filed works and those the operator stopped following. A live classification can add
+a temporary work in the API process until the cycle ends. A failed live classification is retried at most once
+a minute per instance.
+
+The classifier writes titles, reasons and changes in the language most existing works use, or in the record's
+language when there are no existing works. Titles are cut to eight words. A recurrent daily or weekly routine
+is one work across its days. Records join an existing work only when they advance the same outcome. Changes
+describe results for the operator. Finished means nothing is left to do, decide or wait for, including a one-off
+check with no findings.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `now` | object or null | Running cycle, if known. `{goal, since, work}` where `work` is `{id, title}` or null while unclassified. |
+| `works` | list of Row | Newest record first. |
+| `upkeep` | object | `{count, rows: [{at, goal}]}` for the last 24 hours, at most 30 rows, newest first. |
+| `unfiled` | int | Records awaiting filing. |
+| `error` | str | Empty on success, otherwise why the store or last filing failed. |
+
+Each Row has these fields.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id`, `title`, `why` | str | Stable work ID (`w-` with eight hexadecimal digits, or `promise:<id>` while unfiled), title and reason. |
+| `state` | str | First applicable of `waiting`, `working`, `stuck`, `scheduled`, `delivered`, `open`, `quiet`. |
+| `change` | str | Newest recorded change, empty if none. |
+| `at` | timestamp | Newest record time. |
+| `next` | object or null | Soonest future open promise, `{at, text}`. Date-only deadlines use local midnight. |
+| `changed` | bool | A change is newer than the shared seen mark. First backfill starts seen. |
+| `delivered_at` | timestamp or null | Latest delivery recorded by the supervisor. |
+| `group` | object or null | `{id, name}` of the group its newest grouped promise belongs to (§16.1a), else null. |
+| `count` | int | Number of linked records. |
+
+A work is waiting while it has a waiting item, working while its cycle runs, stuck after its newest cycle ended
+badly or a linked promise is more than an hour overdue, scheduled with a future open promise, open while a
+linked promise is at most an hour overdue, delivered when
+a delivery is recorded and either the work is finished or its newest record contains a delivery, open when
+unfinished and touched within the last 24 hours, and quiet otherwise. At this last stage, finished work with no
+delivery is quiet.
+A document alone is a result. Delivery requires a message or a verified reMarkable send.
+
+`GET /app/v1/work/<n>/<id>` returns the Row with these extra fields. A merged ID resolves to its destination.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `events` | list | Up to 60 changes, newest first, `{at, text, facts: [Fact], asked: bool}`. |
+| `results` | list | Unique facts, newest first. |
+| `promises` | list | `{id, promise, due, status, criterion}` from the ledger. `due` can be a plain date. |
+| `chats` | list | `{cid, title}` for linked conversations. |
+| `stopped` | bool | Whether the operator stopped following this work. |
+
+A Fact has `kind`, `at`, `ref`, `title`, and `cid` (chat ID or null). Kinds are `message` (message filename),
+`document` (path inside `notes/docs/` or delivered attachment feed path `message/<file>/<index>`),
+`artifact` (slug), `draft` (Gmail draft ID), `remarkable` (document ID), and `chat_draft` (draft card ID).
+All timestamps follow §1.6.
+
+`POST /app/v1/work/<n>/<id>` accepts `{"action":"merge","into":"<id>"}`, `{"action":"stop"}`,
+`{"action":"follow"}`, or `{"action":"seen","at":"<timestamp>"}`. `POST /app/v1/work/<n>` accepts
+`{"action":"seen_all","at":"<timestamp>"}`. Success returns `{"ok":true}`. Seen marks advance across devices.
+Stopped work continues collecting records. Missing work returns `404 not_found`, malformed actions return
+`400 bad_request`, and merging into the same or a missing work returns `409 refused`.
 
 ### 16.2 `GET /app/v1/cycles/<n>?before=&filter=`
 
@@ -2545,7 +2629,7 @@ needs --model"). Keys are set first with `/setup/secret`. Success:
 | `provider` | str | the provider |
 | `model` | str | the instance model it suggests: a new instance's `LLM_MODEL` (`--model` when given; else OpenRouter's first instance model, or Codex's default) |
 | `changed` | [str] | the settings it changed |
-| `covers` | [str] | what the provider now runs, of `instances`, `judge`, `judge2`, `coder`, `consult`, `describe`, `recap`, `trial` (`supervisor/provider.py` `FUNCTIONS`) |
+| `covers` | [str] | what the provider now runs, of `instances`, `judge`, `judge2`, `coder`, `consult`, `describe`, `recap`, `work`, `trial` (`supervisor/provider.py` `FUNCTIONS`) |
 | `off` | [{`function`, `why`}] | what stays off with this provider, and why |
 | `not_live` | [str] | the running services (`api`, `web`, `scheduler`, `telegram`) that still hold another value of a setting the preset wrote (changed now or by an earlier save): the wizard restarts each (`api restart --json`, `web restart --json`, `autonomy restart`, `telegram restart`, as local processes, web last), waits for the web service to answer again, and only then runs Test |
 
@@ -3001,7 +3085,8 @@ in the thread within the grace period (600 seconds by default).
 An undated reminder stays in the list without firing, notifying the operator, or opening a thread. Snoozing one
 makes the chosen time its due time.
 
-Returns an ETagged `{reminders, undated, due, open, undated_open, kept, enabled}` object. For compatibility with
+Returns an ETagged `{reminders, undated, due, open, undated_open, kept, enabled, groups}` object.
+`groups` maps each instance name to its list of `{id, name}` in display order. For compatibility with
 older apps, `reminders` lists up to 200 rows with a non-null `due_at` and `fire_at`. `undated` holds every matching
 row with a null `due_at`, including finished rows. The counts have the same meaning as in the instances
 list. `enabled` lists instances with the Reminders grant. `?instance=<name>` filters both lists and the counts.
@@ -3020,6 +3105,7 @@ in newest-created order. Finished rows come last, newest first.
 | `completed_by`, `completed_at`, `note` | Who finished it, when, and any reason. These fields may be null. |
 | `source`, `rev`, `fired_for` | Optional creation metadata, integer revision, and the last fire time claimed by the scheduler, if any. |
 | `thread_id` | ID of the associated open thread, or null. |
+| `group`, `group_by` | Resolved group and author as in §16.1a, both null for an unassigned reminder. Each reminder action returns these fields too. |
 | `place`, `arrived_at` | A place reminder's circle `{label, latitude, longitude, radius_m}` and when his arrival there was reported, or null. A place reminder has no `due_at` until he arrives: then `due_at` is the arrival's receipt time and it fires as any other. Before that, `snooze` and a new `due_at` are refused with `409 refused`. With `notify_operator` false it is its instance's own note for that moment. |
 
 ### `POST /app/v1/reminders`
@@ -3152,6 +3238,7 @@ instances, plus due reminders that have no instance. Items appear in this order.
 2. Unread questions with no recorded answer.
 3. Active reminders at or past their fire time.
 4. Contacts with messages waiting, using the same waiting count as §25.
+5. Questions found in delivered messages (`ask`) and unsent Gmail drafts (`draft`).
 
 Open questions leave this list on their own without being archived or modified in two cases:
 
@@ -3159,14 +3246,21 @@ Open questions leave this list on their own without being archived or modified i
 - The operator sent a turn in the question's chat (`cid`, either its thread or `from` for Main) whose timestamp is
   later than the question's timestamp.
 
+An `ask` leaves the list after a later operator turn in its chat, the same age limit, or dismissal. Messages
+already represented by a question do not produce a second item. A `draft` uses its Gmail draft ID and subject,
+including drafts made during conversations. A draft whose latest card is sent, discarded, replaced or gone
+leaves the list immediately, using the card record. Its `cid` opens the card's chat when known.
+A background refresh checks other drafts at most every two minutes. Unknown draft status is hidden.
+Reading the list never waits for Gmail.
+
 Within each kind, items appear oldest first, with unknown times last. `count` is the number of items.
 `by_instance` maps instance names to their nonzero counts. A reminder without an instance contributes only
 to `count`.
 
 | Item field | Type | Meaning |
 |---|---|---|
-| `kind` | str | `approval`, `question`, `reminder`, or `contact` |
-| `id` | str | Unique within the kind. A question uses its feed key. |
+| `kind` | str | `approval`, `question`, `reminder`, `contact`, `ask`, or `draft` |
+| `id` | str | Unique within the kind. A question uses its feed key, an ask its message filename, a draft its draft ID. |
 | `instance` | str or null | The associated instance, if any. |
 | `title` | str | One line, up to 120 characters plus an ellipsis when cut. |
 | `detail` | str or null | The proposed event time, the reminder body's first line, or the number of messages waiting for a contact, when available. |
@@ -3177,6 +3271,7 @@ to `count`.
 | `file` | str or null | The question's filename as accepted by `POST /app/v1/chat/<n>/answer` (§6). |
 | `choices` | object or null | The question's choice options, in the form `{options: [{label, detail}], multiple}`, when present. |
 | `text` | str or null | The question text with surrounding whitespace removed, up to 2000 characters plus `…` when cut. |
+| `work` | object or null | `{id, title}` of the associated work, when filed. |
 | `rev` | int or null | A reminder's revision: sent as `expect_rev`, it completes the reminder as it was shown. |
 
 Timestamps use §1.6.
@@ -3186,17 +3281,18 @@ Timestamps use §1.6.
 Archives open operator-inbox questions from listed and individually paused instances by moving each file to
 `operator-inbox/read` and recording a dismissal with action `"archive"` (`messages._archive`).
 
-Send a JSON object with one of two fields:
+Send a JSON object with one of these fields:
 
 - `{"questions": ["<key>", ...]}`: feed keys as returned by `GET /app/v1/waiting` (`"s"` plus the URL-encoded plain
   filename). Keys that are malformed, path-like, already archived, not questions, unknown, or from an unlisted
   instance are skipped and returned in `skipped`.
+- `{"items": ["ask:<id>", "draft:<id>"]}`: dismiss open asks or drafts without archiving a message or sending a draft.
 - `{"older_than_days": N}`: a non-negative integer `N`. Archives every open question to the operator from listed and
   individually paused instances sent more than `N` days ago. `0` archives all open questions, including those hidden
   from `GET /app/v1/waiting` by `SHAFT_WAITING_QUESTION_DAYS` or a later operator turn.
 
 Returns `200 {"ignored": int, "skipped": [str]}`. Returns `400 bad_request` when the body is not a JSON object,
-supplies neither or both fields, includes unknown fields, or has an invalid type or negative `older_than_days`.
+supplies zero or multiple fields, includes unknown fields, or has an invalid type or negative `older_than_days`.
 
 ### 24.2 Unread replies
 

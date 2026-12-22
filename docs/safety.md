@@ -43,7 +43,9 @@ The broker call log includes the class, action id and disposition for classified
 
 A group's context holds instructions, source references and decisions confirmed by the operator. It grants no
 access and is not a confidentiality boundary. Instances read referenced files through their own tools under
-their current grants.
+their current grants. Linking a job, reminder or promise to a group chooses which context applies and grants no
+access. Only the operator writes group context or changes a work link the operator chose. Trial replays and battery
+exams receive no work context.
 
 ## Sandbox
 
@@ -650,6 +652,15 @@ model that is the instance's own (an operator whose one provider offers one mode
 verdict records `"independence": "same-model"`; a pool of several models never does. A trial pair keeps
 one judge for both orders; a battery item one grader for both arms, and a battery era is the whole pool. Results
 feed `self/stats.md`.
+
+### Autonomous work filing
+
+The model selected by `SHAFT_WORK_MODEL` receives recent work titles and changes, a cycle's goal, success
+criterion, origin, outcome, unfinished tasks, written document paths and up to 600 characters from each delivered
+operator message in its run. A promise gives its text, due time and criterion. A live classification receives
+its goal and recent works. `recap.redact` removes known secret patterns before sending this data through
+`modelcall.ask`. The model's output groups records and describes changes. Message logs and served call fingerprints
+supply the delivery facts. Set `SHAFT_WORK_MODEL=none` to turn the model calls off.
 
 ### Conversation order checks
 

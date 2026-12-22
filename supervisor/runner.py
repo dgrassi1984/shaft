@@ -637,6 +637,8 @@ def run_agent(name: str, kind: str, agent_args: list[str], interactive: bool, wa
             held.release()
         if kind == "live":
             _second_judge_later()
+            from . import work
+            work.start(name)
 
 
 def _second_judge_later() -> None:

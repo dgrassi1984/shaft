@@ -241,7 +241,7 @@ def _delivery_stamp(file: str) -> tuple:
     return tuple(file_stamp(SUP_DIR, f"{folder}/{file}") for folder in _OPERATOR_MESSAGE_DIRS)
 
 
-def _checked_rows(name: str) -> list[dict]:
+def _checked_rows(name: str, rows: list[dict] | None = None) -> list[dict]:
     from . import messages
 
     root = INSTANCES / name
@@ -249,7 +249,8 @@ def _checked_rows(name: str) -> list[dict]:
     key = (root, file_stamp(root, FILE), metrics.INSTANCES, metrics._episode_files_key(name),
            log, file_stamp(log), SUP_DIR)
     hit = _SOURCE_MEMO.get(name)
-    if hit and hit[0] == key and all(_delivery_stamp(f) == stamp for f, stamp in hit[1].items()):
+    if (hit and hit[0] == key and (rows == hit[3] if rows is not None else hit[4])
+            and all(_delivery_stamp(f) == stamp for f, stamp in hit[1].items())):
         return hit[2]
 
     deliveries = {}
@@ -259,9 +260,12 @@ def _checked_rows(name: str) -> list[dict]:
             deliveries[file] = _delivery_stamp(file)
         return bool(operator_message(name, file))
 
-    rows = _rows(safe_read(root, FILE, "", errors="replace"))
-    checked = _source_rows(rows, metrics.indexed_episodes(metrics.INSTANCES / name), delivered, name, _received(name))
-    _SOURCE_MEMO[name] = (key, deliveries, checked)
+    current = _rows(safe_read(root, FILE, "", errors="replace"))
+    rows = current if rows is None else rows
+    checked = (_source_rows(rows, metrics.indexed_episodes(metrics.INSTANCES / name), delivered, name,
+                            _received(name)) if rows else [])
+    from .ledger_mirror import CHECKED
+    _SOURCE_MEMO[name] = (key, deliveries, checked, deepcopy(rows, {id(CHECKED): CHECKED}), rows == current)
     return checked
 
 
@@ -269,11 +273,7 @@ def ledger(name: str, now: datetime | None = None, rows: list[dict] | None = Non
     """The instance's commitments folded and source-checked; `rows`: the events to fold instead of its file's."""
     if not NAME.fullmatch(name):
         return {}
-    if rows is None:
-        return deepcopy(_fold(_checked_rows(name), now if now is not None else datetime.now()))
-    checked = _source_rows(rows, metrics.indexed_episodes(metrics.INSTANCES / name), lambda file: bool(operator_message(name, file)), name,
-                           _received(name))
-    return _fold(checked, now if now is not None else datetime.now())
+    return deepcopy(_fold(_checked_rows(name, rows), now if now is not None else datetime.now()))
 
 
 def _received(name: str):

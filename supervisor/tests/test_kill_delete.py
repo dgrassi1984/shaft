@@ -337,6 +337,7 @@ class DeleteTest(unittest.TestCase):
         rows of both in the shared files."""
         s = self.sup
         files = ["kdx.sb", "core-changed-kdx", "manual-wake-kdx.log", "talk-history-kdx", "locks/recap-kdx.lock",
+                 "work/kdx.json", "work/kdx.lock", "work/kdx.file.lock", "work/kdx.draft.lock",
                  "update-queued-kdx",   # a queued update must not reach a new instance of the same name
                  "episode-index/kdx/2026-10-20.json", "conversations/kdx/old.talk", "judgments/kdx.jsonl", "judgments/kdx-second.jsonl",
                  "judgments/kdx-unsampled.jsonl", "judgments/kdx-surprise-baseline.jsonl",

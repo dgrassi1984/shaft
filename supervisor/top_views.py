@@ -449,6 +449,8 @@ def render_costs(snap, ui, width, height):
              f"judge ${today['judge']:.2f}", f"coder ${today['coder']:.2f}"]
     if today["recaps"]:
         parts.append(f"recaps ${today['recaps']:.2f}")
+    if today.get("work"):
+        parts.append(f"work ${today['work']:.2f}")
     if today["other"]:
         parts.append(f"other ${today['other']:.2f}")
     head_t.append(" · ".join(parts))

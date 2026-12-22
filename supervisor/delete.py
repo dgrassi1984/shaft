@@ -67,8 +67,10 @@ def own_files(name: str) -> list[Path]:
              s / "battery" / f"{name}.sb", s / "battery" / f"{name}-control.sb", s / "battery" / "control" / name,
              s / "battery" / "exam" / name, s / "web" / "comments" / f"{name}.json", s / "web" / "decks" / name,
              s / "web" / "group-context" / f"{name}.json", s / "web" / "thread-groups" / f"{name}.json",
+             s / "web" / "work-groups" / f"{name}.json", s / "web" / "work-groups" / f"{name}.lock",
              s / "web" / "thread-pins" / f"{name}.json",
              s / "web" / "page-seen" / f"{name}.json",
+             *(s / "work" / f"{name}{suffix}" for suffix in (".json", ".lock", ".file.lock", ".draft.lock")),
              s / "web" / "thread-order" / f"{name}.json",
              s / "web" / "deck-notices" / name, s / "web" / "doc-history" / name, s / "tools" / f"{name}.json",
              s / "instance-notices" / f"{name}.json",
@@ -438,7 +440,7 @@ Its Telegram bot token is not here: `shaft telegram token {name}` sets one again
 
 def delete(name: str, *, keep_archive: bool = True, say=print) -> int:
     """Remove the instance (refusals raise Refused). The caller has asked for the confirmation."""
-    from . import browser, kill, mind, pinned_cards
+    from . import browser, kill, mind, pinned_cards, work
     from .runner import Busy, end_warm, run_lock
     if not NAME_RE.match(name) or name == "operator":
         raise Refused(f"not an instance name: {name!r}")
@@ -470,12 +472,15 @@ def delete(name: str, *, keep_archive: bool = True, say=print) -> int:
             if found.token:
                 _env_drop(_env_key(name))
             for p in found.files:
+                if p.parent == SUP_DIR / "work":
+                    continue  # The filing process may still be returning from a model call.
                 if p.parent == SUP_DIR / "web" / "cards":
                     with pinned_cards.store_lock(p.parent):
                         _remove(p)
                 else:
                     _remove(p)
             _remove_git(name, found)
+            work.forget(name)
             if found.mind:
                 shutil.rmtree(found.mind)
     except Busy:

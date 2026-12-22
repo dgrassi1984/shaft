@@ -41,8 +41,8 @@ Source: [supervisor/core.py](../supervisor/core.py).
 
 | Key | Purpose | Source |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | Every `claude-…` model: instance models, and the supervisor's judges, coding, recaps and image descriptions when their knobs name one | [cloudllm.py](../supervisor/cloudllm.py), [modelcall.py](../supervisor/modelcall.py) |
-| `OPENROUTER_API_KEY` | Every `openrouter/…` model: instance models, decision models, consultations, and judges, coding, recaps and image descriptions when their knobs name one | [cloudllm.py](../supervisor/cloudllm.py), [modelcall.py](../supervisor/modelcall.py) |
+| `ANTHROPIC_API_KEY` | Every `claude-…` model: instance models, and the supervisor's judges, coding, recaps, work and image descriptions when their knobs name one | [cloudllm.py](../supervisor/cloudllm.py), [modelcall.py](../supervisor/modelcall.py) |
+| `OPENROUTER_API_KEY` | Every `openrouter/…` model: instance models, decision models, consultations, and judges, coding, recaps, work and image descriptions when their knobs name one | [cloudllm.py](../supervisor/cloudllm.py), [modelcall.py](../supervisor/modelcall.py) |
 | `SHAFT_CUSTOM_API_KEY` | The bearer for the `custom/` endpoint (`SHAFT_CUSTOM_BASE_URL`); a `custom/` model is refused without it, so a server that checks none still needs a placeholder value | [cloudllm.py](../supervisor/cloudllm.py), [modelcall.py](../supervisor/modelcall.py) |
 | `SCRAPEBADGER_API_KEY` | Web search | [broker.py](../supervisor/broker.py) |
 | `HF_TOKEN` | Hugging Face token that Listen uses to load pyannote's gated speaker diarisation model | [opsecrets.py](../supervisor/opsecrets.py), [listen_worker.py](../supervisor/listen_worker.py) |
@@ -210,6 +210,7 @@ Defaults below are source defaults, not values read from this checkout's private
 | `SHAFT_CORRECTION_ALERT_CYCLES` | `6` | alert when an operator correction remains open for more than this many live cycles; 0 disables | [panel.py](../supervisor/panel.py) |
 | `SHAFT_JUDGE_ALERT_USD` | `3` | judge spend per day that raises an alert (the judge has no cap) | [panel.py](../supervisor/panel.py) |
 | `SHAFT_RECAP_MODEL` | `claude-haiku-5-5` | the model that writes the overview's one-line recap of each instance (any model the supervisor calls: claude-…, openrouter/…, a priced custom/… or a codex/… plan model) | [recap.py](../supervisor/recap.py) |
+| `SHAFT_WORK_MODEL` | `claude-haiku-5-5` | the model that files autonomous work (any supervisor model, or `none` to turn filing off) | [work.py](../supervisor/work.py) |
 | `SHAFT_SELF_HOSTED` | `{}` | self-hosted model servers instances may run on through the broker (JSON: name -> url, sampling, think_budget) | [selfhosted.py](../supervisor/selfhosted.py) |
 | `SHAFT_SELF_HOSTED_FALLBACK` | `f"http://127.0.0.1:{LLM_PORTS[0]}/v1"` | the server a self-hosted model's calls fall back to when it is unreachable (empty: none) | [selfhosted.py](../supervisor/selfhosted.py) |
 | `SHAFT_SELF_HOSTED_TIMEOUT_S` | `1800` | seconds a self-hosted server may take to answer one call | [selfhosted.py](../supervisor/selfhosted.py) |
@@ -530,21 +531,21 @@ it). A
 `custom/` model is accepted anywhere only when `SHAFT_CUSTOM_PRICES` declares its price (0 is allowed, for a server of
 your own), so every daily cap counts it; a reply without usage is booked at the worst case. It can be an instance's
 model (`LLM_BASE_URL=broker`, the name in `SHAFT_CLOUD_MODELS`), a judge, the coder, a consult menu entry, the recap
-model, a plan channel's fallback, or `SHAFT_DESCRIBE_MODEL` when `SHAFT_CUSTOM_VISION` lists it as able to read images.
+model, the work model, a plan channel's fallback, or `SHAFT_DESCRIBE_MODEL` when `SHAFT_CUSTOM_VISION` lists it as able to read images.
 Source: [cloudllm.py](../supervisor/cloudllm.py).
 
 ### Provider presets (`shaft provider`)
 
 `shaft provider use openrouter|codex|custom [--json]` writes one consistent set of every model knob the supervisor
 calls itself (`SHAFT_CLOUD_MODELS`, `SHAFT_JUDGE_MODELS`, `SHAFT_JUDGE2_MODEL`, `SHAFT_CODER_MODEL`,
-`SHAFT_CONSULT_MODELS`, `SHAFT_DESCRIBE_MODEL`, `SHAFT_RECAP_MODEL`, `SHAFT_CODEX_FALLBACK_MODEL`,
+`SHAFT_CONSULT_MODELS`, `SHAFT_DESCRIBE_MODEL`, `SHAFT_RECAP_MODEL`, `SHAFT_WORK_MODEL`, `SHAFT_CODEX_FALLBACK_MODEL`,
 `SHAFT_TRIAL_FALLBACK_MODEL`) in one `settings.env` write, each value checked by its knob's parser. It never touches
 `.env`: set the provider's key first with `shaft secrets set`. The Mac app's Model step runs it.
 
 | Provider | What it writes |
 |---|---|
-| `openrouter` | Every model on OpenRouter: the OpenRouter defaults, with the `claude-…` defaults (coder, describe, recap) replaced by their OpenRouter equivalents, and `SHAFT_CLOUD_MODELS` set to three OpenRouter instance models (plus `--model openrouter/…` when given) |
-| `codex` | The ChatGPT plan (`shaft codex login` first): judges, coder, consults, recap and trial fallback on `codex/gpt-6-astra` and `codex/gpt-6.1-sol` (those Codex still lists; a new listed model never joins the judges by itself) (`--model` the instance's, default `codex/gpt-6-astra`; the judges are the others). `SHAFT_CODEX_FALLBACK_MODEL=none`; describe is `none` when the model cannot read images. `SHAFT_CLOUD_MODELS` is left as it is |
+| `openrouter` | Every model on OpenRouter: the OpenRouter defaults, with the `claude-…` defaults (coder, describe, recap, work) replaced by their OpenRouter equivalents, and `SHAFT_CLOUD_MODELS` set to three OpenRouter instance models (plus `--model openrouter/…` when given) |
+| `codex` | The ChatGPT plan (`shaft codex login` first): judges, coder, consults, recap, work and trial fallback on `codex/gpt-6-astra` and `codex/gpt-6.1-sol` (those Codex still lists; a new listed model never joins the judges by itself) (`--model` the instance's, default `codex/gpt-6-astra`; the judges are the others). `SHAFT_CODEX_FALLBACK_MODEL=none`; describe is `none` when the model cannot read images. `SHAFT_CLOUD_MODELS` is left as it is |
 | `custom` | Every function on `custom/<--model>` (judges on `--judge-model` when given). Needs `--base-url` (unless set already), `--price-in` and `--price-out` (and `--judge-price-in`/`--judge-price-out` for a different judge); `--vision` declares the model able to read images. Writes `SHAFT_CUSTOM_BASE_URL`, `SHAFT_CUSTOM_PRICES` and `SHAFT_CUSTOM_VISION` with the preset; the Codex and trial fallbacks are `none`, and describe is `none` unless the model or the judge model reads images |
 
 The preset is written whole. A function whose models cannot be used yet (no key, no login, no price, no endpoint, a
