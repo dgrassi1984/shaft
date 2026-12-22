@@ -99,12 +99,32 @@ private struct MeetingElapsed: View {
 
 private struct WatchMeetingView: View {
     @Environment(WatchModel.self) private var model
+    @AppStorage(MeetingEndRules.longestKey) private var longestHours = MeetingEndRules.defaultLongestHours
     @State private var deleting: WatchMeetings.Pending?
 
     var body: some View {
         let meetings = model.meetings
         List {
             if meetings.started != nil {
+                if let question = meetings.question {
+                    Section {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(question.headline).font(.headline)
+                            if let stopsAt = question.stopsAt {
+                                let now = Date.now
+                                Text(timerInterval: now...max(now, stopsAt), countsDown: true)
+                                    .monospacedDigit()
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.red)
+                            }
+                            Text(question.detail)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        Button(question.keepTitle) { meetings.keepRecording() }
+                        Button("Stop Recording", role: .destructive) { meetings.stop() }
+                    }
+                }
                 MeetingElapsed(meetings: meetings)
                 TimelineView(.periodic(from: .now, by: 0.2)) { _ in
                     ProgressView(value: Double(meetings.level)).accessibilityLabel("Microphone level")
@@ -115,6 +135,16 @@ private struct WatchMeetingView: View {
                     Task { await meetings.start(stopping: model.speaker) }
                 }
                 .disabled(meetings.starting)
+                Picker("Longest recording", selection: $longestHours) {
+                    ForEach(MeetingEndRules.longestChoices, id: \.self) { hours in
+                        Text(MeetingEndRules.longestTitle(hours)).tag(hours)
+                    }
+                }
+            }
+            if meetings.stoppedBecause == .longest {
+                Text("Recording stopped and saved: it reached the longest recording you allow.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
             Text("Tell the people in the meeting that you are recording.")
                 .font(.footnote)

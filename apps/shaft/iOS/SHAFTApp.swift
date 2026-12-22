@@ -229,7 +229,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     }
 
     private nonisolated func respond(to response: UNNotificationResponse) async {
-        let userInfo = response.notification.request.content.userInfo
+        let content = response.notification.request.content
+        let userInfo = content.userInfo
         let instance = NotificationContent.instance(from: userInfo)
         let cid = NotificationContent.cid(from: userInfo)
         let meeting = NotificationContent.meeting(from: userInfo)
@@ -238,7 +239,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let contacts = NotificationContent.contacts(from: userInfo)
         if response.actionIdentifier != UNNotificationDefaultActionIdentifier {
             guard response.actionIdentifier != UNNotificationDismissActionIdentifier else { return }
-            if let approval, response.notification.request.content.categoryIdentifier == ApprovalNotification.category,
+            if let action = MeetingEndNotification.action(response.actionIdentifier) {
+                await actOnMeetingEnd(action)
+                return
+            }
+            if let approval, content.categoryIdentifier == ApprovalNotification.category,
                ApprovalNotification.action(response.actionIdentifier) != nil {
                 await actOnApproval(approval, response.actionIdentifier)
                 return
@@ -253,13 +258,25 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             await sendAnswer(request, instance: instance)
             return
         }
+        let meetingQuestion = MeetingEndNotification.isCategory(content.categoryIdentifier)
         await MainActor.run {
             if contacts {
                 model.openContacts = true
+            } else if meetingQuestion {
+                model.openMeetings = true
             } else {
                 model.notificationTapped(instance: instance, cid: cid, meeting: meeting, reminder: reminder,
                                          approval: approval)
             }
+        }
+    }
+
+    private func actOnMeetingEnd(_ action: MeetingEndNotification.Action) async {
+        switch action {
+        case .keep: meetings.keepRecording()
+        case .stop:
+            meetings.stop()
+            await meetings.settleActivity()
         }
     }
 
