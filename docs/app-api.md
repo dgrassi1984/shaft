@@ -2301,9 +2301,9 @@ bad types return `400 bad_request`.
 `GET /app/v1/work/<n>?all=1` returns the instance's autonomous work with the same bearer and ETag as §16.1.
 Filing runs in the background. The first filing pass looks back three days, and the store remembers that boundary.
 Reads use the episode index and current cycle activity without calculating daily spend. Filing reads the full
-episodes it is about to classify. Malformed records and facts are skipped. A provider failure stops the pass.
+episodes it is about to classify. Malformed facts are skipped, and a cycle that cannot be read stays unfiled and shows in `error`. A provider failure stops the pass.
 An invalid classification leaves the record unfiled while the pass continues. After three passes with an invalid
-answer, the record gets its own work, titled with the first eight words of its goal. The store remembers the attempts.
+answer, the record gets its own work, titled with the first ten words of its goal. The store remembers the attempts.
 
 An open operator promise has its own row until a filing record exists. Operator promises must be filed as work.
 The default listing omits quiet filed works and those the operator stopped following. A live classification can add
@@ -2311,7 +2311,7 @@ a temporary work in the API process until the cycle ends. A failed live classifi
 a minute per instance.
 
 The classifier writes titles, reasons and changes in the language most existing works use, or in the record's
-language when there are no existing works. Titles are cut to eight words. A recurrent daily or weekly routine
+language when there are no existing works. Titles are cut to ten words. A recurrent daily or weekly routine
 is one work across its days. Records join an existing work only when they advance the same outcome. Changes
 describe results for the operator. Finished means nothing is left to do, decide or wait for, including a one-off
 check with no findings.

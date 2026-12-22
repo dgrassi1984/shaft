@@ -160,7 +160,7 @@ class WorkTest(unittest.TestCase):
 
     def test_invalid_first_record_does_not_block_second_and_falls_back_after_three_passes(self):
         later = "2026-11-03T14:30:00"
-        goal = "One two three four five six seven eight nine ten"
+        goal = "One two three four five six seven eight nine ten eleven"
         self.episodes(cycle(intent={"goal": goal}), cycle(later))
         bad = modelcall.Answer(json.dumps(answer("w-unknown")), {}, 0, "m")
         good = modelcall.Answer(json.dumps(answer(new=new(goal))), {}, 0, "m")
@@ -169,7 +169,7 @@ class WorkTest(unittest.TestCase):
             data = work.load(NAME)
             self.assertEqual(list(data["records"]), ["cycle:" + later])
             self.assertEqual(data["attempts"], {"cycle:" + AT: 1})
-            self.assertEqual(next(iter(data["works"].values()))["title"], "One two three four five six seven eight")
+            self.assertEqual(next(iter(data["works"].values()))["title"], "One two three four five six seven eight nine ten")
             work.file_pending(NAME)
             self.assertEqual(work.load(NAME)["attempts"], {"cycle:" + AT: 2})
             work.file_pending(NAME)
@@ -195,7 +195,7 @@ class WorkTest(unittest.TestCase):
         with mock.patch.object(modelcall, "ask", side_effect=ask):
             self.assertEqual(work._ask(work._empty(), record)["new"]["title"], "Review")
 
-    def test_only_selected_full_episodes_are_loaded_and_bad_episode_is_skipped(self):
+    def test_only_selected_full_episodes_are_loaded_and_an_unreadable_one_shows(self):
         later = "2026-11-03T14:30:00"
         self.episodes(cycle(), cycle(later), cycle(intent={"goal": 1}), cycle("invalid"))
         reply = modelcall.Answer(json.dumps(answer(new=new())), {}, 0, "m")
@@ -211,8 +211,25 @@ class WorkTest(unittest.TestCase):
             work.file_pending(NAME)
             self.assertEqual(read.call_count, 2)
             self.assertEqual(list(work.load(NAME)["records"]), ["cycle:" + later])
+            self.assertIn("Cannot read the cycle", work.load(NAME)["error"]["text"])
             work.file_pending(NAME)
             self.assertEqual(read.call_count, 3)
+
+    def test_cycles_are_filed_while_the_day_s_file_grows(self):
+        """2026-12-22: a pass held one snapshot across its model calls, so each new cycle made every later one of
+        that day unreadable, and they were left out without a word."""
+        later, during = "2026-11-03T14:30:00", "2026-11-03T14:45:00"
+        self.episodes(cycle(), cycle(later))
+
+        def ask(*_, **__):
+            self.episodes(cycle(), cycle(later), cycle(during))
+            return modelcall.Answer(json.dumps(answer(new=new())), {}, 0, "m")
+
+        with mock.patch.object(modelcall, "ask", side_effect=ask):
+            work.file_pending(NAME)
+        data = work.load(NAME)
+        self.assertEqual(list(data["records"]), ["cycle:" + AT, "cycle:" + later])
+        self.assertIsNone(data["error"])
 
     def test_states_obey_precedence_and_need_actual_delivery(self):
         ident = self.put(answer(new=new(), finished=True))
