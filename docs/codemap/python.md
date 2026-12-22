@@ -116,6 +116,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/location.py` | `Refused` | `check`, `record`, `forget`, `reports`, `state`, `text` |
 | `supervisor/mail.py` | `NotVisible`, `HistoryExpired` | `labels`, `label_id`, `visible`, `get_thread`, `row`, `search`, `history_now`, `history`, `header`, `attachments`, `body_text`, `sender_line`, `render`, `pick_attachment`, `attachment_bytes`, `reply_defaults`, `build_message`, `create_draft`, `update_draft`, `label_message`, `draft_message_id` |
 | `supervisor/mailbox.py` | — | `device_lock`, `read_key`, `key_for`, `rotate` |
+| `supervisor/maps.py` | `Refused`, `Missing`, `Tools` | `available`, `read`, `path`, `store`, `snapshot`, `public`, `shown`, `items`, `apple_link`, `save_usual`, `usual`, `forget` |
 | `supervisor/mcp_server.py` | — | `handle`, `serve`, `install`, `uninstall`, `command` |
 | `supervisor/meeting_proposals.py` | — | `create`, `drop`, `pending`, `decide` |
 | `supervisor/meeting_upcoming.py` | — | `today_end`, `upcoming`, `remaining_today`, `join_url`, `read` |
@@ -198,7 +199,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_anticipated.py` | `AnticipatedStorageTest`, `AnticipatedTest` | — |
 | `supervisor/tests/test_api.py` | `KeepingStringIO`, `FakeProc`, `ReplyAdmissionTest`, `ApiTest`, `InterjectTest`, `LongReplyTest`, `InboxDoorbellTest`, `ConversationIdTest`, `StreamHeardTest`, `TailscaleLookupTest`, `OutsideTheGuiSessionTest` | `fake_run_agent` |
 | `supervisor/tests/test_apns.py` | `APNsTest` | `unb64`, `raw_to_der` |
-| `supervisor/tests/test_app_api.py` | `StubApns`, `AppTest`, `ChoiceAnswerTest`, `CyclesTest`, `CommitmentsTest`, `AuthTest`, `PairingTest`, `FeedTest`, `PinnedCardTest`, `LongPollTest`, `SendTest`, `SeenTest`, `FeedbackTest`, `DocsTest`, `PushTest`, `MailboxTest`, `FixturesTest` | `turn`, `html_keys`, `json_keys`, `write_or_check_fixtures` |
+| `supervisor/tests/test_app_api.py` | `StubApns`, `AppTest`, `ChoiceAnswerTest`, `CyclesTest`, `CommitmentsTest`, `AuthTest`, `PairingTest`, `FeedTest`, `PinnedCardTest`, `MapsApiTest`, `LongPollTest`, `SendTest`, `SeenTest`, `FeedbackTest`, `DocsTest`, `PushTest`, `MailboxTest`, `FixturesTest` | `turn`, `html_keys`, `json_keys`, `write_or_check_fixtures` |
 | `supervisor/tests/test_app_api_delete.py` | `DeleteInstanceTest`, `SetupModelsTest` | — |
 | `supervisor/tests/test_app_api_google_login.py` | `GoogleLoginRouteTest`, `ConsoleUrlTest` | — |
 | `supervisor/tests/test_app_api_live_state.py` | `LiveStateTest`, `PausedSidebarTest` | — |
@@ -364,6 +365,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_mail_paging.py` | `PagingTest`, `SearchPagingTest` | — |
 | `supervisor/tests/test_mail_watch_labels.py` | `ChosenLabelsTest`, `WatchVerbTest`, `AccessShapeTest`, `WebWatchTest` | — |
 | `supervisor/tests/test_mail_whole_mailbox.py` | `WholeMailboxReadTest`, `WholeMailboxHistoryTest`, `WholeMailboxWatchTest`, `WholeMailboxCliTest`, `WholeMailboxAccessTest` | — |
+| `supervisor/tests/test_maps.py` | `MapsTest` | `place` |
 | `supervisor/tests/test_measure_yields.py` | `MeasurementYieldsToRepliesTest` | — |
 | `supervisor/tests/test_measurement.py` | `InstanceDirCase`, `CycleValueTest`, `JudgingTest`, `ValueTest`, `JudgeMixTest`, `JudgeMixWithinRotationTest`, `ModelTest`, `ProbationMeasureTest`, `ChanceOfDropTest`, `BatteryExamCopyTest`, `HiddenTestsTest`, `BatteryScheduleTest`, `BatteryResultsTest`, `BrokerRootTest`, `BatteryEndToEndTest` | `judgment`, `valued_j`, `tree` |
 | `supervisor/tests/test_mechanisms_248.py` | `UnrecordedOrdersReachInstanceTest`, `IdenticalJobMessagesDroppedTest` | — |

@@ -82,6 +82,9 @@ struct InstanceSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.instanceAccessOnly) private var accessOnly
     @Environment(\.scenePhase) private var scenePhase
+    @State private var usualRoads: [UsualRoads.Entry] = []
+    @State private var forgettingRoad = false
+    @State private var roadError: String?
     @State private var confirmingPause = false
     @State private var pausing = false
     @State private var access: AccessResponse?
@@ -298,6 +301,10 @@ struct InstanceSettingsView: View {
         .background(Color.canvas.ignoresSafeArea())
         .task(id: pane) {
             if pane == .orders { await loadOrders() }
+            if pane == .general, let response = try? await instances.client.usualRoads(store.instance),
+               !Task.isCancelled, !forgettingRoad {
+                usualRoads = response.usual
+            }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active, pane == .orders {
@@ -344,6 +351,37 @@ struct InstanceSettingsView: View {
             SettingTextRow(store: store, field: .operatorName, label: "Your name")
         }
         .listRowBackground(Color.elevated)
+        if !usualRoads.isEmpty {
+            Section("Usual roads") {
+                ForEach(usualRoads) { road in
+                    HStack {
+                        Text(road.name).lineLimit(1)
+                        Spacer(minLength: Design.Space.s8)
+                        Button(role: .destructive) {
+                            forgettingRoad = true
+                            roadError = nil
+                            Task {
+                                defer { forgettingRoad = false }
+                                do {
+                                    usualRoads = try await instances.client.forgetUsualRoad(store.instance, name: road.name).usual
+                                } catch {
+                                    roadError = APIError.from(error)?.message
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "trash").quietHitArea()
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Delete \(road.name)")
+                        .disabled(forgettingRoad)
+                    }
+                }
+                if let roadError {
+                    Text(roadError).font(.footnote).foregroundStyle(Color.warning)
+                }
+            }
+            .listRowBackground(Color.elevated)
+        }
     }
 
     @ViewBuilder
@@ -778,6 +816,9 @@ private struct InstanceAccessSection: View {
                 set: { on in
                     setGrant(AccessGrant(grant: "location", action: on ? "grant" : "revoke")) {
                         if on { locationSharing?.shareForInstanceAccess(using: client) }
+                        #if os(iOS)
+                        locationSharing?.messageAccessChanged(using: client)
+                        #endif
                     }
                 }
             )) { Label("Your location", systemImage: "location") }

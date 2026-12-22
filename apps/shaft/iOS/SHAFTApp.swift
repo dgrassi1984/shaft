@@ -33,6 +33,7 @@ struct SHAFTApp: App {
                 .onChange(of: meetingClient.map(ObjectIdentifier.init)) {
                     WidgetCenter.shared.reloadAllTimelines()        // paired, unpaired or paired anew
                     updateMeetingUploads()
+                    delegate.configureMessageLocation()
                     delegate.locationSharing.updateSession()
                     delegate.watch.updateMailboxKey()
                 }
@@ -136,6 +137,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         guard let session = self?.model.session, session.isPaired, !session.isDemo else { return nil }
         return session.store?.client
     }
+    func configureMessageLocation() {
+        guard locationSharing.supportsMessageLocation, let session = model.session, !session.isDemo,
+              let store = session.store else { return }
+        store.outbox.messageLocation = locationSharing.messageLocation(using: store.client)
+    }
+
     /// The Apple Watch app's way to the server (it has none of its own).
     lazy var watch = WatchRelay(model: model, meetings: meetings) { [weak self] in
         guard let self, let client = meetingClient else { return }   // sent once SHAFT is paired
@@ -162,6 +169,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             }
         }
         #endif
+        configureMessageLocation()
         locationSharing.updateSession()
         UNUserNotificationCenter.current().delegate = self
         // At launch, before anything waits: a watch message may be what woke the app.

@@ -10,6 +10,14 @@ struct LocationSettingsPane: View {
             Toggle("Share my location", isOn: Binding(get: { sharing.isEnabled }, set: sharing.setEnabled))
                 .disabled(!sharing.isEnabled &&
                           (sharing.isUnsupported || sharing.deletionPending || sharing.instances == nil))
+            #if os(iOS)
+            if sharing.supportsMessageLocation {
+                Toggle("Send with my messages", isOn: Binding(get: { sharing.sendWithMessages },
+                                                               set: sharing.setSendWithMessages))
+                Text("Send your current location when you message an instance with location access.")
+                    .foregroundStyle(Color.textSecondary)
+            }
+            #endif
             if sharing.isForgetting {
                 ProgressView("Deleting shared location…")
             } else if sharing.deletionPending {
@@ -57,7 +65,11 @@ struct LocationSettingsPane: View {
 
     private var footer: LocalizedStringKey {
         #if os(iOS)
-        "Your iPhone sends the places you arrive at and leave, and larger moves, to your SHAFT server. Only instances you switch on in their Access settings see it. Turning this off stops sharing and requests deletion of your location history."
+        if sharing.supportsMessageLocation {
+            "Share my location sends the places you arrive at and leave, and larger moves, in the background. Only instances you switch on in their Access settings see it. Turning background sharing off requests deletion of your location history."
+        } else {
+            "Your iPhone sends the places you arrive at and leave, and larger moves, to your SHAFT server. Only instances you switch on in their Access settings see it. Turning this off stops sharing and requests deletion of your location history."
+        }
         #else
         "This Mac sends where it is when it moves a good distance to your SHAFT server. Only instances you switch on in their Access settings see it. Turning this off stops sharing and requests deletion of your location history."
         #endif

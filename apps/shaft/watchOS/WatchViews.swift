@@ -1,3 +1,4 @@
+import MapKit
 import SwiftUI
 
 /// Record from the wrist or choose an instance to talk to.
@@ -253,8 +254,11 @@ struct TalkView: View {
             }
             .labelStyle(.iconOnly)
             .disabled(model.meetings.recordingAudio)
-            Text(reply.text.isEmpty ? AttributedString("(no words in the reply)") : reply.screenText)
-                .font(.footnote)
+            if !reply.text.isEmpty || reply.map == nil {
+                Text(reply.text.isEmpty ? AttributedString("(no words in the reply)") : reply.screenText)
+                    .font(.footnote)
+            }
+            if let map = reply.map { WatchReplyMapView(map: map) }
             if let failure = reply.failure {
                 Text(failure).font(.caption2).foregroundStyle(.orange)
             }
@@ -264,6 +268,54 @@ struct TalkView: View {
                 .foregroundStyle(.orange)
             if retry {
                 Button("Retry", systemImage: "arrow.clockwise") { model.retry(instance) }
+            }
+        }
+    }
+}
+
+
+private struct WatchReplyMapView: View {
+    let map: WatchMapPayload
+    @Environment(\.openURL) private var openURL
+
+    private func coordinate(_ point: MapCoordinate) -> CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: point.latitude, longitude: point.longitude)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(map.title).font(.headline)
+            if !map.points.isEmpty || map.stops.contains(where: { $0.coordinate != nil }) {
+                Map(initialPosition: .automatic, interactionModes: []) {
+                    if map.points.count > 1 {
+                        MapPolyline(coordinates: map.points.map(coordinate))
+                            .stroke(.blue, lineWidth: 3)
+                    }
+                    ForEach(map.stops.indices, id: \.self) { index in
+                        if let point = map.stops[index].coordinate {
+                            Annotation(map.stops[index].name, coordinate: coordinate(point)) {
+                                Text("\(index + 1)")
+                                    .font(.caption2.bold())
+                                    .padding(4)
+                                    .background(.blue, in: Circle())
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                    }
+                }
+                .frame(height: 110)
+                .allowsHitTesting(false)
+                .accessibilityLabel(map.title)
+            }
+            ForEach(map.stops.indices, id: \.self) { index in
+                let stop = map.stops[index]
+                Text("\(index + 1). \(stop.name)").font(.footnote)
+                if !stop.line.isEmpty {
+                    Text(stop.line).font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            if let url = URL(string: map.url) {
+                Button("Open in Maps") { openURL(url) }
             }
         }
     }

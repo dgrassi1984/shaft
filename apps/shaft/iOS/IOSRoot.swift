@@ -83,7 +83,30 @@ struct ChatsLayout: View {
     @State private var resized = Date.distantPast
     @State private var shell = ChatShell(sheetsDocuments: UIDevice.current.userInterfaceIdiom == .phone)
 
+    // In three steps: as one chain the compiler gives up type-checking it on a busy Mac.
     var body: some View {
+        arriving
+        .onAppear(perform: restore)
+        .onDisappear { inspectorRestore?.cancel() }
+        .onChange(of: shell.screen.map(ObjectIdentifier.init)) {
+            inspectorRestore?.cancel()
+            fitColumns()
+        }
+        .onChange(of: shell.screen?.openDocument) { inspectorRestore?.cancel() }
+        .onChange(of: shell.screen?.showDocuments) { inspectorRestore?.cancel() }
+        .onChange(of: store.instances.map(\.name)) { restore() }
+        .onChange(of: model.openChat) { _, target in
+            guard let target else { return }
+            openNotification(target)
+            model.openChat = nil
+        }
+        // Threads read: the default named by its thread, an ended thread given way.
+        .onChange(of: store.threadStates) {
+            if let settled = store.settle(selection) { selection = settled }
+        }
+    }
+
+    private var screens: some View {
         Group {
             if shell.sheetsDocuments {
                 phone
@@ -96,6 +119,11 @@ struct ChatsLayout: View {
         .environment(\.pageCovered, switching || settings)
         .environment(\.openApprovals, { show(.approvals) })
         .environment(\.openWaiting, { show(.waiting) })
+    }
+
+    /// What asks for a screen from outside: a notification, a link, a widget.
+    private var arriving: some View {
+        screens
         .onChange(of: model.openApproval) { _, approval in
             guard approval != nil else { return }
             switching = false
@@ -139,24 +167,6 @@ struct ChatsLayout: View {
             inspectorRestore?.cancel()
             path.removeAll()
             compactColumn = .detail
-        }
-        .onAppear(perform: restore)
-        .onDisappear { inspectorRestore?.cancel() }
-        .onChange(of: shell.screen.map(ObjectIdentifier.init)) {
-            inspectorRestore?.cancel()
-            fitColumns()
-        }
-        .onChange(of: shell.screen?.openDocument) { inspectorRestore?.cancel() }
-        .onChange(of: shell.screen?.showDocuments) { inspectorRestore?.cancel() }
-        .onChange(of: store.instances.map(\.name)) { restore() }
-        .onChange(of: model.openChat) { _, target in
-            guard let target else { return }
-            openNotification(target)
-            model.openChat = nil
-        }
-        // Threads read: the default named by its thread, an ended thread given way.
-        .onChange(of: store.threadStates) {
-            if let settled = store.settle(selection) { selection = settled }
         }
     }
 

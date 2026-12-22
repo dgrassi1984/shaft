@@ -298,7 +298,7 @@ def text(as_of: datetime | None = None) -> str | None:
     if earlier:
         out += " Before that: " + "; ".join(_event(r, now) for r in reversed(earlier)) + "."
     if not _mac(last):
-        out += " His iPhone reports only when he arrives somewhere, leaves, or moves far, so "
+        out += " His iPhone reports when he writes from it, arrives somewhere, leaves, or moves far, so "
         out += ("where he is since he left is unknown until the next report." if last["kind"] == "left" else
                 "between reports he is probably still where it last said.")
     if _mac(last) or since or any(_mac(r) for r in earlier):

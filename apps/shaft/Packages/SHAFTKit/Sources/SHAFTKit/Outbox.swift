@@ -50,6 +50,7 @@ public final class Outbox {
     public private(set) var entries: [OutboxEntry] = []
     public let directory: URL
     @ObservationIgnored public var sender: (any MessageSending)?
+    @ObservationIgnored public var messageLocation: MessageLocation?
     @ObservationIgnored private var discarded = false
 
     /// Stop a throwaway outbox from writing after its demo has been removed, including sends still returning.
@@ -238,7 +239,14 @@ public final class Outbox {
             cid: entry.cid)
         message.looking = entry.looking
         do {
-            let answer = try await sender.send(entry.instance, message)
+            let answer: SendResponse
+            if let messageLocation {
+                answer = try await messageLocation.send(to: entry.instance) {
+                    try await sender.send(entry.instance, message)
+                }
+            } else {
+                answer = try await sender.send(entry.instance, message)
+            }
             entries.removeAll { $0.mid == mid }
             try? FileManager.default.removeItem(at: filesURL(mid))
             savePersisting()
