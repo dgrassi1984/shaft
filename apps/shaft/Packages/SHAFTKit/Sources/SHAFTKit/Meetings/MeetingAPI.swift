@@ -5,10 +5,11 @@ public extension APIClient {
         try await post("/app/v1/meetings", json: request)
     }
 
-    func putMeetingChunk(_ id: String, index: Int, data: Data) async throws -> [Int] {
+    func putMeetingChunk(_ id: String, index: Int, data: Data, timeout: TimeInterval = 60) async throws -> [Int] {
         let path = Self.chunkPath(id, index)
         var request = meetingChunkRequest(id, index: index, length: data.count)
         request.httpBody = data
+        request.timeoutInterval = timeout
         let (body, _) = try await send(request, path: path)
         let result: MeetingChunkReceipt = try Self.decode(body, path: path)
         return result.received

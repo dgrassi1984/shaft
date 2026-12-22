@@ -17,11 +17,18 @@ public final class MeetingUploader {
     public private(set) var state: State = .idle
     public private(set) var bytesSent = 0
     public private(set) var totalBytes = 0
+    /// The last request failed and is tried again: nothing is getting through.
+    public private(set) var waiting = false
 
     private let client: APIClient
     private let audioURL: URL
     private let transfer: MeetingTransfer?
     @ObservationIgnored var waitForDirectTimeout: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    /// How long a chunk may go without moving (s) before its connection counts as dead and it is sent again. On a slow
+    /// network the last half megabyte waits in the system's buffers, which looks the same: so it follows how long chunks take.
+    private var patience = MeetingUploader.leastPatience
+    private static let leastPatience: TimeInterval = 30
+    private static let mostPatience: TimeInterval = 240
     private static var activeRecordings: Set<URL> = []
 
     private struct UploadRecord: Codable {
@@ -47,7 +54,7 @@ public final class MeetingUploader {
         }
     }
 
-    /// With `transfer` (iPhone and iPad) the chunks keep going while the app is suspended; without it they go from here.
+    /// With `transfer` (iPhone and iPad) the chunks keep going while the app is suspended; without it they always go from here.
     public init(client: APIClient, audioURL: URL, transfer: MeetingTransfer? = nil) {
         self.client = client
         self.transfer = transfer
@@ -58,7 +65,10 @@ public final class MeetingUploader {
     /// Optional raw sidecar JSON overrides the sidecar in the create request.
     public func upload(_ create: MeetingCreate, sidecarJSON: Data? = nil) async {
         guard Self.activeRecordings.insert(audioURL).inserted else { return }
-        defer { Self.activeRecordings.remove(audioURL) }
+        defer {
+            Self.activeRecordings.remove(audioURL)
+            waiting = false
+        }
         do {
             var delay = 1
             for attempt in 1...3 {
@@ -182,28 +192,28 @@ public final class MeetingUploader {
         var missing = (0..<count).filter { !received.contains($0) }
         while let index = missing.first {
             try Task.checkCancellation()
-            let limit = transfer?.sendsDirectly
-            if let transfer, limit == nil {
+            if let transfer, transfer.active { await transfer.cancelAll() }   // what the system still has goes from here
+            if let transfer, !transfer.sendsDirectly {
                 return try await transfer.send(missing, of: id, client: client, read: read) { index in
                     bytesSent += min(chunkSize, totalBytes - index * chunkSize)
                     updateProgress()
                 }
             }
             let data = try read(index)
-            guard try await put(id, index: index, data: data, within: limit) else { continue }
+            guard try await put(id, index: index, data: data) else { continue }
             missing.removeFirst()
             bytesSent += data.count
             updateProgress()
         }
     }
 
-    /// Send one chunk from the app. False when `limit` ran out first: the request is given up.
-    private func put(_ id: String, index: Int, data: Data, within limit: Duration?) async throws -> Bool {
-        let request = Task { try await retry { try await client.putMeetingChunk(id, index: index, data: data) } }
+    /// Send one chunk from the app. False when the system is to send it instead (`MeetingTransfer`): the request is given up.
+    private func put(_ id: String, index: Int, data: Data) async throws -> Bool {
+        let request = Task { try await retry { try await putOnce(id, index: index, data: data) } }
         var expired = false
-        let clock = limit.map { limit in
+        let clock = transfer.map { transfer in
             Task {
-                try await waitForDirectTimeout(limit)
+                while transfer.sendsDirectly { try await waitForDirectTimeout(transfer.directCheck) }
                 expired = true
                 request.cancel()
             }
@@ -217,7 +227,20 @@ public final class MeetingUploader {
         }
     }
 
+    private func putOnce(_ id: String, index: Int, data: Data) async throws {
+        let started = ContinuousClock.now
+        do {
+            _ = try await client.putMeetingChunk(id, index: index, data: data, timeout: patience)
+            let taken = TimeInterval((ContinuousClock.now - started).components.seconds)
+            patience = min(max(3 * taken, Self.leastPatience), Self.mostPatience)
+        } catch let error as APIError {
+            if case .transport(URLError.timedOut.rawValue, _) = error { patience = min(2 * patience, Self.mostPatience) }
+            throw error
+        }
+    }
+
     private func updateProgress() {
+        waiting = false
         state = .uploading(totalBytes == 0 ? 1 : Double(bytesSent) / Double(totalBytes))
     }
 
@@ -226,8 +249,11 @@ public final class MeetingUploader {
         while true {
             try Task.checkCancellation()
             do {
-                return try await request()
+                let answer = try await request()
+                waiting = false
+                return answer
             } catch let error as APIError where error.isRetryable || error.status == 408 {
+                waiting = true
                 try await Self.backoff(&delay)
             }
         }

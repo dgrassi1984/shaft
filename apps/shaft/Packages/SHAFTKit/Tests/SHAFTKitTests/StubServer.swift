@@ -64,7 +64,7 @@ final class StubServer: @unchecked Sendable {
         static let notModified = Response(status: 304, headers: [:], body: Data())
     }
 
-    /// Thrown by `answer` to fail the request as the network would.
+    /// Thrown by `answer` to fail the request as the network would; a `URLError` thrown fails it with that error.
     struct NetworkDown: Error {}
 
     let host = "stub-\(UUID().uuidString.lowercased()).example"
@@ -161,7 +161,7 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
                 deliver(response, url: url)
             }
         } catch {
-            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            client?.urlProtocol(self, didFailWithError: error as? URLError ?? URLError(.notConnectedToInternet))
         }
     }
 
