@@ -32,6 +32,7 @@ final class InstanceOrdersStore {
 
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored private var loadGeneration = 0
+    @ObservationIgnored private var refreshPending = false
 
     init(client: APIClient, instance: String) {
         self.client = client
@@ -58,11 +59,29 @@ final class InstanceOrdersStore {
         !busy && orders != nil && !trimmedDraft.isEmpty && !isDraftTooLong
     }
 
+    var unlistedDropError: ActionError? {
+        guard let dropError, orders?.contains(where: { $0.id == dropError.id }) != true else { return nil }
+        return dropError
+    }
+
+    var unlistedRestoreError: ActionError? {
+        guard let restoreError, !dropped.contains(where: { $0.id == restoreError.id }) else { return nil }
+        return restoreError
+    }
+
     func draftDidChange() {
         addError = nil
     }
 
     func load() async {
+        if busy {
+            refreshPending = true
+            return
+        }
+        await performLoad()
+    }
+
+    private func performLoad() async {
         loadGeneration += 1
         let generation = loadGeneration
         loading = true
@@ -84,28 +103,42 @@ final class InstanceOrdersStore {
         }
     }
 
+    private func drainPendingRefresh() async {
+        guard refreshPending, !busy else { return }
+        if Task.isCancelled {
+            Task { await self.drainPendingRefresh() }
+            return
+        }
+        refreshPending = false
+        await performLoad()
+    }
+
     @discardableResult
     func add() async -> Bool {
         guard canAdd else { return false }
         let text = trimmedDraft
         adding = true
         addError = nil
-        defer { adding = false }
+        let succeeded: Bool
         do {
             let answer = try await client.addOrder(instance, text: text)
             show(answer)
             draft = ""
-            return true
+            succeeded = true
         } catch {
-            guard !APIError.isCancellation(error) else { return false }
-            let failure = APIError.from(error)
-            if failure?.status == 404 {
-                addError = Self.newerServerMessage
-            } else {
-                addError = failure?.message ?? error.localizedDescription
+            succeeded = false
+            if !APIError.isCancellation(error) {
+                let failure = APIError.from(error)
+                if failure?.status == 404 {
+                    addError = Self.newerServerMessage
+                } else {
+                    addError = failure?.message ?? error.localizedDescription
+                }
             }
-            return false
         }
+        adding = false
+        await drainPendingRefresh()
+        return succeeded
     }
 
     @discardableResult
@@ -113,24 +146,29 @@ final class InstanceOrdersStore {
         guard !busy else { return false }
         dropping = id
         dropError = nil
-        defer { dropping = nil }
+        let succeeded: Bool
         do {
             let answer = try await client.dropOrder(instance, id: id)
             show(answer)
-            return true
+            succeeded = true
         } catch {
-            guard !APIError.isCancellation(error) else { return false }
-            let failure = APIError.from(error)
-            if failure?.status == 404 || failure?.status == 409 {
-                await load()
-                if orders?.contains(where: { $0.id == id }) == true {
+            succeeded = false
+            if !APIError.isCancellation(error) {
+                let failure = APIError.from(error)
+                if failure?.status == 404 || failure?.status == 409 {
+                    refreshPending = false
+                    await performLoad()
+                    if orders?.contains(where: { $0.id == id }) == true {
+                        dropError = ActionError(id: id, message: failure?.message ?? error.localizedDescription)
+                    }
+                } else {
                     dropError = ActionError(id: id, message: failure?.message ?? error.localizedDescription)
                 }
-            } else {
-                dropError = ActionError(id: id, message: failure?.message ?? error.localizedDescription)
             }
-            return false
         }
+        dropping = nil
+        await drainPendingRefresh()
+        return succeeded
     }
 
     @discardableResult
@@ -138,20 +176,24 @@ final class InstanceOrdersStore {
         guard !busy else { return false }
         restoring = order.id
         restoreError = nil
-        defer { restoring = nil }
+        let succeeded: Bool
         do {
             let answer = try await client.addOrder(instance, text: order.text)
             show(answer)
-            return true
+            succeeded = true
         } catch {
-            guard !APIError.isCancellation(error) else { return false }
-            let failure = APIError.from(error)
-            let message = failure?.status == 404
-                ? Self.newerServerMessage
-                : (failure?.message ?? error.localizedDescription)
-            restoreError = ActionError(id: order.id, message: message)
-            return false
+            succeeded = false
+            if !APIError.isCancellation(error) {
+                let failure = APIError.from(error)
+                let message = failure?.status == 404
+                    ? Self.newerServerMessage
+                    : (failure?.message ?? error.localizedDescription)
+                restoreError = ActionError(id: order.id, message: message)
+            }
         }
+        restoring = nil
+        await drainPendingRefresh()
+        return succeeded
     }
 
     /// The list a change answered with: newer than any load still on its way, which is dropped.
@@ -162,18 +204,12 @@ final class InstanceOrdersStore {
     }
 
     private func apply(_ answer: StandingOrders) {
-        orders = answer.orders
+        orders = Array(answer.orders.reversed())
         dropped = answer.dropped
         maxText = answer.maxText
         maxOrders = answer.maxOrders
         loadError = nil
         unsupported = false
-        if let dropError, !answer.orders.contains(where: { $0.id == dropError.id }) {
-            self.dropError = nil
-        }
-        if let restoreError, !answer.dropped.contains(where: { $0.id == restoreError.id }) {
-            self.restoreError = nil
-        }
     }
 
     func activeMetadata(for order: StandingOrder) -> String {

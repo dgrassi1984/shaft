@@ -583,6 +583,14 @@ struct DemoTests {
         let duplicate = try await client.addOrder("tundra", text: text)
         #expect(duplicate.orders.map(\.id) == ["o28", "o31", "o32"])
 
+        let caseDuplicate = try await client.addOrder("tundra", text: text.uppercased())
+        #expect(caseDuplicate.orders.map(\.id) == ["o28", "o31", "o32"])
+
+        let street = try await client.addOrder("ada", text: "Use Straße spelling.")
+        #expect(street.orders.map(\.id) == ["o1"])
+        let casefoldDuplicate = try await client.addOrder("ada", text: "USE STRASSE SPELLING.")
+        #expect(casefoldDuplicate.orders.map(\.id) == ["o1"])
+
         let empty = await #expect(throws: APIError.self) {
             _ = try await client.addOrder("tundra", text: "   ")
         }
@@ -602,6 +610,22 @@ struct DemoTests {
             _ = try await client.dropOrder("tundra", id: "o32")
         }
         #expect(alreadyDropped?.status == 409 && alreadyDropped?.code == "refused")
+
+        // Dropping > 20 orders limits only the response to 20; dropping an older dropped id still returns 409, not 404.
+        _ = try await client.dropOrder("ada", id: "o1")
+        for index in 2...22 {
+            let created = try await client.addOrder("ada", text: "Temporary rule \(index)")
+            let id = try #require(created.orders.last?.id)
+            let after = try await client.dropOrder("ada", id: id)
+            #expect(after.dropped.count <= 20)
+        }
+        let adaAfterDrops = try await client.orders("ada")
+        #expect(adaAfterDrops.dropped.count == 20)
+        #expect(!adaAfterDrops.dropped.contains(where: { $0.id == "o1" }))
+        let oldDropped = await #expect(throws: APIError.self) {
+            _ = try await client.dropOrder("ada", id: "o1")
+        }
+        #expect(oldDropped?.status == 409 && oldDropped?.code == "refused")
 
         let missingOrder = await #expect(throws: APIError.self) {
             _ = try await client.dropOrder("tundra", id: "o999")

@@ -68,6 +68,36 @@ class FixtureOrdersTest(unittest.TestCase):
                 self.assertEqual(status, 200, duplicate)
                 self.assertEqual([o["id"] for o in duplicate["orders"]], ["o28", "o31", "o32"])
 
+                # Case-insensitive / casefold duplicates are also no-op 200.
+                status, case_dup = request("/app/v1/orders/tundra", "POST", {"text": multiline.upper()}, token=ios_token)
+                self.assertEqual(status, 200, case_dup)
+                self.assertEqual([o["id"] for o in case_dup["orders"]], ["o28", "o31", "o32"])
+
+                status, street = request("/app/v1/orders/wisp", "POST", {"text": "Use Straße spelling."}, token=ios_token)
+                self.assertEqual(status, 200, street)
+                self.assertEqual([o["id"] for o in street["orders"]], ["o1"])
+                status, fold_dup = request("/app/v1/orders/wisp", "POST", {"text": "USE STRASSE SPELLING."}, token=ios_token)
+                self.assertEqual(status, 200, fold_dup)
+                self.assertEqual([o["id"] for o in fold_dup["orders"]], ["o1"])
+
+                # Dropping > 20 orders limits only the answer to 20; dropping an older one again is 409, not 404.
+                status, _ = request("/app/v1/orders/wisp/drop", "POST", {"id": "o1"}, token=ios_token)
+                self.assertEqual(status, 200)
+                for i in range(2, 23):
+                    status, created = request("/app/v1/orders/wisp", "POST", {"text": f"Temporary rule {i}"}, token=ios_token)
+                    self.assertEqual(status, 200, created)
+                    oid = created["orders"][-1]["id"]
+                    status, after = request("/app/v1/orders/wisp/drop", "POST", {"id": oid}, token=ios_token)
+                    self.assertEqual(status, 200, after)
+                    self.assertLessEqual(len(after["dropped"]), 20)
+                status, wisp_listed = request("/app/v1/orders/wisp", token=ios_token)
+                self.assertEqual(status, 200, wisp_listed)
+                self.assertEqual(len(wisp_listed["dropped"]), 20)
+                self.assertNotIn("o1", [o["id"] for o in wisp_listed["dropped"]])
+                status, old_dropped = request("/app/v1/orders/wisp/drop", "POST", {"id": "o1"}, token=ios_token)
+                self.assertEqual(status, 409, old_dropped)
+                self.assertEqual(old_dropped["error"]["code"], "refused")
+
                 # Bad add payloads -> 400 bad_request.
                 for payload in (
                     {"text": ""},

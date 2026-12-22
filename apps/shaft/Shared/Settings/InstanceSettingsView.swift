@@ -134,6 +134,7 @@ struct InstanceSettingsView: View {
         .frame(minWidth: 680, idealWidth: 780, maxWidth: .infinity, minHeight: 480, idealHeight: 600,
                maxHeight: .infinity)
         #endif
+        .interactiveDismissDisabled(ordersBusy)
         .task { await store.load() }
         .task { await loadAccess() }
         .task { await loadKeys() }
@@ -159,6 +160,10 @@ struct InstanceSettingsView: View {
         }
     }
 
+    private var ordersBusy: Bool {
+        ordersStore?.busy == true
+    }
+
     /// Before the settings load: the message alone, titled, with Done.
     private func stack<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         NavigationStack {
@@ -168,7 +173,7 @@ struct InstanceSettingsView: View {
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
                 #endif
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(ordersBusy) } }
                 .background(Color.canvas.ignoresSafeArea())
         }
     }
@@ -220,7 +225,7 @@ struct InstanceSettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if sizeClass == .compact {
-                    ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(ordersBusy) }
                 }
             }
             #endif
@@ -232,11 +237,11 @@ struct InstanceSettingsView: View {
                         #if os(iOS)
                         .navigationBarTitleDisplayMode(.inline)
                         #endif
-                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(ordersBusy) } }
                 } else {
                     MarkMessage("\(store.instance)", message: Text("Choose a section."))
                         #if os(iOS)
-                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(ordersBusy) } }
                         #endif
                 }
             }
@@ -295,10 +300,17 @@ struct InstanceSettingsView: View {
             if pane == .orders { await loadOrders() }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active, pane == .orders, ordersStore?.busy != true {
+            if phase == .active, pane == .orders {
                 Task { await loadOrders() }
             }
         }
+        #if os(macOS)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if pane == .orders {
+                Task { await loadOrders() }
+            }
+        }
+        #endif
     }
 
     @ViewBuilder

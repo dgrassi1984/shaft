@@ -6,38 +6,8 @@ struct InstanceOrdersSection: View {
     @Binding var confirmingDrop: StandingOrder?
 
     var body: some View {
-        Section {
-            if let error = store.loadError {
-                Text(error)
-                    .foregroundStyle(store.unsupported ? Color.textSecondary : Color.warning)
-                if !store.unsupported {
-                    Button("Try again") { Task { await store.load() } }
-                        .foregroundStyle(Color.brand)
-                        .disabled(store.busy)
-                }
-            }
-            if let orders = store.orders {
-                if orders.isEmpty {
-                    Text("No standing orders in force.")
-                        .foregroundStyle(Color.textSecondary)
-                } else {
-                    ForEach(orders) { order in
-                        activeRow(order)
-                    }
-                }
-            } else if store.loadError == nil {
-                ProgressView("Loading standing orders…")
-            }
-        } header: {
-            Text("In force")
-        } footer: {
-            Text("These are decisions that stay in force until dropped; \(store.instance) sees each one every time it runs, and you can also ask it in chat to drop one.")
-                .foregroundStyle(Color.textSecondary)
-        }
-        .listRowBackground(Color.elevated)
-
         if store.orders != nil {
-            Section("Add") {
+            Section {
                 TextField("New standing order", text: draftBinding,
                           prompt: Text("Write a decision that stays in force until dropped"),
                           axis: .vertical)
@@ -64,18 +34,73 @@ struct InstanceOrdersSection: View {
                         .font(.footnote)
                         .foregroundStyle(Color.warning)
                 }
+                if store.dropped.isEmpty, let error = store.unlistedRestoreError {
+                    Text("Couldn't restore \(error.id): \(error.message)")
+                        .font(.footnote)
+                        .foregroundStyle(Color.warning)
+                }
+            } header: {
+                Text("Add")
+            } footer: {
+                introText
             }
             .listRowBackground(Color.elevated)
+        }
 
-            if !store.dropped.isEmpty {
-                Section("Dropped recently") {
-                    ForEach(store.dropped) { order in
-                        droppedRow(order)
+        Section {
+            if let error = store.loadError {
+                Text(error)
+                    .foregroundStyle(store.unsupported ? Color.textSecondary : Color.warning)
+                if !store.unsupported {
+                    Button("Try again") { Task { await store.load() } }
+                        .foregroundStyle(Color.brand)
+                        .disabled(store.busy)
+                }
+            }
+            if let orders = store.orders {
+                if orders.isEmpty {
+                    Text("No standing orders in force.")
+                        .foregroundStyle(Color.textSecondary)
+                } else {
+                    ForEach(orders) { order in
+                        activeRow(order)
                     }
                 }
-                .listRowBackground(Color.elevated)
+            } else if store.loadError == nil {
+                ProgressView("Loading standing orders…")
+            }
+            if let error = store.unlistedDropError {
+                Text("Couldn't drop \(error.id): \(error.message)")
+                    .font(.footnote)
+                    .foregroundStyle(Color.warning)
+            }
+        } header: {
+            Text("In force")
+        } footer: {
+            if store.orders == nil {
+                introText
             }
         }
+        .listRowBackground(Color.elevated)
+
+        if store.orders != nil, !store.dropped.isEmpty {
+            Section("Dropped recently") {
+                ForEach(store.dropped) { order in
+                    droppedRow(order)
+                }
+                if let error = store.unlistedRestoreError {
+                    Text("Couldn't restore \(error.id): \(error.message)")
+                        .font(.footnote)
+                        .foregroundStyle(Color.warning)
+                }
+            }
+            .listRowBackground(Color.elevated)
+        }
+    }
+
+    private var introText: some View {
+        Text("These are decisions that stay in force until dropped; \(store.instance) sees each one every time it runs, and you can also ask it in chat to drop one.")
+            .foregroundStyle(Color.textSecondary)
     }
 
     private var draftBinding: Binding<String> {

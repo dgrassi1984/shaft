@@ -903,7 +903,8 @@ private final class DemoState: @unchecked Sendable {
             return .error(400, code: "bad_request", message: "Order text must be at most \(Self.orderMaxText) characters.")
         }
         var active = activeOrders[instance, default: []]
-        if active.contains(where: { $0.text == trimmed }) {
+        let folded = trimmed.folding(options: .caseInsensitive, locale: nil)
+        if active.contains(where: { $0.text.folding(options: .caseInsensitive, locale: nil) == folded }) {
             return .json(standingOrdersJSON(instance))
         }
         guard active.count < Self.orderMaxOrders else {
@@ -936,7 +937,7 @@ private final class DemoState: @unchecked Sendable {
             activeOrders[instance] = active
             var dropped = droppedOrders[instance, default: []]
             dropped.insert(order, at: 0)
-            droppedOrders[instance] = Array(dropped.prefix(20))
+            droppedOrders[instance] = dropped
             return .json(standingOrdersJSON(instance))
         }
         if droppedOrders[instance, default: []].contains(where: { $0.id == orderID }) {

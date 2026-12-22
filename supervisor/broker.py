@@ -2809,7 +2809,8 @@ class Broker:
                                               for line in t["shown"].splitlines())]
             if not own:
                 raise PermissionError("the operator has written no words of his own in this reply")
-            words = "\n\n".join(t["shown"] for t in visible)
+            quoted = "\n".join(line for t in visible for line in t["shown"].splitlines()
+                               if line.lstrip().startswith(">"))
             asked = "\n\n".join("\n".join(line for line in t["shown"].splitlines()
                                            if not line.lstrip().startswith(">")) for t in own)
             row["request"] = asked[:orders.ASKED_MAX]
@@ -2835,14 +2836,16 @@ class Broker:
                        for t in turns[clear:last + 1][-8:] if t["role"] in ("user", "assistant") and t not in visible
                        and not any(t.get(k) for k in ("hidden", "retried", "refused"))]
             try:
-                verdict = orders.requested(self.name, order, replacement, active, context, words,
+                verdict = orders.requested(self.name, order, replacement, active, context, asked, quoted,
                                            exclude=metrics.own_models(self.name))
             except Exception as e:
                 raise PermissionError(f"the request could not be checked ({type(e).__name__}: {e}); try again "
                                       "or the operator can drop it himself") from None
             row.update(verdict)
-            if not verdict["asked"]:
-                raise PermissionError(f"{verdict['reason']} Ask him plainly whether to drop it")
+            if not verdict["allowed"]:
+                raise PermissionError(
+                    f"not {'replaced' if replacement else 'dropped'}: {verdict['reason']} If he changed only a part, pass "
+                    "the whole new order as replacement; if you are not sure what he wants, ask him plainly")
             current = web_chat.load(cid)
             if (not current or not current.get("reply") or current.get("turns") != turns or
                     current["reply"].get("started") != chat["reply"].get("started")):

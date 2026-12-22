@@ -158,7 +158,7 @@ struct InstanceOrdersTests {
             server.answer { _ in .init(200, Self.sampleJSON) }
             let store = makeStore(server)
             await store.load()
-            #expect(store.orders?.map(\.id) == ["o28", "o31"])
+            #expect(store.orders?.map(\.id) == ["o31", "o28"])
 
             server.answer { request in
                 if request.method == "GET" { return .init(200, Self.afterDropJSON) }
@@ -185,13 +185,144 @@ struct InstanceOrdersTests {
         let dropped = await store.drop(id: "o28")
         #expect(!dropped)
         #expect(store.dropError == .init(id: "o28", message: "Disk full."))
-        #expect(store.orders?.map(\.id) == ["o28", "o31"])
+        #expect(store.unlistedDropError == nil)
+        #expect(store.orders?.map(\.id) == ["o31", "o28"])
 
         let droppedOrder = try #require(store.dropped.first)
         let restored = await store.restore(droppedOrder)
         #expect(!restored)
         #expect(store.restoreError == .init(id: droppedOrder.id, message: "Disk full."))
+        #expect(store.unlistedRestoreError == nil)
         #expect(store.draft == "Keep this typed text")
+    }
+
+    @Test func activeOrdersReverseServerListNewestFirst() async {
+        let server = SetupStub()
+        let outOfNumericOrder = #"""
+        {
+          "orders": [
+            {"id": "o10", "text": "Oldest", "by": "operator"},
+            {"id": "o2", "text": "Middle", "by": "operator"},
+            {"id": "o31", "text": "Newest", "by": "instance"}
+          ],
+          "dropped": [],
+          "max_text": 1000,
+          "max_orders": 40
+        }
+        """#
+        server.answer { _ in .init(200, outOfNumericOrder) }
+        let store = makeStore(server)
+
+        await store.load()
+
+        #expect(store.orders?.map(\.id) == ["o31", "o2", "o10"])
+    }
+
+    @Test func refreshRequestedDuringMutationRunsOnceMutationEnds() async throws {
+        let refreshedJSON = #"""
+        {
+          "orders": [
+            {"id": "o28", "text": "Never send external mail without confirmation.", "by": "operator"},
+            {"id": "o31", "text": "Keep weekly summaries under one page.", "by": "instance"},
+            {"id": "o32", "text": "Added elsewhere.", "by": "operator"}
+          ],
+          "dropped": [],
+          "max_text": 1000,
+          "max_orders": 40
+        }
+        """#
+        for mutationFails in [false, true] {
+            let server = SetupStub()
+            server.answer { _ in .init(200, Self.sampleJSON) }
+            let store = makeStore(server)
+            await store.load()
+            #expect(store.orders?.map(\.id) == ["o31", "o28"])
+
+            let gate = OrdersHoldGate()
+            server.answer { request in
+                if request.method == "POST" {
+                    if mutationFails {
+                        return .init(500, #"{"error":{"code":"internal","message":"Disk full."}}"#,
+                                     hold: { await gate.wait() })
+                    }
+                    return .init(200, Self.sampleJSON, hold: { await gate.wait() })
+                }
+                return .init(200, refreshedJSON)
+            }
+
+            store.draft = "New rule"
+            let mutation = Task { await store.add() }
+            while server.requests.count < 2 { await Task.yield() }
+            #expect(store.busy)
+
+            // Same path as pane opening and foreground activation: deferred while busy.
+            await store.load()
+            #expect(server.requests.map(\.method) == ["GET", "POST"])
+
+            await gate.release()
+            let ok = await mutation.value
+            #expect(ok == !mutationFails)
+            #expect(!store.busy)
+            #expect(server.requests.map(\.method) == ["GET", "POST", "GET"])
+            #expect(store.orders?.map(\.id) == ["o32", "o31", "o28"])
+            if mutationFails {
+                #expect(store.addError == "Disk full.")
+            }
+        }
+    }
+
+    @Test func dropAndRestoreErrorsStayVisibleWhenRowDisappearsFromList() async throws {
+        let withoutOriginalRows = #"""
+        {
+          "orders": [
+            {"id": "o31", "text": "Keep weekly summaries under one page.", "by": "instance"}
+          ],
+          "dropped": [
+            {"id": "o29", "text": "Write weekly summaries on Monday morning.", "by": "operator"}
+          ],
+          "max_text": 1000,
+          "max_orders": 40
+        }
+        """#
+        let emptyDropped = #"""
+        {
+          "orders": [
+            {"id": "o31", "text": "Keep weekly summaries under one page.", "by": "instance"}
+          ],
+          "dropped": [],
+          "max_text": 1000,
+          "max_orders": 40
+        }
+        """#
+
+        let server = SetupStub()
+        server.answer { request in
+            if request.method == "GET" { return .init(200, Self.sampleJSON) }
+            return .init(500, #"{"error":{"code":"internal","message":"Disk full."}}"#)
+        }
+        let store = makeStore(server)
+        await store.load()
+
+        #expect(!(await store.drop(id: "o28")))
+        let droppedOrder = try #require(store.dropped.first { $0.id == "o30" })
+        #expect(!(await store.restore(droppedOrder)))
+        #expect(store.unlistedDropError == nil)
+        #expect(store.unlistedRestoreError == nil)
+
+        // Refresh removes o28 from orders and o30 from dropped while other rows remain.
+        server.answer { _ in .init(200, withoutOriginalRows) }
+        await store.load()
+        #expect(store.dropError == .init(id: "o28", message: "Disk full."))
+        #expect(store.unlistedDropError == .init(id: "o28", message: "Disk full."))
+        #expect(store.restoreError == .init(id: "o30", message: "Disk full."))
+        #expect(store.unlistedRestoreError == .init(id: "o30", message: "Disk full."))
+        #expect(!store.dropped.isEmpty)
+
+        // Refresh empties dropped completely: restoreError still survives for fallback display in Add.
+        server.answer { _ in .init(200, emptyDropped) }
+        await store.load()
+        #expect(store.dropped.isEmpty)
+        #expect(store.unlistedRestoreError == .init(id: "o30", message: "Disk full."))
     }
 
     @Test func restorePostsDroppedTextAndRefreshes() async throws {
@@ -251,5 +382,22 @@ struct InstanceOrdersTests {
 
         #expect(InstanceOrdersStore.dropAccessibilityLabel(for: byOperator) == "Drop order o28: Never send external mail.")
         #expect(InstanceOrdersStore.restoreAccessibilityLabel(for: droppedByInstance) == "Restore order o30: Ask before opening a thread.")
+    }
+}
+
+private actor OrdersHoldGate {
+    private var open = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if open { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func release() {
+        open = true
+        let pending = waiters
+        waiters.removeAll()
+        for waiter in pending { waiter.resume() }
     }
 }

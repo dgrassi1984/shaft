@@ -704,7 +704,7 @@ def setup(base: Path, port: int):
             raise app_api.Refusal(400, "bad_request", f"Order text must be at most {order_max_text} characters.")
         with orders_lock:
             bucket = orders_bucket(n)
-            if any(row["text"] == cleaned for row in bucket["orders"]):
+            if any(row["text"].casefold() == cleaned.casefold() for row in bucket["orders"]):
                 return app_api._json(200, orders_payload(n))
             if len(bucket["orders"]) >= order_max_orders:
                 raise app_api.Refusal(409, "refused",
@@ -742,7 +742,6 @@ def setup(base: Path, port: int):
                     dropped["asked"] = ""
                     dropped["replaced_by"] = None
                     bucket["dropped"].insert(0, dropped)
-                    del bucket["dropped"][20:]
                     return app_api._json(200, orders_payload(n))
             if any(row["id"] == oid for row in bucket["dropped"]):
                 raise app_api.Refusal(409, "refused", f"Standing order {oid} was already dropped.")

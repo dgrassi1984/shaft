@@ -148,7 +148,7 @@ class OrdersTest(unittest.TestCase):
     def test_drop_when_asked_uses_shown_and_prior_proposal(self):
         orders.add("m", "Retire the paper.", "operator", "cli", now=NOW - timedelta(days=1))
         self.drop_chat(via="voice")
-        self.verdicts = [{"asked": True, "reason": "yes to proposal"}]
+        self.verdicts = [{"allowed": True, "reason": "yes to proposal"}]
         result = self.b.call("drop_order", {"id": "o1"})
         self.assertTrue(result["ok"], result)
         self.assertIn("Tell him", result["result"])
@@ -165,6 +165,16 @@ class OrdersTest(unittest.TestCase):
         self.assertNotIn("Retire the paper.", specs["record_order"])
         self.assertEqual(self.b._check_orders("Resume the paper", "note.md", NOW), (None, ""))
         self.assertEqual(orders.add("m", "Retire the paper.", "operator", "cli")[0]["id"], "o2")
+
+    def test_judge_sees_what_he_quoted_apart_from_what_he_wrote(self):
+        """2026-12-22: shown together, a judge took a quoted "drop o1" for the operator's own words."""
+        orders.add("m", "Retire the paper.", "operator", "cli", now=NOW - timedelta(days=1))
+        self.drop_chat(shown="> drop o1\n\nWhat is this about?")
+        self.verdicts = [{"allowed": False, "reason": "he only asks about it."}]
+        self.assertFalse(self.b.call("drop_order", {"id": "o1"})["ok"])
+        case = json.loads(self.prompts[0])
+        self.assertEqual(case["lines the operator quoted, not written by him"], "> drop o1")
+        self.assertEqual(case["what the operator wrote last"].strip(), "What is this about?")
 
     def test_drop_refusals_leave_ledger_identical(self):
         orders.add("m", "Retire.", "operator", "cli", now=NOW - timedelta(days=1))
@@ -188,8 +198,8 @@ class OrdersTest(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.replay()._drop_order("o1")
         self.assertFalse(self.b.call("drop_order", {"id": "o9"})["ok"])
-        for verdict in ({"asked": False, "reason": "one-time exception"}, judge.JudgeError("offline"),
-                        {"asked": "yes", "reason": "invalid"}):
+        for verdict in ({"allowed": False, "reason": "one-time exception"}, judge.JudgeError("offline"),
+                        {"allowed": "yes", "reason": "invalid"}):
             self.verdicts = [verdict]
             self.assertFalse(self.b.call("drop_order", {"id": "o1"})["ok"])
             self.assertEqual(orders.path("m").read_bytes(), before)
@@ -207,7 +217,7 @@ class OrdersTest(unittest.TestCase):
                                    "content": "Use detailed notes instead.", "ts": NOW.isoformat()})
         orders.log_check("m", {"tool": "send_message", "to": "operator", "violates": False, "corrections": ["k1"]})
         orders.log_check("m", {"tool": "mail_draft", "violates": True, "order_id": "o1"})
-        self.verdicts = [{"asked": True, "reason": "new decision"}]
+        self.verdicts = [{"allowed": True, "reason": "new decision"}]
         result = self.b.call("drop_order", {"id": "o1", "replacement": "Use detailed notes."})
         self.assertTrue(result["ok"], result)
         self.assertIn("o2: Use detailed notes.", result["result"])
