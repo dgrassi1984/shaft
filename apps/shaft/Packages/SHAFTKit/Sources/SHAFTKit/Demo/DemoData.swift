@@ -55,6 +55,34 @@ enum DemoData {
     /// A `YYYY-MM-DD` day, as a release tag's date reads (`GET /app/v1/changelog`).
     static func day(_ date: Date) -> String { String(stamp(date).prefix(10)) }
 
+    static func commitments(_ name: String, now: Date) -> [String: Any] {
+        let jobs: [[String: Any]] = name == "tundra" ? [
+            ["plugin": "refresh", "description": "Refresh the launch plan each morning.",
+             "every_minutes": 1440, "now_every_minutes": 1440, "can_wake": false, "long": false,
+             "publishes": [], "last_run": stamp(now.addingTimeInterval(-3600)),
+             "next_run": stamp(now.addingTimeInterval(23 * 3600)), "fails": 0, "state": "ok",
+             "recent": ["runs": 5, "failed": 0], "runs": []]
+        ] : []
+        let promises: [[String: Any]] = name == "tundra" ? [
+            ["id": "c1222-0800-1", "promise": "Review the launch plan", "due": stamp(now.addingTimeInterval(86400)),
+             "status": "open", "made_to": "operator", "criterion": "Send the review", "self": false]
+        ] : []
+        return ["jobs_off": false, "jobs": jobs, "not_run": [], "changing": [], "jobs_error": "",
+                "commitments": promises, "commitments_error": ""]
+    }
+
+    static func reminders(now: Date) -> [[String: Any]] {
+        let fire = stamp(now.addingTimeInterval(7200))
+        return [
+            ["id": "r-0000000000000001", "instance": "tundra", "title": "Check the launch plan",
+             "due_at": fire, "fire_at": fire, "due": false, "status": "open",
+             "notify_operator": true, "created_by": "instance", "rev": 1],
+            ["id": "r-0000000000000002", "title": "Pick up the parcel",
+             "due_at": fire, "fire_at": fire, "due": false, "status": "open",
+             "notify_operator": true, "created_by": "operator", "rev": 1]
+        ]
+    }
+
     static func heartbeat(names: [String], started: Date, now: Date) -> [String: Any] {
         let calendar = Calendar.current
         let hour = calendar.dateInterval(of: .hour, for: now)?.start ?? now
