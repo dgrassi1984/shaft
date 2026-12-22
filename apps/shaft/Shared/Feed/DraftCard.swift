@@ -34,7 +34,7 @@ struct DraftCard: View {
                     .accessibilityLabel("Added automatically: \(signature)")
             }
             HStack(alignment: .bottom, spacing: Design.Space.s4) {
-                field
+                DraftTextField(text: text, focused: $focused, label: "Message text")
                 DictateButton(dictation, text: text, instance: screen.instance)
             }
             .padding(Design.Space.s8)
@@ -79,35 +79,6 @@ struct DraftCard: View {
         }
     }
 
-    @ViewBuilder private var field: some View {
-        #if os(macOS)
-        // Return ends editing in a Mac TextField. Size a scrolling TextEditor with the same text.
-        Text(verbatim: text.wrappedValue + "\n")
-            .font(.body)
-            .lineLimit(3...16)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(Design.Space.s4)
-            .hidden()
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-            .overlay {
-                TextEditor(text: text)
-                    .font(.body)
-                    .foregroundStyle(Color.textPrimary)
-                    .scrollContentBackground(.hidden)
-                    .focused($focused)
-                    .accessibilityLabel("Message text")
-            }
-        #else
-        TextField("Message text", text: text, axis: .vertical)
-            .textFieldStyle(.plain)
-            .font(.body)
-            .foregroundStyle(Color.textPrimary)
-            .lineLimit(3...16)
-            .focused($focused)
-            .accessibilityLabel("Message text")       // prefilled, its prompt is never read
-        #endif
-    }
-
     private func submit(send: Bool) {
         guard !sending, pending?.answer == nil else { return }
         finishing = true
@@ -119,5 +90,40 @@ struct DraftCard: View {
             await screen.chat.answerQuestion(file: file, picked: [send ? 0 : 1], other: nil,
                                              text: send ? current : nil, isDraft: true)
         }
+    }
+}
+
+struct DraftTextField: View {
+    @Binding var text: String
+    let focused: FocusState<Bool>.Binding
+    let label: String
+
+    var body: some View {
+        #if os(macOS)
+        // Return ends editing in a Mac TextField. Size a scrolling TextEditor with the same text.
+        Text(verbatim: text + "\n")
+            .font(.body)
+            .lineLimit(3...16)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(Design.Space.s4)
+            .hidden()
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .overlay {
+                TextEditor(text: $text)
+                    .font(.body)
+                    .foregroundStyle(Color.textPrimary)
+                    .scrollContentBackground(.hidden)
+                    .focused(focused)
+                    .accessibilityLabel(label)
+            }
+        #else
+        TextField(label, text: $text, axis: .vertical)
+            .textFieldStyle(.plain)
+            .font(.body)
+            .foregroundStyle(Color.textPrimary)
+            .lineLimit(3...16)
+            .focused(focused)
+            .accessibilityLabel(label)
+        #endif
     }
 }
