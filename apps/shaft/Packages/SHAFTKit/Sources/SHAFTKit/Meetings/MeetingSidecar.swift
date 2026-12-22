@@ -29,12 +29,14 @@ public struct MeetingSidecar: Codable, Equatable, Sendable {
     public var inputDevice: String
     public var device: String?
     public var duration: TimeInterval?
+    public var stoppedBy: String?
     public var gaps: [Gap] = []
     public var problems: [String] = []
 
     enum CodingKeys: String, CodingKey {
         case started, ended, mode, device, duration, gaps, problems
         case inputDevice = "input_device"
+        case stoppedBy = "stopped_by"
     }
 
     public init(started: Date, mode: String, inputDevice: String, device: String? = nil) {
