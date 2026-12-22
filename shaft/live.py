@@ -12,8 +12,8 @@ answers with what goals like this one have cost me (forecast.py); before a kind 
 first such call is held while I see what comparable ones led to (cards.py); finish_cycle and commit_to record the
 promises I make (commitments.py).
 
-Before I choose, I see the operator's messages whole, queued work, event preparations, other inbox messages
-(INBOX_CHARS), and a slate of up to six candidate goals from my records (slate.py, GOAL_SLATE).
+Before I choose, I see the operator's messages whole, queued work, event preparations, release notices whole,
+other inbox messages (INBOX_CHARS), and a slate of up to six candidate goals from my records (slate.py, GOAL_SLATE).
 declare_intent adds where the judge found my newest similar
 goal that fell short first went wrong (forecast.first_error, FIRST_ERROR).
 """
@@ -140,6 +140,10 @@ def event_preparation(name: str) -> bool:
     return name.endswith("-from-supervisor-events.md")
 
 
+def release_notice(name: str) -> bool:
+    return name.endswith("-from-supervisor-updates.md")
+
+
 def queued_left(fields: dict) -> int:
     value = fields.get("Left", "")
     return int(value) if re.fullmatch(r"[0-9]{1,18}", value) else 0
@@ -218,7 +222,7 @@ def from_operator(name: str) -> bool:
 
 
 def operator_entry(name: str, text: str) -> str:
-    """The operator's message, whole and never past the budget: it is archived after the cycle like the rest, and a
+    """An operator message or release notice, whole and never past the budget: it is archived after the cycle, and a
     one-line opening of an instruction is not the instruction (integration review, 2026-11-03)."""
     fields, body = headers(text)
     head = " · ".join(f"{key}: {value}" for key, value in fields if key != "To")
@@ -226,10 +230,11 @@ def operator_entry(name: str, text: str) -> str:
 
 
 def inbox_view(messages: list[tuple[str, str]], budget: int = 0) -> tuple[str, list[str]]:
-    """Always show operator messages, queued work and event preparation. Fit other messages into the budget."""
+    """Always show operator messages, queued work, event preparation and whole release notices. Fit other messages
+    into the budget."""
     if not messages:
         return "Your inbox is empty.", []
-    operator, queued, events, other = [], [], [], []
+    operator, queued, events, notices, other = [], [], [], [], []
     for name, text in messages:
         if from_operator(name):
             operator.append((name, operator_entry(name, text)))
@@ -237,9 +242,11 @@ def inbox_view(messages: list[tuple[str, str]], budget: int = 0) -> tuple[str, l
             queued.append((name, queued_view(name, text)))
         elif event_preparation(name):
             events.append((name, _clip(operator_entry(name, text), 1400)))
+        elif release_notice(name):
+            notices.append((name, operator_entry(name, text)))
         else:
             other.append((name, inbox_line(name, text)))
-    rows = operator + queued + events
+    rows = operator + queued + events + notices
     used = sum(len(row) + 1 for _, row in rows)
     if budget > 0 and used + sum(len(row) + 1 for _, row in other) > budget:
         for name, row in other:

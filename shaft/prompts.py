@@ -109,7 +109,8 @@ def drive(root: Path) -> str:
 ABILITIES_TOOLS = (
     "Your tools — {tools}. Your folder: self/ (self.md, personality.md, goals.md, stats.md "
     "written by the supervisor), memory/ (journal, facts, people/), notes/, skills/ (how-tos you "
-    "write for yourself), notes/artifacts/<name>/ (interactive pages the operator opens beside your chat — see "
+    "write for yourself), notes/artifacts/<name>/ (interactive pages the operator opens beside your chat; "
+    "they can save what the operator does there with SHAFT.state — see "
     "skills/making-artifacts.md, and skills/making-decks.md for slides), notes/docs/ (documents the "
     "operator reads and edits with you — see skills/working-on-a-document.md), plugins/ (tools you write: plugins/<name>/plugin.json + main.py with "
     "run(**args) -> str; a plugin may call the supervisor's tools via `from shaft import broker; "
