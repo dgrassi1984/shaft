@@ -394,7 +394,7 @@ def _ask(data, record):
                 if out["internal"]:
                     out.update(work=[], new=None)
                 if out["new"]:
-                    out["new"]["title"] = " ".join(out["new"]["title"].split()[:8])
+                    out["new"]["title"] = _title(out["new"]["title"])
                 out["change"] = " ".join(out["change"].split()[:14])
                 return out
             if calls and calls[-1].error is None:
@@ -478,6 +478,23 @@ def _prune(data, promises):
                 r.update(change="", facts=[], ask=None, ended_badly=False, internal=False)
 
 
+def _title(text):
+    """At most 10 words: a title is never refused for its length."""
+    return " ".join(text.split()[:10])
+
+
+def _full(name, key, row):
+    """The whole episode. The day's file grows while the pass runs, so a moved one is found again in a fresh index."""
+    root = core.INSTANCES / name
+    for _ in range(3):
+        try:
+            return metrics.full_episode(root, row)
+        except OSError as e:
+            problem = e
+        row = next((e for e in metrics.indexed_live_episodes(name) if "cycle:" + str(e.get("ts")) == key), row)
+    raise problem
+
+
 def file_pending(name):
     generation = _generation(name)
     if generation is None:
@@ -504,32 +521,34 @@ def file_pending(name):
             promises = _promises(name)
             history, record = messages.history(), served.Record(name)
             error = None
-            with metrics.shared_episodes():
-                episodes = metrics.indexed_live_episodes(name)
-                for key, at, row in _pending(data, promises, episodes):
-                    facts, delivered = [], []
-                    if key.startswith("cycle:"):
-                        try:
-                            row = metrics.full_episode(core.INSTANCES / name, row)
-                            facts, delivered = _cycle_facts(name, row, history, record)
-                        except (OSError, ValueError, TypeError, KeyError, RecursionError):
-                            continue
-                    entry = _input(row, key, facts, delivered)
+            # Never a shared snapshot here: the model calls take minutes, and the instance keeps writing today's file.
+            for key, at, row in _pending(data, promises, metrics.indexed_live_episodes(name)):
+                facts, delivered = [], []
+                if key.startswith("cycle:"):
                     try:
-                        answer = _ask(load(name, strict=True), entry)
-                    except modelcall.InvalidAnswer as e:
-                        with edit(name, generation=generation) as latest:
-                            attempts = latest["attempts"].get(key, 0) + 1
-                            if attempts < 3:
-                                latest["attempts"][key] = attempts
-                                error = {"at": _iso(_now()), "text": recap.redact(str(e))}
-                                latest["error"] = error
-                                continue
-                        answer = {"work": [], "new": {"title": " ".join(entry["goal"].split()[:8]),
-                                                      "why": entry["goal"]},
-                                  "internal": False, "change": "", "asks": "", "finished": False}
+                        row = _full(name, key, row)
+                    except (OSError, ValueError, TypeError, KeyError, RecursionError) as e:
+                        error = {"at": _iso(_now()), "text": recap.redact(f"Cannot read the cycle of {at}: {e}")}
+                        continue
+                    try:
+                        facts, delivered = _cycle_facts(name, row, history, record)
+                    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError) as e:
+                        core.log(f"{name}: no facts for the cycle of {at}: {type(e).__name__}")
+                entry = _input(row, key, facts, delivered)
+                try:
+                    answer = _ask(load(name, strict=True), entry)
+                except modelcall.InvalidAnswer as e:
                     with edit(name, generation=generation) as latest:
-                        _save_record(latest, key, at, row, answer, facts, delivered)
+                        attempts = latest["attempts"].get(key, 0) + 1
+                        if attempts < 3:
+                            latest["attempts"][key] = attempts
+                            error = {"at": _iso(_now()), "text": recap.redact(str(e))}
+                            latest["error"] = error
+                            continue
+                    answer = {"work": [], "new": {"title": _title(entry["goal"]), "why": entry["goal"]},
+                              "internal": False, "change": "", "asks": "", "finished": False}
+                with edit(name, generation=generation) as latest:
+                    _save_record(latest, key, at, row, answer, facts, delivered)
             with edit(name, generation=generation) as latest:
                 _prune(latest, promises)
                 latest["error"] = error

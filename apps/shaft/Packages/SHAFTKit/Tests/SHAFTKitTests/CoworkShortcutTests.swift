@@ -3,6 +3,15 @@ import Testing
 @testable import SHAFTKit
 
 struct CoworkShortcutTests {
+    @Test func symbolicHotKeyMatchesOnlyEnabledExactChord() {
+        let shortcut = CoworkShortcut.defaultHold
+        #expect(shortcut.matchesSymbolicHotKey(keyCode: 0x31, modifiers: CoworkShortcut.option, enabled: true))
+        #expect(!shortcut.matchesSymbolicHotKey(keyCode: 0x31, modifiers: CoworkShortcut.option, enabled: false))
+        #expect(!shortcut.matchesSymbolicHotKey(keyCode: 0x30, modifiers: CoworkShortcut.option, enabled: true))
+        #expect(!shortcut.matchesSymbolicHotKey(keyCode: 0x31, modifiers: CoworkShortcut.option | CoworkShortcut.shift, enabled: true))
+        #expect(shortcut.matchesSymbolicHotKey(keyCode: 0x31, modifiers: CoworkShortcut.option | (1 << 10), enabled: true))
+    }
+
     @Test func defaultsMatchHistoricalBindingsAndDisplayStrings() {
         #expect(CoworkShortcut.defaultToggle == CoworkShortcut(keyCode: 0x08, modifiers: CoworkShortcut.control | CoworkShortcut.option | CoworkShortcut.command))
         #expect(CoworkShortcut.defaultToggle.displayString == "⌃⌥⌘C")

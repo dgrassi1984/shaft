@@ -21,15 +21,15 @@ enum MeetingCallDetector {
     }
 
     /// What a recording's end is judged by: each call app's use of the microphone and of the speakers (its processes
-    /// taken together: a browser's helpers are several), and whether any other app but SHAFT holds the microphone. Nil
-    /// when any of it could not be read, or nothing is listed (SHAFT itself is, while it records).
+    /// taken together: a browser's helpers are several), and whether anything else holds the microphone,
+    /// SHAFT and macOS's own speech services aside. Nil when any of it could not be read, or nothing is listed (SHAFT
+    /// itself is, while it records).
     static func callAudio() -> (calls: [CallAudio], otherMicrophoneUser: Bool)? {
         #if DEBUG
         if let pretend { return pretend }
         #endif
         let own = ProcessInfo.processInfo.processIdentifier
-        var calls: [String: CallAudio] = [:]
-        var other = false
+        var using: [(bundleID: String, input: Bool, output: Bool)] = []
         let processes = processObjects()
         guard !processes.isEmpty else { return nil }
         for process in processes {
@@ -40,8 +40,19 @@ enum MeetingCallDetector {
             let (input, output) = (takesInput == 1, playsOutput == 1)
             guard input || output else { continue }
             guard let id = readBundleID(process) else { return nil }
+            using.append((id, input, output))
+        }
+        return callAudio(of: using)
+    }
+
+    /// The same, from the processes using audio (an empty bundle ID: a process without one).
+    static func callAudio(of processes: [(bundleID: String, input: Bool, output: Bool)])
+        -> (calls: [CallAudio], otherMicrophoneUser: Bool) {
+        var calls: [String: CallAudio] = [:]
+        var other = false
+        for (id, input, output) in processes {
             guard let app = CallApp.of(bundleID: id) else {
-                other = other || input
+                other = other || (input && CoworkMicrophoneUser.counts(bundleID: id))
                 continue
             }
             var call = calls[app.name] ?? CallAudio(name: app.name, hold: app.browser ? CallWatch.browserHold : CallWatch.appHold,
@@ -62,17 +73,19 @@ enum MeetingCallDetector {
     nonisolated(unsafe) private static var pretend: (calls: [CallAudio], otherMicrophoneUser: Bool)?
     #endif
 
-    /// Includes background helpers and processes without a bundle identifier.
+    /// Includes background helpers and processes without a bundle identifier, except known system speech services.
     @MainActor
     static func otherMicrophoneUser() -> String? {
         let own = ProcessInfo.processInfo.processIdentifier
-        for process in processObjects() where uint32(process, kAudioProcessPropertyIsRunningInput) == 1 {
+        let processes = processObjects().lazy.compactMap { process -> (pid: pid_t?, bundleID: String?)? in
+            guard uint32(process, kAudioProcessPropertyIsRunningInput) == 1 else { return nil }
             let processID = pid(process)
-            guard processID != own else { continue }
-            let app = processID.flatMap { NSRunningApplication(processIdentifier: $0) }
-            return app?.localizedName ?? bundleID(process) ?? processID.map { "Process \($0)" } ?? "Another process"
+            guard processID != own else { return nil }
+            return (processID, bundleID(process))
         }
-        return nil
+        guard let process = CoworkMicrophoneUser.first(in: processes, bundleID: { $0.bundleID }) else { return nil }
+        let app = process.pid.flatMap { NSRunningApplication(processIdentifier: $0) }
+        return app?.localizedName ?? process.bundleID ?? process.pid.map { "Process \($0)" } ?? "Another process"
     }
 
     #if DEBUG
