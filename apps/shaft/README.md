@@ -409,7 +409,7 @@ The composer's 🎙 (beside Send; Chat → Dictate, ⇧⌘D, on the Mac) writes 
 after what is already there, with the same on-device transcriber and speech model as voice mode
 (`Shared/Composer/FieldDictation.swift`, SHAFTKit's `DictationText`). Every other field for words to an instance has
 its own 🎙 (`Shared/Composer/DictateButton.swift`): the answer in a ↩ Reply card, a comment on a document or artifact,
-the Cycles feedback, a thumb's reason, a question's Other answer, a Google Chat draft and a message to a contact.
+the Cycles feedback, a thumb's reason, a question's Other answer, a Google Chat or email draft and a message to a contact.
 One field listens at a time: starting in another stops the first, its words kept. ⇧⌘D goes to the Reply card whose answer has the keyboard,
 else to the main field. Nothing is sent: tap 🎙 again, type, paste
 or send to stop, and the text stays as it stands. On the Mac dictation goes on while the window is covered, minimized

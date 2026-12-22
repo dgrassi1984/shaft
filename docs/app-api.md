@@ -668,6 +668,7 @@ else `confirm` is set (ask first) and the failed try is kept.
 | `choices` | object or null | `{options: [{label, detail}], multiple}`; 2–6 options, `detail` is text or null, `multiple` defaults to false. Other free text is always offered by the UI. |
 | `answer` | object or null | `{picked: [int], other: str or null, ts: timestamp}`; sorted zero-based option indices and the operator's answer time. Optional `text` is the unsigned text sent when the operator changed a Google Chat draft. |
 | `draft` | object or null | `{app: "gchat", label: str, text: str, signature: str or null, max: int}` for an open choice card with a pending Google Chat draft. The text excludes the added signature, which follows the current grant. `max` is 4000 Unicode code points. |
+| `mail_draft` | object, or absent | an email draft the instance left in the operator's Gmail, on its card: see below. Absent for every other message. |
 | `open` | bool | question still waiting in the operator inbox, neither answered nor archived; always false for a message. |
 | `from_cycle` | bool | written later, in a cycle, for work queued in this thread: part of the thread (shown "⏾ from its cycle") |
 | `re` | object or null | in From: `{"cid", "title"}` of the archived thread it answers (shown as a link to that archived thread) |
@@ -675,6 +676,15 @@ else `confirm` is set (ask first) and the failed try is kept.
 | `text` | str | Markdown, with the logged attachment list removed when it exactly matches the message's files at the end. |
 | `attachments` | list | `{name, bytes, image, text, url}` |
 | `rating` | object or null | §4.5 |
+
+`mail_draft`: `{state, account, from, to, cc, bcc, subject, text, formatted, attachments: [{name, size}], version, max, url,
+sent, how}`. `state` is `pending` (editable while the item is `open`), `sent` (`sent`: ISO local time; `how`: `card`, or
+`gmail` when it was sent there), `gone` (no longer in Gmail's Drafts: sent or deleted there), `replaced` (the instance wrote it again: a newer card follows),
+`discarded` (Don't send: it stays in Gmail's Drafts) or `failed`. `from`, `to`, `cc` and `bcc` are one line each, as the
+operator edits them (`Anna <a@example.com>, "Doe, Jane" <j@example.com>`); `""` when empty. `formatted`: the email has
+formatting or images made in Gmail, lost only if its text is changed here. `version` names the version shown and goes back
+with Send. `max` is the text's limit in Unicode code points (50000). `url` opens the draft in Gmail, null once it is not
+there. Once settled, `text` is cut to 4000 characters.
 
 The span (`web_chat.sent_during`): from the chat's start, and after it ended too until the operator's next message
 starts a new chat; a past chat keeps its own span; with no chat, since the last one was cleared or ended, or, if it
@@ -924,6 +934,16 @@ ignores text. Non-null text on other questions returns `400 bad_answer`. A send 
 A retry after a successful send accepts absent/null text or the text actually sent; different text returns
 `409 not_sent`. The draft's request ID stays the same across retries, even when the text changes.
 
+An email draft's card (`mail_draft`) takes `mail: {version, to, cc, bcc, subject, text}` with Send as me (`picked: [0]`):
+`version` and every field as the card shows them, edited or not. Without `mail` the send is refused (`409 not_sent`), so a
+client that cannot show the email never sends it. The email goes out as these fields say; what was not changed
+stays as it is in Gmail, formatting included, and attachments always stay. `400 bad_answer`: an address that is not valid, no
+recipient, or text over the limit. `409 changed`: Gmail holds another version; the feed's `mail_draft` now shows it, with
+its new `version`. `409 not_sent`: already sent (these changes did not go out) or deleted in Gmail, replaced, or no longer granted. `502 not_sent`: Google
+refused or could not be reached (when its answer was lost the message says the email may have gone out, and a second
+Send checks first), with `fix` (§1.5) when a login or a scope is missing. The card stays open after `400`,
+`changed` and `502`. Don't send (`picked: [1]`) leaves the draft in Gmail. `mail` on another question: `400 bad_answer`.
+
 Returns `200 {said, answer: {picked, other, ts}}` with optional `answer.text` as described above. The same question and `mid` return the original result.
 A different `mid` after an answer returns `409 {error: {code: "answered", message, answer}}`. A question answered or
 closed another way (a quoted Reply, Telegram) returns `409 closed`. Send as me can also acknowledge a draft already
@@ -939,6 +959,12 @@ which wakes the instance. The question leaves the operator inbox and its `open` 
 persist in `.supervisor/question-answers.json`, keyed by question file, under a lock with atomic replacement.
 The web form posts to `/chat/<n>/answer` and calls the same answer logic. It uses `picked` for a radio button or
 repeated `picked[]` fields for checkboxes, plus `cid`, `file`, `other`, and `mid`. Google Chat draft cards also post `text`.
+
+### `POST /app/v1/chat/<n>/mail-draft`
+
+JSON `{file}`: call it when an open email draft's card appears. The server reads the draft in Gmail and updates the card: a
+version edited there, or the end of one sent or deleted there. Returns `{mail_draft}` (§4.4); the feed carries it too.
+`404 not_found`, `409 refused` (drafts no longer granted), `502 unavailable` (Google; `fix` as above).
 
 ### `POST /app/v1/chat/<n>/send`
 
