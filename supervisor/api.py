@@ -1213,6 +1213,7 @@ class Handler(BaseHTTPRequestHandler):
                             "in another conversation" if b.startswith(("talk", "api")) else
                             "pausing its cycle for you" if b.startswith(PAUSABLE) else
                             "measuring its last cycle; it lends itself to you" if b.startswith(MEASURING) else
+                            "writing up an earlier conversation; it stops for you" if b.startswith("recover") else
                             "finishing a run")
                     events.put({"type": "status", "phase": f"waiting: {model} is {what} ({b})"})
                     while b := busy_with(model):

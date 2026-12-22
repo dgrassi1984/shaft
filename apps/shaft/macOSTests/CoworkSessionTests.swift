@@ -12,6 +12,255 @@ struct CoworkSessionTests {
         }
     }
 
+    @Test(arguments: [CoworkSession.Mode.auto, .hold])
+    func anotherAppTakingMicrophoneDuringLongRequestSendsOnce(mode: CoworkSession.Mode) async throws {
+        try await withLiveSession(mode: mode) { session, system, feed in
+            if mode == .hold { session.hold(true) }
+            try await waitUntil { session.showsBadge }
+            let words = String(repeating: "these are my request words ", count: 40) + "last words"
+            system.transcriber.say("example " + words, at: VoiceClock.now(), final: false)
+            try await waitUntil { session.state == .hearing("are my request words last words") }
+            system.microphoneUser = "Phone"
+            try await waitUntil { session.queue.active.first?.state == .queued }
+            #expect(session.queue.active.count == 1)
+            #expect(session.queue.active.first?.text.hasSuffix(CoworkUnsent.cutOffLine) == true)
+            #expect(session.queue.active.first?.text.contains(words) == true)
+            try await Task.sleep(for: .seconds(1))
+            #expect(session.queue.active.count == 1)
+            #expect(feed.sendCount == 1)
+        }
+    }
+
+    @Test func unaddressedSpeechIsDroppedOnInterruption() async throws {
+        try await withLiveSession(mode: .auto) { session, system, feed in
+            system.transcriber.say("unaddressed words", at: VoiceClock.now(), final: false)
+            try await Task.sleep(for: .milliseconds(100))
+            system.microphoneUser = "Phone"
+            try await waitUntil { session.state == .paused(.otherApp("Phone")) }
+            #expect(feed.sendCount == 0)
+            #expect(feed.persisted.isEmpty)
+        }
+    }
+
+    @Test func interruptionDuringHoldReleaseSendsOnce() async throws {
+        try await withLiveSession(mode: .hold) { session, system, _ in
+            try await beginHeldRequest(session, system: system)
+            session.hold(false)
+            #expect(session.canCancelTalk)
+            system.microphoneUser = "Phone"
+            try await waitUntil { session.queue.active.first?.state == .queued }
+            #expect(session.queue.active.first?.text == "new request\n\n" + CoworkUnsent.cutOffLine)
+            #expect(session.queue.active.count == 1)
+        }
+    }
+
+    @Test func captureFailureSendsHeardWords() async throws {
+        try await withLiveSession(mode: .auto) { session, system, _ in
+            system.transcriber.say("example remember these words", at: VoiceClock.now(), final: false)
+            try await waitUntil { session.flash == .heard }
+            system.transcriber.fail()
+            try await waitUntil { session.queue.active.first?.state == .queued }
+            #expect(session.queue.active.first?.text == "remember these words\n\n" + CoworkUnsent.cutOffLine)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func interruptedRefinementSendsOnce(success: Bool) async throws {
+        let answer = success ? SetupStub.Answer(200, #"{"text":"example refined words and"}"#)
+            : SetupStub.Answer(503, #"{"error":{"code":"failed","message":"try again"}}"#)
+        try await withLiveSession(mode: .auto, refine: true, transcription: answer) { session, system, feed in
+            system.transcriber.say("example live words and", at: VoiceClock.now(), final: false)
+            try await waitUntil { session.state == .hearing("live words and") }
+            try system.recordAudio()
+            system.microphoneUser = "Phone"
+            try await waitUntil { session.queue.active.first?.state == .queued }
+            let words = success ? "refined words and" : "live words and"
+            #expect(session.queue.active.map(\.text) == [words + "\n\n" + CoworkUnsent.cutOffLine])
+            try await Task.sleep(for: .seconds(1))
+            #expect(feed.transcribeCount == 1)
+            #expect(feed.sendCount == 1)
+            #expect(session.queue.active.count == 1)
+            #expect(feed.persisted.isEmpty)
+            #expect(system.cues.filter { $0 == .sent }.count == 1)
+        }
+    }
+
+    @Test func twoInterruptionsSendSeparateRequests() async throws {
+        try await withLiveSession(mode: .auto) { session, system, feed in
+            for (index, words) in ["first request and", "second request and"].enumerated() {
+                system.transcriber.say("example " + words, at: VoiceClock.now(), final: false)
+                try await waitUntil { session.state == .hearing(words) }
+                system.transcriber.fail()
+                try await waitUntil {
+                    session.queue.active.count == index + 1 && session.queue.active.last?.state == .queued
+                }
+                try await waitUntil { session.showsBadge }
+            }
+            try await Task.sleep(for: .seconds(1))
+            #expect(session.queue.active.map(\.text) == ["first request and", "second request and"].map {
+                $0 + "\n\n" + CoworkUnsent.cutOffLine
+            })
+            #expect(Set(session.queue.active.map(\.id)).count == 2)
+            #expect(feed.sendCount == 2)
+            #expect(feed.persisted.isEmpty)
+        }
+    }
+
+    @Test func screenLockSendsInterruptedRequestOnce() async throws {
+        try await withLiveSession(mode: .auto) { session, system, feed in
+            system.transcriber.say("example remember this and", at: VoiceClock.now(), final: false)
+            try await waitUntil { session.state == .hearing("remember this and") }
+            system.screenLocked = true
+            try await waitUntil { session.state == .paused(.locked) && session.queue.active.first?.state == .queued }
+            try await Task.sleep(for: .seconds(1))
+            #expect(session.queue.active.map(\.text) == ["remember this and\n\n" + CoworkUnsent.cutOffLine])
+            #expect(feed.sendCount == 1)
+            #expect(feed.persisted.isEmpty)
+        }
+    }
+
+    @Test(arguments: ["mode", "instance", "language", "clear"])
+    func operatorChangeDiscardsAutoRequest(action: String) async throws {
+        try await withLiveSession(mode: .auto) { session, system, feed in
+            system.transcriber.say("example discard these words", at: VoiceClock.now(), final: false)
+            try await waitUntil { session.state == .hearing("discard these words") }
+            #expect(feed.persisted.count == 1)
+            switch action {
+            case "mode": session.mode = .manual
+            case "instance": session.instance = "example-other"
+            case "language": session.language = .it
+            default: session.clear()
+            }
+            try await waitUntil { session.showsBadge }
+            try await Task.sleep(for: .milliseconds(1500))
+            #expect(session.queue.active.isEmpty)
+            #expect(session.notSent.isEmpty)
+            #expect(feed.persisted.isEmpty)
+            #expect(feed.sendCount == 0)
+        }
+    }
+
+    @Test func resetKeepsSendingRequestHiddenUntilItsAttemptEnds() async throws {
+        try await withLiveSession(sendDelay: .seconds(3)) { session, system, feed in
+            try await beginHeldRequest(session, system: system)
+            session.hold(false)
+            try await waitUntil { feed.sendCount == 1 }
+            let sending = try #require(feed.persisted.first)
+            try await beginHeldRequest(session, system: system)
+            session.hold(false)
+            try await waitUntil { session.queue.active.count == 2 }
+            let waiting = try #require(feed.persisted.first { $0.id != sending.id })
+            #expect(session.notSent.isEmpty)
+            session.shutdown()
+            #expect(session.notSent == [waiting])
+            session.retry(sending)
+            #expect(session.queue.active.isEmpty)
+            try await waitUntil { session.notSent.contains(sending) }
+            #expect(session.notSent.contains(waiting))
+            #expect(session.queue.finished.isEmpty)
+            #expect(feed.sendCount == 1)
+        }
+    }
+
+    @Test func resetReleasesRequestsAwaitingRefinement() async throws {
+        let answer = SetupStub.Answer(200, #"{"text":"refined words"}"#, hold: {
+            try? await Task.sleep(for: .seconds(2))
+        })
+        try await withLiveSession(refine: true, transcription: answer) { session, system, feed in
+            for count in 1...2 {
+                try await beginHeldRequest(session, system: system)
+                try system.recordAudio()
+                session.hold(false)
+                try await waitUntil { feed.transcribeCount == count }
+            }
+            let saved = feed.persisted
+            #expect(saved.count == 2)
+            #expect(session.notSent.isEmpty)
+            session.shutdown()
+            #expect(session.notSent == saved)
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(session.notSent == saved)
+            #expect(feed.sendCount == 0)
+        }
+    }
+
+    @Test func manualDraftSurvivesMicrophoneInterruption() async throws {
+        try await withLiveSession { session, system, _ in
+            system.transcriber.say("example first part", at: VoiceClock.now())
+            try await waitUntil { session.canClearManually }
+            system.transcriber.say("example last part", at: VoiceClock.now(), final: false)
+            try await waitUntil { session.state == .hearing("first part last part") }
+            system.microphoneUser = "Phone"
+            try await waitUntil { session.state == .paused(.otherApp("Phone")) }
+            #expect(session.canClearManually)
+            #expect(session.queue.active.isEmpty)
+            system.microphoneUser = nil
+            try await waitUntil { session.showsBadge }
+            session.sendNow()
+            try await waitUntil { session.queue.active.first?.state == .queued }
+            #expect(session.queue.active.first?.text == "first part last part")
+        }
+    }
+
+    @Test func finishRequestRacingBlockageSendsOnce() async throws {
+        try await withLiveSession { session, system, _ in
+            try await beginHeldRequest(session, system: system)
+            system.microphoneUser = "Phone"
+            session.hold(false)
+            try await waitUntil { session.queue.active.first?.state == .queued }
+            #expect(session.queue.active.first?.text == "new request\n\n" + CoworkUnsent.cutOffLine)
+            #expect(session.queue.active.count == 1)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func operatorOffOrPauseDiscardsWords(off: Bool) async throws {
+        try await withLiveSession(mode: .auto) { session, system, _ in
+            system.transcriber.say("example discard these words", at: VoiceClock.now(), final: false)
+            try await waitUntil { session.flash == .heard }
+            if off { session.setEnabled(false) }
+            else { session.pauseListening(until: Date().addingTimeInterval(60)) }
+            #expect(session.queue.active.isEmpty)
+            #expect(session.notSent.isEmpty)
+        }
+    }
+
+    @Test func failedSendCanRetryTheSameMidAndAcceptanceRemovesIt() async throws {
+        try await withLiveSession { session, system, feed in
+            feed.failSend = true
+            try await beginHeldRequest(session, system: system)
+            session.hold(false)
+            try await waitUntil { session.notSent.count == 1 }
+            let item = try #require(session.notSent.first)
+            #expect(session.queue.finished.first?.id == item.id)
+            #expect(feed.persisted.first?.id == item.id)
+            feed.failSend = false
+            session.retry(item)
+            try await waitUntil { session.queue.active.first?.state == .queued }
+            #expect(session.queue.active.first?.id == item.id)
+            #expect(session.notSent.isEmpty)
+            #expect(feed.persisted.isEmpty)
+            #expect(feed.sendCount == 2)
+        }
+    }
+
+    @Test func restoredRequestsWaitForTheOperatorAndRefuseAnotherServer() async throws {
+        try await withLiveSession(seedUnsent: true) { session, _, feed in
+            #expect(session.notSent.count == 2)
+            #expect(session.queue.active.isEmpty)
+            let matching = try #require(session.notSent.first { session.canRetry($0) })
+            let other = try #require(session.notSent.first { !session.canRetry($0) })
+            session.retry(other)
+            #expect(session.queue.active.isEmpty)
+            session.retry(matching)
+            try await waitUntil { session.queue.active.first?.state == .queued }
+            #expect(session.queue.active.first?.id == matching.id)
+            #expect(feed.persisted == [other])
+            session.discard(other)
+            #expect(feed.persisted.isEmpty)
+        }
+    }
+
     @Test func openingAndAnswerFinishOnlyAfterSpeech() async throws {
         try await withLiveSession { session, system, feed in
             let id = try await request(session, system: system, feed: feed)
@@ -118,28 +367,50 @@ struct CoworkSessionTests {
         return id
     }
 
-    private func withLiveSession(_ test: (CoworkSession, TestCoworkSystem, LiveFeedStub) async throws -> Void) async throws {
+    private func withLiveSession(mode: CoworkSession.Mode = .manual, seedUnsent: Bool = false, refine: Bool = false,
+                                 transcription: SetupStub.Answer = .init(200, #"{"text":"refined words"}"#),
+                                 sendDelay: Duration? = nil,
+                                 _ test: (CoworkSession, TestCoworkSystem, LiveFeedStub) async throws -> Void) async throws {
         let suite = "shaft-cowork-live-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set("example", forKey: "cowork.instance")
-        defaults.set("manual", forKey: "cowork.mode")
-        defaults.set(false, forKey: VoicePreferences.refineDictationKey)
+        defaults.set(mode.rawValue, forKey: "cowork.mode")
+        defaults.set(refine, forKey: VoicePreferences.refineDictationKey)
         let folder = FileManager.default.temporaryDirectory.appending(path: suite)
         defer { try? FileManager.default.removeItem(at: folder) }
         let server = SetupStub()
-        let feed = LiveFeedStub()
+        let unsentFile = folder.appending(path: "unsent.json")
+        let feed = LiveFeedStub(file: unsentFile)
+        if seedUnsent {
+            let unsent = CoworkUnsent(file: unsentFile)
+            unsent.put(CoworkUnsent.Item(text: "leftover words", instance: "example", language: .en,
+                                        credential: server.credential), immediately: true)
+            var other = server.credential
+            other.baseURL = URL(string: "https://other.example.test")!
+            unsent.put(CoworkUnsent.Item(text: "other words", instance: "example", language: .en,
+                                        credential: other), immediately: true)
+        }
         server.answer { request in
             switch request.path {
             case "/app/v1/instances":
                 return .init(200, """
                     {"instances":[{"name":"example","state":"idle","since":"","model":"","usd_today":0,
+                    "line":"","last":null,"replying":false,"unread":false,"next_cycle":"","voice_mode":"off"},
+                    {"name":"example-other","state":"idle","since":"","model":"","usd_today":0,
                     "line":"","last":null,"replying":false,"unread":false,"next_cycle":"","voice_mode":"off"}],"badge":0}
                     """)
             case "/app/v1/chat/example/cowork":
                 return .init(200, #"{"chat":{"id":"daily","title":"Co-work"}}"#)
             case "/app/v1/chat/example/send":
-                return .init(200, #"{"said":"queued","chat":"daily","file":null}"#)
+                feed.recordSend()
+                if feed.failSend { return .init(500, #"{"error":{"code":"failed","message":"try again"}}"#) }
+                return .init(200, #"{"said":"queued","chat":"daily","file":null}"#, hold: {
+                    if let sendDelay { try? await Task.sleep(for: sendDelay) }
+                })
+            case "/app/v1/transcribe":
+                feed.recordTranscription()
+                return transcription
             case "/app/v1/chat/example/daily":
                 return .init(200, feed.body, hold: { try? await Task.sleep(for: .milliseconds(20)) })
             default:
@@ -152,11 +423,11 @@ struct CoworkSessionTests {
         defer { store.stop() }
         await store.refresh()
         let system = TestCoworkSystem()
-        let session = CoworkSession(defaults: defaults, system: system) { store }
+        let session = CoworkSession(defaults: defaults, system: system, unsentFile: folder.appending(path: "unsent.json")) { store }
         defer { session.shutdown() }
         session.setEnabled(true)
         session.startMonitoring()
-        try await waitUntil { session.showsBadge }
+        if mode != .hold { try await waitUntil { session.showsBadge } }
         try await test(session, system, feed)
     }
 
@@ -188,7 +459,7 @@ struct CoworkSessionTests {
         try #require(store.instances.first?.name == "example")
 
         let system = TestCoworkSystem()
-        let session = CoworkSession(defaults: defaults, system: system) { store }
+        let session = CoworkSession(defaults: defaults, system: system, unsentFile: folder.appending(path: "unsent.json")) { store }
         defer { session.shutdown() }
         session.setEnabled(true)
         session.startMonitoring()
@@ -237,6 +508,7 @@ struct CoworkSessionTests {
             #expect(IOSAudioUse.shared.owner == nil)
         }
 
+        #expect(CoworkUnsent(file: folder.appending(path: "unsent.json")).items.isEmpty)
         #expect(!server.requests.contains { $0.path.hasSuffix("/send") })   // getting ready for the words is no request
     }
 
@@ -266,9 +538,11 @@ struct CoworkSessionTests {
     }
 }
 
-private final class TestCoworkTranscriber: TranscriptSource, @unchecked Sendable {
+private final class TestCoworkTranscriber: RecoverableTranscriptSource, @unchecked Sendable {
     private let lock = NSLock()
     private var onResult: (@Sendable (TranscriptEvent) -> Void)?
+
+    private var onFailure: (@Sendable (String) -> Void)?
 
     var stopped: Bool { lock.withLock { onResult == nil } }
 
@@ -276,11 +550,18 @@ private final class TestCoworkTranscriber: TranscriptSource, @unchecked Sendable
         lock.withLock { self.onResult = onResult }
     }
 
-    func stop() async { lock.withLock { onResult = nil } }
+    func start(language: VoiceLanguage, onFailure: @escaping @Sendable (String) -> Void,
+               onResult: @escaping @Sendable (TranscriptEvent) -> Void) async throws {
+        lock.withLock { self.onFailure = onFailure; self.onResult = onResult }
+    }
 
-    func say(_ text: String, at: TimeInterval) {
+    func fail() { lock.withLock { onFailure }?("microphone changed") }
+
+    func stop() async { lock.withLock { onResult = nil; onFailure = nil } }
+
+    func say(_ text: String, at: TimeInterval, final: Bool = true) {
         let deliver = lock.withLock { onResult }
-        deliver?(TranscriptEvent(text: text, isFinal: true, at: VoiceClock.now(), audio: at...at))
+        deliver?(TranscriptEvent(text: text, isFinal: final, at: VoiceClock.now(), audio: at...at))
     }
 }
 
@@ -288,13 +569,25 @@ private final class TestCoworkTranscriber: TranscriptSource, @unchecked Sendable
 private final class TestCoworkSystem: CoworkSystem {
     let transcriber = TestCoworkTranscriber()
     var cues: [CoworkCue] = []
-    var microphoneUser: String? { nil }
-    var screenLocked: Bool { false }
+    var microphoneUser: String?
+    var screenLocked = false
     var recordingMeeting: Bool { false }
+    private var audioTap: (@Sendable (AVAudioPCMBuffer) -> Void)?
 
     func makeDictation(language: VoiceLanguage,
                        onAudio: (@Sendable (AVAudioPCMBuffer) -> Void)?) async throws -> (any TranscriptSource, VoiceAudioGraph) {
-        (transcriber, VoiceAudioGraph(silent: true))
+        audioTap = onAudio
+        return (transcriber, VoiceAudioGraph(silent: true))
+    }
+
+    func recordAudio() throws {
+        let format = DictationAudioCapture.targetFormat
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8000))
+        buffer.frameLength = 8000
+        let channel = try #require(buffer.floatChannelData?[0])
+        for index in 0..<8000 { channel[index] = 0.1 }
+        let tap = try #require(audioTap)
+        tap(buffer)
     }
 
     func acknowledge(_ cue: CoworkCue, instance: String, text: String) { cues.append(cue) }
@@ -363,10 +656,30 @@ private final class TestCoworkSystem: CoworkSystem {
         finish = nil
     }
     func notify(id: String, target: ChatTarget, line: String) {}
+    func notifyUnsent() {}
 }
 
 private final class LiveFeedStub: @unchecked Sendable {
     private let lock = NSLock()
+    private let file: URL
+    private var failing = false
+    private var sends = 0
+    private var transcriptions = 0
+
+    var sendCount: Int { lock.withLock { sends } }
+    func recordSend() { lock.withLock { sends += 1 } }
+    var transcribeCount: Int { lock.withLock { transcriptions } }
+    func recordTranscription() { lock.withLock { transcriptions += 1 } }
+
+    init(file: URL) { self.file = file }
+
+    var failSend: Bool {
+        get { lock.withLock { failing } }
+        set { lock.withLock { failing = newValue } }
+    }
+
+    @MainActor var persisted: [CoworkUnsent.Item] { CoworkUnsent(file: file).items }
+
     private var reply: [String: Any]?
     private var items: [[String: Any]] = []
 
