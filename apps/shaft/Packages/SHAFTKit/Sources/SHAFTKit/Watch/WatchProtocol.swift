@@ -94,6 +94,31 @@ public struct WatchAnswer: Equatable, Sendable {
     }
 }
 
+/// A compact copy of the map in a reply. Coordinates are in [latitude, longitude] order.
+public struct WatchMapPayload: Codable, Equatable, Sendable {
+    public struct Stop: Codable, Equatable, Sendable {
+        public let name: String
+        public let coordinate: MapCoordinate?
+        public let line: String
+    }
+
+    public let title: String
+    public let points: [MapCoordinate]
+    public let stops: [Stop]
+    public let url: String
+
+    fileprivate var dictionary: [String: Any]? {
+        guard let data = try? PropertyListEncoder().encode(self) else { return nil }
+        return (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
+    }
+
+    fileprivate static func decode(_ dictionary: [String: Any]) -> Self? {
+        guard let data = try? PropertyListSerialization.data(fromPropertyList: dictionary, format: .binary, options: 0)
+        else { return nil }
+        return try? PropertyListDecoder().decode(Self.self, from: data)
+    }
+}
+
 /// An instance's reply, as the watch shows and speaks it. Pushed by the iPhone after a `.send` (with the send's
 /// `mid`), or returned by `.latest`.
 public struct WatchReplyPayload: Equatable, Sendable {
@@ -118,6 +143,7 @@ public struct WatchReplyPayload: Equatable, Sendable {
     /// The clips come after the reply, one `WatchSpeechClip` each (the iPhone sends them as the server makes them, so
     /// the watch starts speaking after the first sentence rather than the whole reply).
     public var speechFollows: Bool
+    public var map: WatchMapPayload? = nil
 
     public init(instance: String, mid: String?, text: String, spoken: [String], language: String, voice: String?,
                 speed: Double? = nil, failure: String? = nil, speech: [Data]? = nil, speechFollows: Bool = false) {
@@ -168,6 +194,7 @@ public struct WatchReplyPayload: Equatable, Sendable {
         if let failure { out["failure"] = failure }
         if let speech { out["speech"] = speech }
         if speechFollows { out["speechFollows"] = true }
+        if let map { out["map"] = map.dictionary }
         return out
     }
 
@@ -182,6 +209,14 @@ public struct WatchReplyPayload: Equatable, Sendable {
             return (size ?? .max) <= WatchSpeechClip.messageLimit
         }
         guard !fits(self) else { return self }
+        if map != nil {
+            var withoutMap = self
+            withoutMap.map = nil
+            if withoutMap.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                withoutMap.text = "There is a map in SHAFT on your iPhone."
+            }
+            return withoutMap.fittingMessage()
+        }
 
         let suffix = "… The rest is in SHAFT on your iPhone."
         let textCount = text.count
@@ -247,6 +282,7 @@ public struct WatchReplyPayload: Equatable, Sendable {
         failure = dictionary["failure"] as? String
         speech = dictionary["speech"] as? [Data]
         speechFollows = dictionary["speechFollows"] as? Bool ?? false
+        map = (dictionary["map"] as? [String: Any]).flatMap(WatchMapPayload.decode)
     }
 }
 

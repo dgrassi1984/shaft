@@ -2444,6 +2444,15 @@ def _answer_model(model: dict | None) -> Html:
     return h('<p class="dim answer-model">{t}</p>', t=text)
 
 
+def _map_cards(rows):
+    from . import maps
+    return join(h('<div class="card"><strong>{title}</strong>{stops}<p><a href="{url}">Open in Apple Maps</a></p></div>',
+                  title=m["title"], url=maps.apple_link(m),
+                  stops=join(h("<p>{name} {hours} {note}</p>", name=s["place"]["name"],
+                               hours=s["hours"] or "", note=s["note"] or "") for s in m["stops"]))
+                for m in rows)
+
+
 def _answer_item(name: str, cid: str, it: dict, archived: bool, seen: str | None = None, gid: str = "") -> Html:
     """`seen`: the feed it is marked seen under, when not its chat's id ("from": the From conversation)."""
     k = it["k"]
@@ -2453,10 +2462,11 @@ def _answer_item(name: str, cid: str, it: dict, archived: bool, seen: str | None
     # Keep partial answers readable; put the failure and recovery below them.
     mark = h(' <span class="warn incomplete">incomplete</span>') if it["incomplete"] else Html("")
     body = markdown(it["content"]) if it["content"] else Html("")
-    if not it["content"] and not it["failure"]:
+    if not it["content"] and not it["failure"] and not it.get("maps"):
         body = Html('<p class="dim">(no answer)</p>')
     current = name if archived else ""
     cards = join([doc_cards(it["docs"], current), artifact_cards(it.get("artifacts"), current),
+                  _map_cards(it.get("maps") or []),
                   _chat_attachments(it.get("attachments") or []),   # what it looked at on his screen
                   _comment_chips(it["answered"], "answered", current),
                   _comment_chips(it["opened"], "opened", current)])

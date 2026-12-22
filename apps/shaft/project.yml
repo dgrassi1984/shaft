@@ -85,8 +85,8 @@ targets:
         UIBackgroundModes: [remote-notification, audio]
         NSSupportsLiveActivities: true
         NSLocationWhenInUseUsageDescription: >-
-          SHAFT sends the places you arrive at and leave to your SHAFT server, so the instances you choose can see
-          where you are.
+          SHAFT can send your current location with messages and share the places you arrive at and leave with your
+          SHAFT server, so the instances you choose can see where you are.
         NSLocationAlwaysAndWhenInUseUsageDescription: >-
           SHAFT sends the places you arrive at and leave to your SHAFT server in the background, so the
           instances you choose can see where you are.
@@ -212,6 +212,7 @@ targets:
         SHAFTMessagesReader: 1
         # The same process also reads and changes Apple's Reminders (macOS/Messages/RemindersReader.swift).
         SHAFTRemindersReader: 1
+        SHAFTMapsReader: 1
         NSRemindersFullAccessUsageDescription: >-
           The instances you choose read and change your lists in Reminders when you ask them to, for example your
           shopping list.
@@ -341,6 +342,7 @@ targets:
       - path: macOS/UpdateFeed.swift
       - path: macOS/Messages/MessagesReader.swift
       - path: macOS/Messages/RemindersReader.swift
+      - path: macOS/Messages/MapsReader.swift
       - path: macOS/Browser
       - path: macOS/Cowork/CoworkHotKeys.swift
       - path: macOS/Cowork/CoworkSession.swift
@@ -599,6 +601,7 @@ targets:
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Meetings/MeetingSidecar.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Watch/WatchMeetingPending.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Watch/WatchProtocol.swift
+      - path: Packages/SHAFTKit/Sources/SHAFTKit/Maps/ChatMap.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Watch/WatchTurnRecovery.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Voice/VoiceSpeed.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Voice/ItalianSpelling.swift

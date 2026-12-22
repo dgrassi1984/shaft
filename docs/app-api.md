@@ -241,7 +241,7 @@ app offers Resume from Settings. Pause-all hides nothing.
   | `model` | str | its model, as the header's facts show it |
   | `usd_today` | number | cloud spend today, 0 when none |
   | `brief` | object | the header's one-sentence answers (`cycles.brief`): `now` (str or null: the goal of the cycle running, only while `"in a cycle"`), `last` (null or `{goal, at, claim}`: the newest finished cycle, `goal` "No goal stated" when it named none, `claim` its own `"yes"`/`"partial"`/`"no"` or null), `next` (str or null: the next action the newest cycle that named one said it would take). Absent from a server before v0.94.0 |
-  | `line` | str | the rail's last line: `"you: …"` for the operator's own, the instance's first line otherwise; at most 80 characters plus "…" when cut; `""` when none (`web_chat.summary`) |
+  | `line` | str | the rail's last line: `"you: …"` for the operator's own, the instance's first line otherwise; "(a file)" or "(a map)" for a reply with only files or maps; at most 80 characters plus "…" when cut; `""` when none (`web_chat.summary`) |
   | `last` | timestamp or null | when it last answered or sent the operator a message |
   | `threads` | int | number of open threads |
   | `threads_rev` | str | short hash of ordered thread ids, titles, lifecycle states and the saved order revision |
@@ -317,7 +317,7 @@ contains each visible open thread once. Each row has:
 | `kind` | str | `"meeting"` (a calendar event's thread, with `event`), `"reminder"` (a reminder's thread, `reminder_threads.thread_ids`), or `"topic"` (any other thread); absent from a server before thread kinds |
 | `created` | timestamp or null | When the thread opened |
 | `last` | timestamp or null | Newest instance item in this thread's feed |
-| `line` | str | First line of the newest text item, at most 80 characters |
+| `line` | str | First line of the newest text, file or map item, at most 80 characters. "(a file)" for files without text, or "(a map)" for maps without text or files. |
 | `state` | str | `idle` or `replying` |
 | `waiting` | str or null | The running reply's waiting text |
 | `failed` | bool | The last assistant turn has a failure note, excluding stopped and retried replies |
@@ -3039,10 +3039,17 @@ later, using the supplied `timezone` or the server's local zone.
 
 The iPhone and Mac apps' **Settings › Location** share the operator's location with the server: the iPhone the
 places he arrives at and leaves (iOS visits) and larger moves (the significant-change service), the Mac its larger moves
-only, reverse-geocoded on the device. Switching it on, there or with an instance's **Your location** in Access, asks the
-system for location permission if it was never asked; a refused permission shows with a link to the system's settings. The server
+only, reverse-geocoded on the device. Switching background sharing on asks the system for location permission if it was
+never asked. A refused permission shows with a link to the system's settings. The server
 keeps the reports `SHAFT_LOCATION_DAYS` (default 7) in `.supervisor/location/history.json` and shows them only to the
 instances whose `location` access is on ([Location](integrations.md#the-operators-location-shaft-location)).
+
+On iPhone, **Send with my messages** is on by default and independent of background sharing. Before a foreground
+typed, dictated or spoken message to an instance listed in the location state, the app requests one fix (or uses one
+at most 60 seconds old) and posts it as `moved` with the fix's own observation time. The fix and post together have
+a two-second deadline. The message goes even if either fails; a later fix is still posted for up to 15 seconds. Place lookup does not hold up the report. The first
+eligible message can ask for When In Use permission and goes without waiting for the answer. Pending location
+deletion blocks these reports.
 
 ### `GET /app/v1/location`
 
@@ -3060,7 +3067,7 @@ One report. Any other field returns `400 bad_request` naming it.
 | `latitude`, `longitude` | number | degrees (WGS 84) |
 | `accuracy_m` | number | horizontal accuracy in metres, 0 to 100000 |
 | `at` | ISO-8601 with offset | when it was observed; at most 5 minutes ahead, not older than the days kept |
-| `kind` | `arrived`, `left` or `moved` | a visit's arrival or departure, or a significant change |
+| `kind` | `arrived`, `left` or `moved` | a visit's arrival or departure, a significant change, or a message fix |
 | `arrived_at` | ISO-8601 with offset (optional) | with `left` only: when the visit began |
 | `place` | {`name`, `address`, `locality`, `country`} (optional, each optional) | the device's reverse geocoding |
 
@@ -3203,8 +3210,9 @@ The top-level `replies` is the total number of unread replies, including those o
 |---|---|---|
 | `key` | str | Feed item key. |
 | `ts` | timestamp | Reply timestamp. |
-| `text` | str | Full reply text as Markdown from the feed. Empty for a file-only reply. |
+| `text` | str | Full reply text as Markdown from the feed. Empty for a file-only or map-only reply. |
 | `attachments` | array | The reply's files, each `{name, bytes, image, text, url}` as in §4.4. Empty when none. |
+| `maps` | array, optional | The same map boxes as the assistant feed item (see [Maps](#maps)). Omitted when none. |
 
 Timestamps use §1.6.
 
@@ -3611,3 +3619,23 @@ returned when it is not one: the routes answer 404). `whole`: every turn (`?all=
   `supervisor/tests/test_app_contacts.py` writes `contacts` (§25) with every state and end reason. SHAFTKit reads only this folder, or
   `SHAFT_APP_API_FIXTURES` when set; it has no copied contract fixtures. Their times are stamped in
   `Europe/Rome` (the test sets `TZ`), so they carry `+01:00`. `errors` maps each code to `{status, body}`.
+
+## Maps
+
+An assistant item and an unread reply (§24.2) have an optional `maps` array containing map boxes shown in that reply. Each map has
+`id`, `title`, `mode` (car, walk, bike or transit), `created`, `computed_at` (ISO date-time or null),
+`expires` (ISO date-time, computed_at plus SHAFT_MAPS_HOURS, or null when computed_at is null),
+`start`, `end`, `via` (coordinate pairs), `road` (zero-based index), `usual` (name or null),
+`roads` and `stops`. A place has `id`, `name`, `address`, `lat`, `lon`, `phone`, `url`
+and `here`. Fields other than name and here may be null. A place-only box has null start and end.
+Roads have name, distance_m, duration_s, tolls, points (Google encoded polyline, precision 5, or null)
+and via. Stops have place, detour_s, arrive_at (ISO date-time), hours and note; the last four may be null.
+Computed data expires after SHAFT_MAPS_HOURS. The map then has no roads or computed coordinates or times.
+Place ids and names remain for opening or redrawing it.
+
+- `GET /app/v1/map/<n>` returns `{"usual": [...]}`. Each entry has name, start, end and road (index).
+- `POST /app/v1/map/<n>/usual` takes `{"map": "m-12345678", "road": 0}` and returns
+  `{"map": MAP}` with the usual road named after its ends.
+- `POST /app/v1/map/<n>/forget` takes `{"name": "..."}` and returns the updated usual list.
+
+Unknown maps or usual names return 404 (not_found). A road that cannot be saved returns 409 (refused).

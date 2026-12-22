@@ -254,6 +254,11 @@ final class VoiceScreenModel {
             return
         }
         made.draftOwner = draftOwner
+        #if os(iOS)
+        if let store = AppDelegate.shared?.model.session?.store, store.client === client {
+            made.messageLocation = store.outbox.messageLocation
+        }
+        #endif
         made.shownInCar = inCar || shownInCar
         do {
             try await made.start()
