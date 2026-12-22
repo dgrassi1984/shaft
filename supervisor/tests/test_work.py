@@ -216,10 +216,11 @@ class WorkTest(unittest.TestCase):
             self.assertEqual(read.call_count, 3)
 
     def test_cycles_are_filed_while_the_day_s_file_grows(self):
-        """2026-12-22: a pass held one snapshot across its model calls, so each new cycle made every later one of
-        that day unreadable, and they were left out without a word."""
-        later, during = "2026-11-03T14:30:00", "2026-11-03T14:45:00"
+        """2026-12-22: a pass held one snapshot across its model calls, so a cycle written while it filed the day
+        before made every cycle of today unreadable, and they were left out without a word."""
+        before, later, during = "2026-11-02T15:00:00", "2026-11-03T14:30:00", "2026-11-03T14:45:00"
         self.episodes(cycle(), cycle(later))
+        (self.root / "memory/episodes/2026-11-02.jsonl").write_text(json.dumps(cycle(before)) + "\n")
 
         def ask(*_, **__):
             self.episodes(cycle(), cycle(later), cycle(during))
@@ -228,7 +229,7 @@ class WorkTest(unittest.TestCase):
         with mock.patch.object(modelcall, "ask", side_effect=ask):
             work.file_pending(NAME)
         data = work.load(NAME)
-        self.assertEqual(list(data["records"]), ["cycle:" + AT, "cycle:" + later])
+        self.assertEqual(list(data["records"]), ["cycle:" + at for at in (before, AT, later)])
         self.assertIsNone(data["error"])
 
     def test_states_obey_precedence_and_need_actual_delivery(self):
