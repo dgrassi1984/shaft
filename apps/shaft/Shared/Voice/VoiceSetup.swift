@@ -159,19 +159,39 @@ enum VoiceSetup {
     /// the microphone into the on-device transcriber (Debug: the same test hooks as voice mode). The caller starts
     /// and stops the source; `graph` is the source's own, stopped with it. Throws `VoiceStartProblem`.
     static func makeDictation(language: VoiceLanguage,
-                              onAudio: (@Sendable (AVAudioPCMBuffer) -> Void)? = nil)
+                              onAudio: (@Sendable (AVAudioPCMBuffer) -> Void)? = nil, mayPrompt: Bool = true)
         async throws -> (any TranscriptSource, VoiceAudioGraph) {
         #if DEBUG
         let hooks = try VoiceDevHooks.read()
         #else
         let hooks = VoiceDevHooks.none
         #endif
-        if hooks.files == nil && !hooks.silent { try await askPermissions() }
-        try await checkModel(language)
+        try await prepareDictation(language: language, hooks: hooks, mayPrompt: mayPrompt)
         let graph = VoiceAudioGraph(silent: hooks.silent, echoCancellation: false)
         if let files = hooks.files { return (FileTranscriber(files, onAudio: onAudio), graph) }
         if hooks.silent { return (FileTranscriber([], onAudio: onAudio), graph) }
         return (MicTranscriber(graph: graph, onAudio: onAudio), graph)
+    }
+
+    static func prepareDictation(language: VoiceLanguage) async throws {
+        #if DEBUG
+        let hooks = try VoiceDevHooks.read()
+        #else
+        let hooks = VoiceDevHooks.none
+        #endif
+        try await prepareDictation(language: language, hooks: hooks, mayPrompt: true)
+    }
+
+    private static func prepareDictation(language: VoiceLanguage, hooks: VoiceDevHooks, mayPrompt: Bool) async throws {
+        try Task.checkCancellation()
+        if hooks.files == nil && !hooks.silent {
+            do { try await askPermissions(mayPrompt: mayPrompt) }
+            catch let problem as VoiceStartProblem where problem == notYetAllowed {
+                throw VoiceStartProblem(message: "SHAFT has not been allowed the microphone and speech recognition yet.", fix: .openSettings)
+            }
+        }
+        try Task.checkCancellation()
+        if hooks.files != nil || !hooks.silent { try await checkModel(language) }
     }
 
     // MARK: - Permissions
@@ -188,6 +208,7 @@ enum VoiceSetup {
         case .denied, .restricted:
             throw microphoneRefused
         }
+        try Task.checkCancellation()
         var speech = VoicePermissions.speechRecognition()
         if speech == .notDetermined {
             guard mayPrompt else { throw notYetAllowed }

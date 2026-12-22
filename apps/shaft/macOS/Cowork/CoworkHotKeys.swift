@@ -7,7 +7,33 @@ import SHAFTKit
 @MainActor @Observable
 final class CoworkShortcuts {
     private(set) var current: CoworkShortcutSet
-    var registrationErrors: [CoworkShortcutAction: String] = [:]
+    private var carbonErrors: [CoworkShortcutAction: String] = [:]
+    private var symbolicConflicts: [CoworkShortcutAction: String] = [:]
+    var registrationErrors: [CoworkShortcutAction: String] {
+        carbonErrors.merging(symbolicConflicts) { _, symbolic in symbolic }
+    }
+
+    func setRegistrationError(_ message: String?, for action: CoworkShortcutAction) {
+        if carbonErrors[action] != message { carbonErrors[action] = message }
+    }
+
+    func checkSymbolicHotKeys() {
+        var array: Unmanaged<CFArray>?
+        guard CopySymbolicHotKeys(&array) == noErr, let entries = array?.takeRetainedValue() as? [[String: Any]] else { return }
+        var conflicts: [CoworkShortcutAction: String] = [:]
+        for action in CoworkShortcutAction.allCases {
+            if entries.contains(where: { entry in
+                guard let code = entry["kHISymbolicHotKeyCode"] as? UInt32,
+                      let modifiers = entry["kHISymbolicHotKeyModifiers"] as? UInt32,
+                      let enabled = entry["kHISymbolicHotKeyEnabled"] as? Bool else { return false }
+                return current[action].matchesSymbolicHotKey(keyCode: code, modifiers: modifiers, enabled: enabled)
+            }) {
+                conflicts[action] = "macOS already uses this shortcut. Choose another, or turn it off in System Settings → Keyboard → Keyboard Shortcuts."
+            }
+        }
+        symbolicConflicts = conflicts
+    }
+
     var recordingAction: CoworkShortcutAction?
     private var layoutGeneration = 0
 
@@ -54,12 +80,14 @@ final class CoworkShortcuts {
         if let error = next.set(shortcut, for: action) { return error }
         current = next
         CoworkShortcutSet.save(shortcut, for: action, to: defaults)
+        checkSymbolicHotKeys()
         return nil
     }
 
     func restoreDefaults() {
         current = .defaults
         CoworkShortcutSet.clear(in: defaults)
+        checkSymbolicHotKeys()
     }
 }
 
@@ -123,6 +151,7 @@ final class CoworkHotKeys {
             return
         }
         observing = true
+        session.shortcuts.checkSymbolicHotKeys()
         observe()
     }
 
@@ -305,9 +334,7 @@ final class CoworkHotKeys {
     }
 
     private func setRegistrationError(_ message: String?, for action: CoworkShortcutAction) {
-        if session.shortcuts.registrationErrors[action] != message {
-            session.shortcuts.registrationErrors[action] = message
-        }
+        session.shortcuts.setRegistrationError(message, for: action)
     }
 
     private func handle(_ action: CoworkShortcutAction, pressed: Bool) {
