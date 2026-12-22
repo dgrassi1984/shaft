@@ -452,10 +452,11 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
 
     def test_the_cycles_go_on_after_a_silence_or_with_no_hold(self):
         """Bug guarded: Talk left open, or an app that never says it was closed, stops an instance's cycles for good."""
-        with mock.patch.object(api, "TALK_HOLD_S", 1):
+        # Leave room for a slow prepare() under load (gate, 2026-12-21/22).
+        with mock.patch.object(api, "TALK_HOLD_S", 3):
             self.prepare()
             self.assertTrue(runner.replying(self.name))
-            self.assertTrue(wait_for(lambda: not runner.replying(self.name), 4))
+            self.assertTrue(wait_for(lambda: not runner.replying(self.name), 10))
         self.session().close("test")
         with mock.patch.object(api, "TALK_HOLD_S", 0), runner.run_lock(self.name, wait=False, kind="live"):
             self.assertEqual(self.prepare(), {"warming": False, "why": "the instance or voice session is busy"})
