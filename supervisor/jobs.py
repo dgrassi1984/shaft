@@ -96,7 +96,8 @@ INTERMITTENT_WINDOW = 10
 INTERMITTENT_REPORT = 3
 INTERMITTENT_COOLDOWN = 24 * 60 * 60
 BACKOFF_CAP = timedelta(days=1)
-OFF_IN_JOBS = {"delegate_coding": "in a scheduled job (it is a script; your next cycle can delegate)",
+OFF_IN_JOBS = {"link_to_group": "in a scheduled job (link work in a conversation or cycle)",
+               "delegate_coding": "in a scheduled job (it is a script; your next cycle can delegate)",
                "doc_suggestion": "in a scheduled job (your next cycle can decide it)",
                "withdraw_held": "in a scheduled job (a held change is decided by the cycle)",
                "trial": "in a scheduled job (your next cycle can propose one)",
@@ -1023,7 +1024,10 @@ def describe(name: str, limit: int = 20, as_of: datetime | None = None, root: Pa
         return f"{name}: no folder"
     rows = _rows(name, limit, as_of)
     lines = [f"{name}: jobs {'OFF (shaft jobs ' + name + ' on)' if jobs_off(name) else 'on'}"]
+    from . import work_groups
+    grouped = work_groups.resolve(name, {"job:" + j["plugin"]: j for j in jobs}) if as_of is None else {}
     for j in jobs:
+        group = grouped.get("job:" + j["plugin"], {}).get("group")
         e = entry(name, j["plugin"]) if as_of is None else _entry_then(rows, j["plugin"], j["hash"])
         state = (f"last ok {e['last_ok']}" if e.get("last_ok") else "not run yet")
         if e.get("fails") and e.get("hash") == j["hash"]:
@@ -1038,6 +1042,7 @@ def describe(name: str, limit: int = 20, as_of: datetime | None = None, root: Pa
                      f"{' · can wake' if j['can_wake'] else ''} · {state}" + (f" · {status}" if status else "")
                      + f" · args {args if len(args) <= 200 else args[:200] + '…'}"
                      + (f" · publishes {', '.join(j['publishes'])}" if j["publishes"] else "")
+                     + (f", group {group['name']}" if group else "")
                      + (f"\n    last error: {e['last_error'][:200]}" if e.get("last_error") else ""))
     lines += [f"  not run: {p}" for p in problems]
     if as_of is None:   # what is changing or waiting now: a replay's moment has passed, and neither is recorded

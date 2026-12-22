@@ -18,6 +18,8 @@ protocol IOSMeetingAudio: AnyObject {
     var currentTime: TimeInterval { get }
     /// The microphone's level now, 0 (silence or below −60 dBFS) to 1 (full scale).
     var level: Float { get }
+    /// The microphone's raw average power in dBFS.
+    var decibels: Float { get }
     func requestPermission() async -> Bool
     func start(at url: URL) throws -> String
     func pause()
@@ -31,10 +33,13 @@ final class SystemMeetingAudio: NSObject, IOSMeetingAudio, AVAudioRecorderDelega
     private let session = AVAudioSession.sharedInstance()
     private var recorder: AVAudioRecorder?
     var currentTime: TimeInterval { recorder?.currentTime ?? 0 }
-    var level: Float {
-        guard let recorder, recorder.isRecording else { return 0 }
+    var decibels: Float {
+        guard let recorder, recorder.isRecording else { return -160 }
         recorder.updateMeters()
-        return max(0, min(1, (recorder.averagePower(forChannel: 0) + 60) / 60))
+        return recorder.averagePower(forChannel: 0)
+    }
+    var level: Float {
+        max(0, min(1, (decibels + 60) / 60))
     }
     private var inputName: String { session.currentRoute.inputs.first?.portName ?? "Microphone" }
     private var previousCategory: (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)?

@@ -67,6 +67,7 @@ def own_files(name: str) -> list[Path]:
              s / "battery" / f"{name}.sb", s / "battery" / f"{name}-control.sb", s / "battery" / "control" / name,
              s / "battery" / "exam" / name, s / "web" / "comments" / f"{name}.json", s / "web" / "decks" / name,
              s / "web" / "group-context" / f"{name}.json", s / "web" / "thread-groups" / f"{name}.json",
+             s / "web" / "work-groups" / f"{name}.json", s / "web" / "work-groups" / f"{name}.lock",
              s / "web" / "thread-pins" / f"{name}.json",
              s / "web" / "page-seen" / f"{name}.json",
              *(s / "work" / f"{name}{suffix}" for suffix in (".json", ".lock", ".file.lock", ".draft.lock")),

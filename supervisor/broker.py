@@ -1044,6 +1044,21 @@ SPECS["apple_reminders_delete"] = _spec(
     {"list": _AR_LIST, "items": _AR_ITEMS}, ["list", "items"])
 
 
+GROUP_TOOLS = ("group_context", "link_to_group")
+SPECS["group_context"] = _spec(
+    "group_context", "Read the operator's group context. Leave group empty to list groups and their live work. "
+    "Work born in a group's thread already belongs to it, except scheduled jobs, which must be linked. "
+    "A group link only chooses which context applies and grants no access.",
+    {"group": {"type": "string", "description": "group name or id, or empty to list groups"}}, [])
+SPECS["link_to_group"] = _spec(
+    "link_to_group", "Link work to a group's context. A reminder or promise born in a group's thread already "
+    "belongs to it; a scheduled job must be linked. The link only chooses which context applies and grants no access. "
+    "Only the operator can change a choice the operator made.",
+    {"work": {"type": "string", "description": "job:<plugin>, reminder:<id>, or promise:<id>"},
+     "group": {"type": "string", "description": "group name or id, none for no group, empty for this thread's group"}},
+    ["work"])
+
+
 _REMINDER_ID = {"type": "string", "description": "the reminder's id (r-YYYYMMDD-xxxxxxxx), from reminder_list"}
 SPECS["reminder_create"] = _spec(
     "reminder_create", "These are SHAFT reminders, separate from Apple Reminders. "
@@ -1588,6 +1603,8 @@ class Broker:
                     return self._reply(200, {"ok": True, "envelope": broker.envelope()})
                 if self.path == "/location":
                     return self._reply(200, {"ok": True, "location": broker.operator_location()})
+                if self.path == "/work-context":
+                    return self._reply(200, {"ok": True, "text": broker.work_context()})
                 self._reply(404, {"ok": False, "error": "not found"})
 
             def do_POST(self):
@@ -2047,6 +2064,8 @@ class Broker:
                 self._action_denied(tool, {}, result["error"])
         elif tool in REMARKABLE_CALLS_PER_RUN and self.counts.get(tool, 0) > REMARKABLE_CALLS_PER_RUN[tool]:
             result = {"ok": False, "error": f"at most {REMARKABLE_CALLS_PER_RUN[tool]} {tool} calls per run"}
+        elif tool in GROUP_TOOLS and not self._groups_on():
+            result = {"ok": False, "error": "Group tools are unavailable in this run or you have no groups."}
         elif tool in MAP_TOOLS and not maps.available():
             result = {"ok": False, "error": "SHAFT's Maps reader is not installed"}
         elif tool in MAP_TOOLS and any(k in args and args[k] is None for k in ("via", "places", "stops")):
@@ -2502,8 +2521,11 @@ class Broker:
         contacts_on = self.contacts_on()
         browser_on = self._browser_problem() in ("", tabs.OFFLINE)   # offered while offline, to say so when asked
         screen_on = self._screen_problem() in ("", screen.OFFLINE)
+        groups_on = self._groups_on()
         maps_on = maps.available()
         for tool, spec in SPECS.items():
+            if tool in GROUP_TOOLS and (not groups_on or tool in self.unavailable):
+                continue
             if tool in MAP_TOOLS and not maps_on:
                 continue
             if tool == "read_thread" and self.as_of is not None:
@@ -2609,7 +2631,17 @@ class Broker:
             keep = len("\n\n".join(lines[said[-1]:])) if said else 0
             block = pinned_cards.prompt_block(self.name, chat["id"])
             self.thread_reads[chat["id"]] = web_chat.thread_mark(chat, history)
-            return out[-max(READ_THREAD_CHARS, keep):] + ("\n\n" + block if out and block else block)
+            out = out[-max(READ_THREAD_CHARS, keep):] + ("\n\n" + block if out and block else block)
+            context = ""
+            if getattr(self, "grants_allowed", False):
+                from . import core, group_context, thread_groups
+                try:
+                    gid = thread_groups.of(self.name).get(chat["id"])
+                    if gid:
+                        context = group_context.prompt_block(self.name, gid)
+                except (OSError, ValueError) as e:
+                    core.log(f"{self.name}: group context of {chat['id']} unavailable ({e})")
+            return out + ("\n\n" + context if out and context else context)
         ended = sorted((c for c in web_chat.chats(self.name) if c.get("state") == "ended"),
                        key=web_chat._activity, reverse=True)[:20]
         return "\n".join(f"{c['id']} «{web_chat.title(c)}» {c['state']} (last moved {web_chat._activity(c)[0]})"
@@ -4387,6 +4419,37 @@ class Broker:
             log(f"{self.name}: location unavailable ({type(e).__name__}: {e})")
             return None
 
+    def _groups_on(self) -> bool:
+        from . import thread_groups
+        return bool(getattr(self, "grants_allowed", False) and self._keeps_record()
+                    and thread_groups.groups(self.name))
+
+    def work_context(self) -> str | None:
+        from . import work_groups
+        try:
+            if self._groups_on():
+                return work_groups.cycle_text(self.name, datetime.now())
+        except (Exception, SystemExit) as e:
+            work_groups._log(self.name, f"work context unavailable ({type(e).__name__}: {e})")
+        return None
+
+    def _group_context(self, group: str = "") -> str:
+        from . import work_groups
+        return work_groups.describe(self.name, group)
+
+    def _link_to_group(self, work: str, group: str = "") -> str:
+        from . import thread_groups, work_groups
+        if not group:
+            if not self.talk_id:
+                raise ValueError("This is a cycle. Name a group explicitly.")
+            cid = self._own_thread()
+            if not cid or not (gid := thread_groups.of(self.name).get(cid)):
+                raise ValueError("This conversation has no group. Name a group explicitly.")
+        else:
+            gid = None if group.casefold() == "none" else work_groups.find_group(self.name, group)
+        result = work_groups.link(self.name, work, gid, "instance")
+        return f"{work}: " + (result["group"]["name"] if result["group"] else "no group")
+
     def _reminder_source(self) -> dict | None:
         return {"cid": self.talk_id} if self.talk_id else {"run": self.run_kind} if self.run_kind else None
 
@@ -4443,8 +4506,8 @@ class Broker:
         return f"- {row['id']} [{row['status']}] {row['title']} — {when}"
 
     def _reminder_list(self, status: str = "active") -> str:
-        from . import reminders
-        rows = reminders.listing(self.name, status or "active", limit=100)
+        from . import reminders, work_groups
+        rows = work_groups.reminder_fields(reminders.listing(self.name, status or "active", limit=100))
         if not rows:
             return f"No {status or 'active'} reminders."
         out = []
@@ -4454,6 +4517,8 @@ class Broker:
             # Made before every reminder notified the operator: it still reaches only you when it falls due.
             line += ", does not notify the operator (an older one)" if not r["notify_operator"] and not r.get("place") \
                 else ""
+            if r.get("group"):
+                line += f", group {r['group']['name']}"
             if r["thread_id"]:
                 line += f", thread {r['thread_id']}"
             if r["status"] in ("done", "cancelled"):

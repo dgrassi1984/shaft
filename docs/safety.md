@@ -43,7 +43,9 @@ The broker call log includes the class, action id and disposition for classified
 
 A group's context holds instructions, source references and decisions confirmed by the operator. It grants no
 access and is not a confidentiality boundary. Instances read referenced files through their own tools under
-their current grants.
+their current grants. Linking a job, reminder or promise to a group chooses which context applies and grants no
+access. Only the operator writes group context or changes a work link the operator chose. Trial replays and battery
+exams receive no work context.
 
 ## Sandbox
 

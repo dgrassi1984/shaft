@@ -433,6 +433,7 @@ private struct ReminderRow: View {
             line = line + Text("  ·  \(Image(systemName: "bell.slash")) Only \(reminder.instance ?? "the instance")")
                 .foregroundStyle(Color.textTertiary)
         }
+        if let group = reminder.group { line = line + Text("  ·  \(group.name)") }
         return line
     }
 
@@ -462,6 +463,11 @@ private struct ReminderRow: View {
     private func rowActions(_ links: [URL]) -> some View {
         linkActions(links)
         if !busy {
+            if let instance = reminder.instance {
+                WorkGroupMenu(groups: store.groups[instance] ?? [], current: reminder.group) { group in
+                    Task { await store.setGroup(reminder, group: group) }
+                }
+            }
             openThreadButton
             if reminder.active {
                 Button("Done", systemImage: "checkmark") { act(.complete) }

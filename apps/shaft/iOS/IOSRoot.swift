@@ -43,6 +43,12 @@ struct IOSRoot: View {
         }
         // A notification about a meeting or a reminder shows it.
         .onChange(of: model.openMeeting, initial: true) { _, meeting in if meeting != nil { place = .meetings } }
+        .onChange(of: model.openMeetings, initial: true) { _, requested in
+            guard requested else { return }
+            settings = false
+            place = .meetings
+            model.openMeetings = false
+        }
         .onChange(of: model.openApproval, initial: true) { _, approval in if approval != nil { place = .approvals } }
         .onChange(of: model.openReminder, initial: true) { _, reminder in if reminder != nil { place = .reminders } }
     }
@@ -157,6 +163,7 @@ struct ChatsLayout: View {
             contactOpen = shown.keeping(contact: contactOpen, chosen: false)
             fitColumns()                 // the documents give the sidebar back where no chat shows them
             guard shown != .chat else { return }
+            switching = false
             inspectorRestore?.cancel()
             path.removeAll()
             compactColumn = .detail
@@ -607,8 +614,16 @@ private struct RecordingInset: ViewModifier {
                 EmptyView()
             } else if let started = recorder.started, place != .meetings {
                 // Stop from wherever the app is (review 2026-11-27: Stop was only in the Meetings sidebar).
-                RecordingPill(title: recorder.interrupted ? "Recording paused" : "Recording meeting", since: started,
-                              paused: recorder.interrupted, open: { place = .meetings }, stop: { recorder.stop() })
+                VStack(spacing: Design.Space.s8) {
+                    RecordingPill(title: recorder.interrupted ? "Recording paused" : "Recording meeting", since: started,
+                                  paused: recorder.interrupted, open: { place = .meetings }, stop: { recorder.stop() })
+                    if let question = recorder.question {
+                        MeetingEndQuestionView(question: question, keep: { recorder.keepRecording() },
+                                               stop: { recorder.stop() })
+                            .padding(.horizontal, Design.Space.s12)
+                            .padding(.bottom, Design.Space.s4)
+                    }
+                }
             } else if recorder.problemUnseen, let problem = recorder.problem, place != .meetings {
                 // A recording that stopped early is said until Meetings is opened, not only inside it.
                 Button { place = .meetings } label: {

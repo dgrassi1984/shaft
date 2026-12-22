@@ -2254,6 +2254,7 @@ uses the same bearer, ETag and unknown-instance response as §16.1.
 | Field | Type | Meaning |
 |---|---|---|
 | `jobs_off` | bool | Whether the operator turned scheduled jobs off for this instance |
+| `groups` | list | All the instance's groups as `{id, name}`, in display order |
 | `jobs` | list | Declared jobs, by plugin name |
 | `not_run`, `changing` | list of str | Reasons schedules are not run, and sorted names of scheduled plugins with uncommitted changes |
 | `jobs_error` | str | Empty when read, otherwise why jobs could not be read (also when git cannot tell which plugins are committed: then no job runs), with empty lists and `jobs_off: false` |
@@ -2283,7 +2284,19 @@ Each commitment has `id`, `promise`, `due` (offset timestamp, plain date or null
 `"overdue"`), `made_to`, `criterion` (str), and `self` (bool, true when made to `"self"`, `"own"` or the
 instance's own name).
 
-### 16.1b Autonomous work
+Each job and commitment also has `group` (`{id, name}` or null) and `group_by` (`"operator"`, `"instance"`,
+`"thread"`, or null). An explicit choice of no group has a null group and the author of the choice.
+Otherwise a reminder or promise follows the current group of its origin thread.
+
+### 16.1b `POST /app/v1/work-group/<n>`
+
+Accepts `{work, group_id}`. The work key is `job:<plugin>`, `reminder:<id>`, or `promise:<id>`.
+The group ID is a string or null (explicitly no group). Returns `200 {work, group, group_by}` with
+`group_by: "operator"`. Only the operator can change an operator's choice. A link grants no access.
+Missing work or group returns `404 not_found`, a refused write returns `409 refused`, and missing fields or
+bad types return `400 bad_request`.
+
+### 16.1c Autonomous work
 
 `GET /app/v1/work/<n>?all=1` returns the instance's autonomous work with the same bearer and ETag as §16.1.
 Filing runs in the background. The first filing pass looks back three days, and the store remembers that boundary.
@@ -2322,11 +2335,12 @@ Each Row has these fields.
 | `next` | object or null | Soonest future open promise, `{at, text}`. Date-only deadlines use local midnight. |
 | `changed` | bool | A change is newer than the shared seen mark. First backfill starts seen. |
 | `delivered_at` | timestamp or null | Latest delivery recorded by the supervisor. |
-| `group` | null | Reserved for grouping. |
+| `group` | object or null | `{id, name}` of the group its newest grouped promise belongs to (§16.1a), else null. |
 | `count` | int | Number of linked records. |
 
 A work is waiting while it has a waiting item, working while its cycle runs, stuck after its newest cycle ended
-badly or a linked promise is more than an hour overdue, scheduled with a future open promise, delivered when
+badly or a linked promise is more than an hour overdue, scheduled with a future open promise, open while a
+linked promise is at most an hour overdue, delivered when
 a delivery is recorded and either the work is finished or its newest record contains a delivery, open when
 unfinished and touched within the last 24 hours, and quiet otherwise. At this last stage, finished work with no
 delivery is quiet.
@@ -3071,7 +3085,8 @@ in the thread within the grace period (600 seconds by default).
 An undated reminder stays in the list without firing, notifying the operator, or opening a thread. Snoozing one
 makes the chosen time its due time.
 
-Returns an ETagged `{reminders, undated, due, open, undated_open, kept, enabled}` object. For compatibility with
+Returns an ETagged `{reminders, undated, due, open, undated_open, kept, enabled, groups}` object.
+`groups` maps each instance name to its list of `{id, name}` in display order. For compatibility with
 older apps, `reminders` lists up to 200 rows with a non-null `due_at` and `fire_at`. `undated` holds every matching
 row with a null `due_at`, including finished rows. The counts have the same meaning as in the instances
 list. `enabled` lists instances with the Reminders grant. `?instance=<name>` filters both lists and the counts.
@@ -3090,6 +3105,7 @@ in newest-created order. Finished rows come last, newest first.
 | `completed_by`, `completed_at`, `note` | Who finished it, when, and any reason. These fields may be null. |
 | `source`, `rev`, `fired_for` | Optional creation metadata, integer revision, and the last fire time claimed by the scheduler, if any. |
 | `thread_id` | ID of the associated open thread, or null. |
+| `group`, `group_by` | Resolved group and author as in §16.1a, both null for an unassigned reminder. Each reminder action returns these fields too. |
 | `place`, `arrived_at` | A place reminder's circle `{label, latitude, longitude, radius_m}` and when his arrival there was reported, or null. A place reminder has no `due_at` until he arrives: then `due_at` is the arrival's receipt time and it fires as any other. Before that, `snooze` and a new `due_at` are refused with `409 refused`. With `notify_operator` false it is its instance's own note for that moment. |
 
 ### `POST /app/v1/reminders`

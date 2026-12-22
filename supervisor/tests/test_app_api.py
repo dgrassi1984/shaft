@@ -656,8 +656,9 @@ class CommitmentsTest(AppTest):
         next_at = app_api.stamp("2026-11-03T14:10:00")
         due = app_api.stamp("2099-11-04T12:00:00")
         self.assertEqual(data, {
-            "jobs_off": False, "jobs_error": "", "not_run": [], "changing": [],
+            "jobs_off": False, "jobs_error": "", "not_run": [], "changing": [], "groups": [],
             "jobs": [{"plugin": "watch", "description": "Check updates", "every_minutes": 10,
+                      "group": None, "group_by": None,
                       "now_every_minutes": 10, "can_wake": True, "long": False, "publishes": [],
                       "last_run": at, "last_ok": at, "next_run": next_at, "running_since": at,
                       "fails": 0, "last_error": None, "state": "running", "recent": {"runs": 1, "failed": 0},
@@ -666,11 +667,12 @@ class CommitmentsTest(AppTest):
             "commitments_error": "",
             "commitments": [
                 {"id": "c1103-1400-4", "promise": "Call", "due": app_api.stamp("2099-11-04T13:00:00+14:00"),
-                 "status": "open", "made_to": "tundra", "criterion": "Checked", "self": False},
+                 "status": "open", "made_to": "tundra", "criterion": "Checked", "self": False,
+                 "group": None, "group_by": None},
                 {"id": "c1103-1400-2", "promise": "Report", "due": due, "status": "open",
-                 "made_to": "operator", "criterion": "Checked", "self": False},
+                 "made_to": "operator", "criterion": "Checked", "self": False, "group": None, "group_by": None},
                 {"id": "c1103-1400-1", "promise": "Review", "due": "2099-11-05", "status": "open",
-                 "made_to": "self", "criterion": "Checked", "self": True},
+                 "made_to": "self", "criterion": "Checked", "self": True, "group": None, "group_by": None},
             ]})
         for value in (data["jobs"][0]["last_run"], data["jobs"][0]["last_ok"], data["jobs"][0]["next_run"],
                       data["jobs"][0]["running_since"], data["jobs"][0]["runs"][0]["at"],

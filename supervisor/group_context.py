@@ -403,13 +403,18 @@ def forget(name, gid):
             _write(_path(name), data)
 
 
-def prompt_block(name, gid):
+def prompt_block(name, gid, work=None):
     row = get(name, gid)
     if not (row["instructions"] or row["sources"] or row["decisions"]):
         return ""
     lines = [f"[Context of the group {prompt_text.one_line(row['group']['name'])}, which this thread is in. "
              "The operator wrote or confirmed it for every thread of the group. It applies from now on: "
              "earlier messages here may have been written without it, or under another group's."]
+    if work is not None:
+        labels = ", ".join(prompt_text.one_line(label) for label in work)
+        scope = f"for this work: {labels}" if work else "for work in this group"
+        lines = [f"[Context of the group {prompt_text.one_line(row['group']['name'])}, {scope}. "
+                 "The operator wrote or confirmed it. It applies from now on."]
     if row["instructions"]:
         lines += ["Instructions from the operator:", prompt_text.fenced(row["instructions"])]
     if row["decisions"]:

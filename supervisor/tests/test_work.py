@@ -240,6 +240,8 @@ class WorkTest(unittest.TestCase):
         newer = {**record, "ended_badly": False, "at": "2026-11-03T14:30:00"}
         self.assertEqual(work._row(w, [("cycle:new", newer), *records], [p], set(), set())["state"], "scheduled")
         record.update(ended_badly=False, facts=[], at="2026-11-02T14:59:59")
+        just_due = {**p, "status": "overdue", "due": "2026-11-03T14:30:00"}
+        self.assertEqual(work._row(w, records, [just_due], set(), set())["state"], "open")
         self.assertEqual(work._row(w, records, [], set(), set())["state"], "quiet")
 
     def test_served_result_and_arguments_are_both_required(self):

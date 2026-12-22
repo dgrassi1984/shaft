@@ -763,6 +763,8 @@ def _row(w, records, promises, waiting_ids, live_ids):
         state = "stuck"
     elif future:
         state = "scheduled"
+    elif any(p["status"] in OPEN for p in promises):
+        state = "open"  # Just past its due time: not stuck yet, and never out of sight meanwhile.
     elif deliveries and (w["finished"] or any(f["kind"] in DELIVERY for f in newest.get("facts", []))):
         state = "delivered"
     else:
@@ -775,7 +777,7 @@ def _row(w, records, promises, waiting_ids, live_ids):
 
 
 def _view(name, data, episodes, *, background=False):
-    from . import waiting
+    from . import waiting, work_groups
 
     promises = _promises(name)
     pending = _pending(data, promises, episodes)
@@ -802,6 +804,11 @@ def _view(name, data, episodes, *, background=False):
              "seen_at": p["made_at"], "finished": False}
         row = _row(w, [], [p], waiting_ids, live_ids)
         rows[ident] = (row, [], [p], False)
+    # A work carries the group of its newest grouped promise: the operator groups promises, never works.
+    groups = work_groups.resolve(name, {"promise:" + pid: p for pid, p in promises.items()})
+    for row, _, linked, _ in rows.values():
+        row["group"] = next((g for p in sorted(linked, key=lambda p: _at(p["made_at"]), reverse=True)
+                             if (g := groups["promise:" + p["id"]]["group"])), None)
     return rows, live, pending
 
 
