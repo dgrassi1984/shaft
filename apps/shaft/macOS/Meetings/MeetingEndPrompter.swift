@@ -16,6 +16,9 @@ final class MeetingEndPrompter {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var watch: MeetingEndWatch?
     @ObservationIgnored private var started: Date?
+    /// What the call apps were doing, read off the main thread: Core Audio takes some 35 ms to answer for every process.
+    @ObservationIgnored private var calls: (at: Date, audio: (calls: [CallAudio], otherMicrophoneUser: Bool)?)?
+    @ObservationIgnored private var readingCalls = false
     /// Set by a dev run's drive script: a question drawn as is.
     @ObservationIgnored private var pinned = false
     @ObservationIgnored private lazy var panel = MeetingPromptPanel { [unowned self] in
@@ -49,9 +52,15 @@ final class MeetingEndPrompter {
         if started != start {
             started = start
             watch = MeetingEndWatch(started: start)
+            calls = nil
         }
         let rules = MeetingEndRules(defaults: defaults)
-        let audio = online && rules.stopsWhenCallEnds ? MeetingCallDetector.callAudio() : nil
+        var audio: (calls: [CallAudio], otherMicrophoneUser: Bool)?
+        if online, rules.stopsWhenCallEnds {
+            // An answer that is late says nothing about now.
+            if let calls, now.timeIntervalSince(calls.at) <= Self.freshCalls { audio = calls.audio }
+            readCalls()
+        }
         let reason = watch?.sample(level: recorder.decibels, calls: audio?.calls,
                                    otherMicrophoneUser: audio?.otherMicrophoneUser ?? false, rules: rules, at: now)
         show(watch?.question)
@@ -59,6 +68,19 @@ final class MeetingEndPrompter {
         Self.log.info("recording stopped by itself: \(reason.rawValue, privacy: .public)")
         // At once, not in a task: nothing can keep this recording, or start another, in between.
         recorder.end(because: reason)
+    }
+
+    private static let freshCalls: TimeInterval = 3
+
+    private func readCalls() {
+        guard !readingCalls else { return }
+        readingCalls = true
+        Task {
+            let asked = Date()
+            let audio = await Task.detached(priority: .userInitiated) { MeetingCallDetector.callAudio() }.value
+            calls = (asked, audio)
+            readingCalls = false
+        }
     }
 
     func keep() {

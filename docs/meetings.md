@@ -137,7 +137,8 @@ on recording. **Settings → Meetings** has the switches, kept on each device (o
 | The longest recording is reached (4 hours unless you change it) | Ten minutes before, SHAFT says when it stops. **Continue 1 Hour** puts it off, as often as you like. Without an answer the recording is saved then. **No limit** turns it off. |
 
 The end of the calendar event never stops a recording: meetings run over. A call that drops and comes back is one
-recording. A pause, or the Mac asleep, starts the waits again. In-person recordings, and every recording on iPhone,
+recording. A pause, or the Mac asleep, starts the waits again. An online recording whose computer sound never arrived
+is not judged for silence. In-person recordings, and every recording on iPhone,
 iPad, Apple Watch and SHAFT Desk, have no call to follow, so only silence and the longest recording apply to them.
 
 On the Mac the question is a small window at the top right that never takes the keyboard, and a line in the recording
@@ -146,6 +147,7 @@ card in Meetings. SHAFT follows the apps listed under
 only which app uses the microphone or plays sound. It follows a call once the app has held the microphone for 5 seconds
 (a browser for 30). Muting yourself does not end a call as long as the app keeps playing the others; an app that lets go
 of both while you are still in the call looks like a closed one, which is why the minute's notice comes first.
+When SHAFT cannot read which apps use the microphone, the minute starts again.
 
 A recording that ended this way says so in Meetings, and its sidecar has `stopped_by`: `call_ended` or
 `longest_recording`.
