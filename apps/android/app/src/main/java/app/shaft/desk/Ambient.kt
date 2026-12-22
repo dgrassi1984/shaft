@@ -169,7 +169,12 @@ private fun MeetingCard(recording: MeetingService.Recording, upcoming: UpcomingL
     val mic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) MeetingService.start(context)
     }
-    Column(Modifier.fillMaxWidth().background(Palette.panel, RoundedCornerShape(12.dp)).padding(12.dp),
+    val question by MeetingService.question.collectAsState()
+    val scroll = if (recording is MeetingService.Recording.On) {
+        Modifier.verticalScroll(rememberScrollState())
+    } else Modifier
+    Column(Modifier.fillMaxWidth().background(Palette.panel, RoundedCornerShape(12.dp)).then(scroll)
+        .padding(if (question != null) 8.dp else 12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         when (recording) {
             is MeetingService.Recording.On -> {
@@ -177,9 +182,19 @@ private fun MeetingCard(recording: MeetingService.Recording, upcoming: UpcomingL
                 LaunchedEffect(recording) {
                     while (true) { elapsed = (System.currentTimeMillis() - recording.sinceMs) / 1000; delay(1000) }
                 }
-                Text("● Recording  %d:%02d:%02d".format(elapsed / 3600, elapsed / 60 % 60, elapsed % 60),
-                    color = Palette.red, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
-                Pill("Stop and send to the Mac", Palette.red, { MeetingService.stop(context) })
+                val asked = question
+                if (asked == null) {
+                    Text("● Recording  %d:%02d:%02d".format(elapsed / 3600, elapsed / 60 % 60, elapsed % 60),
+                        color = Palette.red, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                    Pill("Stop and send to the Mac", Palette.red, { MeetingService.stop(context) })
+                } else {
+                    Text(asked.headline(context), color = Palette.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(asked.detail, color = Palette.dim, fontSize = 12.sp, lineHeight = 15.sp)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Pill(asked.keepTitle, Palette.brand, { MeetingService.keep(context) })
+                        Pill("Stop", Palette.red, { MeetingService.stop(context) })
+                    }
+                }
             }
             else -> {
                 // Weight lets the pill and status lines take their measured height first.
@@ -190,6 +205,10 @@ private fun MeetingCard(recording: MeetingService.Recording, upcoming: UpcomingL
                         MeetingService.start(context)
                     } else mic.launch(Manifest.permission.RECORD_AUDIO)
                 })
+                if (recording == MeetingService.Recording.StoppedAtLimit) {
+                    Text("Recording stopped and saved: it reached the longest recording allowed.",
+                        color = Palette.dim, fontSize = 12.sp)
+                }
                 (recording as? MeetingService.Recording.Failed)?.let { Text(it.message, color = Palette.red, fontSize = 12.sp) }
             }
         }
@@ -358,16 +377,34 @@ private fun WaitingCard(w: Waiting, busy: Boolean, model: DeskModel) {
 @Composable
 private fun DeskMenu(model: DeskModel, onDismiss: () -> Unit, onSetup: () -> Unit) {
     var language by remember { mutableStateOf(model.store.language) }
+    var longestHours by remember { mutableStateOf(model.store.longestHours) }
+    var askOnSilence by remember { mutableStateOf(model.store.askOnSilence) }
     var confirmUnpair by remember { mutableStateOf(false) }
     AlertDialog(onDismissRequest = onDismiss, confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
         title = { Text("SHAFT Desk ${BuildConfig.VERSION_NAME}") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Push-to-talk language", color = Palette.dim)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("it" to "Italiano", "en" to "English").forEach { (code, label) ->
                         Pill(label, if (language == code) Palette.brand else Color(0xFF2A2D35), {
                             language = code; model.store.language = code
+                        })
+                    }
+                }
+                Text("Longest recording", color = Palette.dim)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MeetingEnd.longestChoices.forEach { hours ->
+                        Pill(MeetingEnd.longestTitle(hours), if (longestHours == hours) Palette.brand else Color(0xFF2A2D35), {
+                            longestHours = hours; model.store.longestHours = hours
+                        })
+                    }
+                }
+                Text("Ask when nobody speaks", color = Palette.dim)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(true to "On", false to "Off").forEach { (enabled, label) ->
+                        Pill(label, if (askOnSilence == enabled) Palette.brand else Color(0xFF2A2D35), {
+                            askOnSilence = enabled; model.store.askOnSilence = enabled
                         })
                     }
                 }
