@@ -27,9 +27,15 @@ public enum WatchTurn {
             switch try await look(to: mid, in: instance, chat: chat, client: client) {
             case .finished(let reply):
                 return await payload(reply.content, failure: reply.failure?.detail, instance: instance, mid: mid,
-                                     client: client, fallback: fallback)
+                                     client: client, fallback: fallback, map: reply.maps.last)
             case .running(let id):
                 if let id, let (text, failure) = try await follow(instance, cid: chat, client: client, exactReply: id) {
+                    // Map boxes are joined onto the saved assistant item, not carried by the stream.
+                    if case .finished(let reply) = try? await look(to: mid, in: instance, chat: chat, client: client) {
+                        return await payload(reply.content, failure: reply.failure?.detail ?? failure,
+                                             instance: instance, mid: mid, client: client,
+                                             fallback: fallback, map: reply.maps.last)
+                    }
                     return await payload(text, failure: failure, instance: instance, mid: mid,
                                          client: client, fallback: fallback)
                 }
@@ -94,7 +100,8 @@ public enum WatchTurn {
         switch try await look(to: mid, in: instance, chat: chat, client: client) {
         case .finished(let reply):
             return WatchAnswer(reply: await payload(reply.content, failure: reply.failure?.detail,
-                                                    instance: instance, mid: mid, client: client, fallback: fallback))
+                                                    instance: instance, mid: mid, client: client, fallback: fallback,
+                                                    map: reply.maps.last))
         case .running: return WatchAnswer(running: true)
         case .nothing: return WatchAnswer()
         }
@@ -104,9 +111,16 @@ public enum WatchTurn {
     /// wrote there. Nil when it has written nothing yet.
     public static func latest(_ instance: String, client: APIClient,
                               fallback: VoiceLanguage) async throws -> WatchReplyPayload? {
-        if let (text, failure) = try await follow(instance, cid: nil, client: client), !text.isEmpty || failure != nil {
-            return await payload(text, failure: failure, instance: instance, mid: nil, client: client,
-                                 fallback: fallback)
+        if let (text, failure) = try await follow(instance, cid: nil, client: client) {
+            if case .value(let feed, _) = try? await client.feed(instance, watch: false),
+               let reply = lastWrittenItem(in: feed), reply.content == text {
+                return await payload(text, failure: reply.failure?.detail ?? failure, instance: instance, mid: nil,
+                                     client: client, fallback: fallback, map: reply.maps.last)
+            }
+            if !text.isEmpty || failure != nil {
+                return await payload(text, failure: failure, instance: instance, mid: nil, client: client,
+                                     fallback: fallback)
+            }
         }
         return try await latestWritten(instance, client: client, fallback: fallback)
     }
@@ -115,15 +129,21 @@ public enum WatchTurn {
     static func latestWritten(_ instance: String, client: APIClient,
                               fallback: VoiceLanguage) async throws -> WatchReplyPayload? {
         guard case .value(let feed, _) = try await client.feed(instance, watch: false),
-              let text = lastWritten(in: feed) else { return nil }
-        return await payload(text, failure: nil, instance: instance, mid: nil, client: client, fallback: fallback)
+              let reply = lastWrittenItem(in: feed) else { return nil }
+        return await payload(reply.content, failure: nil, instance: instance, mid: nil, client: client,
+                             fallback: fallback, map: reply.maps.last)
     }
 
-    /// The last message the instance wrote in this feed: its newest reply with words in it.
+    /// The last message the instance wrote in this feed: its newest reply with words or a map in it.
     static func lastWritten(in feed: Feed) -> String? {
+        lastWrittenItem(in: feed)?.content
+    }
+
+    private static func lastWrittenItem(in feed: Feed) -> AssistantItem? {
         for item in (feed.content?.items ?? []).reversed() {
-            if case .assistant(let reply) = item, !reply.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return reply.content
+            if case .assistant(let reply) = item,
+               !reply.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !reply.maps.isEmpty {
+                return reply
             }
         }
         return nil
@@ -154,15 +174,17 @@ public enum WatchTurn {
     /// The reply as the watch takes it: the language read from its words (else the instance's language in the app),
     /// the instance's voice for that language when it has one, and the sentences to speak.
     static func payload(_ text: String, failure: String?, instance: String, mid: String?, client: APIClient,
-                        fallback: VoiceLanguage) async -> WatchReplyPayload {
+                        fallback: VoiceLanguage, map: ChatMap? = nil) async -> WatchReplyPayload {
         let language = ReadAloudLanguage.detect(text) ?? fallback
         var chunker = SpeechChunker(language: language)
         let spoken = chunker.feed(text) + chunker.finish()
         let voice = await voiceIdentifier(for: instance, language: language, client: client)
         let speed = client.cachedSpeed(instance)          // the lookup above refreshed it, else the last one saved
-        return WatchReplyPayload(instance: instance, mid: mid, text: text, spoken: spoken,
-                                 language: language.bcp47, voice: voice,
-                                 speed: speed == VoiceSpeed.normal ? nil : speed, failure: failure)
+        var reply = WatchReplyPayload(instance: instance, mid: mid, text: text, spoken: spoken,
+                                      language: language.bcp47, voice: voice,
+                                      speed: speed == VoiceSpeed.normal ? nil : speed, failure: failure)
+        reply.map = map.flatMap(WatchMapPayload.init)
+        return reply
     }
 
     /// The instance's voice for `language` (§17), or nil when it has none, the lookup fails or takes too long: the
@@ -186,5 +208,20 @@ public enum WatchTurn {
     /// An error in words for the watch's small screen.
     public static func describe(_ error: any Error) -> String {
         (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+    }
+}
+
+extension WatchMapPayload {
+    init?(_ map: ChatMap) {
+        guard let url = MapLinks.apple(map, road: map.road, stops: Set(map.stops.indices)) else { return nil }
+        let path = map.selectedRoad(map.road)?.points.map(Polyline.decode) ?? []
+        let points = path.count <= 100 ? path : (0..<100).map { path[$0 * (path.count - 1) / 99] }
+        let stops = map.stops.map { stop in
+            let details = [map.isExpired ? nil : stop.place.address, map.stopDetails(stop), stop.note]
+                .compactMap { $0 }.filter { !$0.isEmpty }
+            return Stop(name: stop.place.name, coordinate: map.isExpired ? nil : stop.place.coordinate,
+                        line: details.joined(separator: " · "))
+        }
+        self.init(title: map.title, points: points, stops: stops, url: url.absoluteString)
     }
 }
