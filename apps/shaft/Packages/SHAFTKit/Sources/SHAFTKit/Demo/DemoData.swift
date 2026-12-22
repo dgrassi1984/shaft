@@ -103,6 +103,26 @@ enum DemoData {
          "opened": [], "rating": NSNull(), "last": true, "reactions": reactions]
     }
 
+    static func sampleMap(at: Date) -> [String: Any] {
+        func place(_ name: String, _ lat: Double, _ lon: Double) -> [String: Any] {
+            ["id": NSNull(), "name": name, "address": NSNull(), "lat": lat, "lon": lon,
+             "phone": NSNull(), "url": NSNull(), "here": false]
+        }
+        let roads: [[String: Any]] = [
+            ["name": "SS64", "distance_m": 59700, "duration_s": 3800, "tolls": false,
+             "points": "oqsnG{jfdAv`EjlLf`NnzDn{KnlFvdH~gLfuKnfNv~JvtO", "via": []],
+            ["name": "Via Pianoro", "distance_m": 71000, "duration_s": 4500, "tolls": false,
+             "points": "oqsnG{jfdAnwHsiDniJv}HfnLfqHn{K~oRfjI~oRf`IfsQ", "via": [[44.398, 11.319]]],
+            ["name": "Via Bazzano", "distance_m": 68400, "duration_s": 4250, "tolls": false,
+             "points": "oqsnG{jfdAovAjeM~oR~iZnjQf`N~dPnbKfoNneB", "via": [[44.42, 11.13]]],
+        ]
+        return ["id": "m-00000001", "title": "Bologna to Porretta Terme", "mode": "car",
+                "created": stamp(at), "computed_at": stamp(at),
+                "start": place("Bologna Centrale station", 44.506, 11.3427),
+                "end": place("Porretta Terme station", 44.1586, 10.9746),
+                "road": 0, "via": [], "usual": NSNull(), "roads": roads, "stops": []]
+    }
+
     static func question(at: Date) -> [String: Any] {
         ["key": "sdemo-question.md", "type": "sent", "file": "demo-question.md", "ts": stamp(at),
          "kind": "question", "read": false, "text": "Your reading list has 14 new articles this week. How should I send the digest?",
@@ -138,7 +158,7 @@ enum DemoData {
     }
 
     static func feed(_ name: String, cid: String, title: String, at: Date) -> [String: Any] {
-        let items: [[String: Any]]
+        var items: [[String: Any]]
         if name == "wisp" {
             items = [user("Can you keep an eye on my reading list and send me a weekly digest?", k: 0, mid: "demo-0",
                           at: at.addingTimeInterval(-1100)),
@@ -160,6 +180,13 @@ enum DemoData {
                      assistant(cid == "ada-notes" ? "The field notes are ready in Documents: three things that worked and two to try next."
                                : "Three items: close the open questions from Monday, re-check last week's numbers, and plan two experiments.",
                                k: 1, at: at.addingTimeInterval(-650))]
+        }
+        if cid == "ada-notes" {
+            items.append(user("How can I drive from Bologna Centrale to Porretta Terme?", k: 2, mid: "demo-2",
+                              at: at.addingTimeInterval(-240)))
+            var answer = assistant("Here are three possible routes.", k: 3, at: at.addingTimeInterval(-180))
+            answer["maps"] = [sampleMap(at: at)]
+            items.append(answer)
         }
         return ["instance": name, "partial": false, "version": "1", "live": "", "reply": NSNull(),
                 "chat": ["id": cid, "title": title, "state": "idle", "created": stamp(at.addingTimeInterval(-1200)), "ended": NSNull()],

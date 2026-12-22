@@ -1,0 +1,86 @@
+import Foundation
+
+public enum MapLinks {
+    private struct Waypoint {
+        let value: String
+        let coordinate: MapCoordinate?
+    }
+
+    private static func coordinateText(_ coordinate: MapCoordinate) -> String {
+        "\(coordinate.latitude),\(coordinate.longitude)"
+    }
+
+    private static func value(_ place: ChatMap.Place) -> String {
+        place.coordinate.map(coordinateText) ?? place.name
+    }
+
+    private static func waypoints(_ map: ChatMap, road: Int, stops: Set<Int>) -> [String] {
+        let selected = map.selectedRoad(road)
+        let vias = map.via + (road == 0 ? [] : selected?.via ?? []).filter { !map.via.contains($0) }
+        let points = vias.map { Waypoint(value: coordinateText($0), coordinate: $0) }
+            + map.stops.indices.filter { stops.contains($0) }.map {
+                let place = map.stops[$0].place
+                return Waypoint(value: value(place), coordinate: place.coordinate)
+            }
+        let path = selected?.points.map(Polyline.decode) ?? []
+        // When the server has pruned the line, retain the supplied order and use names where necessary.
+        let ordered = points.enumerated().sorted { a, b in
+            let first = a.element.coordinate.flatMap { Polyline.position(of: $0, on: path) }
+            let second = b.element.coordinate.flatMap { Polyline.position(of: $0, on: path) }
+            return (first ?? .infinity, a.offset) < (second ?? .infinity, b.offset)
+        }
+        return ordered.map(\.element.value)
+    }
+
+    private static func url(_ host: String, _ path: String, _ items: [URLQueryItem]) -> URL? {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = host
+        components.path = path
+        components.queryItems = items
+        return components.url
+    }
+
+    private static func destination(_ map: ChatMap, stops: Set<Int>) -> ChatMap.Place? {
+        map.end ?? map.stops.indices.first(where: { stops.contains($0) }).map { map.stops[$0].place }
+    }
+
+    public static func apple(_ map: ChatMap, road: Int, stops: Set<Int>) -> URL? {
+        guard let end = destination(map, stops: stops) else { return nil }
+        if map.placesOnly {
+            var items = [URLQueryItem(name: "name", value: end.name)]
+            if let coordinate = end.coordinate { items.append(.init(name: "coordinate", value: coordinateText(coordinate))) }
+            if let id = end.id { items.append(.init(name: "place-id", value: id)) }
+            return url("maps.apple.com", "/place", items)
+        }
+        let mode = ["car": "driving", "walk": "walking", "bike": "cycling", "transit": "transit"][map.mode] ?? "driving"
+        var items = [URLQueryItem(name: "destination", value: value(end)), .init(name: "mode", value: mode)]
+        if let id = end.id { items.append(.init(name: "destination-place-id", value: id)) }
+        if let start = map.start, !start.here {
+            items.append(.init(name: "source", value: value(start)))
+            if let id = start.id { items.append(.init(name: "source-place-id", value: id)) }
+        }
+        items += waypoints(map, road: road, stops: stops).map { .init(name: "waypoint", value: $0) }
+        return url("maps.apple.com", "/directions", items)
+    }
+
+    public static func google(_ map: ChatMap, road: Int, stops: Set<Int>) -> URL? {
+        guard let end = destination(map, stops: stops) else { return nil }
+        if map.placesOnly {
+            return url("www.google.com", "/maps/search/", [.init(name: "api", value: "1"), .init(name: "query", value: value(end))])
+        }
+        let mode = ["car": "driving", "walk": "walking", "bike": "bicycling", "transit": "transit"][map.mode] ?? "driving"
+        var items = [URLQueryItem(name: "api", value: "1"), .init(name: "destination", value: value(end)),
+                     .init(name: "travelmode", value: mode)]
+        if let start = map.start, !start.here { items.append(.init(name: "origin", value: value(start))) }
+        let points = waypoints(map, road: road, stops: stops)
+        if !points.isEmpty { items.append(.init(name: "waypoints", value: points.joined(separator: "|"))) }
+        return url("www.google.com", "/maps/dir/", items)
+    }
+
+    public static func waze(_ map: ChatMap, stops: Set<Int>) -> URL? {
+        guard let end = destination(map, stops: stops) else { return nil }
+        return url("www.waze.com", "/ul", [.init(name: end.coordinate == nil ? "q" : "ll", value: value(end)),
+                                           .init(name: "navigate", value: "yes")])
+    }
+}
