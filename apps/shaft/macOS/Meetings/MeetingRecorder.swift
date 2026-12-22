@@ -83,6 +83,21 @@ final class MeetingRecorder {
         return 0
     }
 
+    /// The loudest recorded channel now in dBFS, for the silence question (`MeetingEndWatch`); nil when it says nothing:
+    /// no capture, or a call whose sound never arrived (the permission), which must not pass for a silent one.
+    var decibels: Float? {
+        guard let capture else { return nil }
+        if capture.online, !capture.tapEverHeard.load(ordering: .relaxed) { return nil }
+        let rms = max(Float(bitPattern: capture.micLevel.load(ordering: .relaxed)),
+                      Float(bitPattern: capture.systemLevel.load(ordering: .relaxed)))
+        return rms > 0 ? 20 * log10(rms) : -160
+    }
+
+    /// Called once a second while recording (`MeetingEndPrompter`).
+    @ObservationIgnored var onTick: ((Date) -> Void)?
+    /// Why the last recording stopped by itself: shown until the next one starts.
+    private(set) var stoppedBecause: MeetingEndReason?
+
     private static func meterLevel(_ bits: UInt32) -> Float {
         let rms = Float(bitPattern: bits)
         return rms > 0 ? max(0, min(1, (20 * log10(rms) + 60) / 60)) : 0
@@ -152,6 +167,7 @@ final class MeetingRecorder {
         }
         liveWarnings = [:]
         stopWarning = nil
+        stoppedBecause = nil
         guard await AVCaptureDevice.requestAccess(for: .audio) else {
             phase = .failed("SHAFT may not use the microphone: allow it in System Settings → Privacy & Security → Microphone.")
             return
@@ -193,6 +209,7 @@ final class MeetingRecorder {
             }
             MainActor.assumeIsolated {
                 self.recordedSeconds = Int(max(0, Date().timeIntervalSince(started)))
+                self.onTick?(Date())
             }
         }
         recordingTimer = timer
@@ -217,9 +234,16 @@ final class MeetingRecorder {
     }
     #endif
 
-    /// Stop, finalise the file, and send it.
-    func stop() async {
-        guard let file = finishCapture() else { return }
+    /// Stop, finalise the file, and send it; `reason` when SHAFT stops it by itself.
+    func stop(because reason: MeetingEndReason? = nil) async {
+        #if DEBUG
+        if isRecording, capture == nil {
+            pretendRecording(online: nil)
+            stoppedBecause = reason
+            return
+        }
+        #endif
+        guard let file = finishCapture(because: reason) else { return }
         startSending([file])
     }
 
@@ -229,9 +253,10 @@ final class MeetingRecorder {
     }
 
     /// Stop the capture and write the sidecar; the file, or nil when nothing was recording.
-    private func finishCapture() -> URL? {
+    private func finishCapture(because reason: MeetingEndReason? = nil) -> URL? {
         guard case .recording = phase, let capture, let file else { return nil }
-        let sidecar = capture.stop()            // also writes <stamp>.json
+        let sidecar = capture.stop(by: reason?.rawValue)     // also writes <stamp>.json
+        stoppedBecause = reason
         self.capture = nil
         self.file = nil
         holdSleep(false)

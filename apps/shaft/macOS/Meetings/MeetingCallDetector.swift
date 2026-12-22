@@ -20,6 +20,41 @@ enum MeetingCallDetector {
         }
     }
 
+    /// What a recording's end is judged by: each call app's use of the microphone and of the speakers (its processes
+    /// taken together: a browser's helpers are several), and whether any other app but SHAFT holds the microphone.
+    static func callAudio() -> (calls: [CallAudio], otherMicrophoneUser: Bool) {
+        #if DEBUG
+        if let pretend { return pretend }
+        #endif
+        let own = ProcessInfo.processInfo.processIdentifier
+        var calls: [String: CallAudio] = [:]
+        var other = false
+        for process in processObjects() where pid(process) != own {
+            let input = uint32(process, kAudioProcessPropertyIsRunningInput) == 1
+            let output = uint32(process, kAudioProcessPropertyIsRunningOutput) == 1
+            guard input || output else { continue }
+            guard let app = bundleID(process).flatMap(CallApp.of(bundleID:)) else {
+                other = other || input
+                continue
+            }
+            var call = calls[app.name] ?? CallAudio(name: app.name, hold: app.browser ? CallWatch.browserHold : CallWatch.appHold,
+                                                    input: false, output: false)
+            call.input = call.input || input
+            call.output = call.output || output
+            calls[app.name] = call
+        }
+        return (calls.values.sorted { $0.name < $1.name }, other)
+    }
+
+    #if DEBUG
+    /// A dev run's `fakecall`: what `callAudio` answers, in place of Core Audio.
+    @MainActor static var pretendCall: (calls: [CallAudio], otherMicrophoneUser: Bool)? {
+        get { pretend }
+        set { pretend = newValue }
+    }
+    nonisolated(unsafe) private static var pretend: (calls: [CallAudio], otherMicrophoneUser: Bool)?
+    #endif
+
     /// Includes background helpers and processes without a bundle identifier.
     @MainActor
     static func otherMicrophoneUser() -> String? {

@@ -4,6 +4,14 @@ import Foundation
 public enum MeetingEndReason: String, Sendable, Equatable {
     case callEnded = "call_ended"
     case longest = "longest_recording"
+
+    /// Said after the recording, until the next one.
+    public var said: String {
+        switch self {
+        case .callEnded: "Recording stopped and saved: the call ended."
+        case .longest: "Recording stopped and saved: it reached the longest recording you allow."
+        }
+    }
 }
 
 /// What the operator is asked while a meeting records. A question that says when the recording stops stops it then

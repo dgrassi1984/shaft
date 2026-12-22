@@ -1,5 +1,6 @@
 import AudioToolbox
 import SHAFTKit
+import Synchronization
 import XCTest
 
 /// The meeting file the Mac writes. Bug 2026-11-27: AirPods in a call run at 24 kHz, where the AAC encoder refused the
@@ -39,6 +40,28 @@ final class MeetingCaptureFileTests: XCTestCase {
                 let held = try XCTUnwrap(MeetingCapture.secondsInFile(path), "no audio at \(Int(rate)) Hz, online \(online)")
                 XCTAssertEqual(held, 2, accuracy: 0.1, "at \(Int(rate)) Hz, online \(online)")
             }
+        }
+    }
+
+    /// A recording SHAFT stopped by itself keeps all its audio and says why; one the operator stopped says nothing.
+    func testAnAutomaticStopSavesTheAudioAndItsReason() throws {
+        for reason in [MeetingEndReason.callEnded.rawValue, nil] {
+            let path = url("stopped"), side = path.deletingPathExtension().appendingPathExtension("json")
+            defer { for p in [path, side] { try? FileManager.default.removeItem(at: p) } }
+            let capture = MeetingCapture(online: true, url: path, stallSeconds: 20)
+            capture.sampleRate = 48_000
+            try capture.openWriter()
+            capture.lastAudioWall.store(mach_continuous_time(), ordering: .relaxed)
+            let tone = UnsafeMutablePointer<Float>.allocate(capacity: 2 * 48_000)
+            defer { tone.deallocate() }
+            for i in 0..<2 * 48_000 { tone[i] = 0.3 * sin(Float(i) * 0.05) }
+            for _ in 0..<3 { capture.write(tone, frames: 48_000) }      // still queued when the stop comes
+            _ = capture.stop(by: reason)
+            XCTAssertEqual(try XCTUnwrap(MeetingCapture.secondsInFile(path)), 3, accuracy: 0.1)
+            let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: side)) as? [String: Any])
+            XCTAssertEqual(fields["stopped_by"] as? String, reason)
+            XCTAssertNotNil(fields["ended"])
+            XCTAssertEqual(fields["problems"] as? [String], [])
         }
     }
 
