@@ -226,8 +226,9 @@ and job results retain their wake paths; the longer idle wait does not delay the
 Release notices in `supervisor/instance_notices/` tell instances about changes that concern them.
 The scheduler loads them once when it starts (`supervisor/notices.py`, `Delivery`). It checks the instance's
 grants and settings when a notice can go out, and joins the relevant notices in one inbox message. Notices
-about template changes wait until the instance is idle and has merged the template. Even paused instances
-receive notices and read them after resuming. Decisions are kept in `.supervisor/instance-notices/<name>.json`.
+about template changes wait until the instance is idle and has merged the template. A cycle shows release notices
+whole. Even paused instances receive notices and read them after resuming. Decisions are kept in
+`.supervisor/instance-notices/<name>.json`.
 Decisions include notices that do not concern the instance. The scheduler retries a failed record write without
 sending the message again. A crash between inbox delivery and recording can repeat a notice. New instances
 start with the current notices marked as predating their creation.

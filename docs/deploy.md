@@ -82,6 +82,9 @@ gets the notice. Features are `mail`, `calendar`, `drive`, `chat`, `messengers`,
 that require the template merge. After a blank line, write a short Markdown body addressed to the instance
 as "you". Changes to apps alone and fixes invisible to instances need no notice.
 
+A cycle reads a notice once and then archives it. Anything an instance needs again later, such as how to use a
+feature, must also go in the matching `template/skills/` file or docs in the same change.
+
 Besides the annotated release tag `vX.Y.Z`, every release records its template commit as a lightweight tag:
 
 ```bash
