@@ -4,14 +4,17 @@ import Foundation
 /// suspended, or after it ended the app, and wakes the app when they are through. The uploader then finishes the
 /// meeting. Swiping SHAFT away in the app switcher cancels them: the next launch sends what is missing.
 ///
-/// The system may put off what an app queues from the background ("discretionary"), for hours. So from the background the
-/// uploader first sends chunks itself for the short while iOS lets the app run (`sendsDirectly`) and leaves only the rest
-/// here, and what was queued from the background is queued again, to go at once, when the app comes back on screen
-/// (`reconcile`). Background sessions follow redirects without asking: the server has no such answer for a chunk.
+/// The system may put off what it was given for hours, and when a connection dies it tries again when it sees fit, a
+/// minute to half an hour later, without telling the app, also with the app on screen: the bar stood still at 14 chunks of
+/// 15 with nothing on its way (2026-12-22). So the uploader sends the chunks itself while the app is on screen and for the
+/// short while iOS lets it run after that (`sendsDirectly`), and leaves only the rest here; back on screen it takes them
+/// back (`cancelAll`). Background sessions follow redirects without asking: the server has no such answer for a chunk.
 @MainActor
 public final class MeetingTransfer: NSObject {
-    /// The app is on screen.
-    public var active = false
+    /// The app is on screen. Leaving it, the app goes on sending by itself for `directTime`.
+    public var active = false {
+        didSet { if oldValue, !active { passStarted() } }
+    }
 
     private let folder: URL
     private let directTime: Duration
@@ -33,28 +36,26 @@ public final class MeetingTransfer: NSObject {
         var wake: CheckedContinuation<Void, Never>?
     }
 
-    /// A task's `taskDescription`: which chunk it carries, in which attempt (its file's name), and whether it was queued
-    /// from the background.
+    /// A task's `taskDescription`: which chunk it carries, and in which attempt (its file's name).
     private struct Label {
         let meeting: String
         let index: Int
-        let deferred: Bool
         let attempt: String
 
-        init(meeting: String, index: Int, deferred: Bool, attempt: String = UUID().uuidString) {
+        init(meeting: String, index: Int, attempt: String = UUID().uuidString) {
             self.meeting = meeting
             self.index = index
-            self.deferred = deferred
             self.attempt = attempt
         }
 
         init?(_ text: String?) {
             let parts = (text ?? "").split(separator: "/")
-            guard parts.count == 4, let index = Int(parts[1]) else { return nil }
-            self.init(meeting: String(parts[0]), index: index, deferred: parts[2] == "deferred", attempt: String(parts[3]))
+            // Up to 1.0.77 a field stood before the attempt: such a task may still be on its way after the update.
+            guard parts.count >= 3, let index = Int(parts[1]), let attempt = parts.last else { return nil }
+            self.init(meeting: String(parts[0]), index: index, attempt: String(attempt))
         }
 
-        var text: String { "\(meeting)/\(index)/\(deferred ? "deferred" : "now")/\(attempt)" }
+        var text: String { "\(meeting)/\(index)/\(attempt)" }
     }
 
     public static func background(identifier: String) -> URLSessionConfiguration {
@@ -78,11 +79,16 @@ public final class MeetingTransfer: NSObject {
     /// An upload pass starts: from the background, the app sends by itself from now for `directTime`.
     public func passStarted() { directUntil = directNow() + directTime }
 
-    /// How long the app should still send by itself before it leaves the rest to the system. Nil: queue at once.
-    var sendsDirectly: Duration? {
-        let left = directUntil - directNow()
-        return !active && left > .zero ? left : nil
-    }
+    /// The app should send by itself; when not, it leaves the rest to the system.
+    var sendsDirectly: Bool { active || directLeft > .zero }
+
+    /// How long until `sendsDirectly` may have changed: on screen, the app can leave it at any moment.
+    var directCheck: Duration { active ? .seconds(1) : directLeft }
+
+    private var directLeft: Duration { directUntil - directNow() }
+
+    /// An upload pass waits for chunks the system has.
+    public var waitsForSystem: Bool { batch != nil }
 
     /// Send these chunks and return when the server has them all. Chunks still on their way from an earlier call, or from
     /// before the app was ended, are waited for, not sent twice. Cancelling leaves them on their way.
@@ -94,6 +100,11 @@ public final class MeetingTransfer: NSObject {
         let tasks = await session.allTasks
         try Task.checkCancellation()
         for task in tasks where task.state == .running || task.state == .suspended {
+            // A pairing forgotten while the system still held its chunks: they do not go on with the old credential.
+            if let request = task.originalRequest, !client.sends(request) {
+                task.cancel()
+                continue
+            }
             guard let label = Label(task.taskDescription), label.meeting == meeting, chunks.contains(label.index),
                   batch?.waiting[label.index] == nil else { continue }
             batch?.waiting[label.index] = label.attempt
@@ -125,44 +136,22 @@ public final class MeetingTransfer: NSObject {
     /// Tests use this to know when a new pass has adopted the tasks already on their way.
     var waitingChunks: Set<Int> { Set(batch?.waiting.keys.map { $0 } ?? []) }
 
-    /// Give up everything on its way: the app was unpaired, or paired with another server.
+    /// Give up everything the system has: the app is on screen and sends it itself, was unpaired, or was paired with
+    /// another server.
     public func cancelAll() async {
         for task in await session.allTasks { task.cancel() }
     }
 
     private func start(_ index: Int, of meeting: String, client: APIClient, data: Data) throws {
-        let label = Label(meeting: meeting, index: index, deferred: !active)
+        let label = Label(meeting: meeting, index: index)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         // A background upload reads a file, and reads it after the app is gone.
         try data.write(to: file(label), options: .atomic)
         batch?.waiting[index] = label.attempt
-        queue(client.meetingChunkRequest(meeting, index: index, length: data.count), label)
-    }
-
-    private func queue(_ request: URLRequest, _ label: Label) {
+        let request = client.meetingChunkRequest(meeting, index: index, length: data.count)
         let task = session.uploadTask(with: request, fromFile: file(label))
         task.taskDescription = label.text
         task.resume()
-    }
-
-    /// The app came on screen, or was paired: what is on its way for another pairing stops, and what was queued from the
-    /// background goes now.
-    public func reconcile(with client: APIClient) async {
-        for task in await session.allTasks where task.state == .running || task.state == .suspended {
-            guard let label = Label(task.taskDescription), let request = task.originalRequest else { continue }
-            guard client.sends(request) else {
-                task.cancel()
-                continue
-            }
-            let now = Label(meeting: label.meeting, index: label.index, deferred: false)
-            guard active, label.deferred, (try? FileManager.default.moveItem(at: file(label), to: file(now))) != nil
-            else { continue }
-            if batch?.meeting == label.meeting, batch?.waiting[label.index] == label.attempt {
-                batch?.waiting[label.index] = now.attempt
-            }
-            task.cancel()
-            queue(request, now)
-        }
     }
 
     /// iOS woke the app for this session: returns once it told everything that happened meanwhile.

@@ -105,7 +105,8 @@ struct MeetingRecordStatus: View {
                 card(tint: .brand) {
                     HStack(spacing: Design.Space.s8) {
                         if let uploader = recorder.uploader, uploader.totalBytes > 0 {
-                            ProgressView("Sending to SHAFT…", value: Double(uploader.bytesSent),
+                            ProgressView(uploader.waiting ? "SHAFT is not answering. Trying again…" : "Sending to SHAFT…",
+                                         value: Double(uploader.bytesSent),
                                          total: Double(uploader.totalBytes))
                         } else {
                             ProgressView("Sending to SHAFT…")

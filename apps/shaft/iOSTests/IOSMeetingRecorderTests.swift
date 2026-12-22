@@ -56,9 +56,12 @@ struct IOSMeetingRecorderTests {
         var interruptionLimit: Duration = .seconds(30)
         var retryInterval: Duration = .seconds(1)
         var notified: [String] = []
+        /// The chunks' way through the system's session; an ephemeral one stands in for the background one.
+        var transfer: MeetingTransfer?
         lazy var recorder = IOSMeetingRecorder(audio: audio, audioUse: audioUse, folder: folder,
                                                now: { [unowned self] in self.time }, device: { "Example device" },
                                                interruptionLimit: interruptionLimit, retryInterval: retryInterval,
+                                               transfer: transfer,
                                                notify: { [unowned self] in self.notified.append($0) })
 
         deinit { try? FileManager.default.removeItem(at: root) }
@@ -431,6 +434,41 @@ struct IOSMeetingRecorderTests {
         await pass.value
         #expect(recorder.lastSent == "m-example")
         #expect(server.requests.filter { $0.path == path }.count == 1)
+    }
+
+    /// 2026-12-22: a chunk iOS had put off stayed put off with SHAFT open, and the bar at 14 chunks of 15 said "Uploading"
+    /// for half an hour. Back on screen, the app asks the server what it has and sends the rest itself.
+    @Test func comingBackOnScreenTakesTheChunksBackFromTheSystem() async throws {
+        let fixture = Fixture()
+        try acceptWatchRecording(in: fixture, ended: true)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubProtocol.self]
+        let transfer = MeetingTransfer(configuration: configuration, folder: fixture.folder.appendingPathComponent("chunks"),
+                                       directTime: .zero)
+        fixture.transfer = transfer
+        let recorder = fixture.recorder
+        // The system never gets these through.
+        let server = StubServer { request in
+            var response = Self.answer(request, retry: false)
+            if request.method == "PUT" { response.beforeReply = { try? await Task.sleep(for: .seconds(60)) } }
+            return response
+        }
+        let client = server.client
+        recorder.updateUploadContext(foreground: false, client: client)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while server.requests.filter({ $0.method == "PUT" }).count < 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(transfer.waitsForSystem)
+        let count = server.requests.count
+
+        server.setAnswer { Self.answer($0, retry: true) }       // it has chunk 0
+        recorder.updateUploadContext(foreground: true, client: client)
+        while recorder.lastSent == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(recorder.lastSent == "m-example")
+        #expect(server.requests.dropFirst(count).filter { $0.method == "PUT" }.map(\.path)
+                == ["/app/v1/meetings/m-example/chunk/1"])
+        #expect(!transfer.waitsForSystem)
     }
 
     @Test func anotherPairingStopsTheUpload() async throws {

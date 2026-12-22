@@ -56,6 +56,8 @@ final class IOSMeetingRecorder {
     @ObservationIgnored private var foreground = false
     @ObservationIgnored private var scanRequested = false
     @ObservationIgnored private(set) var uploadTask: Task<Void, Never>?
+    /// Ends the time asked for with `holdAwake`.
+    @ObservationIgnored private var release: (@MainActor () -> Void)?
 
     init(audio: any IOSMeetingAudio, audioUse: IOSAudioUse,
          folder: URL = IOSMeetingRecorder.folder,
@@ -140,7 +142,9 @@ final class IOSMeetingRecorder {
                                                                      content: content, trigger: nil))
     }
 
-    /// Leaving the screen stops nothing: iOS goes on with the chunks it was given (MeetingTransfer).
+    /// Leaving the screen stops nothing: the app goes on for a short while, then iOS sends the rest (MeetingTransfer).
+    /// Back on screen, a pass that waits for iOS or for its next try starts again: it asks the server what it has, so the
+    /// bar says what is there, and sends the rest itself.
     func updateUploadContext(foreground: Bool, client: APIClient?) {
         let returned = foreground && !self.foreground
         self.foreground = foreground
@@ -148,7 +152,12 @@ final class IOSMeetingRecorder {
         if returned { capture.tryResume() }
         let changed = use(client)
         guard changed || returned else { return }
-        if let client, let transfer { Task { await transfer.reconcile(with: client) } }
+        if returned, let uploadTask {
+            if transfer?.waitsForSystem == true || uploader?.waiting == true { uploadTask.cancel() }
+            // The time asked for may have run out in the background; the pass needs it again when the app leaves.
+            release?()
+            release = holdAwake()
+        }
         requestUpload()
     }
 
@@ -176,13 +185,15 @@ final class IOSMeetingRecorder {
         scanRequested = true
         guard uploadTask == nil else { return }
         uploadTask = Task {
-            let release = holdAwake()
+            release = holdAwake()
             transfer?.passStarted()
             defer {
                 uploadTask = nil
-                release()
+                release?()
+                release = nil
                 if scanRequested { requestUpload() }
             }
+            if let transfer, transfer.active { await transfer.cancelAll() }
             while scanRequested, !Task.isCancelled {
                 scanRequested = false
                 await sendPending(client)

@@ -9,6 +9,7 @@ public extension APIClient {
         let path = Self.chunkPath(id, index)
         var request = meetingChunkRequest(id, index: index, length: data.count)
         request.httpBody = data
+        request.timeoutInterval = 30   // with nothing moving: a dead connection is given up and the chunk sent again
         let (body, _) = try await send(request, path: path)
         let result: MeetingChunkReceipt = try Self.decode(body, path: path)
         return result.received

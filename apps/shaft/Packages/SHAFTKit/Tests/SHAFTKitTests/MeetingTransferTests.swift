@@ -49,13 +49,12 @@ struct MeetingTransferTests {
     }
 
     @Test(arguments: [true, false])
-    func everyChunkGoesThroughTheSystemSessionOnce(active: Bool) async throws {
+    func everyChunkIsSentOnce(active: Bool) async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let audio = try recording()
         let server = StubServer { Self.answer($0) }
         let transfer = transfer()
         transfer.active = active
-        transfer.passStarted()
         let uploader = MeetingUploader(client: server.client, audioURL: audio, transfer: transfer)
         await uploader.upload(create)
 
@@ -115,7 +114,6 @@ struct MeetingTransferTests {
             return Self.answer(request)
         }
         let transfer = transfer()
-        transfer.active = true
         let uploader = MeetingUploader(client: server.client, audioURL: audio, transfer: transfer)
         await uploader.upload(create)
         #expect(uploader.state == .done("m-example"))
@@ -143,7 +141,6 @@ struct MeetingTransferTests {
             return response
         }
         let transfer = transfer()
-        transfer.active = true
         let client = server.client
         let first = MeetingUploader(client: client, audioURL: audio, transfer: transfer)
         let pass = Task { await first.upload(create) }
@@ -163,31 +160,66 @@ struct MeetingTransferTests {
         #expect(sent(server) == [0: ["abcd"], 1: ["efgh"], 2: ["ij"]])
     }
 
-    /// What was queued from the background is queued again, to go at once, when the app is back on screen.
-    @Test func comingBackOnScreenSendsDeferredChunksNow() async throws {
+    /// 2026-12-22: with SHAFT on screen the chunks were the system's to send. One whose connection had died waited there
+    /// for a minute to half an hour, and the bar stood still at 14 chunks of 15 with nothing on its way.
+    @Test func onScreenTheAppSendsAndLeavingItTheSystemTakesTheRest() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let audio = try recording()
         let held = MeetingReplyGate()
-        defer { Task { await held.release() } }
+        let queued = MeetingReplyGate()
+        defer { Task { await held.release(); await queued.release() } }
         let server = StubServer { request in
             var response = Self.answer(request)
-            // The deferred one never gets through.
-            if request.path.hasSuffix("/chunk/2"), Self.hung.withLock({ $0.insert(request.url.host() ?? "").inserted }) {
+            if request.path.hasSuffix("/chunk/1"), Self.hung.withLock({ $0.insert(request.url.host() ?? "").inserted }) {
                 response.beforeReply = { await held.wait() }
+            } else if request.path.hasSuffix("/chunk/1") || request.path.hasSuffix("/chunk/2") {
+                response.beforeReply = { await queued.wait() }
             }
             return response
         }
+        let transfer = transfer(directTime: .seconds(3))
+        let clock = MeetingDirectClock()
+        transfer.directNow = { clock.now }
+        transfer.active = true
+        let uploader = MeetingUploader(client: server.client, audioURL: audio, transfer: transfer)
+        uploader.waitForDirectTimeout = { _ in try await Task.sleep(for: .milliseconds(5)) }
+        let pass = Task { await uploader.upload(create) }
+        defer { pass.cancel() }
+        try #require(await eventually { sent(server)[1] != nil })
+        #expect(sent(server) == [0: ["abcd"], 1: ["efgh"]])
+        #expect(!transfer.waitsForSystem)
+        #expect(chunkFiles().isEmpty)
+        #expect(uploader.state == .uploading(0.4))
+
+        transfer.active = false
+        #expect(transfer.sendsDirectly)
+        clock.expire()
+        try #require(await eventually { transfer.waitingChunks == [1, 2] })
+        await queued.release()
+        await pass.value
+        #expect(uploader.state == .done("m-example"))
+    }
+
+    /// A bar that stands still says why: the server does not answer.
+    @Test func anUploadThatGetsNoAnswerSaysSo() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let audio = try recording()
+        let server = StubServer { request in
+            if request.path.hasSuffix("/chunk/1"), Self.hung.withLock({ $0.insert(request.url.host() ?? "").inserted }) {
+                throw StubServer.NetworkDown()
+            }
+            return Self.answer(request)
+        }
         let transfer = transfer()
+        transfer.active = true
         let uploader = MeetingUploader(client: server.client, audioURL: audio, transfer: transfer)
         let pass = Task { await uploader.upload(create) }
         defer { pass.cancel() }
-        try #require(await eventually { sent(server)[2] != nil })
-        transfer.active = true
-        await transfer.reconcile(with: server.client)
+        try #require(await eventually { uploader.waiting })
+        #expect(uploader.state == .uploading(0.4))
         await pass.value
+        #expect(!uploader.waiting)
         #expect(uploader.state == .done("m-example"))
-        #expect(sent(server)[2] == ["ij", "ij"])
-        #expect(chunkFiles().isEmpty)
     }
 
     /// A pairing forgotten while iOS still held its chunks: they are not sent again with the old credential.
@@ -208,8 +240,12 @@ struct MeetingTransferTests {
         try #require(await eventually { sent(server).count == 3 })
         pass.cancel()
         await pass.value
-        transfer.active = true
-        await transfer.reconcile(with: StubServer { Self.answer($0) }.client)
+        let other = StubServer { Self.answer($0) }
+        try FileManager.default.removeItem(at: audio.appendingPathExtension(MeetingUploader.recordExtension))
+        let next = MeetingUploader(client: other.client, audioURL: audio, transfer: transfer)
+        await next.upload(create)
+        #expect(next.state == .done("m-example"))
+        #expect(sent(other) == [0: ["abcd"], 1: ["efgh"], 2: ["ij"]])
         #expect(await eventually { chunkFiles().isEmpty })
         #expect(server.requests.filter { $0.method == "PUT" }.count == 3)
     }
