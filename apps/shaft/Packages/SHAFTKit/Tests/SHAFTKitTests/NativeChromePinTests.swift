@@ -573,7 +573,8 @@ struct NativeChromePinTests {
         let source = try shared("Shared/Settings/InstanceSettingsView.swift")
         // The change path reports through changeError, never the load error printed after every account's rows.
         let setGrants = try #require(source.range(of: "private func setGrants(_ grants: [AccessGrant]"))
-        let body = String(source[setGrants.lowerBound...].prefix(700))
+        let end = try #require(source.range(of: "\n    }\n", range: setGrants.upperBound..<source.endIndex))
+        let body = String(source[setGrants.lowerBound..<end.lowerBound])       // the whole function, however long
         #expect(body.contains("changeError = APIError.from(error)?.message ?? error.localizedDescription"))
         #expect(!body.contains("self.error ="))
         // ...and it is presented on the NavigationStack, where it is on screen wherever the list is scrolled.
