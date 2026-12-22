@@ -61,6 +61,8 @@ restarts fail, `server-restart missing` returns 404, and `server-restart` restor
 Approving it returns an invented calendar response.
 `contact [name]` adds a business contact with a changed shared document, a draft, a held message and delivery history,
 and a family contact with a note.
+`map <name>` appends an invented route with three alternatives. `mapstops <name>` appends three stops.
+Both use public stations between Bologna and Porretta Terme.
 `contact-ended [name]` adds an expired invitation for Robin by default, with a Business plan topic.
 Invite and Reinvite use an in-process mailbox at https://mailbox.example. They need the Contacts encryption venv.
 
@@ -787,6 +789,38 @@ def setup(base: Path, port: int):
                 "backends": [{"id": backend, "label": opconfig.backend_label(backend)}
                              for backend in ("codex", "claudecode")], "choices": choices}
 
+    # The fixture has no signed MapKit reader. Keep the route choices in the same store as the feed.
+    def map_route(req, n, action=None):
+        path = base / "sup" / "maps" / f"{n}.json"
+        data = _read_json(path)
+        usual = data.setdefault("usual", [])
+        if action == "usual":
+            body = app_api._body(req)
+            row = next((row for row in data.get("maps", []) if row["id"] == body.get("map")), None)
+            if row is None:
+                raise app_api.Refusal(404, "not_found", "No such map.")
+            road = body.get("road")
+            if type(road) is not int or not 0 <= road < len(row["roads"]):
+                raise app_api.Refusal(409, "refused", "No such road.")
+            name = f"{row['start']['name']} – {row['end']['name']}"
+            usual[:] = [item for item in usual if item["name"] != name]
+            usual.append({"name": name, "start": row["start"], "end": row["end"], "road": row["roads"][road]})
+            row.update(road=road, usual=name)
+            _write_json(path, data)
+            with web_chat.chat_saved:
+                web_chat.chat_saved.notify_all()
+            return app_api._json(200, {"map": row})
+        if action == "forget":
+            name = app_api._body(req).get("name")
+            usual[:] = [item for item in usual if item["name"] != name]
+            for row in data.get("maps", []):
+                if row.get("usual") == name:
+                    row["usual"] = None
+            _write_json(path, data)
+            with web_chat.chat_saved:
+                web_chat.chat_saved.notify_all()
+        return app_api._json(200, {"usual": usual})
+
     fixture_routes = {
         r"/messengers/(?P<app>signal|whatsapp)/chats": {"GET": messenger_chats},
         r"/apple-reminders/allow": {"POST": allow_reminders},
@@ -800,6 +834,8 @@ def setup(base: Path, port: int):
               for pattern, methods in app_api.ROUTES
               if pattern != r"/heartbeat" and pattern not in overridden_patterns]
     routes = [
+        (rf"/map/{app_api.N}", {"GET": map_route}),
+        (rf"/map/{app_api.N}/(?P<action>usual|forget)", {"POST": map_route}),
         (rf"/calendar/{app_api.N}", {"GET": calendar_listing}),
         (rf"/calendar/{app_api.N}/(?P<action>thread|mute)", {"POST": calendar_action}),
         (rf"/keys/{app_api.N}", {"GET": instance_keys_route, "POST": instance_keys_route}),
@@ -2079,6 +2115,66 @@ _CARD_BODY = """| Book | Price | Link |
 
 
 # -- the commands -------------------------------------------------------------------------------------------------------
+def _map_points(points):
+    """Encode the invented route lines at precision 5, in [lat, lon] order."""
+    previous = [0, 0]
+    encoded = []
+    for point in points:
+        current = [round(value * 100000) for value in point]
+        for value, before in zip(current, previous):
+            delta = (value - before) << 1
+            if delta < 0:
+                delta = ~delta
+            while delta >= 32:
+                encoded.append(chr((delta & 31 | 32) + 63))
+                delta >>= 5
+            encoded.append(chr(delta + 63))
+        previous = current
+    return "".join(encoded)
+
+
+def _act_map(base, web_chat, name, with_stops):
+    now = datetime.now().astimezone().isoformat(timespec="seconds")
+    start, end = [44.506, 11.3427], [44.1586, 10.9746]
+
+    def place(name, point):
+        return {"id": None, "name": name, "address": None, "lat": point[0], "lon": point[1],
+                "phone": None, "url": None, "here": False}
+
+    paths = [
+        [start, [44.475, 11.274], [44.398, 11.244], [44.332, 11.206], [44.285, 11.138], [44.22, 11.06], end],
+        [start, [44.456, 11.37], [44.398, 11.319], [44.329, 11.27], [44.263, 11.17], [44.21, 11.07], end],
+        [start, [44.52, 11.27], [44.42, 11.13], [44.326, 11.053], [44.238, 10.991], end],
+    ]
+    roads = [{"name": title, "distance_m": distance, "duration_s": duration, "tolls": False,
+              "points": _map_points(points), "via": [points[2]] if index else []}
+             for index, (title, distance, duration, points) in enumerate(zip(
+                 ["SS64", "Via Pianoro", "Via Bazzano"], [59700, 71000, 68400], [3800, 4500, 4250], paths))]
+    stops = []
+    if with_stops:
+        for index, (title, point) in enumerate([
+            ("Sasso Marconi station", [44.399, 11.253]),
+            ("Marzabotto station", [44.331, 11.2]),
+            ("Vergato station", [44.284, 11.115]),
+        ]):
+            stops.append({"place": place(title, point), "detour_s": 180 + 60 * index,
+                          "arrive_at": (datetime.now().astimezone() + timedelta(minutes=15 * (index + 1))).isoformat(),
+                          "hours": None, "note": None})
+    chat = web_chat.from_chat(name, ME, create=True)
+    row = {"id": "m-" + os.urandom(4).hex(), "title": "Bologna to Porretta Terme", "mode": "car",
+           "created": now, "computed_at": now, "start": place("Bologna Centrale station", start),
+           "end": place("Porretta Terme station", end), "via": [], "road": 0, "usual": None,
+           "roads": roads, "stops": stops, "shown": {"cid": chat["id"], "at": now}}
+    path = base / "sup" / "maps" / f"{name}.json"
+    data = _read_json(path)
+    data.setdefault("usual", [])
+    data["maps"] = (data.get("maps", []) + [row])[-200:]
+    _write_json(path, data)
+    web_chat.save({**chat, "turns": chat["turns"] + [
+        {"role": "assistant", "ts": now, "content": "Here are three possible stops." if with_stops else "Here are three possible routes.",
+         "maps": [row["id"]]}]})
+
+
 def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]) -> None:
     name = args[0] if args else "tundra"
     text = " ".join(args[1:])
@@ -2195,6 +2291,8 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
                  for k in range(int(text or 160))]
         chat = web_chat.from_chat(name, ME, create=True)     # Main, which the chat list opens first
         web_chat.save({**chat, "turns": chat["turns"] + turns})
+    elif what in ("map", "mapstops"):
+        _act_map(base, web_chat, name, what == "mapstops")
     elif what == "docpin":                             # a document pinned to the sidebar, as its Pin does (§10.5.2)
         from supervisor import order
         order.set_doc_pin(name, text or "ledger.md", True)
@@ -2248,7 +2346,7 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
         print(f"approval {row['id']} is pending")
     else:
         raise SystemExit(f"unknown act {what!r}: google, messenger, message, question, state, doc, card, long, rich, "
-                         "meeting, reminder, approval, contact, contact-ended, crowd")
+                         "meeting, reminder, approval, contact, contact-ended, crowd, map, mapstops")
 
 
 def _act_crowd(name: str, web_chat) -> None:

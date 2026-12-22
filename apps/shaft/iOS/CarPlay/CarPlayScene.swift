@@ -12,10 +12,14 @@ import UIKit
 /// listening in a pocket after the drive.
 @MainActor
 final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPInterfaceControllerDelegate {
+    private weak var scene: CPTemplateApplicationScene?
     private var interface: CPInterfaceController?
     private var list: CPListTemplate?
     private var voice: CarVoiceController?
     private var loading: Task<Void, Never>?
+    private var conversation: (instance: String, ref: ChatRef)?
+    private var shownContent: CarInstances?
+    private var shownMap: ChatMap?
     /// A row was chosen and its conversation is not on screen yet: further choices wait (one modal at a time).
     private var opening = false
     #if DEBUG
@@ -25,20 +29,25 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     func templateApplicationScene(_ templateApplicationScene: CPTemplateApplicationScene,
                                   didConnect interfaceController: CPInterfaceController) {
         NSLog("SHAFT CarPlay: connected")
+        scene = templateApplicationScene
         interface = interfaceController
         interfaceController.delegate = self
         let list = CPListTemplate(title: "SHAFT", sections: [])
         list.emptyViewTitleVariants = ["Loading…"]
         self.list = list
         interfaceController.setRootTemplate(list, animated: false) { @Sendable _, _ in }
-        reload()
         if let open = VoiceScreenModel.openModel { show(open) }
+        else { reload() }
     }
 
     func templateApplicationScene(_ templateApplicationScene: CPTemplateApplicationScene,
                                   didDisconnectInterfaceController interfaceController: CPInterfaceController) {
         NSLog("SHAFT CarPlay: disconnected")
         loading?.cancel()
+        loading = nil
+        scene = nil
+        shownContent = nil
+        shownMap = nil
         let shown = voice
         voice = nil
         opening = false
@@ -57,29 +66,59 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     // MARK: The instances
 
     private func reload() {
-        loading?.cancel()
+        guard loading == nil, voice == nil, !opening else { return }
         loading = Task { [weak self] in
             let content = await CarInstances.load(AppDelegate.shared?.model)
+            guard let self, !Task.isCancelled else { return }
+            // The instances at once; the route's row when their newest answers have been read.
+            if self.voice == nil, !self.opening { self.showList(content, map: self.shownMap) }
+            let map = await self.latestMap(content)
             guard !Task.isCancelled else { return }
-            self?.showList(content)
+            defer { self.loading = nil }
+            guard self.voice == nil, !self.opening else { return }
+            self.showList(content, map: map)
             #if DEBUG
             // SHAFT_DEV_CARPLAY_TALK=<instance>: choose it as a tap on its row would (a car screen no test can tap).
             if case .instances(let names) = content,
                let wanted = ProcessInfo.processInfo.environment["SHAFT_DEV_CARPLAY_TALK"], names.contains(wanted),
-               self?.voice == nil, self?.devTalked == false {
-                self?.devTalked = true
-                self?.talk(to: wanted)
+               self.voice == nil, self.devTalked == false {
+                self.devTalked = true
+                self.talk(to: wanted)
             }
             #endif
         }
     }
 
-    private func showList(_ content: CarInstances) {
+    private func latestMap(_ content: CarInstances) async -> ChatMap? {
+        guard case .instances(let names) = content,
+              let client = AppDelegate.shared?.model.session?.store?.client else { return nil }
+        // Until a conversation has been chosen, Main for the most recently answered voice instance.
+        let conversations = conversation.map { [$0] } ?? names.map { (instance: $0, ref: ChatRef.from) }
+        var replies: [AssistantItem] = []
+        for conversation in conversations {
+            guard !Task.isCancelled else { return nil }
+            guard case .value(let feed, _) = try? await client.feed(conversation.instance, ref: conversation.ref, watch: false)
+            else { continue }
+            for item in (feed.content?.items ?? []).reversed() {
+                if case .assistant(let reply) = item {
+                    replies.append(reply)
+                    break
+                }
+            }
+        }
+        return CarVoiceState.latestRoute(in: replies)
+    }
+
+    private func showList(_ content: CarInstances, map: ChatMap? = nil) {
         guard let list else { return }
+        let route: ChatMap? = map.flatMap { $0.isExpired ? nil : $0 }
+        guard content != shownContent || route != shownMap else { return }
+        shownContent = content
+        shownMap = route
         switch content {
         case .instances(let names):
             NSLog("SHAFT CarPlay: list %@", names.joined(separator: ", "))
-            let items = names.map { name in
+            var items = names.map { name in
                 let item = CPListItem(text: name, detailText: "Talk", image: UIImage(systemName: "waveform"))
                 item.accessoryType = .none
                 item.handler = { @Sendable [weak self] _, done in
@@ -87,6 +126,16 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                     done()
                 }
                 return item
+            }
+            if let route, let url = MapLinks.apple(route, road: route.road, stops: Set(route.stops.indices)) {
+                let item = CPListItem(text: "Open route in Maps", detailText: route.title, image: UIImage(systemName: "map"))
+                item.handler = { @Sendable [weak self] _, done in
+                    CarMain.run {
+                        if !route.isExpired { self?.scene?.open(url, options: nil, completionHandler: nil) }
+                    }
+                    done()
+                }
+                items.insert(item, at: 0)
             }
             list.emptyViewTitleVariants = ["No instance has voice mode on", "No voice instances"]
             list.emptyViewSubtitleVariants = ["Voice mode is an instance's setting."]
@@ -128,6 +177,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     private func show(_ model: VoiceScreenModel) {
         guard let interface, voice == nil else { return }
+        loading?.cancel()
+        loading = nil
+        conversation = (model.instance, ChatRef(cid: model.cid) ?? .current)
         let controller = CarVoiceController(model: model, interface: interface) { [weak self] done in
             guard let self, self.voice === done else { return }
             self.voice = nil
