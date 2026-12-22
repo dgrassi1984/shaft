@@ -120,7 +120,7 @@ class QuestionCardTest(unittest.TestCase):
             self.assertIn(f'<input id="mail-{suffix}-q&quot;&lt;.md" type="text" name="{name}"', html)
         self.assertIn('<label for="mail-text-q&quot;&lt;.md">Body</label>', html)
         self.assertIn('<textarea id="mail-text-q&quot;&lt;.md" name="mail_text" maxlength="50000"', html)
-        self.assertIn('&lt;/textarea&gt;&lt;script&gt;x&lt;/script&gt;\nLine 2</textarea>', html)
+        self.assertIn('>\n&lt;/textarea&gt;&lt;script&gt;x&lt;/script&gt;\nLine 2</textarea>', html)
         self.assertIn('From Operator &lt;op&quot;a@example.com&gt;', html)
         self.assertIn('&lt;a&amp;b&gt;.pdf <span class="dim">(1.5 KB)</span>', html)
         self.assertIn('note.txt <span class="dim">(512 B)</span>', html)
@@ -158,7 +158,7 @@ class QuestionCardTest(unittest.TestCase):
         self.assertNotIn('data-answer="1"', sent_gmail)
 
         for state, expected, answer in (
-            ("gone", "Deleted in Gmail.", None),
+            ("gone", "No longer in Gmail&#x27;s Drafts.", None),
             ("replaced", "Replaced by a newer draft.", None),
             ("discarded", "Not sent: it is in Gmail&#x27;s Drafts.", {"picked": [1], "other": None}),
         ):
