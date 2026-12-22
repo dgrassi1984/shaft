@@ -113,7 +113,7 @@ class PureTest(TestCase):
         self.assertEqual(ar.match_items(["milk"], rows[:2]), [latest["id"]])
         self.assertEqual(ar.match_items(["milk"], [opened], done=False), [opened["id"]])
         self.assertEqual(ar.match_items(["OLDER-ID"], rows), [older["id"]])
-        with self.assertRaisesRegex(ValueError, "Unknown item"):
+        with self.assertRaisesRegex(ValueError, "Unknown item .OLDER-I."):
             ar.match_items(["OLDER-I"], rows)
         with self.assertRaisesRegex(ValueError, "Ambiguous item.*openmilk.*secondid"):
             ar.match_items(["milk"], rows + [item("secondid-4", "milk")])

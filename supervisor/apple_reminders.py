@@ -225,7 +225,7 @@ def match_items(wanted, rows, *, done=None):
             names = ", ".join(f"{one_line(r['title'])} ({short_id(r, rows)})" for r in candidates)
             if not hits and len(opened) > 20:
                 names += f", and {len(opened) - 20} more open items"
-            raise ValueError(("Ambiguous item" if hits else "Unknown item") + ". Candidates: " + (names or "(none)"))
+            raise ValueError(("Ambiguous item " if hits else "Unknown item ") + repr(one_line(value)) + ". Candidates: " + (names or "(none)"))
         if hits[0]["id"] not in found:
             found.append(hits[0]["id"])
     return found
