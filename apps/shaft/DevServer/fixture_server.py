@@ -789,38 +789,6 @@ def setup(base: Path, port: int):
                 "backends": [{"id": backend, "label": opconfig.backend_label(backend)}
                              for backend in ("codex", "claudecode")], "choices": choices}
 
-    # The fixture has no signed MapKit reader. Keep the route choices in the same store as the feed.
-    def map_route(req, n, action=None):
-        path = base / "sup" / "maps" / f"{n}.json"
-        data = _read_json(path)
-        usual = data.setdefault("usual", [])
-        if action == "usual":
-            body = app_api._body(req)
-            row = next((row for row in data.get("maps", []) if row["id"] == body.get("map")), None)
-            if row is None:
-                raise app_api.Refusal(404, "not_found", "No such map.")
-            road = body.get("road")
-            if type(road) is not int or not 0 <= road < len(row["roads"]):
-                raise app_api.Refusal(409, "refused", "No such road.")
-            name = f"{row['start']['name']} – {row['end']['name']}"
-            usual[:] = [item for item in usual if item["name"] != name]
-            usual.append({"name": name, "start": row["start"], "end": row["end"], "road": row["roads"][road]})
-            row.update(road=road, usual=name)
-            _write_json(path, data)
-            with web_chat.chat_saved:
-                web_chat.chat_saved.notify_all()
-            return app_api._json(200, {"map": row})
-        if action == "forget":
-            name = app_api._body(req).get("name")
-            usual[:] = [item for item in usual if item["name"] != name]
-            for row in data.get("maps", []):
-                if row.get("usual") == name:
-                    row["usual"] = None
-            _write_json(path, data)
-            with web_chat.chat_saved:
-                web_chat.chat_saved.notify_all()
-        return app_api._json(200, {"usual": usual})
-
     fixture_routes = {
         r"/messengers/(?P<app>signal|whatsapp)/chats": {"GET": messenger_chats},
         r"/apple-reminders/allow": {"POST": allow_reminders},
@@ -834,8 +802,6 @@ def setup(base: Path, port: int):
               for pattern, methods in app_api.ROUTES
               if pattern != r"/heartbeat" and pattern not in overridden_patterns]
     routes = [
-        (rf"/map/{app_api.N}", {"GET": map_route}),
-        (rf"/map/{app_api.N}/(?P<action>usual|forget)", {"POST": map_route}),
         (rf"/calendar/{app_api.N}", {"GET": calendar_listing}),
         (rf"/calendar/{app_api.N}/(?P<action>thread|mute)", {"POST": calendar_action}),
         (rf"/keys/{app_api.N}", {"GET": instance_keys_route, "POST": instance_keys_route}),
@@ -2137,8 +2103,8 @@ def _act_map(base, web_chat, name, with_stops):
     now = datetime.now().astimezone().isoformat(timespec="seconds")
     start, end = [44.506, 11.3427], [44.1586, 10.9746]
 
-    def place(name, point):
-        return {"id": None, "name": name, "address": None, "lat": point[0], "lon": point[1],
+    def place(name, point, address=None):
+        return {"id": None, "name": name, "address": address, "lat": point[0], "lon": point[1],
                 "phone": None, "url": None, "here": False}
 
     paths = [
@@ -2152,14 +2118,15 @@ def _act_map(base, web_chat, name, with_stops):
                  ["SS64", "Via Pianoro", "Via Bazzano"], [59700, 71000, 68400], [3800, 4500, 4250], paths))]
     stops = []
     if with_stops:
-        for index, (title, point) in enumerate([
-            ("Sasso Marconi station", [44.399, 11.253]),
-            ("Marzabotto station", [44.331, 11.2]),
-            ("Vergato station", [44.284, 11.115]),
+        # One name, as a chain's branches have: only the address tells them apart.
+        for index, (address, hours, point) in enumerate([
+            ("Example Street 1, Sasso Marconi", "open until 19:05", [44.399, 11.253]),
+            ("Example Street 2, Marzabotto", "open until 13:35", [44.331, 11.2]),
+            ("Example Street 3, Vergato", None, [44.284, 11.115]),
         ]):
-            stops.append({"place": place(title, point), "detour_s": 180 + 60 * index,
+            stops.append({"place": place("Example Post Office", point, address), "detour_s": 180 + 60 * index,
                           "arrive_at": (datetime.now().astimezone() + timedelta(minutes=15 * (index + 1))).isoformat(),
-                          "hours": None, "note": None})
+                          "hours": hours, "note": None})
     chat = web_chat.from_chat(name, ME, create=True)
     row = {"id": "m-" + os.urandom(4).hex(), "title": "Bologna to Porretta Terme", "mode": "car",
            "created": now, "computed_at": now, "start": place("Bologna Centrale station", start),
