@@ -810,7 +810,7 @@ Two instances cannot hold the same identifier for the same language.
 
 - `my_settings()` reads the instance's current speaking settings and their allowed values.
 - `set_my_setting(setting, value)` applies a change directly when the operator asks in a conversation.
-  The allowed settings are `voice_speed` (0.5 to 2), `voice_en` and `voice_it` (identifiers from `list_voices`
+  The allowed settings are `voice_speed` (0.5 to 2), `voice_emotion` (`on` or `off`), `voice_en` and `voice_it` (identifiers from `list_voices`
   for the corresponding language). A voice held by another instance for that language is refused.
   The operator controls security, access, model, budget, schedule and all other settings.
 
@@ -826,6 +826,20 @@ voices (about 1.2 GB more). The operator can pick server voices in an instance's
 and message read-aloud. Once the app sends the text to SHAFT, synthesis stays on the server Mac. Pocket's weights
 use CC BY 4.0. ZONOS uses Apache 2.0.
 Italian server voices switch to English synthesis for clear English clauses while keeping the selected voice.
+
+### Emotion in the voice
+
+With a ZONOS voice, an instance can say a sentence in a tone: happy, sorry, urgent, calm or puzzled. It chooses the tone
+as it writes a spoken reply, by beginning the sentence with a mark such as `[tone: happy]`. The supervisor
+(`supervisor/tones.py`) takes the marks out before the reply is shown, streamed or saved, and remembers which sentence
+had which. When an app asks for that sentence's audio, the server finds the tone from its text, so it works in voice
+mode, CarPlay, Co-work and on the watch without the app knowing. A sentence without a mark is neutral, and so is one that
+is read aloud more than an hour later. Tone adds no wait.
+
+The voice stays the one chosen in the instance's voice settings, where the voices that can do this are marked. With any
+other voice the instance is not told about tones and every sentence is neutral. **Emotion in the voice**, in the same
+settings, switches it off; the instance can also do so when asked (`voice_emotion`). Giovanni is available from both
+engines: Pocket's is neutral, and ZONOS's is made from a clip of it (`supervisor/speech_voices/`).
 
 ## Notes from your Claude sessions (`shaft mcp`)
 

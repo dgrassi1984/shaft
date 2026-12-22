@@ -10,6 +10,7 @@ import os
 import queue
 import re
 import select
+import shutil
 import struct
 import subprocess
 import sys
@@ -38,9 +39,17 @@ POCKET_VOICES = (
     "michael", "paul", "peter_yearsley", "rafael", "stuart_bell", "vera",
 )
 ZONOS_LANGUAGES = {
-    "ginevra": ("it-IT", "it"), "lorenzo": ("it-IT", "it"),
+    "giovanni": ("it-IT", "it"), "ginevra": ("it-IT", "it"), "lorenzo": ("it-IT", "it"),
     "savannah": ("en-US", "en_us"), "wyatt": ("en-US", "en_us"),
     "imogen": ("en-GB", "en_gb"), "rupert": ("en-GB", "en_gb"),
+}
+OWN_VOICES = core.PROJECT / "supervisor" / "speech_voices"     # added to ZONOS's own when it starts
+# What each tone (tones.TONES) asks of ZONOS: the lightest dose that changed pitch, volume or pace in Italian with every
+# word still understood. Its guide's own doses raised a man's voice by about an octave.
+ZONOS_TONES = {
+    "happy": {"emotions.happy": 1.5}, "sorry": {"emotions.sad": 3},
+    "urgent": {"mood.arousal": 1.5, "delivery.tempo": 0.2},
+    "calm": {"emotions.serene": 3}, "puzzled": {"emotions.confused": 1},
 }
 CATALOGUE = {
     f"server:{engine}:{name}": {
@@ -85,9 +94,16 @@ def state():
     return data if isinstance(data, dict) else {}
 
 
+def emotional(identifier):
+    """Whether a voice can say a sentence in a tone. An older ZONOS download may lack the file that steers it."""
+    return (identifier in CATALOGUE and identifier.split(":")[1] == "zonos"
+            and (ZONOS / "gguf" / "steer.gguf").is_file())
+
+
 def available():
     enabled = state()
-    return [dict(row) for identifier, row in CATALOGUE.items() if enabled.get(identifier.split(":")[1])]
+    return [{**row, **({"emotion": True} if emotional(identifier) else {})}
+            for identifier, row in CATALOGUE.items() if enabled.get(identifier.split(":")[1])]
 
 
 # Issue 374: only switch an Italian voice for clear English clauses.
@@ -443,7 +459,7 @@ class Manager:
                 threading.Thread(target=self._watch, args=(self.proc,), daemon=True).start()
             return self.proc
 
-    def stream(self, name, text, marker, gone):
+    def stream(self, name, text, marker, gone, tone=None):
         """Yield the sample rate once a first PCM chunk exists, then yield PCM until EOF."""
         arrived = time.monotonic()
         while not gone():
@@ -474,7 +490,7 @@ class Manager:
             if not self.loaded:
                 deadline = time.monotonic() + LOAD_S
             # Backends use this check while waiting for input, including before the first chunk.
-            audio = self.audio(proc, name, text, check)
+            audio = self.audio(proc, name, text, check, tone)
             for rate, pcm in audio:
                 deadline = time.monotonic() + STALL_S
                 if not started:
@@ -508,6 +524,8 @@ class Manager:
 
 
 class Pocket(Manager):
+    """It has no control over tone: every sentence is neutral."""
+
     def launch(self):
         self.rate = None
         self.sending = self.can_cancel = False
@@ -549,7 +567,7 @@ class Pocket(Manager):
         self.pending.clear()
         return kind, data
 
-    def audio(self, proc, name, text, check):
+    def audio(self, proc, name, text, check, tone=None):
         self.sending = self.can_cancel = False
         if self.rate is None:
             kind, data = self._frame(proc, check)
@@ -615,6 +633,7 @@ def speaker_ids(rows):
 class Zonos(Manager):
     def launch(self):
         self.ready = Future()
+        self._add_voices()
         proc = subprocess.Popen(
             [str(ZONOS / ".venv" / "bin" / "python"), str(WORKER), "--zonos",
              str(ZONOS / "gguf" / "backbone-ptq.gguf"), "--host", "127.0.0.1", "--port", "0",
@@ -624,6 +643,15 @@ class Zonos(Manager):
         )
         threading.Thread(target=self._read_port, args=(proc, self.ready), daemon=True).start()
         return proc
+
+    @staticmethod
+    def _add_voices():
+        for source in OWN_VOICES.glob("*/*"):
+            target = ZONOS / "gguf" / "voices" / source.relative_to(OWN_VOICES)
+            if target.parent.parent.is_dir() and not (
+                    target.is_file() and target.stat().st_size == source.stat().st_size):
+                target.parent.mkdir(exist_ok=True)
+                shutil.copyfile(source, target)
 
     @staticmethod
     def _read_port(proc, ready):
@@ -638,7 +666,7 @@ class Zonos(Manager):
     def _connect(self, port):
         return http.client.HTTPConnection("127.0.0.1", port, timeout=STALL_S)
 
-    def _generate(self, proc, ready, name, text, emit, done):
+    def _generate(self, proc, ready, name, text, emit, done, tone=None):
         port = ready.result(timeout=LOAD_S)
         if port is None or proc.poll() is not None or done.is_set():
             raise Unavailable("The ZONOS server exited before it was ready.")
@@ -670,7 +698,8 @@ class Zonos(Manager):
                 else:
                     lang = "en_us"
             body = json.dumps({"text": part, "stream": True, "format": "pcm", "language": lang,
-                               "speaker_embedding_id": speakers[name]})
+                               "speaker_embedding_id": speakers[name],
+                               **({"controls": ZONOS_TONES[tone]} if tone else {})})
             conn = self._connect(port)
             try:
                 conn.request("POST", "/v2/generate", body, {"Content-Type": "application/json"})
@@ -695,7 +724,7 @@ class Zonos(Manager):
             finally:
                 conn.close()
 
-    def audio(self, proc, name, text, check):
+    def audio(self, proc, name, text, check, tone=None):
         # HTTP reads block. Keep them on a separate thread so the request can notice a disconnect or a stall
         # even before the response headers. Killing the child closes its connection and stops generation.
         chunks = queue.Queue(maxsize=2)
@@ -712,7 +741,7 @@ class Zonos(Manager):
 
         def read():
             try:
-                self._generate(proc, ready, name, text, emit, done)
+                self._generate(proc, ready, name, text, emit, done, tone)
                 emit(None)
             except Unavailable as exc:
                 emit(exc)
@@ -755,14 +784,15 @@ def stop_all():
 atexit.register(stop_all)
 
 
-def stream(identifier, text, gone=lambda: False):
+def stream(identifier, text, gone=lambda: False, tone=None):
+    """`tone`: one of tones.TONES, left out for a voice that has none."""
     if identifier not in CATALOGUE:
         raise Refused("Unknown server voice.")
     _, engine, name = identifier.split(":")
     marker = state().get(engine)
     if not marker:
         raise Refused("This speech engine is not set up on the server Mac.")
-    return MANAGERS[engine].stream(name, text, marker, gone)
+    return MANAGERS[engine].stream(name, text, marker, gone, tone if emotional(identifier) else None)
 
 
 def warm(identifier):

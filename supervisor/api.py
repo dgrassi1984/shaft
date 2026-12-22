@@ -901,7 +901,7 @@ class Handler(BaseHTTPRequestHandler):
                                                     for m in history):
                 return self._error(400, "history is the conversation so far: user and assistant messages")
             return self._warm(model, messages + history, app, cid, channel, body.get("cowork") is True, pick,
-                              text.strip())
+                              text.strip(), body.get("tones") is True)
         messages = body.get("messages") or []
         if route == "/v1/chat/end":
             return self._end(model, messages, cid)
@@ -914,22 +914,23 @@ class Handler(BaseHTTPRequestHandler):
         if rid is not None and not CONVERSATION_ID.match(rid):
             return self._error(400, "X-Shaft-Request-Id is 1-64 letters, digits, - or _")
         self._chat(model, messages, bool(body.get("stream")), app, cid, channel, rid, voice, body.get("cowork") is True,
-                   pick)
+                   pick, body.get("tones") is True)
 
     @staticmethod
     def _request(messages: list[dict], talk_id: str, app: str, voice: bool, channel: str = "api",
-                 cowork: bool = False) -> dict:
+                 cowork: bool = False, tones: bool = False) -> dict:
         """`channel`: a typed turn where the operator sees the working lines (INTERIM_CHANNELS) is told so. `cowork`:
-        spoken in the Mac's Co-work mode (web_chat.cowork_thread): the agent answers with a delivery tag."""
+        spoken in the Mac's Co-work mode (web_chat.cowork_thread): the agent answers with a delivery tag.
+        `tones`: its voice can say a sentence in a tone (tones.py)."""
         note = INTERIM_NOTE if channel in INTERIM_CHANNELS and not voice else LAST_STEP_NOTE
         return {"messages": [*(m for m in messages if m.get("role") == "system"),
                              {"role": "system", "content": note},
                              *(m for m in messages if m.get("role") != "system")],
                 "talk_id": talk_id, "client": app.split()[0][:40], **({"voice": True} if voice else {}),
-                **({"cowork": True} if voice and cowork else {})}
+                **({"cowork": True} if voice and cowork else {}), **({"tones": True} if voice and tones else {})}
 
     def _warm(self, model: str, messages: list[dict], app: str, cid: str, channel: str, cowork: bool = False,
-              pick: dict | None = None, text: str = "") -> None:
+              pick: dict | None = None, text: str = "", tones: bool = False) -> None:
         """`text`: the operator is speaking, and this is what was heard so far. A running session then prepares again
         (template talk.prepare); without it, one already up is left as it is."""
         start = time.monotonic()
@@ -945,7 +946,7 @@ class Handler(BaseHTTPRequestHandler):
                 with core.admitting():
                     talk_id = self.conversations.talk_id(
                         model, [m for m in messages if m.get("role") == "system"], cid, channel)
-                request = {**self._request(messages, talk_id, app, voice=True, cowork=cowork), "type": "warm",
+                request = {**self._request(messages, talk_id, app, voice=True, cowork=cowork, tones=tones), "type": "warm",
                            **({"text": text} if text else {})}
                 if not cowork or text:            # Co-work listens all day: only a request being said holds
                     self.holds.keep(model, talk_id, COWORK_HOLD_S if cowork else TALK_HOLD_S)
@@ -1107,7 +1108,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _chat(self, model: str, messages: list[dict], stream: bool, app: str, cid: str | None = None,
               channel: str = "api", rid: str | None = None, voice: bool = False, cowork: bool = False,
-              pick: dict | None = None) -> None:
+              pick: dict | None = None, tones: bool = False) -> None:
         events: queue.Queue = queue.Queue()
         procs: list = []
         if rid and not stream:
@@ -1131,7 +1132,7 @@ class Handler(BaseHTTPRequestHandler):
         # while the instance is paused or warm sessions are off, runs in a process of its own, as before.
         warm = (voice and stream and Handler.voice is not None and VOICE_SESSION_IDLE_S > 0 and not paused(model))
         stops: list = []                         # a warm turn's own stop (Warm.reply on_start)
-        request = self._request(messages, talk_id, app, voice, channel, cowork)
+        request = self._request(messages, talk_id, app, voice, channel, cowork, tones)
 
         waits = Waits()
         timing = Timing(waits)

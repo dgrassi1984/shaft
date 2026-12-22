@@ -10,7 +10,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from . import core, speech
+from . import core, speech, tones
 
 LANGUAGES = ("en", "it")
 MIN_SPEED = 0.5
@@ -20,6 +20,7 @@ SELF_SETTINGS = {
     "voice_speed": f"A number from {MIN_SPEED} to {MAX_SPEED}.",
     "voice_en": "An English voice identifier from list_voices.",
     "voice_it": "An Italian voice identifier from list_voices.",
+    "voice_emotion": "on or off: whether a sentence can be said in a tone, with a voice marked emotion.",
 }
 
 
@@ -35,8 +36,9 @@ def _read():
     try:
         data = json.loads((core.SUP_DIR / "voices.json").read_text())
     except FileNotFoundError:
-        return {"platforms": {}, "assignments": {}, "proposals": {}, "speeds": {}}
+        return {"platforms": {}, "assignments": {}, "proposals": {}, "speeds": {}, "emotion": {}}
     data.setdefault("speeds", {})
+    data.setdefault("emotion", {})
     return data
 
 
@@ -170,7 +172,44 @@ def set_speed(name: str, value) -> float:
     return rounded
 
 
+def _store_emotion(data, name, on):
+    if not isinstance(on, bool):
+        raise Refused("emotion must be true or false")
+    if on:
+        data["emotion"].pop(name, None)
+    else:
+        data["emotion"][name] = False
+
+
+def set_emotion(name: str, on: bool) -> None:
+    with core.config_lock(core.SUP_DIR / "voices.json"):
+        data = _read()
+        _store_emotion(data, name, on)
+        _save(data)
+
+
+def emotion(name: str) -> dict:
+    """`on`: the operator's switch. `available`: a voice assigned to the instance can say a sentence in a tone."""
+    data = _read()
+    return {"on": data["emotion"].get(name, True),
+            "available": any(speech.emotional(row["identifier"]) for row in data["assignments"].get(name, {}).values())}
+
+
+def tones_wanted(name: str) -> bool:
+    return all(emotion(name).values())
+
+
+def tone_of(identifier: str, sentence: str) -> str | None:
+    """The tone the instance speaking with this voice gave the sentence. One voice is one instance's per language."""
+    data = _read()
+    owner = next((name for name, held in data["assignments"].items()
+                  if any(row["identifier"] == identifier for row in held.values())), None)
+    return tones.of(owner, sentence) if owner and data["emotion"].get(owner, True) else None
+
+
 def _setting_value(data, name, setting):
+    if setting == "voice_emotion":
+        return "on" if data["emotion"].get(name, True) else "off"
     if setting == "voice_speed":
         return float(data["speeds"].get(name, DEFAULT_SPEED))
     row = data["assignments"].get(name, {}).get(setting.removeprefix("voice_"))
@@ -193,6 +232,10 @@ def _change_self_setting(data, name, setting, value):
         except (ValueError, OverflowError):
             raise Refused(f"voice_speed must be a number in {MIN_SPEED}..{MAX_SPEED}. Current value: {before}.") from None
         _store_speed(data, name, rounded)
+    elif setting == "voice_emotion":
+        if value not in ("on", "off"):
+            raise Refused(f"voice_emotion is on or off. Current value: {before}.")
+        _store_emotion(data, name, value == "on")
     else:
         if not isinstance(value, str):
             raise Refused(f"{setting} requires a voice identifier from list_voices")

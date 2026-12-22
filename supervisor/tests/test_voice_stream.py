@@ -628,6 +628,7 @@ class VoicesTest(AppTest):
                 speeds[n] = rounded
             return rounded
 
+        stub.emotion = lambda n: {"on": True, "available": False}
         stub.speed = stub_speed
         stub.set_speed = stub_set_speed
         for p in (mock.patch.dict(sys.modules, {"supervisor.voices": stub}),
@@ -643,6 +644,7 @@ class VoicesTest(AppTest):
         self.assertEqual(got["proposals"][0]["id"], "vp-1")
         self.assertEqual(got["available"]["ios"][0]["identifier"], "it-voice")
         self.assertEqual(got["speed"], 1.0)
+        self.assertEqual(got["emotion"], {"on": True, "available": False})
         self.error(self.api("/app/v1/voices/ghost"), 404, "not_found")
 
     def test_speed_get_set_and_refused(self):
