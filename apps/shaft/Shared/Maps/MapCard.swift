@@ -33,10 +33,28 @@ private enum MapPictures {
     }
 
     private static var entries: [Entry] = []
+    private static var pending: [MapPictureKey: Task<MapPicture?, Never>] = [:]
 
     static func picture(_ key: MapPictureKey) async -> MapPicture? {
-        entries.removeAll { Date().timeIntervalSince($0.at) > 3600 }
-        if let entry = entries.first(where: { $0.key == key }) { return entry.picture }
+        while !Task.isCancelled {
+            entries.removeAll { Date().timeIntervalSince($0.at) > 3600 }
+            if let entry = entries.first(where: { $0.key == key }) { return entry.picture }
+            if let task = pending[key] { return await task.value }
+            if pending.count >= 4, let task = pending.values.first {
+                _ = await task.value
+                continue
+            }
+            let task = Task {
+                defer { pending[key] = nil }
+                return await loadPicture(key)
+            }
+            pending[key] = task
+            return await task.value
+        }
+        return nil
+    }
+
+    private static func loadPicture(_ key: MapPictureKey) async -> MapPicture? {
         let geometry = await MapGeometry.load(key.map)
         guard !Task.isCancelled else { return nil }
         var snapshot: MKMapSnapshotter.Snapshot?
@@ -145,14 +163,14 @@ struct MapCard: View {
                     Button {
                         saveRoad()
                     } label: {
-                        Label("My usual route", systemImage: current.usual != nil && road == current.road ? "checkmark.circle.fill" : "star")
+                        Label("My usual route", systemImage: current.isUsualRoad(road) ? "checkmark.circle.fill" : "star")
                             .foregroundStyle(Color.brand)
                             .padding(.horizontal, Design.Space.s12)
                             .frame(maxWidth: .infinity, minHeight: Design.Space.s20 + Design.Space.s24, alignment: .leading)
                             .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
-                    .disabled(saving || (current.usual != nil && road == current.road))
+                    .disabled(saving || current.isUsualRoad(road))
                 }
             } else {
                 ForEach(current.stops.indices, id: \.self) { index in
@@ -189,6 +207,7 @@ struct MapCard: View {
                     .disabled(apple == nil)
                 }
                 .padding(.horizontal, Design.Space.s12)
+                .padding(.vertical, Design.Space.s4)
             }
             if let error {
                 Text(error).font(.footnote).foregroundStyle(Color.warning).padding(Design.Space.s12)
@@ -342,24 +361,33 @@ struct MapCard: View {
     }
 
     private func draw(_ context: GraphicsContext, snapshot: MKMapSnapshotter.Snapshot, geometry: MapGeometry) {
+        func point(_ coordinate: CLLocationCoordinate2D) -> CGPoint {
+            let point = snapshot.point(for: coordinate)
+            #if os(macOS)
+            // AppKit's image has its origin at the bottom left, the canvas at the top left: the road came out upside down.
+            return CGPoint(x: point.x, y: snapshot.image.size.height - point.y)
+            #else
+            return point
+            #endif
+        }
         for index in geometry.roads.indices.sorted(by: { ($0 == road ? 1 : 0) < ($1 == road ? 1 : 0) }) {
             var path = Path()
-            path.addLines(geometry.roads[index].map { snapshot.point(for: $0) })
+            path.addLines(geometry.roads[index].map { point($0) })
             context.stroke(path, with: .color(index == road || geometry.roads.count == 1 ? .brand : .textTertiary),
                            style: StrokeStyle(lineWidth: Design.Space.s4, lineCap: .round, lineJoin: .round))
         }
         for endpoint in geometry.ends {
-            let point = snapshot.point(for: endpoint.coordinate)
-            let rect = CGRect(x: point.x - Design.Space.s4, y: point.y - Design.Space.s4,
+            let at = point(endpoint.coordinate)
+            let rect = CGRect(x: at.x - Design.Space.s4, y: at.y - Design.Space.s4,
                               width: Design.Space.s8, height: Design.Space.s8)
             context.fill(Path(ellipseIn: rect), with: .color(.brand))
         }
         for pin in geometry.pins {
-            let point = snapshot.point(for: pin.coordinate)
-            let rect = CGRect(x: point.x - Design.Space.s12, y: point.y - Design.Space.s12,
+            let at = point(pin.coordinate)
+            let rect = CGRect(x: at.x - Design.Space.s12, y: at.y - Design.Space.s12,
                               width: Design.Space.s24, height: Design.Space.s24)
             context.fill(Path(ellipseIn: rect), with: .color(stops.contains(pin.index) ? .brand : .textSecondary))
-            context.draw(Text("\(pin.index + 1)").font(Design.Text.pill).foregroundStyle(Color.onAccent), at: point)
+            context.draw(Text("\(pin.index + 1)").font(Design.Text.pill).foregroundStyle(Color.onAccent), at: at)
         }
     }
 }

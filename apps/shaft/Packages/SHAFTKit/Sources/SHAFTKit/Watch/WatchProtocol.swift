@@ -212,6 +212,9 @@ public struct WatchReplyPayload: Equatable, Sendable {
         if map != nil {
             var withoutMap = self
             withoutMap.map = nil
+            if withoutMap.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                withoutMap.text = "There is a map in SHAFT on your iPhone."
+            }
             return withoutMap.fittingMessage()
         }
 

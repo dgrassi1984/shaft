@@ -179,7 +179,11 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         guard let interface, voice == nil else { return }
         loading?.cancel()
         loading = nil
-        conversation = (model.instance, ChatRef(cid: model.cid) ?? .current)
+        let ref = ChatRef(cid: model.cid) ?? .current
+        if conversation?.instance != model.instance || conversation?.ref != ref {
+            if let shownContent { showList(shownContent) }
+        }
+        conversation = (model.instance, ref)
         let controller = CarVoiceController(model: model, interface: interface) { [weak self] done in
             guard let self, self.voice === done else { return }
             self.voice = nil

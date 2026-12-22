@@ -78,6 +78,7 @@ public struct ChatMap: Codable, Hashable, Sendable, Identifiable {
     public let mode: String
     public let created: Date
     public let computedAt: Date?
+    public let expires: Date?
     public let start: Place?
     public let end: Place?
     public let via: [MapCoordinate]
@@ -87,7 +88,7 @@ public struct ChatMap: Codable, Hashable, Sendable, Identifiable {
     public let stops: [Stop]
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, mode, created, computedAt, start, end, via, road, usual, roads, stops
+        case id, title, mode, created, computedAt, expires, start, end, via, road, usual, roads, stops
     }
 
     public init(from decoder: any Decoder) throws {
@@ -97,6 +98,7 @@ public struct ChatMap: Codable, Hashable, Sendable, Identifiable {
         mode = try c.decode(String.self, forKey: .mode)
         created = try c.decode(Date.self, forKey: .created)
         computedAt = try c.decodeIfPresent(Date.self, forKey: .computedAt)
+        expires = try c.decodeIfPresent(Date.self, forKey: .expires)
         start = try c.decodeIfPresent(Place.self, forKey: .start)
         end = try c.decodeIfPresent(Place.self, forKey: .end)
         via = try c.decodeIfPresent([MapCoordinate].self, forKey: .via) ?? []
@@ -109,6 +111,7 @@ public struct ChatMap: Codable, Hashable, Sendable, Identifiable {
     public var placesOnly: Bool { start == nil && end == nil }
 
     public var isExpired: Bool {
+        if let expires { return Date() >= expires }
         guard let computedAt else { return true }
         return Date().timeIntervalSince(computedAt) > 24 * 60 * 60
     }
@@ -128,6 +131,10 @@ public struct ChatMap: Codable, Hashable, Sendable, Identifiable {
         if let hours = stop.hours { details.append(hours) }
         else if !placesOnly, !roads.isEmpty { details.append("hours not checked") }
         return details.joined(separator: " · ")
+    }
+
+    public func isUsualRoad(_ index: Int) -> Bool {
+        usual != nil && road == index
     }
 
     public func selectedRoad(_ index: Int) -> Road? {

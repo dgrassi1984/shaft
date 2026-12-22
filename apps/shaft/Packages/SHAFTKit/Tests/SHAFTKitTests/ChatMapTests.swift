@@ -54,6 +54,72 @@ struct ChatMapTests {
         #expect(query.filter { $0.name == "waypoint" }.compactMap(\.value) == ["A & B"])
     }
 
+    @Test func explicitServerExpiryOverridesLocalTwentyFourHourExpiry() throws {
+        var object = try #require(JSONSerialization.jsonObject(with: Data(mapJSON.utf8)) as? [String: Any])
+        let formatter = ISO8601DateFormatter()
+        object["expires"] = formatter.string(from: Date().addingTimeInterval(-60))
+        let expired = try SHAFTJSON.decoder().decode(ChatMap.self, from: JSONSerialization.data(withJSONObject: object))
+        #expect(expired.isExpired)
+        #expect(expired.expires != nil)
+        object["computed_at"] = formatter.string(from: Date().addingTimeInterval(-48 * 3600))
+        object["expires"] = formatter.string(from: Date().addingTimeInterval(60))
+        let fresh = try SHAFTJSON.decoder().decode(ChatMap.self, from: JSONSerialization.data(withJSONObject: object))
+        #expect(!fresh.isExpired)
+        #expect(try SHAFTJSON.decoder().decode(ChatMap.self, from: SHAFTJSON.encoder().encode(fresh)) == fresh)
+    }
+
+    @Test func alternativeToUsualRoadDoesNotIncludeBothRoadsVias() throws {
+        var object = try #require(JSONSerialization.jsonObject(with: Data(mapJSON.utf8)) as? [String: Any])
+        object["usual"] = "My usual route"
+        object["road"] = 0
+        object["via"] = [[41.0, -124.0]]
+        var roads = try #require(object["roads"] as? [[String: Any]])
+        roads[0]["via"] = [[41.5, -124.5]]
+        object["roads"] = roads
+        let map = try SHAFTJSON.decoder().decode(ChatMap.self, from: JSONSerialization.data(withJSONObject: object))
+        for (road, expected) in [(0, "41.5,-124.5"), (1, "42.0,-125.0")] {
+            let link = try #require(MapLinks.apple(map, road: road, stops: []))
+            let items = try #require(URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems)
+            #expect(items.filter { $0.name == "waypoint" }.compactMap(\.value) == [expected])
+        }
+        object["usual"] = NSNull()
+        let ordinary = try SHAFTJSON.decoder().decode(ChatMap.self, from: JSONSerialization.data(withJSONObject: object))
+        let link = try #require(MapLinks.apple(ordinary, road: 0, stops: []))
+        let items = try #require(URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems)
+        #expect(items.filter { $0.name == "waypoint" }.compactMap(\.value) == ["41.0,-124.0"])
+    }
+
+    @Test func expiredMapOmitsViasOnlyWhenStopsNeedOrdering() throws {
+        var object = try #require(JSONSerialization.jsonObject(with: Data(mapJSON.utf8)) as? [String: Any])
+        object["computed_at"] = NSNull()
+        object["via"] = [[41.0, -124.0]]
+        let map = try SHAFTJSON.decoder().decode(ChatMap.self, from: JSONSerialization.data(withJSONObject: object))
+        for (stops, expected) in [(Set([0]), ["A & B"]), (Set<Int>(), ["41.0,-124.0"])] {
+            let link = try #require(MapLinks.apple(map, road: 0, stops: stops))
+            let items = try #require(URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems)
+            #expect(items.filter { $0.name == "waypoint" }.compactMap(\.value) == expected)
+        }
+    }
+
+    @Test func usualRouteCheckOnlyAppliesToSavedRoad() throws {
+        var object = try #require(JSONSerialization.jsonObject(with: Data(mapJSON.utf8)) as? [String: Any])
+        object["usual"] = "My usual route"
+        let map = try SHAFTJSON.decoder().decode(ChatMap.self, from: JSONSerialization.data(withJSONObject: object))
+        #expect(map.isUsualRoad(1))
+        #expect(!map.isUsualRoad(0))
+        object["usual"] = NSNull()
+        let ordinary = try SHAFTJSON.decoder().decode(ChatMap.self, from: JSONSerialization.data(withJSONObject: object))
+        #expect(!ordinary.isUsualRoad(1))
+    }
+
+    @Test func oversizedMapOnlyWatchReplyRetainsFallbackText() {
+        var reply = WatchReplyPayload(instance: "example", mid: nil, text: "", spoken: [], language: "en-US", voice: nil)
+        reply.map = WatchMapPayload(title: String(repeating: "x", count: 70_000), points: [], stops: [], url: "https://maps.apple.com/")
+        let fitted = reply.fittingMessage()
+        #expect(fitted.map == nil)
+        #expect(fitted.text == "There is a map in SHAFT on your iPhone.")
+    }
+
     @Test func carUsesOnlyTheNewestReplyWithAUsableMap() throws {
         let map = try SHAFTJSON.decoder().decode(ChatMap.self, from: Data(mapJSON.utf8))
         let json = """
