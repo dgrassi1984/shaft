@@ -305,7 +305,8 @@ content: str,reasoning_content: str}}]`. `usage` contains `prompt_tokens`,
 `interjections_heard` counts accepted interjections actually heard by the agent.
 If the run errors without answer content, the response is `502` with
 `{"error":{"message":"…","type":"server_error"}}`. With partial content, the
-non-streamed response is still `200`; it does not expose `reply_error`.
+non-streamed response is still `200`. Outside the web channel, it appends `\n\n[error: …]` to the partial content.
+Non-streamed responses do not expose `reply_error`.
 
 A stream uses `Content-Type: text/event-stream`. Each `data:` JSON object has
 `id`, `object:"chat.completion.chunk"`, `created`, `model`, and
@@ -313,8 +314,9 @@ A stream uses `Content-Type: text/event-stream`. Each `data:` JSON object has
 `role:"assistant"`; subsequent deltas carry `content` or `reasoning_content`.
 The final chunk has an empty delta, `finish_reason:"stop"`, and
 `interjections_heard`. On failure it also has
-`reply_error:{message: str,tools_ran: bool}`. If no answer content exists, a
-preceding content delta contains `[error: …]`. The stream ends with
+`reply_error:{message: str,tools_ran: bool}`. If the agent ended without a `turn_end` or its own error, the error also
+has `kind:"interrupted"`. If no answer content exists, a preceding content delta contains `[error: …]`. For a partial
+answer in a typed stream outside the web channel, a content delta appends `\n\n[error: …]`. The stream ends with
 `data: [DONE]`. After streaming starts, errors stay in the HTTP 200 stream.
 
 Only the reply's last step is its `content`: text written before a tool call is narration and arrives as
@@ -623,11 +625,11 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   try and its question fold into one line ("The first try failed and was sent again") and the instance no longer sees
   them (a repeated tap carries the same message id, so it is not sent twice; a quote waiting in the composer is asked
   about, never sent along). It asks before replacing a different draft. That one-tap Retry is for a refused connection
-  before sending, or a known model HTTP 5xx failure with API evidence that no tools ran. Any other failure, older
-  records included, links to Activity and Services and still offers **Retry**, which first asks "Actions may already
-  have run. Send it again anyway?" and then sends a new message: the failed try stays in view and in the conversation,
-  since what it ran may matter. Interjected and attachment-only requests have no one message to send again, so they
-  get only the links.
+  before sending, or a known model HTTP 5xx failure or interrupted reply with API evidence that no tools ran. Any
+  other failure, older records included, links to Activity and Services and still offers **Retry**, which first asks
+  "Actions may already have run. Send it again anyway?" and then sends a new message: the failed try stays in view
+  and in the conversation, since what it ran may matter. Interjected and attachment-only requests have no one message
+  to send again, so they get only the links.
 - **Documents**: a Markdown file an instance writes under its `notes/docs/` shows beside the chat, live, as it writes
   it; a reply's documents are cards under it. The drawer shows a vertical list with each entry's size (1.5 KB, exact
   bytes on hover), modified time (14:32 today, 4 Mar 14:32 this year, a date before), changed marks and comment
@@ -930,8 +932,8 @@ paste it into the app's "not paired" page. Expired links show the same paste box
 pages are centred without a sidebar and link back to the app. If pairing is revoked while you use the app, the
 next refresh or action opens the pairing page. Your chat draft stays in this browser.
 - **Notifications:** in the app, ⋯ then **Notify me on this device** (iOS 16.4+). A reply that ends while SHAFT is closed
-  or locked then arrives as "example replied", with the badge, through Web Push; so does a message an instance sends
-  you when it is routed to the web ("example asks …", see
+  or locked then arrives as "example replied", "example's reply failed" or "example's reply was interrupted", with the
+  badge, through Web Push; so does a message an instance sends you when it is routed to the web ("example asks …", see
   [Where an instance reaches you](integrations.md#where-an-instance-reaches-you-shaft-channel-)). The push carries
   nothing: the app fetches the text over the tailnet, each push its own (queued per device in
   `.supervisor/web/push-queue.json`). Pushes are signed with a key made by `/usr/bin/openssl`, kept in

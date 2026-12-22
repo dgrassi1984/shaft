@@ -34,6 +34,7 @@ class FakeProc:
         self.stdin = KeepingStringIO()
         self.stdout = io.StringIO("".join(json.dumps(e) + "\n" for e in EVENTS))
         self.pid = 0
+        self.stderr = io.StringIO("")
 
     def poll(self):
         return 0
@@ -45,6 +46,90 @@ def fake_run_agent(name, kind, args, interactive, driver=None, **kw):
     driver(proc)
     fake_run_agent.request = json.loads(proc.stdin.kept)
     return 0
+
+
+def failed_turn(events, *, stream=True, channel="api", warm=False):
+    """Drive the real handler without a listening socket, with an agent that exits -15."""
+    handler = api.Handler.__new__(api.Handler)
+    handler.wfile = io.BytesIO()
+    handler.headers = {}
+    handler.conversations = mock.MagicMock()
+    handler.conversations._key.return_value = "test"
+    handler.conversations.talks = {"test": {}}
+    handler.conversations.talk_id.return_value = "api-test"
+    handler.live = mock.Mock()
+    handler.reply_queue = api.ReplyQueue()
+    handler.send_response, handler.send_header, handler.end_headers = mock.Mock(), mock.Mock(), mock.Mock()
+
+    def run(*args, driver, **kwargs):
+        proc = FakeProc()
+        proc.stdout = io.StringIO("".join(json.dumps(e) + "\n" for e in events))
+        proc.stderr = io.StringIO("terminated")
+        driver(proc)
+        return -15
+
+    def reply(request, on_event, on_start, **kwargs):
+        on_start(mock.Mock())
+        for ev in events:
+            on_event(ev)
+        return -15
+
+    voice = mock.Mock() if warm else None
+    if warm:
+        voice.get.return_value.reply.side_effect = reply
+        voice.get.return_value.stderr_tail.return_value = "terminated"
+    with mock.patch.object(api, "run_agent", side_effect=run) as cold, \
+            mock.patch.object(api, "Reply"), mock.patch.object(api, "busy_with", return_value=None), \
+            mock.patch.object(api, "paused", return_value=False), mock.patch.object(api.Handler, "voice", voice), \
+            mock.patch.object(api, "VOICE_SESSION_IDLE_S", 300), \
+            mock.patch.object(api.Handler, "_timed", return_value=None):
+        handler._chat("wisp", [{"role": "user", "content": "hi"}], stream, "test", channel=channel, voice=warm)
+        if warm:
+            cold.assert_not_called()
+            voice.get.return_value.reply.assert_called_once()
+    raw = handler.wfile.getvalue()
+    if stream:
+        return [json.loads(line[6:]) for line in raw.splitlines() if line.startswith(b"data: {")]
+    return handler.send_response.call_args.args[0], json.loads(raw)
+
+
+class InterruptedReplyTest(unittest.TestCase):
+    def test_death_after_narration_is_not_an_answer(self):
+        """Bug guarded (2026-12-22): narration before a tool hid a killed agent's missing answer."""
+        events = ApiTest.NARRATED[:7]
+        expected = "wisp stopped without answering (exit -15): terminated"
+        chunks = failed_turn(events)
+        self.assertEqual(chunks[-1]["reply_error"], {"message": expected, "tools_ran": True, "kind": "interrupted"})
+        status, body = failed_turn(events, stream=False)
+        self.assertEqual(status, 502)
+        self.assertEqual(body["error"]["message"], expected)
+
+    def test_death_during_answer_preserves_partial_and_error(self):
+        """Bug guarded (2026-12-22): a killed agent's unfinished answer looked complete to every client."""
+        events = [{"type": "content", "text": "Half an answer"}]
+        for channel in ("api", "web"):
+            with self.subTest(channel=channel):
+                chunks = failed_turn(events, channel=channel)
+                error = chunks[-1]["reply_error"]
+                self.assertEqual(error["kind"], "interrupted")
+                self.assertIs(error["tools_ran"], False)
+                self.assertIn("(exit -15): terminated", error["message"])
+                expected = "Half an answer" + (f"\n\n[error: {error['message']}]" if channel != "web" else "")
+                self.assertEqual("".join(c["choices"][0]["delta"].get("content", "") for c in chunks), expected)
+                status, body = failed_turn(events, channel=channel, stream=False)
+                self.assertEqual(status, 200)
+                self.assertEqual(body["choices"][0]["message"]["content"], expected)
+
+    def test_partial_with_agent_error_keeps_first_cause(self):
+        """Bug guarded (2026-12-22): partial content hid an agent's own error from non-web clients."""
+        events = [{"type": "content", "text": "Half"}, {"type": "error", "message": "first"},
+                  {"type": "error", "message": "later", "interrupted": True}]
+        chunks = failed_turn(events)
+        self.assertEqual(chunks[-1]["reply_error"], {"message": "first", "tools_ran": False})
+        self.assertEqual("".join(c["choices"][0]["delta"].get("content", "") for c in chunks), "Half\n\n[error: first]")
+        status, body = failed_turn(events, stream=False)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["choices"][0]["message"]["content"], "Half\n\n[error: first]")
 
 
 class ReplyAdmissionTest(unittest.TestCase):

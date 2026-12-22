@@ -140,4 +140,23 @@ class CodecsTest {
         assertNull(Releases.newer(feed.replace("SHAFT-Desk-1.1.0.apk", "../x.apk"), 1))
         assertNull(Releases.newer("not json", 1))
     }
+
+    @Test
+    fun replyOutcomeMarksPartialAnswersAsIncomplete() {
+        // bug 2026-12-22: an interrupted reply after part of an answer arrived hid the failure behind the partial text
+        assertEquals(Talk.Reply("Hi", "Hello.", true, null), replyOutcome("Hi", "ex", "Hello.", ended = true, failure = null))
+        assertEquals(
+            Talk.Reply("Hi", "Hel", true, "The answer is incomplete: the reply was interrupted or failed."),
+            replyOutcome("Hi", "ex", "Hel", ended = true, failure = "interrupted"),
+        )
+        assertEquals(
+            Talk.Reply("Hi", "Hel", true, "You stopped this answer."),
+            replyOutcome("Hi", "ex", "Hel", ended = true, failure = "stopped by you"),
+        )
+        assertEquals(Talk.Failed("ex: model down"), replyOutcome("Hi", "ex", "", ended = true, failure = "model down"))
+        assertEquals(
+            Talk.Failed("The connection dropped while ex answered: the answer is in the chat."),
+            replyOutcome("Hi", "ex", "", ended = false, failure = null),
+        )
+    }
 }
