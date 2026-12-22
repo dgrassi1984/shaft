@@ -124,6 +124,10 @@ public enum VoiceInput: Sendable, Equatable {
     case announceVoiceSubstitution(String)
     /// A transcriber result (ignored while muted).
     case transcript(TranscriptEvent)
+    case captureFailed(Int)
+    case captureReset
+    case captureUnavailable
+    case notice(String)
     /// The microphone last picked up a voice at this time (`VoiceActivityMeter`), before the transcriber has any word
     /// of it. Sent before a tick whenever it changed; a source that cannot tell sends none.
     case voiced(until: TimeInterval)

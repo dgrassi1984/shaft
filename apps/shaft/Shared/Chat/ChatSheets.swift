@@ -98,49 +98,6 @@ struct SelectTextSheet: View {
     }
 }
 
-@MainActor
-struct RatingActions {
-    let rate: @MainActor (String, String?) async -> String?
-    let clear: @MainActor (String) async -> Void
-    let send: @MainActor (String, String?) async -> String?
-
-    /// Up saves at once, down asks for a reason, and tapping a lit thumb clears it.
-    func tap(_ thumb: String, current: Rating?) -> RatingTarget? {
-        if let current, current.thumb == thumb {
-            Task { await clear(current.id) }
-        } else if thumb == "up" {
-            Task { _ = await rate(thumb, nil) }
-        } else {
-            return RatingTarget(thumb: thumb, ratingID: nil, reason: "", actions: self)
-        }
-        return nil
-    }
-
-    func sending(_ current: Rating) -> RatingTarget {
-        RatingTarget(thumb: current.thumb, ratingID: current.id, reason: current.reason, actions: self)
-    }
-}
-
-struct RatingTarget: Identifiable {
-    let id = UUID()
-    let thumb: String
-    let ratingID: String?
-    let reason: String
-    let actions: RatingActions
-
-    @MainActor
-    func finishRating(reason: String, send: Bool) async {
-        let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
-        var id = ratingID
-        if id == nil {
-            id = await actions.rate(thumb, trimmed.isEmpty ? nil : trimmed)
-        }
-        if send, let id {
-            _ = await actions.send(id, ratingID != nil && trimmed != self.reason ? trimmed : nil)
-        }
-    }
-}
-
 /// The reason for a thumb (§9): "What was wrong? (optional)" for thumbs down, "What was good? (optional)" for Send… on
 /// thumbs up; Send to <n>, Just keep it, Cancel.
 struct RatingSheet: View {
@@ -149,6 +106,7 @@ struct RatingSheet: View {
     var cycle = false
     @Environment(\.dismiss) private var dismiss
     @State private var reason = ""
+    @State private var submission: RatingSubmission?
     @State private var busy = false
     @State private var dictation = FieldDictation()
     @FocusState private var focused: Bool
@@ -174,11 +132,14 @@ struct RatingSheet: View {
                         .font(.footnote)
                         .foregroundStyle(Color.textSecondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    if let error = submission?.error {
+                        Text(error).font(.footnote).foregroundStyle(Color.warning)
+                    }
                     Button { finish(send: true) } label: {
                         Text("Send to \(instance)").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(ProminentAction())
-                    if target.ratingID == nil {
+                    if target.ratingID == nil, submission?.ratingID == nil {
                         Button("Just keep it") { finish(send: false) }
                             .frame(minHeight: 44)
                     }
@@ -210,12 +171,15 @@ struct RatingSheet: View {
     }
 
     private func finish(send: Bool) {
-        dictation.stopNow()                                      // what is kept is what the field shows
+        guard !busy else { return }
         busy = true
         Task {
-            await target.finishRating(reason: reason, send: send)
-            busy = false
-            dismiss()
+            defer { busy = false }
+            guard await dictation.finishForSend(timeout: .seconds(4)) else { return }
+            var result = submission ?? RatingSubmission(target)
+            await result.finish(reason: reason, send: send)
+            submission = result
+            if result.error == nil { dismiss() }
         }
     }
 }

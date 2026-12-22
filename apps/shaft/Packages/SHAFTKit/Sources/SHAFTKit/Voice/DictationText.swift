@@ -124,6 +124,20 @@ public struct DictationSpan: Sendable, Equatable {
         lastText = newText
     }
 
+    /// A field with no recognized words has no dictated span to protect from edits.
+    public mutating func trackFieldEdit(to current: String) {
+        if inserted.isEmpty, isIntact {
+            range = current.count..<current.count
+            lastText = current
+        } else {
+            trackEdit(to: current)
+        }
+    }
+
+    public func needsRetry(refined: String?) -> Bool {
+        inserted.isEmpty && (refined ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     /// Replace the dictated span in `current` with `rawRefined`, or return nil if the span was edited or the refinement
     /// is empty.
     public mutating func apply(refined rawRefined: String, to current: String) -> String? {
@@ -131,15 +145,15 @@ public struct DictationSpan: Sendable, Equatable {
         let refined = rawRefined.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !refined.isEmpty, let currentRange = range else { return nil }
         if inserted.isEmpty {
-            guard current == base else {
+            guard current == lastText else {
                 range = nil
                 return nil
             }
             let updated: String
-            if let last = base.last, !last.isWhitespace {
-                updated = base + " " + refined
+            if let last = current.last, !last.isWhitespace {
+                updated = current + " " + refined
             } else {
-                updated = base + refined
+                updated = current + refined
             }
             lastText = updated
             range = nil

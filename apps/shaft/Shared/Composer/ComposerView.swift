@@ -134,7 +134,7 @@ struct ComposerView: View {
     private var refiningInChat: Bool { chatDictationPhase == .refining }
     private var refiningToSend: Bool { pendingSend.isWaiting || (sending && refiningInChat) }
     private var canSendPendingDictation: Bool {
-        VoicePreferences.refineDictation() && (chatDictationPhase == .listening || chatDictationPhase == .refining)
+        FieldDictation.hasPendingAudio(in: chat)
     }
     private var replying: Bool { chat.feed?.reply != nil }
     private var nextCycle: String { store.row(screen.instance)?.nextCycle ?? "" }
@@ -348,7 +348,7 @@ struct ComposerView: View {
             }
             if modelSupported { Button { pickingModel = true } label: { Label("Model…", systemImage: "cpu") } }
             Divider()
-            sendModes.disabled(chat.draft.isEmpty || sending)
+            sendModes.disabled((chat.draft.isEmpty && !canSendPendingDictation) || sending)
         } label: {
             Image(systemName: "plus")
                 .font(.body.weight(.medium))
@@ -547,7 +547,7 @@ struct ComposerView: View {
         guard !sending, !chat.sharingFolders else { return }
         let refineEnabled = VoicePreferences.refineDictation()
         let phase = chatDictationPhase
-        let hasPendingAudio = refineEnabled && (phase == .listening || phase == .refining)
+        let hasPendingAudio = FieldDictation.hasPendingAudio(in: chat)
         guard !chat.draft.isEmpty || hasPendingAudio else { return }
         let action = pendingSend.requestSend(mode, dictationPhase: phase, refinementEnabled: refineEnabled)
         guard action != .ignore else { return }
@@ -568,11 +568,13 @@ struct ComposerView: View {
             case .sendImmediately:
                 // What is sent is what the fields show: dictation, into the main one or a card's, stops first, its last
                 // words kept.
-                await FieldDictation.stop(in: chat)
+                guard await FieldDictation.finishForSend(in: chat, timeout: Self.sendRefinementTimeout),
+                      !chat.draft.isEmpty else { return }
                 await chat.send(mode: mode, looking: looking)
             case .stopWithRefinementAndWait, .waitForRefinement:
                 let completed = await FieldDictation.finishForSend(in: chat, timeout: Self.sendRefinementTimeout)
-                let next = completed ? pendingSend.refinementFinished() : pendingSend.timedOut()
+                guard completed else { return }
+                let next = pendingSend.refinementFinished()
                 if case .sendNow(let sendMode) = next, !chat.draft.isEmpty {
                     await chat.send(mode: sendMode, looking: looking)
                 }

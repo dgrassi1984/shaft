@@ -9,10 +9,11 @@ struct DraftCard: View {
     let choices: Choices
     @Environment(ChatScreenModel.self) private var screen
     @State private var dictation = FieldDictation()
+    @State private var finishing = false
     @FocusState private var focused: Bool
 
     private var pending: QuestionAnswers.Pending? { screen.chat.questionAnswers.pending[file] }
-    private var sending: Bool { pending?.sending == true }
+    private var sending: Bool { finishing || pending?.sending == true }
 
     private var text: Binding<String> {
         Binding(get: { screen.chat.questionAnswers.edits[file] ?? draft.text },
@@ -20,7 +21,7 @@ struct DraftCard: View {
     }
 
     private var canSend: Bool {
-        !sending && QuestionAnswers.validDraft(text: text.wrappedValue, max: draft.max)
+        !sending && (dictation.hasPendingAudio || QuestionAnswers.validDraft(text: text.wrappedValue, max: draft.max))
     }
 
     var body: some View {
@@ -109,10 +110,12 @@ struct DraftCard: View {
 
     private func submit(send: Bool) {
         guard !sending, pending?.answer == nil else { return }
-        dictation.stopNow()
-        let current = text.wrappedValue
-        guard !send || QuestionAnswers.validDraft(text: current, max: draft.max) else { return }
+        finishing = true
         Task {
+            defer { finishing = false }
+            guard await dictation.finishForSend(timeout: .seconds(4)) else { return }
+            let current = text.wrappedValue
+            guard !send || QuestionAnswers.validDraft(text: current, max: draft.max) else { return }
             await screen.chat.answerQuestion(file: file, picked: [send ? 0 : 1], other: nil,
                                              text: send ? current : nil, isDraft: true)
         }

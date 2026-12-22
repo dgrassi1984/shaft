@@ -10,6 +10,7 @@ struct QuestionCard: View {
     @State private var usesOther = false
     @State private var other = ""
     @State private var dictation = FieldDictation()
+    @State private var finishing = false
 
     private var pending: QuestionAnswers.Pending? {
         message.file.flatMap { screen.chat.questionAnswers.pending[$0] }
@@ -78,17 +79,24 @@ struct QuestionCard: View {
                 }
                 Button("Send") {
                     guard let file = message.file else { return }
-                    dictation.stopNow()                          // what is sent is what the field shows
-                    let selection = picked.sorted()
-                    let text = otherText.isEmpty ? nil : otherText
-                    Task { await screen.chat.answerQuestion(file: file, picked: selection, other: text) }
+                    guard !finishing else { return }
+                    finishing = true
+                    Task {
+                        defer { finishing = false }
+                        guard await dictation.finishForSend(timeout: .seconds(4)),
+                              QuestionAnswers.valid(picked: picked.sorted(), other: otherText, choices: choices)
+                        else { return }
+                        await screen.chat.answerQuestion(file: file, picked: picked.sorted(),
+                                                         other: otherText.isEmpty ? nil : otherText)
+                    }
                 }
                 .buttonStyle(CompactAccentButton())
-                .disabled(!QuestionAnswers.valid(picked: picked.sorted(), other: otherText, choices: choices))
+                .disabled(finishing || (!dictation.hasPendingAudio && !QuestionAnswers.valid(picked: picked.sorted(), other: otherText, choices: choices)))
             } else {
                 Text("No longer waiting for an answer.").font(.callout).foregroundStyle(Color.textSecondary)
             }
         }
+        .disabled(finishing)
     }
 
     private func option(_ label: String, detail: String?, selected: Bool, action: @escaping () -> Void) -> some View {

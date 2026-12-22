@@ -416,7 +416,8 @@ final class ChatScreenModel {
         RatingActions(
             rate: { [chat] thumb, reason in await chat.rate(k: k, file: file, thumb: thumb, reason: reason) },
             clear: { [chat] id in await chat.clearRating(id) },
-            send: { [chat] id, reason in await chat.sendRating(id, reason: reason) }
+            send: { [chat] id, reason in await chat.sendRating(id, reason: reason) },
+            error: { [chat] in chat.actionError?.message }
         )
     }
 

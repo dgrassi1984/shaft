@@ -418,6 +418,20 @@ struct VoiceTurnTests {
         #expect(turn.handle(.submit(at: 8.5)) == [.send(text: "Thanks."), .showTranscript(""), .state(.thinking)])
     }
 
+    @Test(arguments: [false, true])
+    func oneWordAtSpeechEndIsKeptOnlyIfItExtendsPastSpeech(overlaps: Bool) {
+        var turn = thinkingTurn()
+        _ = turn.run(draft("It is sunny.", 3.0), started(1, 3.1), answer("It is sunny.", 3.2), end(nil, 3.3))
+        _ = turn.handle(.transcript(TranscriptEvent(text: "Yes.", isFinal: true, at: 4.1,
+                                                     audio: 3.8...(overlaps ? 4.2 : 3.9))))
+        _ = turn.handle(finished(1, 4.0))
+        #expect(turn.handle(tick(6)).contains(.send(text: "Yes.")) == overlaps)
+        if !overlaps {
+            _ = turn.handle(fin("Yes.", 6.1, 3.8...3.9))
+            #expect(!turn.handle(tick(8)).contains(.send(text: "Yes.")))
+        }
+    }
+
     @Test func sendWithNothingSaidDoesNothing() {
         var turn = makeTurn(tuning: VoiceTuning(endpointS: 0.8, autoSend: false))
         _ = turn.handle(.start(at: 0))

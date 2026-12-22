@@ -64,7 +64,7 @@ struct DictateButton: View {
         // Not on the Mac, where a window covered by another app's counts as the background (MacPresence): dictation
         // stopped when you looked at something else (2026-12-11).
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background { dictation.stopNow() }
+            if phase == .background { dictation.enteredBackground() }
         }
         #endif
         .onAppear {
@@ -85,16 +85,16 @@ struct DictateButton: View {
                     Task { await dictation.download(model, into: $text, client: store?.client, instance: instance) }
                 }
             case nil:
-                EmptyView()
+                if dictation.canRetry { Button("Retry") { dictation.retry() } }
             }
-            Button("Cancel", role: .cancel) {}
+            Button("Cancel", role: .cancel) { dictation.dismissProblem() }
         } message: { problem in
             Text(problem.message)
         }
     }
 
     private var problemShown: Binding<Bool> {
-        Binding(get: { dictation.problem != nil }, set: { if !$0 { dictation.problem = nil } })
+        Binding(get: { dictation.problem != nil }, set: { if !$0, !dictation.canRetry { dictation.dismissProblem() } })
     }
 
     @ViewBuilder

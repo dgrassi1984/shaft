@@ -179,6 +179,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     #if DEBUG
     func devCancelCoworkTalk() -> String { coworkHotKeys.devCancelTalk() }
     #endif
+    private var finishingVoiceForQuit = false
     private var keyMonitor: Any?
     private var tabMouseMonitor: Any?
     private var paneMonitor: Any?
@@ -275,6 +276,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// index, which no decoder opens); it is sent at the next launch. The window and the menu bar say a recording is
     /// running; a Sparkle update relaunch also comes here.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if finishingVoiceForQuit { return .terminateCancel }
+        if VoiceScreenModel.hasWorkForQuit {
+            finishingVoiceForQuit = true
+            Task {
+                await VoiceScreenModel.closeForQuit()
+                finishingVoiceForQuit = false
+                NSApp.terminate(nil)
+            }
+            return .terminateCancel
+        }
         // Text not saved, suggestions not sent: their tabs are asked first, and the quit goes on once they let go.
         if state.tabs.holds, state.store != nil {
             state.tabs.leaveAll { NSApp.terminate(nil) }

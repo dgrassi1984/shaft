@@ -31,6 +31,7 @@ final class VoiceScreenModel {
     }
 
     let client: APIClient
+    var draftOwner: InstancesStore?
     let instance: String
     /// The thread voice mode was started from: its turns go there (nil: the current chat).
     let cid: String?
@@ -41,6 +42,7 @@ final class VoiceScreenModel {
     /// Bumped by every start, switch and close: a start that finds it moved on ends the session it made, so a session
     /// being started is never ended halfway (its microphone would open after the end).
     private var generation = 0
+    private var stopping: Task<Void, Never>?
     private var began = false
     /// Closed for good (End anywhere, the screen or the car gone): whatever shows it lets go.
     private(set) var closed = false
@@ -60,6 +62,7 @@ final class VoiceScreenModel {
     /// The model that began and is not closed yet (weak: whoever shows it holds it).
 
     private static weak var current: VoiceScreenModel?
+    private static var pendingSessions: [ObjectIdentifier: VoiceSession] = [:]
 
     init(client: APIClient, instance: String, cid: String? = nil, inCar: Bool = false) {
         self.client = client
@@ -211,9 +214,9 @@ final class VoiceScreenModel {
     func close() async {
         guard !closed else { return }
         closed = true
-        if Self.current === self { Self.current = nil }
         generation += 1
         await stopSession()
+        if Self.current === self { Self.current = nil }
         ReadAloudRequests.shared.endVoice(self)
     }
 
@@ -248,6 +251,7 @@ final class VoiceScreenModel {
             await made.end()                         // made, never started: whatever it holds lets go
             return
         }
+        made.draftOwner = draftOwner
         made.shownInCar = inCar || shownInCar
         do {
             try await made.start()
@@ -272,11 +276,45 @@ final class VoiceScreenModel {
     }
 
     private func stopSession() async {
+        if let stopping { await stopping.value; return }
         guard let ending = session else { return }
         session = nil
+        let key = ObjectIdentifier(ending)
+        Self.pendingSessions[key] = ending
         if VoiceDebug.current === ending { VoiceDebug.current = nil }
-        await ending.end()
-        IOSAudioUse.shared.release(.voice)
+        let task = Task {
+            await ending.end()
+            IOSAudioUse.shared.release(.voice)
+        }
+        stopping = task
+        await task.value
+        stopping = nil
+        Task {
+            await ending.waitForPendingSends()
+            Self.pendingSessions[key] = nil
+        }
+    }
+
+    static var hasWorkForQuit: Bool { current != nil || !pendingSessions.isEmpty }
+
+    static func closeForQuit() async {
+        let active = current?.session
+        await VoiceSession.waitForQuit(timeout: .seconds(10), closing: {
+            if let model = current {
+                if model.closed { await model.stopping?.value } else { await model.close() }
+            }
+            for (key, session) in pendingSessions {
+                await session.waitForPendingSends()
+                pendingSessions[key] = nil
+            }
+        }, onTimeout: {
+            active?.preservePendingSendsForQuit()
+            for session in pendingSessions.values where session !== active {
+                session.preservePendingSendsForQuit()
+            }
+            current = nil
+            pendingSessions.removeAll()
+        })
     }
 
     /// What a start failure says, with its fix where one is known: `VoiceSetup`'s own problems as they are, a missing
@@ -322,6 +360,7 @@ struct VoiceScreen: View {
     /// Closes the screen (End, Cancel on the voice choice): the presenter's own flag.
     var close: () -> Void
     @State private var model: VoiceScreenModel
+    @Environment(InstancesStore.self) private var draftOwner
     @Environment(\.scenePhase) private var scenePhase
 
     init(client: APIClient, instance: String, cid: String? = nil, style: Style, close: @escaping () -> Void) {
@@ -338,7 +377,7 @@ struct VoiceScreen: View {
             case .panel: VoicePanel(model: model, end: end)
             }
         }
-        .onAppear { model.begin() }
+        .onAppear { model.draftOwner = draftOwner; model.begin() }
         // Ended elsewhere (End in CarPlay): the screen goes too.
         .onChange(of: model.closed) { _, closed in if closed { close() } }
         // The screen gone (closed, the chat changed, an earlier chat opened over it): the session ends, unless CarPlay

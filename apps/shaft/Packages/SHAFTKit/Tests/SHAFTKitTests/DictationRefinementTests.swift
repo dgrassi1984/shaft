@@ -276,6 +276,22 @@ struct DictationRefinementTests {
         #expect(editedEmptyHeard.span.apply(refined: "there.", to: "Hiya") == nil)
     }
 
+    @Test func onlyAudioUsesTheFullRefinementBudget() {
+        #expect(DictationRefinementBudget.sendTimeout(floor: .seconds(4), audioSeconds: 1,
+                                                      hasWords: false) == nil)
+        #expect(DictationRefinementBudget.sendTimeout(floor: .seconds(4), audioSeconds: 1,
+                                                      hasWords: true) == DictationRefinementBudget.timeout(floor: .seconds(4), audioSeconds: 1))
+    }
+
+    @Test func emptyRefinementNeedsRetryOnlyWithoutRecognizedWords() {
+        let empty = makeSpan(base: "typed", heard: "").span
+        let heard = makeSpan(base: "", heard: "words").span
+        #expect(empty.needsRetry(refined: nil))
+        #expect(empty.needsRetry(refined: "  "))
+        #expect(!empty.needsRetry(refined: "words"))
+        #expect(!heard.needsRetry(refined: nil))
+    }
+
     // MARK: - APIClient.transcribe (multipart body shape, timeout, refusals)
 
     @Test func transcribeSendsMultipartWavWithLanguageAndOptionalInstance() async throws {

@@ -11,6 +11,11 @@ public enum DictationRefinementBudget {
         return max(floor, min(cap, floor + extra))
     }
 
+    /// With no local words, wait for the transcription's own full budget.
+    public static func sendTimeout(floor: Duration, audioSeconds: TimeInterval, hasWords: Bool) -> Duration? {
+        hasWords ? timeout(floor: floor, audioSeconds: audioSeconds) : nil
+    }
+
     /// Duration of PCM audio in the 44-byte-header WAV written by `DictationClip.wavData`.
     public static func audioSeconds(in wav: Data) -> TimeInterval {
         let bytesPerSecond = DictationClip.sampleRate * DictationClip.channels * (DictationClip.bitsPerSample / 8)

@@ -238,6 +238,24 @@ final class VoiceAudioGraphChangeTests: XCTestCase {
         XCTAssertTrue(flows, "the working sound did not come back after the interruption")
     }
 
+    func testMicrophoneLossIsReportedWhenInterruptionCannotResume() throws {
+        let graph = VoiceAudioGraph(silent: true)
+        let events = Events()
+        graph.onMicrophoneLost = { events.add("lost") }
+        try graph.start()
+        defer { graph.stop() }
+        graph.interruptionBegan()
+        graph.interruptionEnded(shouldResume: true)
+        XCTAssertEqual(events.values, [])
+        graph.interruptionBegan()
+        graph.interruptionEnded(shouldResume: false)
+        XCTAssertEqual(events.values, ["lost"])
+        try graph.start()
+        graph.failingStarts = 3
+        graph.configurationChanged()
+        XCTAssertEqual(events.values, ["lost", "lost"])
+    }
+
     func testAnInterruptionEndedWithoutResumeStaysPausedUntilTheNextStart() throws {
         let graph = VoiceAudioGraph(silent: true)
         try graph.start()

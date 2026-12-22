@@ -269,7 +269,8 @@ struct CycleRatingControls: View {
         RatingActions(
             rate: { thumb, reason in await cycles.rate(ts: ts, thumb: thumb, reason: reason) },
             clear: { id in await cycles.clearRating(id, ts: ts) },
-            send: { id, reason in await cycles.sendRating(id, ts: ts, reason: reason) }
+            send: { id, reason in await cycles.sendRating(id, ts: ts, reason: reason) },
+            error: { cycles.ratingError?.message }
         )
     }
 }
@@ -432,6 +433,7 @@ struct CycleFeedbackField: View {
     @Environment(CyclesStore.self) private var cycles
     @Environment(ChatScreenModel.self) private var screen
     @State private var dictation = FieldDictation()
+    @State private var finishing = false
     @FocusState private var focused: Bool
 
     private var text: Binding<String> {
@@ -441,7 +443,7 @@ struct CycleFeedbackField: View {
     private var prompt: LocalizedStringKey { "Write feedback to \(cycles.instance)…" }
 
     private var canSend: Bool {
-        !cycles.feedbackInFlight(page) && !text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !finishing && !cycles.feedbackInFlight(page) && (dictation.hasPendingAudio || !text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     var body: some View {
@@ -457,7 +459,7 @@ struct CycleFeedbackField: View {
                     .background(Color.canvas, in: RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous)
                         .strokeBorder(Color.hairline))
-                    .disabled(cycles.feedbackInFlight(page))
+                    .disabled(finishing || cycles.feedbackInFlight(page))
                 Button(action: send) {
                     Image(systemName: "arrow.up")
                         #if os(iOS)
@@ -519,9 +521,15 @@ struct CycleFeedbackField: View {
     }
 
     private func send() {
-        dictation.stopNow()                                      // what is sent is what the field shows
+        guard canSend else { return }
+        finishing = true
         let cid = screen.chat.chatID
-        Task { await cycles.sendFeedback(page: page, quote: quote, cid: cid) }
+        Task {
+            defer { finishing = false }
+            guard await dictation.finishForSend(timeout: .seconds(4)),
+                  !text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            await cycles.sendFeedback(page: page, quote: quote, cid: cid)
+        }
     }
 }
 
