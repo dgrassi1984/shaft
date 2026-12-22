@@ -49,8 +49,17 @@ class Node {
   contains(n) { return this.parts.includes(n) || this.nodes.some(child => child === n || child.contains(n)); }
   matches(s) { return s === 'img' ? this.tag === 'img' : s === '[data-scroll]' ? !!this.scrollBox
     : s.startsWith('button, a[href], summary') ? this.kind === 'control' : false; }
-  closest(s) { return s === '[data-scroll]' ? this.box || null : s === '[data-follow]' ? this.feed || null
-    : s === '.chat' ? this.chat || null : null; }
+  closest(s) {
+    if (s === '[data-scroll]') return this.box || null;
+    if (s === '[data-follow]') return this.feed || null;
+    if (s === '.chat') return this.chat || null;
+    for (let n = this; n; n = n.parentNode) {
+      if (s === 'form[data-answer]' && n.kind === 'answer') return n;
+      if (s === 'form[data-post]' && n.dataset?.post) return n;
+      if (s === '[data-mail-resolve]' && (n.dataset?.mailResolve || n.getAttribute('data-mail-resolve'))) return n;
+    }
+    return null;
+  }
   focus() { document.activeElement = this; }
   getClientRects() { return [1]; }
   getBoundingClientRect() { return {top: this.top || 0, bottom: 300}; }
@@ -61,6 +70,21 @@ class Node {
     if (s === '[data-card-id]') return this.nodes.filter(n => n.dataset.cardId);
     if (s === '.card-dot') return this.nodes.filter(n => n.className === 'card-dot');
     if (s === 'form[data-answer]') return this.nodes.filter(n => n.kind === 'answer');
+    if (s === '.question-draft') return this.nodes.flatMap(n => [
+      ...(n.classList.contains('question-draft') ? [n] : []), ...n.querySelectorAll(s)]);
+    if (s === '[data-mail-conflict]') return this.nodes.flatMap(n => [
+      ...(n.dataset.mailConflict || n.getAttribute('data-mail-conflict') ? [n] : []), ...n.querySelectorAll(s)]);
+    if (s === 'button[type=submit]') return this.nodes.flatMap(n => [
+      ...(n.tag === 'button' && n.type === 'submit' ? [n] : []), ...n.querySelectorAll(s)]);
+    const byName = /^\[name="([^"]+)"\]$|^input\[name=([A-Za-z0-9_]+)\]$/.exec(s);
+    if (byName) {
+      const want = byName[1] || byName[2];
+      return this.nodes.flatMap(n => [...(n.name === want ? [n] : []), ...n.querySelectorAll(s)]);
+    }
+    if (s.startsWith('.mail-')) {
+      const cls = s.slice(1);
+      return this.nodes.flatMap(n => [...(n.classList.contains(cls) ? [n] : []), ...n.querySelectorAll(s)]);
+    }
     if (s === '.turn[data-k]') return this.nodes.filter(n => n.dataset.k && n.classList.contains('turn'));
     if (s === '.sending') return this.nodes.filter(n => n.classList.contains('sending'));
     if (s.startsWith('details[data-key]')) return this.parts.filter(n => n.kind === 'details' && n.dataset.key &&
@@ -80,13 +104,17 @@ const document = {readyState: 'loading', visibilityState: 'visible', body: new N
   querySelector: s => queries[s] || null, querySelectorAll: () => [], getElementById: id => ids[id] || null,
   createElement: () => new Node(), importNode: n => n};
 const window = {addEventListener() {}, getSelection: () => null, innerHeight: 300, scrollY: 0, scrollTo() {}};
-let response = {status: 200, body: 'new'}, error = null, parsed = [];
+let response = {status: 200, body: 'new'}, error = null, parsed = [], uuidCount = 0, fetchCalls = 0;
 const context = {document, window, navigator: {onLine: true}, console, URL, AbortController,
+  FormData: class { constructor(form) { this.form = form; } },
+  URLSearchParams: class { constructor(body) { this.body = body; } },
+  Event: class { constructor(type) { this.type = type; } },
+  crypto: { randomUUID: () => `uuid-${++uuidCount}` },
   CustomEvent: class {constructor(type, options) {this.type = type; Object.assign(this, options);}},
   localStorage: {getItem: k => storage.get(k) || null, setItem: (k, v) => storage.set(k, v)},
   setTimeout: () => 1, clearTimeout() {}, setInterval() {},
   DOMParser: class {parseFromString() { return {body: {children: parsed, textContent: 'server error'}}; }},
-  fetch: async () => {if (error) throw Error(error); return {status: response.status, ok: response.status === 200,
+  fetch: async () => { fetchCalls++; if (error) throw Error(error); return {status: response.status, ok: response.status === 200,
     headers: {get: () => ''}, text: async () => response.body};}};
 let source = fs.readFileSync(process.argv[1], 'utf8');
 source = source.replace(/\}\)\(\);\s*$/, 'window.test = {poll, morph, docSaved, toBottom}; })();');
@@ -125,6 +153,92 @@ assert.equal(feed.children[0].querySelector('form[data-answer]'), null);
 assert.equal(feed.children[0].version, 'You answered: Now');
 const closed = turn('sq', 'No longer waiting for an answer.'); parsed = [closed]; morph(feed, 'closed');
 assert.equal(feed.children[0], closed);
+''')
+
+    def test_mail_draft_sync_conflict_resolution_and_mid_renewal(self):
+        self.run_js(r'''
+function mailCard(ver, fields) {
+  const card = turn('sq', `${ver}-${JSON.stringify(fields)}`);
+  const form = part('answer', {post: '/chat/wisp/answer', answer: '1'});
+  const mid = new Node(); mid.name = 'mid'; mid.value = ''; form.appendChild(mid);
+  const draft = new Node(null, 'question-draft question-mail');
+  draft.dataset.mailDraft = '1';
+  const v = new Node(); v.name = 'mail_version'; v.value = ver; v.defaultValue = ver; draft.appendChild(v);
+  for (const [k, val] of Object.entries(fields)) {
+    const f = new Node(); f.name = 'mail_' + k; f.value = val; f.defaultValue = val; draft.appendChild(f);
+  }
+  const link = new Node(null, 'mail-link', ver); link.textContent = ver; draft.appendChild(link);
+  form.appendChild(draft);
+  const btn = new Node(); btn.tag = 'button'; btn.type = 'submit'; btn.disabled = false; form.appendChild(btn);
+  card.appendChild(form);
+  return {card, form, draft, mid, btn};
+}
+const feed = panel();
+const v1 = mailCard('v1', {to: 'a@example.com', cc: '', bcc: '', subject: 'One', text: 'Body 1'});
+v1.card._src = v1.card.outerHTML;
+feed.appendChild(v1.card);
+
+// Untouched form adopts incoming fields and version without conflict notice.
+parsed = [mailCard('v2', {to: 'b@example.com', cc: 'c@example.com', bcc: '', subject: 'Two', text: 'Body 2'}).card];
+morph(feed, 'v2');
+assert.equal(v1.form.querySelector('[name="mail_version"]').value, 'v2');
+assert.equal(v1.form.querySelector('[name="mail_to"]').value, 'b@example.com');
+assert.equal(v1.form.querySelector('[name="mail_to"]').defaultValue, 'b@example.com');
+assert.equal(v1.form.querySelector('[name="mail_subject"]').value, 'Two');
+assert.equal(v1.form.querySelector('[name="mail_text"]').value, 'Body 2');
+assert.equal(v1.form.querySelector('.mail-link').textContent, 'v2');
+assert.equal(v1.form.querySelector('[data-mail-conflict]'), null);
+assert.equal(v1.btn.disabled, false);
+
+// Edited form keeps operator fields, shows conflict notice, and blocks Send until resolved.
+v1.form.querySelector('[name="mail_subject"]').value = 'Mine';
+parsed = [mailCard('v3', {to: 'g@example.com', cc: '', bcc: '', subject: 'Gmail 3', text: 'Body 3'}).card];
+morph(feed, 'v3');
+assert.equal(v1.form.querySelector('[name="mail_version"]').value, 'v2');
+assert.equal(v1.form.querySelector('[name="mail_subject"]').value, 'Mine');
+assert.equal(v1.form.querySelector('[name="mail_text"]').value, 'Body 2');
+const notice = v1.form.querySelector('[data-mail-conflict]');
+assert.ok(notice);
+assert.equal(notice.nodes[0].textContent, 'This draft was changed in Gmail while you were editing.');
+const buttons = notice.nodes[1].nodes;
+assert.deepEqual(buttons.map(b => b.textContent), ["Use Gmail's version", "Keep mine"]);
+assert.equal(v1.btn.disabled, true);
+fetchCalls = 0;
+for (const fn of handlers.submit) await fn({target: v1.form, preventDefault() {}});
+assert.equal(fetchCalls, 0, 'Send is blocked while conflict is unresolved');
+
+// "Keep mine" takes only the incoming version and unblocks Send.
+for (const fn of handlers.click) await fn({target: buttons[1]});
+assert.equal(v1.form.querySelector('[name="mail_version"]').value, 'v3');
+assert.equal(v1.form.querySelector('[name="mail_subject"]').value, 'Mine');
+assert.equal(v1.form.querySelector('[name="mail_to"]').value, 'b@example.com');
+assert.equal(v1.form.querySelector('[data-mail-conflict]'), null);
+assert.equal(v1.btn.disabled, false);
+
+// Another Gmail edit while still edited conflicts again; "Use Gmail's version" adopts incoming fields.
+parsed = [mailCard('v4', {to: 'd@example.com', cc: 'e@example.com', bcc: '', subject: 'Gmail 4', text: 'Body 4'}).card];
+morph(feed, 'v4');
+const notice2 = v1.form.querySelector('[data-mail-conflict]');
+assert.ok(notice2);
+assert.equal(v1.btn.disabled, true);
+for (const fn of handlers.click) await fn({target: notice2.nodes[1].nodes[0]});
+assert.equal(v1.form.querySelector('[name="mail_version"]').value, 'v4');
+assert.equal(v1.form.querySelector('[name="mail_to"]').value, 'd@example.com');
+assert.equal(v1.form.querySelector('[name="mail_subject"]').value, 'Gmail 4');
+assert.equal(v1.form.querySelector('[name="mail_subject"]').defaultValue, 'Gmail 4');
+assert.equal(v1.form.querySelector('[name="mail_text"]').value, 'Body 4');
+assert.equal(v1.form.querySelector('[data-mail-conflict]'), null);
+assert.equal(v1.btn.disabled, false);
+
+// Retry id (mid) stays the same across unchanged retries and renews when any mail field changes.
+error = 'network';
+for (const fn of handlers.submit) await fn({target: v1.form, preventDefault() {}});
+assert.equal(v1.mid.value, 'uuid-1');
+for (const fn of handlers.submit) await fn({target: v1.form, preventDefault() {}});
+assert.equal(v1.mid.value, 'uuid-1');
+v1.form.querySelector('[name="mail_cc"]').value = 'new@example.com';
+for (const fn of handlers.submit) await fn({target: v1.form, preventDefault() {}});
+assert.equal(v1.mid.value, 'uuid-2');
 ''')
 
     def test_issue_26_each_failed_panel_must_recover(self):

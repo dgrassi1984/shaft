@@ -24,6 +24,24 @@ public struct ChoiceAnswer: Codable, Sendable, Equatable {
     }
 }
 
+public struct MailEdit: Codable, Sendable, Equatable {
+    public var version: String
+    public var to: String
+    public var cc: String
+    public var bcc: String
+    public var subject: String
+    public var text: String
+
+    public init(from draft: MailDraft) {
+        version = draft.version
+        to = draft.to
+        cc = draft.cc
+        bcc = draft.bcc
+        subject = draft.subject
+        text = draft.text
+    }
+}
+
 public struct ChoiceAnswerRequest: Codable, Sendable, Equatable {
     public let cid: String
     public let file: String
@@ -31,8 +49,9 @@ public struct ChoiceAnswerRequest: Codable, Sendable, Equatable {
     public let other: String?
     public let mid: String
     public let text: String?
+    public let mail: MailEdit?
 
-    public init(cid: String, file: String, picked: [Int], other: String?, text: String? = nil,
+    public init(cid: String, file: String, picked: [Int], other: String?, text: String? = nil, mail: MailEdit? = nil,
                 mid: String = OutgoingMessage.newMid()) {
         self.cid = cid
         self.file = file
@@ -40,6 +59,7 @@ public struct ChoiceAnswerRequest: Codable, Sendable, Equatable {
         self.other = other
         self.mid = mid
         self.text = text
+        self.mail = mail
     }
 }
 
@@ -62,6 +82,7 @@ public final class QuestionAnswers {
 
     public private(set) var pending: [String: Pending] = [:]
     public var edits: [String: String] = [:]
+    public var mailEdits: [String: MailEdit] = [:]
 
     public init() {}
 
@@ -76,13 +97,43 @@ public final class QuestionAnswers {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && text.unicodeScalars.count <= max
     }
 
+    nonisolated public static func validMail(_ edit: MailEdit, max: Int) -> Bool {
+        [edit.to, edit.cc, edit.bcc].contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            && edit.text.unicodeScalars.count <= max
+    }
+
+    public enum MailConflict: Equatable, Sendable {
+        case none, conflict
+    }
+
+    nonisolated public static func mailConflict(_ edit: MailEdit?, draft: MailDraft) -> MailConflict {
+        guard var edit, edit.version != draft.version else { return .none }
+        edit.version = draft.version
+        return edit == MailEdit(from: draft) ? .none : .conflict
+    }
+
+    func reconcileMail(file: String, draft: MailDraft) {
+        guard let edit = mailEdits[file] else { return }
+        if draft.state != "pending" || (edit.version != draft.version && Self.mailConflict(edit, draft: draft) == .none) {
+            useGmailVersion(file: file)
+        }
+    }
+
+    public func useGmailVersion(file: String) {
+        mailEdits.removeValue(forKey: file)
+    }
+
+    public func keepMine(file: String, draft: MailDraft) {
+        mailEdits[file]?.version = draft.version
+    }
+
     public func send(file: String, cid: String, picked: [Int], other: String?,
-                     text: String? = nil, isDraft: Bool = false, instance: String, client: APIClient) async {
-        let draft = isDraft || text != nil
+                     text: String? = nil, mail: MailEdit? = nil, isDraft: Bool = false, instance: String, client: APIClient) async {
+        let draft = isDraft || text != nil || mail != nil
         if let entry = pending[file] {
             guard draft, entry.isDraft, !entry.sending, entry.answer == nil else { return }
         }
-        let body = ChoiceAnswerRequest(cid: cid, file: file, picked: picked, other: other, text: text)
+        let body = ChoiceAnswerRequest(cid: cid, file: file, picked: picked, other: other, text: text, mail: mail)
         pending[file] = Pending(request: body, sending: true, isDraft: draft)
         await attempt(file: file, instance: instance, client: client)
     }
@@ -92,6 +143,7 @@ public final class QuestionAnswers {
             pending[file]?.answer = answer
         }
         if edits[file] != nil { edits.removeValue(forKey: file) }
+        if mailEdits[file] != nil { mailEdits.removeValue(forKey: file) }
     }
 
     public func retry(file: String, instance: String, client: APIClient) async {

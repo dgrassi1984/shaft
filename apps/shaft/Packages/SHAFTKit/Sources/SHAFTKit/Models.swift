@@ -898,6 +898,29 @@ public struct MessageDraft: Codable, Sendable, Equatable {
     public var max: Int
 }
 
+public struct MailDraftFile: Codable, Sendable, Equatable {
+    public var name: String
+    public var size: Int
+}
+
+public struct MailDraft: Codable, Sendable, Equatable {
+    public var state: String
+    public var account: String
+    public var from: String
+    public var to: String
+    public var cc: String
+    public var bcc: String
+    public var subject: String
+    public var text: String
+    public var formatted: Bool
+    public var attachments: [MailDraftFile]
+    public var version: String
+    public var max: Int
+    public var url: String?
+    public var sent: String?
+    public var how: String?
+}
+
 /// A message or question the instance sent the operator (key `s<file>`).
 public struct SentItem: Codable, Sendable, Equatable {
     public var key: String
@@ -916,12 +939,13 @@ public struct SentItem: Codable, Sendable, Equatable {
 
     public var choices: Choices?
     public var draft: MessageDraft?
+    public var mailDraft: MailDraft?
     public var answer: ChoiceAnswer?
     public var open: Bool
     public var reactions: [Reaction]
 
     private enum CodingKeys: String, CodingKey {
-        case key, file, ts, kind, fromCycle, re, read, text, attachments, rating, choices, draft, answer, open, reactions
+        case key, file, ts, kind, fromCycle, re, read, text, attachments, rating, choices, draft, mailDraft, answer, open, reactions
     }
 
     /// Older servers omit thread links and structured questions. Missing `open` means false.
@@ -939,6 +963,7 @@ public struct SentItem: Codable, Sendable, Equatable {
         rating = try container.decodeIfPresent(Rating.self, forKey: .rating)
         choices = try container.decodeIfPresent(Choices.self, forKey: .choices)
         draft = try container.decodeIfPresent(MessageDraft.self, forKey: .draft)
+        mailDraft = try container.decodeIfPresent(MailDraft.self, forKey: .mailDraft)
         answer = try container.decodeIfPresent(ChoiceAnswer.self, forKey: .answer)
         open = try container.decodeIfPresent(Bool.self, forKey: .open) ?? false
         reactions = try container.decodeIfPresent([Reaction].self, forKey: .reactions) ?? []
