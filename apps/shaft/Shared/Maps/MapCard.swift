@@ -82,7 +82,7 @@ private enum MapPictures {
 
 struct MapCard: View {
     let map: ChatMap
-    @Environment(ChatScreenModel.self) private var screen
+    let instance: String
     @Environment(InstancesStore.self) private var instances
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var scheme
@@ -337,7 +337,7 @@ struct MapCard: View {
         Task {
             defer { saving = false }
             do {
-                saved = try await instances.client.saveUsualRoad(screen.instance, map: current.id, road: road).map
+                saved = try await instances.client.saveUsualRoad(instance, map: current.id, road: road).map
                 pickedRoad = nil
             } catch {
                 self.error = APIError.from(error)?.message
