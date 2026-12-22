@@ -212,6 +212,7 @@ for (const fn of handlers.click) await fn({target: buttons[1]});
 assert.equal(v1.form.querySelector('[name="mail_version"]').value, 'v3');
 assert.equal(v1.form.querySelector('[name="mail_subject"]').value, 'Mine');
 assert.equal(v1.form.querySelector('[name="mail_to"]').value, 'b@example.com');
+assert.equal(v1.form.querySelector('.mail-link').textContent, 'v3', "the files and link shown are the ones that go out");
 assert.equal(v1.form.querySelector('[data-mail-conflict]'), null);
 assert.equal(v1.btn.disabled, false);
 

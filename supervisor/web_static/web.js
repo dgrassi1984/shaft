@@ -280,8 +280,8 @@
           cur.value = nxt.value;
         }
       }
-      syncMailParts(draft, incoming);
     }
+    syncMailParts(draft, incoming);       // the files and formatting are Gmail's in both cases: no field here edits them
     if (ver && nextVer) {
       ver.defaultValue = nextVer.value;
       ver.value = nextVer.value;

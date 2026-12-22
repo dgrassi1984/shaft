@@ -215,7 +215,7 @@ def send(name: str, draft_id: str, wanted: dict) -> tuple[dict, str]:
                     return draft, wanted["text"]
                 raise outbox.Refused(f"this draft was {STATES[draft['state']]}")
         if found is None or found[0] != wanted["version"]:
-            raise Changed("This draft was changed in Gmail. The card now shows that version: check it and send again.")
+            raise Changed("This draft was changed in Gmail meanwhile. Check it and send again.")
         m = draft["mail"]
         changes = _changes(m, wanted)
         raw = mail.edit_draft(found[2], changes) if changes else found[2]
