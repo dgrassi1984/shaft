@@ -101,11 +101,12 @@ public final class VoiceSession {
     private var ended = false
     private var ending = false
     private var closingNotices: [String] = []
+    private var audioUse: IOSAudioUse?
+    private var holdsAudioClaim = false
     private var runner: Task<Void, Never>?
     private var recovery: Task<Void, Never>?
     private var pendingFailure: Int?
-    private var restartAttempts = 0
-    private var lastRestartAt = -TimeInterval.infinity
+    private var restartAttempts: [TimeInterval] = []
     private var captureGeneration = 0
     private var unmuting: Task<Void, Never>?
     private var bufferedResults: [TranscriptEvent] = []
@@ -141,6 +142,18 @@ public final class VoiceSession {
                          chunker: { SpeechChunker(language: language) })
         sounds.setWorkingVolume(tuning.workingVolume)
         (inbox, post) = AsyncStream.makeStream(of: VoiceInput.self)
+    }
+
+    /// Take responsibility for the caller's voice claim, through the last closing notice.
+    public func takeAudioClaim(_ audioUse: IOSAudioUse) {
+        self.audioUse = audioUse
+        holdsAudioClaim = true
+    }
+
+    private func releaseAudioClaim() {
+        guard holdsAudioClaim else { return }
+        holdsAudioClaim = false
+        audioUse?.release(.voice)
     }
 
     /// Open the session: the audio, the instance's voice for this language, then listening. Throws when the audio
@@ -283,15 +296,13 @@ public final class VoiceSession {
             await transcriber.finish()
             guard !muted, !ending, muteGeneration == mine else { return }
             post.yield(.captureReset)
-            if VoiceClock.now() - lastRestartAt > 3 { restartAttempts = 0 }
-            while restartAttempts < 3 {
-                try? await Task.sleep(for: .seconds(0.3 * Double(restartAttempts)))
+            restartAttempts.removeAll { VoiceClock.now() - $0 > 60 }
+            while restartAttempts.count < 3 {
+                try? await Task.sleep(for: .seconds(0.3 * Double(restartAttempts.count)))
                 guard !muted, !ending, muteGeneration == mine else { return }
-                restartAttempts += 1
-                lastRestartAt = VoiceClock.now()
+                restartAttempts.append(VoiceClock.now())
                 do {
                     try await startCapture()
-                    lastRestartAt = VoiceClock.now()
                     return
                 } catch {}
             }
@@ -342,7 +353,7 @@ public final class VoiceSession {
                 await flushing?.value
                 guard !ending, !ended, muteGeneration == mine else { return }
                 flushing = nil
-                restartAttempts = 0
+                restartAttempts.removeAll()
                 do {
                     try await startCapture()
                     guard !ending, !ended, muteGeneration == mine else { return }
@@ -373,7 +384,7 @@ public final class VoiceSession {
         post.finish()
         await runner?.value
         restoreBufferedResults()
-        if !turn.unsentText.isEmpty { saveUnsent(turn.unsentText, announce: false) }
+        saveUnsent(turn.takeUnsentText(), announce: false)
         apply(turn.handle(.end(at: VoiceClock.now())))
         ended = true
         Task { [client, instance, cid] in try? await client.voiceOver(instance, cid: cid) }
@@ -392,6 +403,8 @@ public final class VoiceSession {
         if !closingNotices.isEmpty {
             speakAfterEnd(closingNotices.joined(separator: " "))
             closingNotices.removeAll()
+        } else {
+            releaseAudioClaim()
         }
     }
 
@@ -427,7 +440,7 @@ public final class VoiceSession {
     public func preservePendingSendsForQuit() {
         for send in pendingSends { saveUnsent(send.text, announce: false) }
         pendingSends.removeAll()
-        if !ended { saveUnsent(turn.unsentText, announce: false) }
+        if !ended { saveUnsent(turn.takeUnsentText(), announce: false) }
         stopClosingSpeech()
     }
 
@@ -662,6 +675,11 @@ public final class VoiceSession {
     @ObservationIgnored var closingSpeechTimeout: Duration = .seconds(10)
 
     private func speakAfterEnd(_ line: String) {
+        if let audioUse, !holdsAudioClaim {
+            // A send may fail after end released the audio. Speak only if it is still available.
+            guard audioUse.claim(.voice) else { return }
+            holdsAudioClaim = true
+        }
         closingSpeechID -= 1
         closingSpeechIDs.insert(closingSpeechID)
         speech.hold(false)
@@ -685,6 +703,7 @@ public final class VoiceSession {
         closingSpeechIDs.removeAll()
         speech.stopAll()
         graph?.stop()
+        if ended, !ending { releaseAudioClaim() }
         for waiter in closingSpeechWaiters { waiter.resume() }
         closingSpeechWaiters.removeAll()
     }

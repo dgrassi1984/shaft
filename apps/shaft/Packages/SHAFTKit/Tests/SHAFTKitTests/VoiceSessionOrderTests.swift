@@ -163,6 +163,27 @@ struct VoiceSessionOrderTests {
         await session.end()
     }
 
+    @Test func repeatedCaptureLossAfterSuccessfulRestartsMutes() async throws {
+        let server = StubServer { _ in .json(404, "{}") }
+        let source = PushedTranscriber(), speech = LoggedSpeech()
+        let session = VoiceSession(client: server.client, instance: "example", instanceName: "Example", language: .en,
+                                   transcriber: source, speech: speech, sounds: NoSounds())
+        try await session.start()
+        defer { Task { await session.end() } }
+        for count in 2...4 {
+            source.fail()
+            try await waitFor("restart") { source.captureCalls.filter { $0 == "start-called" }.count == count }
+        }
+        try await Task.sleep(for: .milliseconds(3200))
+        source.fail()
+        try await waitFor("muted or restarted") {
+            session.muted || source.captureCalls.filter { $0 == "start-called" }.count == 5
+        }
+        #expect(session.muted)
+        try await waitFor("notice or restart") { !speech.said.isEmpty || !session.muted }
+        #expect(speech.said.contains("I cannot hear you. Unmute to try again."))
+    }
+
     @Test func failedUnmuteStaysMuted() async throws {
         let server = StubServer { _ in .json(404, "{}") }
         let source = PushedTranscriber()
@@ -198,12 +219,18 @@ struct VoiceSessionOrderTests {
                                    language: .en, tuning: VoiceTuning(autoSend: false), transcriber: source,
                                    speech: speech, sounds: NoSounds())
         session.draftOwner = owner
+        let audioUse = IOSAudioUse()
+        try #require(audioUse.claim(.voice))
+        session.takeAudioClaim(audioUse)
         try await session.start()
         source.say("unsent words")
         try await waitFor("words") { session.transcript == "unsent words" }
         session.submit()
         try await waitFor("send began") { server.requests.contains { $0.path.hasSuffix("/send") } }
-        if endsFirst { await session.end() }
+        if endsFirst {
+            await session.end()
+            #expect(audioUse.owner == nil)
+        }
         gate.release()
         await session.waitForPendingSends()
         #expect(chat.draft.text == (accepted ? "existing" : "existing\n\nunsent words"))
@@ -218,6 +245,8 @@ struct VoiceSessionOrderTests {
             try await waitFor("spoken failure") { speech.said.contains("I could not send that. It is in the message box.") }
         }
         await session.end()
+        await session.waitForPendingSends()
+        #expect(audioUse.owner == nil)
         #expect(try owner.drafts.load("example", cid: "web-1").text == chat.draft.text)
     }
 
@@ -265,6 +294,34 @@ struct VoiceSessionOrderTests {
         #expect(chat.draft.text == "unanswered words")
     }
 
+    @Test(arguments: [false, true])
+    func quitDuringEndFlushSavesUnsentWordsOnce(volatile: Bool) async throws {
+        let gate = Gate()
+        let server = StubServer { _ in .json(404, "{}") }
+        let folder = try temporaryFolder("voice-quit-flush-draft")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let owner = InstancesStore(client: server.client, outbox: try Outbox(directory: folder.appending(path: "o")),
+                                   drafts: DraftStore(directory: folder.appending(path: "d")))
+        let chat = owner.chat("example", .thread("web-1"))
+        let source = PushedTranscriber(finalOnFinish: volatile ? "unsent words" : nil, finishGate: gate)
+        let session = VoiceSession(client: server.client, instance: "example", cid: "web-1", instanceName: "Example",
+                                   language: .en, tuning: VoiceTuning(autoSend: false), transcriber: source,
+                                   speech: LoggedSpeech(), sounds: NoSounds())
+        session.draftOwner = owner
+        try await session.start()
+        source.say("unsent words", isFinal: !volatile)
+        try await waitFor("words") { session.transcript == "unsent words" }
+        let ending = Task { await session.end() }
+        defer { gate.release() }
+        try await waitFor("flush began") { source.captureCalls.contains("finish-began") }
+        session.preservePendingSendsForQuit()
+        #expect(chat.draft.text == "unsent words")
+        gate.release()
+        await ending.value
+        #expect(chat.draft.text == "unsent words")
+        #expect(try owner.drafts.load("example", cid: "web-1").text == chat.draft.text)
+    }
+
     @Test func closingNoticeWithoutCompletionStopsSpeech() async throws {
         let server = StubServer { _ in .json(400, "{}") }
         let source = PushedTranscriber()
@@ -272,14 +329,22 @@ struct VoiceSessionOrderTests {
         let session = VoiceSession(client: server.client, instance: "example", instanceName: "Example",
                                    language: .en, tuning: VoiceTuning(autoSend: false), transcriber: source,
                                    speech: speech, sounds: NoSounds())
+        let audioUse = IOSAudioUse()
+        try #require(audioUse.claim(.voice))
+        session.takeAudioClaim(audioUse)
         session.closingSpeechTimeout = .milliseconds(50)
         try await session.start()
         source.say("words to keep")
         try await waitFor("words") { session.transcript == "words to keep" }
         await session.end()
+        #expect(audioUse.owner == .voice)
+        #expect(!audioUse.claim(.dictation))
         let stops = speech.stopCount
         try await waitFor("notice stopped") { speech.stopCount > stops }
         await session.waitForPendingSends()
+        #expect(audioUse.claim(.dictation))
+        session.preservePendingSendsForQuit()
+        #expect(audioUse.owner == .dictation)
     }
 
     @Test func endingFlushesWordsIntoVisibleDraft() async throws {

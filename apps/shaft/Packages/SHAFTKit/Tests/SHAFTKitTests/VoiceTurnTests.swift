@@ -432,6 +432,22 @@ struct VoiceTurnTests {
         }
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func overlappingEchoIsDroppedEvenWhenTheFinalArrivesLate(late: Bool, replyEnded: Bool) {
+        var turn = thinkingTurn()
+        _ = turn.run(draft("It is sunny.", 3.0), started(1, 3.1), answer("It is sunny.", 3.2))
+        if replyEnded { _ = turn.handle(end(nil, 3.3)) }
+        if late { #expect(!turn.handle(finished(1, 4.0)).contains(.stopReply)) }
+        #expect(!turn.handle(fin("Sunny!", 4.1, 3.8...4.2)).contains(.stopReply))
+        if !late { #expect(!turn.handle(finished(1, 4.0)).contains(.stopReply)) }
+        #expect(turn.state != .userTalking)
+        if !replyEnded { _ = turn.handle(end(nil, 4.3)) }
+        #expect(turn.state == .listening)
+        #expect(!turn.handle(tick(6)).contains(.send(text: "Sunny!")))
+        _ = turn.handle(fin("Sunny!", 6.1, 6.0...6.1))
+        #expect(turn.handle(tick(8)).contains(.send(text: "Sunny!")))
+    }
+
     @Test func sendWithNothingSaidDoesNothing() {
         var turn = makeTurn(tuning: VoiceTuning(endpointS: 0.8, autoSend: false))
         _ = turn.handle(.start(at: 0))

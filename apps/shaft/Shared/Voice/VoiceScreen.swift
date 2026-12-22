@@ -235,8 +235,8 @@ final class VoiceScreenModel {
             phase = .problem(VoiceStartProblem(message: message, fix: nil))
             return
         }
-        var started = false
-        defer { if !started { audioUse.release(.voice) } }
+        var transferred = false
+        defer { if !transferred { audioUse.release(.voice) } }
         phase = .starting
         let made: VoiceSession
         do {
@@ -247,6 +247,8 @@ final class VoiceScreenModel {
             phase = .problem(Self.problem(error))
             return
         }
+        made.takeAudioClaim(audioUse)
+        transferred = true
         guard mine == generation, !closed else {
             await made.end()                         // made, never started: whatever it holds lets go
             return
@@ -265,7 +267,6 @@ final class VoiceScreenModel {
             await made.end()
             return
         }
-        started = true
         session = made
         made.shownInCar = inCar || shownInCar
         made.onSilence = { [weak self] in Task { await self?.close() } }     // a minute with nobody talking
@@ -284,7 +285,6 @@ final class VoiceScreenModel {
         if VoiceDebug.current === ending { VoiceDebug.current = nil }
         let task = Task {
             await ending.end()
-            IOSAudioUse.shared.release(.voice)
         }
         stopping = task
         await task.value

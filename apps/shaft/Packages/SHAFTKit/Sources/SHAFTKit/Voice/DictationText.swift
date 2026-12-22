@@ -135,7 +135,7 @@ public struct DictationSpan: Sendable, Equatable {
     }
 
     public func needsRetry(refined: String?) -> Bool {
-        inserted.isEmpty && (refined ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        inserted.isEmpty && refined == nil
     }
 
     /// Replace the dictated span in `current` with `rawRefined`, or return nil if the span was edited or the refinement

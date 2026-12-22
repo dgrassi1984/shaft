@@ -174,6 +174,7 @@ struct DictationRefinementTests {
         capture.append(oneSecond48k)
         #expect(capture.overflowed)
         #expect(capture.finish() == nil)
+        #expect(capture.overflowed)
     }
 
     // MARK: - DictationSpan (span replacement and edit tracking)
@@ -283,11 +284,12 @@ struct DictationRefinementTests {
                                                       hasWords: true) == DictationRefinementBudget.timeout(floor: .seconds(4), audioSeconds: 1))
     }
 
-    @Test func emptyRefinementNeedsRetryOnlyWithoutRecognizedWords() {
+    @Test func failedRefinementNeedsRetryOnlyWithoutRecognizedWords() {
         let empty = makeSpan(base: "typed", heard: "").span
         let heard = makeSpan(base: "", heard: "words").span
         #expect(empty.needsRetry(refined: nil))
-        #expect(empty.needsRetry(refined: "  "))
+        #expect(!empty.needsRetry(refined: ""))
+        #expect(!empty.needsRetry(refined: "  "))
         #expect(!empty.needsRetry(refined: "words"))
         #expect(!heard.needsRetry(refined: nil))
     }

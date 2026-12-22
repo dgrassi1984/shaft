@@ -279,11 +279,10 @@ final class FieldDictation {
                 self.finishRefining(generation: mine)
                 return
             }
-            let hadAudio = capture.duration > 0 || capture.overflowed
-            let wav = await Task.detached(priority: .userInitiated) { capture.finish(minDuration: 0) }.value
+            let wav = await Task.detached(priority: .userInitiated) { capture.finish() }.value
             guard !Task.isCancelled, self.generation == mine else { return }
             guard let wav else {
-                if hadAudio, self.text.heard.isEmpty {
+                if capture.overflowed, self.text.heard.isEmpty {
                     self.problem = VoiceStartProblem(message: self.interrupted ? "Dictation stopped. I could not transcribe that."
                                                      : "I could not transcribe that.", fix: nil)
                 }
@@ -387,7 +386,7 @@ final class FieldDictation {
     static func finishForSend(in chat: ChatStore, timeout: Duration) async -> Bool {
         var fields: [FieldDictation] = []
         if let listed = ofChats.object(forKey: chat)?.fields.values {
-            for field in listed where field.phase != .idle || field.problem != nil { fields.append(field) }
+            for field in listed where field.phase != .idle { fields.append(field) }
         }
         if let latest, latest.chat === chat, latest.phase != .idle, !fields.contains(where: { $0 === latest }) {
             fields.append(latest)

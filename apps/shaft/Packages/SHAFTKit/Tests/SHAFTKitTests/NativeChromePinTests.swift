@@ -76,10 +76,10 @@ struct NativeChromePinTests {
         #expect(source.contains("public static func report() async -> [VoicesResponse.AvailableVoice]"))
     }
 
-    /// Bug 2026-12-06: the iPhone locked itself while dictating.
+    /// Bug 2026-12-06: the iPhone locked itself while dictating. Keep it awake through refinement too.
     @Test func dictationKeepsTheIPhoneAwake() throws {
         #expect(try shared("Shared/Composer/FieldDictation.swift").contains(
-            "isActive ? ScreenAwake.shared.hold(awakeReason) : ScreenAwake.shared.release(awakeReason)"))
+            "phase != .idle ? ScreenAwake.shared.hold(awakeReason) : ScreenAwake.shared.release(awakeReason)"))
         #expect(try shared("iOS/SHAFTApp.swift").contains("isIdleTimerDisabled"))
     }
 
@@ -297,23 +297,25 @@ struct NativeChromePinTests {
         let field = try #require(source.range(of: "modelButton\n                    DictateButton(dictation, text: draftText,"))
         let ways = try #require(source.range(of: "                        moreWaysToSend\n"))
         #expect(field.upperBound < ways.lowerBound)
-        #expect(source.contains("await FieldDictation.stop(in: chat)\n                await chat.send(mode: mode, looking: looking)"))
-        #expect(source.contains("await FieldDictation.finishForSend(in: chat, timeout: Self.sendRefinementTimeout)"))
+        #expect(source.contains("guard await FieldDictation.finishForSend(in: chat, timeout: Self.sendRefinementTimeout),\n                      !chat.draft.isEmpty else { return }\n                await chat.send(mode: mode, looking: looking)"))
+        #expect(source.contains("let completed = await FieldDictation.finishForSend(in: chat, timeout: Self.sendRefinementTimeout)\n                guard completed else { return }\n                let next = pendingSend.refinementFinished()\n                if case .sendNow(let sendMode) = next, !chat.draft.isEmpty {\n                    await chat.send(mode: sendMode, looking: looking)"))
         let button = try shared("Shared/Composer/DictateButton.swift")
-        #expect(button.contains("if phase == .background { dictation.stopNow() }"))
+        #expect(button.contains("if phase == .background { dictation.enteredBackground() }"))
         #expect(button.contains(".onDisappear { if pageChrome != .hidden { dictation.gone() } }"))
     }
 
     /// Bug 2026-12-11: on the Mac dictation stopped when another app's window covered SHAFT's (its presence calls that
-    /// the background) and when another chat or pane was shown (the button went). Only iOS stops for either; a
-    /// chat's dictation is the chat's, not its view's, and it says it listens while its chat is not on show.
+    /// the background) and when another chat or pane was shown (the button went). Only iOS finishes dictation
+    /// on backgrounding or when the chat's button goes away. On the Mac dictation belongs to the chat, and it says
+    /// it listens while its chat is not on show.
     @Test func dictationOnTheMacGoesOnBehindAnotherWindowOrChat() throws {
         let button = try shared("Shared/Composer/DictateButton.swift")
-        let stop = try #require(button.range(of: "if phase == .background { dictation.stopNow() }"))
+        let stop = try #require(button.range(of: "if phase == .background { dictation.enteredBackground() }"))
         let guarded = try #require(button.range(of: "#if os(iOS)", options: .backwards, range: button.startIndex..<stop.lowerBound))
         #expect(!button[guarded.upperBound..<stop.lowerBound].contains("#endif"))
+        #expect(!button[guarded.upperBound..<stop.lowerBound].contains("#else"))
         let source = try shared("Shared/Composer/FieldDictation.swift")
-        #expect(source.contains("#if os(macOS)\n        if chat != nil { return }\n        #endif\n        stopNow()"))
+        #expect(source.contains("#if os(macOS)\n        if chat != nil { return }\n        #else\n        if backgroundTask != nil, phase == .refining { return }\n        #endif\n        stopNow()"))
         let composer = try shared("Shared/Composer/ComposerView.swift")
         #expect(composer.contains("private var dictation: FieldDictation { .of(chat) }"))
         #expect(composer.contains("private var dictation: FieldDictation { .of(screen.chat, answer: index) }"))
@@ -343,7 +345,7 @@ struct NativeChromePinTests {
                      "Shared/Feed/QuestionCard.swift"] {   // Contacts has no field: the operator asks his own instance
             let source = try shared(path)
             #expect(source.contains("DictateButton(dictation, text:"), "\(path) has no 🎙")
-            #expect(source.contains("dictation.stopNow()"), "\(path) sends while it still writes")
+            #expect(source.contains("guard await dictation.finishForSend(timeout: .seconds(4))"), "\(path) sends while it still writes")
         }
     }
 

@@ -164,7 +164,7 @@ public final class DictationAudioCapture: @unchecked Sendable {
             }
             converter = nil
             let wav = clip.wavData(minDuration: minDuration)
-            clip = DictationClip(maxSamples: 0)
+            if !clip.overflowed { clip = DictationClip(maxSamples: 0) }
             return wav
         }
     }
