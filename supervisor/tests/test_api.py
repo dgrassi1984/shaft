@@ -401,6 +401,15 @@ class ApiTest(unittest.TestCase):
         self.req("/chat/completions", body).read()
         self.assertEqual(fake_run_agent.request["talk_id"], first)
 
+    def test_waiting_for_recovery_explains_the_write_up(self):
+        with mock.patch.object(api, "busy_with", side_effect=["recover since 22:04", None]), \
+             mock.patch.object(api, "request_yield") as yielded:
+            with self.req("/chat/completions", {"model": "shaft", "stream": True,
+                          "messages": [{"role": "user", "content": "hi"}]}) as response:
+                raw = response.read().decode()
+            self.assertIn("waiting: shaft is writing up an earlier conversation; it stops for you (recover since 22:04)", raw)
+            yielded.assert_called_once_with(["shaft"])
+
     def test_request_whose_client_left_while_waiting_never_runs(self):
         # Regression: my test request waited behind the operator's conversation; after the client gave up,
         # the queued run would still have happened later, with nobody listening.
