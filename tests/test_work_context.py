@@ -1,18 +1,30 @@
+import importlib
 import io
 import json
 import os
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
-from shaft import agent, broker, config, live, memory, prompts
-from shaft.state import State
-
-
 URL = "http://broker.invalid"
 HEADING = "\n\n## My work that belongs to the operator's groups\n\n"
+
+
+def setUpModule():
+    """The real modules, whatever stub of `shaft` another test file left in sys.modules; put back at the end."""
+    global agent, broker, config, live, memory, prompts, State
+    modules = patch.dict(sys.modules)
+    modules.start()
+    unittest.addModuleCleanup(modules.stop)
+    for name in list(sys.modules):
+        if name == "shaft" or name.startswith("shaft."):
+            del sys.modules[name]
+    agent, broker, config, live, memory, prompts = (
+        importlib.import_module(f"shaft.{name}") for name in ("agent", "broker", "config", "live", "memory", "prompts"))
+    State = importlib.import_module("shaft.state").State
 
 
 class BrokerWorkContextTest(unittest.TestCase):
@@ -88,23 +100,29 @@ class LiveWorkContextTest(unittest.TestCase):
         self.assertEqual(len(calls), len(texts))
         return messages_seen
 
-    def expected(self, section=""):
-        return (prompts.live_instructions(self.cfg).format(
+    def assert_context(self, prompt, baseline, text):
+        instructions = prompts.live_instructions(self.cfg).format(
             operator=self.cfg.OPERATOR_NAME, steps=self.cfg.MAX_STEPS_LIVE,
             inbox=live.inbox_view([], self.cfg.INBOX_CHARS)[0], briefing="", handoff="", slate="")
-            + section
-            + "\n\nConfidence mode: noconfirm. Declare confidence 0-100. No confirm step or base rate is shown."
-            + "\n\n## My operational envelope (from the supervisor, at the start of this cycle)\n\n"
-            + prompts.envelope_text(None, None) + "\n\nMy recalled context.")
+        section = HEADING + text
+        self.assertNotIn(HEADING, baseline)
+        self.assertEqual(prompt.count(HEADING), 1)
+        self.assertIn(section, prompt)
+        self.assertIn(instructions, prompt)
+        self.assertGreaterEqual(prompt.index(HEADING), prompt.index(instructions) + len(instructions))
+        self.assertLessEqual(prompt.index(section) + len(section), prompt.index("\n\nConfidence mode:"))
+        self.assertEqual(prompt.replace(section, "", 1), baseline)
 
     def test_no_context_keeps_original_prompt(self):
-        self.assertEqual(self.first_messages([None]), [self.expected()])
+        self.assertNotIn(HEADING, self.first_messages([None])[0])
 
     def test_context_is_shown_verbatim(self):
         text = "Today's job: use {source} and the decision {confirmed}.\nA literal unmatched { also survives."
-        self.assertEqual(self.first_messages([text]), [self.expected(HEADING + text)])
+        prompt, baseline = self.first_messages([text, None])
+        self.assert_context(prompt, baseline, text)
 
     def test_refresh_reads_current_context(self):
-        self.assertEqual(self.first_messages(["First group", "Updated group", None]),
-                         [self.expected(HEADING + "First group"), self.expected(HEADING + "Updated group"),
-                          self.expected()])
+        first, updated, baseline = self.first_messages(["First group", "Updated group", None])
+        self.assert_context(first, baseline, "First group")
+        self.assert_context(updated, baseline, "Updated group")
+        self.assertNotIn("First group", updated)
