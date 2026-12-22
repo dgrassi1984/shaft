@@ -124,7 +124,8 @@ def _screens_made(name: str, before: list[str] | None) -> list[dict]:
 def _before(name: str) -> dict:
     """What a reply compares with when it ends: the documents, artifacts and screen captures as they were when it
     began."""
-    return {"docs_before": _docs_now(name), "artifacts_before": _artifacts_now(name), "screens_before": _screens_now(name)}
+    return {"docs_before": _docs_now(name), "artifacts_before": _artifacts_now(name), "screens_before": _screens_now(name),
+            "maps_started": datetime.now().astimezone().isoformat()}
 
 
 def _artifacts_made(name: str, before: dict | None) -> list[dict]:
@@ -614,7 +615,7 @@ def inputs(name: str, cid: str | None) -> tuple:
     web = SUP_DIR / "web"
     record = cid if cid and cid != FROM else (from_chat(name) or {}).get("id")
     return (messages.revision(), file_stamp(_dir()), file_stamp(web), file_stamp(web / "cards" / f"{record}.json"),
-            file_stamp(web / "thread-pins" / f"{name}.json"), file_stamp(SUP_DIR / "event-threads"),
+            file_stamp(SUP_DIR / "maps" / f"{name}.json"), file_stamp(web / "thread-pins" / f"{name}.json"), file_stamp(SUP_DIR / "event-threads"),
             file_stamp(feedback.FILE), file_stamp(reactions._file()), file_stamp(SUP_DIR / "question-answers.json"),
             file_stamp(SUP_DIR / "drafts" / f"{name}.json"), file_stamp(SUP_DIR / "tools" / f"{name}.json"),
             tuple((key, relay.id, relay.ended) for key, relay in list(_relays.items())))
@@ -776,7 +777,7 @@ def message_item(name: str, m: dict, ratings: dict, pending: set[str] = frozense
 
 def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: set[str],
                 reacted: dict | None = None) -> list[dict]:
-    from . import chatmodel, feedback, reactions
+    from . import chatmodel, feedback, maps, reactions
     reacted = reactions.by_target(name) if reacted is None else reacted
 
     def held(k: int) -> list[dict]:
@@ -810,7 +811,9 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
                           "comments": [{"id": c["id"], "doc": c["doc"]} for c in t.get("comments") or []],
                           "feedback": list(t.get("feedback") or []), "reactions": held(k)})
             continue
-        items.append({"key": f"a{k}", "type": "assistant", "k": k, "ts": t["ts"], "content": t.get("content") or "",
+        boxes = maps.items(name, t.get("maps"))
+        items.append({"key": f"a{k}", "type": "assistant",
+                      **({"maps": boxes} if boxes else {}), "k": k, "ts": t["ts"], "content": t.get("content") or "",
                       **({"watch_mids": t["watch_mids"]} if "watch_mids" in t else {}),
                       "activity": list(t.get("activity") or []), "incomplete": bool(t.get("content") and t.get("note")),
                       **({"model": chatmodel.shown(t["model"])} if t.get("model") else {}),
@@ -1933,7 +1936,9 @@ def _run(relay: Relay) -> None:
                             chat = load(cid)
                             chat["reply"]["waiting"] = None if phase == "started" else phase
                             if phase == "started":
-                                chat["reply"].update(_before(chat["instance"]))
+                                before = _before(chat["instance"])
+                                before["maps_started"] = chat["reply"].get("maps_started", before["maps_started"])
+                                chat["reply"].update(before)
                             save(chat)
                 if isinstance(se, dict) and se.get("type") in ("writes_tracked", "wrote"):
                     relay.note_writes(se)
@@ -2210,7 +2215,9 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
             whole = answer.strip()
             how, answer = delivery(whole)
             tag = whole[:len(whole) - len(answer)] if answer else whole      # a bare tag is all it said
-        quiet = not note and reaction_only(chat, reply, answer)
+        from . import maps
+        boxes = [] if reply.get("waiting") else maps.shown(chat["instance"], cid, reply.get("maps_started") or reply.get("started"))
+        quiet = not boxes and not note and reaction_only(chat, reply, answer)
         chat["turns"].append({"role": "assistant", "content": answer.strip(), "ts": _now(), **({"delivery": how} if how else {}),
                               **({"tag": tag} if tag else {}), **({"marked": marked.strip()} if marked else {}),
                               **({"reaction_only": True} if quiet else {}),
@@ -2219,7 +2226,7 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
                                  if reply.get("model") else {}),
                               **({"timing": spent} if spent else {}),
                               **({"docs": made} if made else {}), **({"artifacts": built} if built else {}),
-                              **({"attachments": seen} if seen else {})})
+                              **({"attachments": seen} if seen else {}), **({"maps": boxes} if boxes else {})})
         chat["state"], chat["reply"] = "idle", None
         # An API older than the web UI does not say what it heard: then no second reply, rather than one per message.
         # A refused one is unheard even then: the API never passed it on.

@@ -1203,3 +1203,16 @@ reMarkable**) and the instance's Access settings in the apps change the per-inst
   `remarkable_read` are reads.
 - **When the cloud changes**: reMarkable has broken unofficial clients a few times a year; a release that bumps
   `RMAPI_VERSION` and its digests in `supervisor/remarkable.py` fixes it, and `shaft remarkable setup` installs it.
+
+## Maps and stops along a road
+
+With a SHAFT app installed on the server Mac that has the Maps reader, instances can search Apple Maps
+without an API key. Use `map_route` for a road and `map_along` for stops on it. Check the opening hours
+of the few best stops on the web. Use `map_show` to put the road or places under a chat reply, with
+a link to Apple Maps. Outside web and app chats the tool returns the link alone.
+Save the road the operator says he usually takes with `map_usual`; the next route between those ends
+prefers it. Use the usual road's name to refer to its ends. The word "here" uses the last iPhone report
+only when the instance's location access is on.
+
+Computed map data is kept for SHAFT_MAPS_HOURS (24 by default), with at most 200 maps per instance.
+The names, place ids, saved vias and the instance's own words remain after expiry.

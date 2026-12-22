@@ -3596,3 +3596,22 @@ returned when it is not one: the routes answer 404). `whole`: every turn (`?all=
   `supervisor/tests/test_app_contacts.py` writes `contacts` (§25) with every state and end reason. SHAFTKit reads only this folder, or
   `SHAFT_APP_API_FIXTURES` when set; it has no copied contract fixtures. Their times are stamped in
   `Europe/Rome` (the test sets `TZ`), so they carry `+01:00`. `errors` maps each code to `{status, body}`.
+
+## Maps
+
+An assistant item's optional `maps` array contains map boxes shown in that reply. Each map has
+`id`, `title`, `mode` (car, walk, bike or transit), `created`, `computed_at` (ISO date-time or null),
+`start`, `end`, `via` (coordinate pairs), `road` (zero-based index), `usual` (name or null),
+`roads` and `stops`. A place has `id`, `name`, `address`, `lat`, `lon`, `phone`, `url`
+and `here`. Fields other than name and here may be null. A place-only box has null start and end.
+Roads have name, distance_m, duration_s, tolls, points (Google encoded polyline, precision 5, or null)
+and via. Stops have place, detour_s, arrive_at (ISO date-time), hours and note; the last four may be null.
+Computed data expires after SHAFT_MAPS_HOURS. The map then has no roads or computed coordinates or times.
+Place ids and names remain for opening or redrawing it.
+
+- `GET /app/v1/map/<n>` returns `{"usual": [...]}`. Each entry has name, start, end and road (index).
+- `POST /app/v1/map/<n>/usual` takes `{"map": "m-12345678", "road": 0}` and returns
+  `{"map": MAP}` with the usual road named after its ends.
+- `POST /app/v1/map/<n>/forget` takes `{"name": "..."}` and returns the updated usual list.
+
+Unknown maps or usual names return 404 (not_found). A road that cannot be saved returns 409 (refused).
