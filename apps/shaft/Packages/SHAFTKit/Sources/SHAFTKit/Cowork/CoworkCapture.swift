@@ -112,6 +112,10 @@ public struct CoworkManualDraft {
         lastWordsAt = now
     }
 
+    public mutating func resume(after duration: TimeInterval) {
+        if let lastWordsAt { self.lastWordsAt = lastWordsAt + duration }
+    }
+
     public mutating func noteAddressedWords(at now: TimeInterval) {
         if !text.isEmpty { lastWordsAt = now }
     }

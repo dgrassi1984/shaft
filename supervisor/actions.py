@@ -64,6 +64,8 @@ OPERATOR_TOOLS = {
     # neither sends as the operator nor deletes; prints only on printers the operator granted, when asked;
     # an over-reach still demotes reversible to staged (refused until restored)
     'printer_list': 'read', 'print_file': 'reversible',
+    'apple_reminders_read': 'read', 'apple_reminders_add': 'reversible',
+    'apple_reminders_update': 'reversible', 'apple_reminders_delete': 'irreversible',
     'remarkable_list': 'read', 'remarkable_read': 'read', 'remarkable_send': 'reversible',
     # its trash keeps what is deleted, notes included, until the operator empties it
     'remarkable_move': 'reversible', 'remarkable_trash': 'reversible',

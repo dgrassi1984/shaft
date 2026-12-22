@@ -31,7 +31,7 @@ class ClassificationTest(unittest.TestCase):
         self.assertEqual(set(actions.OPERATOR_TOOLS),
                          set(broker.MAIL_ALL_TOOLS + broker.CALENDAR_TOOLS + broker.DRIVE_TOOLS + broker.GCHAT_TOOLS
                              + broker.MESSENGER_TOOLS + broker.BROWSER_TAB_TOOLS + broker.SCREEN_TOOLS
-                             + broker.SHORTCUT_TOOLS + broker.PRINT_TOOLS + broker.REMARKABLE_TOOLS + broker.DRAFT_TOOLS))
+                             + broker.SHORTCUT_TOOLS + broker.PRINT_TOOLS + broker.REMARKABLE_TOOLS + broker.APPLE_REMINDERS_TOOLS + broker.DRAFT_TOOLS))
         # a Chat draft only shows the operator a card; sending it posts as the operator to someone else
         self.assertEqual(actions.classify('gchat_draft', {}), 'reversible')
         self.assertEqual(actions.classify('whatsapp_draft', {}), 'reversible')

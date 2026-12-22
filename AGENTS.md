@@ -41,6 +41,7 @@ duplicate tests. The default gate timeout is 300 seconds.
   the same Mac with a paired device's bearer (`/app/v1` only, never the web pages).
 - Conversations hold the instance only while it replies. While Talk is open its cycles also wait (`TalkHolds`). Keep open conversations
   registered. Never write them up while they are still going on.
+- Apple Reminders go only through broker tools and the signed SHAFT reader. Check list grants on every call and write.
 - Trial replays never settle, commit, deliver, or send. Record simulated writes.
   Trials never take an instance's time on the local model.
 - Operator mail, Drive, Google Chat, Signal and WhatsApp go only through broker tools. Instances hold no account

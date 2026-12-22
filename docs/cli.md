@@ -331,6 +331,14 @@ Without arguments, it shows all instances' switches and lists active reminders. 
 that instance's switch and counts. With `on` or `off`, it changes the switch.
 See [Reminders](integrations.md#reminders) for what the switch grants.
 
+### Apple Reminders
+
+`shaft apple-reminders [<name> [on|off|allow <list>|deny <list>]]` shows or changes list grants.
+`on` grants every list, including future lists. `off` revokes all access. A list can be a unique name or id.
+To deny one list when all are granted, turn access off and allow the remaining lists individually.
+`shaft apple-reminders --ask` opens the macOS permission prompt on the server's Mac.
+See [Apple Reminders](integrations.md#apple-reminders-shaft-apple-reminders).
+
 ### Event threads
 
 `shaft event-threads [<name> [on|off]]` controls the Event threads Access switch, off for each instance until turned

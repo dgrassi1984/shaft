@@ -25,6 +25,27 @@ struct AccessChangesTests {
         #expect(AccessChanges.messenger(app: signal, id: "lee", on: true) == [.messenger(app: "signal", id: "lee")])
     }
 
+    @Test func appleRemindersAllAndIndividualListsChangeIndependently() {
+        let reminders = AppleRemindersAccess(
+            state: "ready",
+            all: true,
+            lists: [
+                .init(id: "shop", name: "Shopping", account: "iCloud", writable: true, granted: true, present: true),
+                .init(id: "work", name: "Work", account: "Work", writable: true, granted: false, present: true),
+                .init(id: "gone", name: "Old", account: "iCloud", writable: true, granted: true, present: false),
+            ]
+        )
+        #expect(AccessChanges.appleReminders(reminders, on: false) == [.appleRemindersAll(action: "revoke")])
+        #expect(AccessChanges.appleReminders(reminders, on: true).isEmpty)
+        #expect(AccessChanges.appleReminders(reminders, id: "shop", on: false) ==
+                [.appleReminders(id: "shop", action: "revoke")])
+        #expect(AccessChanges.appleReminders(reminders, id: "shop", on: true).isEmpty)
+        #expect(AccessChanges.appleReminders(reminders, id: "work", on: true) == [.appleReminders(id: "work")])
+        #expect(AccessChanges.appleReminders(reminders, id: "work", on: false).isEmpty)
+        #expect(AccessChanges.appleReminders(reminders, id: "gone", on: false) ==
+                [.appleReminders(id: "gone", action: "revoke")])
+    }
+
     @Test func accountsKeepAnAliasThatStillHoldsAGrantAfterSigningOut() throws {
         var current = try access(chat: #"[{"account":"gone"}]"#, meetings: #"[{"account":"work"}]"#)
         current.googleAccounts = [AccessResponse.GoogleAccount(alias: "work", address: "me@work.example", scopes: [])]

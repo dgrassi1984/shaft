@@ -26,6 +26,13 @@ public struct CoworkQueue: Sendable {
         active.append(Request(id: message.mid, text: message.text, created: created, state: .sending))
     }
 
+    public mutating func removeFailed(id: String) {
+        finished.removeAll { request in
+            guard request.id == id, case .failed = request.state else { return false }
+            return true
+        }
+    }
+
     /// The stream or feed may advance a request before the send is acknowledged. Late events leave it advanced.
     public mutating func transition(id: String, to state: State) {
         guard let index = active.firstIndex(where: { $0.id == id }) else { return }

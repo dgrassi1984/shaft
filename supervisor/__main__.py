@@ -593,6 +593,9 @@ def cmd_status(names: list[str]) -> int:
         from .core import location_enabled
         if location_enabled(name):
             print(f"  location    sees where you are, as your iPhone and Mac share it (shaft location {name} off)")
+        from .core import apple_reminders_grants
+        if apple_reminders_grants(name):
+            print(f"  Apple Reminders  " + ", ".join(g["name"] for g in apple_reminders_grants(name)))
         from .core import remarkable_enabled
         if remarkable_enabled(name):
             print(f"  remarkable  sends documents to your reMarkable and reads your notes (shaft remarkable {name} off)")
@@ -1448,6 +1451,41 @@ def cmd_remarkable(target: str | None, action: str | None, as_json: bool = False
           + f"; client ddvk/rmapi {st['client']}")
     for name in instance_names():
         print(f"{name}: remarkable " + ("on" if remarkable_enabled(name) else "off"))
+    return 0
+
+
+def cmd_apple_reminders(target, action, wanted="", ask=False, ids_only=False):
+    from . import apple_reminders as ar
+    if ask:
+        if target:
+            raise SystemExit("--ask takes no instance")
+        try:
+            st = ar.allow()
+        except ar.ReaderError as e:
+            raise SystemExit(str(e)) from None
+        print(ar.problem(st) or "Apple Reminders ready")
+        return 0 if st == "ready" else 1
+    if target:
+        instance_root(target)
+        if action:
+            try:
+                said = ar.change_grant(target, action, wanted or "", ids_only=ids_only)
+            except (ValueError, ar.ReaderError) as e:
+                raise SystemExit(str(e)) from None
+            log(f"{target}: Apple Reminders access {action} by the operator")
+    from .core import apple_reminders_grants
+    for name in [target] if target else instance_names():
+        grants = apple_reminders_grants(name)
+        print(f"{name}: " + (", ".join(g["name"] for g in grants) or "no Apple Reminders lists"))
+    if target and action:
+        print(said)
+    if not target:
+        st = ar.state()
+        print(ar.problem(st) or "Apple Reminders ready")
+        if st == "ready":
+            rows = ar.lists()
+            for row in rows:
+                print(ar.list_label(row, rows))
     return 0
 
 
@@ -2846,6 +2884,12 @@ def main(argv: list[str]) -> int:
     p.add_argument("target", nargs="?", help="setup, pair, unpair or an instance")
     p.add_argument("action", nargs="?", choices=("on", "off"))
     p.add_argument("--json", action="store_true", help="one JSON object (the apps)")
+    p = sub.add_parser("apple-reminders", help="Apple Reminders list grants and permission on this Mac")
+    p.add_argument("target", nargs="?")
+    p.add_argument("action", nargs="?", choices=("on", "off", "allow", "deny"))
+    p.add_argument("list", nargs="?")
+    p.add_argument("--ask", action="store_true")
+    p.add_argument("--id", action="store_true", help=argparse.SUPPRESS)
     p = sub.add_parser("printing", help="which of this Mac's printers an instance may print on: "
                                         "'<name> allow|deny <printer>', '<name> on' (default printer), "
                                         "'<name> off'; alone lists the grants and this Mac's printers")
@@ -3135,6 +3179,8 @@ def _dispatch(args, parser) -> int:
         return cmd_location(args.target, args.action)
     if args.cmd == "remarkable":
         return cmd_remarkable(args.target, args.action, args.json)
+    if args.cmd == "apple-reminders":
+        return cmd_apple_reminders(args.target, args.action, args.list, args.ask, args.id)
     if args.cmd == "printing":
         return cmd_printing(args.target, args.action, args.printer)
     if args.cmd == "tailnet":

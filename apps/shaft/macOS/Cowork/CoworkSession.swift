@@ -25,6 +25,7 @@ protocol CoworkSystem: AnyObject {
     func followReply(client: APIClient, target: ChatTarget) -> AsyncThrowingStream<ChatStreamEvent, Error>
     func stopOutput()
     func notify(id: String, target: ChatTarget, line: String)
+    func notifyUnsent()
 }
 
 /// What Co-work confirms right away (Daniele, 2026-12-14: "otherwise I stay there not knowing whether it heard me").
@@ -223,7 +224,37 @@ final class CoworkSession {
     private var retryAt: TimeInterval = 0
     private var retryDelay: TimeInterval = 1
 
+    private var unsent: CoworkUnsent
+    private var liveID: String?
+    private var inFlight: Set<String> = []
+    private var manualPausedAt: TimeInterval?
+    private var notifiedUnsent = false
+
+    var notSent: [CoworkUnsent.Item] {
+        unsent.items.filter { $0.id != liveID && !inFlight.contains($0.id) }
+    }
+
+    var unsentStorageError: Bool { unsent.storageError }
+
+    func canRetry(_ item: CoworkUnsent.Item) -> Bool {
+        guard let client = pairedStore()?.client, self.client === client else { return false }
+        return item.matches(client.credential)
+    }
+
+    func retry(_ item: CoworkUnsent.Item) {
+        guard notSent.contains(item), canRetry(item), let client else { return }
+        enqueueRequest(item, lastWord: VoiceClock.now(), client: client)
+    }
+
+    func discard(_ item: CoworkUnsent.Item) {
+        guard notSent.contains(item) else { return }
+        unsent.remove(item.id)
+        queue.removeFailed(id: item.id)
+    }
+
     private struct PendingSubmission {
+        let saved: CoworkUnsent.Item
+        let interrupted: Bool
         let prefix: String?
         let fallback: String?
         let kind: CoworkRefinement.Kind
@@ -297,10 +328,27 @@ final class CoworkSession {
     private var playingCue = false
     private var speechInterruption: CoworkSpeechInterruption?
 
-    init(defaults: UserDefaults = .standard, system: any CoworkSystem, pairedStore: @escaping () -> InstancesStore?) {
+    init(defaults: UserDefaults = .standard, system: any CoworkSystem, unsentFile: URL? = nil, pairedStore: @escaping () -> InstancesStore?) {
         self.defaults = defaults
         self.system = system
         self.pairedStore = pairedStore
+        #if DEBUG
+        let dev = ProcessInfo.processInfo.environment["SHAFT_DEV_COWORK"] == "1"
+        #else
+        let dev = false
+        #endif
+        let file: URL?
+        if dev {
+            file = nil
+        } else if let unsentFile {
+            file = unsentFile
+        } else if let directory = MacDevSession.directory {
+            file = directory.appending(path: "cowork-unsent.json")
+        } else {
+            file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+                .appending(path: "SHAFT").appending(path: "cowork-unsent.json")
+        }
+        unsent = CoworkUnsent(file: file)
         enabled = defaults.bool(forKey: "cowork.enabled")
         instance = defaults.string(forKey: "cowork.instance") ?? ""
         language = defaults.string(forKey: "cowork.language").flatMap(VoiceLanguage.init(rawValue:)) ?? .en
@@ -308,6 +356,13 @@ final class CoworkSession {
         voiceReplies = defaults.object(forKey: "cowork.voiceReplies") == nil || defaults.bool(forKey: "cowork.voiceReplies")
         shortcuts = CoworkShortcuts(defaults: defaults)
         pauseUntil = defaults.object(forKey: "cowork.pauseUntil") as? Date
+        devOverride = dev
+    }
+
+    private func notifyUnsentIfNeeded() {
+        guard !notifiedUnsent, !notSent.isEmpty else { return }
+        notifiedUnsent = true
+        system.notifyUnsent()
     }
 
     func startMonitoring() {
@@ -319,6 +374,7 @@ final class CoworkSession {
         }
         #endif
         guard monitor == nil else { return }
+        notifyUnsentIfNeeded()
         monitor = Task { [weak self] in
             while !Task.isCancelled {
                 self?.tick()
@@ -341,6 +397,7 @@ final class CoworkSession {
         if on {
             pauseUntil = nil
         } else {
+            clear()
             talkKey.reset()
             holdPending = false
             holdKeyDown = false
@@ -351,6 +408,10 @@ final class CoworkSession {
 
     #if DEBUG
     func setDevEnabled(_ on: Bool) {
+        if !devOverride {
+            resetConnection()
+            unsent = CoworkUnsent(file: nil)
+        }
         devOverride = true
         devStartPending = on && instance.isEmpty
         setEnabled(on)
@@ -358,6 +419,7 @@ final class CoworkSession {
     #endif
 
     func pauseListening(until date: Date?) {
+        if date.map({ $0 > Date() }) == true { clear() }
         pauseUntil = date
         tick()
     }
@@ -427,6 +489,8 @@ final class CoworkSession {
             tick()
         } else if holding {
             holding = false
+            endTurn?.cancel()
+            endTurn = nil
             releasing = Task { [weak self] in
                 do { try await Task.sleep(for: .milliseconds(700)) } catch { return }   // the transcriber's last words
                 guard !Task.isCancelled else { return }
@@ -453,8 +517,9 @@ final class CoworkSession {
     }
 
     func clear() {
-        clearSegment()
         manualDraft = CoworkManualDraft()
+        manualPausedAt = nil
+        clearSegment()
         endListeningCue()
     }
 
@@ -483,10 +548,13 @@ final class CoworkSession {
         segmentChangedAt = nil
         endTurn?.cancel()
         endTurn = nil
+        syncLive()
     }
 
     private func expireManualDraft(at now: TimeInterval) {
+        guard blockage == nil, startError == nil else { return }
         manualDraft.expire(at: now)
+        syncLive()
         if !holding, releasing == nil, let segmentChangedAt, now - segmentChangedAt >= 60 { clearSegment() }   // a held or latched request waits for its key
     }
 
@@ -509,17 +577,19 @@ final class CoworkSession {
     }
 
     private func tick() {
+        if notSent.isEmpty { notifiedUnsent = false }
+        if unsent.storageError { unsent.flush() }
         let store = pairedStore()
         if client !== store?.client {
             resetConnection()
             client = store?.client
+            notifyUnsentIfNeeded()
             if !devOverride, let data = defaults.data(forKey: "cowork.thread") {
                 threads = try? JSONDecoder().decode(DailyThreads.self, from: data)
             }
         }
         let now = VoiceClock.now()
         segmentAudio.setEnabled(VoicePreferences.refineDictation(defaults: defaults))
-        if mode == .manual { expireManualDraft(at: now) }
         if let store, enabled || devStartPending {
             if let first = store.instances.first, devStartPending || instance.isEmpty {
                 devStartPending = false
@@ -540,6 +610,7 @@ final class CoworkSession {
         }
         if let pauseUntil, pauseUntil <= Date() { self.pauseUntil = nil }
         updateBlockage(at: now)
+        if mode == .manual, ready { expireManualDraft(at: now) }
         let wanted = mode != .hold || holdPending || holding || releasing != nil
         if blockage == nil, now >= retryAt, wanted { startCapture() }
         if !wanted, ready || starting != nil { stopCapture() }   // hold mode: the microphone is off between holds
@@ -575,7 +646,14 @@ final class CoworkSession {
 
     private func block(_ reason: Pause, asNote: Bool) {
         blockage = reason
-        if ready || starting != nil { stopCapture() }
+        if ready || starting != nil {
+            if case .until = reason {
+                stopCapture()
+            } else {
+                preserveInterruptedRequest()
+                stopCapture(preserveDraft: mode == .manual)
+            }
+        }
         if asNote {
             for index in deliveries.indices {
                 if case .otherApp = reason, deliveries[index].kind == .voice { continue }
@@ -631,6 +709,10 @@ final class CoworkSession {
                 let now = VoiceClock.now()
                 readySince = now
                 lastHeard = now
+                if let paused = manualPausedAt {
+                    manualDraft.resume(after: now - paused)
+                    manualPausedAt = nil
+                }
                 startError = nil
                 retryAt = 0
                 beginHoldIfReady()
@@ -643,14 +725,15 @@ final class CoworkSession {
     private func captureFailed(_ problem: String, id: Int) {
         guard id == captureID else { return }
         if let readySince, VoiceClock.now() - readySince >= 10 { retryDelay = 1 }
-        stopCapture()
+        preserveInterruptedRequest()
+        stopCapture(preserveDraft: mode == .manual)
         interruptDelivery()
         startError = problem
         retryAt = VoiceClock.now() + retryDelay
         retryDelay = min(retryDelay * 2, 30)
     }
 
-    private func stopCapture() {
+    private func stopCapture(preserveDraft: Bool = false) {
         captureID += 1
         spokenDelivery = nil
         readySince = nil
@@ -660,7 +743,13 @@ final class CoworkSession {
         holdKeyDown = false
         releasing?.cancel()
         releasing = nil
-        clear()
+        if preserveDraft {
+            clearSegment()
+            unsent.flush()
+            endListeningCue()
+        } else {
+            clear()
+        }
         capture = CoworkCapture()
         segmentAudio.reset()
         let start = starting
@@ -711,6 +800,7 @@ final class CoworkSession {
             heardCued = true
             cue(.heard, text: holding ? "" : (addressedSegment ?? ""))
         }
+        syncLive()
         if holding || addressedSegment != nil { getReady(for: capture.text, at: now) }
         // While the Talk key holds (or latches) listening, silence before the first word keeps the request, its
         // "heard" cue and its audio for the refined transcript: clearing would pop the cue again at every pause.
@@ -718,7 +808,7 @@ final class CoworkSession {
             if !holding, releasing == nil { clearSegment() }
             return
         }
-        guard !holding else { return }
+        guard !holding, releasing == nil else { return }
         if mode == .manual, event.isFinal {
             finishSegment()
             return
@@ -807,7 +897,42 @@ final class CoworkSession {
         }
     }
 
-    private func finishRequest(_ resolved: String?, kind: CoworkRefinement.Kind, prefix: String? = nil) {
+    private func syncLive() {
+        let segment = holding || releasing != nil ? capture.text : addressedSegment
+        let prefix = mode == .manual && !holding && releasing == nil ? manualDraft.text : nil
+        guard let text = CoworkRefinement.combine(prefix: prefix, segment: segment), let client else {
+            if let liveID { unsent.remove(liveID); self.liveID = nil }
+            return
+        }
+        var item = unsent.items.first { $0.id == liveID } ??
+            CoworkUnsent.Item(text: text, instance: instance, language: language, credential: client.credential)
+        item.text = text
+        liveID = item.id
+        unsent.put(item)
+    }
+
+    private func preserveInterruptedRequest() {
+        let now = VoiceClock.now()
+        if holding || releasing != nil {
+            finishRequest(capture.text, kind: .direct, interrupted: true)
+        } else if mode == .manual {
+            if CoworkCapture.command(in: capture.text, addressedTo: instance)?.0 == .clear {
+                clear()
+            } else {
+                if let segment = addressedSegment {
+                    manualDraft.append(segment, at: now)
+                }
+                manualPausedAt = manualPausedAt ?? now
+            }
+        } else if mode == .auto, addressedSegment != nil {
+            let delivered = spokenDelivery.flatMap { $0.instance == instance ? $0.at : nil }
+            finishRequest(addressedSegment, kind: .addressed(at: capture.startedAt ?? now, deliveredAt: delivered),
+                          interrupted: true)
+        }
+        unsent.flush()
+    }
+
+    private func finishRequest(_ resolved: String?, kind: CoworkRefinement.Kind, prefix: String? = nil, interrupted: Bool = false) {
         let now = VoiceClock.now()
         let refineEnabled = VoicePreferences.refineDictation(defaults: defaults)
         let audioCapture: DictationAudioCapture? = refineEnabled ? segmentAudio.takeCapture(at: now) : nil
@@ -815,84 +940,109 @@ final class CoworkSession {
         let targetSpokenName = spokenName
         let targetLanguage = language
         let lastWord = min(now, source?.0.voicedUntil.flatMap { $0 > lastHeard - 2 ? $0 : nil } ?? lastHeard)
+        let savedLive = unsent.items.first { $0.id == liveID }
+        liveID = nil
         clear()
-        updateBlockage(at: now)
-        guard canCapture, let client else { return }
+        if !interrupted { updateBlockage(at: now) }
+        let cutOff = interrupted || !canCapture
+        if !interrupted, pauseUntil.map({ $0 > Date() }) == true {
+            if let savedLive { unsent.remove(savedLive.id) }
+            return
+        }
+        guard let client else { return }
 
-        let trimmedFallback = resolved?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasFallback = trimmedFallback?.contains(where: { $0.isLetter || $0.isNumber }) == true
-        let hasPrefix = prefix?.contains(where: { $0.isLetter || $0.isNumber }) == true
+        let addressing = CoworkAddressing(names: [targetInstance, targetSpokenName])
+        let segment = CoworkRefinement.resolve(whisper: nil, fallback: resolved, kind: kind, addressing: addressing)
+        let fallback = CoworkRefinement.combine(prefix: prefix, segment: segment)
+        if cutOff, mode == .manual, kind != .direct {
+            manualDraft.append(fallback, at: now)
+            manualPausedAt = now
+            liveID = savedLive?.id
+            syncLive()
+            unsent.flush()
+            return
+        }
         let shouldTranscribe: Bool
         switch kind {
-        case .direct:
-            shouldTranscribe = audioCapture != nil
-        case .addressed, .manualCommand:
-            shouldTranscribe = audioCapture != nil && hasFallback
+        case .direct: shouldTranscribe = audioCapture != nil
+        case .addressed, .manualCommand: shouldTranscribe = audioCapture != nil && segment != nil
         }
-        guard shouldTranscribe || hasFallback || hasPrefix else { return }
-
-        if shouldTranscribe, let audioCapture {
-            let task = Task<String?, Never> {
-                await Self.transcribeWithTimeout(
-                    client: client, capture: audioCapture, language: targetLanguage,
-                    instance: targetInstance, timeoutFloor: Self.refinementTimeoutFloor
-                )
-            }
-            pendingSubmissions.append(PendingSubmission(
-                prefix: prefix, fallback: resolved, kind: kind,
-                instance: targetInstance, spokenName: targetSpokenName,
-                language: targetLanguage, lastWord: lastWord, client: client, transcription: task
-            ))
-            drainSubmissions()
+        guard shouldTranscribe || fallback != nil else {
+            if let savedLive { unsent.remove(savedLive.id) }
             return
         }
 
-        if pendingSubmissions.isEmpty {
-            let addressing = CoworkAddressing(names: [targetInstance, targetSpokenName])
-            let segment = CoworkRefinement.resolve(whisper: nil, fallback: resolved, kind: kind, addressing: addressing)
-            guard let request = CoworkRefinement.combine(prefix: prefix, segment: segment) else { return }
-            enqueueRequest(request, instance: targetInstance, language: targetLanguage, lastWord: lastWord, client: client)
-        } else {
-            let task = Task<String?, Never> { nil }
-            pendingSubmissions.append(PendingSubmission(
-                prefix: prefix, fallback: resolved, kind: kind,
-                instance: targetInstance, spokenName: targetSpokenName,
-                language: targetLanguage, lastWord: lastWord, client: client, transcription: task
-            ))
-            drainSubmissions()
+        var saved = savedLive ?? CoworkUnsent.Item(text: "", instance: targetInstance,
+                                                  language: targetLanguage, credential: client.credential)
+        saved.text = fallback.map { cutOff ? $0 + "\n\n" + CoworkUnsent.cutOffLine : $0 } ?? ""
+        if !saved.text.isEmpty { unsent.put(saved, immediately: true) }
+        inFlight.insert(saved.id)
+
+        if !shouldTranscribe, pendingSubmissions.isEmpty {
+            enqueueRequest(saved, lastWord: lastWord, client: client)
+            return
         }
+        let task = Task<String?, Never> {
+            guard shouldTranscribe, let audioCapture else { return nil }
+            return await Self.transcribeWithTimeout(
+                client: client, capture: audioCapture, language: targetLanguage,
+                instance: targetInstance, timeoutFloor: Self.refinementTimeoutFloor
+            )
+        }
+        pendingSubmissions.append(PendingSubmission(
+            saved: saved, interrupted: cutOff, prefix: prefix, fallback: resolved, kind: kind,
+            instance: targetInstance, spokenName: targetSpokenName,
+            language: targetLanguage, lastWord: lastWord, client: client, transcription: task
+        ))
+        drainSubmissions()
     }
 
     private func drainSubmissions() {
         guard submitting == nil else { return }
         submitting = Task { [weak self] in
-            while !Task.isCancelled, let self, !self.pendingSubmissions.isEmpty {
-                let item = self.pendingSubmissions.removeFirst()
+            // Keep the refining item pending until it can be enqueued, so reset can release its id too.
+            while !Task.isCancelled, let self, let item = self.pendingSubmissions.first {
                 let transcription = item.transcription
                 let whisper = await withTaskCancellationHandler {
                     await transcription.value
                 } onCancel: {
                     transcription.cancel()
                 }
-                guard !Task.isCancelled, self.client === item.client else { continue }
+                guard !Task.isCancelled else { return }
+                self.pendingSubmissions.removeFirst()
+                guard self.client === item.client else {
+                    self.inFlight.remove(item.saved.id)
+                    continue
+                }
                 let addressing = CoworkAddressing(names: [item.instance, item.spokenName])
                 let segment = CoworkRefinement.resolve(whisper: whisper, fallback: item.fallback,
                                                        kind: item.kind, addressing: addressing)
-                guard let request = CoworkRefinement.combine(prefix: item.prefix, segment: segment) else { continue }
-                self.enqueueRequest(request, instance: item.instance, language: item.language, lastWord: item.lastWord,
-                                    client: item.client)
+                guard let request = CoworkRefinement.combine(prefix: item.prefix, segment: segment) else {
+                    self.unsent.remove(item.saved.id)
+                    self.inFlight.remove(item.saved.id)
+                    continue
+                }
+                var saved = item.saved
+                saved.text = item.interrupted ? request + "\n\n" + CoworkUnsent.cutOffLine : request
+                self.enqueueRequest(saved, lastWord: item.lastWord, client: item.client)
             }
             if !Task.isCancelled, let self { self.submitting = nil }
         }
     }
 
-    private func enqueueRequest(_ request: String, instance: String, language: VoiceLanguage, lastWord: TimeInterval,
-                                client: APIClient) {
-        let message = OutgoingMessage(text: request, mode: .queue, voice: true)
+    private func enqueueRequest(_ item: CoworkUnsent.Item, lastWord: TimeInterval, client: APIClient) {
+        guard item.matches(client.credential) else {
+            inFlight.remove(item.id)
+            return
+        }
+        unsent.put(item, immediately: true)
+        inFlight.insert(item.id)
+        let message = OutgoingMessage(mid: item.id, text: item.text, mode: .queue, voice: true)
+        queue.removeFailed(id: item.id)
         waits[message.mid] = (lastWord, VoiceClock.now())
-        cue(.sent, text: request)
+        cue(.sent, text: item.text)
         queue.enqueue(message, created: VoiceClock.now())
-        outgoing.append(Outgoing(message: message, instance: instance, language: language))
+        outgoing.append(Outgoing(message: message, instance: item.instance, language: item.language))
         if sending == nil {
             sending = Task {
                 while !Task.isCancelled, !outgoing.isEmpty {
@@ -928,6 +1078,7 @@ final class CoworkSession {
 
     private func send(_ work: Outgoing, client: APIClient) async {
         let id = work.message.mid
+        let storage = unsent
         preparingVoices[id] = Task {
             _ = await client.voices(work.instance, within: .seconds(2))
             if !Task.isCancelled { preparingVoices[id] = nil }
@@ -953,6 +1104,8 @@ final class CoworkSession {
                 message.cid = try await fetchThread(for: work.instance, cache: cache, client: client)
                 response = try await client.send(work.instance, message)
             }
+            storage.remove(id)
+            inFlight.remove(id)
             try Task.checkCancellation()
             queue.transition(id: id, to: .queued)
             let target = ChatTarget(instance: work.instance, cid: response.chat ?? message.cid)
@@ -961,7 +1114,9 @@ final class CoworkSession {
                 if !Task.isCancelled { following[id] = nil }
             }
         } catch {
+            inFlight.remove(id)
             if !Task.isCancelled {
+                notifyUnsentIfNeeded()
                 preparingVoices.removeValue(forKey: id)?.cancel()
                 queue.transition(id: id, to: .failed(reason: error.localizedDescription))
             }
@@ -1316,11 +1471,18 @@ final class CoworkSession {
     }
 
     private func resetConnection() {
+        unsent.flush()
+        liveID = nil
+        // A connection change or shutdown leaves the last heard words available for recovery.
+        manualDraft = CoworkManualDraft()
         restartCapture()
         interruptDelivery()
         submitting?.cancel()
         submitting = nil
-        for item in pendingSubmissions { item.transcription.cancel() }
+        for item in pendingSubmissions {
+            item.transcription.cancel()
+            inFlight.remove(item.saved.id)
+        }
         pendingSubmissions.removeAll()
         sending?.cancel()
         sending = nil
@@ -1337,6 +1499,8 @@ final class CoworkSession {
         threads = nil
         refreshingInstances?.cancel()
         refreshingInstances = nil
+        // The send already in progress releases its own id when it finishes.
+        for work in outgoing { inFlight.remove(work.message.mid) }
         outgoing.removeAll()
         queue = CoworkQueue()
         deliveries.removeAll()

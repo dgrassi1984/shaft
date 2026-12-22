@@ -206,6 +206,7 @@ def setup(base: Path, port: int):
     from supervisor import telegram as telegram_mod    # the real pairing state, on this folder (SUP_DIR above)
     from supervisor import contacts, contacts_messages, redact
     from supervisor import shortcuts as shortcuts_mod  # never this Mac's Shortcuts (the `shortcuts` CLI)
+    from supervisor import apple_reminders as apple_reminders_mod
     from supervisor import remarkable as remarkable_mod
     from supervisor import printing as printing_mod    # never this Mac's CUPS printers (`lpstat` / `lp`)
 
@@ -320,6 +321,25 @@ def setup(base: Path, port: int):
         _read_json(setup_state).get("provider") or {}).get("models", []) else real_base_url_for(model)).start()
     mock.patch.object(app_api, "_unfinished", side_effect=lambda name: None if name in _read_json(setup_state).get(
         "created", []) else "its memory store was never made").start()
+
+    reminders_permission = base / "apple-reminders-ready"
+    reminder_lists = [
+        {"id": "list-shopping", "title": "Shopping", "account": "iCloud", "writable": True, "default": True, "open": 3},
+        {"id": "list-family", "title": "Family (shared)", "account": "iCloud", "writable": True, "default": False, "open": 5},
+        {"id": "list-work", "title": "Work", "account": "Exchange", "writable": True, "default": False, "open": 2},
+    ]
+
+    def reminders_state():
+        return "ready" if reminders_permission.exists() else "needs-reminders"
+
+    def reminders_lists():
+        if reminders_state() != "ready":
+            raise apple_reminders_mod.ReaderError("needs-reminders", "Allow Apple Reminders")
+        return [dict(row) for row in reminder_lists]
+
+    def allow_reminders(req):
+        reminders_permission.touch()
+        return app_api._said("Apple Reminders ready")
 
     def messenger_state(app):
         return _read_json(base / "messengers.json").get(app, "ready")
@@ -769,6 +789,7 @@ def setup(base: Path, port: int):
 
     fixture_routes = {
         r"/messengers/(?P<app>signal|whatsapp)/chats": {"GET": messenger_chats},
+        r"/apple-reminders/allow": {"POST": allow_reminders},
         r"/messengers/signal/allow": {"POST": allow_signal},
         r"/server/restart": {"GET": server_restart, "POST": server_restart},
     }
@@ -1015,6 +1036,15 @@ def setup(base: Path, port: int):
                 return False, f"no instance named {name!r}"
             core.set_remarkable_enabled(name, op == "on")
             return True, f"{name}: remarkable {op}"
+        if verb == "apple-reminders" and len(args) in (3, 6):
+            name, op = args[1:3]
+            if name not in names():
+                return False, f"no instance named {name!r}"
+            try:
+                return True, apple_reminders_mod.change_grant(name, op, args[-1] if len(args) == 6 else "",
+                                                              ids_only=True)
+            except (ValueError, apple_reminders_mod.ReaderError) as e:
+                return False, str(e)
         if verb == "printing" and len(args) in (3, 4):   # per-printer allow-list on this folder, never lpstat
             name, op = args[1], args[2]
             if name not in names():
@@ -1269,6 +1299,8 @@ def setup(base: Path, port: int):
               # never the Mac's own Playwright cache: the version `browser install` recorded here
               mock.patch("supervisor.browser.version", side_effect=lambda: _read_json(setup_state).get("browser")),
               mock.patch.object(setup_access, "access", side_effect=access),
+              mock.patch.object(apple_reminders_mod, "state", side_effect=reminders_state),
+              mock.patch.object(apple_reminders_mod, "lists", side_effect=reminders_lists),
               mock.patch.object(web_config, "_messengers", side_effect=messenger_access),
               mock.patch.object(app_api, "ROUTES", routes),
               mock.patch.object(app_api, "_settings_listing", side_effect=supervisor_settings),
