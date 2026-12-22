@@ -55,6 +55,17 @@ class VoiceTurnTest(InstanceFixture, unittest.TestCase):
                 self.assertEqual(prompts.COWORK_NOTE in system, note == "cowork")
                 self.assertEqual(prompts.VOICE_NOTE in system, note == "voice")
 
+    def test_a_voice_that_has_tones_is_told_how_and_its_marks_stay_out_of_the_record(self):
+        """Bug guarded: the instance offered marks its voice cannot say, or its episodes full of them."""
+        for request, told in (({"voice": True, "tones": True}, True), ({"voice": True, "cowork": True, "tones": True}, True),
+                              ({"voice": True}, False), ({"tones": True}, False)):
+            with self.subTest(request=request):
+                bodies = self.answer(request, [{"content": "[tone: happy] It is sunny. [tone: calm] No rain."}])
+                self.assertEqual(prompts.TONE_NOTE in self.system(bodies[0]), told)
+                said = [e for e in self.episodes() if e.get("kind") == "talk"][-1]["content"]
+                if request.get("voice"):
+                    self.assertEqual(said, "It is sunny. No rain.")
+
     def test_voice_effort_reaches_every_model_call_of_a_voice_turn_and_never_a_typed_one(self):
         """Bug guarded: VOICE_REASONING_EFFORT ignored on a spoken reply (M0: low cut the first word from 3.3 s to
         2.0 s), applied to only its first model call, or leaking into typed replies."""

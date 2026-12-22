@@ -1169,6 +1169,24 @@ def shortcuts_lock(name: str):
     return _grant_lock(name, "shortcuts")
 
 
+def apple_reminders_lock(name: str):
+    return _grant_lock(name, "apple-reminders")
+
+
+def apple_reminders_grants(name: str) -> list[dict]:
+    raw = _tool_settings(name).get("apple_reminders")
+    if not isinstance(raw, list):
+        return []
+    return list({g["list"]: g for g in raw if isinstance(g, dict)
+                 and isinstance(g.get("list"), str) and g["list"]
+                 and isinstance(g.get("name"), str)}.values())
+
+
+def set_apple_reminders_grants(name: str, grants: list[dict]) -> None:
+    result = list({g["list"]: {"list": g["list"], "name": g["name"]} for g in grants}.values())
+    _update_tool_settings(name, apple_reminders=result or None)
+
+
 def printing_lock(name: str):
     return _grant_lock(name, "printing")
 

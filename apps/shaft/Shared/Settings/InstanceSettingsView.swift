@@ -519,6 +519,7 @@ private struct InstanceAccessSection: View {
     @State private var folderPath = ""
     @State private var tailnetHost = ""
     @State private var openMessengers: Set<String> = []
+    @State private var appleRemindersGrantVersion = 0
     /// The server runs on this Mac (LocalServer): Add Folder… opens the picker; nil while that is being asked.
     @State private var serverIsThisMac: Bool?
 
@@ -533,6 +534,7 @@ private struct InstanceAccessSection: View {
                 accountCard(account, access: access)
             }
             personalSection(access)
+            if let appleReminders = access.appleReminders { appleRemindersSection(appleReminders) }
             if let tabs = access.browserTabs {
                 Section {
                     BrowserTabAccessRows(tabs: tabs, client: client, setGrant: setGrant,
@@ -693,6 +695,33 @@ private struct InstanceAccessSection: View {
         return fresh.state == "ready"
     }
 
+    private func refreshAppleReminders() async throws -> String? {
+        let grantVersion = appleRemindersGrantVersion
+        let answer = try await client.access(instance)
+        try Task.checkCancellation()
+        guard let fresh = answer.appleReminders else { return nil }
+        // A permission check can finish during or after a grant; preserve the current grants in either case.
+        if saving, let current = access?.appleReminders {
+            let grantedIDs = Set(current.lists.filter(\.granted).map(\.id))
+            var merged = fresh
+            merged.all = current.all
+            merged.lists = fresh.lists.map { list in
+                var list = list
+                list.granted = grantedIDs.contains(list.id)
+                return list
+            }
+            let freshIDs = Set(merged.lists.map(\.id))
+            merged.lists += current.lists.filter { $0.granted && !freshIDs.contains($0.id) }
+            access?.appleReminders = merged
+        } else if grantVersion != appleRemindersGrantVersion {
+            access?.appleReminders?.state = fresh.state
+            access?.appleReminders?.problem = fresh.problem
+        } else {
+            access?.appleReminders = fresh
+        }
+        return fresh.state
+    }
+
     /// What is not tied to a Google account: the operator's day, devices and Claude.
     private func personalSection(_ access: AccessResponse) -> some View {
         Section {
@@ -708,7 +737,7 @@ private struct InstanceAccessSection: View {
             }
             if access.reminders != nil {
                 grantToggle("Reminders", symbol: "checklist", grant: "reminders", isOn: access.reminders == true,
-                            note: "It may set reminders that show in your Reminders.")
+                            note: "It may set reminders in SHAFT's own Reminders (not Apple's Reminders app).")
             }
             if access.location != nil { locationRow(isOn: access.location == true) }
             if access.printers == nil, access.printing != nil {   // an older server: one switch
@@ -776,6 +805,59 @@ private struct InstanceAccessSection: View {
             AccessNote(note)
         }
         .disabled(saving)
+    }
+
+    private func appleRemindersSection(_ appleReminders: AppleRemindersAccess) -> some View {
+        let ready = appleReminders.state == "ready"
+        let multipleAccounts = Set(appleReminders.lists.map(\.account).filter { !$0.isEmpty }).count > 1
+        let shownLists = ready ? appleReminders.lists : appleReminders.lists.filter(\.granted)
+        return Section {
+            if !ready {
+                AppleRemindersPermission(reminders: appleReminders, client: client) {
+                    try await refreshAppleReminders()
+                }
+                .disabled(saving)
+            }
+            if ready || appleReminders.all {
+                Toggle(isOn: Binding(
+                    get: { self.access?.appleReminders?.all == true },
+                    set: { setGrants(AccessChanges.appleReminders(appleReminders, on: $0)) }
+                )) {
+                    Label("All lists", systemImage: "checklist")
+                }
+                .disabled(saving || (!ready && !appleReminders.all))
+            }
+            if !appleReminders.all {
+                if ready, shownLists.isEmpty {
+                    Text("No lists in Reminders.").foregroundStyle(Color.textSecondary)
+                }
+                ForEach(shownLists) { list in
+                    Toggle(isOn: Binding(
+                        get: { self.access?.appleReminders?.lists.first { $0.id == list.id }?.granted == true },
+                        set: { setGrants(AccessChanges.appleReminders(appleReminders, id: list.id, on: $0)) }
+                    )) {
+                        Label {
+                            VStack(alignment: .leading, spacing: Design.Space.s4) {
+                                Text(list.name)
+                                if let detail = AppleRemindersListFormat.detail(list, multipleAccounts: multipleAccounts,
+                                                                                ready: ready) {
+                                    Text(detail).font(.caption).foregroundStyle(Color.textSecondary)
+                                }
+                            }
+                        } icon: {
+                            Image(systemName: "list.bullet")
+                        }
+                    }
+                    .disabled(saving || (!ready && !list.granted))
+                }
+            }
+        } header: {
+            Text("Apple Reminders")
+        } footer: {
+            Text("It reads and changes these lists in Apple's Reminders app, for example your shopping list. Changes reach your iPhone and other devices through iCloud, and everyone a list is shared with sees them.")
+                .foregroundStyle(Color.textSecondary)
+        }
+        .listRowBackground(Color.elevated)
     }
 
     private func foldersSection(_ folders: [AccessResponse.SharedFolder]) -> some View {
@@ -989,10 +1071,15 @@ private struct InstanceAccessSection: View {
 
     private func setGrants(_ grants: [AccessGrant], onSuccess: (() -> Void)? = nil) {
         guard !saving, !grants.isEmpty else { return }
+        let changesAppleReminders = grants.contains { $0.grant == "apple_reminders" }
+        if changesAppleReminders { appleRemindersGrantVersion += 1 }
         saving = true
         changeError = nil
         Task {
-            defer { saving = false }
+            defer {
+                if changesAppleReminders { appleRemindersGrantVersion += 1 }
+                saving = false
+            }
             do {
                 for grant in grants {
                     access = try await client.grantAccess(instance, grant)
@@ -1597,6 +1684,7 @@ private struct VoiceSettingsSection: View {
                     languageRow(language, voices: voices)
                 }
                 if voices.speed != nil { speedRow(voices) }      // a server older than the setting sends none
+                if let emotion = voices.emotion { emotionRow(emotion) }
                 ForEach(voices.proposals.filter { $0.state == "open" }, id: \.id) { proposal in
                     proposalRow(proposal)
                 }
@@ -1655,6 +1743,29 @@ private struct VoiceSettingsSection: View {
             defer { model.pending = nil }
             do { model.voices = try await client.setVoiceSpeed(store.instance, speed: speed) }
             catch { model.rowErrors["speed"] = APIError.from(error)?.message }
+        }
+    }
+
+    private func emotionRow(_ emotion: VoicesResponse.Emotion) -> some View {
+        VStack(alignment: .leading, spacing: Design.Space.s4) {
+            Toggle("Emotion in the voice", isOn: Binding(get: { emotion.on && emotion.available },
+                                                        set: { setEmotion($0) }))
+                .disabled(!emotion.available)
+            Text(emotion.available
+                 ? "The instance chooses the tone of a sentence: happy, sorry, urgent, calm or puzzled. Most stay neutral."
+                 : "The chosen voice speaks in one tone. Pick a voice marked “Expresses emotion”.")
+                .font(.footnote).foregroundStyle(Color.textSecondary)
+            errorRow("emotion")
+        }
+    }
+
+    private func setEmotion(_ on: Bool) {
+        model.pending = "emotion"
+        model.rowErrors["emotion"] = nil
+        Task {
+            defer { model.pending = nil }
+            do { model.voices = try await client.setVoiceEmotion(store.instance, on: on) }
+            catch { model.rowErrors["emotion"] = APIError.from(error)?.message }
         }
     }
 

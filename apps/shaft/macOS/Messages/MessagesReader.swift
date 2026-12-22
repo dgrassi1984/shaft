@@ -17,7 +17,7 @@ import SQLite3
 /// {"ok": false, "error": a stable word, "message": …}. Operations: `status` (what is there and what is allowed; never
 /// a prompt), `allow-signal` (asks for the Keychain item, with macOS's own prompt), `signal-key` (the item, without a
 /// prompt), `whatsapp-query` ({sql, params, store: "contacts" for its address book} → rows) and `whatsapp-file`
-/// ({path} → the file's bytes).
+/// ({path} → the file's bytes). The operations on Apple's Reminders, which do write, are `RemindersReader`'s.
 enum MessagesReader {
     static let flag = "--messages-reader"
     /// Info.plist key the server looks for before it runs the app this way: an older SHAFT would open its window.
@@ -71,6 +71,7 @@ enum MessagesReader {
     }
 
     static func answer(_ operation: String, _ request: [String: Any], places: Places = Places()) throws -> Data {
+        if RemindersReader.handles(operation) { return json(try RemindersReader.answer(operation, request)) }
         switch operation {
         case "status": return json(state(places))
         case "allow-signal": return json(["key": try signalKey(asking: true)])

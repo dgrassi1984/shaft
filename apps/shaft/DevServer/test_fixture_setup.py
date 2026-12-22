@@ -392,6 +392,38 @@ class FixtureSetupTest(unittest.TestCase):
             self.assertEqual(grant("revoke"), off)
             self.assertFalse(api("remarkable")["instances"]["tundra"])
 
+    def test_apple_reminders_access(self):
+        with tempfile.TemporaryDirectory(prefix="shaft-fixture-test-") as directory, mock.patch.dict(os.environ):
+            self.addCleanup(mock.patch.stopall)
+            web, *_ = fixture.setup(Path(directory), 8899)
+            device, secret = web.add_device("mac-app", "operator@local", "macos")
+            headers = {"host": "127.0.0.1:8899", "authorization": f"Bearer {device}.{secret}",
+                       "content-type": "application/json"}
+
+            def api(path, method="GET", data=None, expected=200):
+                response = web.respond(web.Request(method, f"/app/v1/{path}", headers,
+                                                   json.dumps(data).encode() if data is not None else b""))
+                self.assertEqual(response.status, expected, response.body)
+                return json.loads(response.body)
+
+            def grant(action, **which):
+                return api("access/tundra", "POST", {"grant": "apple_reminders", "action": action,
+                                                    **which})["apple_reminders"]
+
+            self.assertEqual(api("access/tundra")["apple_reminders"]["state"], "needs-reminders")
+            api("apple-reminders/allow", "POST")
+            access = api("access/tundra")["apple_reminders"]
+            self.assertEqual(access["state"], "ready")
+            self.assertEqual(len(access["lists"]), 3)
+            api("access/tundra", "POST", {"grant": "apple_reminders", "action": "grant", "what": "Shopping"},
+                expected=409)
+            self.assertTrue(grant("grant", what="list-family")["lists"][1]["granted"])
+            self.assertFalse(grant("revoke", what="list-family")["lists"][1]["granted"])
+            self.assertTrue(grant("grant", all=True)["all"])
+            api("access/tundra", "POST", {"grant": "apple_reminders", "action": "revoke", "what": "list-family"},
+                expected=409)
+            self.assertFalse(grant("revoke", all=True)["all"])
+
     def test_printers_access_uses_fixture_printers(self):
         with tempfile.TemporaryDirectory(prefix="shaft-fixture-test-") as directory, mock.patch.dict(os.environ):
             self.addCleanup(mock.patch.stopall)

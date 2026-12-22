@@ -99,6 +99,9 @@ struct VoicePicker: View {
                 VStack(alignment: .leading, spacing: Design.Space.s4) {
                     Text(voice.name)
                     Text(voice.language).font(.caption).foregroundStyle(Color.textSecondary)
+                    if voice.emotion == true {
+                        Text("Expresses emotion").font(.caption).foregroundStyle(Color.textSecondary)
+                    }
                     if current == voice.identifier {
                         Label("In use", systemImage: "checkmark").font(.caption)
                     }

@@ -107,6 +107,39 @@ public struct RemarkableAccess: Codable, Sendable, Equatable {
     public var connectUrl: String
 }
 
+public struct AppleRemindersAccess: Codable, Sendable, Equatable {
+    public var state: String
+    public var problem: String?
+    public var all: Bool
+    public var lists: [List]
+
+    public init(state: String, problem: String? = nil, all: Bool = false, lists: [List] = []) {
+        self.state = state
+        self.problem = problem
+        self.all = all
+        self.lists = lists
+    }
+
+    public struct List: Codable, Sendable, Equatable, Identifiable {
+        public var id: String
+        public var name: String
+        public var account: String
+        public var writable: Bool
+        public var granted: Bool
+        public var present: Bool
+
+        public init(id: String, name: String, account: String = "", writable: Bool = true,
+                    granted: Bool = false, present: Bool = true) {
+            self.id = id
+            self.name = name
+            self.account = account
+            self.writable = writable
+            self.granted = granted
+            self.present = present
+        }
+    }
+}
+
 public struct RemarkableStatus: Decodable, Sendable {
     public var installed: Bool
     public var paired: Bool
@@ -147,6 +180,8 @@ public struct AccessResponse: Codable, Sendable, Equatable {
     public var claudeNotes: Bool?
     /// Whether it may set reminders (shown in Reminders), nil on older servers.
     public var reminders: Bool?
+    /// The operator's Apple Reminders lists on the server Mac, nil on older servers.
+    public var appleReminders: AppleRemindersAccess?
     /// Whether it opens calendar event threads, nil on older servers.
     public var eventThreads: Bool?
     /// Whether an event's thread shows only once it has written something there, nil on older servers.
@@ -437,6 +472,16 @@ public struct AccessGrant: Codable, Sendable, Equatable {
 
     public static func shortcut(id: String, action: String = "grant") -> AccessGrant {
         AccessGrant(grant: "shortcut", action: action, what: id)
+    }
+
+    /// Grants or revokes every Apple Reminders list.
+    public static func appleRemindersAll(action: String = "grant") -> AccessGrant {
+        AccessGrant(grant: "apple_reminders", action: action, all: true)
+    }
+
+    /// Grants or revokes one Apple Reminders list by ID.
+    public static func appleReminders(id: String, action: String = "grant") -> AccessGrant {
+        AccessGrant(grant: "apple_reminders", action: action, what: id)
     }
 
     /// Grants or revokes one conversation by ID, or every conversation when no ID is given.

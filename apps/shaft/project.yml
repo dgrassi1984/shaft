@@ -210,6 +210,11 @@ targets:
           can see where you are.
         # The server reads this before it runs the app as its messages reader (macOS/Messages/MessagesReader.swift).
         SHAFTMessagesReader: 1
+        # The same process also reads and changes Apple's Reminders (macOS/Messages/RemindersReader.swift).
+        SHAFTRemindersReader: 1
+        NSRemindersFullAccessUsageDescription: >-
+          The instances you choose read and change your lists in Reminders when you ask them to, for example your
+          shopping list.
         # Meeting recording (online): the other participants, through the sound other apps play.
         NSAudioCaptureUsageDescription: >-
           SHAFT records the sound of your call while you record a meeting, so the transcript has everyone who spoke.
@@ -284,6 +289,8 @@ targets:
         com.apple.security.device.audio-input: true
         # Location sharing (Settings → Location), under the hardened runtime.
         com.apple.security.personal-information.location: true
+        # Apple's Reminders, under the hardened runtime: calendars and reminders share this one.
+        com.apple.security.personal-information.calendars: true
         com.apple.developer.icloud-services: [CloudKit]
         com.apple.developer.icloud-container-identifiers: [iCloud.$(SHAFT_BUNDLE_PREFIX).shaft]
         com.apple.developer.icloud-container-environment: $(SHAFT_ICLOUD_ENVIRONMENT)
@@ -333,6 +340,7 @@ targets:
       - path: macOS/ShareMenu.swift
       - path: macOS/UpdateFeed.swift
       - path: macOS/Messages/MessagesReader.swift
+      - path: macOS/Messages/RemindersReader.swift
       - path: macOS/Browser
       - path: macOS/Cowork/CoworkHotKeys.swift
       - path: macOS/Cowork/CoworkSession.swift

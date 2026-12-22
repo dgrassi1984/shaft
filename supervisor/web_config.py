@@ -23,7 +23,7 @@ from .web_pages import Html, h, join
 
 WHO = "web"
 VERBS = ("config-set", "config-unset", "drive-set", "drive-remove", "limit", "jobs", "share", "mail", "calendar", "gdrive", "gchat", "messenger",
-         "meetings", "shortcuts", "claude-notes", "reminders", "event-threads", "event-threads-quiet", "location", "printing", "remarkable", "tabs", "screen",
+         "meetings", "shortcuts", "claude-notes", "reminders", "event-threads", "event-threads-quiet", "location", "printing", "remarkable", "apple-reminders", "tabs", "screen",
          "tailnet", "battery-switch", "channel", "orders-add", "orders-drop")
 DRIVE_MAX = 20000
 
@@ -158,6 +158,13 @@ def run(verb: str, name: str, form: dict) -> tuple[int, str]:
         if form.get("op") not in ("on", "off"):
             raise Refused("reMarkable on or off?")
         return _ran(["remarkable", name, form["op"]])
+    if verb == "apple-reminders":
+        op, what = form.get("op"), form.get("what", "")
+        if op in ("on", "off"):
+            return _ran(["apple-reminders", name, op])
+        if op in ("allow", "deny") and what:
+            return _ran(["apple-reminders", name, op, "--id", "--", what])
+        raise Refused("Choose all lists or a list id")
     if verb == "printing":
         op, what = form.get("op", ""), form.get("what", "").strip()
         if op in ("on", "off"):
@@ -1087,7 +1094,20 @@ def access_page(name: str, a: dict, row: str = "", alias: str | None = None) -> 
     unfiled = h('<ul class="lines"><li>Unfiled meetings {b}</li></ul>',
                 b=button("meetings", unfiled_op.title(), f"{unfiled_op.title()} access to unfiled meetings for {n}?",
                          {"name": n, "op": unfiled_op, "unfiled": "1"}, cls="small"))
+    ar = a.get("apple_reminders", {})
+    ar_parts = [h('<p>{problem}</p>', problem=ar.get("problem") or "Apple Reminders ready"),
+                button("apple-reminders", "Turn off all lists" if ar.get("all") else "Allow all lists",
+                       f"Change Apple Reminders access for {n}?",
+                       {"name": n, "op": "off" if ar.get("all") else "on"}, cls="small")]
+    if not ar.get("all"):
+        for r in ar.get("lists", []):
+            ar_parts.append(h('<p>{name} ({account}) {b}</p>', name=r["name"], account=r["account"],
+                              b=button("apple-reminders", "Deny" if r["granted"] else "Allow",
+                                       f"Change access to this list for {n}?",
+                                       {"name": n, "op": "deny" if r["granted"] else "allow", "what": r["id"]},
+                                       cls="small")))
     personal = {
+        "apple-reminders": ("Apple Reminders", join(ar_parts)),
         "reminders": ("Reminders", reminder_access),
         "event-threads": ("Event threads", event_access),
         "location": ("Your location", location_access),
@@ -1305,7 +1325,7 @@ def _remarkable(name: str) -> dict:
 
 def access(name: str) -> dict:
     """What the Access page shows, from the readers the CLI verbs use."""
-    from . import battery, cloudllm, google, jobs
+    from . import apple_reminders, battery, cloudllm, google, jobs
     from .core import event_threads_enabled, event_threads_quiet, location_enabled, reminders_enabled
     from .core import (calendar_grants, claude_notes, gdrive_grants, gchat_grants, describe_key, disabled_tools, instance_root,
                        mail_grants, mail_watch, read_secrets, meetings_grants, shared_folders)
@@ -1322,6 +1342,7 @@ def access(name: str) -> dict:
             "meetings": meetings_grants(name), "claude_notes": claude_notes(name),
             "reminders": reminders_enabled(name), "event_threads": event_threads_enabled(name),
             "event_threads_quiet": event_threads_quiet(name),
+            "apple_reminders": apple_reminders.access(name),
             "location": location_enabled(name), "remarkable": _remarkable(name), **_printers(name), "browser_tabs": tabs.access(name), "screen": screen.access(name), **_shortcuts(name), "messengers": _messengers(name),
             "tailnet": tailnet.access(name),
             "google_accounts": {alias: {k: data.get(k) for k in ("address", "client", "scope", "created")}

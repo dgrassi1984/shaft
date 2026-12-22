@@ -1334,7 +1334,7 @@ def _voice_heard(req: Request, n: str) -> Response:
 
 
 def _speech(req: Request) -> Response:
-    from . import speech
+    from . import speech, voices
 
     data = _body(req)
     if set(data) != {"voice", "text"}:
@@ -1343,7 +1343,7 @@ def _speech(req: Request) -> Response:
     if not voice or not 1 <= len(text) <= 2000:
         raise Refusal(400, "bad_request", "Send a voice identifier and 1 to 2000 characters of text.")
     try:
-        stream = speech.stream(voice, text, req.client_gone or (lambda: False))
+        stream = speech.stream(voice, text, req.client_gone or (lambda: False), voices.tone_of(voice, text))
         rate = next(stream)  # wait for the first audio before committing to a 200
     except speech.Refused as exc:
         raise Refusal(409, "refused", str(exc)) from None
@@ -2631,7 +2631,7 @@ def _voices_of(n: str) -> dict:
         return row and {**row, **({"ts": stamp(row["ts"]) or row["ts"]} if row.get("ts") else {})}
     return {"voices": {lang: stamped(v) for lang, v in voices.get(n).items()},
             "proposals": [stamped(p) for p in voices.proposals(n)], "available": voices.available(),
-            "speed": voices.speed(n)}
+            "speed": voices.speed(n), "emotion": voices.emotion(n)}
 
 
 def _voices(req: Request, n: str) -> Response:
@@ -2644,7 +2644,7 @@ def _refused_voice(e: Exception) -> Refusal:
 
 def _set_voice(req: Request, n: str) -> Response:
     """The operator picks a voice for a language ({language, identifier}), clears it ({language, clear: true}),
-    or sets the playback speed ({speed})."""
+    sets the playback speed ({speed}), or switches emotion ({emotion})."""
     from . import voices
     data = _body(req)
     if set(data) == {"speed"}:
@@ -2653,6 +2653,12 @@ def _set_voice(req: Request, n: str) -> Response:
             raise Refusal(400, "bad_request", "speed must be a number.")
         act = lambda: voices.set_speed(n, speed)                                   # noqa: E731
         what = f"speed for {n}: {speed}"
+    elif set(data) == {"emotion"}:
+        on = data["emotion"]
+        if not isinstance(on, bool):
+            raise Refusal(400, "bad_request", "emotion must be true or false.")
+        act = lambda: voices.set_emotion(n, on)                                    # noqa: E731
+        what = f"emotion for {n}: {'on' if on else 'off'}"
     else:
         language = _str(data, "language")
         if data.get("clear") is True and set(data) == {"language", "clear"}:
@@ -2662,7 +2668,7 @@ def _set_voice(req: Request, n: str) -> Response:
             act = lambda: voices.assign(n, language, identifier, "operator")       # noqa: E731
         else:
             raise Refusal(400, "bad_request",
-                          "Send {language, identifier} to pick a voice, {language, clear: true}, or {speed}.")
+                          "Send {language, identifier} to pick a voice, {language, clear: true}, {speed} or {emotion}.")
         what = f"{language} for {n}: {data.get('identifier') or 'cleared'}"
     log(f"{_who(req)}: operator voice {what}")
     try:
@@ -3256,7 +3262,7 @@ GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", 
                 "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "chat": {"alias", "writable", "signed"},
                 "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
                 "messenger": {"app", "what", "all"}, "reminders": set(), "event_threads": set(),
-                "event_threads_quiet": set(), "location": set(), "printing": set(), "printer": {"what"}, "remarkable": set(), "browser_tabs": set(), "browser_tabs_alone": set(),
+                "event_threads_quiet": set(), "location": set(), "printing": set(), "printer": {"what"}, "apple_reminders": {"what", "all"}, "remarkable": set(), "browser_tabs": set(), "browser_tabs_alone": set(),
                 "browser_never": {"what"}, "screen": set(), "screen_alone": set(), "screen_never": {"what"}, "tailnet": {"what"}}
 GRANT_VERBS = {"mail": "mail", "mail_watch": "mail", "calendar": "calendar", "drive": "gdrive", "chat": "gchat", "meetings": "meetings"}
 
@@ -3311,6 +3317,14 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
         return [["screen", n, "never" if action == "grant" else "allow", app]]
     if grant == "location":
         return [["location", n, "on" if action == "grant" else "off"]]
+    if grant == "apple_reminders":
+        every = data.get("all") is True
+        if every == ("what" in data):
+            raise Refusal(400, "bad_request", "Apple Reminders takes either what (a list id) or all: true.")
+        if every:
+            return [["apple-reminders", n, "on" if action == "grant" else "off"]]
+        return [["apple-reminders", n, "allow" if action == "grant" else "deny",
+                 "--id", "--", _text(data, "what", 500)]]
     if grant == "printing":
         return [["printing", n, "on" if action == "grant" else "off"]]
     if grant == "remarkable":
@@ -3432,6 +3446,26 @@ def _messenger_chats(req: Request, app: str) -> Response:
 
 
 _asking = threading.Lock()
+
+
+_asking_reminders = threading.Lock()
+
+
+def _allow_apple_reminders(req: Request) -> Response:
+    from . import apple_reminders as ar
+
+    def ask():
+        try:
+            ar.allow()
+        except ar.ReaderError as e:
+            log(f"Apple Reminders permission: {e.code}")
+        finally:
+            _asking_reminders.release()
+    if ar.state() != "needs-reminders":
+        return _said("nothing to allow")
+    if _asking_reminders.acquire(blocking=False):
+        threading.Thread(target=ask, name="allow-reminders", daemon=True).start()
+    return _said("macOS is asking on the Mac that runs SHAFT: allow Apple Reminders")
 
 
 def _allow_signal(req: Request) -> Response:
@@ -3950,6 +3984,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/orders/{N}", {"GET": _get_orders, "POST": _add_order}),
     (rf"/orders/{N}/drop", {"POST": _drop_order}),
     (r"/messengers/(?P<app>signal|whatsapp)/chats", {"GET": _messenger_chats}),
+    (r"/apple-reminders/allow", {"POST": _allow_apple_reminders}),
     (r"/messengers/signal/allow", {"POST": _allow_signal}),
     (rf"/google/{ALIAS}/labels", {"GET": _google_labels}),
     (rf"/google/{ALIAS}/login", {"GET": _google_login, "POST": _google_login}),
