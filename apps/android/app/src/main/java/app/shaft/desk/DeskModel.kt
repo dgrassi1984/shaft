@@ -19,7 +19,7 @@ sealed interface Talk {
     data object Idle : Talk
     data object Listening : Talk
     data class Working(val heard: String?, val what: String) : Talk
-    data class Reply(val heard: String, val text: String, val done: Boolean) : Talk
+    data class Reply(val heard: String, val text: String, val done: Boolean, val incomplete: String? = null) : Talk
     data class Failed(val message: String) : Talk
 }
 
@@ -244,15 +244,9 @@ class DeskModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (!live()) return@launch
                 val answer = reply.answer
-                when {
-                    !ended && answer.isBlank() ->
-                        show(Talk.Failed("The connection dropped while $instance answered: the answer is in the chat."))
-                    failure != null && answer.isBlank() -> show(Talk.Failed("$instance: $failure"))
-                    else -> {
-                        show(Talk.Reply(heard, answer, true))
-                        if (answer.isNotBlank()) speak(instance, answer, language) { live() }
-                    }
-                }
+                val outcome = replyOutcome(heard, instance, answer, ended, failure)
+                show(outcome)
+                if (outcome is Talk.Reply && answer.isNotBlank()) speak(instance, answer, language) { live() }
             } catch (e: ApiError) {
                 show(Talk.Failed(e.message))
             } catch (e: Exception) {
@@ -284,6 +278,22 @@ class DeskModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() { recorder?.stop(); speaker.shutdown() }
 }
+
+/** What [DeskModel.releaseTalk] shows at the end of a reply. */
+internal fun replyOutcome(heard: String, instance: String, answer: String, ended: Boolean, failure: String?): Talk =
+    when {
+        !ended && answer.isBlank() ->
+            Talk.Failed("The connection dropped while $instance answered: the answer is in the chat.")
+        failure != null && answer.isBlank() -> Talk.Failed("$instance: $failure")
+        else -> {
+            val incomplete = when (failure) {
+                null -> null
+                "stopped by you" -> "You stopped this answer."
+                else -> "The answer is incomplete: the reply was interrupted or failed."
+            }
+            Talk.Reply(heard, answer, true, incomplete)
+        }
+    }
 
 /** The reply's text from its stream events (§6.1): drafts add up within a step; a step that went on to tools was
  * narration and is dropped; `answer` is the reply as the chat keeps it. */

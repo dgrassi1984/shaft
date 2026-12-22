@@ -451,10 +451,12 @@ def reply_event(chat: dict) -> dict:
     pushed): on 2026-10-29 tundra's upstream timeout reached the phone as "tundra replied"."""
     name = chat["instance"]
     t = next((t for t in reversed(chat.get("turns") or []) if t["role"] == "assistant"), {})
-    first = first_line(t.get("content") or "") or (t.get("note") or "")          # the text, not its Markdown
+    interrupted = t.get("note_kind") == "interrupted"
+    first = first_line(t.get("content") or "") or (FAILURE_WHY["interrupted"] if interrupted else t.get("note") or "")
     if not first:
         first = "(a file)" if t.get("attachments") else "(a map)" if t.get("maps") else ""
-    title = f"{name}'s reply failed" if t.get("note") else f"{name} replied"
+    title = (f"{name}'s reply was interrupted" if interrupted else
+             f"{name}'s reply failed" if t.get("note") else f"{name} replied")
     if is_from(chat):                          # its reply opens From, as a message from a cycle does
         return {"title": title, "body": first[:160], "url": f"/i/{name}/chat", "cid": FROM, "tag": name}
     return {"title": title, "body": first[:160], "url": f"/i/{name}/chat?id={chat['id']}", "cid": chat["id"], "tag": name}
@@ -630,7 +632,8 @@ def _rev(obj) -> str:
 
 FAILURE_WHY = {"connection": "The connection to the instance failed.",
                "service": "The service could not finish the reply.",
-               "model": "The model could not finish the reply."}
+               "model": "The model could not finish the reply.",
+               "interrupted": "The reply was interrupted before it finished."}
 RETRY_CONFIRM = "Actions may already have run. Send it again anyway?"
 
 
@@ -1402,7 +1405,7 @@ def reap() -> None:
                                **({"model": r["model"]} if r.get("model") else {}),
                                "activity": r.get("activity", []),
                                "note": "interrupted: the web service restarted while it replied",
-                               "note_kind": "service", "note_retry": False,
+                               "note_kind": "interrupted", "note_retry": False,
                                "retry_text": "" if r.get("interjections") else request,
                                **({"asked": asked} if asked else {})})
             c["state"], c["reply"] = "idle", None
@@ -1746,10 +1749,12 @@ _STREAM_ERROR = re.compile(r"^\[error: (.*)\]$", re.DOTALL)  # older APIs put fa
 
 
 def classify_reply(*, stopped: bool, status: int | None, exc: BaseException | None, text: str,
-                   posted: bool, tools: bool | None) -> tuple[str, bool]:
+                   posted: bool, tools: bool | None, error_kind: str | None = None) -> tuple[str, bool]:
     """Retry requires evidence that the request could not have run tools. Unknown means inspect first."""
     if stopped:
         return "stopped", False
+    if error_kind == "interrupted":
+        return "interrupted", tools is False
     if isinstance(exc, (OSError, http.client.HTTPException)):
         return "connection", isinstance(exc, ConnectionRefusedError) and not posted
     if (status and status != 200) or isinstance(exc, Refused):
@@ -1870,7 +1875,7 @@ def _run(relay: Relay) -> None:
     cid = relay.cid
     answer, activity, error, heard, last_save = "", [], None, None, 0.0   # heard: None until the API says
     said: list[str] = []                         # its working lines (api.INTERIM_NOTE), shown while it runs
-    status, posted, exc, tools = None, False, None, None
+    status, posted, exc, tools, error_kind = None, False, None, None, None
     timing = None                                   # where the reply's time went, as the API measured it (Timing)
     complete = False
     with _lock(cid):
@@ -1927,6 +1932,7 @@ def _run(relay: Relay) -> None:
                     failure = ev["reply_error"]
                     error = failure["message"]
                     tools = failure.get("tools_ran")
+                    error_kind = failure.get("kind")
                 if "interjections_heard" in ev:
                     heard = int(ev["interjections_heard"])
                 if ev.get("model_fallback"):
@@ -1974,7 +1980,7 @@ def _run(relay: Relay) -> None:
             if not complete and not error and not relay.stopped:
                 raise ConnectionResetError("API stream ended before [DONE]")
     except (OSError, http.client.HTTPException, Refused) as e:
-        if not relay.stopped:
+        if not relay.stopped and error is None:
             exc = e
             error = f"{type(e).__name__}: {e}"
     finally:
@@ -1993,7 +1999,7 @@ def _run(relay: Relay) -> None:
     # A comment send must mark its post sent before even a very fast reply is attached.
     with _inst_lock(chat["instance"]):
         docs_to_sync = _finish(relay, answer, activity, error, heard, status=status, posted=posted, exc=exc, tools=tools,
-                               timing=timing, marked=marked if marked != answer else "")
+                               timing=timing, marked=marked if marked != answer else "", error_kind=error_kind)
     # _finish ends the stream once the answer is saved; a reply it had nothing to save for (a chat cleared, or taken
     # over by a newer relay meanwhile) ends it here
     relay.close_stream(answer.strip(), "stopped by you" if relay.stopped else f"error: {error}" if error else None)
@@ -2166,7 +2172,8 @@ def reaction_only(chat: dict, reply: dict, answer: str) -> str | None:
 
 def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard: int | None, *,
             status: int | None = None, posted: bool = True, exc: BaseException | None = None,
-            tools: bool | None = None, timing: dict | None = None, marked: str = "") -> list[str]:
+            tools: bool | None = None, timing: dict | None = None, marked: str = "",
+            error_kind: str | None = None) -> list[str]:
     """`marked`: the answer with its tone marks, when it had any, for the next spoken reply's request (_dialogue)."""
     docs_to_sync = []
     cid = relay.cid
@@ -2193,7 +2200,7 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
         cause = {}
         if note:
             kind, retry = classify_reply(stopped=relay.stopped, status=status if status and status != 200 else None,
-                                         exc=exc, text=error or "", posted=posted, tools=tools)
+                                         exc=exc, text=error or "", posted=posted, tools=tools, error_kind=error_kind)
             # Interjections and attachment-only requests cannot be faithfully retried by prefilling one message.
             request, original, asked = _retry_request(chat["turns"], reply, assistant_index)
             # retry_text: what Retry sends again; note_retry: that it is safe to (no tools ran), else Retry asks first.

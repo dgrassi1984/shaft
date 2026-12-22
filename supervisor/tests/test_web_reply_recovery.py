@@ -33,7 +33,8 @@ class RecoveryTest(unittest.TestCase):
         web_chat.save(chat)
         return chat
 
-    def run_reply(self, *, exc=None, status=200, text="", tools=None, answer="", stopped=False, legacy=False, complete=True, interjected=False):
+    def run_reply(self, *, exc=None, status=200, text="", tools=None, answer="", stopped=False, legacy=False,
+                  complete=True, interjected=False, kind=None):
         chat = self.chat()
         if interjected:
             chat["reply"]["interjections"] = 1
@@ -50,7 +51,10 @@ class RecoveryTest(unittest.TestCase):
             if legacy:
                 events.append(api._chunk("test", "wisp", {"content": f"[error: {text}]"}))
             else:
-                events.append(api._chunk("test", "wisp", {}, reply_error={"message": text, "tools_ran": tools}))
+                if kind == "interrupted" and not answer:
+                    events.append(api._chunk("test", "wisp", {"content": f"[error: {text}]"}))
+                events.append(api._chunk("test", "wisp", {}, reply_error={"message": text, "tools_ran": tools,
+                                                                         **({"kind": kind} if kind else {})}))
         response = mock.MagicMock(status=status)
         response.getheader.return_value = None
         response.__iter__.return_value = iter(events + ([b"data: [DONE]\n\n"] if complete else []))
@@ -75,7 +79,8 @@ class RecoveryTest(unittest.TestCase):
                  ({"text": "CloudError: HTTP 503 unavailable", "tools": True}, "model", False),
                  ({"text": "CloudError: HTTP 503 unavailable", "legacy": True}, "model", False),
                  ({"text": "mystery <failure>"}, "unknown", False),
-                 ({"stopped": True, "answer": "half"}, "stopped", False)]
+                 ({"stopped": True, "answer": "half"}, "stopped", False),
+                 ({"stopped": True, "text": "killed", "kind": "interrupted", "tools": False}, "stopped", False)]
         for args, kind, retry in cases:
             with self.subTest(args=args):
                 chat = self.run_reply(**args)
@@ -98,6 +103,34 @@ class RecoveryTest(unittest.TestCase):
                     self.assertEqual(turn["retry_text"], 'original <request> "please"')
                     self.assertIn('data-retry="original &lt;request&gt; &quot;please&quot;"', rendered)
                     self.assertNotIn("data-retry=", str(web_views.chat_feed("wisp", chat, [], archived=True)))
+
+    def test_interrupted_reply_is_saved_and_notified_as_failed(self):
+        """Bug guarded (2026-12-22): a killed agent's empty or partial reply was saved and pushed as successful."""
+        why = "The reply was interrupted before it finished."
+        for tools in (False, True, None):
+            for answer in ("", "Half an answer"):
+                with self.subTest(tools=tools, answer=answer):
+                    chat = self.run_reply(text="wisp stopped without answering (exit -15)", tools=tools,
+                                          answer=answer, kind="interrupted")
+                    turn = chat["turns"][-1]
+                    self.assertEqual(turn["content"], answer)
+                    self.assertIn("exit -15", turn["note"])
+                    self.assertEqual(turn["note_kind"], "interrupted")
+                    self.assertIs(turn["note_retry"], tools is False)
+                    self.assertTrue(web_chat.failed(chat))
+                    failure = web_chat.failure("wisp", turn, False, 1)
+                    self.assertEqual(failure["kind"], "interrupted")
+                    self.assertEqual(failure["why"], why)
+                    self.assertEqual(failure["retry"]["confirm"], None if tools is False else web_chat.RETRY_CONFIRM)
+                    self.assertEqual(failure["retry"]["retry_of"], 1 if tools is False else None)
+                    rendered = str(web_views.chat_feed("wisp", chat, []))
+                    self.assertEqual("data-retry-of=" in rendered, tools is False)
+                    self.assertEqual("data-retry-confirm=" in rendered, tools is not False)
+                    event = web_chat.reply_event(chat)
+                    self.assertEqual(event["title"], "wisp's reply was interrupted")
+                    self.assertEqual(event["body"], answer or why)
+                    from supervisor import webpush
+                    self.assertEqual(webpush.notify.call_args.args[0], event)
 
     def test_issue_9_partial_answer_and_legacy_note(self):
         """Reverting #9 hides partial failure recovery and exposes raw legacy errors without a disclosure."""
@@ -150,15 +183,17 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(turn["retry_text"], "")
         self.assertNotIn("data-retry=", str(web_views.chat_feed("wisp", web_chat.load(chat["id"]), [])))
 
-    def test_issue_9_restart_is_service_failure(self):
+    def test_issue_9_restart_is_interruption(self):
         """Reverting #9 leaves a restarted relay without a cause or an incomplete marker."""
         chat = self.chat()
         chat["reply"].update(answer="half", activity=[])
         web_chat.save(chat)
         web_chat.reap()
         chat = web_chat.load(chat["id"])
-        self.assertEqual(chat["turns"][-1].get("note_kind"), "service")
+        self.assertEqual(chat["turns"][-1].get("note_kind"), "interrupted")
         self.assertFalse(chat["turns"][-1].get("note_retry"))
+        self.assertEqual(web_chat.failure("wisp", chat["turns"][-1], False)["why"],
+                         "The reply was interrupted before it finished.")
         rendered = str(web_views.chat_feed("wisp", chat, []))
         self.assertIn("incomplete</span>", rendered)
         self.assertIn("data-retry-confirm=", rendered)            # the restart may have cut it after tools ran
@@ -249,7 +284,7 @@ class ApiFailureTest(unittest.TestCase):
                     chunks = [json.loads(line[6:]) for line in handler.wfile.getvalue().splitlines() if line.startswith(b"data: {")]
                     self.assertEqual(chunks[-1].get("reply_error"), {"message": "CloudError: HTTP 503", "tools_ran": tools})
                     content = "".join(c["choices"][0]["delta"].get("content", "") for c in chunks)
-                    self.assertEqual(content, partial or "[error: CloudError: HTTP 503]")
+                    self.assertEqual(content, (partial + "\n\n" if partial else "") + "[error: CloudError: HTTP 503]")
 
 
 @requires_node

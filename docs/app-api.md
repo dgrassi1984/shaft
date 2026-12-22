@@ -637,8 +637,8 @@ Native apps normalize this only for drawing; Copy and Reply keep the source.
 
 | Field | Type | |
 |---|---|---|
-| `kind` | str | `"stopped"`, `"connection"`, `"service"`, `"model"` or `"unknown"` |
-| `why` | str | "You stopped this reply." / "The connection to the instance failed." / "The service could not finish the reply." / "The model could not finish the reply." / "The reply failed." |
+| `kind` | str | `"stopped"`, `"connection"`, `"service"`, `"model"`, `"interrupted"` or `"unknown"` |
+| `why` | str | "You stopped this reply." / "The connection to the instance failed." / "The service could not finish the reply." / "The model could not finish the reply." / "The reply was interrupted before it finished." / "The reply failed." |
 | `action` | str or null | "No external actions ran: Retry sends it again." or "Actions may already have run. Check Activity and Services before you retry." (or "… before sending again." with no retry); null when stopped |
 | `detail` | str | the raw note, for "Technical details" |
 | `retry` | object or null | null: no Retry (stopped, nothing to send again, or an archived chat) |
@@ -1800,8 +1800,8 @@ paths return `409 refused`. The legacy `pins` rows keep their four fields.
 ## 11. Push
 
 Native push goes through APNs (`supervisor/apns.py`). The notification carries only the title ("example
-replied", "example's reply failed", "example asks"), the badge, instance and `cid`; the app's notification extension fetches
-the body from `/app/v1/push/latest` with the device bearer, over the tailnet.
+replied", "example's reply failed", "example's reply was interrupted", "example asks"), the badge, instance and `cid`.
+The app's notification extension fetches the body from `/app/v1/push/latest` with the device bearer, over the tailnet.
 
 ### 11.1 `POST /app/v1/push/register`
 
@@ -1846,8 +1846,8 @@ the same approval when none is queued. An invalid reminder or approval ID return
 | Field | Type | |
 |---|---|---|
 | `events` | list | `{title, body, url, tag, instance, cid}`, plus `meeting` on a meeting event, `reminder` and `reminder_at` (its fire time) on a reminder event, or `approval` on an approval event. The corresponding ID is in `meeting`, `reminder`, or `approval`. |
-| `title` | str | "example replied", "example's reply failed", "example asks", "example says" |
-| `body` | str | A short preview for chat events. Approval events say all that the approval's card says, on separate lines: the headline, title, time, the time before, who would be told, warnings and other changes. |
+| `title` | str | "example replied", "example's reply failed", "example's reply was interrupted", "example asks", "example says" |
+| `body` | str | A short preview for chat events, or "The reply was interrupted before it finished." for an interrupted reply with no answer text. Approval events say all that the approval's card says, on separate lines: the headline, title, time, the time before, who would be told, warnings and other changes. |
 | `url` | str | the web path it opens (`/i/example/chat?id=web-abc` or `/i/example/from`); `/overview?meeting=<id>` for a meeting that is ready or failed, or has a speaker proposal (the APNs payload then carries `meeting`, and the apps open it in Meetings; the web UI has no meeting page, so a Web Push tap opens the overview) |
 | `tag` | str | replaces an earlier notification with the same tag |
 | `instance` | str or null | the instance to open: parsed from either chat or From URL; null for the plain one |
