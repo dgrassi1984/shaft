@@ -54,6 +54,12 @@ struct IOSRoot: View {
     }
 }
 
+/// A screen pushed over the phone's chat: a sidebar destination, or an earlier chat.
+private enum PhoneRoute: Hashable {
+    case place(SidebarPlace)
+    case archived(ArchivedRoute)
+}
+
 struct ChatsLayout: View {
     let session: SHAFTSession
     let store: InstancesStore
@@ -175,29 +181,13 @@ struct ChatsLayout: View {
     }
 
     private var phone: some View {
-        NavigationStack(path: $path) {
-            chat
-                .navigationDestination(for: ArchivedRoute.self) { route in
-                    ArchivedChatView(route: route, openThread: { ref in
-                        path.removeAll()
-                        open(ChatSelection(route.instance, ref))
-                    }) { path.removeAll() }
-                        .modifier(RecordingInset(recorder: recorder, place: $place))
-                }
-                // Meetings and Reminders pushed over the chat, Back returning to it (HIG: a destination is pushed on
-                // a phone, not presented over it).
-                .navigationDestination(isPresented: shows(.meetings)) { meetingsScreen(.stack) }
-                .navigationDestination(isPresented: shows(.approvals)) { approvalsScreen }
-                .navigationDestination(isPresented: shows(.work)) { workScreen }
-                .navigationDestination(isPresented: shows(.unread)) { unreadScreen }
-                .navigationDestination(isPresented: shows(.contacts)) { contactsScreen() }
-                .navigationDestination(isPresented: shows(.calendar)) { calendarScreen }
-                .navigationDestination(isPresented: shows(.artifacts)) { artifactsScreen }
-                .navigationDestination(isPresented: shows(.reminders)) { remindersScreen }
-                // A pinned artifact or document, pushed as the destinations are.
-                .navigationDestination(item: Binding(get: { place.page }, set: { if $0 == nil, place.page != nil { place = .chat } })) { pin in
-                    pinnedPage(pin)
-                }
+        // Meetings, Reminders and the rest are pushed over the chat, Back returning to it (HIG: a destination is pushed on
+        // a phone, not presented over it). All through the stack's path: with a `navigationDestination(isPresented:)` for
+        // each, SwiftUI on a busy device could read those bindings and redraw the pushed screen thousands of times, the
+        // app frozen meanwhile. One `navigationDestination(item:)` for all stopped that, but a page opened from Work's
+        // detail then came up underneath it (2026-12-22).
+        NavigationStack(path: phonePath) {
+            chat.navigationDestination(for: PhoneRoute.self) { phoneScreen($0) }
         }
         .environment(\.openConversationSwitcher, { switching = true })
         .environment(\.openReminders, { place = .reminders })
@@ -468,9 +458,40 @@ struct ChatsLayout: View {
             .modifier(RecordingInset(recorder: recorder, place: $place))
     }
 
-    /// Whether `shown` is pushed over the phone's chat; Back sets the chat again.
-    private func shows(_ shown: SidebarPlace) -> Binding<Bool> {
-        Binding(get: { place == shown }, set: { if !$0, place == shown { place = .chat } })
+    /// What is pushed over the phone's chat: a destination or an earlier chat, never both (`place` changes a moment before
+    /// `path` is emptied). Back sets the chat again; a path that still names a destination since replaced changes nothing.
+    private var phonePath: Binding<[PhoneRoute]> {
+        Binding(get: {
+            place == .chat ? path.map(PhoneRoute.archived) : [.place(place)]
+        }, set: { routes in
+            if place == .chat {
+                path = routes.compactMap { if case .archived(let route) = $0 { route } else { nil } }
+            } else if routes.isEmpty {
+                place = .chat
+            }
+        })
+    }
+
+    @ViewBuilder
+    private func phoneScreen(_ route: PhoneRoute) -> some View {
+        switch route {
+        case .archived(let route):
+            ArchivedChatView(route: route, openThread: { ref in
+                path.removeAll()
+                open(ChatSelection(route.instance, ref))
+            }) { path.removeAll() }
+                .modifier(RecordingInset(recorder: recorder, place: $place))
+        case .place(.chat): EmptyView()     // the stack's root, never pushed
+        case .place(.meetings): meetingsScreen(.stack)
+        case .place(.approvals): approvalsScreen
+        case .place(.work): workScreen
+        case .place(.unread): unreadScreen
+        case .place(.contacts): contactsScreen()
+        case .place(.calendar): calendarScreen
+        case .place(.artifacts): artifactsScreen
+        case .place(.reminders): remindersScreen
+        case .place(.page(let pin)): pinnedPage(pin)
+        }
     }
 
     /// Meetings or Reminders in the iPad's detail pane, the sidebar's choice.
