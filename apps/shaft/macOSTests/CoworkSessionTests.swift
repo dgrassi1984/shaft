@@ -128,6 +128,48 @@ struct CoworkSessionTests {
         }
     }
 
+    /// A call that comes while the microphone is starting: the press is refused, never acknowledged as heard.
+    @Test(arguments: CoworkSession.Mode.allCases)
+    func callDuringMicrophoneStartRefuses(mode: CoworkSession.Mode) async throws {
+        try await withLiveSession(mode: mode, configure: {
+            $0.transcriber.startDelay = .milliseconds(300)
+            $0.transcriber.onStart = { [weak system = $0] in Task { @MainActor in system?.microphoneUser = "Phone" } }
+        }, waitForReady: false) { session, system, _ in
+            session.hold(true)
+            session.hold(false)
+            try await waitUntil { !system.refusals.isEmpty }
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(system.refusals == [CoworkSession.Pause.otherApp("Phone").message])
+            #expect(!system.cues.contains(.heard))
+            #expect(system.transcriber.stopped)
+        }
+    }
+
+    /// Escape on a press that never listened, and "Try again" in settings, both lost what Manual had already heard.
+    @Test(arguments: [true, false])
+    func manualDraftSurvivesFailedStart(cancelling: Bool) async throws {
+        try await withLiveSession { session, system, _ in
+            system.transcriber.say("example first part", at: VoiceClock.now())
+            try await waitUntil { session.canClearManually }
+            system.startDelay = .seconds(1)
+            system.transcriber.fail()
+            try await waitUntil { session.startError != nil }
+            if cancelling {
+                session.hold(true)
+                #expect(session.canCancelTalk)
+                session.cancelTalk()
+            } else {
+                try await waitUntil { system.starts == 2 }
+                session.prepareDictation()
+            }
+            #expect(session.canClearManually)
+            try await waitUntil { session.showsBadge }
+            session.sendNow()
+            try await waitUntil { session.queue.active.first?.state == .queued }
+            #expect(session.queue.active.first?.text == "first part")
+        }
+    }
+
     @Test func cancelTalkDiscardsRequestsInEveryMode() async throws {
         for mode in CoworkSession.Mode.allCases {
             try await checkCancellation(mode)
@@ -670,6 +712,10 @@ private final class TestCoworkTranscriber: RecoverableTranscriptSource, @uncheck
 
     private var onFailure: (@Sendable (String) -> Void)?
 
+    /// Set before the session starts, then only read.
+    var startDelay: Duration?
+    var onStart: (@Sendable () -> Void)?
+
     var stopped: Bool { lock.withLock { onResult == nil } }
 
     func start(language: VoiceLanguage, onResult: @escaping @Sendable (TranscriptEvent) -> Void) async throws {
@@ -678,6 +724,8 @@ private final class TestCoworkTranscriber: RecoverableTranscriptSource, @uncheck
 
     func start(language: VoiceLanguage, onFailure: @escaping @Sendable (String) -> Void,
                onResult: @escaping @Sendable (TranscriptEvent) -> Void) async throws {
+        onStart?()
+        if let startDelay { try await Task.sleep(for: startDelay) }
         lock.withLock { self.onFailure = onFailure; self.onResult = onResult }
     }
 

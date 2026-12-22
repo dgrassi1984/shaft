@@ -216,7 +216,10 @@ struct CoworkSettingsPane: View {
                     Task {
                         do {
                             try await VoiceSetup.downloadModel(language)
-                            if session.enabled, session.language == language { session.prepareDictation() }
+                            // Only while the missing model is still what stops it: a start of its own may have come first.
+                            if session.startError?.fix == .downloadModel(language), !session.canCancelTalk {
+                                session.prepareDictation()
+                            }
                         } catch {
                             if session.language == language { downloadError = error.localizedDescription }
                         }

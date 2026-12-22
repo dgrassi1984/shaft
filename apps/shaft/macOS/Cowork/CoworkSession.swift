@@ -525,12 +525,13 @@ final class CoworkSession {
     func cancelTalk() {
         guard canCancelTalk else { return }
         let now = VoiceClock.now()
+        let started = holding || releasing != nil
         talkKey.reset()
         holding = false
         talkPending = false
         releasing?.cancel()
         releasing = nil
-        clear()
+        if started { clear() } else { clearSegment() }   // a press that never listened leaves Manual's draft alone
         capture.discard(before: now)
         segmentAudio.discard(before: now)
         lastHeard = now
@@ -682,7 +683,7 @@ final class CoworkSession {
     func prepareDictation() {
         guard enabled else { return }
         cancelPreparation()
-        if starting != nil || ready { stopCapture() }
+        if starting != nil || ready { stopCapture(preserveDraft: mode == .manual) }
         resetRetry()
         let language = language
         preparing = Task {
@@ -732,6 +733,8 @@ final class CoworkSession {
                 } else {
                     try await transcriber.start(language: language, onResult: onResult)
                 }
+                guard id == captureID else { return }
+                updateBlockage(at: VoiceClock.now())   // a call or the lock may have come while it started
                 guard id == captureID else { return }
                 let now = VoiceClock.now()
                 readySince = now
