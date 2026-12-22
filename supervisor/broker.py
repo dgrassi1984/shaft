@@ -4606,7 +4606,7 @@ class Broker:
         allowed = ar.allowed_ids(grants)
         return allowed, [r for r in self._apple_lists() if allowed is None or r["id"] in allowed]
 
-    def _apple_reminders_read(self, list="", done=False, query="", offset=0):
+    def _apple_reminders_read(self, list="", done=False, query="", offset=0) -> str:
         from . import apple_reminders as ar
         allowed, rows = self._apple_snapshot()
         if not list and not query:
@@ -4631,7 +4631,7 @@ class Broker:
         from . import apple_reminders as ar
         return getattr(ar, op)(*args)
 
-    def _apple_reminders_add(self, list, items, new_list=False):
+    def _apple_reminders_add(self, list, items, new_list=False) -> str:
         from . import apple_reminders as ar
         proposed = ar.additions(items)
         if not isinstance(list, str) or not list.strip():
@@ -4668,7 +4668,7 @@ class Broker:
         return answer + ("\nAlready open, not added again: " + ", ".join(map(ar.one_line, skipped)) if skipped else "")
 
     def _apple_reminders_update(self, list, items, done=None, title=None, notes=None, url=None, due=None,
-                                priority=None, move_to=None):
+                                priority=None, move_to=None) -> str:
         from . import apple_reminders as ar
         allowed, rows = self._apple_snapshot()
         row = ar.find_list(list, rows)
@@ -4699,7 +4699,7 @@ class Broker:
         changed = self._apple_write("edit", ids, changes, allowed)
         return heading + "\n" + ar.DATA_MARKER + "\n" + ar.render(changed, universe=universe + changed, done=done)
 
-    def _apple_reminders_delete(self, list, items):
+    def _apple_reminders_delete(self, list, items) -> str:
         from . import apple_reminders as ar
         allowed, rows = self._apple_snapshot()
         row = ar.find_list(list, rows)
