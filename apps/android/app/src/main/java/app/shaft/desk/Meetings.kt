@@ -33,6 +33,8 @@ class MeetingService : Service() {
     private var recorder: MediaRecorder? = null
     private var file: File? = null
     private var started: String? = null
+    private var recordingPairing: Pairing? = null
+    private var startedElapsedMs = 0L
     private var end: MeetingEnd? = null
     private val handler = Handler(Looper.getMainLooper())
     private val readLevel = Runnable { sampleEnd() }
@@ -107,8 +109,10 @@ class MeetingService : Service() {
             return
         }
         recorder = rec; file = f; started = now.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+        startedElapsedMs = SystemClock.elapsedRealtime()
+        recordingPairing = Store(this).pairing
         _state.value = Recording.On(System.currentTimeMillis())
-        end = MeetingEnd(SystemClock.elapsedRealtime())
+        end = MeetingEnd(startedElapsedMs)
         handler.post(resetLevel)
     }
 
@@ -121,14 +125,8 @@ class MeetingService : Service() {
             val store = Store(this)
             val longest = store.longestHours.takeIf { it > 0 }?.times(MeetingEnd.HOUR_MS)
             val shouldStop = watch.sample(level, longest, store.askOnSilence, SystemClock.elapsedRealtime())
-            // The existing stop path can only queue a recording when a pairing is available.
-            if (shouldStop && store.pairing == null) {
-                restartEndWaits()
-                false
-            } else {
-                publishQuestion(watch.question)
-                shouldStop
-            }
+            publishQuestion(watch.question)
+            shouldStop
         } catch (_: Exception) {
             restartEndWaits()
             false
@@ -183,17 +181,26 @@ class MeetingService : Service() {
         clearQuestion()
         val rec = recorder
         recorder = null
+        val f = file
+        val s = started
+        val pairing = recordingPairing
+        val durationMs = SystemClock.elapsedRealtime() - startedElapsedMs
+        file = null; started = null; recordingPairing = null; startedElapsedMs = 0L
         var outcome: Recording = Recording.Off
         if (rec != null) {
-            // stop() throws when no valid audio arrived (a press of Stop right after Record): that file is broken
+            // stop() can throw after a press of Stop right after Record, or after a long recording.
             val ok = runCatching { rec.stop() }.isSuccess
             rec.release()
-            val f = file
-            val s = started
-            val pairing = Store(this).pairing
-            if (ok && f != null && s != null && f.length() > 0 && pairing != null) {
-                Uploads.queue(f, s, OffsetDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME), pairing)
-                if (longest) outcome = Recording.StoppedAtLimit
+            if (f != null && shouldQueueRecording(ok, durationMs, f.length())) {
+                try {
+                    Uploads.queue(f, checkNotNull(s) { "the recording's start time is missing" },
+                        OffsetDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
+                        checkNotNull(pairing) { "there was no pairing when the recording started" })
+                    if (!ok) outcome = Recording.Failed("The recording did not close properly. It was kept and will be sent.")
+                    else if (longest) outcome = Recording.StoppedAtLimit
+                } catch (e: Exception) {
+                    outcome = Recording.Failed("The recording is on this phone but could not be queued: ${e.message}")
+                }
             } else {
                 f?.delete()
                 if (!ok) outcome = Recording.Failed("The recording was too short to keep.")
@@ -242,6 +249,9 @@ class MeetingService : Service() {
         }
     }
 }
+
+internal fun shouldQueueRecording(closed: Boolean, durationMs: Long, bytes: Long): Boolean =
+    bytes > 0 && (closed || durationMs >= 5_000)
 
 internal fun MeetingEnd.Question.headline(context: Context): String = when (this) {
     MeetingEnd.Question.Silence -> "Is the meeting over?"
