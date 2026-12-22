@@ -27,7 +27,7 @@ struct PromiseRow: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: Design.Space.s12) {
+        HStack(alignment: .top, spacing: Design.Space.s8) {
             Image(systemName: overdue ? "exclamationmark.circle" : "checkmark.circle")
                 .foregroundStyle(overdue ? Color.danger : Color.brand)
                 .frame(width: iconWidth)
@@ -40,6 +40,7 @@ struct PromiseRow: View {
                 HStack(spacing: Design.Space.s8) {
                     Text(due).foregroundStyle(overdue ? Color.danger : Color.textSecondary)
                     if let instance { Text(instance).foregroundStyle(Color.textSecondary) }
+                    if let group = promise.group { Text(group.name).foregroundStyle(Color.textSecondary) }
                 }
                 .font(Design.Text.metadata)
                 if expanded {

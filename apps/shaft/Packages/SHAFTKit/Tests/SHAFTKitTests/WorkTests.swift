@@ -41,6 +41,19 @@ struct WorkTests {
     }
     """#
 
+    @Test func serverFixturesDecode() throws {
+        let decoder = SHAFTJSON.decoder()
+        let list = try decoder.decode(InstanceWork.self, from: DecodingTests.fixture("work"))
+        let detail = try decoder.decode(WorkDetail.self, from: DecodingTests.fixture("work-detail"))
+        let waiting = try decoder.decode(WaitingResponse.self, from: DecodingTests.fixture("waiting"))
+        #expect(list.now?.work == detail.id)
+        #expect(list.works.first?.knownState == .waiting)
+        #expect(detail.events.count == 2 && detail.results.count == 2)
+        #expect(detail.promises.first?.promise == "Check figures")
+        #expect(waiting.items.map(\.knownKind) == [.ask, .draft])
+        #expect(waiting.items.allSatisfy { $0.work?.id == detail.id })
+    }
+
     @Test func decodesLenientlyWithMissingKeysUnknownStatesAndUnknownKinds() throws {
         let minimal = #"""
         {
@@ -48,7 +61,7 @@ struct WorkTests {
           "works": [
             {"id": "w-min"},
             {"id": "w-future", "title": "Future state", "state": "brand_new_state",
-             "at": "bad-stamp", "next": {"at": "2026-12-28", "text": "Plain date"}}
+             "at": "bad-stamp", "group": {"id":"grp-example","name":"Example group"}, "next": {"at": "2026-12-28", "text": "Plain date"}}
           ]
         }
         """#
@@ -60,6 +73,7 @@ struct WorkTests {
         #expect(decoded.works[0].displayTitle == "w-min")
         #expect(decoded.works[0].changed == false)
         #expect(decoded.works[1].state == "brand_new_state")
+        #expect(decoded.works[1].group?.name == "Example group")
         #expect(decoded.works[1].knownState == nil)
         #expect(decoded.works[1].next?.atRaw == "2026-12-28")
         #expect(decoded.works[1].next?.at != nil)
@@ -210,11 +224,12 @@ struct WorkTests {
 
     @Test func searchMatchesLinkedWorkAndWaitingFieldsWithoutDuplicates() {
         let work = WorkEntry(instance: "example", row: WorkRow(id: "a", title: "Project",
-            next: WorkNext(text: "Tomorrow"), changed: true), liveGoal: "Benchmark")
+            next: WorkNext(text: "Tomorrow"), changed: true,
+            group: WorkGroupRef(id: "grp-example", name: "Example group")), liveGoal: "Benchmark")
         let item = WaitingItem(kind: "ask", itemID: "q", instance: "example", title: "Question",
                                work: WorkRef(id: "a", title: "Project"))
         let global = WaitingItem(kind: "contact", itemID: "global", instance: nil, title: "Contact")
-        for query in ["Tomorrow", "Benchmark", "Question", "Project"] {
+        for query in ["Tomorrow", "Benchmark", "Question", "Project", "Example group"] {
             let sections = WorkPage.sections(works: [work], waiting: [item, global], live: [], routines: [],
                 fallbackPromises: [], upkeep: [], upkeepCount: 0, instance: "example", query: query)
             #expect(sections.waiting.map(\.id) == ["waiting:ask:q"])
@@ -544,6 +559,13 @@ struct WorkTests {
         await store.loadDetail(buildKey)
         #expect(store.detail?.id == "w-build01")
         #expect(store.detail?.results.isEmpty == false)
+        let group = try #require(store.groups(for: buildKey.instance).first)
+        let promise = try #require(store.detail?.promises.first)
+        await store.setGroup(instance: buildKey.instance, work: "promise:\(promise.id)", group: group.id)
+        #expect(store.groupError == nil)
+        #expect(store.promiseGroup(instance: buildKey.instance, id: promise.id) == group)
+        #expect(store.works.first { $0.key == buildKey }?.row.group == group)
+        #expect(store.detail?.row.group == group)
         let stamp = try #require(store.detail?.row.at)
         #expect(await store.markSeen(buildKey, at: stamp.addingTimeInterval(-1)))
         #expect(store.detail?.row.changed == true)

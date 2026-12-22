@@ -38,6 +38,7 @@ struct JobRow: View {
             if let last = job.lastRun { parts.append(String(localized: "last \(Stamp.short(last))")) }
             if let next = job.nextRun { parts.append(String(localized: "next \(Stamp.short(next))")) }
         }
+        if let group = job.group { parts.append(group.name) }
         return parts.joined(separator: " · ")
     }
 
@@ -53,7 +54,7 @@ struct JobRow: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: Design.Space.s12) {
+        HStack(alignment: .top, spacing: Design.Space.s8) {
             Image(systemName: symbol)
                 .foregroundStyle(tint)
                 .frame(width: iconWidth)

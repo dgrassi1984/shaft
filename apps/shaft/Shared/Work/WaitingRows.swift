@@ -45,6 +45,7 @@ enum WaitingLabels {
         if showInstance, let instance = item.instance, !instance.isEmpty {
             parts.append(instance)
         }
+        if let group = work?.row.group { parts.append(group.name) }
         if let detail = item.detail, !detail.isEmpty { parts.append(detail) }
         return parts.joined(separator: " · ")
     }
@@ -78,6 +79,11 @@ struct WaitingItemRow: View {
     let showInstance: Bool
     let selected: Bool
     let actions: WaitingRowActions
+
+    @ScaledMetric(relativeTo: .body) private var iconWidth = Design.Space.s24
+    #if os(macOS)
+    @State private var hovering = false
+    #endif
 
     private var title: String {
         if let work, !work.row.title.isEmpty { return work.row.title }
@@ -113,7 +119,7 @@ struct WaitingItemRow: View {
                 HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
                     Image(systemName: WaitingLabels.primaryActionSymbol(item))
                         .foregroundStyle(Color.warning)
-                        .frame(width: 20)
+                        .frame(width: iconWidth)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(verbatim: title)
@@ -171,6 +177,9 @@ struct WaitingItemRow: View {
             RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous)
                 .fill(selected ? Color.rowSelected : Color.clear)
         )
+        #if os(macOS)
+        .onHover { hovering = $0 }
+        #endif
         .contextMenu {
             if let openWork = actions.openWork {
                 Button("Show Details", systemImage: "doc.text.magnifyingglass", action: openWork)
@@ -201,7 +210,11 @@ struct WaitingItemRow: View {
     }
 
     private var hasTrailingControl: Bool {
+        #if os(macOS)
         actions.complete != nil || actions.review != nil || actions.ignore != nil
+        #else
+        actions.complete != nil || actions.review != nil
+        #endif
     }
 
     @ViewBuilder
@@ -221,7 +234,9 @@ struct WaitingItemRow: View {
             Button("Review…", action: review)
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-        } else if let ignore = actions.ignore {
+        }
+        #if os(macOS)
+        if actions.complete == nil, actions.review == nil, let ignore = actions.ignore {
             Button(action: ignore) {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.semibold))
@@ -230,8 +245,12 @@ struct WaitingItemRow: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .opacity(hovering ? 1 : 0)
+            .allowsHitTesting(hovering)
+            .accessibilityHidden(!hovering)
             .accessibilityLabel("Ignore \(title)")
             .help(item.knownKind == .question ? "Ignore this question: it leaves this list and its chat" : "Ignore this item")
         }
+        #endif
     }
 }

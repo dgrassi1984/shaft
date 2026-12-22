@@ -210,7 +210,7 @@ struct FixtureTests {
                      "setup-instance", "setup-drives", "setup-provider", "setup-check", "setup-autonomy", "setup-hello",
                      "setup-errors", "setup-telegram-pair", "setup-secrets", "setup-models", "instance-delete",
                      "instance-keys", "access", "google-labels", "google-calendars", "version", "changelog",
-                     "server-restart"] {
+                     "server-restart", "work", "work-detail", "waiting"] {
             #expect(names.contains("\(name).json"), "missing fixture \(name)")
         }
     }
@@ -615,6 +615,9 @@ enum FixtureShape {
         if has("now", "check", "queue") { return roundTrip(CyclePlan.self) }
         if has("days", "next", "judge_error") { return roundTrip(CycleDaysResponse.self) }
         if has("id", "at", "did") { return roundTrip(CycleDetail.self) }
+        if has("works", "upkeep", "unfiled") { return roundTrip(InstanceWork.self) }
+        if has("id", "events", "results", "promises", "chats") { return roundTrip(WorkDetail.self) }
+        if has("items", "count", "by_instance") { return roundTrip(WaitingResponse.self) }
         if has("chats") { return roundTrip(ChatsResponse.self) }
         if has("own", "backends", "choices") { return roundTrip(ChatModelMenu.self) }
         if has("dir", "max_bytes", "docs") { return roundTrip(DocsList.self) }

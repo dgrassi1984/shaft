@@ -178,8 +178,9 @@ public final class CommitmentsStore {
     /// Per instance: the problems it should know about (jobs switched off, schedules not run, plugins being changed).
     public private(set) var notices: [String: [String]] = [:]
     public private(set) var groups: [String: [WorkGroupRef]] = [:]
-    public private(set) var changingGroup: Set<String> = []
-    public private(set) var groupError: APIError?
+    private let groupChanges = WorkGroupChanges()
+    public var changingGroup: Set<String> { groupChanges.changingGroup }
+    public var groupError: APIError? { groupChanges.groupError }
     public private(set) var loaded = false
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored private var generation = 0
@@ -244,19 +245,37 @@ public final class CommitmentsStore {
         groups = availableGroups
         failures = messages
         notices = notes
-        groupError = nil
+        groupChanges.clearError()
         loaded = true
     }
 
     public func setGroup(_ item: CommitmentsItem, group: String?, instances: [String]) async {
-        guard changingGroup.insert(item.id).inserted else { return }
-        defer { changingGroup.remove(item.id) }
+        await groupChanges.setGroup(client: client, instance: item.instance, work: item.work, group: group) {
+            await self.refresh(instances: instances)
+        }
+    }
+}
+
+/// Keeps group changes serialized per row and refreshes the caller's own view after each write.
+@MainActor
+@Observable
+final class WorkGroupChanges {
+    private(set) var changingGroup: Set<String> = []
+    private(set) var groupError: APIError?
+
+    func clearError() { groupError = nil }
+
+    func setGroup(client: APIClient, instance: String, work: String, group: String?,
+                  refresh: @MainActor () async -> Void) async {
+        let id = "\(instance)/\(work)"
+        guard changingGroup.insert(id).inserted else { return }
+        defer { changingGroup.remove(id) }
         do {
-            _ = try await client.setWorkGroup(item.instance, work: item.work, group: group)
-            await refresh(instances: instances)
+            _ = try await client.setWorkGroup(instance, work: work, group: group)
+            await refresh()
         } catch {
             let refused = APIError.from(error)
-            await refresh(instances: instances)
+            await refresh()
             if let refused { groupError = refused }
         }
     }

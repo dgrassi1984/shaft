@@ -37,6 +37,8 @@ public struct WaitingItem: Codable, Sendable, Equatable, Identifiable {
     public let cid: String?
     /// A question's feed item, to scroll to.
     public let key: String?
+    private var file: String?
+    private var text: String?
     /// A reminder's revision, so it is completed as it was shown; nil from an older server.
     public let rev: Int?
     /// The work this waiting item belongs to, if filed.
@@ -57,7 +59,7 @@ public struct WaitingItem: Codable, Sendable, Equatable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case kind, itemID = "id", instance, title, detail, at, until, cid, key, rev, work
+        case kind, itemID = "id", instance, title, detail, at, until, cid, key, file, text, rev, work
     }
 
     public init(kind: String, itemID: String, instance: String?, title: String, detail: String? = nil,
@@ -88,6 +90,8 @@ public struct WaitingItem: Codable, Sendable, Equatable, Identifiable {
         until = Self.decodeDate(container, forKey: .until)
         cid = try? container.decodeIfPresent(String.self, forKey: .cid)
         key = try? container.decodeIfPresent(String.self, forKey: .key)
+        file = try? container.decodeIfPresent(String.self, forKey: .file)
+        text = try? container.decodeIfPresent(String.self, forKey: .text)
         rev = try? container.decodeIfPresent(Int.self, forKey: .rev)
         if let ref = try? container.decodeIfPresent(WorkRef.self, forKey: .work), !ref.id.isEmpty {
             work = ref

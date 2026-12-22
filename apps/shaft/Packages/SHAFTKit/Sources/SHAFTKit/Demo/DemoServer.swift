@@ -378,7 +378,7 @@ private final class DemoState: @unchecked Sendable {
         }
         let group = CustomThreadGroup(id: "grp-0000000000000001", name: "Business plan")
         threadGroups["tundra"] = [group]
-        workGroups["tundra"] = ["job:refresh": group.id]
+        workGroups["tundra"] = ["job:bench-runner": group.id]
         groupContexts[group.id] = GroupContext(group: group, rev: 1,
             instructions: "Use the spring launch as the basis for the plan.",
             sources: [.init(id: "src-demo", kind: "link", ref: "https://example.com/market",
@@ -651,12 +651,26 @@ private final class DemoState: @unchecked Sendable {
         return nil
     }
 
+    private func demoWorkGroup(_ work: DemoWork) -> Any {
+        for promise in work.promises {
+            if let id = promise["id"] as? String,
+               let group = workGroupFields(work.instance, work: "promise:\(id)")["group"] as? [String: String] {
+                return group
+            }
+        }
+        return NSNull()
+    }
+
     private func workListResponse(_ name: String, includeAll: Bool, request: URLRequest) -> DemoResponse {
         let rows = (demoWorks[name] ?? []).filter { item in
             guard item.mergedInto == nil else { return false }
             if includeAll { return true }
             return !item.stopped && item.state != "quiet"
-        }.map(\.rowJSON)
+        }.map { work in
+            var row = work.rowJSON
+            row["group"] = demoWorkGroup(work)
+            return row
+        }
         let liveNow: Any = if name == "tundra",
                               let liveWork = demoWorks[name]?.first(where: { $0.id == "w-build01" && !$0.stopped && $0.mergedInto == nil }) {
             ["goal": "Verify build cache on a cold runner", "since": DemoData.stamp(now.addingTimeInterval(-300)),
@@ -2229,15 +2243,15 @@ private final class DemoState: @unchecked Sendable {
                                         "created": DemoData.stamp(Date()), "anchor": NSNull(), "doc_changed": false,
                                         "unsectioned": [], "posts": [post]])
                 return .json(["said": "kept on this device: the demo sends nothing", "thread": id])
-            case ("GET", "commitments") where parts.count == 2:
-                return .json(DemoData.commitments(name, now: now))
             case ("GET", "work") where parts.count == 2:
                 return workListResponse(name, includeAll: value("all") == "1", request: request)
             case ("GET", "work") where parts.count == 3:
                 guard let found = resolveDemoWork(name, id: action) else {
                     return .error(404, code: "not_found", message: "Work not found.")
                 }
-                return etagged(found.work.detailJSON, request: request)
+                var detail = found.work.detailJSON
+                detail["group"] = demoWorkGroup(found.work)
+                return etagged(detail, request: request)
             case ("POST", "work") where parts.count == 2:
                 guard json["action"] as? String == "seen_all" else {
                     return .error(400, code: "bad_request", message: "Unknown action.")

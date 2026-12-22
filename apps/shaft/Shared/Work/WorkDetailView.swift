@@ -84,6 +84,10 @@ struct WorkDetailView: View {
         }
         ScrollView {
             VStack(alignment: .leading, spacing: Design.Space.s20) {
+                if let error = store.groupError {
+                    Label(error.message, systemImage: "exclamationmark.triangle")
+                        .font(.footnote).foregroundStyle(Color.warning)
+                }
                 if let row = displayRow {
                     header(row)
                 }
@@ -153,16 +157,19 @@ struct WorkDetailView: View {
                             VStack(spacing: 0) {
                                 ForEach(detail.promises) { promise in
                                     let expanded = expandedPromises.contains(promise.id)
+                                    let group = store.promiseGroup(instance: key.instance, id: promise.id)
                                     Button {
                                         if expanded { expandedPromises.remove(promise.id) }
                                         else { expandedPromises.insert(promise.id) }
                                     } label: {
-                                        PromiseRow(promise: promise.asCommitmentPromise,
+                                        PromiseRow(promise: groupedPromise(promise, group: group),
                                                    instance: nil,
                                                    expanded: expanded)
                                     }
                                     .buttonStyle(.plain)
                                     .accessibilityHint(expanded ? "Hides the details" : "Shows the details")
+                                    .workGroupActions(store: store, instance: key.instance, work: "promise:\(promise.id)",
+                                                      current: group, expanded: expanded)
                                     if promise.id != detail.promises.last?.id { Divider() }
                                 }
                             }
@@ -217,6 +224,12 @@ struct WorkDetailView: View {
         }
     }
 
+    private func groupedPromise(_ promise: WorkPromise, group: WorkGroupRef?) -> InstanceCommitments.Promise {
+        var result = promise.asCommitmentPromise
+        result.group = group
+        return result
+    }
+
     private func header(_ row: WorkRow) -> some View {
         VStack(alignment: .leading, spacing: Design.Space.s4) {
             HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
@@ -232,6 +245,9 @@ struct WorkDetailView: View {
                         .padding(.vertical, 2)
                         .pill()
                 }
+            }
+            if let group = row.group {
+                Label(group.name, systemImage: "folder").font(.subheadline).foregroundStyle(Color.textSecondary)
             }
             if let next = row.next {
                 let subtitle = [next.text.isEmpty ? String(localized: "Next check") : next.text,
@@ -527,6 +543,7 @@ struct WorkMergeSheet: View {
 
 /// Detail view for the quiet "Routines" row: lists every scheduled routine using `JobRow`.
 struct WorkRoutinesView: View {
+    let store: WorkStore
     let routines: [WorkJobItem]
     let notices: [(instance: String, message: String)]
     let showInstance: Bool
@@ -534,6 +551,11 @@ struct WorkRoutinesView: View {
 
     var body: some View {
         List {
+            if let error = store.groupError {
+                Label(error.message, systemImage: "exclamationmark.triangle")
+                    .font(.footnote).foregroundStyle(Color.warning)
+                    .listRowBackground(Color.clear).listRowSeparator(.hidden)
+            }
             if !notices.isEmpty {
                 Section {
                     ForEach(Array(notices.enumerated()), id: \.offset) { _, notice in
@@ -562,6 +584,8 @@ struct WorkRoutinesView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityHint(isExpanded ? "Hides the details" : "Shows the details")
+                        .workGroupActions(store: store, instance: item.instance, work: "job:\(item.job.plugin)",
+                                          current: item.job.group, expanded: isExpanded)
                         .listRowBackground(Color.clear)
                         .listRowSeparatorTint(Color.hairline)
                     }

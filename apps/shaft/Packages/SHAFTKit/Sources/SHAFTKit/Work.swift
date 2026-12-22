@@ -143,6 +143,7 @@ public struct WorkNow: Codable, Sendable, Equatable {
     public var since: Date?
     /// Work id if already filed to a work; nil while filing is still running in the background.
     public var work: String?
+    private var workRef: WorkRef?
 
     public init(goal: String, since: Date? = nil, work: String? = nil) {
         self.goal = goal
@@ -163,8 +164,20 @@ public struct WorkNow: Codable, Sendable, Equatable {
             work = id
         } else if let ref = try? container.decodeIfPresent(WorkRef.self, forKey: .work), !ref.id.isEmpty {
             work = ref.id
+            workRef = ref
         } else {
             work = nil
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(goal, forKey: .goal)
+        try container.encodeIfPresent(since, forKey: .since)
+        if let workRef, workRef.id == work {
+            try container.encode(workRef, forKey: .work)
+        } else {
+            try container.encodeIfPresent(work, forKey: .work)
         }
     }
 }
@@ -226,7 +239,7 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
     /// True when the newest change is later than the operator's shared `seen_at`.
     public var changed: Bool
     public var deliveredAt: Date?
-    public var group: String?
+    public var group: WorkGroupRef?
     public var count: Int
     public var stopped = false
 
@@ -240,7 +253,7 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
 
     public init(id: String, title: String, why: String = "", state: String = "open", change: String = "",
                 at: Date? = nil, next: WorkNext? = nil, changed: Bool = false, deliveredAt: Date? = nil,
-                group: String? = nil, count: Int = 0) {
+                group: WorkGroupRef? = nil, count: Int = 0) {
         self.id = id
         self.title = title
         self.why = why
@@ -269,7 +282,7 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
         next = try? container.decodeIfPresent(WorkNext.self, forKey: .next)
         changed = (try? container.decodeIfPresent(Bool.self, forKey: .changed)) ?? false
         deliveredAt = WorkDecoding.date(in: container, forKey: .deliveredAt)
-        group = WorkDecoding.optionalString(in: container, forKey: .group)
+        group = try? container.decodeIfPresent(WorkGroupRef.self, forKey: .group)
         count = (try? container.decodeIfPresent(Int.self, forKey: .count)) ?? 0
         stopped = (try? container.decodeIfPresent(Bool.self, forKey: .stopped)) ?? false
     }
@@ -726,7 +739,7 @@ public enum WorkPage {
 
         func workFields(_ entry: WorkEntry) -> [String] {
             [entry.instance, entry.row.title, entry.row.why, entry.row.change,
-             entry.row.next?.text ?? "", entry.liveGoal ?? ""]
+             entry.row.next?.text ?? "", entry.liveGoal ?? "", entry.row.group?.name ?? ""]
         }
         let filteredWaitingItems: [WorkWaitingRow] = waiting.compactMap { item in
             guard item.instance == nil || keepsInstance(item.instance) else { return nil }
@@ -807,13 +820,13 @@ public enum WorkPage {
         }
 
         let filteredRoutines = routines.filter { item in
-            keepsInstance(item.instance) && matches([item.instance, item.job.plugin, item.job.description])
+            keepsInstance(item.instance) && matches([item.instance, item.job.plugin, item.job.description, item.job.group?.name ?? ""])
         }
         let failingRoutines = filteredRoutines.filter { $0.job.state == "failing" }
 
         let filteredPromises = fallbackPromises.filter { item in
             keepsInstance(item.instance)
-                && matches([item.instance, item.promise.promise, item.promise.criterion, item.promise.madeTo])
+                && matches([item.instance, item.promise.promise, item.promise.criterion, item.promise.madeTo, item.promise.group?.name ?? ""])
         }
 
         let filteredUpkeep = upkeep.filter { item in
@@ -880,12 +893,37 @@ public final class WorkStore {
     public private(set) var detailLoading = false
     public private(set) var detailError: String?
     public var actionError: String?
+    private let groupChanges = WorkGroupChanges()
+    public var changingGroup: Set<String> { groupChanges.changingGroup }
+    public var groupError: APIError? { groupChanges.groupError }
+
+    public func groups(for instance: String) -> [WorkGroupRef] {
+        lastCommitmentsByInstance[instance]?.groups ?? []
+    }
+
+    public func promiseGroup(instance: String, id: String) -> WorkGroupRef? {
+        if let promise = lastCommitmentsByInstance[instance]?.commitments.first(where: { $0.id == id }) {
+            return promise.group
+        }
+        // The detail's group identifies a specific promise only when there is exactly one.
+        if detailKey?.instance == instance, let detail, detail.promises.count == 1, detail.promises.first?.id == id {
+            return detail.row.group
+        }
+        return nil
+    }
+
+    public func setGroup(instance: String, work: String, group: String?) async {
+        groupChanges.clearError()
+        await groupChanges.setGroup(client: client, instance: instance, work: work, group: group) {
+            await self.refresh(instances: self.lastInstances, manual: true)
+        }
+    }
 
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored private var waitingETag: String?
     @ObservationIgnored private var workETags: [String: String] = [:]
     @ObservationIgnored private var lastWorkByInstance: [String: InstanceWork] = [:]
-    @ObservationIgnored private var lastCommitmentsByInstance: [String: InstanceCommitments] = [:]
+    private var lastCommitmentsByInstance: [String: InstanceCommitments] = [:]
     @ObservationIgnored private var lastInstances: [String] = []
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var detailGeneration = 0
@@ -1040,6 +1078,7 @@ public final class WorkStore {
             return
         }
         await detailRefresh
+        groupChanges.clearError()
     }
 
     private func refreshOpenDetail(_ key: WorkKey?) async {

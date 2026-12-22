@@ -149,6 +149,10 @@ struct WorkScreen: View {
         return rows
     }
 
+    @ScaledMetric(relativeTo: .body) private var iconWidth = Design.Space.s24
+
+    private var filterInToolbar: Bool { showsSplit || paneWidth < 560 }
+
     private var hasQuestions: Bool {
         store.waiting.contains { $0.knownKind == .question }
     }
@@ -286,38 +290,24 @@ struct WorkScreen: View {
 
     @ViewBuilder
     private func toolbarControls(_ sections: WorkSections) -> some View {
-        if sections.changedCount > 0 {
-            Button {
-                Task { await store.markAllSeen(instance: activeInstance, query: query) }
-            } label: {
-                Label("Mark All as Seen", systemImage: "checkmark.circle")
-            }
-            .help("Mark every changed work as seen")
-        }
-        if hasQuestions {
-            ignoreQuestionsMenu
-        }
-        Button {
-            Task {
-                await store.refresh(instances: instanceNames, manual: true)
-                await instances.refresh()
-            }
-        } label: {
-            Label("Refresh", systemImage: "arrow.clockwise")
-        }
-        .help("Refresh work")
-    }
-
-    private var ignoreQuestionsMenu: some View {
         Menu {
-            Button("Ignore Questions Older Than a Day") { ignoringOlder = 1 }
-            Button("Ignore Questions Older Than a Week") { ignoringOlder = 7 }
-            Divider()
-            Button("Ignore All Questions", role: .destructive) { ignoringOlder = 0 }
+            if filterInToolbar && instanceNames.count > 1 {
+                instanceMenu
+            }
+            if sections.changedCount > 0 {
+                Button("Mark All as Seen") {
+                    Task { await store.markAllSeen(instance: activeInstance, query: query) }
+                }
+            }
+            if hasQuestions {
+                Button("Ignore Questions Older Than a Day") { ignoringOlder = 1 }
+                Button("Ignore Questions Older Than a Week") { ignoringOlder = 7 }
+                Divider()
+                Button("Ignore All Questions", role: .destructive) { ignoringOlder = 0 }
+            }
         } label: {
-            Label("Ignore Questions", systemImage: "xmark.circle")
+            Label("Work Actions", systemImage: "ellipsis.circle")
         }
-        .help("Ignore questions you will not answer")
         .confirmationDialog(
             WaitingLabels.ignoreTitle(ignoringOlder ?? 0),
             isPresented: Binding(get: { ignoringOlder != nil }, set: { if !$0 { ignoringOlder = nil } }),
@@ -332,11 +322,17 @@ struct WorkScreen: View {
                 }
             }
         } message: {
-            Text("""
-                They leave this list and their chats. The instance is not told; \
-                the questions stay in the chat history.
-                """)
+            Text("They leave this list and their chats. The instance is not told; the questions stay in the chat history.")
         }
+        Button {
+            Task {
+                await store.refresh(instances: instanceNames, manual: true)
+                await instances.refresh()
+            }
+        } label: {
+            Label("Refresh", systemImage: "arrow.clockwise")
+        }
+        .help("Refresh work")
     }
 
     // MARK: - List Column
@@ -345,6 +341,11 @@ struct WorkScreen: View {
     private func listColumn(_ sections: WorkSections) -> some View {
         VStack(spacing: 0) {
             headerBar(sections)
+            if let error = store.groupError {
+                Label(error.message, systemImage: "exclamationmark.triangle")
+                    .font(.footnote).foregroundStyle(Color.warning)
+                    .padding(.horizontal, Design.Space.gutter)
+            }
             #if os(iOS)
             iosList(sections)
             #else
@@ -357,7 +358,7 @@ struct WorkScreen: View {
     @ViewBuilder
     private func headerBar(_ sections: WorkSections) -> some View {
         let showHeaderLine = sections.changedCount > 0
-        let showFilter = instanceNames.count > 1
+        let showFilter = instanceNames.count > 1 && !filterInToolbar
         let showInlineSearch: Bool = {
             #if os(macOS)
             pageChrome == .bar
@@ -372,7 +373,9 @@ struct WorkScreen: View {
                         Text(sections.changedCount == 1
                              ? "1 changed since you last looked"
                              : "\(sections.changedCount) changed since you last looked")
-                            .font(.subheadline)
+                            .font(.footnote)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                             .foregroundStyle(Color.textSecondary)
                         Spacer(minLength: Design.Space.s8)
                         Button("Mark All as Seen") {
@@ -381,12 +384,13 @@ struct WorkScreen: View {
                         .buttonStyle(.plain)
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(Color.brand)
+                        .fixedSize()
                         .accessibilityLabel("Mark all as seen")
                     } else if showFilter {
                         Spacer(minLength: 0)
                     }
                     if showFilter {
-                        instanceMenu
+                        instanceMenu.font(.footnote).controlSize(.small)
                     }
                 }
                 #if os(macOS)
@@ -612,6 +616,7 @@ struct WorkScreen: View {
             }
         }
         .listStyle(.plain)
+        .listSectionSpacing(.compact)
         .scrollContentBackground(.hidden)
         .overlay {
             if !store.loaded && filteredFailures.isEmpty {
@@ -794,7 +799,7 @@ struct WorkScreen: View {
             HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
                 ProgressView()
                     .controlSize(.mini)
-                    .frame(width: 13)
+                    .frame(width: iconWidth)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: live.goal)
@@ -841,7 +846,7 @@ struct WorkScreen: View {
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
                 workGlyph(kind: kind, isLive: isLive)
-                    .frame(width: 13, alignment: .center)
+                    .frame(width: iconWidth, alignment: .center)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: entry.row.displayTitle)
@@ -915,6 +920,7 @@ struct WorkScreen: View {
     private func workSubtitle(_ entry: WorkEntry, kind: WorkSectionKind) -> String {
         var parts: [String] = []
         if showInstance { parts.append(entry.instance) }
+        if let group = entry.row.group { parts.append(group.name) }
         if !entry.row.change.isEmpty {
             parts.append(entry.row.change)
         } else if let goal = entry.liveGoal, !goal.isEmpty {
@@ -943,6 +949,8 @@ struct WorkScreen: View {
         }
         .buttonStyle(.plain)
         .accessibilityHint(isExpanded ? "Hides the details" : "Shows the details")
+        .workGroupActions(store: store, instance: item.instance, work: "job:\(item.job.plugin)",
+                          current: item.job.group, expanded: isExpanded)
     }
 
     private func inlinePromiseRow(_ item: WorkPromiseItem) -> some View {
@@ -955,6 +963,8 @@ struct WorkScreen: View {
         }
         .buttonStyle(.plain)
         .accessibilityHint(isExpanded ? "Hides the details" : "Shows the details")
+        .workGroupActions(store: store, instance: item.instance, work: "promise:\(item.promise.id)",
+                          current: item.promise.group, expanded: isExpanded)
     }
 
     @ViewBuilder
@@ -1050,7 +1060,7 @@ struct WorkScreen: View {
             )
             .id(key)
         case .routines:
-            WorkRoutinesView(routines: sections.routines, notices: filteredNotices, showInstance: showInstance)
+            WorkRoutinesView(store: store, routines: sections.routines, notices: filteredNotices, showInstance: showInstance)
         case .upkeep:
             WorkUpkeepView(rows: sections.upkeep, totalCount: sections.upkeepCount, showInstance: showInstance)
         case .history:
@@ -1205,7 +1215,7 @@ private struct WorkHistoryView: View {
             if loading { ProgressView() }
             List {
                 ForEach(entries.filter { entry in
-                    query.isEmpty || [entry.instance, entry.row.title, entry.row.change, entry.row.why].contains {
+                    query.isEmpty || [entry.instance, entry.row.title, entry.row.change, entry.row.why, entry.row.group?.name ?? ""].contains {
                         $0.localizedCaseInsensitiveContains(query)
                     }
                 }) { entry in
@@ -1213,7 +1223,8 @@ private struct WorkHistoryView: View {
                         Button { open(entry) } label: {
                             VStack(alignment: .leading) {
                                 Text(entry.row.displayTitle)
-                                Text(entry.instance).font(.footnote).foregroundStyle(Color.textSecondary)
+                                Text([entry.instance, entry.row.group?.name].compactMap { $0 }.joined(separator: " · "))
+                                    .font(.footnote).foregroundStyle(Color.textSecondary)
                                 if entry.row.stopped {
                                     Text("Not followed").font(.footnote).foregroundStyle(Color.textSecondary)
                                 }
