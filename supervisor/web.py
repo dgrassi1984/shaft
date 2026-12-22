@@ -767,6 +767,10 @@ def _post(req: Request, dev: str) -> Response:
             data = {**form, "picked": [int(i) for i in picked]}
         except ValueError:
             return _html(400, web_pages.h("<p>{t}</p>", t="picked must contain whole-number option indices"))
+        data.pop("mail", None)
+        if "mail_version" in form and data["picked"] == [0]:
+            data["mail"] = {k: form.get(f"mail_{k}", "")
+                            for k in ("version", "to", "cc", "bcc", "subject", "text")}
         try:
             result = app_api._answer_question(m[1], (req.headers.get("tailscale-user-login") or "").lower(),
                                               data, client="web")
