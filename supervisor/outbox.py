@@ -132,11 +132,14 @@ def pending_mail(name: str, gmail_id: str) -> list[dict]:
             and d["mail"]["gmail_id"] == gmail_id]
 
 
-def is_mail(name: str, message: dict) -> bool:
-    """Whether a logged message carries an email draft's card, by the draft its topic names: at the push the card is
-    not yet written on the draft."""
+def mail_of(name: str, message: dict) -> dict | None:
+    """The email draft whose card a logged message is, or None. At its push the draft does not name its card yet: until
+    it does, the message's topic names the draft."""
+    if found := of_card(name, message["file"]):
+        return found if found["app"] == "gmail" else None
     m = re.fullmatch(r"draft (d-[0-9a-f]{12})", str(message.get("topic") or ""))
-    return bool(m) and any(d["id"] == m[1] and d["app"] == "gmail" for d in _load(name))
+    return next((d for d in _load(name) if d["id"] == m[1] and d["app"] == "gmail" and not d.get("card")), None) \
+        if m else None
 
 
 def mail_registry(name: str) -> dict:

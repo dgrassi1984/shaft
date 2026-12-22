@@ -1022,7 +1022,7 @@ def _answer_question(n: str, login: str, data: dict, *, client: str) -> dict:
     with (SUP_DIR / "question-answers.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         stored = dict(questions.answers())
-        draft = outbox.of_card(n, file)
+        draft = outbox.of_card(n, file) or outbox.mail_of(n, question)
         if draft and draft.get("app") not in ("gchat", "gmail"):
             draft = None
         if data.get("mail") is not None and not (draft and draft["app"] == "gmail"):
@@ -1064,11 +1064,14 @@ def _answer_question(n: str, login: str, data: dict, *, client: str) -> dict:
             else:
                 _, said = web_chat.send(n, login, text, [], mid=mid, cid=cid, quoted=False)
         except BaseException as e:
-            stored.pop(file)
-            questions.save_answers(stored)
-            if isinstance(e, web_chat.Refused):
-                raise Refusal(409, "refused", str(e)) from None
-            raise
+            if isinstance(e, web_chat.Refused) and draft and draft["app"] == "gmail" and answer["picked"] == [0]:
+                said = f"The email was sent. {n} was not told: {e}"   # nothing is left to press: the card closes
+            else:
+                stored.pop(file)
+                questions.save_answers(stored)
+                if isinstance(e, web_chat.Refused):
+                    raise Refusal(409, "refused", str(e)) from None
+                raise
         try:
             messages._archive(messages.OPERATOR_INBOX / file, "reply")
         except FileNotFoundError:   # a words-send may already have archived the card

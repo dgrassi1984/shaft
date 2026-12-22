@@ -6,7 +6,7 @@ runs only for the operator's Send on the card (app_api), and only what the card 
 meanwhile is never sent unseen: the card takes Gmail's version and the operator presses Send again. One already sent or
 deleted there closes its card.
 
-  post(broker, ...)              the card of a draft just written, or why there is none
+  register(broker, ...)          the record of a draft just written; post(broker, draft) shows its card
   replaced(name, gmail_id)       the instance rewrote the draft: its earlier card closes
   refresh(name, id)              the card as Gmail has the draft now
   send(name, id, shown)          sends it, with the operator's changes
@@ -17,6 +17,7 @@ Every call that reads or changes the Gmail draft holds the lock the broker's mai
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import urllib.parse
 from datetime import datetime, timedelta
 
@@ -63,23 +64,31 @@ def _quoted(m: dict, text: str) -> str:
                       *("> " + line if line else ">" for line in text.split("\n"))])
 
 
-def post(broker, account: str, gmail_id: str, answer: dict, raw: bytes, thread: str) -> str:
-    """Put a draft just left in Gmail in front of the operator. The draft stands whatever happens here: this returns what
-    to tell the instance, never raises."""
-    draft = None
+def register(broker, account: str, gmail_id: str, answer: dict, raw: bytes, thread: str) -> dict | str:
+    """The record of a draft just left in Gmail, for `post`; or why it gets no card. Called under the lock, so a second
+    update of the draft always finds the first one's record. Never raises: the draft stands whatever happens here."""
     try:
         m = _fields(raw, answer["message"]["id"])
         if len(m["text"]) > TEXT_MAX:
             return f"No card in the chat: the text is over {TEXT_MAX:,} characters. The operator sends it from Gmail."
-        draft = broker._outbox_new("gmail", conversation=thread, label=account, text=m["text"], account=account,
-                                   mail={**m, "gmail_id": gmail_id, "reply": bool(thread),
-                                         "thread_id": str(answer["message"].get("threadId") or "")})
-        card = broker._draft_card(draft, card_text(m, account), CHOICES, vetted=True)
+        return broker._outbox_new("gmail", conversation=thread, label=account, text=m["text"], account=account,
+                                  mail={**m, "gmail_id": gmail_id, "reply": bool(thread)})
+    except Exception as e:
+        return f"No card in the chat ({type(e).__name__}: {e}). The operator sends it from Gmail."
+
+
+def post(broker, draft: dict | str) -> str:
+    """Put a registered draft in front of the operator, and return what to tell the instance. Never raises, as above."""
+    if isinstance(draft, str):
+        return draft
+    try:
+        if broker._outbox_get(draft["id"])["state"] != "pending":
+            return "No card in the chat: the draft was written again meanwhile, and that version has one."
+        card = broker._draft_card(draft, card_text(draft["mail"], draft["account"]), CHOICES, vetted=True)
         broker._outbox_update(draft["id"], card=card)
     except Exception as e:
-        if draft:
-            with contextlib.suppress(Exception):
-                broker._outbox_update(draft["id"], state="failed")
+        with contextlib.suppress(Exception):
+            broker._outbox_update(draft["id"], state="failed")
         return f"No card in the chat ({type(e).__name__}: {e}). The operator sends it from Gmail."
     return ("The operator has it on a card in the chat: he can edit it and press Send there, or do it in Gmail. Only he "
             "sends it. If he sends it from the card, you are told what went out. Say it is waiting; do not repeat its text.")
@@ -93,9 +102,13 @@ def _close(draft: dict) -> None:
             messages._archive(messages.OPERATOR_INBOX / draft["card"], "reply")
 
 
+def _digest(fields: dict) -> str:
+    return hashlib.sha256("\0".join(fields[k] for k in FIELDS).encode()).hexdigest()
+
+
 def _settle(name: str, draft: dict, state: str, **fields) -> dict:
     m = draft["mail"]
-    return outbox.update(name, draft["id"], state=state, text="", **fields,
+    return outbox.update(name, draft["id"], state=state, digest=_digest(m), **fields,
                          mail={**m, "text": m["text"][:KEPT_CHARS]})
 
 
@@ -121,18 +134,21 @@ def _adopt(name: str, draft: dict, acct: google.Account) -> dict:
     m = draft["mail"]
     found = mail.read_draft(acct, m["gmail_id"])
     if found is None:
-        # A minute's grace: this Mac's clock and Google's differ. A Send of ours whose answer was lost is one of these.
-        since = datetime.fromisoformat(draft.get("attempt") or draft["created"]) - timedelta(minutes=1)
-        when = mail.sent_since(acct, m.get("thread_id") or "", since)
-        if when:
-            return _settle(name, draft, "sent", sent=when.isoformat(timespec="seconds"),
-                           how="card" if draft.get("attempt") else "gmail")
+        # A Send of ours whose answer was lost is looked for first, as it went out; then one from Gmail.
+        for how, since, was in (("card", draft.get("attempt"), {**m, **(draft.get("trying") or {})}),
+                                ("gmail", draft["created"], m)):
+            # A minute's grace: this Mac's clock and Google's differ.
+            if since and (when := mail.find_sent(acct, was["to"], was["subject"],
+                                                 datetime.fromisoformat(since) - timedelta(minutes=1),
+                                                 was["text"] if how == "card" else None)):
+                return _settle(name, {**draft, "mail": was}, "sent", sent=when.isoformat(timespec="seconds"), how=how,
+                               **({"original": draft.get("original") or _as_written(m)} if was != m else {}))
         return _settle(name, draft, "gone")
-    version, thread_id, raw = found
+    version, _, raw = found
     if version == m["version"]:
         return draft
     return outbox.update(name, draft["id"], original=draft.get("original") or _as_written(m),
-                         mail={**m, **_fields(raw, version), "thread_id": thread_id or m.get("thread_id") or ""})
+                         mail={**m, **_fields(raw, version)})
 
 
 def _as_written(m: dict) -> dict:
@@ -177,63 +193,56 @@ def _changes(m: dict, wanted: dict) -> dict:
 
 
 def differs(draft: dict, wanted: dict) -> bool:
-    """Whether what the operator sent differs from the draft as it went out (whose kept text may be cut)."""
-    m = draft["mail"]
-    return any(wanted[k] != m[k] for k in FIELDS if k != "text") or wanted["text"][:KEPT_CHARS] != m["text"][:KEPT_CHARS]
+    """Whether what the operator sent differs from the draft as it went out."""
+    return draft.get("digest") != _digest(wanted)
 
 
 def send(name: str, draft_id: str, wanted: dict) -> tuple[dict, str]:
-    """Send the draft as the operator sees it, their changes written into it first. Returns it as sent, and its whole
-    text. Raises Changed when Gmail holds another version, Refused when it can no longer be sent, ValueError for a
-    field that is not valid."""
+    """Send the draft as the operator sees it. The version is checked and the message itself goes with the request, so
+    nothing else can go out in its place. Returns the draft as sent, and its whole text. Raises Changed when Gmail holds
+    another version, Refused when it can no longer be sent, ValueError for a field that is not valid."""
     with _lock(name):
         draft = outbox.get(name, draft_id)
         if draft["state"] != "pending":
             raise outbox.Refused(f"this draft was {STATES.get(draft['state'], draft['state'])}")
         acct, m = _account(name, draft), draft["mail"]
-        if mail.draft_message_id(acct, m["gmail_id"]) != m["version"]:
+        found = mail.read_draft(acct, m["gmail_id"])
+        if found is None or found[0] != m["version"]:
             draft = _adopt(name, draft, acct)
             if draft["state"] != "pending":
                 _close(draft)
-                if draft.get("how") == "card":   # our own Send had gone out and its answer was lost
-                    return draft, draft["mail"]["text"]
+                if draft.get("how") == "card" and not differs(draft, wanted):   # our own Send, its answer lost
+                    return draft, wanted["text"]
                 raise outbox.Refused(f"this draft was {STATES[draft['state']]}")
-        if draft["mail"]["version"] != wanted["version"]:
+        if found is None or found[0] != wanted["version"]:
             raise Changed("This draft was changed in Gmail. The card now shows that version: check it and send again.")
         m = draft["mail"]
-        if changes := _changes(m, wanted):
-            draft = _write(name, draft, acct, changes)
-            m = draft["mail"]
-        draft = outbox.update(name, draft_id, attempt=_now())   # the send may reach Google and its answer never us
+        changes = _changes(m, wanted)
+        raw = mail.edit_draft(found[2], changes) if changes else found[2]
+        out = {**m, **{k: v for k, v in mail.draft_fields(raw).items() if k in changes}}
+        # The send may reach Google and its answer never us: what was tried is kept, to be found again (_adopt).
+        draft = outbox.update(name, draft_id, attempt=_now(), trying={k: out[k] for k in FIELDS})
         try:
-            sent = mail.send_draft(acct, m["gmail_id"])
+            sent = mail.send_draft(acct, m["gmail_id"], raw, found[1] if m.get("reply") or "subject" not in changes else "")
         except google.ApiError as e:
             if 400 <= e.status < 500:   # refused: nothing went out
-                outbox.update(name, draft_id, attempt=None)
+                outbox.update(name, draft_id, attempt=None, trying=None)
                 raise
             raise Unknown(f"Gmail's answer was lost ({e}).") from None
         except (OSError, ValueError) as e:   # a dropped connection, or an answer cut short
             raise Unknown(f"Gmail's answer was lost ({type(e).__name__}: {e}).") from None
-        text = m["text"]
-        return _settle(name, draft, "sent", sent=_now(), how="card", message=str(sent.get("id") or "")), text
+        mid = str(sent.get("id") or "")
+        _relabel(name, acct, m["gmail_id"], mid)
+        original = {"original": draft.get("original") or _as_written(m)} if changes else {}
+        return _settle(name, {**draft, "mail": out}, "sent", sent=_now(), how="card", message=mid, **original), out["text"]
 
 
-def _write(name: str, draft: dict, acct: google.Account, changes: dict) -> dict:
-    """Put the operator's changes in the Gmail draft: a send that then fails keeps them, on the card and in Gmail."""
-    m = draft["mail"]
-    found = mail.read_draft(acct, m["gmail_id"])
-    if found is None or found[0] != m["version"]:
-        raise Changed("This draft was changed in Gmail just now. Check it and send again.")
-    raw = mail.edit_draft(found[2], changes)
-    thread_id = found[1] or m.get("thread_id") or ""
-    answer = mail.update_draft(acct, m["gmail_id"], raw, thread_id if m.get("reply") else None)["message"]
-    draft = outbox.update(name, draft["id"], original=draft.get("original") or _as_written(m),
-                          mail={**m, **_fields(raw, answer["id"]), "thread_id": str(answer.get("threadId") or thread_id)})
-    labels = outbox.mail_registry(name).get(m["gmail_id"], {}).get("labels") or {}
-    if labels:   # Gmail gives the replaced message none of the earlier one's
-        with contextlib.suppress(google.ApiError, google.AccountError, OSError):
-            mail.label_message(acct, answer["id"], sorted(labels.values()), [])
-    return draft
+def _relabel(name: str, acct: google.Account, gmail_id: str, mid: str) -> None:
+    """The labels the instance put on the draft go on the email sent: the message in the request carries none."""
+    labels = outbox.mail_registry(name).get(gmail_id, {}).get("labels") or {}
+    if labels and mid:
+        with contextlib.suppress(google.ApiError, google.AccountError, OSError, ValueError):
+            mail.label_message(acct, mid, sorted(labels.values()), [])
 
 
 STATES = {"sent": "already sent", "gone": "no longer in Gmail's Drafts: sent or deleted there", "replaced": "replaced by a newer version",

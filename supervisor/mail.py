@@ -469,17 +469,20 @@ def build_message(address: str, to: list[str], cc: list[str], bcc: list[str], su
     return msg.as_bytes()
 
 
-def _draft_upload(acct, method, draft_id, raw, thread_id):
+def _multipart(metadata: dict, raw: bytes) -> tuple[bytes, str]:
     boundary = "shaft-" + uuid.uuid4().hex
-    metadata = {"message": {"threadId": thread_id} if thread_id else {}}
-    data = (f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".encode()
+    return (f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".encode()
             + json.dumps(metadata).encode()
             + f"\r\n--{boundary}\r\nContent-Type: message/rfc822\r\n\r\n".encode()
-            + raw + f"\r\n--{boundary}--\r\n".encode())
+            + raw + f"\r\n--{boundary}--\r\n".encode()), f"multipart/related; boundary={boundary}"
+
+
+def _draft_upload(acct, method, draft_id, raw, thread_id):
+    data, content_type = _multipart({"message": {"threadId": thread_id} if thread_id else {}}, raw)
     url = "https://gmail.googleapis.com/upload/gmail/v1/users/me/drafts"
     if draft_id:
         url += "/" + urllib.parse.quote(draft_id, safe="")
-    return acct.upload(method, url, data, f"multipart/related; boundary={boundary}", uploadType="multipart")
+    return acct.upload(method, url, data, content_type, uploadType="multipart")
 
 
 def create_draft(acct: google.Account, raw: bytes, thread_id: str | None) -> dict:
@@ -517,30 +520,44 @@ def read_draft(acct: google.Account, draft_id: str) -> tuple[str, str, bytes] | 
     return msg["id"], str(msg.get("threadId") or ""), _b64(msg["raw"])
 
 
-def send_draft(acct: google.Account, draft_id: str) -> dict:
-    """Send a draft as it is in Gmail. Only mail_card.send calls this, for the operator's Send on the draft's card."""
-    return acct.send_gmail_draft(draft_id)
+def send_draft(acct: google.Account, draft_id: str, raw: bytes, thread_id: str) -> dict:
+    """Send a draft as `raw`, in one request: an edit made in Gmail an instant ago cannot go out in its place. Only
+    mail_card.send calls this, for the operator's Send on the draft's card."""
+    data, content_type = _multipart({"id": draft_id, "message": {"threadId": thread_id} if thread_id else {}}, raw)
+    return acct.send_gmail_draft(draft_id, data, content_type)
 
 
-def sent_since(acct: google.Account, thread_id: str, since: datetime) -> datetime | None:
-    """When the operator's latest message of this thread went out, if after `since`: where a draft that is no longer
-    in Gmail went. None when nothing was sent there (the draft was deleted)."""
-    if not thread_id:
-        return None
-    try:
-        msgs = _get(acct, "threads/" + urllib.parse.quote(thread_id, safe=""), format="minimal").get("messages") or []
-    except google.ApiError as e:
-        if e.status == 404:   # the draft was all the thread had
+def find_sent(acct: google.Account, to: str, subject: str, since: datetime, text: str | None = None) -> datetime | None:
+    """When a message with these recipients and this subject (and this text, when given) went out after `since`, or None:
+    whether a draft that is no longer in Gmail was sent. Only the newest few are looked at."""
+    wanted = (_bare(to), " ".join(subject.split()))
+    for row in _get(acct, "messages", labelIds="SENT", maxResults=10).get("messages") or []:
+        try:
+            msg = _get(acct, f"messages/{row['id']}", format="metadata", metadataHeaders=["To", "Subject"])
+        except google.ApiError as e:
+            if e.status == 404:
+                continue
+            raise
+        if _date(msg) < since:
             return None
-        raise
-    sent = [_date(m) for m in msgs if "SENT" in (m.get("labelIds") or []) and "TRASH" not in (m.get("labelIds") or [])]
-    return max((d for d in sent if d >= since), default=None)
+        if (_bare(", ".join(_addresses(msg, "to"))), " ".join(_header(msg, "subject").split())) != wanted:
+            continue
+        if text is not None:
+            raw = _get(acct, f"messages/{row['id']}", format="raw")["raw"]
+            if draft_fields(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))["text"].split() != text.split():
+                continue
+        return _date(msg)
+    return None
+
+
+def _bare(line: str) -> frozenset[str]:
+    return frozenset(a.casefold() for _, a in getaddresses([line]) if "@" in a)
 
 
 # -- a draft as the operator edits it: its fields read from the message, and changed in it ------------------------------
 _KEEP = SMTP.clone(refold_source="none")     # headers nobody changed go back as they came
 # What the text alone does not show: a draft edited in Gmail's page is always HTML, usually only its line breaks.
-_FORMATTED = re.compile(r"<(?!/|!|(?:html|head|meta|body|title|div|br|p|span)\b)[a-z]", re.I)
+_FORMATTED = re.compile(r"<(?!/|!|(?:html|head|meta|body|title|div|br|p|span)\b)[a-z]|<[a-z][^>]*\sstyle\s*=", re.I)
 _ADDRESS = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 
 
@@ -589,9 +606,16 @@ def _part_text(part: EmailMessage) -> str:
         return data.decode("utf-8", errors="replace")
 
 
-def _files(msg: EmailMessage) -> list[EmailMessage]:
-    """The attachments that stay when the text is replaced: parts beside the body, not images inside it."""
-    return list(msg.iter_attachments()) if msg.get_content_type() == "multipart/mixed" else []
+def _split(msg: EmailMessage) -> tuple[EmailMessage | None, list[EmailMessage]]:
+    """The part that holds the text, and the parts beside it: files, which stay when the text is replaced. A file is
+    never taken for the text, even an HTML one that does not say it is an attachment."""
+    if msg.get_content_type() != "multipart/mixed":
+        return msg, []
+    parts = list(msg.iter_parts())
+    first = parts[0] if parts else None
+    if first is None or first.get_filename() or first.is_attachment() or first.get_content_maintype() not in ("text", "multipart"):
+        return None, parts
+    return first, parts[1:]
 
 
 def draft_fields(raw: bytes) -> dict:
@@ -599,12 +623,13 @@ def draft_fields(raw: bytes) -> dict:
     sizes, and `formatted` — whether changing the text loses formatting or images."""
     from .broker import html_to_text
     msg = _parse(raw)
-    rich, plain = msg.get_body(preferencelist=("html",)), msg.get_body(preferencelist=("plain",))
+    body, others = _split(msg)
+    rich, plain = (body.get_body(preferencelist=(kind,)) if body is not None else None for kind in ("html", "plain"))
     markup = _part_text(rich) if rich is not None else ""
     # The page's own text part is wrapped at 72 characters: the HTML has the lines as they were written.
     text = html_to_text(markup)[1] if markup.strip() else _part_text(plain) if plain is not None else ""
     files = []
-    for part in _files(msg):
+    for part in others:
         data = part.get_payload(decode=True)
         files.append({"name": part.get_filename() or ("message.eml" if part.get_content_type() == "message/rfc822"
                                                       else "attachment"),
@@ -632,8 +657,7 @@ def edit_draft(raw: bytes, changes: dict) -> bytes:
             body = EmailMessage(policy=_KEEP)
             body.set_content(changes["text"])
             del body["mime-version"]
-            files = _files(msg)
-            msg.set_payload([body, *files])
+            msg.set_payload([body, *_split(msg)[1]])
         else:
             msg.clear_content()
             msg.set_content(changes["text"])

@@ -936,8 +936,8 @@ A retry after a successful send accepts absent/null text or the text actually se
 
 An email draft's card (`mail_draft`) takes `mail: {version, to, cc, bcc, subject, text}` with Send as me (`picked: [0]`):
 `version` and every field as the card shows them, edited or not. Without `mail` the send is refused (`409 not_sent`), so a
-client that cannot show the email never sends it. A field changed is written into the Gmail draft first; one not changed is
-left as it is there, formatting included, and attachments always stay. `400 bad_answer`: an address that is not valid, no
+client that cannot show the email never sends it. The email goes out as these fields say; what was not changed
+stays as it is in Gmail, formatting included, and attachments always stay. `400 bad_answer`: an address that is not valid, no
 recipient, or text over the limit. `409 changed`: Gmail holds another version; the feed's `mail_draft` now shows it, with
 its new `version`. `409 not_sent`: already sent or deleted in Gmail, replaced, or no longer granted. `502 not_sent`: Google
 refused or could not be reached (when its answer was lost the message says the email may have gone out, and a second

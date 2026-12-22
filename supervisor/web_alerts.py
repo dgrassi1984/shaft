@@ -57,7 +57,7 @@ def event(m: dict) -> dict:
             "url": f"/i/{name}/chat" if cid == "from" else f"/i/{name}/chat?id={cid}",
             "cid": cid, "tag": f"{name}-{m['file']}"}   # its own: a second never replaces it
     # An email is never sent from a notification's button, which shows only its first line: the card is opened.
-    if m.get("kind") == "question" and m.get("choices") and not outbox.is_mail(name, m):
+    if m.get("kind") == "question" and m.get("choices") and not outbox.mail_of(name, m):
         out["question"] = {"file": m["file"], "cid": cid, "choices": m["choices"]}
     return out
 

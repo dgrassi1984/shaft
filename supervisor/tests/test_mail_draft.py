@@ -479,11 +479,13 @@ class DraftTest(read.MailCase):
         self.assertEqual(callers, {'send_gmail_draft(': {'google.py', 'mail.py'}, 'mail.send_draft(': {'mail_card.py'},
                                    'mail_card.send(': {'app_api.py'}, '_mail_answered(': {'app_api.py'}})
 
-    def test_the_send_door_takes_a_draft_id_only(self):
+    def test_the_send_door_sends_an_existing_draft_only(self):
         acct = google.Account('work', self.secrets)
         for bad in ('', 'd1/../send', 'd1"}', 'd 1', None):
             with self.subTest(bad=bad), self.assertRaises(google.ForbiddenWrite):
-                acct.send_gmail_draft(bad)
+                acct.send_gmail_draft(bad, b'{"id": "%s"}' % str(bad).encode(), 'multipart/related')
+        with self.assertRaises(google.ForbiddenWrite):          # a body that names no draft would be a new message
+            acct.send_gmail_draft('d1', b'{"message": {}} message/rfc822 "id": "d1"', 'multipart/related')
 
     # -- the whole mailbox ("*") ------------------------------------------------------------------------------
     def test_a_draft_grant_on_the_whole_mailbox_replies_into_an_untagged_thread(self):

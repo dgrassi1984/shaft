@@ -73,7 +73,7 @@ SCOPE_NAMES = {GMAIL: "gmail.readonly", GMAIL_COMPOSE: "gmail.compose", CALENDAR
 # An ID is plain (no escape that could hide a path), and never the word Gmail's own send URL puts in its place.
 _GMAIL_WRITES = re.compile(r"(?:POST|PUT) /upload/gmail/v1/users/me/drafts(?:/(?!send$)[A-Za-z0-9_-]+)?"
                            r"|POST /gmail/v1/users/me/messages/(?!send/)[A-Za-z0-9_-]+/modify")
-GMAIL_DRAFT_SEND = "https://gmail.googleapis.com/gmail/v1/users/me/drafts/send"
+GMAIL_DRAFT_SEND = "https://gmail.googleapis.com/upload/gmail/v1/users/me/drafts/send"
 
 
 class ForbiddenWrite(PermissionError):
@@ -489,12 +489,14 @@ class Account:
         return self._response(method, url, body, json.load, 30,
                               headers={"Content-Type": content_type}, **params)
 
-    def send_gmail_draft(self, draft_id: str) -> dict:
-        """Send one existing draft: the operator's Send on its card, and the only send this account makes. The body holds
-        the draft's ID alone, so nothing but what is in Gmail's Drafts can go out."""
-        if not re.fullmatch(r"[A-Za-z0-9_-]+", draft_id or ""):
-            raise ForbiddenWrite("refused: not a Gmail draft ID")
-        return self._response("POST", GMAIL_DRAFT_SEND, {"id": draft_id}, json.load, 60, operator_send=True)
+    def send_gmail_draft(self, draft_id: str, body: bytes, content_type: str) -> dict:
+        """Send one existing draft with the message given (mail.send_draft): the operator's Send on its card, and the only
+        send this account makes. Without a draft's ID Google would send a new message, so the body must name it."""
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", str(draft_id or "")) \
+                or f'"id": "{draft_id}"'.encode() not in body.split(b"message/rfc822", 1)[0]:
+            raise ForbiddenWrite("refused: only an existing draft can be sent")
+        return self._response("POST", GMAIL_DRAFT_SEND, body, json.load, 60, headers={"Content-Type": content_type},
+                              operator_send=True, uploadType="multipart")
 
     def patch(self, url: str, body: dict, *, etag: str = "", **params) -> dict:
         return self._request("PATCH", url, body, headers={"If-Match": etag} if etag else {}, **params)

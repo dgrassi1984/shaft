@@ -194,8 +194,8 @@ writes nothing. The supervisor's register of drafts is `.supervisor/mail-drafts/
 
 **The draft's card.** Each draft also appears in the chat (the conversation that asked for it, else Main) on a card where
 you read it, change recipients, Cc, Bcc, subject and text, and press **Send as me** (`supervisor/mail_card.py`). What
-you see is what goes out: your changes are written into the Gmail draft, then that draft is sent. No extra permission is
-needed beyond the drafts' own `gmail.compose`. Attachments are listed and always stay; add or remove one in Gmail.
+you see is what goes out: the email itself goes with the request that sends the draft, so an edit made in Gmail at the
+same moment cannot take its place. No extra permission is needed beyond the drafts' own `gmail.compose`. Attachments are listed and always stay; add or remove one in Gmail.
 Formatting made in Gmail stays unless you change the text on the card, which then goes out as plain text. If the draft
 was edited in Gmail, the card takes that version when it opens, and Send refuses the old one; if it was sent or deleted
 there, the card closes. **Don't send** leaves it in Gmail's Drafts. An update by the instance replaces the card. If

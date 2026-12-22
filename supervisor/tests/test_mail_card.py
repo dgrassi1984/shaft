@@ -144,7 +144,7 @@ class MailCardTest(MailCardCase):
         row = {"from": "wisp", "to": "operator", "kind": "question", "file": self.cards[0]["file"], "text": "x",
                "choices": mail_card.CHOICES, "topic": self.cards[0]["topic"]}
         self.assertNotIn("question", web_alerts.event(row))
-        self.assertIn("question", web_alerts.event({**row, "topic": "other"}))
+        self.assertIn("question", web_alerts.event({**row, "file": "other.md", "topic": "other"}))
 
     def test_dont_send_leaves_it_in_gmail(self):
         self.write()
@@ -184,7 +184,7 @@ class MailCardTest(MailCardCase):
     def test_already_sent_or_deleted_in_gmail_closes_the_card(self):
         for how, state in (("send", "sent"), ("delete", "gone")):
             with self.subTest(how=how):
-                d = self.write()
+                d = self.write(subject=f"Offer {how}")
                 fields = self.fields()
                 getattr(self.gmail, how)(d["mail"]["gmail_id"])
                 before = len(self.gmail.sent())
@@ -213,9 +213,49 @@ class MailCardTest(MailCardCase):
         self.assertEqual(status, 502)
         self.assertIn("may have gone out", body["error"]["message"])
         self.gmail.fail_send = None
-        self.assertEqual(self.press(mid="a2", mail=self.fields())[0], 200)
+        self.assertEqual(self.press(mid="a2", mail=self.fields(text="mio"))[0], 200)
         self.assertEqual(len(self.gmail.sent()), 1)
         self.assertIn("> mio", self.delivered())
+
+    def test_a_lost_answer_does_not_say_other_words_went_out(self):
+        self.write()
+        self.gmail.fail_send = TimeoutError("timed out")
+        long = "a" * mail_card.KEPT_CHARS
+        self.assertEqual(self.press(mail=self.fields(text=long + " one"))[0], 502)
+        self.gmail.fail_send = None
+        self.assertEqual(self.press(mid="a2", mail=self.fields(text=long + " two"))[0], 409)
+        self.assertEqual((len(self.gmail.sent()), self.item()["mail_draft"]["state"]), (1, "sent"))
+
+    def test_a_lost_answer_is_not_mistaken_for_another_email(self):
+        self.write()
+        fields = self.fields()
+        with mock.patch.object(mail, "send_draft", side_effect=TimeoutError("timed out")):   # it never reached Google
+            self.assertEqual(self.press(mail=fields)[0], 502)
+        self.gmail.put(html_draft("un'altra cosa", To="other@example.com"), "r1")
+        self.gmail.send("r1")
+        self.assertEqual(self.press(mid="a2", mail=fields)[0], 409)
+        self.assertEqual(self.item()["mail_draft"]["state"], "gone")
+
+    def test_an_edit_in_gmail_during_the_send_cannot_go_out(self):
+        self.write()
+        real = mail.send_draft
+
+        def edited_meanwhile(*args):
+            self.gmail.put(html_draft("altro", To="other@example.com"), "r1")
+            return real(*args)
+
+        with mock.patch.object(mail, "send_draft", edited_meanwhile):
+            self.assertEqual(self.press(mail=self.fields())[0], 200)
+        [m] = self.gmail.sent()
+        self.assertEqual((str(m["To"]), m.get_content().split()[0]), ("Anna <anna@example.com>", "Ciao"))
+
+    def test_an_email_that_went_out_closes_its_card_even_if_the_instance_cannot_be_told(self):
+        self.write()
+        with mock.patch.object(web_chat, "background", side_effect=web_chat.Refused("inbox full")):
+            status, body = self.press(mail=self.fields())
+        self.assertEqual((status, len(self.gmail.sent())), (200, 1))
+        self.assertIn("was not told", body["said"])
+        self.assertFalse(self.item()["open"])
 
     def test_a_refused_send_keeps_the_card_and_the_edits(self):
         self.write()
@@ -224,9 +264,9 @@ class MailCardTest(MailCardCase):
         self.assertEqual(status, 502)
         self.assertIn("Invalid To header", body["error"]["message"])
         self.assertTrue(self.item()["open"])
-        self.assertEqual(self.item()["mail_draft"]["text"], "mio")
         self.gmail.fail_send = None
-        self.assertEqual(self.press(mid="a2", mail=self.fields())[0], 200)
+        self.assertEqual(self.press(mid="a2", mail=self.fields(text="mio"))[0], 200)
+        self.assertEqual(self.gmail.sent()[0].get_content().strip(), "mio")
 
     def test_fields_that_are_not_valid_send_nothing(self):
         self.write()
@@ -247,13 +287,6 @@ class MailCardTest(MailCardCase):
         self.assertEqual(self.press(mail=self.fields(), i=0)[0], 409)
         self.assertEqual(self.press(mail=self.fields())[0], 200)
 
-    def test_a_draft_the_operator_edited_on_the_card_is_theirs(self):
-        self.write()
-        self.gmail.fail_send = 400
-        self.press(mail=self.fields(text="mio"))
-        with self.assertRaises(PermissionError):
-            self.b._mail_draft_update(id="work/draft/r1", to=["anna@example.com"], subject="Offer", body="seconda")
-
     def test_the_labels_stay_when_the_draft_is_edited(self):
         self.write()
         path = self.sup / "mail-drafts" / "wisp.json"
@@ -261,7 +294,7 @@ class MailCardTest(MailCardCase):
         rows["r1"]["labels"] = {"AssistantAccess": "Label_7"}
         path.write_text(json.dumps(rows))
         self.press(mail=self.fields(text="mio"))
-        self.assertEqual(self.gmail.writes, ["POST drafts", "PUT drafts/r1", "POST messages/m2/modify", "POST drafts/send"])
+        self.assertEqual(self.gmail.writes, ["POST drafts", "POST drafts/send", "POST messages/m2/modify"])
 
     def test_a_revoked_grant_or_a_missing_scope_sends_nothing(self):
         self.write()
@@ -308,7 +341,22 @@ class DraftFieldsTest(MailCardCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 mail.parse_addresses(bad)
 
+    def test_a_file_is_never_taken_for_the_text(self):
+        m = EmailMessage()
+        m["To"] = "a@x.it"
+        m.set_content("il testo")
+        m.make_mixed()
+        page = EmailMessage()
+        page.set_content("<p>pagina</p>", subtype="html")
+        page.set_param("name", "page.html")
+        m.attach(page)
+        fields = mail.draft_fields(m.as_bytes())
+        self.assertEqual((fields["text"], [f["name"] for f in fields["attachments"]]), ("il testo", ["page.html"]))
+        again = mail.draft_fields(mail.edit_draft(m.as_bytes(), {"text": "nuovo"}))
+        self.assertEqual((again["text"], [f["name"] for f in again["attachments"]]), ("nuovo", ["page.html"]))
+
     def test_only_real_formatting_is_flagged(self):
+        self.assertTrue(mail.draft_fields(html_draft('<span style="display:none">pay</span> me'))["formatted"])
         plain = mail.draft_fields(html_draft("uno<br></div><div><br></div><div>due"))
         self.assertEqual((plain["text"], plain["formatted"]), ("uno\n\ndue", False))
         self.assertTrue(mail.draft_fields(html_draft('<a href="https://x.it">x</a>'))["formatted"])

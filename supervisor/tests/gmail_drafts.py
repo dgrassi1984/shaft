@@ -41,11 +41,12 @@ class GmailDrafts:
     def raw(self, did: str) -> bytes:
         return base64.b64decode(self.box()["drafts"][did]["raw"])
 
-    def send(self, did: str) -> dict:
+    def send(self, did: str, raw: bytes | None = None) -> dict:
+        """Sent in Gmail as it is, or by the API with the message it was given."""
         box = self.box()
         d = box["drafts"].pop(did)
         box["n"] += 1
-        box["sent"].append({"id": f"m{box['n']}", "thread": d["thread"], "raw": d["raw"], "at": time.time()})
+        box["sent"].append({"id": f"m{box['n']}", "thread": d["thread"], "raw": base64.b64encode(raw).decode() if raw else d["raw"], "at": time.time()})
         self.save(box)
         return {"id": f"m{box['n']}", "threadId": d["thread"], "labelIds": ["SENT"]}
 
@@ -69,13 +70,14 @@ class GmailDrafts:
             self.writes.append(f"{method} {path}")
         box = self.box()
         if (method, path) == ("POST", "drafts/send"):
-            body = json.loads(req.data)
-            assert set(body) == {"id"}, body
+            assert "/upload/" in req.full_url, "the message goes with the send"
+            head, raw = self.parts(req.data)
+            body = json.loads(head.split(b"\r\n\r\n", 1)[1].split(b"\r\n--", 1)[0])
             if body["id"] not in box["drafts"]:
                 raise self.error(req, 404, "Requested entity was not found.")
             if isinstance(self.fail_send, int):
                 raise self.error(req, self.fail_send, "Invalid To header")
-            answer = self.send(body["id"])
+            answer = self.send(body["id"], raw)
             if self.fail_send:
                 raise self.fail_send
             return self.answer(answer)
@@ -88,19 +90,27 @@ class GmailDrafts:
                 return self.answer({"id": m[1], "message": {"id": d["id"], "threadId": d["thread"], **(
                     {"raw": base64.urlsafe_b64encode(base64.b64decode(d["raw"])).decode()} if full else {})}})
         if path.startswith("drafts") and method in ("POST", "PUT"):
-            head, rest = req.data.split(b"message/rfc822\r\n\r\n", 1)
-            raw = rest[:rest.rindex(b"\r\n--shaft-")]
+            head, raw = self.parts(req.data)
             thread = re.search(rb'"threadId": "(\w+)"', head)
             return self.answer(self.put(raw, m[1] if m else "", thread[1].decode() if thread else ""))
-        if m := re.fullmatch(r"threads/(\w+)", path):
-            rows = [{"id": s["id"], "labelIds": ["SENT"], "internalDate": str(int(s["at"] * 1000))}
-                    for s in box["sent"] if s["thread"] == m[1]]
-            if not rows:
-                raise self.error(req, 404, "Requested entity was not found.")
-            return self.answer({"messages": rows})
+        if (method, path) == ("GET", "messages"):
+            return self.answer({"messages": [{"id": s["id"]} for s in reversed(box["sent"])]})
+        if method == "GET" and (m := re.fullmatch(r"messages/(\w+)", path)):
+            s = next(s for s in box["sent"] if s["id"] == m[1])
+            raw = base64.b64decode(s["raw"])
+            if urllib.parse.parse_qs(url.query)["format"] == ["raw"]:
+                return self.answer({"id": s["id"], "raw": base64.urlsafe_b64encode(raw).decode()})
+            msg = BytesParser(policy=policy.default).parsebytes(raw)
+            return self.answer({"id": s["id"], "labelIds": ["SENT"], "internalDate": str(int(s["at"] * 1000)), "payload": {
+                "headers": [{"name": k, "value": str(msg[k])} for k in ("To", "Subject") if msg[k]]}})
         if method == "POST" and path.endswith("/modify"):
             return self.answer({"id": path.split("/")[1]})
         raise AssertionError(f"{method} {req.full_url}")
+
+    @staticmethod
+    def parts(data: bytes) -> tuple[bytes, bytes]:
+        head, rest = data.split(b"message/rfc822\r\n\r\n", 1)
+        return head, rest[:rest.rindex(b"\r\n--shaft-")]
 
     @staticmethod
     def answer(obj):

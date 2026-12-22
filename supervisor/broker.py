@@ -4000,7 +4000,8 @@ class Broker:
         files = self._draft_files(attachments)
         raw = mail.build_message(acct.address, to, cc, bcc, subject, body, files,
                                  defaults.get('in_reply_to', ''), defaults.get('references', ''))
-        content = f"To: {', '.join(to)}\nCc: {', '.join(cc)}\nBcc: {', '.join(bcc)}\nSubject: {subject}\n\n{body}"
+        content = f"To: {', '.join(to)}\nCc: {', '.join(cc)}\nBcc: {', '.join(bcc)}\nSubject: {subject}\n" \
+                  + (f"Attachments: {', '.join(n for n, _ in files)}\n" if files else '') + f"\n{body}"   # all its card shows
         check, checked = self._check_orders(content, tool, self._message_stamp(), "mail draft")
         with self._draft_registry() as registry:
             try:
@@ -4035,6 +4036,7 @@ class Broker:
             did, mid = answer['id'], answer['message']['id']
             if prior:
                 self._draft_replaced(did)
+            card = mail_card.register(self, account, did, answer, raw, reply_to)
             registry[did] = {'account': account, 'thread': reply_to, 'message_id': mid, 'subject': subject,
                              'created': prior.get('created') or datetime.now().astimezone().isoformat()}
             # Labels follow the whole-draft rule: the ones asked now go on, the ones this draft had from an earlier
@@ -4048,7 +4050,7 @@ class Broker:
                 except Exception as e:
                     if had:   # unknown which are on it now: the next update takes them off or puts them again
                         registry[did]['labels'] = had
-                    mail_card.post(self, account, did, answer, raw, reply_to)
+                    mail_card.post(self, card)
                     raise RuntimeError(f'the draft is left as {account}/draft/{did}, but its labels were not set '
                                        f'({type(e).__name__}: {e}); mail_draft_update with labels sets them') from None
             if label_ids:
@@ -4063,7 +4065,7 @@ class Broker:
                     # authuser= picks the signed-in account; /mail/u/<address>/ answers 404 (checked live 2026-11-10)
                     + f'https://mail.google.com/mail/?authuser={urllib.parse.quote(acct.address)}#drafts?compose={mid}\n'
                     )
-        return left + mail_card.post(self, account, did, answer, raw, reply_to) + checked
+        return left + mail_card.post(self, card) + checked
 
     def _mail_download(self, id: str, message, attachment) -> tuple[str, str, int, str, str, bytes]:   # noqa: A002
         """(alias, thread id, message number, file name, type, bytes) of one attachment of a visible thread."""
