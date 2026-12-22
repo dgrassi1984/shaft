@@ -234,8 +234,10 @@ final class MeetingRecorder {
     }
     #endif
 
+    func stop() async { end() }
+
     /// Stop, finalise the file, and send it; `reason` when SHAFT stops it by itself.
-    func stop(because reason: MeetingEndReason? = nil) async {
+    func end(because reason: MeetingEndReason? = nil) {
         #if DEBUG
         if isRecording, capture == nil {
             pretendRecording(online: nil)
@@ -269,7 +271,10 @@ final class MeetingRecorder {
         recordedSeconds = 0
         liveWarnings = [:]
         if let problems = sidecar["problems"] as? [String], !problems.isEmpty {
-            stopWarning = "The recording is incomplete: " + problems.joined(separator: "; ") + "."
+            // "Stopped and saved" would claim too much: the warning says why it stopped.
+            stoppedBecause = nil
+            stopWarning = (reason.map { "SHAFT stopped the recording because \($0.cause). " } ?? "")
+                + "The recording is incomplete: " + problems.joined(separator: "; ") + "."
         }
         return file
     }

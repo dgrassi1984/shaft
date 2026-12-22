@@ -58,8 +58,8 @@ struct IOSMeetingsScreen: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(recorder.starting)
             }
-            if recorder.stoppedBecause == .longest {
-                Text("Recording stopped and saved: it reached the longest recording you allow.")
+            if let stopped = recorder.stoppedBecause {
+                Text(stopped.said)
                     .font(.callout)
                     .foregroundStyle(Color.textSecondary)
             }

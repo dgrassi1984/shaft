@@ -5,13 +5,15 @@ public enum MeetingEndReason: String, Sendable, Equatable {
     case callEnded = "call_ended"
     case longest = "longest_recording"
 
-    /// Said after the recording, until the next one.
-    public var said: String {
+    public var cause: String {
         switch self {
-        case .callEnded: "Recording stopped and saved: the call ended."
-        case .longest: "Recording stopped and saved: it reached the longest recording you allow."
+        case .callEnded: "the call ended"
+        case .longest: "it reached the longest recording you allow"
         }
     }
+
+    /// Said after the recording, until the next one.
+    public var said: String { "Recording stopped and saved: \(cause)." }
 }
 
 /// What the operator is asked while a meeting records. A question that says when the recording stops stops it then
@@ -132,6 +134,9 @@ public struct MeetingEndWatch: Sendable {
     public static let extensionTime: TimeInterval = 3600
     /// Samples further apart than this (the Mac asleep, the app suspended) start every wait again.
     public static let sampleGap: TimeInterval = 30
+    /// The call's waits are short, so a shorter gap starts them again: a minute partly slept through is no notice, and
+    /// a call app needs a moment after waking to take its devices back.
+    public static let callSampleGap: TimeInterval = 5
 
     public private(set) var question: MeetingEndQuestion?
 
@@ -154,19 +159,23 @@ public struct MeetingEndWatch: Sendable {
     }
 
     /// `level` is the loudest of the recorded channels in dBFS, nil while it says nothing (paused, or the computer's
-    /// audio never arrived). `calls` are the call apps using audio, `otherMicrophoneUser` whether any other app holds
-    /// the microphone. Returns why to stop now, or nil.
-    public mutating func sample(level: Float?, calls: [CallAudio] = [], otherMicrophoneUser: Bool = false,
+    /// audio never arrived). `calls` are the call apps using audio, nil when that could not be read: not knowing is
+    /// never taken for a call that closed. `otherMicrophoneUser` is whether any other app holds the microphone.
+    /// Returns why to stop now, or nil.
+    public mutating func sample(level: Float?, calls: [CallAudio]? = [], otherMicrophoneUser: Bool = false,
                                 rules: MeetingEndRules, at now: Date) -> MeetingEndReason? {
         if let last, now.timeIntervalSince(last) > Self.sampleGap || now < last {
-            heldSince = [:]
-            goneSince = nil
-            releasedSince = nil
             listeningSince = nil
             longestStop = nil
         }
+        if let last, now.timeIntervalSince(last) > Self.callSampleGap || now < last { restartCallWaits() }
         last = now
-        let call = rules.stopsWhenCallEnds ? callQuestion(calls, otherMicrophoneUser: otherMicrophoneUser, at: now) : nil
+        var call: MeetingEndQuestion?
+        if rules.stopsWhenCallEnds, let calls {
+            call = callQuestion(calls, otherMicrophoneUser: otherMicrophoneUser, at: now)
+        } else {
+            restartCallWaits()
+        }
         let longest = longestQuestion(rules, at: now)
         let silence = rules.asksOnSilence ? silenceQuestion(level, at: now) : nil
         if !rules.asksOnSilence { listeningSince = nil }
@@ -178,19 +187,27 @@ public struct MeetingEndWatch: Sendable {
         return .longest
     }
 
-    /// The operator keeps recording: the question goes, and comes back only for a new cause.
+    private mutating func restartCallWaits() {
+        heldSince = [:]
+        goneSince = nil
+        releasedSince = nil
+    }
+
+    /// The operator keeps recording: the question goes, and comes back only for a new cause. A countdown hidden behind
+    /// the one answered starts again, so it is seen for its whole time too.
     public mutating func keep() {
         switch question {
         case .callEnded:
             followed = []            // the next call that takes the microphone is followed again
-            heldSince = [:]
-            goneSince = nil
-            releasedSince = nil
+            keptUnsure = false
+            restartCallWaits()
+            longestStop = nil
         case .callMaybeEnded: keptUnsure = true
         case .silence: keptSilence = true
         case .longest(let stopsAt):
             extendedTo = stopsAt.addingTimeInterval(Self.extensionTime)
             longestStop = nil
+            restartCallWaits()
         case nil: break
         }
         question = nil
@@ -202,7 +219,8 @@ public struct MeetingEndWatch: Sendable {
         for app in holding {
             let since = heldSince[app.name] ?? now
             heldSince[app.name] = since
-            if now.timeIntervalSince(since) >= app.hold { followed.insert(app.name) }
+            // During a followed call, an app that takes the microphone even briefly may be where the call moved to.
+            if !followed.isEmpty || now.timeIntervalSince(since) >= app.hold { followed.insert(app.name) }
         }
         guard !followed.isEmpty else { return nil }
         // An app that takes the microphone counts at once here: a call moved to another app is not over.
@@ -216,13 +234,15 @@ public struct MeetingEndWatch: Sendable {
         let released = releasedSince ?? now
         releasedSince = released
         let playing = calls.contains { $0.output && followed.contains($0.name) }
+        let unsure: MeetingEndQuestion? = !keptUnsure && now.timeIntervalSince(released) >= Self.callUnsure
+            ? .callMaybeEnded(app: lastApp) : nil
         if playing || otherMicrophoneUser {
             goneSince = nil
-            return !keptUnsure && now.timeIntervalSince(released) >= Self.callUnsure ? .callMaybeEnded(app: lastApp) : nil
+            return unsure
         }
         let gone = goneSince ?? now
         goneSince = gone
-        guard now.timeIntervalSince(gone) >= Self.callGone else { return nil }
+        guard now.timeIntervalSince(gone) >= Self.callGone else { return unsure }
         return .callEnded(app: lastApp, stopsAt: gone.addingTimeInterval(Self.callGone + Self.callCountdown))
     }
 

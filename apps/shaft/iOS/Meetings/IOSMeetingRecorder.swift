@@ -116,15 +116,12 @@ final class IOSMeetingRecorder {
 
     func sampleWatch(at date: Date? = nil) { capture.sampleWatch(at: date) }
 
+    /// The question is a notification while SHAFT is off screen, also when it was first asked on screen and nobody
+    /// answered before the iPhone locked.
     private func questionChanged(_ question: MeetingEndQuestion?) {
-        if let question {
-            if !foreground {
-                questionNotified = true
-                notifyQuestion(question)
-            } else if questionNotified {
-                questionNotified = false
-                notifyQuestion(nil)
-            }
+        if let question, !foreground {
+            questionNotified = true
+            notifyQuestion(question)
         } else if questionNotified {
             questionNotified = false
             notifyQuestion(nil)
@@ -200,7 +197,9 @@ final class IOSMeetingRecorder {
     /// bar says what is there, and sends the rest itself.
     func updateUploadContext(foreground: Bool, client: APIClient?) {
         let returned = foreground && !self.foreground
+        let left = !foreground && self.foreground
         self.foreground = foreground
+        if returned || (left && question != nil) { questionChanged(question) }
         transfer?.active = foreground
         if returned { capture.tryResume() }
         let changed = use(client)

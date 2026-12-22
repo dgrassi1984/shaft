@@ -16,7 +16,6 @@ final class MeetingEndPrompter {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var watch: MeetingEndWatch?
     @ObservationIgnored private var started: Date?
-    @ObservationIgnored private var stopping = false
     /// Set by a dev run's drive script: a question drawn as is.
     @ObservationIgnored private var pinned = false
     @ObservationIgnored private lazy var panel = MeetingPromptPanel { [unowned self] in
@@ -46,23 +45,20 @@ final class MeetingEndPrompter {
     }
 
     func check(at now: Date) {
-        guard !pinned, !stopping, case .recording(let start, let online) = recorder.phase else { return }
+        guard !pinned, case .recording(let start, let online) = recorder.phase else { return }
         if started != start {
             started = start
             watch = MeetingEndWatch(started: start)
         }
         let rules = MeetingEndRules(defaults: defaults)
-        let audio = online && rules.stopsWhenCallEnds ? MeetingCallDetector.callAudio() : ([], false)
-        let reason = watch?.sample(level: recorder.decibels, calls: audio.0, otherMicrophoneUser: audio.1,
-                                   rules: rules, at: now)
+        let audio = online && rules.stopsWhenCallEnds ? MeetingCallDetector.callAudio() : nil
+        let reason = watch?.sample(level: recorder.decibels, calls: audio?.calls,
+                                   otherMicrophoneUser: audio?.otherMicrophoneUser ?? false, rules: rules, at: now)
         show(watch?.question)
         guard let reason else { return }
         Self.log.info("recording stopped by itself: \(reason.rawValue, privacy: .public)")
-        stopping = true
-        Task {
-            await recorder.stop(because: reason)
-            stopping = false
-        }
+        // At once, not in a task: nothing can keep this recording, or start another, in between.
+        recorder.end(because: reason)
     }
 
     func keep() {
@@ -75,7 +71,7 @@ final class MeetingEndPrompter {
     func stop() {
         pinned = false
         show(nil)
-        Task { await recorder.stop() }
+        recorder.end()
     }
 
     private func show(_ next: MeetingEndQuestion?) {

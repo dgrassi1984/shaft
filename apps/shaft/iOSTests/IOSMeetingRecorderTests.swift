@@ -566,6 +566,28 @@ struct IOSMeetingRecorderTests {
         #expect(try fixture.sidecar()["stopped_by"] == nil)
     }
 
+    /// Asked with SHAFT on screen, then the iPhone locks: the question follows on the lock screen, and goes on return.
+    @Test func aQuestionAskedOnScreenIsNotifiedWhenTheAppLeavesTheScreen() async throws {
+        let fixture = Fixture()
+        let recorder = fixture.recorder
+        recorder.updateUploadContext(foreground: true, client: nil)
+        await recorder.start()
+        fixture.audio.decibels = -60
+        for _ in 0..<305 {
+            fixture.time.addTimeInterval(2)
+            recorder.sampleWatch(at: fixture.time)
+        }
+        #expect(recorder.question == .silence)
+        #expect(fixture.questionNotifications.isEmpty)
+
+        recorder.updateUploadContext(foreground: false, client: nil)
+        #expect(fixture.questionNotifications == [.silence])
+        recorder.updateUploadContext(foreground: true, client: nil)
+        #expect(fixture.questionNotifications == [.silence, nil])
+        #expect(recorder.question == .silence)
+        recorder.stop()
+    }
+
     @Test func longestLimitStopsAndSavesWithStoppedByAndNoProblem() async throws {
         let fixture = Fixture()
         fixture.defaults.set(1, forKey: MeetingEndRules.longestKey)

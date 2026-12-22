@@ -141,8 +141,8 @@ private struct WatchMeetingView: View {
                     }
                 }
             }
-            if meetings.stoppedBecause == .longest {
-                Text("Recording stopped and saved: it reached the longest recording you allow.")
+            if let stopped = meetings.stoppedBecause {
+                Text(stopped.said)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

@@ -23,7 +23,7 @@ struct MeetingEndTests {
 
         /// Samples for `seconds`; stops early and says why when the watch does.
         @discardableResult
-        mutating func go(_ seconds: Int, _ calls: [CallAudio] = [], other: Bool = false,
+        mutating func go(_ seconds: Int, _ calls: [CallAudio]? = [], other: Bool = false,
                          level: (Int) -> Float? = { _ in nil }) -> MeetingEndReason? {
             for second in 0..<seconds {
                 now += 1
@@ -140,6 +140,61 @@ struct MeetingEndTests {
         #expect(run.asked.isEmpty)
     }
 
+    /// Core Audio failing to answer once looked like a call that closed (review 2026-12-22).
+    @Test func notKnowingIsNeverACallThatClosed() {
+        var run = Run()
+        run.go(60, [Self.zoom])
+        #expect(run.go(3600, nil) == nil)
+        #expect(run.asked.isEmpty)
+        // One failed read at the end of the countdown starts it again.
+        #expect(run.go(70, []) == nil)
+        #expect(run.go(1, nil) == nil)
+        #expect(run.watch.question == nil)
+        #expect(run.go(70, []) == nil)
+        #expect(run.go(1, []) == .callEnded)
+    }
+
+    /// The call went on in a browser that then muted itself: it held the microphone for less than a call's time, and
+    /// its sound was not looked at (review 2026-12-22).
+    @Test func aCallMovedForAMomentToAnotherAppIsHeardThere() {
+        var run = Run()
+        run.go(60, [Self.zoom])
+        run.go(20, [Self.call(true, true, name: "Chrome", hold: 30)])
+        #expect(run.go(3600, [Self.call(false, true, name: "Chrome", hold: 30)]) == nil)
+        #expect(run.asked.map(\.kind) == ["callMaybeEnded"])
+    }
+
+    @Test func switchedOffAndOnAgainGivesTheWholeWait() {
+        var run = Run()
+        run.go(60, [Self.zoom])
+        run.go(20, [])
+        run.rules.stopsWhenCallEnds = false
+        run.go(80, nil)
+        run.rules.stopsWhenCallEnds = true
+        #expect(run.go(70, []) == nil)
+        #expect(run.go(1, []) == .callEnded)
+    }
+
+    @Test func aShortSleepStartsTheCountdownAgain() {
+        var run = Run()
+        run.go(60, [Self.zoom])
+        run.go(46, [])
+        run.now += 25
+        #expect(run.go(70, []) == nil)
+        #expect(run.go(1, []) == .callEnded)
+    }
+
+    @Test func soundThatComesAndGoesDoesNotFlickerTheQuestion() {
+        var run = Run()
+        run.go(60, [Self.zoom])
+        run.go(130, [Self.call(false, true)])
+        for _ in 0..<300 {
+            #expect(run.go(1, []) == nil)
+            #expect(run.go(1, [Self.call(false, true)]) == nil)
+        }
+        #expect(run.asked.map(\.kind) == ["callMaybeEnded"])
+    }
+
     // MARK: Silence
 
     @Test func tenMinutesOfAnEmptyRoomAskAndNeverStop() {
@@ -232,6 +287,27 @@ struct MeetingEndTests {
         run.go(20, [])
         #expect(run.watch.question?.kind == "callEnded")
         #expect(run.go(100, []) == .callEnded)
+    }
+
+    /// One countdown hides behind the other: answering the one shown never leaves seconds for the one behind it.
+    @Test func aCountdownBehindTheOneAnsweredStartsAgain() {
+        var run = Run()
+        run.rules.longest = 3600
+        run.go(3530, [Self.zoom])
+        run.go(69, [])
+        #expect(run.watch.question?.kind == "longest")
+        run.watch.keep()
+        #expect(run.go(70, []) == nil)
+        #expect(run.go(1, []) == .callEnded)
+
+        var call = Run()
+        call.rules.longest = 3600
+        call.go(3500, [Self.zoom])
+        call.go(65, [])
+        #expect(call.watch.question?.kind == "callEnded")
+        call.watch.keep()
+        #expect(call.go(600, []) == nil)
+        #expect(call.go(1, []) == .longest)
     }
 
     // MARK: Settings
