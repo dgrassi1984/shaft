@@ -27,6 +27,21 @@ struct CoworkMenuItems: View {
                     }
                 }
             }
+            if session.unsentStorageError {
+                Text("Could not save unsent requests.")
+            }
+            if !session.notSent.isEmpty {
+                Menu("Not sent") {
+                    ForEach(session.notSent) { item in
+                        let words = item.text.split(whereSeparator: \.isWhitespace).prefix(7).joined(separator: " ")
+                        Menu("\(words) · \(item.started.formatted(date: .abbreviated, time: .shortened))") {
+                            Button("Send") { session.retry(item) }
+                                .disabled(!session.canRetry(item))
+                            Button("Discard") { session.discard(item) }
+                        }
+                    }
+                }
+            }
             if !session.answers.isEmpty {
                 Menu("Recent Answers") {
                     ForEach(session.answers.reversed()) { answer in

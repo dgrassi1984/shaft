@@ -151,6 +151,14 @@ final class CoworkMacSystem: NSObject, CoworkSystem, NSSoundDelegate {
         requests.add(request, withCompletionHandler: nil)
     }
 
+    func notifyUnsent() {
+        let content = UNMutableNotificationContent()
+        content.title = "Co-work"
+        content.body = "You have unsent requests in the Co-work menu."
+        requests.add(UNNotificationRequest(identifier: "unsent-cowork", content: content, trigger: nil),
+                     withCompletionHandler: nil)
+    }
+
     private var silent: Bool {
         #if DEBUG
         ProcessInfo.processInfo.environment["SHAFT_DEV_VOICE_SILENT"] == "1"
