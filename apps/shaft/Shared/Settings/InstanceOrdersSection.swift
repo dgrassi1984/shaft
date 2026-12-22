@@ -1,0 +1,174 @@
+import SHAFTKit
+import SwiftUI
+
+struct InstanceOrdersSection: View {
+    let store: InstanceOrdersStore
+    @Binding var confirmingDrop: StandingOrder?
+
+    var body: some View {
+        Section {
+            if let error = store.loadError {
+                Text(error)
+                    .foregroundStyle(store.unsupported ? Color.textSecondary : Color.warning)
+                if !store.unsupported {
+                    Button("Try again") { Task { await store.load() } }
+                        .foregroundStyle(Color.brand)
+                        .disabled(store.busy)
+                }
+            }
+            if let orders = store.orders {
+                if orders.isEmpty {
+                    Text("No standing orders in force.")
+                        .foregroundStyle(Color.textSecondary)
+                } else {
+                    ForEach(orders) { order in
+                        activeRow(order)
+                    }
+                }
+            } else if store.loadError == nil {
+                ProgressView("Loading standing orders…")
+            }
+        } header: {
+            Text("In force")
+        } footer: {
+            Text("These are decisions that stay in force until dropped; \(store.instance) sees each one every time it runs, and you can also ask it in chat to drop one.")
+                .foregroundStyle(Color.textSecondary)
+        }
+        .listRowBackground(Color.elevated)
+
+        if store.orders != nil {
+            Section("Add") {
+                TextField("New standing order", text: draftBinding,
+                          prompt: Text("Write a decision that stays in force until dropped"),
+                          axis: .vertical)
+                    .lineLimit(3...8)
+                    .labelsHidden()
+                    .disabled(store.busy)
+                    .accessibilityLabel("New standing order")
+                if store.isDraftTooLong {
+                    Text("\(store.draftLength) of \(store.maxText) characters")
+                        .font(.footnote)
+                        .foregroundStyle(Color.warning)
+                }
+                HStack(spacing: Design.Space.s12) {
+                    Button("Add") { Task { await store.add() } }
+                        .foregroundStyle(Color.brand)
+                        .disabled(!store.canAdd)
+                    if store.adding {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+                .buttonStyle(.borderless)
+                if let error = store.addError {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(Color.warning)
+                }
+            }
+            .listRowBackground(Color.elevated)
+
+            if !store.dropped.isEmpty {
+                Section("Dropped recently") {
+                    ForEach(store.dropped) { order in
+                        droppedRow(order)
+                    }
+                }
+                .listRowBackground(Color.elevated)
+            }
+        }
+    }
+
+    private var draftBinding: Binding<String> {
+        Binding(
+            get: { store.draft },
+            set: {
+                store.draft = $0
+                store.draftDidChange()
+            }
+        )
+    }
+
+    private func activeRow(_ order: StandingOrder) -> some View {
+        VStack(alignment: .leading, spacing: Design.Space.s4) {
+            Text(verbatim: order.text)
+                .foregroundStyle(Color.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            Text(verbatim: store.activeMetadata(for: order))
+                .font(.caption)
+                .foregroundStyle(Color.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: Design.Space.s12) {
+                Button("Drop", role: .destructive) { confirmingDrop = order }
+                    .disabled(store.busy)
+                    .accessibilityLabel(InstanceOrdersStore.dropAccessibilityLabel(for: order))
+                if store.dropping == order.id {
+                    ProgressView().controlSize(.small)
+                }
+            }
+            .buttonStyle(.borderless)
+            .padding(.top, Design.Space.s4)
+            if let error = store.dropError, error.id == order.id {
+                Text(error.message)
+                    .font(.footnote)
+                    .foregroundStyle(Color.warning)
+            }
+        }
+    }
+
+    private func droppedRow(_ order: StandingOrder) -> some View {
+        VStack(alignment: .leading, spacing: Design.Space.s4) {
+            Text(verbatim: order.text)
+                .foregroundStyle(Color.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            Text(verbatim: store.droppedMetadata(for: order))
+                .font(.caption)
+                .foregroundStyle(Color.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: Design.Space.s12) {
+                Button("Restore") { Task { await store.restore(order) } }
+                    .foregroundStyle(Color.brand)
+                    .disabled(store.busy)
+                    .accessibilityLabel(InstanceOrdersStore.restoreAccessibilityLabel(for: order))
+                if store.restoring == order.id {
+                    ProgressView().controlSize(.small)
+                }
+            }
+            .buttonStyle(.borderless)
+            .padding(.top, Design.Space.s4)
+            if let error = store.restoreError, error.id == order.id {
+                Text(error.message)
+                    .font(.footnote)
+                    .foregroundStyle(Color.warning)
+            }
+        }
+    }
+}
+
+/// Drop confirmation owned outside any `Section` inside a `Form`.
+struct InstanceOrdersControls: ViewModifier {
+    let store: InstanceOrdersStore?
+    @Binding var confirmingDrop: StandingOrder?
+
+    func body(content: Content) -> some View {
+        content
+            .confirmationDialog(
+                confirmingDrop.map { "Drop order \($0.id)?" } ?? "",
+                isPresented: Binding(
+                    get: { confirmingDrop != nil },
+                    set: { if !$0 { confirmingDrop = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: confirmingDrop
+            ) { order in
+                Button("Drop", role: .destructive) {
+                    confirmingDrop = nil
+                    guard let store else { return }
+                    Task { await store.drop(id: order.id) }
+                }
+            } message: { order in
+                Text(verbatim: order.text)
+            }
+    }
+}

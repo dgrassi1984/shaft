@@ -402,4 +402,108 @@ struct SetupAPITests {
         ]))
         #expect(requests[3].json as? [String: String] == ["name": "github"])
     }
+
+    @Test func standingOrdersListAddAndDropSendExactPathsAndBodies() async throws {
+        let activeJSON = #"""
+        {
+          "orders": [
+            {
+              "id": "o1",
+              "text": "Keep summaries short.",
+              "by": "operator",
+              "added_at": "2026-12-10T09:15:00+01:00",
+              "refusals": 0,
+              "dropped_at": null,
+              "dropped_by": null,
+              "asked": "",
+              "replaced_by": null
+            }
+          ],
+          "dropped": [],
+          "max_text": 1000,
+          "max_orders": 40
+        }
+        """#
+        let droppedJSON = #"""
+        {
+          "orders": [],
+          "dropped": [
+            {
+              "id": "o1",
+              "text": "Keep summaries short.",
+              "by": "operator",
+              "added_at": "2026-12-10T09:15:00+01:00",
+              "refusals": 0,
+              "dropped_at": "2026-12-11T10:00:00+01:00",
+              "dropped_by": "operator",
+              "asked": "",
+              "replaced_by": null
+            }
+          ],
+          "max_text": 1000,
+          "max_orders": 40
+        }
+        """#
+        let server = StubServer { request in
+            switch (request.method, request.path) {
+            case ("GET", "/app/v1/orders/wisp"):
+                return .json(200, activeJSON)
+            case ("POST", "/app/v1/orders/wisp"):
+                if request.json?["text"] as? String == "limit" {
+                    return .json(409, #"{"error":{"code":"refused","message":"Maximum standing orders reached."}}"#)
+                }
+                return .json(200, activeJSON)
+            case ("POST", "/app/v1/orders/wisp/drop"):
+                switch request.json?["id"] as? String {
+                case "o99":
+                    return .json(404, #"{"error":{"code":"not_found","message":"No standing order o99."}}"#)
+                case "o2":
+                    return .json(409, #"{"error":{"code":"refused","message":"Standing order o2 was already dropped."}}"#)
+                default:
+                    return .json(200, droppedJSON)
+                }
+            default:
+                return .json(404, #"{"error":{"code":"not_found","message":"no"}}"#)
+            }
+        }
+
+        let listed = try await server.client.orders("wisp")
+        #expect(listed.orders.map(\.id) == ["o1"])
+        #expect(listed.maxText == 1000)
+        #expect(listed.maxOrders == 40)
+
+        let added = try await server.client.addOrder("wisp", text: "Line one\nLine two")
+        #expect(added.orders.count == 1)
+
+        let limit = await #expect(throws: APIError.self) {
+            _ = try await server.client.addOrder("wisp", text: "limit")
+        }
+        #expect(limit?.status == 409 && limit?.code == "refused")
+
+        let dropped = try await server.client.dropOrder("wisp", id: "o1")
+        #expect(dropped.orders.isEmpty)
+        #expect(dropped.dropped.map(\.id) == ["o1"])
+
+        let missing = await #expect(throws: APIError.self) {
+            _ = try await server.client.dropOrder("wisp", id: "o99")
+        }
+        #expect(missing?.status == 404 && missing?.code == "not_found")
+
+        let already = await #expect(throws: APIError.self) {
+            _ = try await server.client.dropOrder("wisp", id: "o2")
+        }
+        #expect(already?.status == 409 && already?.code == "refused")
+
+        let requests = server.requests
+        #expect(requests.map { "\($0.method) \($0.path)" } == [
+            "GET /app/v1/orders/wisp",
+            "POST /app/v1/orders/wisp",
+            "POST /app/v1/orders/wisp",
+            "POST /app/v1/orders/wisp/drop",
+            "POST /app/v1/orders/wisp/drop",
+            "POST /app/v1/orders/wisp/drop",
+        ])
+        #expect(requests[1].json as? [String: String] == ["text": "Line one\nLine two"])
+        #expect(requests[3].json as? [String: String] == ["id": "o1"])
+    }
 }

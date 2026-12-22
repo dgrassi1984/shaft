@@ -559,6 +559,65 @@ struct DemoTests {
         #expect(missing?.status == 404 && missing?.code == "not_found")
     }
 
+    @Test func demoStandingOrdersListAddDropRestoreAndValidate() async throws {
+        let (session, root) = try session()
+        defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
+        let client = try #require(session.store?.client)
+
+        let initial = try await client.orders("tundra")
+        #expect(initial.maxText == 1000)
+        #expect(initial.maxOrders == 40)
+        #expect(initial.orders.map(\.id) == ["o28", "o31"])
+        #expect(initial.orders[0].by == "operator" && initial.orders[0].refusals == 2)
+        #expect(initial.orders[1].by == "instance" && initial.orders[1].refusals == 0)
+        #expect(initial.dropped.map(\.id) == ["o30", "o29"])
+        #expect(initial.dropped[0].droppedBy == "instance" && !initial.dropped[0].asked.isEmpty)
+        #expect(initial.dropped[1].replacedBy == "o31")
+        #expect(try await client.orders("ada").orders.isEmpty)
+
+        let text = "Summarize every thread decision.\nInclude owners and dates."
+        let added = try await client.addOrder("tundra", text: text)
+        #expect(added.orders.map(\.id) == ["o28", "o31", "o32"])
+        #expect(added.orders.last?.text == text)
+
+        let duplicate = try await client.addOrder("tundra", text: text)
+        #expect(duplicate.orders.map(\.id) == ["o28", "o31", "o32"])
+
+        let empty = await #expect(throws: APIError.self) {
+            _ = try await client.addOrder("tundra", text: "   ")
+        }
+        #expect(empty?.status == 400 && empty?.code == "bad_request")
+
+        let tooLong = await #expect(throws: APIError.self) {
+            _ = try await client.addOrder("tundra", text: String(repeating: "x", count: 1001))
+        }
+        #expect(tooLong?.status == 400 && tooLong?.code == "bad_request")
+
+        let dropped = try await client.dropOrder("tundra", id: "o32")
+        #expect(dropped.orders.map(\.id) == ["o28", "o31"])
+        #expect(dropped.dropped.first?.id == "o32")
+        #expect(dropped.dropped.first?.droppedBy == "operator")
+
+        let alreadyDropped = await #expect(throws: APIError.self) {
+            _ = try await client.dropOrder("tundra", id: "o32")
+        }
+        #expect(alreadyDropped?.status == 409 && alreadyDropped?.code == "refused")
+
+        let missingOrder = await #expect(throws: APIError.self) {
+            _ = try await client.dropOrder("tundra", id: "o999")
+        }
+        #expect(missingOrder?.status == 404 && missingOrder?.code == "not_found")
+
+        let badID = await #expect(throws: APIError.self) {
+            _ = try await client.dropOrder("tundra", id: "invalid")
+        }
+        #expect(badID?.status == 400 && badID?.code == "bad_request")
+
+        let restored = try await client.addOrder("tundra", text: initial.dropped[0].text)
+        #expect(restored.orders.last?.id == "o33")
+        #expect(restored.orders.last?.text == initial.dropped[0].text)
+    }
+
 }
 
 /// The reply stays running until the test has inspected it, even when requests take a long time.
