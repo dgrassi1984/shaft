@@ -97,11 +97,28 @@ class PureTest(TestCase):
         rest = ar.render(many, offset=offset, paged=True)
         self.assertEqual(rest.count("- [ ] "), 5)
         self.assertNotIn("More:", rest)
-        huge = ar.render([item(title="x" * 8000), item("other-id", "Tea")], paged=True)
-        self.assertEqual(len(huge), 6000)
-        self.assertTrue(huge.endswith("More: apple_reminders_read(offset=1)"))
         with self.assertRaisesRegex(ValueError, "continuation call is too long"):
             ar.page_text(["x" * 8000, "Tea"], call={"query": "x" * 6000})
+
+    def test_paging_does_not_skip_rest_of_long_note(self):
+        rows = [item(notes="0123456789" * 1300), item("other-id", "Tea")]
+        expected = ar.render(rows).splitlines()
+        heading = "Shopping List (1 open)"
+        offset = 0
+        pieces = []
+        for _ in range(4):
+            page = ar.render(rows, offset=offset, paged=True, lists=LISTS[:1])
+            self.assertLessEqual(len(page), 6000)
+            marker, label, *lines = page.splitlines()
+            self.assertEqual(marker, ar.DATA_MARKER)
+            self.assertEqual(label, heading)
+            if not lines[-1].startswith("More:"):
+                pieces.extend(lines)
+                break
+            offset = int(lines.pop().rsplit("offset=", 1)[1].rstrip(")"))
+            pieces.extend(lines)
+        self.assertEqual(pieces[-1], expected[-1])
+        self.assertEqual("".join(pieces[:-1]), expected[0])
 
     def test_title_precedence_and_unknown_candidates(self):
         older = item("older-id-1", "Milk", completed=True, completed_at="2026-12-10T12:00:00Z")
@@ -328,6 +345,19 @@ class BrokerTest(test_app_api.AppTest):
         self.assertNotIn("Tea", log)
         self.assertNotIn("Milk", log)
 
+    def test_add_failure_reports_created_list_and_allows_retry(self):
+        self.grant("*")
+        with mock.patch.object(ar, "add", side_effect=reader.ReaderError("failed", "Cannot save items")):
+            result = self.call("add", list="New", items=["Tea"], new_list=True)
+        self.assertFalse(result["ok"])
+        self.assertIn("ReaderError: Cannot save items", result["error"])
+        self.assertIn('The list "New" was created and may lack the items.', result["error"])
+        self.assertIn("Read it before trying again without new_list.", result["error"])
+        self.assertEqual(self.fake.writes, [("reminders-new-list", {"title": "New"})])
+        self.assertIn("(no items)", self.call("read", list="New")["result"])
+        self.assertTrue(self.call("add", list="New", items=["Tea"])["ok"])
+        self.assertEqual([op for op, _ in self.fake.writes], ["reminders-new-list", "reminders-add"])
+
     def test_write_race_and_limit(self):
         self.grant("l1")
         self.fake.race = True
@@ -356,6 +386,10 @@ class BrokerTest(test_app_api.AppTest):
         self.assertNotIn("Milk", (self.sup / "replay.log").read_text())
         self.assertNotIn("Tea", (self.sup / "replay.log").read_text())
         self.assertIn("simulated", json.dumps(replay.trace))
+        result = replay.call("apple_reminders_add", {"list": "New", "items": ["Coffee"], "new_list": True})
+        self.assertTrue(result["ok"], result)
+        self.assertIn("Coffee", replay.call("apple_reminders_read", {"list": "New"})["result"])
+        self.assertFalse(self.fake.writes)
 
     def test_cli(self):
         with redirect_stdout(io.StringIO()):

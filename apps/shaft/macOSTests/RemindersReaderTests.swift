@@ -65,6 +65,28 @@ struct RemindersReaderTests {
         #expect(RemindersReader.due(nil) == nil)
     }
 
+    /// Moving a due date took the operator's own alarms away: only the one at the due time follows it. In memory: never saved.
+    @Test func aNewDueDateKeepsTheOperatorsAlarms() throws {
+        func fields(_ due: Any) throws -> RemindersReader.Fields { try RemindersReader.Fields(["due": due]) }
+        let item = EKReminder(eventStore: EKEventStore())
+        try fields(["date": "2027-01-15", "time": "09:30"]).set(on: item)
+        let first = try #require(item.dueDateComponents?.date)
+        #expect(item.alarms?.compactMap(\.absoluteDate) == [first])
+        let own = first.addingTimeInterval(-7200)
+        item.addAlarm(EKAlarm(absoluteDate: own))
+        item.addAlarm(EKAlarm(relativeOffset: -3600))
+        try fields(["date": "2027-01-16", "time": "10:00"]).set(on: item)
+        let second = try #require(item.dueDateComponents?.date)
+        #expect(second != first)
+        #expect(Set(item.alarms?.compactMap(\.absoluteDate) ?? []) == [own, second])
+        #expect(item.alarms?.contains { $0.absoluteDate == nil && $0.relativeOffset == -3600 } == true)
+        try fields(["date": "2027-01-17"]).set(on: item)
+        #expect(item.alarms?.compactMap(\.absoluteDate) == [own])
+        #expect(item.alarms?.count == 2)
+        try fields(NSNull()).set(on: item)
+        #expect(item.alarms?.compactMap(\.absoluteDate) == [own] && item.alarms?.count == 1)
+    }
+
     @Test func aTimeSetInAnotherZoneIsSaidOnThisClock() throws {
         var there = DateComponents(year: 2026, month: 12, day: 31, hour: 20, minute: 30)
         there.timeZone = TimeZone(identifier: "America/New_York")

@@ -519,6 +519,7 @@ private struct InstanceAccessSection: View {
     @State private var folderPath = ""
     @State private var tailnetHost = ""
     @State private var openMessengers: Set<String> = []
+    @State private var appleRemindersGrantVersion = 0
     /// The server runs on this Mac (LocalServer): Add Folder… opens the picker; nil while that is being asked.
     @State private var serverIsThisMac: Bool?
 
@@ -695,10 +696,11 @@ private struct InstanceAccessSection: View {
     }
 
     private func refreshAppleReminders() async throws -> String? {
+        let grantVersion = appleRemindersGrantVersion
         let answer = try await client.access(instance)
         try Task.checkCancellation()
         guard let fresh = answer.appleReminders else { return nil }
-        // A permission check can finish during a grant; replace only the Apple Reminders block.
+        // A permission check can finish during or after a grant; preserve the current grants in either case.
         if saving, let current = access?.appleReminders {
             let grantedIDs = Set(current.lists.filter(\.granted).map(\.id))
             var merged = fresh
@@ -711,6 +713,9 @@ private struct InstanceAccessSection: View {
             let freshIDs = Set(merged.lists.map(\.id))
             merged.lists += current.lists.filter { $0.granted && !freshIDs.contains($0.id) }
             access?.appleReminders = merged
+        } else if grantVersion != appleRemindersGrantVersion {
+            access?.appleReminders?.state = fresh.state
+            access?.appleReminders?.problem = fresh.problem
         } else {
             access?.appleReminders = fresh
         }
@@ -1066,10 +1071,15 @@ private struct InstanceAccessSection: View {
 
     private func setGrants(_ grants: [AccessGrant], onSuccess: (() -> Void)? = nil) {
         guard !saving, !grants.isEmpty else { return }
+        let changesAppleReminders = grants.contains { $0.grant == "apple_reminders" }
+        if changesAppleReminders { appleRemindersGrantVersion += 1 }
         saving = true
         changeError = nil
         Task {
-            defer { saving = false }
+            defer {
+                if changesAppleReminders { appleRemindersGrantVersion += 1 }
+                saving = false
+            }
             do {
                 for grant in grants {
                     access = try await client.grantAccess(instance, grant)

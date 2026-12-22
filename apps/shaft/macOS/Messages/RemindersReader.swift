@@ -128,9 +128,16 @@ enum RemindersReader {
             if let url { item.url = url }
             if let priority { item.priority = priority }
             if let due {
-                // Reminders notifies through an alarm at the due time. Only the alarms at a fixed time follow the due
-                // date: one at a place is the operator's.
-                for alarm in item.alarms ?? [] where alarm.structuredLocation == nil { item.removeAlarm(alarm) }
+                // Reminders notifies through an alarm at the due time: that one follows the due date. The others are the
+                // operator's, and stay; one counted from the due date goes only when there is none left to count from.
+                let before = item.dueDateComponents?.hour == nil ? nil : RemindersReader.instant(item.dueDateComponents)
+                for alarm in item.alarms ?? [] where alarm.structuredLocation == nil {
+                    if let at = alarm.absoluteDate {
+                        if at == before { item.removeAlarm(alarm) }
+                    } else if due == nil {
+                        item.removeAlarm(alarm)
+                    }
+                }
                 item.dueDateComponents = due
                 if due == nil {
                     item.startDateComponents = nil
@@ -319,6 +326,14 @@ enum RemindersReader {
                     "completed_at": text(item.completionDate), "created_at": text(item.creationDate),
                     "repeats": item.hasRecurrenceRules] as [String: Any]
         }
+    }
+
+    /// The moment a due date stands for; one without a zone is on this Mac's clock.
+    static func instant(_ found: DateComponents?) -> Date? {
+        guard let found else { return nil }
+        var calendar = found.calendar ?? Calendar(identifier: .gregorian)
+        calendar.timeZone = found.timeZone ?? .current
+        return calendar.date(from: found)
     }
 
     /// A due date in the server's words. A time set in another zone is said on this Mac's clock.

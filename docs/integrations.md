@@ -925,10 +925,10 @@ Turn all-list access off before granting individual lists.
 
 | Tool | What it does |
 |---|---|
-| `apple_reminders_read` | Lists granted lists and open counts, or reads items by list or query. `done=true` shows items completed in the last 90 days. Each item is on one line with a short id. Open items with a due date come first, and completed items are newest first. Follow the next call for more (up to 6,000 characters per page, offset counts items). |
+| `apple_reminders_read` | Lists granted lists and open counts, or reads items by list or query. `done=true` shows items completed in the last 90 days. Each item has a short id. Long lines may span pages. Open items with a due date come first, and completed items are newest first. Follow the next call for more (up to 6,000 characters per page, offset counts lines or line pieces). |
 | `apple_reminders_add` | Adds up to 50 titles or objects with title, notes, url, due and priority. Skips duplicate open titles. With all lists granted, `new_list=true` creates a missing list. |
-| `apple_reminders_update` | Changes items identified by short ids or titles. Set `done=true` to complete an item or `done=false` to reopen it. Use `move_to` to move to another granted list. An empty due, notes or url clears the field. |
-| `apple_reminders_delete` | Permanently removes items and returns their former contents for re-adding. |
+| `apple_reminders_update` | Changes items identified by short ids or titles. Set `done=true` to complete an item or `done=false` to reopen it. Completing a repeating item completes this occurrence and the same id then refers to the next one. Use `move_to` to move to another granted list. An empty due, notes or url clears the field. |
+| `apple_reminders_delete` | Permanently removes items and returns their former contents for re-adding. Deleting a repeating item also deletes its future occurrences. |
 
 Titles match regardless of case or repeated spaces. Changes by title prefer open items, then the most recently
 completed item. Reopening prefers the most recently completed item, then open items. Two matching open items

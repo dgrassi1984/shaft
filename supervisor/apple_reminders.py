@@ -264,7 +264,7 @@ def _sort_key(row):
 
 
 def page_text(body, offset=0, *, call=None, headings=None):
-    """Page by item offset, including a data marker and the next call."""
+    """Page by line or line piece offset, including a data marker and the next call."""
     if type(offset) is not int or offset < 0:
         raise ValueError("offset must be a nonnegative integer")
     lines = body.splitlines() if isinstance(body, str) else body
@@ -272,22 +272,31 @@ def page_text(body, offset=0, *, call=None, headings=None):
     page = DATA_MARKER
     previous = None
     args = ", ".join(f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in call.items())
-    continuation = ""
-    for i in range(offset, len(lines)):
+    more_prefix = f"\nMore: apple_reminders_read({args + ', ' if args else ''}offset="
+    # Reserve enough for the largest possible continuation offset (at most one piece per character).
+    more_size = len(more_prefix) + len(str(sum(max(1, len(line)) for line in lines))) + 1
+    pieces = []
+    for i, line in enumerate(lines):
         heading = headings[i] if headings else None
-        entry = ("\n" + heading[1] if heading and heading != previous else "") + "\n" + lines[i]
-        more = f"\nMore: apple_reminders_read({args + ', ' if args else ''}offset={i + 1})" if i + 1 < len(lines) else ""
+        room = 6000 - len(DATA_MARKER) - 1 - (len(heading[1]) + 1 if heading else 0)
+        if i == len(lines) - 1 and len(line) <= room:
+            pieces.append((heading, line))
+            continue
+        room -= more_size
+        if room <= 0:
+            raise ValueError("The continuation call is too long. Use a shorter query or the list id.")
+        pieces.extend((heading, line[start:start + room]) for start in range(0, max(1, len(line)), room))
+    continuation = ""
+    for i in range(offset, len(pieces)):
+        heading, line = pieces[i]
+        entry = ("\n" + heading[1] if heading and heading != previous else "") + "\n" + line
+        more = f"{more_prefix}{i + 1})" if i + 1 < len(pieces) else ""
         if len(page) + len(entry) + len(more) > 6000:
-            if i == offset:
-                room = 6000 - len(page) - len(more)
-                if room <= 0:
-                    raise ValueError("The continuation call is too long. Use a shorter query or the list id.")
-                return page + entry[:room] + more
             return page + continuation
         page += entry
         previous = heading
         continuation = more
-    return page if offset < len(lines) else page + "\n(no items)"
+    return page if offset < len(pieces) else page + "\n(no items)"
 
 
 def render(rows, *, universe=None, offset=0, query="", paged=False, lists=None, call=None, done=None):

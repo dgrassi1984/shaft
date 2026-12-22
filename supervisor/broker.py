@@ -1016,7 +1016,7 @@ SPECS["apple_reminders_read"] = _spec(
     "List granted lists and open counts, or read items by list name/id or query. Follow the next call for more.",
     {"list": _AR_LIST, "done": {"type": "boolean", "description": "false (default) for open items, true for items "
      "completed in the last 90 days"}, "query": {"type": "string", "description": "search titles, notes and urls"},
-     "offset": {"type": "integer", "description": "number of items to skip, from the next call"}}, [])
+     "offset": {"type": "integer", "description": "number of lines or line pieces to skip, from the next call"}}, [])
 SPECS["apple_reminders_add"] = _spec(
     "apple_reminders_add", _AR_READ_FIRST +
     "Add up to 50 items, skipping duplicate open titles. With all lists granted, new_list=true creates a missing list.",
@@ -1028,12 +1028,14 @@ SPECS["apple_reminders_update"] = _spec(
     "apple_reminders_update", _AR_READ_FIRST +
     "Change items together. 'I bought the milk' means done=true. Titles match open items first, or the latest "
     "completed item; done=false prefers the latest completed item. Rename only one item. "
+    "Completing a repeating item completes this occurrence and the same id then refers to the next one. "
     "Empty notes, url or due clears it.",
     {"list": _AR_LIST, "items": _AR_ITEMS, "done": {"type": "boolean", "description": "true to complete, false to reopen"},
      **_AR_FIELDS, "move_to": _AR_LIST}, ["list", "items"])
 SPECS["apple_reminders_delete"] = _spec(
     "apple_reminders_delete", _AR_READ_FIRST + "Permanently remove items together. Titles match open items first, "
-    "or the latest completed item. 'I bought the milk' means update with done=true, not delete.",
+    "or the latest completed item. Deleting a repeating item also deletes its future occurrences. "
+    "'I bought the milk' means update with done=true, not delete.",
     {"list": _AR_LIST, "items": _AR_ITEMS}, ["list", "items"])
 
 
@@ -4642,11 +4644,23 @@ class Broker:
         fresh, skipped = ar.duplicates(proposed, universe)
         if fresh:
             self._apple_reminders_direct("apple_reminders_add")
-            if row is None:
+            created = row is None
+            if created:
                 row = self._apple_write("new_list", list)
             else:
                 universe = universe + self._apple_items(row["id"], True)
-            added = self._apple_write("add", row["id"], fresh, allowed)
+            try:
+                added = self._apple_write("add", row["id"], fresh, allowed)
+            except Exception as e:
+                if not created:
+                    raise
+                message = (f'{e}\nThe list "{ar.one_line(row["title"])}" was created and may lack the items. '
+                           "Read it before trying again without new_list.")
+                if isinstance(e, ar.ReaderError):
+                    raise ar.ReaderError(e.code, message) from e
+                if type(e) in (ValueError, RuntimeError, TypeError, PermissionError):
+                    raise type(e)(message) from e
+                raise RuntimeError(message) from e
         else:
             added = []
         answer = (f"Added to {ar.one_line(row['title'])}:\n" + ar.render(added, universe=universe + added)
