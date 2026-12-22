@@ -36,13 +36,27 @@ struct NativeChromePinTests {
         let ios = try shared("iOS/IOSRoot.swift")
         #expect(!ios.contains(".fullScreenCover("))
         #expect(!ios.contains(".sheet(isPresented: $reminders"))
-        #expect(ios.contains(".navigationDestination(isPresented: shows(.meetings))"))
+        #expect(ios.contains("NavigationStack(path: phonePath)"))
+        #expect(ios.contains("case .place(.meetings): meetingsScreen(.stack)"))
         #expect(ios.contains("case .meetings: meetingsScreen(.pane)"))
         // The chat header's Meetings button opened the window; Meetings is the sidebar's row now.
         #expect(try !shared("Shared/Chat/ChatScreen.swift").contains("MeetingsWindow.windowID"))
         // The Mac keeps a window of their own as an extra: the row's menu and the Meeting menu.
         #expect(try shared("Shared/Root/SessionViews.swift").contains(#"Button("Open in New Window", action: meetingsWindow)"#))
         #expect(try shared("macOS/Meetings/MeetingMenu.swift").contains(#"Button("Open Meetings in New Window", action: openWindow)"#))
+    }
+
+    /// Bug (2026-12-22): the phone pushed each sidebar destination with a `navigationDestination(isPresented:)` of its own.
+    /// On a busy device SwiftUI could read those bindings and redraw the pushed screen without end, the app frozen.
+    /// One `navigationDestination(item:)` for all left Work's detail over the page opened from it.
+    @Test func thePhonePushesEveryDestinationThroughItsPath() throws {
+        let ios = try shared("iOS/IOSRoot.swift")
+        let start = try #require(ios.range(of: "private var phone: some View"))
+        let end = try #require(ios.range(of: "\n    }\n", range: start.upperBound..<ios.endIndex))
+        let phone = ios[start.lowerBound..<end.lowerBound]
+        #expect(phone.contains("NavigationStack(path: phonePath)"))
+        #expect(!phone.contains(".navigationDestination(isPresented:"))
+        #expect(!phone.contains(".navigationDestination(item:"))
     }
 
     /// Bug (2026-12-01): on the Mac the Reminders `List` (an NSTableView) inserted the rows that loaded after it appeared
