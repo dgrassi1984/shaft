@@ -272,6 +272,107 @@ struct WorkTests {
         #expect(store.failures["example"] != nil)
     }
 
+    @Test func servedWorkKeepsOtherPromisesSearchableWithoutDuplicateOperatorPromises() async throws {
+        let page = #"""
+        {"jobs_off":false,"jobs_error":"","commitments_error":"","not_run":[],"changing":[],"jobs":[],
+         "commitments":[
+           {"id":"operator","promise":"Review report","status":"open","made_to":"operator","criterion":"Report reviewed","self":false},
+           {"id":"own","promise":"Weekly check","status":"open","made_to":"self","criterion":"Check recorded","self":true},
+           {"id":"other","promise":"Send figures","status":"overdue","made_to":"colleague","criterion":"Figures sent","self":false,
+            "group":{"id":"grp-example","name":"Example group"}}]}
+        """#
+        let server = StubServer { request in
+            if request.path == "/app/v1/commitments/example" { return .json(200, page) }
+            return .json(200, "{}")
+        }
+        let store = WorkStore(client: server.client)
+        await store.refresh(instances: ["example"])
+        #expect(store.fallbackPromises.isEmpty)
+        #expect(store.ownPromises.map(\.promise.id) == ["other", "own"])
+        let sections = store.sections(instance: "example", query: "Weekly check")
+        #expect(sections.ownPromises.map(\.promise.id) == ["own"])
+        #expect(!sections.isEmpty && sections.routines.isEmpty)
+        #expect(store.sections(instance: nil, query: "Example group").ownPromises.map(\.promise.id) == ["other"])
+        #expect(store.sections(instance: "other", query: "Weekly check").isEmpty)
+        #expect(store.sections(instance: nil, query: "Review report").ownPromises.isEmpty)
+    }
+
+    @Test func promiseGroupsDecodeIndependentlyAndLeniently() throws {
+        let json = #"""
+        {"id":"w-example","promises":[
+          {"id":"p1","group":{"id":"grp-example","name":"Example"}},
+          {"id":"p2","group":null}, {"id":"p3","group":"invalid"}, {"id":"p4"}]}
+        """#
+        let detail = try SHAFTJSON.decoder().decode(WorkDetail.self, from: Data(json.utf8))
+        #expect(detail.promises.count == 4)
+        #expect(detail.promises.map(\.group?.id) == ["grp-example", nil, nil, nil])
+        #expect(detail.promises.first?.asCommitmentPromise.group?.name == "Example")
+    }
+
+    @Test func workRefreshCannotEraseGroupRefusal() async throws {
+        let gate = WorkReplyGate()
+        let server = StubServer { _ in .json(200, "{}") }
+        let store = WorkStore(client: server.client)
+        await store.refresh(instances: [])
+        server.setAnswer { _ in
+            var response = StubServer.Response.json(200, "{}")
+            response.beforeReply = { await gate.hold() }
+            return response
+        }
+        let refresh = Task { await store.refresh(instances: []) }
+        defer { refresh.cancel(); Task { await gate.release() } }
+        try #require(await eventually(within: .seconds(2)) { await gate.entered })
+        server.setAnswer { request in
+            if request.method == "POST" {
+                return .json(409, #"{"error":{"code":"refused","message":"Group refused."}}"#)
+            }
+            return .json(200, "{}")
+        }
+        await store.setGroup(instance: "example", work: "promise:p1", group: "grp-example")
+        #expect(store.groupError?.message == "Group refused.")
+        await gate.release()
+        await refresh.value
+        #expect(store.groupError?.message == "Group refused.")
+        store.dismissGroupError()
+        #expect(store.groupError == nil)
+    }
+
+    @Test func commitmentsRefreshCannotEraseGroupRefusal() async throws {
+        let actionGate = WorkReplyGate()
+        let refreshGate = WorkReplyGate()
+        let server = StubServer { _ in .json(200, CommitmentsTests.page) }
+        let store = CommitmentsStore(client: server.client)
+        await store.refresh(instances: ["example"])
+        let item = try #require(store.items.first)
+        server.setAnswer { request in
+            if request.method == "POST" {
+                return .json(409, #"{"error":{"code":"refused","message":"Group refused."}}"#)
+            }
+            var response = StubServer.Response.json(200, CommitmentsTests.page)
+            response.beforeReply = { await actionGate.hold() }
+            return response
+        }
+        let action = Task { await store.setGroup(item, group: "grp-example", instances: ["example"]) }
+        defer { action.cancel(); Task { await actionGate.release() } }
+        try #require(await eventually(within: .seconds(2)) { await actionGate.entered })
+        server.setAnswer { _ in
+            var response = StubServer.Response.json(200, CommitmentsTests.page)
+            response.beforeReply = { await refreshGate.hold() }
+            return response
+        }
+        let refresh = Task { await store.refresh(instances: ["example"]) }
+        defer { refresh.cancel(); Task { await refreshGate.release() } }
+        try #require(await eventually(within: .seconds(2)) { await refreshGate.entered })
+        await actionGate.release()
+        await action.value
+        #expect(store.groupError?.message == "Group refused.")
+        await refreshGate.release()
+        await refresh.value
+        #expect(store.groupError?.message == "Group refused.")
+        store.dismissGroupError()
+        #expect(store.groupError == nil)
+    }
+
     @Test func seenMarksClearChangedFlagAndSendExpectedPayloads() async throws {
         let server = StubServer { request in
             switch (request.method, request.path) {
@@ -566,6 +667,7 @@ struct WorkTests {
         #expect(store.promiseGroup(instance: buildKey.instance, id: promise.id) == group)
         #expect(store.works.first { $0.key == buildKey }?.row.group == group)
         #expect(store.detail?.row.group == group)
+        #expect(store.detail?.promises.first?.group == group)
         let stamp = try #require(store.detail?.row.at)
         #expect(await store.markSeen(buildKey, at: stamp.addingTimeInterval(-1)))
         #expect(store.detail?.row.changed == true)
@@ -588,6 +690,18 @@ struct WorkTests {
         let waiting = try #require(store.waiting.first { $0.work?.id == "w-cache02" })
         #expect(await store.ignoreWaiting(.items([waiting.id])))
         #expect(store.works.first { $0.row.id == "w-cache02" }?.row.state == "open")
+        let cacheKey = WorkKey(instance: buildKey.instance, id: "w-cache02")
+        let build = try await client.workDetail(buildKey.instance, id: buildKey.id)
+        let cache = try await client.workDetail(cacheKey.instance, id: cacheKey.id)
+        guard case .value(let buildDetail, _) = build, case .value(let cacheDetail, _) = cache else {
+            Issue.record("Demo details missing")
+            return
+        }
+        #expect(await store.merge(buildKey, into: cacheKey.id) == cacheKey)
+        await store.loadDetail(cacheKey)
+        #expect(store.detail?.promises.map(\.id) == (buildDetail.promises + cacheDetail.promises).map(\.id))
+        #expect(Set(store.detail?.results.map(\.ref) ?? []) == Set((buildDetail.results + cacheDetail.results).map(\.ref)))
+        #expect(store.detail?.chats.count == 1)
 
     }
 }

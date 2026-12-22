@@ -510,6 +510,7 @@ def file_pending(name):
             if _generation(name) is None:
                 _path(name).with_suffix(".file.lock").unlink(missing_ok=True)
             return
+        day_error = ""
         try:
             # Persist the backfill boundary before calling a model, including when its first call fails.
             with edit(name, generation=generation) as data:
@@ -519,10 +520,20 @@ def file_pending(name):
                     data["backfilled"] = True
             refresh_drafts(name)
             promises = _promises(name)
+            # Never a shared snapshot here: the model calls take minutes, and the instance keeps writing today's file.
+            episodes, unreadable = metrics.indexed_live_episodes_with_errors(name)
+            pending = _pending(data, promises, episodes)
+            since = _since(data).date()
+            days = sorted(day for day in unreadable
+                          if (at := _at(day.removesuffix(".jsonl"))) and since <= at.date() <= _now().date())
+            if days:
+                day_error = "Cannot read episode days: " + ", ".join(days)
+                with edit(name, generation=generation) as latest:
+                    latest["error"] = {"at": _iso(_now()), "text": day_error}
+            # A completed cycle's deliveries must already exist when we take these snapshots.
             history, record = messages.history(), served.Record(name)
             error = None
-            # Never a shared snapshot here: the model calls take minutes, and the instance keeps writing today's file.
-            for key, at, row in _pending(data, promises, metrics.indexed_live_episodes(name)):
+            for key, at, row in pending:
                 facts, delivered = [], []
                 if key.startswith("cycle:"):
                     try:
@@ -543,7 +554,7 @@ def file_pending(name):
                         if attempts < 3:
                             latest["attempts"][key] = attempts
                             error = {"at": _iso(_now()), "text": recap.redact(str(e))}
-                            latest["error"] = error
+                            latest["error"] = {**error, "text": "; ".join(filter(None, (day_error, error["text"])))}
                             continue
                     answer = {"work": [], "new": {"title": _title(entry["goal"]), "why": entry["goal"]},
                               "internal": False, "change": "", "asks": "", "finished": False}
@@ -551,13 +562,15 @@ def file_pending(name):
                     _save_record(latest, key, at, row, answer, facts, delivered)
             with edit(name, generation=generation) as latest:
                 _prune(latest, promises)
-                latest["error"] = error
+                text = "; ".join(filter(None, (day_error, (error or {}).get("text"))))
+                latest["error"] = {"at": _iso(_now()), "text": text} if text else None
         except Missing:
             return
         except Exception as e:
             try:
                 with edit(name, generation=generation) as latest:
-                    latest["error"] = {"at": _iso(_now()), "text": recap.redact(f"{type(e).__name__}: {e}")}
+                    text = "; ".join(filter(None, (day_error, recap.redact(f"{type(e).__name__}: {e}"))))
+                    latest["error"] = {"at": _iso(_now()), "text": text}
             except Missing:
                 return
             except Refused:
@@ -652,21 +665,32 @@ def draft_items(name, data):
             yield row
 
 
+def item_work_lookup(data):
+    lookup = {}
+    for record in sorted(data["records"].values(), key=lambda r: _at(r["at"]), reverse=True):
+        ident = next((i for w in record["works"] if (i := resolve(data, w))), None)
+        if ident is None:
+            continue
+        link = {"id": ident, "title": data["works"][ident]["title"]}
+        if record["ask"]:
+            lookup.setdefault(("ask", record["ask"]["file"]), link)
+        for fact in record["facts"]:
+            kind = {"message": "question", "draft": "draft"}.get(fact["kind"])
+            if kind:
+                lookup.setdefault((kind, fact["ref"]), link)
+    return lookup
+
+
 def item_work(data, item):
+    return linked_item_work(item_work_lookup(data), item)
+
+
+def linked_item_work(lookup, item):
     kind = item["kind"]
     if kind not in ("ask", "question", "draft"):
         return None
-    for _, record in sorted(data["records"].items(), key=lambda pair: _at(pair[1]["at"]), reverse=True):
-        matched = (kind == "ask" and (record["ask"] or {}).get("file") == item["id"]
-                   or kind == "question" and any(f["kind"] == "message" and f["ref"] == item["file"]
-                                                 for f in record["facts"])
-                   or kind == "draft" and any(f["kind"] == "draft" and f["ref"] == item["id"] for f in record["facts"]))
-        if matched:
-            for i in record["works"]:
-                if ident := resolve(data, i):
-                    w = data["works"][ident]
-                    return {"id": ident, "title": w["title"]}
-    return None
+    link = lookup.get((kind, item["file"] if kind == "question" else item["id"]))
+    return dict(link) if link is not None else None
 
 
 def dismiss(name, ids):
@@ -803,7 +827,7 @@ def _view(name, data, episodes, *, background=False):
     if background and pending and MODEL != core.NO_FALLBACK:
         _background((_path(name), "file"), 60, lambda: start(name))
     live, live_ids, new_live = _live_now(name, data, background=background)
-    waiting_ids = {item["work"]["id"] for item in waiting.items([name]) if item["work"]}
+    waiting_ids = {item["work"]["id"] for item in waiting._items([name], stores={name: data}) if item["work"]}
     rows = {}
     grouped = _group_records(data)
     for ident, w in data["works"].items():
@@ -826,8 +850,9 @@ def _view(name, data, episodes, *, background=False):
     # A work carries the group of its newest grouped promise: the operator groups promises, never works.
     groups = work_groups.resolve(name, {"promise:" + pid: p for pid, p in promises.items()})
     for row, _, linked, _ in rows.values():
-        row["group"] = next((g for p in sorted(linked, key=lambda p: _at(p["made_at"]), reverse=True)
-                             if (g := groups["promise:" + p["id"]]["group"])), None)
+        linked[:] = [{**p, "group": groups["promise:" + p["id"]]["group"]} for p in linked]
+        row["group"] = next((p["group"] for p in sorted(linked, key=lambda p: _at(p["made_at"]), reverse=True)
+                             if p["group"]), None)
     return rows, live, pending
 
 
@@ -871,7 +896,7 @@ def detail(name, ident):
             chats.append({"cid": cid, "title": web_chat.title(chat)})
     return {**row, "events": [{"at": r["at"], "text": r["change"], "facts": r["facts"], "asked": bool(r["ask"])}
                               for _, r in records if r["change"]][:60], "results": facts,
-            "promises": [{k: p[k] for k in ("id", "promise", "due", "status", "criterion")} for p in promises],
+            "promises": [{k: p[k] for k in ("id", "promise", "due", "status", "criterion", "group")} for p in promises],
             "chats": chats, "stopped": stopped}
 
 

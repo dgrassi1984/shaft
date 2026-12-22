@@ -64,7 +64,8 @@
       "promise": "Check figures",
       "due": "2026-11-04T14:00:00+01:00",
       "status": "open",
-      "criterion": "Report checked"
+      "criterion": "Report checked",
+      "group": null
     }
   ],
   "chats": [

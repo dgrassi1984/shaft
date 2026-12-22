@@ -770,6 +770,38 @@ class WorkApiTest(AppTest):
         self.assertEqual(self.get("/app/v1/waiting")["items"][0]["work"], {"id": self.ID, "title": "Review figures"})
         self.assertEqual(self.get("/app/v1/instances")["waiting"]["count"], 1)
 
+    def test_work_reuses_one_store_and_waiting_lookup(self):
+        from supervisor import work
+        self.message(self.AT, "second.md", "Which format?", talk=None, kind="question", read=False)
+        with work.edit("wisp") as data:
+            data["records"]["cycle:" + self.AT]["facts"].append(
+                work._fact("message", self.AT, "second.md", "Which format?", "from"))
+        with mock.patch.object(work, "load", wraps=work.load) as load, \
+             mock.patch.object(work, "item_work_lookup", wraps=work.item_work_lookup) as lookup:
+            self.assertEqual(self.get(self.PATH)["works"][0]["state"], "waiting")
+            load.assert_called_once_with("wisp")
+            lookup.assert_called_once()
+        rows = self.get("/app/v1/waiting")["items"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({r["work"]["id"] for r in rows}, {self.ID})
+
+    def test_detail_resolves_each_linked_promise_group(self):
+        from supervisor import work, work_groups
+        promises = {f"c1103-1400-{i}": {"id": f"c1103-1400-{i}", "promise": "Review figures",
+                    "due": "2026-11-04", "status": "open", "criterion": "Report checked",
+                    "made_at": self.AT, "made_to": "operator"} for i in (1, 2)}
+        group = {"id": "grp-example", "name": "Example"}
+        with work.edit("wisp") as data:
+            for pid in promises:
+                data["records"]["promise:" + pid] = {"at": self.AT, "works": [self.ID], "internal": False,
+                    "change": "", "ask": None, "facts": [], "ended_badly": False}
+        with mock.patch.object(work, "_promises", return_value=promises), \
+             mock.patch.object(work_groups, "resolve", return_value={
+                 "promise:c1103-1400-1": {"group": group}, "promise:c1103-1400-2": {"group": None}}):
+            detail = self.get(self.PATH + "/" + self.ID)
+        self.assertEqual({p["id"]: p["group"] for p in detail["promises"]},
+                         {"c1103-1400-1": group, "c1103-1400-2": None})
+
     def test_unfiled_promise_can_be_opened_by_encoded_id(self):
         from supervisor import work
         p = {"id": "c1103-1400-1", "promise": "Review figures", "due": "2026-11-04", "status": "open",

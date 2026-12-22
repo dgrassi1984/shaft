@@ -475,7 +475,11 @@ private final class DemoState: @unchecked Sendable {
                      "facts": [], "asked": true],
                 ],
                 results: [cacheDraft],
-                promises: [],
+                promises: [
+                    ["id": "p-cache-1", "promise": "Send the rollout note",
+                     "due": DemoData.stamp(t.addingTimeInterval(3600)), "status": "open",
+                     "criterion": "Rollout note sent", "made_at": DemoData.stamp(t.addingTimeInterval(-1200))],
+                ],
                 chats: [["cid": "tundra-chat", "title": "Build speed"]]
             ),
             DemoWork(
@@ -495,7 +499,7 @@ private final class DemoState: @unchecked Sendable {
                 promises: [
                     ["id": "p-tundra-1", "promise": "Re-measure the cached build on a cold runner",
                      "due": DemoData.stamp(t.addingTimeInterval(6 * 3600)), "status": "open",
-                     "criterion": "Median build time posted in Build speed"],
+                     "criterion": "Median build time posted in Build speed", "made_at": DemoData.stamp(t.addingTimeInterval(-840))],
                 ],
                 chats: [["cid": "tundra-chat", "title": "Build speed"]]
             ),
@@ -546,7 +550,7 @@ private final class DemoState: @unchecked Sendable {
                 promises: [
                     ["id": "p-wisp-1", "promise": "Send Sunday reading digest with top essays",
                      "due": DemoData.stamp(t.addingTimeInterval(22 * 3600)), "status": "open",
-                     "criterion": "Digest delivered in Weekly digest"],
+                     "criterion": "Digest delivered in Weekly digest", "made_at": DemoData.stamp(t.addingTimeInterval(-43_200))],
                 ],
                 chats: [["cid": "wisp-chat", "title": "Weekly digest"]]
             ),
@@ -715,7 +719,23 @@ private final class DemoState: @unchecked Sendable {
             }
             list[found.index].mergedInto = target.work.id
             list[target.index].count += list[found.index].count
-            list[target.index].events = list[target.index].events + list[found.index].events
+            let source = list[found.index]
+            let destination = list[target.index]
+            func unique(_ rows: [[String: Any]], keys: [String], newestBy: String? = nil) -> [[String: Any]] {
+                let ordered = newestBy.map { key in
+                    rows.sorted {
+                        let left = ($0[key] as? String).flatMap(SHAFTJSON.parseStamp) ?? .distantPast
+                        let right = ($1[key] as? String).flatMap(SHAFTJSON.parseStamp) ?? .distantPast
+                        return left > right
+                    }
+                } ?? rows
+                var seen: Set<[String]> = []
+                return ordered.filter { row in seen.insert(keys.map { row[$0] as? String ?? "" }).inserted }
+            }
+            list[target.index].events = unique(destination.events + source.events, keys: ["at", "text"], newestBy: "at")
+            list[target.index].promises = unique(destination.promises + source.promises, keys: ["id"], newestBy: "made_at")
+            list[target.index].results = unique(destination.results + source.results, keys: ["kind", "ref"], newestBy: "at")
+            list[target.index].chats = unique(destination.chats + source.chats, keys: ["cid"])
             demoWorks[name] = list
             // Re-point any waiting items from the merged work to the target work.
             for idx in demoWaiting.indices where demoWaiting[idx].instance == name && demoWaiting[idx].workID == found.work.id {
@@ -2251,6 +2271,13 @@ private final class DemoState: @unchecked Sendable {
                 }
                 var detail = found.work.detailJSON
                 detail["group"] = demoWorkGroup(found.work)
+                detail["promises"] = found.work.promises.map { promise in
+                    var row = promise
+                    if let id = promise["id"] as? String {
+                        row["group"] = workGroupFields(name, work: "promise:\(id)")["group"]
+                    }
+                    return row
+                }
                 return etagged(detail, request: request)
             case ("POST", "work") where parts.count == 2:
                 guard json["action"] as? String == "seen_all" else {

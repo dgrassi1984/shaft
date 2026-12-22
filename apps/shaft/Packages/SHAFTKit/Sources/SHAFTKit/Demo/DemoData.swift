@@ -235,6 +235,12 @@ enum DemoData {
                 ["id": "p-tundra-1", "promise": "Re-measure the cached build on a cold runner",
                  "due": stamp(now.addingTimeInterval(6 * 3600)), "status": "open", "made_to": "operator",
                  "criterion": "Median build time posted in Build speed", "self": false],
+                ["id": "p-cache-1", "promise": "Send the rollout note",
+                 "due": stamp(now.addingTimeInterval(3600)), "status": "open", "made_to": "operator",
+                 "criterion": "Rollout note sent", "self": false],
+                ["id": "p-own-1", "promise": "Review the local index",
+                 "due": stamp(now.addingTimeInterval(24 * 3600)), "status": "open", "made_to": "self",
+                 "criterion": "Index checked", "self": true],
             ]
         case "wisp":
             jobs = [

@@ -31,6 +31,25 @@ struct WorkGroupMenu: View {
     }
 }
 
+struct WorkGroupErrorRow: View {
+    let error: APIError
+    let dismiss: @MainActor () -> Void
+
+    var body: some View {
+        HStack {
+            Label(error.message, systemImage: "exclamationmark.triangle")
+            Spacer()
+            Button { dismiss() } label: {
+                Image(systemName: "xmark.circle")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss error")
+        }
+        .font(.footnote)
+        .foregroundStyle(Color.warning)
+    }
+}
+
 extension View {
     /// Expanded rows also offer the group menu on touch screens, where a context menu is less discoverable.
     @MainActor

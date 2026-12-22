@@ -245,9 +245,10 @@ public final class CommitmentsStore {
         groups = availableGroups
         failures = messages
         notices = notes
-        groupChanges.clearError()
         loaded = true
     }
+
+    public func dismissGroupError() { groupChanges.clearError() }
 
     public func setGroup(_ item: CommitmentsItem, group: String?, instances: [String]) async {
         await groupChanges.setGroup(client: client, instance: item.instance, work: item.work, group: group) {
@@ -269,6 +270,7 @@ final class WorkGroupChanges {
                   refresh: @MainActor () async -> Void) async {
         let id = "\(instance)/\(work)"
         guard changingGroup.insert(id).inserted else { return }
+        clearError()
         defer { changingGroup.remove(id) }
         do {
             _ = try await client.setWorkGroup(instance, work: work, group: group)

@@ -342,8 +342,7 @@ struct WorkScreen: View {
         VStack(spacing: 0) {
             headerBar(sections)
             if let error = store.groupError {
-                Label(error.message, systemImage: "exclamationmark.triangle")
-                    .font(.footnote).foregroundStyle(Color.warning)
+                WorkGroupErrorRow(error: error, dismiss: store.dismissGroupError)
                     .padding(.horizontal, Design.Space.gutter)
             }
             #if os(iOS)
@@ -969,7 +968,7 @@ struct WorkScreen: View {
 
     @ViewBuilder
     private func quietFooterRows(_ sections: WorkSections) -> some View {
-        if !sections.routines.isEmpty || !filteredNotices.isEmpty {
+        if !sections.routines.isEmpty || !sections.ownPromises.isEmpty || !filteredNotices.isEmpty {
             let count = sections.routines.count
             let failing = sections.failingRoutines.count
             let summary: String = {
@@ -1060,7 +1059,7 @@ struct WorkScreen: View {
             )
             .id(key)
         case .routines:
-            WorkRoutinesView(store: store, routines: sections.routines, notices: filteredNotices, showInstance: showInstance)
+            WorkRoutinesView(store: store, routines: sections.routines, ownPromises: sections.ownPromises, notices: filteredNotices, showInstance: showInstance)
         case .upkeep:
             WorkUpkeepView(rows: sections.upkeep, totalCount: sections.upkeepCount, showInstance: showInstance)
         case .history:

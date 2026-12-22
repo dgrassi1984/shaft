@@ -265,11 +265,17 @@ def _started(item):
 
 def items(names: list[str], *, history: list[dict] | None = None) -> list[dict]:
     """List each kind in sidebar order. The instances route can reuse its message history."""
+    return _items(names, history=history)
+
+
+def _items(names, *, history=None, stores=None):
     from . import work
 
     included = set(names)
     history = messages.history() if history is None else history
-    stores = {name: work.load(name) for name in included}
+    if stores is None:
+        stores = {name: work.load(name) for name in included}
+    lookups = {name: work.item_work_lookup(data) for name, data in stores.items()}
     out = []
     for kind, source in (
         ("approval", _approvals(included)),
@@ -297,7 +303,7 @@ def items(names: list[str], *, history: list[dict] | None = None) -> list[dict]:
         core.log(f"waiting: work: {type(exc).__name__}: {exc}")
     for item in out:
         if item["instance"] in stores:
-            item["work"] = work.item_work(stores[item["instance"]], item)
+            item["work"] = work.linked_item_work(lookups[item["instance"]], item)
     return out
 
 

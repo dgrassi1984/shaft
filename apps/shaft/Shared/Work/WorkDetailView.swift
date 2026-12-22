@@ -85,8 +85,7 @@ struct WorkDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Design.Space.s20) {
                 if let error = store.groupError {
-                    Label(error.message, systemImage: "exclamationmark.triangle")
-                        .font(.footnote).foregroundStyle(Color.warning)
+                    WorkGroupErrorRow(error: error, dismiss: store.dismissGroupError)
                 }
                 if let row = displayRow {
                     header(row)
@@ -157,12 +156,12 @@ struct WorkDetailView: View {
                             VStack(spacing: 0) {
                                 ForEach(detail.promises) { promise in
                                     let expanded = expandedPromises.contains(promise.id)
-                                    let group = store.promiseGroup(instance: key.instance, id: promise.id)
+                                    let group = promise.group
                                     Button {
                                         if expanded { expandedPromises.remove(promise.id) }
                                         else { expandedPromises.insert(promise.id) }
                                     } label: {
-                                        PromiseRow(promise: groupedPromise(promise, group: group),
+                                        PromiseRow(promise: promise.asCommitmentPromise,
                                                    instance: nil,
                                                    expanded: expanded)
                                     }
@@ -222,12 +221,6 @@ struct WorkDetailView: View {
         } message: {
             Text("It leaves your Work list. This does not stop \(key.instance) from working on it.")
         }
-    }
-
-    private func groupedPromise(_ promise: WorkPromise, group: WorkGroupRef?) -> InstanceCommitments.Promise {
-        var result = promise.asCommitmentPromise
-        result.group = group
-        return result
     }
 
     private func header(_ row: WorkRow) -> some View {
@@ -545,6 +538,7 @@ struct WorkMergeSheet: View {
 struct WorkRoutinesView: View {
     let store: WorkStore
     let routines: [WorkJobItem]
+    let ownPromises: [WorkPromiseItem]
     let notices: [(instance: String, message: String)]
     let showInstance: Bool
     @State private var expanded: Set<String> = []
@@ -552,8 +546,7 @@ struct WorkRoutinesView: View {
     var body: some View {
         List {
             if let error = store.groupError {
-                Label(error.message, systemImage: "exclamationmark.triangle")
-                    .font(.footnote).foregroundStyle(Color.warning)
+                WorkGroupErrorRow(error: error, dismiss: store.dismissGroupError)
                     .listRowBackground(Color.clear).listRowSeparator(.hidden)
             }
             if !notices.isEmpty {
@@ -591,6 +584,28 @@ struct WorkRoutinesView: View {
                     }
                 } header: {
                     Text("Routines")
+                }
+            }
+            if !ownPromises.isEmpty {
+                Section {
+                    ForEach(ownPromises) { item in
+                        let isExpanded = expanded.contains(item.id)
+                        Button {
+                            if isExpanded { expanded.remove(item.id) } else { expanded.insert(item.id) }
+                        } label: {
+                            PromiseRow(promise: item.promise,
+                                       instance: showInstance ? item.instance : nil,
+                                       expanded: isExpanded)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint(isExpanded ? "Hides the details" : "Shows the details")
+                        .workGroupActions(store: store, instance: item.instance, work: "promise:\(item.promise.id)",
+                                          current: item.promise.group, expanded: isExpanded)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparatorTint(Color.hairline)
+                    }
+                } header: {
+                    Text("Its own promises")
                 }
             }
         }

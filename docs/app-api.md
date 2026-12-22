@@ -2301,7 +2301,7 @@ bad types return `400 bad_request`.
 `GET /app/v1/work/<n>?all=1` returns the instance's autonomous work with the same bearer and ETag as §16.1.
 Filing runs in the background. The first filing pass looks back three days, and the store remembers that boundary.
 Reads use the episode index and current cycle activity without calculating daily spend. Filing reads the full
-episodes it is about to classify. Malformed facts are skipped, and a cycle that cannot be read stays unfiled and shows in `error`. A provider failure stops the pass.
+episodes it is about to classify. Malformed facts are skipped, and a cycle that cannot be read stays unfiled and shows in `error`. An unreadable episode day in the filing window also shows in `error`. A provider failure stops the pass.
 An invalid classification leaves the record unfiled while the pass continues. After three passes with an invalid
 answer, the record gets its own work, titled with the first ten words of its goal. The store remembers the attempts.
 
@@ -2352,7 +2352,7 @@ A document alone is a result. Delivery requires a message or a verified reMarkab
 |---|---|---|
 | `events` | list | Up to 60 changes, newest first, `{at, text, facts: [Fact], asked: bool}`. |
 | `results` | list | Unique facts, newest first. |
-| `promises` | list | `{id, promise, due, status, criterion}` from the ledger. `due` can be a plain date. |
+| `promises` | list | `{id, promise, due, status, criterion, group}` from the ledger. `due` can be a plain date. `group` is the resolved `{id, name}` or null. |
 | `chats` | list | `{cid, title}` for linked conversations. |
 | `stopped` | bool | Whether the operator stopped following this work. |
 

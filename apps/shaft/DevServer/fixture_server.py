@@ -77,6 +77,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import hashlib
 import json
 import math
 import os
@@ -207,12 +208,17 @@ def pretend_gmail(base: Path):
     return urlopen
 
 
-def setup(base: Path, port: int):
-    """Import the supervisor over `base` and patch what lies outside the web service. Returns the modules."""
+def _fixture_base(base: Path) -> Path:
     base = base.resolve()
     real = (ROOT / ".supervisor").resolve()
     if base == ROOT or base in ROOT.parents or base == real or real in base.parents or base == (ROOT / "instances").resolve():
         raise SystemExit(f"refusing to use {base}: that is the real data")
+    return base
+
+
+def setup(base: Path, port: int):
+    """Import the supervisor over `base` and patch what lies outside the web service. Returns the modules."""
+    base = _fixture_base(base)
     (base / "sup").mkdir(parents=True, exist_ok=True)
     os.environ["SHAFT_SUPERVISOR_DIR"] = str(base / "sup")       # before the supervisor is imported: SUP_DIR follows it
     os.environ["SHAFT_WORK_MODEL"] = "none"  # The fixture has filed records and must never call a filing model.
@@ -2164,13 +2170,51 @@ def _act_map(base, web_chat, name, with_stops):
          "maps": [row["id"]]}]})
 
 
-def _act_work(base: Path, name: str) -> None:
+def _check_work_paths(base: Path, name: str, now: datetime, *, include_setup=False) -> None:
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", name):
+        raise SystemExit("work needs an existing fixture instance")
+    root = base / "instances" / name
+    sup = base / "sup"
+    index = sup / "episode-index" / name
+    paths = [root / "shaft", root / "notes/docs/example-work.md", root / "memory/commitments.jsonl",
+             sup / "messages.jsonl", sup / "supervisor.log", index]
+    for minutes in (5, 15):
+        at = now - timedelta(minutes=minutes)
+        paths.append(sup / "operator-inbox" / f"{at:%Y%m%d-%H%M%S}-000000-from-{name}.md")
+    for folder in ("work", "web/thread-groups", "web/work-groups"):
+        path = sup / folder / f"{name}.json"
+        paths += [path, path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}")]
+        if folder != "web/thread-groups":
+            paths.append(path.with_suffix(".lock"))
+    if include_setup:
+        voice_lock = hashlib.sha1(str(sup / "voices.json").encode()).hexdigest()[:16]
+        paths += [base / "template/drive.md", base / "zonos/gguf/steer.gguf", sup / "voices.json",
+                  sup / "locks" / f"config-{voice_lock}.lock"]
+        for instance in INSTANCES:
+            folder = base / "instances" / instance
+            paths += [folder / relative for relative in ("shaft/config.py", ".git", "notes/docs", "inbox", "config.env")]
+        for path in [sup / "speech.json", *(sup / "services" / f"{service}.json" for service in ("api", "scheduler", "web"))]:
+            paths += [path, path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")]
+    for path in paths:
+        part = base
+        for component in path.relative_to(base).parts:
+            part = part / component
+            if part.is_symlink():
+                raise SystemExit(f"refusing fixture symlink: {part}")
+    # Linking the promise can build episode indexes while checking its ledger.
+    for path in index.glob("*.json"):
+        if path.is_symlink():
+            raise SystemExit(f"refusing fixture symlink: {path}")
+
+
+def _act_work(base: Path, name: str, *, now=None) -> None:
     """File example outcomes against the same ledger and message history the API reads."""
     from supervisor import core, thread_groups, work, work_groups
 
+    now = now or datetime.now().replace(microsecond=0)
+    _check_work_paths(base, name, now)
     if not core.NAME_RE.fullmatch(name) or not (base / "instances" / name / "shaft").is_dir():
         raise SystemExit("work needs an existing fixture instance")
-    now = datetime.now().replace(microsecond=0)
     root = base / "instances" / name
     box = base / "sup" / "operator-inbox"
     box.mkdir(parents=True, exist_ok=True)
@@ -2663,6 +2707,14 @@ def main() -> int:
     a = p.parse_args()
     if a.port in (8444, 8785, 8781):
         raise SystemExit(f"port {a.port} belongs to a running SHAFT service: choose another")
+    if a.command == "act" and a.rest and a.rest[0] == "work":
+        now = datetime.now().replace(microsecond=0)
+        name = a.rest[1] if len(a.rest) > 1 else "tundra"
+        base = _fixture_base(a.dir)
+        _check_work_paths(base, name, now, include_setup=True)
+        setup(base, a.port)
+        _act_work(base, name, now=now)
+        return 0
     web, web_chat, messages, webpush = setup(a.dir, a.port)
     SIMCTL.extend(a.simctl)
     if a.command == "pair":

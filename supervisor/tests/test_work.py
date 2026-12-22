@@ -53,7 +53,7 @@ class WorkTest(unittest.TestCase):
                                     (work, "_now", lambda: NOW),
                                     (messages, "history", mock.Mock(return_value=[])),
                                     (dashboard, "live_activity", mock.Mock(return_value={"state": "idle"})),
-                                    (waiting, "items", mock.Mock(return_value=[]))):
+                                    (waiting, "_items", mock.Mock(return_value=[]))):
             self.enterContext(mock.patch.object(module, attr, value))
         self.enterContext(mock.patch.object(work, "MODEL", "claude-haiku-5-5"))
 
@@ -105,6 +105,63 @@ class WorkTest(unittest.TestCase):
         self.assertIsNone(second["ask"])
         self.assertFalse(work.listing(NAME)["works"][0]["changed"])
         self.assertEqual(len((self.sup / "work_usage.jsonl").read_text().splitlines()), 2)
+
+    def test_pending_cycle_is_listed_before_delivery_snapshots(self):
+        args = {"account": "example", "body": "Review", "subject": "Report"}
+        result = "Draft left in example, not sent.\nSubject: Report\nHandle: example/draft/r-1"
+        self.episodes(cycle(tools=[{"tool": "mail_draft", "args": args, "result": result}]))
+        pending = work._pending
+
+        def list_pending(*args_, **kwargs):
+            messages.history.return_value = [{"from": NAME, "to": "operator", "ts": AT, "file": "note.md",
+                                              "text": "Report ready", "talk": None}]
+            served.run_event(NAME, START, "live", "start", datetime.fromisoformat(START))
+            served.keep(NAME, "mail_draft", result, START, datetime.fromisoformat(AT), kind="live",
+                        args=served.args_digest("mail_draft", args))
+            served.run_event(NAME, START, "live", "end", datetime.fromisoformat(AT))
+            return pending(*args_, **kwargs)
+
+        with mock.patch.object(work, "_pending", side_effect=list_pending), \
+             mock.patch.object(work, "_ask", return_value=answer(new=new(), finished=True)), \
+             mock.patch.object(waiting, "_question_chat", return_value="from"):
+            work.file_pending(NAME)
+        facts = work.load(NAME)["records"]["cycle:" + AT]["facts"]
+        self.assertEqual({(f["kind"], f["ref"]) for f in facts}, {("message", "note.md"), ("draft", "r-1")})
+
+    def test_unreadable_episode_day_is_reported_until_recovered(self):
+        self.episodes(cycle())
+        day = "2026-11-03.jsonl"
+        read = metrics.safe_read
+
+        def unreadable(root, rel, *args, **kwargs):
+            if rel.endswith(day):
+                raise PermissionError("denied")
+            return read(root, rel, *args, **kwargs)
+
+        with mock.patch.object(work, "_ask", return_value=answer(new=new())), \
+             mock.patch.object(core, "FILE_READ_MAX_MB", 0):
+            work.file_pending(NAME)
+            self.assertIn(day, work.listing(NAME)["error"])
+            self.assertEqual(metrics.indexed_live_episodes(NAME), [])
+        with mock.patch.object(metrics, "safe_read", side_effect=unreadable), \
+             mock.patch.object(work, "_ask", return_value=answer(new=new())):
+            work.file_pending(NAME)
+            self.assertIn(day, work.listing(NAME)["error"])
+            self.assertEqual(metrics.indexed_live_episodes(NAME), [])
+        path = self.root / "memory/episodes" / day
+        outside = self.sup / "outside.jsonl"
+        path.rename(outside)
+        path.symlink_to(outside)
+        with mock.patch.object(work, "_ask", return_value=answer(new=new())) as ask:
+            work.file_pending(NAME)
+            ask.assert_not_called()
+            self.assertIn(day, work.listing(NAME)["error"])
+        path.unlink()
+        outside.rename(path)
+        with mock.patch.object(work, "_ask", return_value=answer(new=new())):
+            work.file_pending(NAME)
+        self.assertEqual(work.listing(NAME)["error"], "")
+        self.assertIn("cycle:" + AT, work.load(NAME)["records"])
 
     def test_first_filing_uses_three_days_even_if_waiting_created_store_earlier(self):
         with mock.patch.object(work, "_now", return_value=NOW - timedelta(days=7)), work.edit(NAME):

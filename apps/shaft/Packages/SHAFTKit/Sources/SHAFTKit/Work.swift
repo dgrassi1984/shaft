@@ -357,6 +357,7 @@ public struct WorkPromise: Codable, Sendable, Equatable, Identifiable {
     public var criterion: String
     public var madeTo: String
     public var isSelf: Bool
+    public var group: WorkGroupRef? = nil
 
     public init(id: String, promise: String, due: String? = nil, status: String = "open",
                 criterion: String = "", madeTo: String = "operator", isSelf: Bool = false) {
@@ -372,11 +373,11 @@ public struct WorkPromise: Codable, Sendable, Equatable, Identifiable {
     /// Converts to `InstanceCommitments.Promise` so detail and fallback views share the same `PromiseRow`.
     public var asCommitmentPromise: InstanceCommitments.Promise {
         InstanceCommitments.Promise(id: id, promise: promise, due: due, status: status,
-                                    madeTo: madeTo, criterion: criterion, isSelf: isSelf)
+                                    madeTo: madeTo, criterion: criterion, isSelf: isSelf, group: group)
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, promise, due, status, criterion, madeTo
+        case id, promise, due, status, criterion, madeTo, group
         case isSelf = "self"
     }
 
@@ -390,6 +391,7 @@ public struct WorkPromise: Codable, Sendable, Equatable, Identifiable {
         let to = WorkDecoding.string(in: container, forKey: .madeTo)
         madeTo = to.isEmpty ? "operator" : to
         isSelf = (try? container.decodeIfPresent(Bool.self, forKey: .isSelf)) ?? false
+        group = try? container.decodeIfPresent(WorkGroupRef.self, forKey: .group)
     }
 }
 
@@ -684,6 +686,7 @@ public struct WorkSections: Equatable, Sendable {
     public var delivered: [WorkEntry]
     /// Promises shown only for instances whose server returned 404 for `/work`.
     public var fallbackPromises: [WorkPromiseItem]
+    public var ownPromises: [WorkPromiseItem]
     public var routines: [WorkJobItem]
     public var upkeep: [WorkUpkeepItem]
     public var upkeepCount: Int
@@ -701,7 +704,7 @@ public struct WorkSections: Equatable, Sendable {
     public var isEmpty: Bool {
         waiting.isEmpty && liveUnfiled.isEmpty && inProgress.isEmpty && stuckWorks.isEmpty
             && failingRoutines.isEmpty && scheduled.isEmpty && delivered.isEmpty
-            && fallbackPromises.isEmpty && routines.isEmpty && upkeepCount == 0
+            && fallbackPromises.isEmpty && ownPromises.isEmpty && routines.isEmpty && upkeepCount == 0
     }
 }
 
@@ -716,6 +719,23 @@ public enum WorkPage {
         live: [WorkLiveItem],
         routines: [WorkJobItem],
         fallbackPromises: [WorkPromiseItem],
+        upkeep: [WorkUpkeepItem],
+        upkeepCount: Int,
+        instance: String?,
+        query: String,
+        now: Date = Date()
+    ) -> WorkSections {
+        sections(works: works, waiting: waiting, live: live, routines: routines, fallbackPromises: fallbackPromises,
+                 ownPromises: [], upkeep: upkeep, upkeepCount: upkeepCount, instance: instance, query: query, now: now)
+    }
+
+    public static func sections(
+        works: [WorkEntry],
+        waiting: [WaitingItem],
+        live: [WorkLiveItem],
+        routines: [WorkJobItem],
+        fallbackPromises: [WorkPromiseItem],
+        ownPromises: [WorkPromiseItem],
         upkeep: [WorkUpkeepItem],
         upkeepCount: Int,
         instance: String?,
@@ -824,7 +844,7 @@ public enum WorkPage {
         }
         let failingRoutines = filteredRoutines.filter { $0.job.state == "failing" }
 
-        let filteredPromises = fallbackPromises.filter { item in
+        func matchesPromise(_ item: WorkPromiseItem) -> Bool {
             keepsInstance(item.instance)
                 && matches([item.instance, item.promise.promise, item.promise.criterion, item.promise.madeTo, item.promise.group?.name ?? ""])
         }
@@ -842,7 +862,8 @@ public enum WorkPage {
             failingRoutines: failingRoutines,
             scheduled: scheduled,
             delivered: delivered,
-            fallbackPromises: filteredPromises,
+            fallbackPromises: fallbackPromises.filter(matchesPromise),
+            ownPromises: ownPromises.filter(matchesPromise),
             routines: filteredRoutines,
             upkeep: filteredUpkeep,
             upkeepCount: shownUpkeepCount,
@@ -876,6 +897,7 @@ public final class WorkStore {
     public private(set) var waiting: [WaitingItem] = []
     public private(set) var routines: [WorkJobItem] = []
     public private(set) var fallbackPromises: [WorkPromiseItem] = []
+    public private(set) var ownPromises: [WorkPromiseItem] = []
     public private(set) var upkeep: [WorkUpkeepItem] = []
     public private(set) var upkeepCount = 0
     public private(set) var unfiledCount = 0
@@ -897,23 +919,20 @@ public final class WorkStore {
     public var changingGroup: Set<String> { groupChanges.changingGroup }
     public var groupError: APIError? { groupChanges.groupError }
 
+    public func dismissGroupError() { groupChanges.clearError() }
+
     public func groups(for instance: String) -> [WorkGroupRef] {
         lastCommitmentsByInstance[instance]?.groups ?? []
     }
 
     public func promiseGroup(instance: String, id: String) -> WorkGroupRef? {
-        if let promise = lastCommitmentsByInstance[instance]?.commitments.first(where: { $0.id == id }) {
+        if detailKey?.instance == instance, let promise = detail?.promises.first(where: { $0.id == id }) {
             return promise.group
         }
-        // The detail's group identifies a specific promise only when there is exactly one.
-        if detailKey?.instance == instance, let detail, detail.promises.count == 1, detail.promises.first?.id == id {
-            return detail.row.group
-        }
-        return nil
+        return lastCommitmentsByInstance[instance]?.commitments.first(where: { $0.id == id })?.group
     }
 
     public func setGroup(instance: String, work: String, group: String?) async {
-        groupChanges.clearError()
         await groupChanges.setGroup(client: client, instance: instance, work: work, group: group) {
             await self.refresh(instances: self.lastInstances, manual: true)
         }
@@ -946,6 +965,7 @@ public final class WorkStore {
             live: live,
             routines: routines,
             fallbackPromises: fallbackPromises,
+            ownPromises: ownPromises,
             upkeep: upkeep,
             upkeepCount: upkeepCount,
             instance: instance,
@@ -1078,7 +1098,6 @@ public final class WorkStore {
             return
         }
         await detailRefresh
-        groupChanges.clearError()
     }
 
     private func refreshOpenDetail(_ key: WorkKey?) async {
@@ -1130,6 +1149,7 @@ public final class WorkStore {
         var allLive: [WorkLiveItem] = []
         var allRoutines: [WorkJobItem] = []
         var allPromises: [WorkPromiseItem] = []
+        var allOwnPromises: [WorkPromiseItem] = []
         var allUpkeep: [WorkUpkeepItem] = []
         var totalUpkeep = 0
         var totalUnfiled = 0
@@ -1174,9 +1194,14 @@ public final class WorkStore {
                 allRoutines += items.compactMap { item in
                     item.job.map { WorkJobItem(instance: name, job: $0) }
                 }
+                let promises = items.compactMap { item in
+                    item.promise.map { WorkPromiseItem(instance: name, promise: $0) }
+                }
                 if fallbackInstances.contains(name) {
-                    allPromises += items.compactMap { item in
-                        item.promise.map { WorkPromiseItem(instance: name, promise: $0) }
+                    allPromises += promises
+                } else {
+                    allOwnPromises += promises.filter {
+                        $0.promise.madeTo != "operator" && ["open", "overdue"].contains($0.promise.status)
                     }
                 }
             }
@@ -1197,6 +1222,7 @@ public final class WorkStore {
         live = allLive
         routines = allRoutines
         fallbackPromises = allPromises
+        ownPromises = allOwnPromises
         upkeep = allUpkeep
         upkeepCount = totalUpkeep
         unfiledCount = totalUnfiled
