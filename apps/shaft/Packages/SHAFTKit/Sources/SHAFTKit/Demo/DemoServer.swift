@@ -209,6 +209,79 @@ private final class DemoState: @unchecked Sendable {
         }
     }
 
+    private struct DemoWork {
+        var id: String
+        var instance: String
+        var title: String
+        var why: String
+        var state: String
+        var change: String
+        var at: Date
+        var nextAt: Date?
+        var nextText: String?
+        var changed: Bool
+        var deliveredAt: Date?
+        var count: Int
+        var stopped: Bool = false
+        var mergedInto: String? = nil
+        var events: [[String: Any]]
+        var results: [[String: Any]]
+        var promises: [[String: Any]]
+        var chats: [[String: Any]]
+
+        var rowJSON: [String: Any] {
+            let next: Any = if let nextText {
+                ["at": nextAt.map(DemoData.stamp) as Any? ?? NSNull(), "text": nextText] as [String: Any]
+            } else {
+                NSNull()
+            }
+            return [
+                "id": id, "title": title, "why": why, "state": state, "change": change,
+                "at": DemoData.stamp(at), "next": next, "changed": changed,
+                "delivered_at": deliveredAt.map(DemoData.stamp) as Any? ?? NSNull(),
+                "group": NSNull(), "count": count, "stopped": stopped,
+            ]
+        }
+
+        var detailJSON: [String: Any] {
+            var body = rowJSON
+            body["events"] = events
+            body["results"] = results
+            body["promises"] = promises
+            body["chats"] = chats
+            body["stopped"] = stopped
+            return body
+        }
+    }
+
+    private struct DemoWaiting {
+        var kind: String
+        var itemID: String
+        var instance: String
+        var title: String
+        var detail: String?
+        var at: Date
+        var cid: String?
+        var key: String?
+        var workID: String?
+        var workTitle: String?
+
+        var id: String { "\(kind):\(itemID)" }
+
+        var json: [String: Any] {
+            let work: Any = if let workID, let workTitle {
+                ["id": workID, "title": workTitle] as [String: Any]
+            } else {
+                NSNull()
+            }
+            return [
+                "kind": kind, "id": itemID, "instance": instance, "title": title,
+                "detail": detail as Any? ?? NSNull(), "at": DemoData.stamp(at), "until": NSNull(),
+                "cid": cid as Any? ?? NSNull(), "key": key as Any? ?? NSNull(), "rev": NSNull(), "work": work,
+            ]
+        }
+    }
+
     private static let orderMaxText = 1000
     private static let orderMaxOrders = 40
 
@@ -231,6 +304,8 @@ private final class DemoState: @unchecked Sendable {
     private var activeOrders: [String: [DemoOrder]] = [:]
     private var droppedOrders: [String: [DemoOrder]] = [:]
     private var nextOrderNumber: [String: Int] = [:]
+    private var demoWorks: [String: [DemoWork]] = [:]
+    private var demoWaiting: [DemoWaiting] = []
     private var feeds: [String: [String: Any]] = [:]
     private var order: [String: [String]] = [:]
     private var unread: Set<String> = ["wisp", "ada"]
@@ -341,6 +416,298 @@ private final class DemoState: @unchecked Sendable {
                       droppedBy: "operator", asked: "", replacedBy: "o31"),
         ]
         nextOrderNumber["tundra"] = 32
+        seedWork()
+    }
+
+    private func seedWork() {
+        let t = now
+        demoWaiting = [
+            DemoWaiting(kind: "draft", itemID: "draft-cache-1", instance: "tundra",
+                        title: "CI cache rollout note", detail: "Draft ready in Gmail, ready to send",
+                        at: t.addingTimeInterval(-900), cid: nil, key: nil,
+                        workID: "w-cache02", workTitle: "Cache rollout email"),
+            DemoWaiting(kind: "question", itemID: "sdemo-question.md", instance: "wisp",
+                        title: "How should I send the digest?", detail: "Asks which format you prefer for 14 articles",
+                        at: t.addingTimeInterval(-1800), cid: "wisp-chat", key: "sdemo-question.md",
+                        workID: "w-digest01", workTitle: "Weekly reading digest"),
+            DemoWaiting(kind: "ask", itemID: "ask-ada-1", instance: "ada",
+                        title: "Include last quarter's numbers?",
+                        detail: "Asks whether to add last quarter's summary to the brief",
+                        at: t.addingTimeInterval(-42_000), cid: eventID, key: nil,
+                        workID: "w-review01", workTitle: "Quarterly review prep"),
+        ]
+
+        let buildArtifact: [String: Any] = [
+            "kind": "artifact", "at": DemoData.stamp(t.addingTimeInterval(-840)),
+            "ref": "build-times", "title": "Build times", "cid": NSNull(),
+        ]
+        let planDoc: [String: Any] = [
+            "kind": "document", "at": DemoData.stamp(t.addingTimeInterval(-540)),
+            "ref": "notes/docs/\(DemoData.businessPlanPath)", "title": "Business Plan", "cid": NSNull(),
+        ]
+        let cacheDraft: [String: Any] = [
+            "kind": "draft", "at": DemoData.stamp(t.addingTimeInterval(-900)),
+            "ref": "draft-cache-1", "title": "CI cache rollout note", "cid": NSNull(),
+        ]
+        let fieldDoc: [String: Any] = [
+            "kind": "document", "at": DemoData.stamp(t.addingTimeInterval(-2400)),
+            "ref": "notes/docs/field-notes.md", "title": "Field notes", "cid": NSNull(),
+        ]
+        let digestMsg: [String: Any] = [
+            "kind": "message", "at": DemoData.stamp(t.addingTimeInterval(-1800)),
+            "ref": "sdemo-question.md", "title": "Weekly digest format question", "cid": "wisp-chat",
+        ]
+
+        demoWorks["tundra"] = [
+            DemoWork(
+                id: "w-cache02", instance: "tundra", title: "Cache rollout email",
+                why: "You asked for a short rollout note before changing the CI cache key.",
+                state: "waiting", change: "Draft ready in Gmail, ready to send",
+                at: t.addingTimeInterval(-900), nextAt: nil, nextText: nil, changed: true, deliveredAt: nil, count: 2,
+                events: [
+                    ["at": DemoData.stamp(t.addingTimeInterval(-900)), "text": "Prepared the rollout email draft in Gmail",
+                     "facts": [cacheDraft], "asked": false],
+                    ["at": DemoData.stamp(t.addingTimeInterval(-5400)), "text": "Collected median build numbers for the note",
+                     "facts": [], "asked": true],
+                ],
+                results: [cacheDraft],
+                promises: [],
+                chats: [["cid": "tundra-chat", "title": "Build speed"]]
+            ),
+            DemoWork(
+                id: "w-build01", instance: "tundra", title: "Faster CI builds",
+                why: "Bring the median build time under three minutes without larger runners.",
+                state: "working", change: "Testing the cache key on a cold runner",
+                at: t.addingTimeInterval(-300), nextAt: nil, nextText: nil, changed: true, deliveredAt: nil, count: 4,
+                events: [
+                    ["at": DemoData.stamp(t.addingTimeInterval(-300)), "text": "Started cold-runner verification of the cache key",
+                     "facts": [], "asked": false],
+                    ["at": DemoData.stamp(t.addingTimeInterval(-540)), "text": "Updated rollout notes in Business Plan",
+                     "facts": [planDoc], "asked": true],
+                    ["at": DemoData.stamp(t.addingTimeInterval(-840)), "text": "Published build-time benchmark comparison",
+                     "facts": [buildArtifact], "asked": false],
+                ],
+                results: [planDoc, buildArtifact],
+                promises: [
+                    ["id": "p-tundra-1", "promise": "Re-measure the cached build on a cold runner",
+                     "due": DemoData.stamp(t.addingTimeInterval(6 * 3600)), "status": "open",
+                     "criterion": "Median build time posted in Build speed"],
+                ],
+                chats: [["cid": "tundra-chat", "title": "Build speed"]]
+            ),
+            DemoWork(
+                id: "w-bench03", instance: "tundra", title: "Nightly benchmark chart",
+                why: "Keep a rolling 14-day view of median build times.",
+                state: "stuck", change: "Last run failed because the baseline file was missing",
+                at: t.addingTimeInterval(-5400), nextAt: nil, nextText: nil, changed: false, deliveredAt: nil, count: 2,
+                events: [
+                    ["at": DemoData.stamp(t.addingTimeInterval(-5400)), "text": "Nightly update failed on missing baseline",
+                     "facts": [], "asked": false],
+                ],
+                results: [],
+                promises: [],
+                chats: [["cid": "tundra-chat", "title": "Build speed"]]
+            ),
+        ]
+
+        demoWorks["wisp"] = [
+            DemoWork(
+                id: "w-digest01", instance: "wisp", title: "Weekly reading digest",
+                why: "Filter your saved reading list each week and highlight the strongest essays.",
+                state: "waiting", change: "Asks which format you prefer for 14 new articles",
+                at: t.addingTimeInterval(-1800), nextAt: nil, nextText: nil, changed: true, deliveredAt: nil, count: 3,
+                events: [
+                    ["at": DemoData.stamp(t.addingTimeInterval(-1800)), "text": "Asked how long this week's digest should be",
+                     "facts": [digestMsg], "asked": false],
+                    ["at": DemoData.stamp(t.addingTimeInterval(-7200)), "text": "Grouped 14 saved articles and dropped duplicates",
+                     "facts": [], "asked": false],
+                ],
+                results: [digestMsg],
+                promises: [],
+                chats: [["cid": "wisp-chat", "title": "Weekly digest"], ["cid": "from", "title": "From wisp"]]
+            ),
+            DemoWork(
+                id: "w-books02", instance: "wisp", title: "Weekend reading list",
+                why: "You asked for a weekly pass over newly saved long-form articles.",
+                state: "scheduled", change: "Added three essays for Saturday's check",
+                at: t.addingTimeInterval(-10_800), nextAt: t.addingTimeInterval(22 * 3600),
+                nextText: "Next check tomorrow", changed: true, deliveredAt: nil, count: 5,
+                events: [
+                    ["at": DemoData.stamp(t.addingTimeInterval(-10_800)), "text": "Added three new essays to the shortlist",
+                     "facts": [], "asked": true],
+                    ["at": DemoData.stamp(t.addingTimeInterval(-43_200)), "text": "Removed two duplicate newsletter links",
+                     "facts": [], "asked": false],
+                ],
+                results: [],
+                promises: [
+                    ["id": "p-wisp-1", "promise": "Send Sunday reading digest with top essays",
+                     "due": DemoData.stamp(t.addingTimeInterval(22 * 3600)), "status": "open",
+                     "criterion": "Digest delivered in Weekly digest"],
+                ],
+                chats: [["cid": "wisp-chat", "title": "Weekly digest"]]
+            ),
+            DemoWork(
+                id: "w-links03", instance: "wisp", title: "Archive old bookmarks",
+                why: "Clear articles older than two months that were already summarised.",
+                state: "delivered", change: "Sent summary of archived bookmarks",
+                at: t.addingTimeInterval(-7200), nextAt: nil, nextText: nil, changed: false,
+                deliveredAt: t.addingTimeInterval(-7200), count: 2,
+                events: [
+                    ["at": DemoData.stamp(t.addingTimeInterval(-7200)), "text": "Delivered archive summary in Main",
+                     "facts": [["kind": "message", "at": DemoData.stamp(t.addingTimeInterval(-7200)),
+                                "ref": "sdemo-digest.md", "title": "Archive summary", "cid": "from"]],
+                     "asked": false],
+                ],
+                results: [["kind": "message", "at": DemoData.stamp(t.addingTimeInterval(-7200)),
+                           "ref": "sdemo-digest.md", "title": "Archive summary", "cid": "from"]],
+                promises: [],
+                chats: [["cid": "from", "title": "From wisp"]]
+            ),
+        ]
+
+        demoWorks["ada"] = [
+            DemoWork(
+                id: "w-review01", instance: "ada", title: "Quarterly review prep",
+                why: "Pull together open questions and highlights ahead of the quarterly review.",
+                state: "waiting", change: "Asks whether to include last quarter's numbers",
+                at: t.addingTimeInterval(-42_000), nextAt: nil, nextText: nil, changed: false, deliveredAt: nil, count: 2,
+                events: [
+                    ["at": DemoData.stamp(t.addingTimeInterval(-42_000)),
+                     "text": "Asked whether to add last quarter's summary to the brief",
+                     "facts": [["kind": "message", "at": DemoData.stamp(t.addingTimeInterval(-42_000)),
+                                "ref": "ask-ada-1", "title": "Quarterly review question", "cid": eventID]],
+                     "asked": false],
+                ],
+                results: [["kind": "message", "at": DemoData.stamp(t.addingTimeInterval(-42_000)),
+                           "ref": "ask-ada-1", "title": "Quarterly review question", "cid": eventID]],
+                promises: [],
+                chats: [["cid": eventID, "title": "Quarterly review with Ann"]]
+            ),
+            DemoWork(
+                id: "w-field02", instance: "ada", title: "Weekly field notes",
+                why: "Write up what worked this week and two experiments to try next.",
+                state: "delivered", change: "Updated Field notes with three takeaways",
+                at: t.addingTimeInterval(-2400), nextAt: nil, nextText: nil, changed: true,
+                deliveredAt: t.addingTimeInterval(-2400), count: 3,
+                events: [
+                    ["at": DemoData.stamp(t.addingTimeInterval(-2400)), "text": "Published this week's Field notes",
+                     "facts": [fieldDoc], "asked": false],
+                    ["at": DemoData.stamp(t.addingTimeInterval(-14_400)), "text": "Reviewed cycle records from the past seven days",
+                     "facts": [], "asked": true],
+                ],
+                results: [fieldDoc],
+                promises: [],
+                chats: [["cid": "ada-notes", "title": "Field notes"]]
+            ),
+        ]
+    }
+
+    private func waitingCountsJSON() -> [String: Any] {
+        var byInstance: [String: Int] = [:]
+        for item in demoWaiting {
+            byInstance[item.instance, default: 0] += 1
+        }
+        return ["count": demoWaiting.count, "by_instance": byInstance]
+    }
+
+    private func waitingResponse(request: URLRequest) -> DemoResponse {
+        var byInstance: [String: Int] = [:]
+        for item in demoWaiting {
+            byInstance[item.instance, default: 0] += 1
+        }
+        return etagged(["items": demoWaiting.map(\.json), "count": demoWaiting.count, "by_instance": byInstance],
+                       request: request)
+    }
+
+    private func etagged(_ payload: Any, request: URLRequest) -> DemoResponse {
+        var response = DemoResponse.json(payload)
+        let digest = SHA256.hash(data: response.body).prefix(8).map { String(format: "%02x", $0) }.joined()
+        let tag = "\"\(digest)\""
+        response.headers = ["ETag": tag, "Cache-Control": "no-store"]
+        if request.value(forHTTPHeaderField: "If-None-Match") == tag {
+            response.status = 304
+            response.body = Data()
+        }
+        return response
+    }
+
+    private func resolveDemoWork(_ name: String, id: String) -> (index: Int, work: DemoWork)? {
+        guard let list = demoWorks[name] else { return nil }
+        var current = id
+        var visited: Set<String> = []
+        while visited.insert(current).inserted {
+            guard let index = list.firstIndex(where: { $0.id == current }) else { return nil }
+            let item = list[index]
+            if let next = item.mergedInto {
+                current = next
+            } else {
+                return (index, item)
+            }
+        }
+        return nil
+    }
+
+    private func workListResponse(_ name: String, includeAll: Bool, request: URLRequest) -> DemoResponse {
+        let rows = (demoWorks[name] ?? []).filter { item in
+            guard item.mergedInto == nil else { return false }
+            if includeAll { return true }
+            return !item.stopped && item.state != "quiet"
+        }.map(\.rowJSON)
+        let liveNow: Any = if name == "tundra",
+                              let liveWork = demoWorks[name]?.first(where: { $0.id == "w-build01" && !$0.stopped && $0.mergedInto == nil }) {
+            ["goal": "Verify build cache on a cold runner", "since": DemoData.stamp(now.addingTimeInterval(-300)),
+             "work": liveWork.id] as [String: Any]
+        } else {
+            NSNull()
+        }
+        return etagged(["now": liveNow, "works": rows, "upkeep": DemoData.upkeep(name, now: now),
+                        "unfiled": 0, "error": ""], request: request)
+    }
+
+    private func workActionResponse(_ name: String, id: String, json: [String: Any]) -> DemoResponse {
+        guard let action = json["action"] as? String else {
+            return .error(400, code: "bad_request", message: "Missing action.")
+        }
+        guard let found = resolveDemoWork(name, id: id) else {
+            return .error(404, code: "not_found", message: "Work not found.")
+        }
+        var list = demoWorks[name] ?? []
+        switch action {
+        case "seen":
+            if let stamp = (json["at"] as? String).flatMap(SHAFTJSON.parseStamp),
+               stamp >= (SHAFTJSON.parseStamp(DemoData.stamp(found.work.at)) ?? found.work.at) {
+                list[found.index].changed = false
+            }
+            demoWorks[name] = list
+            return .json(["ok": true, "id": list[found.index].id])
+        case "stop":
+            list[found.index].stopped = true
+            demoWorks[name] = list
+            return .json(["ok": true, "id": list[found.index].id])
+        case "follow":
+            list[found.index].stopped = false
+            demoWorks[name] = list
+            return .json(["ok": true, "id": list[found.index].id])
+        case "merge":
+            guard let into = json["into"] as? String, !into.isEmpty else {
+                return .error(400, code: "bad_request", message: "Missing merge target.")
+            }
+            guard let target = resolveDemoWork(name, id: into), target.work.id != found.work.id else {
+                return .error(409, code: "refused", message: "Cannot merge a work into itself or a missing work.")
+            }
+            list[found.index].mergedInto = target.work.id
+            list[target.index].count += list[found.index].count
+            list[target.index].events = list[target.index].events + list[found.index].events
+            demoWorks[name] = list
+            // Re-point any waiting items from the merged work to the target work.
+            for idx in demoWaiting.indices where demoWaiting[idx].instance == name && demoWaiting[idx].workID == found.work.id {
+                demoWaiting[idx].workID = target.work.id
+                demoWaiting[idx].workTitle = target.work.title
+            }
+            return .json(["ok": true, "id": found.work.id, "merged_into": target.work.id])
+        default:
+            return .error(400, code: "bad_request", message: "Unknown action.")
+        }
     }
 
     private func calendarAgenda(_ name: String, from: String?, to: String?) -> DemoResponse {
@@ -1081,7 +1448,43 @@ private final class DemoState: @unchecked Sendable {
                      "unread_threads": unread.contains(name) ? 1 : 0, "threads": order[name]!.count,
                      "threads_rev": String(revision), "next_cycle": "for \(name)'s next cycle", "voice_mode": "on"]
                 }, "paused": [], "badge": unread.count, "instances_rev": revision, "pins": pinsJSON(),
-                   "sidebar_pins": sidebarPinsJSON()])
+                   "sidebar_pins": sidebarPinsJSON(), "waiting": waitingCountsJSON()])
+            }
+            if parts == ["waiting"], method == "GET" {
+                return waitingResponse(request: request)
+            }
+            if parts == ["waiting", "ignore"], method == "POST" {
+                let previousWaiting = demoWaiting
+                var ignored = 0
+                if let keys = json["questions"] as? [String] {
+                    let drop = Set(keys)
+                    let before = demoWaiting.count
+                    demoWaiting.removeAll { $0.kind == "question" && drop.contains($0.itemID) }
+                    ignored += before - demoWaiting.count
+                }
+                if let ids = json["items"] as? [String] {
+                    let drop = Set(ids)
+                    let before = demoWaiting.count
+                    demoWaiting.removeAll { drop.contains($0.id) }
+                    ignored += before - demoWaiting.count
+                }
+                if let days = json["older_than_days"] as? Int {
+                    let cutoff = Date().addingTimeInterval(-Double(days) * 86_400)
+                    let before = demoWaiting.count
+                    demoWaiting.removeAll { $0.kind == "question" && (days == 0 || $0.at <= cutoff) }
+                    ignored += before - demoWaiting.count
+                }
+                for name in Array(demoWorks.keys) {
+                    guard var works = demoWorks[name] else { continue }
+                    for index in works.indices {
+                        let linked = previousWaiting.filter { $0.instance == name && $0.workID == works[index].id }
+                        guard linked.contains(where: { old in !demoWaiting.contains { $0.id == old.id } }) else { continue }
+                        let stillWaiting = demoWaiting.contains { $0.instance == name && $0.workID == works[index].id }
+                        works[index].state = stillWaiting ? "waiting" : "open"
+                    }
+                    demoWorks[name] = works
+                }
+                return .json(["ignored": ignored, "skipped": []])
             }
             if parts == ["unread"], method == "GET" {
                 return .json(unreadJSON())
@@ -1708,6 +2111,31 @@ private final class DemoState: @unchecked Sendable {
                                         "created": DemoData.stamp(Date()), "anchor": NSNull(), "doc_changed": false,
                                         "unsectioned": [], "posts": [post]])
                 return .json(["said": "kept on this device: the demo sends nothing", "thread": id])
+            case ("GET", "commitments") where parts.count == 2:
+                return .json(DemoData.commitments(name, now: now))
+            case ("GET", "work") where parts.count == 2:
+                return workListResponse(name, includeAll: value("all") == "1", request: request)
+            case ("GET", "work") where parts.count == 3:
+                guard let found = resolveDemoWork(name, id: action) else {
+                    return .error(404, code: "not_found", message: "Work not found.")
+                }
+                return etagged(found.work.detailJSON, request: request)
+            case ("POST", "work") where parts.count == 2:
+                guard json["action"] as? String == "seen_all" else {
+                    return .error(400, code: "bad_request", message: "Unknown action.")
+                }
+                if var list = demoWorks[name] {
+                    for index in list.indices {
+                        if let stamp = (json["at"] as? String).flatMap(SHAFTJSON.parseStamp),
+                           stamp >= (SHAFTJSON.parseStamp(DemoData.stamp(list[index].at)) ?? list[index].at) {
+                            list[index].changed = false
+                        }
+                    }
+                    demoWorks[name] = list
+                }
+                return .json(["ok": true])
+            case ("POST", "work") where parts.count == 3:
+                return workActionResponse(name, id: action, json: json)
             case ("GET", "plan") where parts.count == 2: return .json(DemoData.plan())
             case ("GET", "cycles"):
                 let goals = ["Benchmark three build changes", "Draft the cache change", "Write this week's field notes"]

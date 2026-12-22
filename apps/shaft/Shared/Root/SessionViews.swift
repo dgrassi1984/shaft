@@ -451,14 +451,13 @@ struct InstancesList: View {
     var settings: () -> Void
     var meetings: (() -> Void)? = nil
     var approvals: (() -> Void)? = nil
-    /// Open Waiting for you; the row shows when the server lists what the instances wait on the operator for.
-    var waiting: (() -> Void)? = nil
+    /// Open Work: what every instance is working on or waiting on the operator for.
+    var work: (() -> Void)? = nil
     /// Open Unread: every reply not read yet, across instances and threads.
     var unread: (() -> Void)? = nil
     var contacts: (() -> Void)? = nil
     var calendar: (() -> Void)? = nil
     var artifacts: (() -> Void)? = nil
-    var commitments: (() -> Void)? = nil
     /// Open Reminders; the row shows only when an instance may set reminders or one is active.
     var reminders: (() -> Void)? = nil
     /// What the detail pane shows: a chat, Meetings or Reminders. Meetings and Reminders are destinations as a chat
@@ -655,13 +654,13 @@ struct InstancesList: View {
                     .accessibilityAddTraits(place == .unread ? .isSelected : [])
                     .modifier(PlaceRowMenu(place: .unread, openInTab: openPlaceInTab))
             }
-            if let waiting, store.waiting != nil {
-                WaitingRow(counts: store.waiting, open: waiting)
+            if let work {
+                WorkSidebarRow(counts: store.waiting, open: work)
                     .listRowInsets(SidebarMetrics.rowInsets)
                     .listRowSeparator(.hidden)
-                    .listRowBackground(rowFill(selected: place == .waiting))
-                    .accessibilityAddTraits(place == .waiting ? .isSelected : [])
-                    .modifier(PlaceRowMenu(place: .waiting, openInTab: openPlaceInTab))
+                    .listRowBackground(rowFill(selected: place == .work))
+                    .accessibilityAddTraits(place == .work ? .isSelected : [])
+                    .modifier(PlaceRowMenu(place: .work, openInTab: openPlaceInTab))
             }
             if let approvals, place == .approvals || (store.approvals?.pending ?? 0) > 0 {
                 ApprovalsRow(pending: store.approvals?.pending ?? 0, open: approvals)
@@ -694,14 +693,6 @@ struct InstancesList: View {
                     .listRowBackground(rowFill(selected: place == .artifacts))
                     .accessibilityAddTraits(place == .artifacts ? .isSelected : [])
                     .modifier(PlaceRowMenu(place: .artifacts, openInTab: openPlaceInTab))
-            }
-            if let commitments {
-                CommitmentsRow(open: commitments)
-                    .listRowInsets(SidebarMetrics.rowInsets)
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(rowFill(selected: place == .commitments))
-                    .accessibilityAddTraits(place == .commitments ? .isSelected : [])
-                    .modifier(PlaceRowMenu(place: .commitments, openInTab: openPlaceInTab))
             }
             if let reminders, let counts = store.reminders, counts.shown {
                 RemindersRow(counts: counts, open: reminders)

@@ -808,7 +808,7 @@ struct ChatTitle: View {
     @State private var showNote = false
     @State private var showPendingNotes = false
     @Environment(\.openConversationSwitcher) private var switchConversations
-    @Environment(\.openWaiting) private var openWaiting
+    @Environment(\.openWork) private var openWork
 
     var body: some View {
         let row = store.row(instance)
@@ -850,14 +850,14 @@ struct ChatTitle: View {
                                               inThread: openMain != nil, working: row.brief?.now)
         let waiting = store.waiting?.byInstance[instance] ?? 0
         HStack(spacing: Design.Space.s4) {
-            if waiting > 0, let openWaiting {
-                // It waits on the operator for something: the state leads to the list of what (Waiting for you).
+            if waiting > 0, let openWork {
+                // It waits on the operator for something: the state leads to Work.
                 let text = "\(label) · \(ConversationLabels.waiting(waiting))"
-                Button(action: openWaiting) {
+                Button { openWork(instance) } label: {
                     Text(text).lineLimit(1).truncationMode(.middle)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("\(text). Open Waiting for You")
+                .accessibilityLabel("\(text). Open Work")
                 .help("Show what \(instance) is waiting on you for")
             } else if let openMain {
                 Button(action: openMain) {

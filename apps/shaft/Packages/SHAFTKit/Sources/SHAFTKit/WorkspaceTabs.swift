@@ -105,14 +105,26 @@ public final class WorkspaceTabs {
         self.key = key
         guard let data = defaults.data(forKey: key),
               let saved = try? JSONDecoder().decode(Saved.self, from: data) else { return }
+        // Migrate saved tabs for the retired Waiting for You and Commitments sections into Work.
+        func migrateID(_ id: String) -> String {
+            id == "place:waiting" || id == "place:commitments" ? TabPageContent.place("work").id : id
+        }
         var ids: Set<String> = []
-        let unique = saved.tabs.compactMap(\.tab).filter { ids.insert($0.id).inserted }
+        let migrated: [WorkspaceTab] = saved.tabs.compactMap(\.tab).map { tab in
+            guard case .place(let name) = tab.content, name == "waiting" || name == "commitments" else { return tab }
+            return WorkspaceTab(content: .place("work"), title: "Work", pinned: tab.pinned,
+                                cid: tab.cid, archived: tab.archived, icon: tab.icon)
+        }
+        let unique = migrated.filter { ids.insert($0.id).inserted }
         tabs = unique.filter(\.pinned) + unique.filter { !$0.pinned }
-        selected = saved.selected.flatMap { ids.contains($0) ? $0 : nil }
-        beside = saved.beside.flatMap { ids.contains($0) ? $0 : nil }
+        selected = saved.selected.map(migrateID).flatMap { ids.contains($0) ? $0 : nil }
+        beside = saved.beside.map(migrateID).flatMap { ids.contains($0) ? $0 : nil }
         besideSide = saved.besideSide
         besideFraction = min(0.75, max(0.25, saved.besideFraction))
-        marks = saved.marks.filter { ids.contains($0.key) }
+        marks = saved.marks.reduce(into: [String: String]()) { result, entry in
+            let id = migrateID(entry.key)
+            if ids.contains(id) { result[id] = entry.value }
+        }
     }
 
     public var current: WorkspaceTab? { tabs.first { $0.id == selected } }

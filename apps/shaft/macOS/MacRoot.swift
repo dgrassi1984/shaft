@@ -8,6 +8,7 @@ import SwiftUI
 @Observable
 final class MacState {
     /// What the detail pane shows: the chat chosen, Meetings or Reminders.
+    var workVisit = WorkVisit()
     var place: SidebarPlace = .chat {
         didSet {
             contactOpen = place.keeping(contact: contactOpen, chosen: false)
@@ -31,6 +32,7 @@ final class MacState {
     @ObservationIgnored var openWindow: OpenWindowAction?
     #if DEBUG
     let contactsDevRequest = ContactsDevRequest()
+    let workDevRequest = WorkDevRequest()
     @ObservationIgnored var openDevSettings: OpenSettingsAction?
     #endif
 
@@ -290,6 +292,10 @@ struct MacRoot: View {
                 model.openContacts = true
                 return
             }
+            if let destination = AppLinks.destination(in: url) {
+                model.open(destination)
+                return
+            }
             let target = AppLinks.target(in: url)
             model.notificationTapped(instance: target?.instance, cid: target?.cid)
         }
@@ -324,12 +330,11 @@ struct MacChats: View {
                               else { state.open(chosen) }
                           }), settings: { openSettings() }, meetings: { state.choose(.meetings) },
                           approvals: { state.choose(.approvals) },
-                          waiting: { state.choose(.waiting) },
+                          work: { state.choose(.work) },
                           unread: { state.choose(.unread) },
                           contacts: { state.choose(.contacts) },
                           calendar: { state.choose(.calendar) },
                           artifacts: { state.choose(.artifacts) },
-                          commitments: { state.choose(.commitments) },
                           reminders: { state.choose(.reminders) }, place: state.sidebarPlace,
                           recordingSince: recorder.recordingStarted,
                           meetingsWindow: { state.openMeetingsWindow() }, openArtifact: { state.openPage($0) },
@@ -411,7 +416,10 @@ struct MacChats: View {
             .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
             .environment(state.shell)
             .environment(\.openApprovals, { state.show(.approvals) })
-            .environment(\.openWaiting, { state.show(.waiting) })
+            .environment(\.openWork, { instance in
+                state.show(.work)
+                state.workVisit.instance = instance
+            })
             // The chat long-polls and is marked seen while this window shows it (MacPresence: visible, not hidden,
             // minimized or fully covered, in front or beside another app's window): the scene's own phase says neither.
             .environment(\.scenePhase, presence.phase == .background ? .background : .active)
@@ -486,6 +494,11 @@ struct MacChats: View {
             model.openContacts = false
         }
         .onChange(of: model.openApproval, initial: true) { _, approval in if approval != nil { state.reveal(.approvals) } }
+        .onChange(of: model.openWaiting, initial: true) { _, requested in
+            guard requested else { return }
+            state.reveal(.work)
+            model.openWaiting = false
+        }
         .onChange(of: model.openReminder, initial: true) { _, reminder in if reminder != nil { state.reveal(.reminders) } }
         .onChange(of: model.openMeeting, initial: true) { _, meeting in
             guard let meeting else { return }
@@ -528,12 +541,16 @@ struct MacChats: View {
                 .environment(store)
         case .artifacts:
             ArtifactsScreen(client: store.client, open: { state.openPage($0) }).environment(store)
-        case .commitments:
-            CommitmentsScreen(client: store.client).environment(store)
         case .approvals:
             ApprovalsScreen(client: store.client).environment(store)
-        case .waiting:
-            WaitingScreen(client: store.client).environment(store)
+        case .work:
+            WorkScreen(client: store.client, openPage: { state.openPage($0) },
+                       openThread: { state.open($0) })
+                .environment(\.workVisit, state.workVisit)
+                .environment(store)
+                #if DEBUG
+                .environment(\.workDevRequest, state.workDevRequest)
+                #endif
         case .unread:
             UnreadScreen(client: store.client).environment(store)
         case .reminders:

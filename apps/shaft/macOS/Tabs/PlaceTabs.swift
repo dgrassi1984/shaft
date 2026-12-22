@@ -4,11 +4,15 @@ import SwiftUI
 extension SidebarPlace {
     /// The sections that can have a tab, by the name kept for them.
     private static let named: [(name: String, place: SidebarPlace)] = [
-        ("unread", .unread), ("waiting", .waiting), ("approvals", .approvals), ("contacts", .contacts),
-        ("calendar", .calendar), ("artifacts", .artifacts), ("commitments", .commitments), ("reminders", .reminders), ("meetings", .meetings),
+        ("unread", .unread), ("work", .work), ("approvals", .approvals), ("contacts", .contacts),
+        ("calendar", .calendar), ("artifacts", .artifacts), ("reminders", .reminders), ("meetings", .meetings),
     ]
 
     init?(tabName: String) {
+        if tabName == "waiting" || tabName == "commitments" {
+            self = .work
+            return
+        }
         guard let place = Self.named.first(where: { $0.name == tabName })?.place else { return nil }
         self = place
     }
@@ -22,11 +26,10 @@ extension SidebarPlace {
         case .reminders: String(localized: "Reminders")
         case .approvals: String(localized: "Approvals")
         case .contacts: String(localized: "Contacts")
-        case .waiting: String(localized: "Waiting for You")
+        case .work: String(localized: "Work")
         case .unread: String(localized: "Unread")
         case .calendar: String(localized: "Calendar")
         case .artifacts: String(localized: "Artifacts")
-        case .commitments: String(localized: "Commitments")
         }
     }
 
@@ -38,11 +41,10 @@ extension SidebarPlace {
         case .reminders: "bell"
         case .approvals: "checkmark.seal"
         case .contacts: "person.2"
-        case .waiting: "hourglass"
+        case .work: "checklist"
         case .unread: "tray"
         case .calendar: "calendar"
         case .artifacts: "square.on.square"
-        case .commitments: "arrow.triangle.2.circlepath"
         }
     }
 }
@@ -61,6 +63,7 @@ extension TabPageContent {
 extension MacState {
     /// Show a section: in its tab when it has one, else in the first tab, as a row of the sidebar does.
     func reveal(_ chosen: SidebarPlace) {
+        if chosen == .work { workVisit = WorkVisit(revision: workVisit.revision + 1) }
         if let content = chosen.content, tabs.model.tabs.contains(where: { $0.id == content.id }) {
             tabs.model.select(content.id)
         } else {
@@ -79,6 +82,7 @@ extension MacState {
     }
 
     func openInTab(_ chosen: SidebarPlace, background: Bool = false) {
+        if chosen == .work { workVisit = WorkVisit(revision: workVisit.revision + 1) }
         guard let content = chosen.content else { return }
         // One screen for each section: the first tab goes back to its chat before the section it shows gets a tab.
         // The section being looked at becomes the tab in front: sent behind, it would go from under the operator.

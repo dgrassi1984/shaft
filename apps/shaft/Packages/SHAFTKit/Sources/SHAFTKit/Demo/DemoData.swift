@@ -170,6 +170,74 @@ enum DemoData {
                 "can_stop": false, "can_end": true, "can_clear": true, "can_reopen": false]
     }
 
+    static func commitments(_ name: String, now: Date) -> [String: Any] {
+        let jobs: [[String: Any]]
+        let promises: [[String: Any]]
+        switch name {
+        case "tundra":
+            jobs = [
+                ["plugin": "bench-runner", "description": "Collect nightly build timings and update the comparison.",
+                 "every_minutes": 360, "now_every_minutes": 720, "can_wake": true, "long": false,
+                 "publishes": ["notes/artifacts/build-times/"],
+                 "last_run": stamp(now.addingTimeInterval(-5400)), "last_ok": stamp(now.addingTimeInterval(-36_000)),
+                 "next_run": stamp(now.addingTimeInterval(3600)), "running_since": NSNull(), "fails": 2,
+                 "last_error": "Baseline benchmark file was not found.", "state": "failing",
+                 "recent": ["runs": 10, "failed": 2],
+                 "runs": [["at": stamp(now.addingTimeInterval(-5400)), "outcome": "failed", "seconds": 4.2,
+                           "delivered": false, "woke": false, "published": [], "error": "Baseline file missing"]]],
+                ["plugin": "cache-probe", "description": "Check dependency cache hit rate on sample builds.",
+                 "every_minutes": 60, "now_every_minutes": 60, "can_wake": false, "long": false,
+                 "publishes": [], "last_run": stamp(now.addingTimeInterval(-1200)),
+                 "last_ok": stamp(now.addingTimeInterval(-1200)), "next_run": stamp(now.addingTimeInterval(2400)),
+                 "running_since": NSNull(), "fails": 0, "last_error": NSNull(), "state": "ok",
+                 "recent": ["runs": 24, "failed": 0], "runs": []],
+            ]
+            promises = [
+                ["id": "p-tundra-1", "promise": "Re-measure the cached build on a cold runner",
+                 "due": stamp(now.addingTimeInterval(6 * 3600)), "status": "open", "made_to": "operator",
+                 "criterion": "Median build time posted in Build speed", "self": false],
+            ]
+        case "wisp":
+            jobs = [
+                ["plugin": "reading-feed", "description": "Scan newly saved articles for the weekly digest.",
+                 "every_minutes": 1440, "now_every_minutes": 1440, "can_wake": true, "long": false,
+                 "publishes": [], "last_run": stamp(now.addingTimeInterval(-7200)),
+                 "last_ok": stamp(now.addingTimeInterval(-7200)), "next_run": stamp(now.addingTimeInterval(79_200)),
+                 "running_since": NSNull(), "fails": 0, "last_error": NSNull(), "state": "ok",
+                 "recent": ["runs": 14, "failed": 0], "runs": []],
+            ]
+            promises = [
+                ["id": "p-wisp-1", "promise": "Send Sunday reading digest with top essays",
+                 "due": stamp(now.addingTimeInterval(22 * 3600)), "status": "open", "made_to": "operator",
+                 "criterion": "Digest delivered in Weekly digest", "self": false],
+            ]
+        default:
+            jobs = [
+                ["plugin": "notes-rollup", "description": "Collect weekly lessons into field-notes.md.",
+                 "every_minutes": 10080, "now_every_minutes": 10080, "can_wake": false, "long": false,
+                 "publishes": ["notes/docs/field-notes.md"], "last_run": stamp(now.addingTimeInterval(-2400)),
+                 "last_ok": stamp(now.addingTimeInterval(-2400)), "next_run": stamp(now.addingTimeInterval(5 * 86_400)),
+                 "running_since": NSNull(), "fails": 0, "last_error": NSNull(), "state": "ok",
+                 "recent": ["runs": 6, "failed": 0], "runs": []],
+            ]
+            promises = []
+        }
+        return ["jobs_off": false, "jobs_error": "", "commitments_error": "", "not_run": [], "changing": [],
+                "jobs": jobs, "commitments": promises]
+    }
+
+    static func upkeep(_ name: String, now: Date) -> [String: Any] {
+        let goals: [String] = switch name {
+        case "tundra": ["Pruned old build logs", "Refreshed dependency index", "Checked runner queue depth"]
+        case "wisp": ["Deduplicated reading feed", "Checked broken bookmark links", "Archived read receipts", "Tidied digest notes"]
+        default: ["Reviewed weekly notes index", "Verified document links"]
+        }
+        let rows: [[String: Any]] = goals.enumerated().map { index, goal in
+            ["at": stamp(now.addingTimeInterval(-Double((index + 1) * 3200))), "goal": goal]
+        }
+        return ["count": rows.count, "rows": rows]
+    }
+
     static func plan() -> [String: Any] {
         let now = Date()
         let clock = DateFormatter()
