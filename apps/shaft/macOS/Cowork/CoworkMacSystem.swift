@@ -35,9 +35,27 @@ final class CoworkMacSystem: NSObject, CoworkSystem, NSSoundDelegate {
         return session?["CGSSessionScreenIsLocked"] as? Bool == true
     }
 
-    func makeDictation(language: VoiceLanguage,
+    func prepareDictation(language: VoiceLanguage) async throws {
+        try await VoiceSetup.prepareDictation(language: language)
+    }
+
+    func refuse(_ message: String) {
+        NSLog("SHAFT Co-work: Talk key refused: %@", message)
+        refusals.append(message)
+        guard !silent else { return }
+        hud.showRefusal(message)
+        if let sound = NSSound(named: "Basso")?.copy() as? NSSound {
+            sound.volume = 0.6
+            ackSound = sound
+            sound.play()
+        }
+    }
+
+    private(set) var refusals: [String] = []
+
+    func makeDictation(language: VoiceLanguage, mayPrompt: Bool,
                        onAudio: (@Sendable (AVAudioPCMBuffer) -> Void)?) async throws -> (any TranscriptSource, VoiceAudioGraph) {
-        try await VoiceSetup.makeDictation(language: language, onAudio: onAudio)
+        try await VoiceSetup.makeDictation(language: language, onAudio: onAudio, mayPrompt: mayPrompt)
     }
 
     private lazy var hud = CoworkHUD()

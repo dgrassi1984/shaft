@@ -346,6 +346,7 @@ targets:
       - path: macOS/Browser
       - path: macOS/Cowork/CoworkHotKeys.swift
       - path: macOS/Cowork/CoworkSession.swift
+      - path: macOS/Meetings/MeetingCallDetector.swift
       - path: Shared/Voice/VoiceSetup.swift
       - path: macOS/Meetings/MeetingMicrophones.swift
       - path: macOS/Meetings/MeetingCapture.swift

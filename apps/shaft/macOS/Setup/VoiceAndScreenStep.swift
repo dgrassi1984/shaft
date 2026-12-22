@@ -6,10 +6,6 @@ struct VoiceAndScreenStepView: View {
     @State private var speech = VoicePermissions.speechRecognition()
     @State private var askingMicrophone = false
     @State private var askingSpeech = false
-    @State private var modelProblem: VoiceStartProblem?
-    @State private var modelChecked = false
-    @State private var downloadError: String?
-    @State private var downloading = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s16) {
@@ -17,7 +13,7 @@ struct VoiceAndScreenStepView: View {
             AccessNote("Optional: each one can be allowed now or later, when you first use it.")
             VStack(alignment: .leading, spacing: Design.Space.s8) {
                 Text("Microphone").font(.headline)
-                AccessNote("To talk with your instance and to dictate messages.")
+                AccessNote("To talk with your instance, use Co-work and dictate messages.")
                 Text(status(microphone)).font(.callout)
                 Button("Allow microphone") {
                     askingMicrophone = true
@@ -41,7 +37,8 @@ struct VoiceAndScreenStepView: View {
                     }
                 }
                 .disabled(askingSpeech || speech != .notDetermined)
-                italianModel
+                SpeechModelRow(language: .en)
+                SpeechModelRow(language: .it)
             }
             VStack(alignment: .leading, spacing: Design.Space.s8) {
                 Text("Screen Recording").font(.headline)
@@ -54,7 +51,6 @@ struct VoiceAndScreenStepView: View {
                 ShareMenuToggle()
             }
         }
-        .task { await checkItalianModel() }
         .task {
             while !Task.isCancelled {
                 microphone = VoicePermissions.microphone()
@@ -64,45 +60,6 @@ struct VoiceAndScreenStepView: View {
         }
     }
 
-    @ViewBuilder
-    private var italianModel: some View {
-        let download = VoiceModelDownload.shared
-        if download.language == .it, let fraction = download.fraction {
-            ProgressView("Downloading the Italian speech model…", value: fraction)
-        } else if modelChecked, modelProblem == nil {
-            AccessNote("The Italian speech model is installed.")
-        } else if let modelProblem {
-            Text(modelProblem.message).font(.footnote).foregroundStyle(Color.textSecondary)
-            if modelProblem.fix == .downloadModel(.it) {
-                Button("Download Italian speech model") {
-                    downloadError = nil
-                    downloading = true
-                    Task {
-                        do {
-                            try await VoiceSetup.downloadModel(.it)
-                            await checkItalianModel()
-                        } catch {
-                            downloadError = error.localizedDescription
-                        }
-                        downloading = false
-                    }
-                }
-                .disabled(downloading || download.language != nil)
-            }
-        }
-        if let downloadError { Text(downloadError).foregroundStyle(Color.warning) }
-    }
-
-    private func checkItalianModel() async {
-        do {
-            try await VoiceSetup.checkModel(.it)
-            modelProblem = nil
-        } catch {
-            modelProblem = error as? VoiceStartProblem ?? VoiceStartProblem(message: error.localizedDescription, fix: nil)
-        }
-        modelChecked = true
-    }
-
     private func status(_ status: VoicePermissions.Status) -> LocalizedStringKey {
         switch status {
         case .granted: "Allowed"
@@ -110,5 +67,54 @@ struct VoiceAndScreenStepView: View {
         case .restricted: "Restricted by macOS"
         case .notDetermined: "Permission not yet requested"
         }
+    }
+}
+
+private struct SpeechModelRow: View {
+    let language: VoiceLanguage
+    @State private var modelProblem: VoiceStartProblem?
+    @State private var modelChecked = false
+    @State private var downloadError: String?
+    @State private var downloading = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Design.Space.s8) {
+            let download = VoiceModelDownload.shared
+            if download.language == language, let fraction = download.fraction {
+                ProgressView("Downloading the \(VoiceLabels.language(language)) speech model…", value: fraction)
+            } else if modelChecked, modelProblem == nil {
+                AccessNote("The \(VoiceLabels.language(language)) speech model is installed.")
+            } else if let modelProblem {
+                Text(modelProblem.message).font(.footnote).foregroundStyle(Color.textSecondary)
+                if modelProblem.fix == .downloadModel(language) {
+                    Button("Download \(VoiceLabels.language(language)) speech model") {
+                        downloadError = nil
+                        downloading = true
+                        Task {
+                            do {
+                                try await VoiceSetup.downloadModel(language)
+                                await checkModel()
+                            } catch {
+                                downloadError = error.localizedDescription
+                            }
+                            downloading = false
+                        }
+                    }
+                    .disabled(downloading || download.language != nil)
+                }
+            }
+            if let downloadError { Text(downloadError).foregroundStyle(Color.warning) }
+        }
+        .task { await checkModel() }
+    }
+
+    private func checkModel() async {
+        do {
+            try await VoiceSetup.checkModel(language)
+            modelProblem = nil
+        } catch {
+            modelProblem = error as? VoiceStartProblem ?? VoiceStartProblem(message: error.localizedDescription, fix: nil)
+        }
+        modelChecked = true
     }
 }

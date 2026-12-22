@@ -32,6 +32,10 @@ public struct CoworkShortcut: Codable, Equatable, Hashable, Sendable {
         self.init(keyCode: keyCode, modifiers: modifiers)
     }
 
+    public func matchesSymbolicHotKey(keyCode: UInt32, modifiers: UInt32, enabled: Bool) -> Bool {
+        enabled && self == CoworkShortcut(keyCode: keyCode, modifiers: modifiers)
+    }
+
     public var isFunctionKey: Bool { Self.functionKeyCodes.contains(keyCode) }
     public var isModifierKey: Bool { Self.modifierKeyCodes.contains(keyCode) }
 
