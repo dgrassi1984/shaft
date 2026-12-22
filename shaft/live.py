@@ -14,6 +14,7 @@ promises I make (commitments.py).
 
 Before I choose, I see the operator's messages whole, queued work, event preparations, release notices whole,
 other inbox messages (INBOX_CHARS), and a slate of up to six candidate goals from my records (slate.py, GOAL_SLATE).
+The supervisor also tells me which of my work in front of me belongs to the operator's groups, with their context.
 declare_intent adds where the judge found my newest similar
 goal that fell short first went wrong (forecast.first_error, FIRST_ERROR).
 """
@@ -657,10 +658,12 @@ def run(cfg, state: State, client: Client) -> str:
     if cfg.WORKSPACE == "off":   # recall alone reads none of it, and may wait on the embedding service: over a
         ws, focus = front(cfg, state, inbox, system)   # gigabyte of parsed history is not kept for that
     def task() -> str:   # my first message: what is cheap to read is read again when it is rebuilt (refresh)
+        work_context = broker.work_context()
         return images.with_attached(   # images attached to my messages (PLAN-vision.md)
             prompts.live_instructions(cfg).format(operator=cfg.OPERATOR_NAME, steps=cfg.MAX_STEPS_LIVE, inbox=inbox_shown,
                                 briefing=prompts.briefing(state.root, cfg), handoff=handoff,
                                 slate=candidates)
+            + ("\n\n## My work that belongs to the operator's groups\n\n" + work_context if work_context else "")
             + f"\n\nConfidence mode: {mode}. " + {
                 "confirm": "Declare confidence 0-100; confirm it on a later turn if a base rate is shown.",
                 "clauses": "Declare 1-4 clauses with a confidence 0-100 for each. Do not combine them. "
@@ -676,8 +679,8 @@ def run(cfg, state: State, client: Client) -> str:
         """After a pause before my first model call (#200): a reply to the operator had the instance while I was still
         preparing. What it may have changed and is cheap to read is read again, so I start with that conversation
         in front of me: my context, my open promises among it, and the conversations not written up yet (opening),
-        my briefing and my budget. My inbox, candidate goals and workspace, the slow part, are kept as I
-        read them. Once I have answered, a pause changes nothing in what I was shown."""
+        my briefing, my work's group context and my budget. My inbox, candidate goals and workspace, the slow part,
+        are kept as I read them. Once I have answered, a pause changes nothing in what I was shown."""
         if assistant_turns(messages):
             return
         messages[0] = {"role": "system", "content": opening(cfg, state, toolbox)}

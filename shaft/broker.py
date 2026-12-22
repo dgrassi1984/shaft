@@ -70,6 +70,19 @@ def location() -> str | None:
     return text if isinstance(text, str) and text.strip() else None
 
 
+def work_context() -> str | None:
+    """Which of my jobs, reminders and promises belong to the operator's groups, when that work is in front of me
+    (GET /work-context; not a tool, so asking costs no call). None without context or a supervisor that serves it."""
+    if not available():
+        return None
+    try:
+        answer = _request("/work-context", timeout=5)
+        text = answer.get("text") if answer.get("ok") is True else None
+    except Exception:   # missing context must never cost me a cycle
+        return None
+    return text if isinstance(text, str) and text.strip() else None
+
+
 def consult(model: str, messages: list[dict], max_tokens: int | None = None, caller: str = "",
             timeout: int = 110, **options) -> dict:
     """Ask another model on my consult allowance (POST /llm/consult/v1/chat/completions; skills/choosing-a-model.md).
