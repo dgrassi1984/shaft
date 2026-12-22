@@ -425,3 +425,12 @@ class MapsTest(unittest.TestCase):
         html = str(web_views._answer_item("example", "web-test", item, True))
         self.assertIn("Open in Apple Maps", html)
         self.assertNotIn("(no answer)", html)
+
+    def test_map_only_reply_notification_preview(self):
+        chat = {"id": "web-test", "instance": "example", "turns": [
+            {"role": "assistant", "content": "", "maps": ["m-12345678"]}]}
+        self.assertEqual(web_chat.reply_event(chat)["body"], "(a map)")
+        chat["turns"][0]["attachments"] = [{"name": "example.png"}]
+        self.assertEqual(web_chat.reply_event(chat)["body"], "(a file)")
+        chat["turns"][0]["content"] = "Example"
+        self.assertEqual(web_chat.reply_event(chat)["body"], "Example")

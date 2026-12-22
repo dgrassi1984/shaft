@@ -34,8 +34,26 @@ struct ChatMapTests {
             """
         let old = try SHAFTJSON.decoder().decode(AssistantItem.self, from: Data((prefix + "}").utf8))
         #expect(old.maps.isEmpty)
-        let answer = try SHAFTJSON.decoder().decode(AssistantItem.self, from: Data((prefix + ",\"maps\":[\(json)]}").utf8))
+        let answer = try SHAFTJSON.decoder().decode(AssistantItem.self, from: Data((prefix + ",\"maps\":[{},\(json),null]}").utf8))
         #expect(answer.maps == [map])
+    }
+
+    @Test func unreadRepliesDecodeMapsIndividuallyAndOlderRepliesDefaultToEmpty() throws {
+        let map = try SHAFTJSON.decoder().decode(ChatMap.self, from: Data(mapJSON.utf8))
+        let json = """
+            {"conversations":[{"instance":"example","cid":"from","replies":[
+                {"key":"a1","text":"Earlier"},
+                {"key":"a2","text":"","maps":[{},\(mapJSON),null]},
+                {"key":"a3","text":"","maps":null}
+            ]}]}
+            """
+        let response = try SHAFTJSON.decoder().decode(UnreadResponse.self, from: Data(json.utf8))
+        let replies = try #require(response.conversations.first?.replies)
+        #expect(replies.count == 3)
+        #expect(replies[0].maps.isEmpty)
+        #expect(replies[1].text.isEmpty)
+        #expect(replies[1].maps == [map])
+        #expect(replies[2].maps.isEmpty)
     }
 
     @Test func mapsExpireLocallyAfterTwentyFourHours() throws {

@@ -867,7 +867,14 @@ public struct AssistantItem: Codable, Sendable, Equatable {
         failure = try c.decodeIfPresent(Failure.self, forKey: .failure)
         docs = try c.decode([DocChange].self, forKey: .docs)
         artifacts = try c.decodeIfPresent([ArtifactChange].self, forKey: .artifacts) ?? []
-        maps = try c.decodeIfPresent([ChatMap].self, forKey: .maps) ?? []
+        var boxes: [ChatMap] = []
+        if var rows = try? c.nestedUnkeyedContainer(forKey: .maps) {
+            while !rows.isAtEnd {
+                let decoder = try rows.superDecoder()
+                if let map = try? ChatMap(from: decoder) { boxes.append(map) }
+            }
+        }
+        maps = boxes
         attachments = try c.decodeIfPresent([Attachment].self, forKey: .attachments) ?? []
         answered = try c.decode([CommentRef].self, forKey: .answered)
         opened = try c.decode([CommentRef].self, forKey: .opened)

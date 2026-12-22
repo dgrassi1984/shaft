@@ -1042,6 +1042,40 @@ class PinnedCardTest(AppTest):
 
 
 class MapsApiTest(AppTest):
+    def test_map_only_unread_replies_and_previews_match_the_feed(self):
+        from supervisor import maps
+        m = maps._new(maps._now(), "Places", "car", None, None, [])
+        m["stops"] = [maps._stop(maps._place({"id": "place", "name": "Example place"}))]
+        with maps.store("wisp") as data:
+            data["maps"].append(m)
+        self.paired_since("2026-11-03T14:00:00")
+        turns = [turn("assistant", "2026-11-03T14:01:00", "Earlier"),
+                 turn("assistant", "2026-11-03T14:02:00", maps=[m["id"]])]
+        main = self.chat(turns, cid="web-main", kind="from")
+        thread = self.chat(turns)
+        conversations = {c["cid"]: c["replies"] for c in self.get("/app/v1/unread")["conversations"]}
+        for cid in ("from", CID):
+            path = "/app/v1/chat/wisp" if cid == "from" else f"/app/v1/chat/wisp/{cid}"
+            earlier, reply = conversations[cid]
+            item = next(i for i in self.get(path)["items"] if i["key"] == reply["key"])
+            self.assertNotIn("maps", earlier)
+            self.assertEqual(reply["text"], "")
+            self.assertEqual(reply["attachments"], [])
+            self.assertEqual(reply["maps"], item["maps"])
+            self.assertEqual(reply["maps"], maps.items("wisp", [m["id"]]))
+        self.assertEqual(web_chat.summary("wisp")["line"], "(a map)")
+        previews = self.get("/app/v1/threads/wisp")
+        self.assertEqual(previews["from"]["line"], "(a map)")
+        self.assertEqual(previews["threads"][0]["line"], "(a map)")
+
+        for chat in (main, thread):
+            chat["turns"][-1]["attachments"] = [{"name": "example.png", "path": "example.png", "bytes": 1}]
+            web_chat.save(chat)
+        self.assertEqual(web_chat.summary("wisp")["line"], "(a file)")
+        previews = self.get("/app/v1/threads/wisp")
+        self.assertEqual(previews["from"]["line"], "(a file)")
+        self.assertEqual(previews["threads"][0]["line"], "(a file)")
+
     def test_map_routes_validate_instance_and_road(self):
         from supervisor import maps
         for suffix, method in (("", "GET"), ("/usual", "POST"), ("/forget", "POST")):

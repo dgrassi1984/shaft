@@ -405,7 +405,8 @@ def _unread(req: Request) -> Response:
                 "kind": _thread_kind(cid, bool(chat.get("event")), reminder_ids) if chat else "main",
                 "last": stamp(items[-1]["ts"] if items else feeds[cid]["last"]),
                 "replies": [{"key": i["key"], "ts": stamp(i["ts"]), "text": i.get("text", i.get("content", "")),
-                             "attachments": [_attachment_json(a) for a in i.get("attachments", [])]}
+                             "attachments": [_attachment_json(a) for a in i.get("attachments", [])],
+                             **({"maps": i["maps"]} if i.get("maps") else {})}
                             for i in items[-20:]],
                 "more": max(0, len(items) - 20),
             })
@@ -793,9 +794,10 @@ def _threads(req: Request, n: str, group: dict | None = None) -> Response:
 
     def preview(cid):
         model = feeds[cid]
-        item = next((i for i in reversed(model["items"]) if i.get("text") or i.get("content") or i.get("attachments")), {})
+        item = next((i for i in reversed(model["items"]) if i.get("text") or i.get("content") or i.get("attachments") or i.get("maps")), {})
         line = first_line(item.get("text", item.get("content", "")))
-        return {"line": (line or ("(a file)" if item.get("attachments") else ""))[:80], "last": stamp(model["last"]),
+        return {"line": (line or ("(a file)" if item.get("attachments") else "(a map)" if item.get("maps") else ""))[:80],
+                "last": stamp(model["last"]),
                 "unread": unread[cid]}
 
     return _json(200, {"threads_rev": revision, "order": "hand" if order.hand_ordered(n) else "updated",

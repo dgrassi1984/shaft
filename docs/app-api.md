@@ -241,7 +241,7 @@ app offers Resume from Settings. Pause-all hides nothing.
   | `model` | str | its model, as the header's facts show it |
   | `usd_today` | number | cloud spend today, 0 when none |
   | `brief` | object | the header's one-sentence answers (`cycles.brief`): `now` (str or null: the goal of the cycle running, only while `"in a cycle"`), `last` (null or `{goal, at, claim}`: the newest finished cycle, `goal` "No goal stated" when it named none, `claim` its own `"yes"`/`"partial"`/`"no"` or null), `next` (str or null: the next action the newest cycle that named one said it would take). Absent from a server before v0.94.0 |
-  | `line` | str | the rail's last line: `"you: …"` for the operator's own, the instance's first line otherwise; at most 80 characters plus "…" when cut; `""` when none (`web_chat.summary`) |
+  | `line` | str | the rail's last line: `"you: …"` for the operator's own, the instance's first line otherwise; "(a file)" or "(a map)" for a reply with only files or maps; at most 80 characters plus "…" when cut; `""` when none (`web_chat.summary`) |
   | `last` | timestamp or null | when it last answered or sent the operator a message |
   | `threads` | int | number of open threads |
   | `threads_rev` | str | short hash of ordered thread ids, titles, lifecycle states and the saved order revision |
@@ -317,7 +317,7 @@ contains each visible open thread once. Each row has:
 | `kind` | str | `"meeting"` (a calendar event's thread, with `event`), `"reminder"` (a reminder's thread, `reminder_threads.thread_ids`), or `"topic"` (any other thread); absent from a server before thread kinds |
 | `created` | timestamp or null | When the thread opened |
 | `last` | timestamp or null | Newest instance item in this thread's feed |
-| `line` | str | First line of the newest text item, at most 80 characters |
+| `line` | str | First line of the newest text, file or map item, at most 80 characters. "(a file)" for files without text, or "(a map)" for maps without text or files. |
 | `state` | str | `idle` or `replying` |
 | `waiting` | str or null | The running reply's waiting text |
 | `failed` | bool | The last assistant turn has a failure note, excluding stopped and retried replies |
@@ -3195,8 +3195,9 @@ The top-level `replies` is the total number of unread replies, including those o
 |---|---|---|
 | `key` | str | Feed item key. |
 | `ts` | timestamp | Reply timestamp. |
-| `text` | str | Full reply text as Markdown from the feed. Empty for a file-only reply. |
+| `text` | str | Full reply text as Markdown from the feed. Empty for a file-only or map-only reply. |
 | `attachments` | array | The reply's files, each `{name, bytes, image, text, url}` as in §4.4. Empty when none. |
+| `maps` | array, optional | The same map boxes as the assistant feed item (see [Maps](#maps)). Omitted when none. |
 
 Timestamps use §1.6.
 
@@ -3606,7 +3607,7 @@ returned when it is not one: the routes answer 404). `whole`: every turn (`?all=
 
 ## Maps
 
-An assistant item's optional `maps` array contains map boxes shown in that reply. Each map has
+An assistant item and an unread reply (§24.2) have an optional `maps` array containing map boxes shown in that reply. Each map has
 `id`, `title`, `mode` (car, walk, bike or transit), `created`, `computed_at` (ISO date-time or null),
 `expires` (ISO date-time, computed_at plus SHAFT_MAPS_HOURS, or null when computed_at is null),
 `start`, `end`, `via` (coordinate pairs), `road` (zero-based index), `usual` (name or null),
