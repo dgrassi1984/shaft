@@ -1168,6 +1168,9 @@ def _mail_answered(n: str, draft: dict, answer: dict, value) -> str:
         raise Refusal(409, "not_sent", f"Not sent: {e}") from None
     except google.ForbiddenWrite:
         raise
+    except mail_card.Unknown as e:
+        raise Refusal(502, "not_sent", f"{e} The email may have gone out. Press Send again: it checks first, and never "
+                                       "sends it twice.") from None
     except ValueError as e:
         raise Refusal(400, "bad_answer", str(e)) from None
     except Exception as e:   # Google's refusal or a network failure: said as it is, so he can retry or log in again

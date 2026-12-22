@@ -46,7 +46,9 @@ account `google` signed in, as the app's local `shaft google login` would), `mes
 `question <instance> [text]` (the instance sends you one, with a push; `choice` and `choices` the same with
 single- and multiple-choice options), `chatdraft <instance> [text]` (a Google Chat draft's card with Send and Don't
 send; Send "posts" it to <dir>/chat-sent.jsonl, a text containing "fail" is refused as Google would),
-`whatsappdraft <instance> [text]` (a WhatsApp draft with its Open in WhatsApp link), `state <instance> <state>` (its state in the
+`maildraft <instance> [text]` (an email draft's card; its Gmail is <dir>/gmail.json, where a Send lands under `sent`;
+then `maildraft-gmail <instance> [html]` edits the last one "in Gmail", `maildraft-sent` sends it there, and
+`maildraft-fail` makes the next Send be refused), `whatsappdraft <instance> [text]` (a WhatsApp draft with its Open in WhatsApp link), `state <instance> <state>` (its state in the
 rail), `doc <instance> <path> [text]` (it writes a document), `long <instance> [turns]` (a chat past the 80-turn
 window), `rich <instance> [turns]` (Main grows by turns with answers the size of real ones, for timing the chat
 screen), `meeting ready|failed [title]` (Listen finishes or fails a meeting, with its push),
@@ -185,6 +187,22 @@ def _setup_contacts_mailbox() -> None:
                                                     HTTPException=real_http.HTTPException))
     mock.patch.object(contacts_link, "http", scoped).start()
     contacts.mailbox_set(CONTACTS_MAILBOX, key["seed"])
+
+
+def pretend_gmail(base: Path):
+    """Gmail's drafts for `act maildraft` (tests/gmail_drafts.py); any other call to Google stops here."""
+    from supervisor.tests.gmail_drafts import GmailDrafts
+    gmail = GmailDrafts(base / "gmail.json")
+
+    def urlopen(req, timeout=0):
+        if not req.full_url.startswith(("https://gmail.googleapis.com/gmail/v1/users/me/", "https://gmail.googleapis.com/upload/")):
+            raise AssertionError("the fixture never calls Google")
+        fail = base / "gmail-fail"
+        gmail.fail_send = 400 if fail.exists() else None
+        if gmail.fail_send and req.full_url.endswith("/drafts/send"):
+            fail.unlink()
+        return gmail(req, timeout)
+    return urlopen
 
 
 def setup(base: Path, port: int):
@@ -1312,7 +1330,8 @@ def setup(base: Path, port: int):
               mock.patch.object(mail_mod, "labels",
                                 side_effect=lambda acct: {n: f"Label_{i}" for i, n in enumerate(GOOGLE_LABELS)}),
               mock.patch.object(calendar_mod, "calendars", side_effect=lambda acct: [dict(c) for c in GOOGLE_CALENDARS]),
-              mock.patch.object(google_mod, "urlopen", side_effect=AssertionError("the fixture never calls Google")),
+              mock.patch.object(google_mod, "urlopen", pretend_gmail(base)),
+              mock.patch.object(google_mod.Account, "token", return_value="fixture"),
               mock.patch.object(calendar_proposals, "_submit", side_effect=lambda row, secrets:
                                 {**row["before"], **row["request"]["body"]}),
               # secrets_env is empty here: the bots are those `telegram token` recorded (never the real .env)
@@ -2163,6 +2182,51 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
         outbox.update(name, draft["id"], card=file, **({} if choices else {"state": "shown"}))
         row = {"ts": now, "from": name, "to": "operator", "kind": "question" if choices else "message", "file": file,
                "text": body, "talk": None, **({"choices": choices} if choices else {})}
+        with (base / "sup" / "messages.jsonl").open("a") as f:
+            f.write(json.dumps(row) + "\n")
+        box = base / "sup" / "operator-inbox"
+        box.mkdir(parents=True, exist_ok=True)
+        (box / file).write_text(body)
+        with web_chat.chat_saved:
+            web_chat.chat_saved.notify_all()
+        print(f"draft {draft['id']} on card {file}")
+    elif what in ("maildraft", "maildraft-gmail", "maildraft-sent", "maildraft-fail"):
+        # an email draft as the broker leaves it, in a pretend Gmail (tests/gmail_drafts.py); then, "in Gmail", an edit
+        # with formatting or a send of the last one, and a Send that Gmail refuses once
+        from supervisor import google as google_mod, core as core_mod, mail, mail_card, outbox, questions
+        from supervisor.tests.gmail_drafts import GmailDrafts
+        gmail = GmailDrafts(base / "gmail.json")
+        last = max(gmail.box()["drafts"], key=lambda d: int(d[1:]), default="")
+        if what == "maildraft-gmail":
+            from email.message import EmailMessage
+            m = EmailMessage()
+            m["From"], m["To"], m["Subject"] = "operator@example.com", "anna@example.com", "Edited in Gmail"
+            m.set_content("x")
+            m.add_alternative(f"<div>{text or 'Changed <b>in Gmail</b>'}</div>", subtype="html")
+            print(gmail.put(m.as_bytes(), last))
+            return
+        if what == "maildraft-sent":
+            print(gmail.send(last))
+            return
+        if what == "maildraft-fail":
+            (base / "gmail-fail").touch()
+            return
+        google_mod._save_account("google", {"address": "operator@example.com", "client": "example", "refresh_token": "rt",
+                                            "scope": " ".join(google_mod.SCOPES)})
+        core_mod.set_mail_grants(name, [g for g in core_mod.mail_grants(name) if g["account"] != "google"]
+                                 + [{"account": "google", "label": "Assistant", "draft": True}])
+        raw = mail.build_message("operator@example.com", ["Anna Rossi <anna@example.com>"], ["luca@example.com"], [],
+                                 "Offerta per il sito", text or "Ciao Anna,\n\nin allegato trovi l'offerta aggiornata.\n"
+                                 "Se va bene, partiamo lunedì.\n\nGrazie,\nD.", [("offerta.pdf", b"%PDF-1.4 " * 9000)])
+        answer = gmail.put(raw)
+        m = {**mail.draft_fields(raw), "version": answer["message"]["id"], "gmail_id": answer["id"], "reply": False,
+             "thread_id": answer["message"]["threadId"]}
+        draft = outbox.new(name, "gmail", conversation="", label="google", text="", account="google", mail=m)
+        body, choices = mail_card.card_text(m, "google"), questions.validate_choices(mail_card.CHOICES)
+        file = f"{datetime.now():%Y%m%d-%H%M%S-%f}-from-{name}.md"
+        outbox.update(name, draft["id"], card=file)
+        row = {"ts": now, "from": name, "to": "operator", "kind": "question", "file": file, "text": body, "talk": None,
+               "choices": choices, "topic": f"draft {draft['id']}"}
         with (base / "sup" / "messages.jsonl").open("a") as f:
             f.write(json.dumps(row) + "\n")
         box = base / "sup" / "operator-inbox"

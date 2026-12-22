@@ -465,13 +465,25 @@ class DraftTest(read.MailCase):
         google.check_gmail_write('POST', 'https://www.googleapis.com/calendar/v3/calendars/primary/events')   # other APIs pass
         self.assertEqual(self.draft(**self.args, labels=['AssistantAccess']).count('Labels: AssistantAccess'), 1)   # the two writes pass
 
-    def test_no_send_endpoint_in_supervisor(self):
+    def test_only_the_operators_card_reaches_the_send_endpoint(self):
         # the modules that build Google requests (a judge prompt may name the endpoint; it never calls it)
-        for path in (Path(mail.__file__).parent / f for f in ('google.py', 'mail.py', 'broker.py', 'calendar.py',
-                                                              'gdrive.py', 'gchat.py', 'calendar_proposals.py')):
-            text = path.read_text()
+        root = Path(mail.__file__).parent
+        for f in ('mail.py', 'mail_card.py', 'broker.py', 'calendar.py', 'gdrive.py', 'gchat.py', 'calendar_proposals.py'):
             for endpoint in ('drafts/send', 'messages/send'):
-                self.assertFalse(endpoint in text, f"{path}: forbidden endpoint {endpoint}")
+                self.assertNotIn(endpoint, (root / f).read_text(), f"{f}: forbidden endpoint {endpoint}")
+        self.assertEqual((root / 'google.py').read_text().count('/drafts/send'), 1)
+        self.assertNotIn('messages/send', (root / 'google.py').read_text())
+        # one chain of callers, from the card's answer to the send: a new caller must be added here on purpose
+        callers = {name: {p.name for p in root.glob('*.py') if name in p.read_text()}
+                   for name in ('send_gmail_draft(', 'mail.send_draft(', 'mail_card.send(', '_mail_answered(')}
+        self.assertEqual(callers, {'send_gmail_draft(': {'google.py', 'mail.py'}, 'mail.send_draft(': {'mail_card.py'},
+                                   'mail_card.send(': {'app_api.py'}, '_mail_answered(': {'app_api.py'}})
+
+    def test_the_send_door_takes_a_draft_id_only(self):
+        acct = google.Account('work', self.secrets)
+        for bad in ('', 'd1/../send', 'd1"}', 'd 1', None):
+            with self.subTest(bad=bad), self.assertRaises(google.ForbiddenWrite):
+                acct.send_gmail_draft(bad)
 
     # -- the whole mailbox ("*") ------------------------------------------------------------------------------
     def test_a_draft_grant_on_the_whole_mailbox_replies_into_an_untagged_thread(self):

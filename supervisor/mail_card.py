@@ -27,12 +27,16 @@ CHOICES = {"options": [{"label": SEND}, {"label": DISCARD, "detail": "It stays i
 TEXT_MAX = 50_000                        # a longer email is edited in Gmail
 LINE_MAX = 10_000                        # a field of addresses, or the subject
 FIELDS = ("to", "cc", "bcc", "subject", "text")
-CARD_CHARS = 6_000                       # of the text, in the message that carries the card
+CARD_CHARS = 6_000                       # of the text, in the card's message and in what the instance is told
 KEPT_CHARS = 4_000                       # of the text, once nothing is left to edit
 
 
 class Changed(outbox.Refused):
     """The draft is not what the card showed: the card now shows Gmail's version."""
+
+
+class Unknown(RuntimeError):
+    """Gmail never said whether a send went out. Sending again is safe: a draft that went out is no longer there."""
 
 
 def _lock(name: str):
@@ -44,8 +48,11 @@ def _fields(raw: bytes, version: str) -> dict:
 
 
 def card_text(m: dict, account: str) -> str:
-    text = m["text"] if len(m["text"]) <= CARD_CHARS else m["text"][:CARD_CHARS] + "\n[…]"
-    return f"Email draft from {account}:\n\n{_quoted(m, text)}\n\nSend it as you?"
+    return f"Email draft from {account}:\n\n{_quoted(m, _cut(m['text']))}\n\nSend it as you?"
+
+
+def _cut(text: str) -> str:
+    return text if len(text) <= CARD_CHARS else text[:CARD_CHARS] + "\n[…]"
 
 
 def _quoted(m: dict, text: str) -> str:
@@ -203,7 +210,10 @@ def send(name: str, draft_id: str, wanted: dict) -> tuple[dict, str]:
         except google.ApiError as e:
             if 400 <= e.status < 500:   # refused: nothing went out
                 outbox.update(name, draft_id, attempt=None)
-            raise
+                raise
+            raise Unknown(f"Gmail's answer was lost ({e}).") from None
+        except (OSError, ValueError) as e:   # a dropped connection, or an answer cut short
+            raise Unknown(f"Gmail's answer was lost ({type(e).__name__}: {e}).") from None
         text = m["text"]
         return _settle(name, draft, "sent", sent=_now(), how="card", message=str(sent.get("id") or "")), text
 
@@ -226,7 +236,7 @@ def _write(name: str, draft: dict, acct: google.Account, changes: dict) -> dict:
     return draft
 
 
-STATES = {"sent": "already sent", "gone": "deleted in Gmail", "replaced": "replaced by a newer version",
+STATES = {"sent": "already sent", "gone": "no longer in Gmail's Drafts: sent or deleted there", "replaced": "replaced by a newer version",
           "discarded": "left in Gmail's Drafts already", "failed": "never shown"}
 
 
@@ -236,7 +246,7 @@ def sent_note(draft: dict, text: str) -> str:
     if not draft.get("original") or draft["original"] == {**_as_written(m), "text": text}:
         return f"(Email sent to {m['to'] or m['cc'] or m['bcc']} from {draft['account']} as the operator, at {at}.)"
     return (f"The operator edited the email draft and sent it from {draft['account']}, at {at}. What went out:\n\n"
-            + _quoted(m, text))
+            + _quoted(m, _cut(text)))
 
 
 def shown(draft: dict) -> dict:

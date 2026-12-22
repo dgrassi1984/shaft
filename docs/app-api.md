@@ -679,7 +679,7 @@ else `confirm` is set (ask first) and the failed try is kept.
 
 `mail_draft`: `{state, account, from, to, cc, bcc, subject, text, formatted, attachments: [{name, size}], version, max, url,
 sent, how}`. `state` is `pending` (editable while the item is `open`), `sent` (`sent`: ISO local time; `how`: `card`, or
-`gmail` when it was sent there), `gone` (deleted in Gmail), `replaced` (the instance wrote it again: a newer card follows),
+`gmail` when it was sent there), `gone` (no longer in Gmail's Drafts: sent or deleted there), `replaced` (the instance wrote it again: a newer card follows),
 `discarded` (Don't send: it stays in Gmail's Drafts) or `failed`. `from`, `to`, `cc` and `bcc` are one line each, as the
 operator edits them (`Anna <a@example.com>, "Doe, Jane" <j@example.com>`); `""` when empty. `formatted`: the email has
 formatting or images made in Gmail, lost only if its text is changed here. `version` names the version shown and goes back
@@ -940,7 +940,8 @@ client that cannot show the email never sends it. A field changed is written int
 left as it is there, formatting included, and attachments always stay. `400 bad_answer`: an address that is not valid, no
 recipient, or text over the limit. `409 changed`: Gmail holds another version; the feed's `mail_draft` now shows it, with
 its new `version`. `409 not_sent`: already sent or deleted in Gmail, replaced, or no longer granted. `502 not_sent`: Google
-refused or could not be reached, with `fix` (§1.5) when a login or a scope is missing. The card stays open after `400`,
+refused or could not be reached (when its answer was lost the message says the email may have gone out, and a second
+Send checks first), with `fix` (§1.5) when a login or a scope is missing. The card stays open after `400`,
 `changed` and `502`. Don't send (`picked: [1]`) leaves the draft in Gmail. `mail` on another question: `400 bad_answer`.
 
 Returns `200 {said, answer: {picked, other, ts}}` with optional `answer.text` as described above. The same question and `mid` return the original result.

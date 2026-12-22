@@ -58,13 +58,14 @@ All Google credentials stay with the supervisor; the broker checks the grant on 
   grant it (`*`; drafts, trash and spam are still never shown). The OAuth scope itself is not
   label-limited; the supervisor checks the grant on every thread it returns, reads or downloads from. A draft grant
   on a label also lets an instance leave drafts in that account (a reply in a thread it can read, or a new message),
-  never send them: you open Gmail's Drafts and press Send. Gmail has no drafts-only scope, so the `gmail.compose`
-  token the supervisor holds could send; no broker tool calls a send endpoint, and a test fails if one ever does. An
+  never send them: you press Send, on the draft's card in the chat or in Gmail. Gmail has no drafts-only scope, so the
+  `gmail.compose` token the supervisor holds can send. One call does, for one existing draft, when you press Send on its
+  card; no broker tool reaches it, and a test fails if one ever does. The card sends only what it shows. An
   instance can update only a draft it created and you have not edited since; it has no delete. It can put on its
   draft a label you granted it for drafts on that account, which needs `gmail.modify` on the supervisor's token: that
   scope could trash or relabel any message, and the only such call in the code changes labels on a draft the
   instance wrote (a test fails on any other). The supervisor's one door to Google also refuses every Gmail write on your
-  accounts except a draft upload and that label change, before a request exists, so a send from your address
+  accounts except a draft upload, that label change and that one send, before a request exists, so a send from your address
   cannot leave it whatever a tool asks. An instance sends mail only from its own account. A labelled draft you send is mail under that label. A draft can carry
   what a hostile email asked for: read its recipients and attachments before you send it.
 - **Operator calendars:** read access per calendar. Write grants let an instance create and move events. A change that
