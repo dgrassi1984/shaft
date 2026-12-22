@@ -77,6 +77,31 @@ class InboxTest(Fixture, unittest.TestCase):
         self.assertIn("Then do NOT do B.", text)
         self.assertIn("20261103-095000-000000-from-operator.md", listed)
 
+    def test_release_notice_is_not_archived_after_showing_only_its_opening(self):
+        notice = "20261103-095000-000000-from-supervisor-updates.md"
+        ordinary = "20261103-080000-000000-from-supervisor.md"
+        body = "Release details " * 100 + "\n\nRead the new skill."
+        self.message(notice, "supervisor", body)
+        self.message(ordinary, "supervisor", "Ordinary note " * 100 + "\n\nOrdinary ending.")
+        for i in range(20):
+            self.message(f"20261103-09{i:02d}00-000000-from-watcher.md", "watcher", "Job " * 100)
+        messages = live.read_inbox(self.state)
+        text, listed = live.inbox_view(messages, self.cfg.INBOX_CHARS)
+        self.assertIn(body, text)
+        self.assertEqual(listed[:2], [notice, ordinary])
+        self.assertLess(len(listed), len(messages))
+        self.assertNotIn("Ordinary ending.", text)
+        self.assertIn(live.inbox_line(ordinary, dict(messages)[ordinary]), text.splitlines())
+        text, listed = live.inbox_view(messages, 300)
+        self.assertIn(body, text)
+        self.assertEqual(listed, [notice])
+
+    def test_artifact_skill_describes_persistent_state(self):
+        skill = (Path(__file__).resolve().parents[2] / "template/skills/making-artifacts.md").read_text()
+        self.assertIn("SHAFT.state", skill)
+        self.assertIn("state.json", skill)
+        self.assertNotIn("no storage", skill)
+
     def test_e2_c4_each_message_is_one_line_within_the_inbox_budget(self):
         for i in range(14):
             self.message(f"20261103-0{i:02d}000-000000-from-watcher.md", "watcher (my own scheduled job)",
