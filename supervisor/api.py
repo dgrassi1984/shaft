@@ -1043,7 +1043,6 @@ class Handler(BaseHTTPRequestHandler):
                 log(f"api: could not pass held messages to {model}: {e}")
 
         said: list[str] = []                      # the step being written: at the end, the answer
-        whole = threading.Event()                 # it ended as an answer, neither stopped nor failed
 
         def on_event(ev: dict) -> None:
             if ev.get("type") == "done":          # the supervisor's own word
@@ -1052,10 +1051,8 @@ class Handler(BaseHTTPRequestHandler):
                 said.clear()
             if ev.get("type") == "content":
                 said.append(ev["text"])
-            if ev.get("type") in ("content", "turn_end"):
-                answered.set()
             if ev.get("type") == "turn_end":
-                whole.set()
+                answered.set()
             if ev.get("type") == "error":
                 errored.set()
             events.put(ev)
@@ -1071,7 +1068,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             raise RuntimeError(f"{model}'s voice session kept ending before it could take the turn")
         stops.clear()                             # over: a late Stop must not reach the next turn
-        if code is None and said and whole.is_set() and not errored.is_set():
+        if code is None and said and answered.is_set() and not errored.is_set():
             request["answer"] = "".join(said)     # _get_ready_again
         return code, (session.stderr_tail() if code is not None else None)
 
@@ -1163,7 +1160,7 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 if not isinstance(ev, dict) or ev.get("type") == "done":   # "done" is the supervisor's own word
                     continue
-                if ev.get("type") in ("content", "turn_end"):
+                if ev.get("type") == "turn_end":
                     answered.set()
                 if ev.get("type") == "error":
                     errored.set()
@@ -1239,10 +1236,11 @@ class Handler(BaseHTTPRequestHandler):
                 if code == REFUSED:
                     events.put({"type": "error", "message": f"the supervisor refused to start {model}'s run: its "
                                 "code could not be checked (the reason is in the panel's alerts and supervisor.log)"})
-                elif not answered.is_set() and not errored.is_set():   # keep the agent's own reason if it gave one
+                elif not answered.is_set() and not errored.is_set() and not cancelled.is_set():
+                    # Text alone may be narration or an unfinished answer. Keep the agent's own error if it gave one.
                     if err is None:
                         err = (procs[0].stderr.read() if procs and procs[0].stderr else "")[-800:].strip()
-                    events.put({"type": "error", "message": f"{model} stopped without answering"
+                    events.put({"type": "error", "interrupted": True, "message": f"{model} stopped without answering"
                                                            + (f" (exit {code})" if code is not None else "")
                                                            + (f": {err}" if err else "")})
             except Exception as e:   # surface, never hang the client
@@ -1284,7 +1282,7 @@ class Handler(BaseHTTPRequestHandler):
         # reached the operator's Telegram as if the instance had said it (wisp, 2026-10-14: 25 of 44 Telegram replies had
         # tool steps). So a step's text is held until the next event tells which it was.
         content, step, notes, error, ended, heard = [], [], [], None, None, 0
-        tools_ran = False
+        tools_ran = interrupted = False
         spoken = stream and voice
         interim = None                                   # Telegram's working lines (telegram.Interim), once one came
         working = ""                                     # a working line not yet sent as its `said` event
@@ -1296,7 +1294,7 @@ class Handler(BaseHTTPRequestHandler):
             before a tool call (only reasoning). A typed stream gets none of them, except the web chat's, which gets
             the status events (waiting for another thread, started), `said`, a working line confirmed as
             narration (INTERIM_NOTE), whole, and `writes_tracked` and `wrote`, what each tool call wrote (its
-            cards): every other client's typed stream is byte for byte what it was before voice and threads
+            cards): every other client's successful typed stream is byte for byte what it was before voice and threads
             (test_voice_api, test_voice_session)."""
             if spoken or (stream and channel == "web"
                           and shaft_event.get("type") in ("status", "said", "writes_tracked", "wrote")):
@@ -1367,6 +1365,7 @@ class Handler(BaseHTTPRequestHandler):
                 if t == "error":
                     if error is None:          # later errors must not mask the cause
                         error = ev["message"]
+                        interrupted = bool(ev.get("interrupted"))
                 elif (n := _note(ev)) is not None:
                     notes.append(n)
                     if stream:
@@ -1397,12 +1396,20 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.write(_chunk(cid, model, {"content": content[0]}))
             spent = self._timed(model, title, talk_id, channel, timing, answered=bool(content) and not error,
                                 spoken=("cowork" if cowork else "talk") if voice else "")
+            if error and content and channel != "web" and not spoken:
+                # Clients that only read the answer must see that the partial text is incomplete.
+                suffix = f"\n\n[error: {error}]"
+                content.append(suffix)
+                if stream:
+                    self.wfile.write(_chunk(cid, model, {"content": suffix}))
             if stream:
                 if error and not content:
                     self.wfile.write(_chunk(cid, model, {"content": f"[error: {error}]"}))
-                # the breakdown goes to the web chat only: every other client's stream stays as it was
+                # Only the web chat gets the breakdown.
                 self.wfile.write(_chunk(cid, model, {}, "stop", interjections_heard=heard,
-                                        **({"reply_error": {"message": error, "tools_ran": tools_ran}} if error else {}),
+                                        **({"reply_error": {"message": error, "tools_ran": tools_ran,
+                                                           **({"kind": "interrupted"} if interrupted else {})}}
+                                           if error else {}),
                                         **({"timing": spent} if spent and channel == "web" else {}),
                                         **({"model_fallback": pick["fallback"]} if pick and pick.get("fallback") else {})))
                 self.wfile.write(b"data: [DONE]\n\n")

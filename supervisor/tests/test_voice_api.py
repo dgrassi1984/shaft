@@ -63,6 +63,22 @@ VOICE = [TYPED[0], STARTED, TYPED[1], event(type="status", phase="waiting for th
          TYPED[6], TYPED[7], TYPED[8]]
 
 
+class InterruptedWarmReplyTest(unittest.TestCase):
+    def test_warm_death_after_narration_is_not_an_answer(self):
+        """Bug guarded (2026-12-22): a warm agent killed after narration left a successful empty reply."""
+        chunks = base.failed_turn(WEATHER[:6], channel="web", warm=True)
+        self.assertEqual(chunks[-1]["reply_error"], {
+            "message": "wisp stopped without answering (exit -15): terminated", "tools_ran": True,
+            "kind": "interrupted"})
+
+    def test_warm_death_during_answer_keeps_spoken_content_clean(self):
+        """Bug guarded (2026-12-22): a warm agent's partial spoken answer lacked an interruption notice."""
+        chunks = base.failed_turn([{"type": "content", "text": "Half"}], warm=True)
+        self.assertEqual(chunks[-1]["reply_error"]["kind"], "interrupted")
+        self.assertIs(chunks[-1]["reply_error"]["tools_ran"], False)
+        self.assertEqual("".join(c["choices"][0]["delta"].get("content", "") for c in chunks), "Half")
+
+
 class VoiceApiTest(unittest.TestCase):
     setUp = base.ApiTest.setUp
     req = base.ApiTest.req
@@ -183,6 +199,8 @@ class VoiceApiTest(unittest.TestCase):
         cut = [e for e in WEATHER if e["type"] != "turn_end"]
         got = self.chat(cut, voice=True)
         self.assertEqual(got[-4:-2], [event(type="step_end", answer=True), [{"content": "It is sunny."}, None, {}]])
+        self.assertEqual(got[-2][2]["reply_error"], {"message": "wisp stopped without answering (exit 0)",
+                                                     "tools_ran": True, "kind": "interrupted"})
 
     def test_drafts_of_a_call_cut_off_and_asked_again_are_closed_as_not_the_answer(self):
         """Bug guarded: the drafts of a model call cut off at max_tokens (discarded by llm._answer) left open, so the

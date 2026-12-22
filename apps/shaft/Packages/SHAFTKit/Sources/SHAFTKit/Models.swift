@@ -1076,7 +1076,7 @@ public struct DocChange: Codable, Sendable, Equatable {
 
 /// Why a reply failed and how to recover (§4.4).
 public struct Failure: Codable, Sendable, Equatable {
-    /// `"stopped"`, `"connection"`, `"service"`, `"model"` or `"unknown"`.
+    /// `"stopped"`, `"connection"`, `"service"`, `"model"`, `"interrupted"` or `"unknown"`.
     public var kind: String
     public var why: String
     public var action: String?

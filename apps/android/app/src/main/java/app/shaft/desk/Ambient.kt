@@ -311,6 +311,7 @@ private fun TalkPanel(talk: Talk, onClose: () -> Unit) {
             is Talk.Reply -> {
                 Text("You: ${talk.heard}", color = Palette.dim, fontSize = 13.sp)
                 Text(talk.text, color = Palette.text)
+                talk.incomplete?.let { Text(it, color = Palette.red, fontSize = 13.sp) }
             }
             is Talk.Failed -> Text(talk.message, color = Palette.red)
         }
