@@ -365,6 +365,9 @@ struct AssistantItemView: View {
                 }
                 .buttonStyle(.plain)
             }
+            ForEach(answer.maps) { map in
+                MapCard(map: map, instance: screen.instance)
+            }
             if !answer.attachments.isEmpty { AttachmentsView(attachments: answer.attachments) }
             if !answer.answered.isEmpty || !answer.opened.isEmpty {
                 FlowLayout {

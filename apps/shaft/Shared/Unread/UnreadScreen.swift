@@ -252,6 +252,9 @@ private struct UnreadConversationCard: View {
                     }
                     if !reply.text.isEmpty { text(of: reply) }
                     AttachmentsView(attachments: reply.attachments)
+                    ForEach(reply.maps) { map in
+                        MapCard(map: map, instance: conversation.instance)
+                    }
                     if chat != nil { replyActions(reply) }
                 }
                 .padding(Design.Space.s12)
@@ -307,7 +310,7 @@ private struct UnreadConversationCard: View {
 
     /// ↩ Reply and its 🎙 (always beside it), and on iOS Quote… for a part of it.
     private func replyActions(_ reply: UnreadReply) -> some View {
-        let source = reply.text.isEmpty ? "(a file)" : reply.text
+        let source = reply.text.isEmpty ? (reply.attachments.isEmpty && !reply.maps.isEmpty ? "(a map)" : "(a file)") : reply.text
         return HStack(spacing: Design.Space.s8) {
             Spacer(minLength: 0)
             #if os(iOS)

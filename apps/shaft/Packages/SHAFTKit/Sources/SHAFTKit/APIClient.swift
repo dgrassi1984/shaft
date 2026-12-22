@@ -962,6 +962,19 @@ public final class APIClient: Sendable {
 
     // MARK: Settings and services (§15)
 
+    public func usualRoads(_ instance: String) async throws -> UsualRoads {
+        try await get("/app/v1/map/\(instance)")
+    }
+
+    public func saveUsualRoad(_ instance: String, map: String, road: Int) async throws -> SavedMap {
+        struct Body: Encodable { let map: String; let road: Int }
+        return try await post("/app/v1/map/\(instance)/usual", json: Body(map: map, road: road))
+    }
+
+    public func forgetUsualRoad(_ instance: String, name: String) async throws -> UsualRoads {
+        try await post("/app/v1/map/\(instance)/forget", json: ["name": name])
+    }
+
     public func settings(_ instance: String) async throws -> InstanceSettings {
         try await get("/app/v1/settings/\(instance)")
     }

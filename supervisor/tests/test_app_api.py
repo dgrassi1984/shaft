@@ -1041,6 +1041,62 @@ class PinnedCardTest(AppTest):
                          "Before\n\n> (from the card «Plan», plan)\n> first\n> second\n\nYes\n\n> plain")
 
 
+class MapsApiTest(AppTest):
+    def test_map_only_unread_replies_and_previews_match_the_feed(self):
+        from supervisor import maps
+        m = maps._new(maps._now(), "Places", "car", None, None, [])
+        m["stops"] = [maps._stop(maps._place({"id": "place", "name": "Example place"}))]
+        with maps.store("wisp") as data:
+            data["maps"].append(m)
+        self.paired_since("2026-11-03T14:00:00")
+        turns = [turn("assistant", "2026-11-03T14:01:00", "Earlier"),
+                 turn("assistant", "2026-11-03T14:02:00", maps=[m["id"]])]
+        main = self.chat(turns, cid="web-main", kind="from")
+        thread = self.chat(turns)
+        conversations = {c["cid"]: c["replies"] for c in self.get("/app/v1/unread")["conversations"]}
+        for cid in ("from", CID):
+            path = "/app/v1/chat/wisp" if cid == "from" else f"/app/v1/chat/wisp/{cid}"
+            earlier, reply = conversations[cid]
+            item = next(i for i in self.get(path)["items"] if i["key"] == reply["key"])
+            self.assertNotIn("maps", earlier)
+            self.assertEqual(reply["text"], "")
+            self.assertEqual(reply["attachments"], [])
+            self.assertEqual(reply["maps"], item["maps"])
+            self.assertEqual(reply["maps"], maps.items("wisp", [m["id"]]))
+        self.assertEqual(web_chat.summary("wisp")["line"], "(a map)")
+        previews = self.get("/app/v1/threads/wisp")
+        self.assertEqual(previews["from"]["line"], "(a map)")
+        self.assertEqual(previews["threads"][0]["line"], "(a map)")
+
+        for chat in (main, thread):
+            chat["turns"][-1]["attachments"] = [{"name": "example.png", "path": "example.png", "bytes": 1}]
+            web_chat.save(chat)
+        self.assertEqual(web_chat.summary("wisp")["line"], "(a file)")
+        previews = self.get("/app/v1/threads/wisp")
+        self.assertEqual(previews["from"]["line"], "(a file)")
+        self.assertEqual(previews["threads"][0]["line"], "(a file)")
+
+    def test_map_routes_validate_instance_and_road(self):
+        from supervisor import maps
+        for suffix, method in (("", "GET"), ("/usual", "POST"), ("/forget", "POST")):
+            self.error(self.api("/app/v1/map/missing" + suffix, method), 404, "not_found")
+        start = maps._place({"id": "start", "name": "Start"})
+        end = maps._place({"id": "end", "name": "End"})
+        m = maps._new(maps._now(), "Route", "car", start, end, [])
+        m["roads"] = [{"name": "Example road", "distance_m": 1000, "duration_s": 600,
+                       "tolls": False, "points": None, "via": [], "notices": []}]
+        with maps.store("wisp") as data:
+            data["maps"].append(m)
+        path = "/app/v1/map/wisp/usual"
+        for fields in ({}, {"road": "0"}, {"road": True}, {"road": None}):
+            self.error(self.api(path, "POST", {"map": m["id"], **fields}), 400, "bad_request")
+        self.error(self.api(path, "POST", {"map": m["id"], "road": 1}), 409, "refused")
+        self.error(self.api(path, "POST", {"map": "missing", "road": 0}), 404, "not_found")
+        self.error(self.api("/app/v1/map/wisp/forget", "POST", {"name": "missing"}), 404, "not_found")
+        self.assertEqual(self.get(path, method="POST", data={"map": m["id"], "road": 0})["map"]["road"], 0)
+        self.assertEqual(self.get("/app/v1/map/wisp")["usual"][0]["name"], "Start to End")
+
+
 class LongPollTest(AppTest):
     def test_held_poll_without_at_does_not_undo_away(self):
         """A held poll without at re-marked watching after away and suppressed native push."""

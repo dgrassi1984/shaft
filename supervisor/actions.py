@@ -47,6 +47,8 @@ CLASSES = ('reversible', 'staged', 'irreversible')
 # anything. http_request uses instance-owned keys, not
 # operator credentials. New operator write tools must be added here before being offered by the broker.
 OPERATOR_TOOLS = {
+    'map_search': 'read', 'map_route': 'read', 'map_along': 'read',
+    'map_show': 'reversible', 'map_usual': 'reversible',
     'drive_search': 'read', 'drive_read': 'read', 'drive_download': 'read',
     'gchat_search': 'read', 'gchat_read': 'read', 'gchat_download': 'read',
     'browser_tabs': 'read', 'browser_read': 'read', 'browser_image': 'read', 'screen_look': 'read',
