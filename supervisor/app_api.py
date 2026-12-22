@@ -1177,7 +1177,8 @@ def _mail_answered(n: str, draft: dict, answer: dict, value) -> str:
     except ValueError as e:
         raise Refusal(400, "bad_answer", str(e)) from None
     except Exception as e:   # Google's refusal or a network failure: said as it is, so he can retry or log in again
-        raise Refusal(502, "not_sent", f"Not sent: {type(e).__name__}: {e}", **fix_of(e)) from None
+        what = str(e) if isinstance(e, google.ApiError) else f"{type(e).__name__}: {e}"
+        raise Refusal(502, "not_sent", f"Not sent: {what}", **fix_of(e)) from None
     return "\n\n" + mail_card.sent_note(sent, text)
 
 

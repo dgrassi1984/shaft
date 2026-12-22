@@ -10,6 +10,7 @@ struct MailDraftCard: View {
     @State private var dictation = FieldDictation()
     @State private var finishing = false
     @State private var showsCcBcc = false
+    @ScaledMetric(relativeTo: .callout) private var labelWidth = 60
     @FocusState private var focused: Bool
     @FocusState private var headerFocus: Header?
 
@@ -72,7 +73,7 @@ struct MailDraftCard: View {
             }
             if let url = draft.url.flatMap(URL.init(string:)) {
                 Link("Open in Gmail", destination: url)
-                    .font(.callout)
+                    .font(.callout).foregroundStyle(Color.brand)
             }
             let excess = edit.text.unicodeScalars.count - draft.max
             if excess > 0 {
@@ -98,7 +99,8 @@ struct MailDraftCard: View {
                     .font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
                     .accessibilityIdentifier("answer-sending-\(pending.request.mid)")
             } else {
-                if let error = pending?.error {
+                // With changes made here, the choice above says it.
+                if let error = pending?.error, error.code != "changed" || screen.chat.questionAnswers.mailEdits[file] == nil {
                     Text(error.message).font(.callout).foregroundStyle(Color.textSecondary)
                 }
                 HStack(spacing: Design.Space.s12) {
@@ -135,7 +137,9 @@ struct MailDraftCard: View {
     private func row(_ label: String, key: WritableKeyPath<MailEdit, String>, field: Header) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
             Text(label).font(.callout).foregroundStyle(Color.textSecondary)
-            TextField(label, text: binding(key))
+                .frame(minWidth: labelWidth, alignment: .leading)
+                .accessibilityHidden(true)
+            TextField("", text: binding(key))         // no prompt: an empty Bcc read "Bcc Bcc"
                 .textFieldStyle(.plain)
                 .font(.body)
                 .foregroundStyle(Color.textPrimary)
@@ -151,6 +155,8 @@ struct MailDraftCard: View {
     private func submit(send: Bool) {
         guard !sending, pending?.answer == nil, !send || canSend else { return }
         finishing = true
+        focused = false          // else the keyboard returns when the fields are enabled again, under the next tap
+        headerFocus = nil
         Task {
             defer { finishing = false }
             guard await dictation.finishForSend(timeout: .seconds(4)) else { return }
@@ -189,7 +195,7 @@ struct MailDraftStatus: View {
     var body: some View {
         Text(status).font(.callout).foregroundStyle(Color.textSecondary)
         if let url = draft.url.flatMap(URL.init(string:)) {
-            Link("Open in Gmail", destination: url).font(.callout)
+            Link("Open in Gmail", destination: url).font(.callout).foregroundStyle(Color.brand)
         }
     }
 }

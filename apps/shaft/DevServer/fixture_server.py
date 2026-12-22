@@ -199,7 +199,7 @@ def pretend_gmail(base: Path):
             raise AssertionError("the fixture never calls Google")
         fail = base / "gmail-fail"
         gmail.fail_send = 400 if fail.exists() else None
-        if gmail.fail_send and req.full_url.endswith("/drafts/send"):
+        if gmail.fail_send and "/drafts/send" in req.full_url:
             fail.unlink()
         return gmail(req, timeout)
     return urlopen
