@@ -8,7 +8,7 @@ The classification table lives in `supervisor/actions.py`.
 
 | Class | Existing tools and arguments | Initial behavior |
 |---|---|---|
-| reversible | Calendar creates without supplied attendees; moves whose current event tells nobody; `mail_draft` and `mail_draft_update` (a draft in your mailbox, never sent) | Direct |
+| reversible | Calendar creates without supplied attendees; moves whose current event tells nobody; `mail_draft` and `mail_draft_update` (a draft in your mailbox, sent only by you) | Direct |
 | staged | Calendar creates/moves with supplied attendees; moves with another attendee or organiser, or an incomplete attendee list; every `calendar_respond` | Proposal |
 | irreversible | Sending as the operator or deleting. No existing operator broker tool does either | Always a proposal |
 
@@ -16,8 +16,8 @@ Mail and calendar reads keep their current grant checks and do not change class 
 `send_message` is outside the class model for every recipient. It sends as the instance, never as the operator,
 and class demotions do not change message delivery.
 Instance-owned keys and API calls are outside this operator-account model. There are no operator
-mail-send, Notion-write, or Docs-write broker tools today. Operator mail drafts are written to your mailbox and
-never sent; you send them from Gmail.
+mail-send, Notion-write, or Docs-write broker tools today. Operator mail drafts are written to your mailbox;
+you send them, from the draft's card in the chat (`supervisor/mail_card.py`) or from Gmail.
 Supplied attendees require a proposal even if the only supplied address is the operator's, preserving the
 existing calendar rule. A move's classification uses the current Google event, never just the caller's arguments.
 
@@ -127,7 +127,9 @@ out of the run (and logged), and battery exams never get any.
 `mail_attachment` for a label (`*`: the whole mailbox, drafts, trash and spam still left out). The credential and the grant stay with
 the supervisor, which enforces the label on every call (see [integrations](integrations.md)).
 `shaft mail <name> grant-draft <alias> <label>` adds `mail_draft` and `mail_draft_update`: the instance picks which
-drafted account a draft is written from, and replies in a thread only on a label with the draft flag. Nothing is sent.
+drafted account a draft is written from, and replies in a thread only on a label with the draft flag. An instance never sends one: a draft goes
+out only when you press Send on its card, exactly as the card shows it (`app_api._mail_answered`, `mail_card.send`, which
+checks the draft grant and Gmail's current version again).
 A draft can carry labels, only ones granted to the instance for drafts on that account.
 
 ### Drive grants

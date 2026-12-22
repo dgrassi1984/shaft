@@ -1060,7 +1060,7 @@ def remove_shared_folder(name: str, which: str | None = None) -> list[Path]:
 # be limited to a label, so the grant and the credential stay here and supervisor/mail.py enforces the label.
 def mail_grants(name: str) -> list[dict]:
     """The labels this instance may read (`shaft mail <name> grant <alias> <label>`): [{account, label, draft?}].
-    `draft` (`shaft mail <name> grant-draft <alias> <label>`) also lets it leave drafts — never send — from that
+    `draft` (`shaft mail <name> grant-draft <alias> <label>`) also lets it leave drafts — only the operator sends them — from that
     account, in that label's threads; drafting implies reading, and removing it keeps the read."""
     raw = _tool_settings(name).get("mail")
     return [{"account": g["account"], "label": g["label"], **({"draft": True} if g.get("draft") is True else {})}

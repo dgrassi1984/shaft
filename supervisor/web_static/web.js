@@ -243,6 +243,110 @@
     return morphChildren(el, nodes) && cardsComplete;
   }
 
+  const MAIL_FIELDS = ["mail_to", "mail_cc", "mail_bcc", "mail_subject", "mail_text"];
+  function mailField(root, name) {
+    return root.querySelector(`[name="${name}"]`);
+  }
+  function mailDirty(draft) {
+    return MAIL_FIELDS.some(name => {
+      const f = mailField(draft, name);
+      return !!f && f.value !== f.defaultValue;
+    });
+  }
+  function syncMailParts(draft, nextDraft) {
+    for (const sel of [".mail-from", ".mail-formatted", ".mail-attachments", ".mail-link"]) {
+      const cur = draft.querySelector(sel);
+      const nxt = nextDraft.querySelector(sel);
+      if (cur && nxt) cur.replaceWith(nxt);
+      else if (cur) cur.remove();
+      else if (nxt) {
+        if (sel === ".mail-from") mailField(draft, "mail_version")?.after(nxt);
+        else if (sel === ".mail-formatted") draft.querySelector('label[for^="mail-text-"]')?.before(nxt);
+        else draft.appendChild(nxt);
+      }
+    }
+  }
+  function applyMailIncoming(answer, incoming, keepMine) {
+    const draft = answer.querySelector(".question-draft");
+    if (!draft || !incoming) return;
+    const ver = mailField(draft, "mail_version");
+    const nextVer = mailField(incoming, "mail_version");
+    if (!keepMine) {
+      for (const name of MAIL_FIELDS) {
+        const cur = mailField(draft, name);
+        const nxt = mailField(incoming, name);
+        if (cur && nxt) {
+          cur.defaultValue = nxt.value;
+          cur.value = nxt.value;
+        }
+      }
+    }
+    syncMailParts(draft, incoming);       // the files and formatting are Gmail's in both cases: no field here edits them
+    if (ver && nextVer) {
+      ver.defaultValue = nextVer.value;
+      ver.value = nextVer.value;
+    }
+    delete answer._mailIncoming;
+    const notice = answer.querySelector("[data-mail-conflict]");
+    if (notice) notice.remove();
+    if (!answer.dataset.busy) {
+      answer.querySelectorAll("button[type=submit]").forEach(b => { b.disabled = false; });
+    }
+  }
+  function showMailConflict(answer, incoming) {
+    answer._mailIncoming = incoming;
+    let notice = answer.querySelector("[data-mail-conflict]");
+    if (!notice) {
+      notice = document.createElement("div");
+      notice.className = "mail-conflict warn";
+      notice.setAttribute("role", "status");
+      notice.setAttribute("data-mail-conflict", "1");
+      notice.dataset.mailConflict = "1";
+      const p = document.createElement("p");
+      p.textContent = "This draft was changed in Gmail while you were editing.";
+      const actions = document.createElement("div");
+      actions.className = "actions";
+      const useBtn = document.createElement("button");
+      useBtn.type = "button";
+      useBtn.className = "small";
+      useBtn.setAttribute("data-mail-resolve", "theirs");
+      useBtn.dataset.mailResolve = "theirs";
+      useBtn.textContent = "Use Gmail's version";
+      const keepBtn = document.createElement("button");
+      keepBtn.type = "button";
+      keepBtn.className = "small";
+      keepBtn.setAttribute("data-mail-resolve", "mine");
+      keepBtn.dataset.mailResolve = "mine";
+      keepBtn.textContent = "Keep mine";
+      actions.appendChild(useBtn);
+      actions.appendChild(keepBtn);
+      notice.appendChild(p);
+      notice.appendChild(actions);
+      const draft = answer.querySelector(".question-draft");
+      if (draft) draft.appendChild(notice);
+      else answer.appendChild(notice);
+    }
+    answer.querySelectorAll("button[type=submit]").forEach(b => { b.disabled = true; });
+  }
+  function syncMailDraft(answer, draft, nextDraft) {
+    const ver = mailField(draft, "mail_version");
+    const nextVer = mailField(nextDraft, "mail_version");
+    if (!ver || !nextVer || ver.value === nextVer.value) return;
+    if (!mailDirty(draft) && !answer._mailIncoming) {
+      applyMailIncoming(answer, nextDraft, false);
+    } else {
+      showMailConflict(answer, nextDraft);
+    }
+  }
+  document.addEventListener("click", (ev) => {
+    const btn = ev.target.closest && ev.target.closest("[data-mail-resolve]");
+    if (!btn) return;
+    const form = btn.closest("form[data-answer]");
+    if (!form || !form._mailIncoming) return;
+    const choice = btn.dataset?.mailResolve || btn.getAttribute("data-mail-resolve");
+    applyMailIncoming(form, form._mailIncoming, choice === "mine");
+  });
+
   function morphChildren(el, next) {
     const children = [...el.children];
     const arrived = new Set(next.map(n => n.dataset.mid).filter(Boolean));
@@ -275,7 +379,13 @@
             const draft = answer.querySelector(".question-draft");
             const nextDraft = nextAnswer.querySelector(".question-draft");
             if (draft && nextDraft) {
-              draft.querySelector(".draft-signature").replaceWith(nextDraft.querySelector(".draft-signature"));
+              if (mailField(draft, "mail_version") && mailField(nextDraft, "mail_version")) {
+                syncMailDraft(answer, draft, nextDraft);
+              } else {
+                const sig = draft.querySelector(".draft-signature");
+                const nextSig = nextDraft.querySelector(".draft-signature");
+                if (sig && nextSig) sig.replaceWith(nextSig);
+              }
             } else if (nextDraft) {
               answer.querySelector("fieldset").before(nextDraft);
             } else if (draft) {
@@ -773,6 +883,7 @@
       return;
     }
     if (form.dataset.busy) return;                  // one at a time: a second Enter sent it twice (Codex review)
+    if (form._mailIncoming) return;
     if (form._docEditorLoading) return;
     const docResult = form._docEditor && syncDocEditor(form);
     if (docResult && !docResult.ok) {
@@ -804,8 +915,14 @@
     form.dataset.busy = "1";
     const typed = exactDoc ?? (box ? box.value : null); // what this send carries
     const mid = chatSend(form) || form.dataset.answer ? form.querySelector("input[name=mid]") : null;
-    const draftText = form.querySelector(".question-draft textarea");
-    if (draftText && mid) {
+    const mailVer = form.querySelector('[name="mail_version"]');
+    const draftText = mailVer ? null : form.querySelector(".question-draft textarea");
+    if (mailVer && mid) {
+      const currentMail = ["mail_version", "mail_to", "mail_cc", "mail_bcc", "mail_subject", "mail_text"]
+        .map(name => form.querySelector(`[name="${name}"]`)?.value ?? "").join("\0");
+      if (form._mailDraft !== currentMail) mid.value = "";
+      form._mailDraft = currentMail;
+    } else if (draftText && mid) {
       // The same for a Chat draft edited after such a send: a new id, so the server says what was really sent.
       if (form._draftText !== draftText.value) mid.value = "";
       form._draftText = draftText.value;
@@ -961,7 +1078,7 @@
       delete form._inflight;
       savePasted(form);
       clearTimeout(limit);
-      buttons.forEach(b => { b.disabled = false; });
+      buttons.forEach(b => { if (!form._mailIncoming) b.disabled = false; });
       delete form.dataset.busy;
       delete form._afterDocSave;
     }

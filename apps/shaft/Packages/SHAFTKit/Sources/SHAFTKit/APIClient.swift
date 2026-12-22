@@ -384,6 +384,12 @@ public final class APIClient: Sendable {
         try await post("/app/v1/chat/\(instance)/answer", json: body)
     }
 
+    public func refreshMailDraft(_ instance: String, file: String) async throws -> MailDraft {
+        struct Response: Decodable { let mailDraft: MailDraft }
+        let response: Response = try await post("/app/v1/chat/\(instance)/mail-draft", json: ["file": file])
+        return response.mailDraft
+    }
+
     /// Send a message (multipart, §6). The same `mid` again answers as the first send did, never sending twice.
     public func send(_ instance: String, _ message: OutgoingMessage) async throws -> SendResponse {
         try await send(instance, message, mailboxKeyID: nil)
