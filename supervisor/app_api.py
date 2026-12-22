@@ -3588,6 +3588,41 @@ def _delete_key(req: Request, n: str) -> Response:
     return _keys_verb(req, n, ["delete", name])
 
 
+# -- standing orders -------------------------------------------------------------------------------------------------
+def _orders_verb(req: Request, n: str, action: str, *values: str) -> Response:
+    from . import actions
+    code, rows = actions.run_json(["orders", n, action, "--via", "app", "--json", "--", *values], who=_who(req))
+    last = rows[-1] if rows else {}
+    if code != 0 or not last.get("ok"):
+        kind = last.get("code")
+        status = {"bad_request": 400, "not_found": 404}.get(kind, 409)
+        raise Refusal(status, kind if kind in ("bad_request", "not_found") else "refused", _verb_said(rows))
+    return _json(200, {k: last[k] for k in ("orders", "dropped", "max_text", "max_orders")})
+
+
+def _get_orders(req: Request, n: str) -> Response:
+    return _orders_verb(req, n, "list")
+
+
+def _add_order(req: Request, n: str) -> Response:
+    from . import orders
+    data = _body(req)
+    text = data.get("text")
+    if (set(data) != {"text"} or not isinstance(text, str) or not text.strip()
+            or len(text) > orders.TEXT_MAX or "\x00" in text):
+        raise Refusal(400, "bad_request", f"An order needs text of at most {orders.TEXT_MAX} characters.")
+    return _orders_verb(req, n, "add", text)
+
+
+def _drop_order(req: Request, n: str) -> Response:
+    from . import orders
+    data = _body(req)
+    oid = data.get("id")
+    if set(data) != {"id"} or not isinstance(oid, str) or not orders.ID.fullmatch(oid):
+        raise Refusal(400, "bad_request", "A valid order id is required.")
+    return _orders_verb(req, n, "drop", oid)
+
+
 # -- meetings (§20) ---------------------------------------------------------------------------------------------------
 MEETING_ID = rf"(?P<meeting_id>{meetings.ID})"
 MEETING_ERRORS = {
@@ -3912,6 +3947,8 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/access/{N}", {"GET": _get_access, "POST": _set_access}),
     (rf"/keys/{N}", {"GET": _get_keys, "POST": _set_key}),
     (rf"/keys/{N}/delete", {"POST": _delete_key}),
+    (rf"/orders/{N}", {"GET": _get_orders, "POST": _add_order}),
+    (rf"/orders/{N}/drop", {"POST": _drop_order}),
     (r"/messengers/(?P<app>signal|whatsapp)/chats", {"GET": _messenger_chats}),
     (r"/messengers/signal/allow", {"POST": _allow_signal}),
     (rf"/google/{ALIAS}/labels", {"GET": _google_labels}),

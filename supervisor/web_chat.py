@@ -1310,6 +1310,7 @@ def _flush_queue(chat: dict, beside: list[dict] | None = None) -> bool:
         return False
     turn = {"role": "user", "content": "\n\n".join(t["content"] for t in queued),
             "shown": "\n\n".join(t.get("shown", "") for t in queued), "ts": _now(),
+            "sent_at": min(t.get("ts", "") for t in queued),
             "attachments": [a for t in queued for a in t.get("attachments", [])],
             **({"model": queued[0]["model"]} if queued[0].get("model") else {})}
     if looking := [t["looking"] for t in queued if "looking" in t]:

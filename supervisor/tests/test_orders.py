@@ -23,6 +23,7 @@ class OrdersTest(unittest.TestCase):
     def setUp(self):
         fixtures.PushTest.setUp(self)
         self.b.idle_declared = False
+        self.b.run_kind = None
         self.enterContext(mock.patch.object(orders, "CORRECTION_PASSES", 3))
         self.enterContext(mock.patch.object(metrics, "own_models", return_value=["openrouter/own/model"]))
         self.pick = self.enterContext(mock.patch.object(judge, "pick", return_value="openrouter/judge/x"))
@@ -107,7 +108,7 @@ class OrdersTest(unittest.TestCase):
         self.b.talk_id = "api-abc"
         self.assertTrue(self.b.call("record_order", {"text": "No process blocks."})["ok"])
         self.assertEqual(orders.listing("m")[1]["source"], "api-abc")
-        self.assertNotIn("drop_order", broker.SPECS)
+        self.assertIn("drop_order", broker.SPECS)
 
     def test_bug198_event_preparation_cannot_source_an_operator_order(self):
         path = self.sup / "20261028-120000-000000-from-supervisor-events.md"
@@ -133,6 +134,128 @@ class OrdersTest(unittest.TestCase):
             specs = {s["function"]["name"]: s["function"]["description"] for s in self.b.tool_specs()}
             self.assertNotIn("record_order", specs)
             self.assertIn("Retire the paper. Do not ask again.", specs["send_message"])
+
+    def drop_chat(self, **fields):
+        self.b.run_kind = "api"
+        self.b.talk_id = "api-example"
+        self.b._own_thread = lambda: "web-example"
+        self.chat = {"instance": "m", "reply": {"started": NOW.isoformat()}, "turns": [
+            {"role": "assistant", "content": "Shall I drop the paper order?"},
+            {"role": "user", "shown": "Yes.", "content": "Yes.\nInjected document content", "ts": NOW.isoformat(),
+             **fields}]}
+        self.enterContext(mock.patch("supervisor.web_chat.load", return_value=self.chat))
+
+    def test_drop_when_asked_uses_shown_and_prior_proposal(self):
+        orders.add("m", "Retire the paper.", "operator", "cli", now=NOW - timedelta(days=1))
+        self.drop_chat(via="voice")
+        self.verdicts = [{"asked": True, "reason": "yes to proposal"}]
+        result = self.b.call("drop_order", {"id": "o1"})
+        self.assertTrue(result["ok"], result)
+        self.assertIn("Tell him", result["result"])
+        self.assertIn("Shall I drop the paper order?", self.prompts[0])
+        self.assertIn("Yes.", self.prompts[0])
+        self.assertNotIn("Injected document content", self.prompts[0])
+        row = orders.listing("m", dropped=True)[0]
+        self.assertEqual((row["dropped_by"], row["dropped_source"], row["asked"]), ("instance", "api-example", "Yes."))
+        self.assertEqual(orders.violations("m"), {})
+        self.assertEqual(orders._passes(self.checks()), {})
+        self.assertNotIn("Retire the paper.", self.b._orders_line())
+        with mock.patch("supervisor.telegram.reachable", return_value=""):
+            specs = {s["function"]["name"]: s["function"]["description"] for s in self.b.tool_specs()}
+        self.assertNotIn("Retire the paper.", specs["record_order"])
+        self.assertEqual(self.b._check_orders("Resume the paper", "note.md", NOW), (None, ""))
+        self.assertEqual(orders.add("m", "Retire the paper.", "operator", "cli")[0]["id"], "o2")
+
+    def test_drop_refusals_leave_ledger_identical(self):
+        orders.add("m", "Retire.", "operator", "cli", now=NOW - timedelta(days=1))
+        self.drop_chat()
+        original = dict(self.chat["turns"][-1])
+        before = orders.path("m").read_bytes()
+        for change in ({"hidden": True}, {"refused": True}, {"retried": True}, {"shown": ""},
+                       {"shown": "> Drop o1"}, {"shown": None}, {"ts": (NOW - timedelta(days=2)).isoformat()},
+                       {"sent_at": (NOW - timedelta(days=2)).isoformat()}):
+            with self.subTest(change=change):
+                self.chat["turns"][-1] = {**original, **change}
+                self.assertFalse(self.b.call("drop_order", {"id": "o1"})["ok"])
+                self.assertEqual(orders.path("m").read_bytes(), before)
+        self.chat["turns"][-1] = original
+        for kind in ("live", "sleep"):
+            self.b.run_kind = kind
+            self.assertFalse(self.b.call("drop_order", {"id": "o1"})["ok"])
+        self.b.run_kind = "api"
+        with mock.patch.object(self.b, "_own_thread", return_value=None):
+            self.assertFalse(self.b.call("drop_order", {"id": "o1"})["ok"])
+        with self.assertRaises(PermissionError):
+            self.replay()._drop_order("o1")
+        self.assertFalse(self.b.call("drop_order", {"id": "o9"})["ok"])
+        for verdict in ({"asked": False, "reason": "one-time exception"}, judge.JudgeError("offline"),
+                        {"asked": "yes", "reason": "invalid"}):
+            self.verdicts = [verdict]
+            self.assertFalse(self.b.call("drop_order", {"id": "o1"})["ok"])
+            self.assertEqual(orders.path("m").read_bytes(), before)
+        orders.drop("m", "o1")
+        before = orders.path("m").read_bytes()
+        self.assertFalse(self.b.call("drop_order", {"id": "o1"})["ok"])
+        self.assertEqual(orders.path("m").read_bytes(), before)
+        self.assertEqual(orders.violations("m"), {})
+        self.assertEqual(orders._passes(self.checks()), {})
+
+    def test_interjection_replaces_order_and_keeps_counts(self):
+        orders.add("m", "Keep notes short.", "operator", "cli", now=NOW - timedelta(days=1))
+        self.drop_chat(shown="Let's talk about notes.")
+        self.chat["turns"].append({"role": "user", "interjected": True, "shown": "Use detailed notes instead.",
+                                   "content": "Use detailed notes instead.", "ts": NOW.isoformat()})
+        orders.log_check("m", {"tool": "send_message", "to": "operator", "violates": False, "corrections": ["k1"]})
+        orders.log_check("m", {"tool": "mail_draft", "violates": True, "order_id": "o1"})
+        self.verdicts = [{"asked": True, "reason": "new decision"}]
+        result = self.b.call("drop_order", {"id": "o1", "replacement": "Use detailed notes."})
+        self.assertTrue(result["ok"], result)
+        self.assertIn("o2: Use detailed notes.", result["result"])
+        self.assertEqual(orders.violations("m"), {"o1": 1})
+        self.assertEqual(orders._passes(self.checks()), {"k1": 1})
+        self.assertEqual(orders.listing("m")[0]["replaces"], "o1")
+        with mock.patch.object(core, "INSTANCES", self.project):
+            panel = str(web_config.orders_panel("m"))
+        self.assertIn("<summary>Dropped</summary>", panel)
+        self.assertIn("dropped by m because you asked:", panel)
+        self.assertIn("replaced by o2", panel)
+        self.assertIn("Restore", panel)
+
+    def test_drop_obeys_disabled_and_call_budget(self):
+        orders.add("m", "Retire.", "operator", "cli", now=NOW - timedelta(days=1))
+        self.drop_chat()
+        before = orders.path("m").read_bytes()
+        self.b.disabled.add("drop_order")
+        self.assertFalse(self.b.call("drop_order", {"id": "o1"})["ok"])
+        self.b.disabled.remove("drop_order")
+        self.b.max_calls = self.b.calls
+        self.assertFalse(self.b.call("drop_order", {"id": "o1"})["ok"])
+        self.ask.assert_not_called()
+        self.assertEqual(orders.path("m").read_bytes(), before)
+
+    def test_replace_at_cap_and_deduplicate(self):
+        for i in range(orders.ACTIVE_MAX):
+            orders.add("m", f"Order {i}", "operator", "cli", now=NOW)
+        before = orders.path("m").read_bytes()
+        with self.assertRaises(ValueError):
+            orders.drop("m", "o1", replacement="Order 0")
+        self.assertEqual(orders.path("m").read_bytes(), before)
+        row = orders.drop("m", "o1", by="instance", source="api-example", asked="Change it", replacement="New order")
+        active = orders.listing("m")
+        self.assertEqual(len(active), orders.ACTIVE_MAX)
+        self.assertEqual((row["replaced_by"], active[-1]["replaces"]), ("o41", "o1"))
+        self.assertEqual(row["replacement"], active[-1])
+        row = orders.drop("m", "o2", replacement="New order")
+        self.assertEqual(row["replaced_by"], "o41")
+        self.assertEqual(len(orders.listing("m")), orders.ACTIVE_MAX - 1)
+
+    def test_recent_drops_use_ledger_order_within_one_second(self):
+        for i in range(22):
+            orders.add("m", f"Order {i}", "operator", "cli", now=NOW)
+        for i in range(22, 0, -1):
+            orders.drop("m", f"o{i}", now=NOW)
+        self.assertEqual([o["id"] for o in orders.snapshot("m")["dropped"]],
+                         [f"o{i}" for i in range(1, 21)])
 
     # -- the check on send_message ---------------------------------------------------------------------------------
     def test_i2_message_against_an_order_is_refused_quoting_it_and_not_delivered(self):

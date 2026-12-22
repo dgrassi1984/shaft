@@ -736,30 +736,52 @@ def cmd_channel(name: str, value: str | None) -> int:
     return 0
 
 
-def cmd_orders(name: str, action: str | None, value: list[str], via: str = "cli") -> int:
+def cmd_orders(name: str, action: str | None, value: list[str], via: str = "cli", as_json: bool = False) -> int:
     """List orders and refusal counts, add an operator order, or drop any order by id."""
     from . import orders
-    root = instance_root(name)
+
+    def fail(code, message, status=1):
+        if as_json:
+            print(json.dumps({"ok": False, "code": code, "error": message}))
+        else:
+            print(f"refused: {message}", file=sys.stderr)
+        return status
+
+    try:
+        root = instance_root(name)
+    except SystemExit as e:
+        if not as_json:
+            raise
+        return fail("not_found", str(e))
     try:
         if action == "add":
-            previous = orders.in_force(orders.listing(name), " ".join(value).strip())
-            order, new = orders.add(name, " ".join(value), "operator", via)
+            try:
+                text = orders.clean(" ".join(value))
+            except ValueError as e:
+                return fail("bad_request", str(e), 2)
+            previous = orders.in_force(orders.listing(name), text)
+            order, new = orders.add(name, text, "operator", via, takeover=not as_json)
             if new:
                 log(f"{name}: standing order {order['id']} added by the operator ({via}): {order['text'][:200]}")
             action_text = "took over" if new and previous else "added" if new else "already in force:"
-            print(f"{action_text} {orders.line(order)}")
-            return 0
-        if action == "drop":
-            if len(value) != 1:
-                print(f"which order? e.g. shaft orders {name} drop o3", file=sys.stderr)
-                return 2
-            order = orders.drop(name, value[0])
+            if not as_json:
+                print(f"{action_text} {orders.line(order)}")
+        elif action == "drop":
+            if len(value) != 1 or not orders.ID.fullmatch(value[0]):
+                return fail("bad_request", f"which order? e.g. shaft orders {name} drop o3", 2)
+            order = orders.drop(name, value[0], by="operator", source=via)
             log(f"{name}: standing order {order['id']} dropped by the operator ({via}): {order['text'][:200]}")
-            print(f"dropped {order['id']}: {order['text']}")
-            return 0
+            if not as_json:
+                print(f"dropped {order['id']}: {order['text']}")
+    except orders.Missing as e:
+        return fail("not_found", str(e))
     except ValueError as e:
-        print(f"refused: {e}", file=sys.stderr)
-        return 1
+        return fail("refused", str(e))
+    if as_json:
+        print(json.dumps({"ok": True, **orders.snapshot(name)}))
+        return 0
+    if action in ("add", "drop"):
+        return 0
     every = orders.listing(name, dropped=True)
     counts = orders.violations(name)
     for o in every:
@@ -767,6 +789,10 @@ def cmd_orders(name: str, action: str | None, value: list[str], via: str = "cli"
         print(f"{o['id']:5} {state:22} by {o['by']:8} {o['added_at'][:16].replace('T', ' ')}"
               + (f" ({o['source']})" if o.get("source") else "") + f": {o['text']}"
               + f" ({counts.get(o['id'], 0)} message(s)/action(s) refused)")
+        if o.get("dropped_at"):
+            print(f"  dropped by {o.get('dropped_by') or 'operator'}"
+                  + (f" because you asked: «{o['asked']}»" if o.get("asked") else "")
+                  + (f"; replaced by {o['replaced_by']}" if o.get("replaced_by") else ""))
     for c in orders.corrections(name, root):
         print(f"{c['id']} still checked on its messages to you ({c['passes']} of {orders.CORRECTION_PASSES} passed): "
               f"{c['what_operator_said']}")
@@ -2713,7 +2739,8 @@ def main(argv: list[str]) -> int:
     p.add_argument("name")
     p.add_argument("action", nargs="?", choices=["list", "add", "drop"])
     p.add_argument("text", nargs="*", help="add: the order, verbatim; drop: its id (o3)")
-    p.add_argument("--via", choices=["cli", "web"], default="cli", help=argparse.SUPPRESS)
+    p.add_argument("--via", choices=["cli", "web", "app"], default="cli", help=argparse.SUPPRESS)
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("secret", help="an instance's own keys: give it one (value read from your terminal), list, delete")
     p.add_argument("name")
     p.add_argument("action", choices=["set", "google", "list", "delete"],
@@ -3064,7 +3091,7 @@ def _dispatch(args, parser) -> int:
     if args.cmd == "channel":
         return cmd_channel(args.name, args.value)
     if args.cmd == "orders":
-        return cmd_orders(args.name, args.action, args.text, args.via)
+        return cmd_orders(args.name, args.action, args.text, args.via, args.json)
     if args.cmd == "secret":
         return cmd_secret(args)
     if args.cmd == "share":

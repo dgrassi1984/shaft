@@ -91,7 +91,7 @@ class SetupTest(LocalTest):
             mind.commit(name, f"{name}: created from the SHAFT template", root)
             return 0, [{"ok": True, "name": name, "branch": f"instance/{name}", "worktree": str(root),
                         "paused": "--paused-until-first-reply" in args}]
-        if args[0] == "secret":
+        if args[0] in ("secret", "orders"):
             from supervisor.__main__ import main
             out = io.StringIO()
             with contextlib.redirect_stdout(out), mock.patch("sys.stdin", io.StringIO(input or "")):
@@ -429,6 +429,58 @@ class SecretTest(SetupTest):
         err = self.error(self.api("/app/v1/setup/telegram", "POST", {"name": "wisp", "token": TOKEN}), 409, "refused")
         self.assertIn("Telegram refused", err["message"])
         self.error(self.api("/app/v1/setup/telegram", "POST", {"name": "nobody", "token": TOKEN}), 404, "not_found")
+
+
+class OrdersAPITest(SetupTest):
+    path = "/app/v1/orders/wisp"
+
+    def test_list_add_drop_restore_and_refusals(self):
+        from supervisor import orders
+        self.assertEqual(self.get(self.path), {"orders": [], "dropped": [], "max_text": 1000, "max_orders": 40})
+        for custom in ({}, {"text": ""}, {"text": 1}, {"text": "a" * 1001}, {"text": "a", "extra": 1},
+                       {"text": "a\x00b"}):
+            self.error(self.api(self.path, "POST", custom), 400, "bad_request")
+        self.error(self.api(self.path + "/drop", "POST", {"id": "bad"}), 400, "bad_request")
+        self.error(self.api(self.path + "/drop", "POST", {"id": "o99"}), 404, "not_found")
+        self.error(self.api(self.path, bearer=False), 401, "unpaired")
+        data = {"text": "Keep notes short.\nUse bullets."}
+        added = self.get(self.path, method="POST", data=data)
+        self.assertEqual(added["orders"][0]["text"], data["text"])
+        self.assertEqual(added, self.get(self.path, method="POST", data=data))
+        dropped = self.get(self.path + "/drop", method="POST", data={"id": "o1"})
+        self.assertEqual(dropped["orders"], [])
+        self.assertEqual(dropped["dropped"][0]["dropped_by"], "operator")
+        self.assertEqual(orders.listing("wisp", dropped=True)[0]["dropped_source"], "app")
+        self.error(self.api(self.path + "/drop", "POST", {"id": "o1"}), 409, "refused")
+        self.assertEqual(self.get(self.path, method="POST", data=data)["orders"][0]["id"], "o2")
+        self.assertTrue(all(call["who"] == "app iphone-app" for call in self.calls))
+        for i in range(39):
+            orders.add("wisp", f"Order {i}", "operator", "cli")
+        self.error(self.api(self.path, "POST", {"text": "One more"}), 409, "refused")
+
+    def test_existing_instance_order_is_a_noop(self):
+        from supervisor import orders
+        order, _ = orders.add("wisp", "Keep notes short.", "instance", "api-example")
+        before = orders.path("wisp").read_bytes()
+        result = self.get(self.path, method="POST", data={"text": order["text"]})
+        self.assertEqual(result["orders"][0]["by"], "instance")
+        self.assertEqual(orders.path("wisp").read_bytes(), before)
+
+    def test_orders_fixture(self):
+        import os
+        import time
+        from datetime import datetime
+        from supervisor import orders
+        at = datetime.fromisoformat("2026-12-22T09:00:00+01:00")
+        orders.add("wisp", "Keep notes short.", "operator", "cli", now=at)
+        orders.drop("wisp", "o1", now=at, by="instance", source="api-example",
+                    asked="Use detailed notes instead.", replacement="Use detailed notes.")
+        try:
+            with mock.patch.dict(os.environ, {"TZ": "Europe/Rome"}):
+                time.tzset()
+                write_or_check_fixtures(self, {"orders": self.get(self.path)})
+        finally:
+            time.tzset()
 
 
 class InstanceKeysTest(SetupTest):

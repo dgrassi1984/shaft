@@ -339,7 +339,7 @@ The broker's `nothing_to_do` records an exit in `SUP_DIR/idle_exits/<name>.jsonl
 is the run's start time as the supervisor stamped it (`SHAFT_RUN_STARTED`, which the episode carries as
 `run_started`). It counts only when `run_kind="live"` and no tool in `idle.PRIOR` has been called: `send_message`,
 `mail_draft`, `mail_draft_update`, `calendar_create`, `calendar_move`, `calendar_respond`, `delegate_coding`,
-`set_config`, `secret_set`, `secret_delete`, `trial`, `record_order`, `shortcut_run` and `doc_suggestion`.
+`set_config`, `secret_set`, `secret_delete`, `trial`, `record_order`, `drop_order`, `shortcut_run` and `doc_suggestion`.
 Attempted calls count too.
 `run`, `http_request` and file tools before it do not prevent it. Other run kinds or a prior such call return a
 not-counted answer.
@@ -692,7 +692,11 @@ append-only rows `{id, text, added_at, by: operator|instance, source, dropped_at
 `.supervisor/orders/<name>.jsonl`. The last row of an id is its state. The operator adds, lists and drops orders
 with `shaft orders <name> [list|add TEXT|drop ID]` or the web Config page. An instance uses `record_order` to
 record an order heard from the operator, citing the message file or conversation ID. Up to 40 orders can be in force.
-Only the operator can drop an order. The CLI lists authors and refusal counts.
+The operator can also ask the instance to drop or replace an order in the chat it is replying in (`drop_order`).
+The supervisor checks the request against its own copy of the operator's words using a judge, and refuses without
+a positive verdict. The drop records the actor, conversation and what the operator said. A replacement is appended
+with the drop under the same lock. The CLI lists authors, refusal counts and drop details. In the SHAFT app, open
+the chat's ⋯ menu → Settings → Standing orders to manage orders and restore one by adding its text again.
 
 Orders are shown verbatim every run and conversation in the `record_order` tool description, or in
 `send_message` when `record_order` is disabled. A judge from the rotation, excluding the instance's own model,

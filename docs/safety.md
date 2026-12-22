@@ -399,7 +399,13 @@ and retry. A judge error lets the call proceed with a NOT checked note. No rules
 means no judge call (`supervisor/broker.py`, `Broker._check_orders`).
 
 An instance can record an order heard from the operator with `record_order`. It cites the message file or
-conversation ID. Up to 40 orders can be in force. Only the operator can drop an order.
+conversation ID. Up to 40 orders can be in force. The operator can drop an order directly or ask the
+instance to drop or replace it in the web or app chat it is replying in (`drop_order`). The supervisor reads
+the operator's displayed words from its chat store, excluding attached content, hidden, retried and refused
+turns. A judge decides whether those words authorize the specific change. The tool fails closed on a refusal,
+missing verdict or missing eligible conversation. Cycles, sleep and trial replays cannot drop orders.
+The judge interprets natural language and can make mistakes. Drops record the actor and request, and the
+operator can restore an order by adding its text again.
 Refusals are counted per rule. Only passing messages to the operator advance a held correction's pass
 count, and only a refused operator message restarts it. Drafts, calendar changes and other messages do neither.
 
@@ -603,7 +609,7 @@ trials: `.supervisor/trials/<name>/<id>/`.
 ### Replay records
 
 `ReplayBroker` in `supervisor/broker.py` validates and answers `record_order` as a live call.
-Recorded orders and outgoing-check results stay in the replay and are visible to later calls in that replay.
+`drop_order` is refused in a replay. Recorded orders and outgoing-check results stay in the replay and are visible to later calls in that replay.
 A replayed `nothing_to_do` answers as a live call and leaves only a trace entry.
 
 ## Probation

@@ -731,8 +731,10 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   `"accept"` to apply the edit or `"reject"` to leave the file unchanged. Either decision adds a reply to the
   comment thread with the optional note and resolves the thread once all its suggestions have been decided.
   The tool is available in live cycles and conversations. Trial replays have no historical suggestion store.
-- Each instance's other pages sit behind the chat's ⋯ menu: **Summary**, **Config** (its **standing orders** first — each in force
-  with its Drop, the corrections its messages are still checked against, a field to add one, all through `shaft orders`
+- In the SHAFT app, open the chat's ⋯ menu → Settings → Standing orders to add, drop or restore standing orders.
+  In a web or app chat you can also ask the instance to drop or replace an order.
+- In the web UI, each instance's other pages sit behind the chat's ⋯ menu: **Summary**, **Config** (its **standing orders** first — each in force
+  with its Drop, the recent dropped orders with Restore, the corrections its messages are still checked against, a field to add one, all through `shaft orders`
   ([architecture](architecture.md)) — then `config.env`, a field per key; each value is named for its key; the voice
   keys `VOICE_MODE` (on/off: the apps' Talk button) and `VOICE_REASONING_EFFORT` (empty: its own effort) are always
   listed, with their choices, as the apps' Settings show them),

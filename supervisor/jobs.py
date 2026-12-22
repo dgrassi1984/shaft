@@ -106,6 +106,7 @@ OFF_IN_JOBS = {"delegate_coding": "in a scheduled job (it is a script; your next
                "secret_delete": "in a scheduled job (keys are managed in a cycle)",
                "set_config": "in a scheduled job (your config is changed in a cycle)",
                "nothing_to_do": "in a scheduled job (a job is not a cycle)",
+               "drop_order": "in a scheduled job (only at the operator's request in chat)",
                "record_order": "in a scheduled job (an order is recorded by the cycle or conversation that heard it)"}
 
 

@@ -56,6 +56,7 @@ class QueueTest(unittest.TestCase):
                     c = self.queue("second", "q2", chat["id"])
                     self.queue("second", "q2", chat["id"])
                 self.assertEqual([t["shown"] for t in c["queued"]], ["> quote\nfirst", "second"])
+                sent_at = min(t["ts"] for t in c["queued"])
                 self.assertEqual(len(c["turns"]), 2 if interject else 1)
                 post.assert_not_called()
                 starts = len(self.started)
@@ -67,6 +68,7 @@ class QueueTest(unittest.TestCase):
                 self.assertEqual([t["role"] for t in c["turns"]],
                                  ["user", "user", "assistant", "user"] if interject else ["user", "assistant", "user"])
                 self.assertEqual(c["turns"][-1]["shown"], "> quote\nfirst\n\nsecond")
+                self.assertEqual(c["turns"][-1]["sent_at"], sent_at)
                 self.assertEqual(c["queued"], [])
                 before = len(c["turns"])
                 self.assertEqual(len(self.queue("second", "q2", chat["id"])["turns"]), before)

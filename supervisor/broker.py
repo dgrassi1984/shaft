@@ -318,13 +318,19 @@ SPECS = {
                           "or change through the supervisor (a message to the operator or to another instance, a mail "
                           "draft, a calendar change) is checked against it and refused when it goes against it. "
                           "Use the operator's own words and cite the message file or conversation id. "
-                          "Only the operator can drop an order. Up to 40 orders can be in force.",
+                          "Orders end only when the operator drops them or asks you in chat (drop_order). "
+                          "Up to 40 orders can be in force.",
                           {"text": {"type": "string", "description": "the operator's order, verbatim"},
                            "source": {"type": "string", "description": "the file of the operator's message "
                                       "(e.g. inbox/20261101-091500-123456-from-operator.md), or empty in a conversation "
                                       "with the operator. On refusal the answer lists recent message files. "
                                       "record(kind='runs') shows conversation ids in start talk/api lines."}},
                           []),
+    "drop_order": _spec("drop_order", "Drop or replace a standing order only when the operator asks you to in "
+                        "the chat you are replying in. The supervisor checks his own words. Tell him what changed.",
+                        {"id": {"type": "string", "description": "the standing order id"},
+                         "replacement": {"type": "string", "description": "the new order as he asked, or empty to drop"}},
+                        ["id"]),
     "nothing_to_do": _spec("nothing_to_do", "End this autonomous cycle as 'nothing worth a cycle': you looked and "
                            "nothing you could do now is worth doing. The supervisor records it as its own kind of "
                            "cycle: it is not judged and never counts as a failure, and you need not invent a goal. "
@@ -2773,7 +2779,93 @@ class Broker:
         order, new = orders.add(self.name, text, "instance", source)
         return (f"recorded standing order {order['id']}" if new else f"already standing order {order['id']}") + (
             ": shown every run and conversation; messages, mail drafts and calendar changes are checked against it; "
-            "only the operator drops it")
+            "it ends only when the operator drops it or asks you in chat (drop_order)")
+
+    def _drop_order(self, id: str, replacement: str = "") -> str:
+        """Only the supervisor's copy of this reply's operator messages can authorize a drop."""
+        from . import core, metrics, orders, web_chat
+        help_ = (f" In the SHAFT app: chat's ⋯ menu → Settings → Standing orders; in the web UI: ⋯ → Config → "
+                 f"Standing orders; or shaft orders {self.name} drop {id}. He can also ask in chat.")
+        if self.as_of is not None:
+            raise PermissionError("drop_order is unavailable in a trial replay." + help_)
+        row = {"ts": datetime.now().isoformat(timespec="seconds"), "tool": "drop_order", "order_id": id,
+               "source": self.talk_id}
+        try:
+            if self.run_kind in ("live", "sleep") or not self.talk_id or not (cid := self._own_thread()):
+                raise PermissionError("drop_order requires the chat you are replying in")
+            chat = web_chat.load(cid)
+            if not chat or chat.get("instance") != self.name or not chat.get("reply"):
+                raise PermissionError("this is not an active reply in your chat")
+            turns = chat.get("turns") or []
+            clear = (chat.get("clears") or [{}])[-1].get("turn", 0)
+            last = max((i for i, t in enumerate(turns) if t["role"] == "assistant"), default=-1)
+            # A late accepted interjection sits before the answer it missed in the store, but after it in dialogue.
+            answered = (chat["reply"].get("asked") or [])
+            visible = [t for i, t in enumerate(turns) if i >= clear
+                       and (i > last or (i in answered and t.get("after") == last)) and t["role"] == "user"
+                       and not any(t.get(k) for k in ("hidden", "retried", "refused"))
+                       and isinstance(t.get("shown"), str) and t["shown"]]
+            own = [t for t in visible if any(line.strip() and not line.lstrip().startswith(">")
+                                              for line in t["shown"].splitlines())]
+            if not own:
+                raise PermissionError("the operator has written no words of his own in this reply")
+            words = "\n\n".join(t["shown"] for t in visible)
+            asked = "\n\n".join("\n".join(line for line in t["shown"].splitlines()
+                                           if not line.lstrip().startswith(">")) for t in own)
+            row["request"] = asked[:orders.ASKED_MAX]
+            every = orders.listing(self.name, dropped=True)
+            order = next((o for o in every if o["id"] == id), None)
+            if order is None:
+                raise ValueError(f"no standing order {id!r}")
+            if order.get("dropped_at"):
+                raise ValueError(f"standing order {id} was already dropped")
+            active = [o for o in every if not o.get("dropped_at")]
+            added = orders._at(order["added_at"])
+            stamps = [orders._at(t.get("sent_at", t.get("ts"))) for t in own]
+            if any(at is None or added is None or added.replace(microsecond=0) > at.replace(microsecond=0)
+                   for at in stamps):
+                raise PermissionError("the order was added after the operator's message, or its time is unknown")
+            if not isinstance(replacement, str):
+                raise ValueError("replacement must be text")
+            replacement = orders.clean(replacement) if replacement else ""
+            if replacement and replacement.casefold() == order["text"].casefold():
+                raise ValueError("the replacement is the same as the order")
+            context = [{"role": "operator" if t["role"] == "user" else "instance",
+                        "text": ((t.get("shown") if t["role"] == "user" else t.get("content")) or "")[:1500]}
+                       for t in turns[clear:last + 1][-8:] if t["role"] in ("user", "assistant") and t not in visible
+                       and not any(t.get(k) for k in ("hidden", "retried", "refused"))]
+            try:
+                verdict = orders.requested(self.name, order, replacement, active, context, words,
+                                           exclude=metrics.own_models(self.name))
+            except Exception as e:
+                raise PermissionError(f"the request could not be checked ({type(e).__name__}: {e}); try again "
+                                      "or the operator can drop it himself") from None
+            row.update(verdict)
+            if not verdict["asked"]:
+                raise PermissionError(f"{verdict['reason']} Ask him plainly whether to drop it")
+            current = web_chat.load(cid)
+            if (not current or not current.get("reply") or current.get("turns") != turns or
+                    current["reply"].get("started") != chat["reply"].get("started")):
+                raise PermissionError("the conversation changed while the request was checked; try again")
+            dropped = orders.drop(self.name, id, by="instance", source=self.talk_id, asked=asked,
+                                  replacement=replacement, expected=order)
+            row["dropped"] = True
+        except (ValueError, PermissionError) as e:
+            row["error"] = str(e)
+            raise type(e)(str(e) + "." + help_) from None
+        finally:
+            with contextlib.suppress(OSError):
+                core.log(f"{self.name}: drop_order {id}: "
+                         f"{'dropped' if row.get('dropped') else row.get('error', 'failed')}")
+            try:
+                self._log_check(row)
+            except OSError as e:
+                with contextlib.suppress(OSError):
+                    core.log(f"{self.name}: drop_order check log failed: {e}")
+        new = dropped.get("replacement")
+        replaced = f" Replaced by {new['id']}: {new['text']}." if new else ""
+        return (f"Dropped standing order {id}: {dropped['text']}.{replaced} The operator sees it under Settings → Standing orders with "
+                "his words and can restore it. Tell him what changed in your reply.")
 
     def _nothing_to_do(self, reason: str) -> str:
         """The instance ends its cycle as nothing worth one (idle.py): recorded as its own class, and the scheduler
@@ -6323,7 +6415,7 @@ class ReplayBroker(Broker):
         self._tag("simulated: not recorded")
         return (f"recorded standing order {order['id']}" if new else f"already standing order {order['id']}") + (
             ": shown every run and conversation; messages, mail drafts and calendar changes are checked against it; "
-            "only the operator drops it")
+            "it ends only when the operator drops it or asks you in chat (drop_order)")
 
     def _secret_set(self, name: str, value: str, hosts, header: str = "Authorization", scheme: str = "Bearer") -> str:
         from .core import validate_secret
