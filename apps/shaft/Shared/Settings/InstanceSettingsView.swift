@@ -778,6 +778,9 @@ private struct InstanceAccessSection: View {
                 set: { on in
                     setGrant(AccessGrant(grant: "location", action: on ? "grant" : "revoke")) {
                         if on { locationSharing?.shareForInstanceAccess(using: client) }
+                        #if os(iOS)
+                        locationSharing?.messageAccessChanged(using: client)
+                        #endif
                     }
                 }
             )) { Label("Your location", systemImage: "location") }

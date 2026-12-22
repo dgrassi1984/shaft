@@ -977,6 +977,14 @@ instance's web **Access** page, or with `shaft location <name> on`. The switch s
 turns on that device's sharing, so the system asks for location permission right away; if the permission was refused,
 the app says so and opens the system's settings.
 
+On iPhone, **Settings › Location › Send with my messages** is on by default. When you type, dictate or speak
+a message to an instance with location access, the app tries to send your current location first. It waits at most
+two seconds for the fix and report together, then sends the message whatever happened; a fix that comes a few seconds
+late is still reported. Speaking in the car counts too. The first eligible message
+asks for **When In Use** permission and goes straight away. The next message can share a fix once permission is
+granted. This setting works independently of **Share my location** and needs no background location permission.
+Pending deletion blocks message location reports.
+
 An instance with the switch on sees the last report, its age and the places before it in the last 12 hours, in the
 order they happened. A cycle's prompt shows it in its "Now" section; a conversation shows it at the first reply and
 again whenever a new report comes, and if you switch it off mid-conversation the next reply tells the instance it is no
@@ -984,8 +992,8 @@ longer shared. It is context, not a tool, and costs no call. Plugins can read th
 cycle's start; a battery exam never sees it.
 
 The server keeps the reports `SHAFT_LOCATION_DAYS` (default 7) and drops older ones at every read, so an expired
-report is never shown, in a replay either. Turning sharing off in an app, or `shaft location forget`, deletes all
-of them.
+report is never shown, in a replay either. Turning background sharing off in an app, or `shaft location forget`, deletes all
+of them. On iPhone, switch off **Send with my messages** to stop future message location reports as well.
 
 ## The operator's open browser tabs (shaft tabs)
 

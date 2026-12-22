@@ -3024,10 +3024,17 @@ later, using the supplied `timezone` or the server's local zone.
 
 The iPhone and Mac apps' **Settings › Location** share the operator's location with the server: the iPhone the
 places he arrives at and leaves (iOS visits) and larger moves (the significant-change service), the Mac its larger moves
-only, reverse-geocoded on the device. Switching it on, there or with an instance's **Your location** in Access, asks the
-system for location permission if it was never asked; a refused permission shows with a link to the system's settings. The server
+only, reverse-geocoded on the device. Switching background sharing on asks the system for location permission if it was
+never asked. A refused permission shows with a link to the system's settings. The server
 keeps the reports `SHAFT_LOCATION_DAYS` (default 7) in `.supervisor/location/history.json` and shows them only to the
 instances whose `location` access is on ([Location](integrations.md#the-operators-location-shaft-location)).
+
+On iPhone, **Send with my messages** is on by default and independent of background sharing. Before a foreground
+typed, dictated or spoken message to an instance listed in the location state, the app requests one fix (or uses one
+at most 60 seconds old) and posts it as `moved` with the fix's own observation time. The fix and post together have
+a two-second deadline. The message goes even if either fails; a later fix is still posted for up to 15 seconds. Place lookup does not hold up the report. The first
+eligible message can ask for When In Use permission and goes without waiting for the answer. Pending location
+deletion blocks these reports.
 
 ### `GET /app/v1/location`
 
@@ -3045,7 +3052,7 @@ One report. Any other field returns `400 bad_request` naming it.
 | `latitude`, `longitude` | number | degrees (WGS 84) |
 | `accuracy_m` | number | horizontal accuracy in metres, 0 to 100000 |
 | `at` | ISO-8601 with offset | when it was observed; at most 5 minutes ahead, not older than the days kept |
-| `kind` | `arrived`, `left` or `moved` | a visit's arrival or departure, or a significant change |
+| `kind` | `arrived`, `left` or `moved` | a visit's arrival or departure, a significant change, or a message fix |
 | `arrived_at` | ISO-8601 with offset (optional) | with `left` only: when the visit began |
 | `place` | {`name`, `address`, `locality`, `country`} (optional, each optional) | the device's reverse geocoding |
 
