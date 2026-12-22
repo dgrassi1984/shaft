@@ -426,6 +426,19 @@ SHAFT_DEV_DIR=/tmp/shaft-mac SHAFT_DEV_VOICE_FILES=dict.aiff@1 SHAFT_DEV_VOICE_S
   SHAFT_DEV_DRIVE=/tmp/shaft-mac/dict.drive /tmp/SHAFT.app/Contents/MacOS/SHAFT
 ```
 
+### Co-work on Mac
+
+Co-work settings show whether listening is ready or paused and offer fixes for missing permissions and speech models.
+Co-work pauses for other processes using the microphone, with exceptions for the macOS Siri, Voice Control and Sound
+Recognition services.
+Turning Co-work on or changing its language checks permissions and the model, including in Hold mode. The setup wizard
+also offers both English and Italian speech models.
+The global Talk shortcut works while Co-work is on. Wait for the listening sound before speaking. Hold the shortcut
+and release it to send, or tap once to start and again to send. A tap waits for the microphone to become ready.
+Releasing a hold before it is ready, or a pause or start failure that prevents listening, gives a short sound and a
+notice at the top of the screen. Press Talk again to retry a failed start.
+Co-work settings warn about shortcuts already assigned in System Settings → Keyboard → Keyboard Shortcuts.
+
 ### The Apple Watch app
 
 The watch holds no server credential. When the iPhone is reachable, it asks the iPhone app over WatchConnectivity (`iOS/WatchRelay.swift`; the messages are SHAFTKit's

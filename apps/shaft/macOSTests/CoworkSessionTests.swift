@@ -6,6 +6,128 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct CoworkSessionTests {
+    @Test(arguments: CoworkSession.Mode.allCases)
+    func talkRefusedWhileMicrophoneBusy(mode: CoworkSession.Mode) async throws {
+        try await withLiveSession(mode: mode, configure: { $0.microphoneUser = "Phone" }, waitForReady: false) { session, system, _ in
+            session.hold(true)
+            session.hold(false)
+            #expect(system.refusals == [CoworkSession.Pause.otherApp("Phone").message])
+            #expect(system.starts == 0)
+            #expect(!session.canCancelTalk)
+        }
+    }
+
+    @Test(arguments: CoworkSession.Mode.allCases)
+    func missingModelRefusesAndKeepsFix(mode: CoworkSession.Mode) async throws {
+        let problem = VoiceStartProblem(message: "Missing English model.", fix: .downloadModel(.en))
+        try await withLiveSession(mode: mode, configure: { $0.startProblem = problem }, waitForReady: false) { session, system, _ in
+            session.hold(true)
+            session.hold(false)
+            try await waitUntil { !system.refusals.isEmpty }
+            #expect(system.refusals == [problem.message])
+            #expect(session.startError == problem)
+            #expect(!session.canCancelTalk)
+            #expect(system.transcriber.stopped)
+        }
+    }
+
+    @Test(arguments: CoworkSession.Mode.allCases)
+    func pressRetriesFailedStartImmediately(mode: CoworkSession.Mode) async throws {
+        try await withLiveSession(mode: mode, configure: {
+            $0.startProblem = VoiceStartProblem(message: "Start failed.", fix: nil)
+        }, waitForReady: false) { session, system, _ in
+            session.hold(true)
+            session.hold(false)
+            try await waitUntil { session.startError != nil }
+            #expect(!session.canCancelTalk)
+            system.startProblem = nil
+            session.hold(true)
+            session.hold(false)
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(session.flash == .heard)
+            #expect(system.starts == 2)
+        }
+    }
+
+    @Test func autoTapWaitsForMicrophone() async throws {
+        try await withLiveSession(mode: .auto, configure: { $0.startDelay = .milliseconds(600) }, waitForReady: false) { session, system, _ in
+            session.hold(true)
+            session.hold(false)
+            #expect(session.canCancelTalk)
+            try await waitUntil { session.flash == .heard }
+            #expect(system.refusals.isEmpty)
+        }
+    }
+
+    @Test(arguments: CoworkSession.Mode.allCases)
+    func releasedHoldBeforeReadyRefuses(mode: CoworkSession.Mode) async throws {
+        try await withLiveSession(mode: mode, configure: { $0.startDelay = .seconds(2) }, waitForReady: false) { session, system, _ in
+            session.hold(true)
+            try await Task.sleep(for: .milliseconds(350))
+            session.hold(false)
+            #expect(system.refusals == ["The microphone was not ready yet. Wait for the sound, then speak."])
+            #expect(!session.canCancelTalk)
+            #expect(session.flash == nil)
+        }
+    }
+
+    @Test func failedHoldStartDoesNotOpenLater() async throws {
+        try await withLiveSession(mode: .hold, configure: {
+            $0.startProblem = VoiceStartProblem(message: "Start failed.", fix: nil)
+        }) { session, system, _ in
+            session.hold(true)
+            session.hold(false)
+            try await waitUntil { session.startError != nil }
+            session.hold(true)
+            session.hold(false)
+            try await waitUntil { system.refusals.count == 2 }
+            system.startProblem = nil
+            try await Task.sleep(for: .seconds(2))
+            #expect(system.starts == 2)
+            #expect(system.transcriber.stopped)
+            #expect(!session.canCancelTalk)
+        }
+    }
+
+    @Test func holdPreparesOnEnableAndLanguageChange() async throws {
+        try await withLiveSession(mode: .hold, initiallyEnabled: true) { session, system, _ in
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(system.prepared.isEmpty)
+            session.setEnabled(false)
+            session.setEnabled(true)
+            try await waitUntil { system.prepared == [.en] }
+            session.language = .it
+            try await waitUntil { system.prepared == [.en, .it] }
+            #expect(system.starts == 0)
+        }
+    }
+
+    @Test func holdPreparationShowsMissingModelWithoutOpeningMicrophone() async throws {
+        let problem = VoiceStartProblem(message: "Missing English model.", fix: .downloadModel(.en))
+        try await withLiveSession(mode: .hold, configure: { $0.prepareProblem = problem }) { session, system, _ in
+            try await waitUntil { session.startError == problem }
+            #expect(system.starts == 0)
+            #expect(system.refusals.isEmpty)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func stalePreparationCannotSetStartError(disable: Bool) async throws {
+        let problem = VoiceStartProblem(message: "Missing English model.", fix: .downloadModel(.en))
+        try await withLiveSession(mode: .hold, configure: {
+            $0.prepareProblem = problem
+            $0.prepareDelay = .milliseconds(500)
+        }) { session, system, _ in
+            try await waitUntil { system.prepared == [.en] }
+            system.prepareProblem = nil
+            if disable { session.setEnabled(false) }
+            else { session.language = .it }
+            try await Task.sleep(for: .milliseconds(750))
+            #expect(session.startError == nil)
+            #expect(system.starts == 0)
+        }
+    }
+
     @Test func cancelTalkDiscardsRequestsInEveryMode() async throws {
         for mode in CoworkSession.Mode.allCases {
             try await checkCancellation(mode)
@@ -370,6 +492,8 @@ struct CoworkSessionTests {
     private func withLiveSession(mode: CoworkSession.Mode = .manual, seedUnsent: Bool = false, refine: Bool = false,
                                  transcription: SetupStub.Answer = .init(200, #"{"text":"refined words"}"#),
                                  sendDelay: Duration? = nil,
+                                 configure: (TestCoworkSystem) -> Void = { _ in }, waitForReady: Bool = true,
+                                 initiallyEnabled: Bool = false,
                                  _ test: (CoworkSession, TestCoworkSystem, LiveFeedStub) async throws -> Void) async throws {
         let suite = "shaft-cowork-live-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -423,11 +547,13 @@ struct CoworkSessionTests {
         defer { store.stop() }
         await store.refresh()
         let system = TestCoworkSystem()
+        configure(system)
+        defaults.set(initiallyEnabled, forKey: "cowork.enabled")
         let session = CoworkSession(defaults: defaults, system: system, unsentFile: folder.appending(path: "unsent.json")) { store }
         defer { session.shutdown() }
-        session.setEnabled(true)
+        if !initiallyEnabled { session.setEnabled(true) }
         session.startMonitoring()
-        if mode != .hold { try await waitUntil { session.showsBadge } }
+        if waitForReady, mode != .hold { try await waitUntil { session.showsBadge } }
         try await test(session, system, feed)
     }
 
@@ -569,13 +695,31 @@ private final class TestCoworkTranscriber: RecoverableTranscriptSource, @uncheck
 private final class TestCoworkSystem: CoworkSystem {
     let transcriber = TestCoworkTranscriber()
     var cues: [CoworkCue] = []
+    var refusals: [String] = []
+    var prepared: [VoiceLanguage] = []
+    var starts = 0
+    var startDelay: Duration?
+    var startProblem: VoiceStartProblem?
+    var prepareProblem: VoiceStartProblem?
+    var prepareDelay: Duration?
+
+    func refuse(_ message: String) { refusals.append(message) }
+    func prepareDictation(language: VoiceLanguage) async throws {
+        prepared.append(language)
+        let problem = prepareProblem
+        if let prepareDelay { try? await Task.sleep(for: prepareDelay) }
+        if let problem { throw problem }
+    }
     var microphoneUser: String?
     var screenLocked = false
     var recordingMeeting: Bool { false }
     private var audioTap: (@Sendable (AVAudioPCMBuffer) -> Void)?
 
-    func makeDictation(language: VoiceLanguage,
+    func makeDictation(language: VoiceLanguage, mayPrompt: Bool,
                        onAudio: (@Sendable (AVAudioPCMBuffer) -> Void)?) async throws -> (any TranscriptSource, VoiceAudioGraph) {
+        starts += 1
+        if let startDelay { try await Task.sleep(for: startDelay) }
+        if let startProblem { throw startProblem }
         audioTap = onAudio
         return (transcriber, VoiceAudioGraph(silent: true))
     }

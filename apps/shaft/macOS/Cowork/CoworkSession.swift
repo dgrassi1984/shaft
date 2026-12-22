@@ -8,7 +8,9 @@ protocol CoworkSystem: AnyObject {
     var microphoneUser: String? { get }
     var screenLocked: Bool { get }
     var recordingMeeting: Bool { get }
-    func makeDictation(language: VoiceLanguage,
+    func prepareDictation(language: VoiceLanguage) async throws
+    func refuse(_ message: String)
+    func makeDictation(language: VoiceLanguage, mayPrompt: Bool,
                        onAudio: (@Sendable (AVAudioPCMBuffer) -> Void)?) async throws -> (any TranscriptSource, VoiceAudioGraph)
     func playDone(onFinish: @escaping @MainActor () -> Void)
     /// A short confirmation the operator hears and sees at once: his name was heard, or his request was taken.
@@ -53,13 +55,19 @@ final class CoworkSession {
 
         var message: String {
             switch self {
-            case .otherApp(let app): "\(app) is using the microphone"
-            case .meeting: "meeting recording"
-            case .locked: "screen locked"
-            case .shaftAudio: "SHAFT audio is in use"
+            case .otherApp(let app): "\(app) is using the microphone."
+            case .meeting: "A meeting is being recorded."
+            case .locked: "The screen is locked."
+            case .shaftAudio: "SHAFT audio is in use."
             case .error(let message): message
-            case .until(let date): "until \(date.formatted(date: .abbreviated, time: .shortened))"
+            case .until(let date): "until \(date.formatted(date: .abbreviated, time: .shortened))."
             }
+        }
+
+        /// The reason on its own, where nothing before it says "Paused:".
+        var refusal: String {
+            if case .until = self { return "Co-work is paused \(message)" }
+            return message
         }
     }
 
@@ -115,6 +123,7 @@ final class CoworkSession {
             guard oldValue != language else { return }
             defaults.set(language.rawValue, forKey: "cowork.language")
             restartCapture()
+            if enabled { prepareDictation() }
         }
     }
     var mode: Mode {
@@ -123,8 +132,7 @@ final class CoworkSession {
             defaults.set(mode.rawValue, forKey: "cowork.mode")
             talkKey.reset()
             holding = false
-            holdPending = false
-            holdKeyDown = false
+            talkPending = false
             releasing?.cancel()     // a Hold release must not send what the next mode hears
             releasing = nil
             clear()
@@ -155,7 +163,7 @@ final class CoworkSession {
     var state: State {
         guard enabled else { return .off }
         if let blockage { return .paused(blockage) }
-        if let startError { return .paused(.error(startError)) }
+        if let startError { return .paused(.error(startError.message)) }
         if speechInterruption != nil { return .speaking }
         let draft = visibleDraft
         if !draft.isEmpty {
@@ -170,8 +178,9 @@ final class CoworkSession {
         case .off: "Off"
         case .listening where talkKey.latched && holding:
             "Listening — press \(shortcuts.holdDisplay) again to send"
+        case .listening where preparing != nil: "Checking microphone permissions and speech model…"
         case .listening:
-            mode == .hold && !holding ? (holdPending ? "Starting microphone…"
+            mode == .hold && !holding ? (talkPending ? "Starting microphone…"
                                          : "Hold \(shortcuts.holdDisplay) to talk to \(spokenName)")
             : ready ? "Listening for \(spokenName)" : "Starting microphone…"
         case .hearing(let words): "Hearing: \(words)"
@@ -206,7 +215,7 @@ final class CoworkSession {
 
     var canClearManually: Bool { enabled && mode == .manual && !holding && !visibleDraft.isEmpty }
 
-    var canCancelTalk: Bool { holding || holdPending || releasing != nil }
+    var canCancelTalk: Bool { holding || talkPending || releasing != nil }
 
     private let defaults: UserDefaults
     private let system: any CoworkSystem
@@ -220,7 +229,8 @@ final class CoworkSession {
     private var monitor: Task<Void, Never>?
     private var pause = CoworkInputPause()
     private var blockage: Pause?
-    private var startError: String?
+    private(set) var startError: VoiceStartProblem?
+    private var preparing: Task<Void, Never>?
     private var retryAt: TimeInterval = 0
     private var retryDelay: TimeInterval = 1
 
@@ -283,10 +293,8 @@ final class CoworkSession {
     private var spokenDelivery: (instance: String, at: TimeInterval)?
     private var talkKey = CoworkTalkKey()
     private var holding = false
-    /// Hold mode: a request is waiting for the microphone to start.
-    private var holdPending = false
-    /// Hold mode: the key is down or listening is latched.
-    private var holdKeyDown = false
+    /// A request is waiting for the microphone to start.
+    private var talkPending = false
     /// Hold mode: the key was let go; the last words are still coming before the request is taken.
     private var releasing: Task<Void, Never>?
     private var readySince: TimeInterval?
@@ -386,23 +394,24 @@ final class CoworkSession {
     func shutdown() {
         monitor?.cancel()
         monitor = nil
+        cancelPreparation()
         resetConnection()
     }
 
     func toggle() { setEnabled(!enabled) }
 
     func setEnabled(_ on: Bool) {
+        let wasEnabled = enabled
         enabled = on
         if !devOverride { defaults.set(on, forKey: "cowork.enabled") }
         if on {
             pauseUntil = nil
         } else {
-            clear()
-            talkKey.reset()
-            holdPending = false
-            holdKeyDown = false
+            cancelPreparation()
+            stopCapture()
         }
         resetRetry()
+        if on, !wasEnabled { prepareDictation() }
         tick()
     }
 
@@ -442,53 +451,36 @@ final class CoworkSession {
 
     private func applyTalkAction(_ action: CoworkTalkKey.Action) {
         guard action != .latch else { return }
-        let down = action == .begin
-        if mode == .hold {
-            holdKey(down)
-            return
-        }
-        if down {
-            guard canCapture, !holding else {
+        if action == .begin {
+            if enabled { updateBlockage(at: VoiceClock.now()) }
+            let refusal: String?
+            if !enabled { refusal = "Co-work is off." }
+            else if let blockage { refusal = blockage.refusal }
+            else if holding || talkPending || releasing != nil { refusal = "A request is already in progress." }
+            else { refusal = nil }
+            if let refusal {
                 talkKey.reset()
+                system.refuse(refusal)
                 return
             }
             if speechInterruption != nil { interruptDelivery() }
-            let now = VoiceClock.now()
-            clear()
-            capture.discard(before: now)
-            segmentAudio.setEnabled(VoicePreferences.refineDictation(defaults: defaults))
-            segmentAudio.beginImmediate(at: now)
-            holding = true
-            heardCued = true
-            cue(.heard, text: "")
+            if startError != nil { resetRetry() }
+            talkPending = true
+            tick()
+            beginTalkIfReady()
+            return
+        }
+        if mode == .hold { lastHeard = VoiceClock.now() }
+        if talkPending {
+            refusePending("The microphone was not ready yet. Wait for the sound, then speak.")
+            tick()
         } else if holding {
             if mode == .manual { expireManualDraft(at: VoiceClock.now()) }
             holding = false
-            finishRequest(capture.text, kind: .direct)
-        }
-    }
-
-    /// Hold mode opens the microphone for each request.
-    private func holdKey(_ down: Bool) {
-        if down {
-            guard enabled, blockage == nil, !holding, !holdPending, releasing == nil else {
-                talkKey.reset()
+            if mode != .hold {
+                finishRequest(capture.text, kind: .direct)
                 return
             }
-            holdKeyDown = true
-            if speechInterruption != nil { interruptDelivery() }
-            holdPending = true
-            tick()
-            beginHoldIfReady()
-            return
-        }
-        holdKeyDown = false
-        lastHeard = VoiceClock.now()
-        if holdPending {
-            holdPending = false              // let go before the microphone was ready: nothing was heard
-            tick()
-        } else if holding {
-            holding = false
             endTurn?.cancel()
             endTurn = nil
             releasing = Task { [weak self] in
@@ -503,9 +495,16 @@ final class CoworkSession {
         }
     }
 
-    private func beginHoldIfReady() {
-        guard mode == .hold, holdPending, canCapture else { return }
-        holdPending = false
+    private func refusePending(_ message: String) {
+        guard talkPending else { return }
+        talkPending = false
+        talkKey.reset()
+        system.refuse(message)
+    }
+
+    private func beginTalkIfReady() {
+        guard talkPending, canCapture else { return }
+        talkPending = false
         let now = VoiceClock.now()
         clear()
         capture.discard(before: now)
@@ -528,8 +527,7 @@ final class CoworkSession {
         let now = VoiceClock.now()
         talkKey.reset()
         holding = false
-        holdPending = false
-        holdKeyDown = false
+        talkPending = false
         releasing?.cancel()
         releasing = nil
         clear()
@@ -611,8 +609,8 @@ final class CoworkSession {
         if let pauseUntil, pauseUntil <= Date() { self.pauseUntil = nil }
         updateBlockage(at: now)
         if mode == .manual, ready { expireManualDraft(at: now) }
-        let wanted = mode != .hold || holdPending || holding || releasing != nil
-        if blockage == nil, now >= retryAt, wanted { startCapture() }
+        let wanted = mode != .hold || talkPending || holding || releasing != nil
+        if blockage == nil, preparing == nil, now >= retryAt, wanted { startCapture() }
         if !wanted, ready || starting != nil { stopCapture() }   // hold mode: the microphone is off between holds
         routeDelivery(at: now)
     }
@@ -646,6 +644,7 @@ final class CoworkSession {
 
     private func block(_ reason: Pause, asNote: Bool) {
         blockage = reason
+        refusePending(reason.refusal)
         if ready || starting != nil {
             if case .until = reason {
                 stopCapture()
@@ -675,6 +674,32 @@ final class CoworkSession {
         startError = nil
     }
 
+    private func cancelPreparation() {
+        preparing?.cancel()
+        preparing = nil
+    }
+
+    func prepareDictation() {
+        guard enabled else { return }
+        cancelPreparation()
+        if starting != nil || ready { stopCapture() }
+        resetRetry()
+        let language = language
+        preparing = Task {
+            do {
+                try await system.prepareDictation(language: language)
+                guard !Task.isCancelled else { return }
+            } catch {
+                guard !Task.isCancelled else { return }
+                let problem = error as? VoiceStartProblem ?? VoiceStartProblem(message: error.localizedDescription, fix: nil)
+                refusePending(problem.message)
+                recordStartFailure(problem)
+            }
+            preparing = nil
+            tick()
+        }
+    }
+
     private func startCapture() {
         guard !ready, starting == nil, stopping == nil else { return }
         let audio = IOSAudioUse.shared
@@ -686,10 +711,12 @@ final class CoworkSession {
         segmentAudio.reset()
         segmentAudio.setEnabled(VoicePreferences.refineDictation(defaults: defaults))
         let audioTap = segmentAudio.audioTap
+        // Automatic listening restored at launch must not ask for permissions.
+        let mayPrompt = talkPending
         starting = Task { [self] in
             defer { if id == captureID { starting = nil } }
             do {
-                let (transcriber, graph) = try await system.makeDictation(language: language, onAudio: audioTap)
+                let (transcriber, graph) = try await system.makeDictation(language: language, mayPrompt: mayPrompt, onAudio: audioTap)
                 guard id == captureID, !Task.isCancelled else { graph.retireMicrophone(); return }
                 // A permission or model check may have taken longer than the poll interval.
                 updateBlockage(at: VoiceClock.now())
@@ -700,7 +727,7 @@ final class CoworkSession {
                 }
                 if let recoverable = transcriber as? any RecoverableTranscriptSource {
                     try await recoverable.start(language: language, onFailure: { [weak self] problem in
-                        Task { @MainActor in self?.captureFailed(problem, id: id) }
+                        Task { @MainActor in self?.captureFailed(VoiceStartProblem(message: problem, fix: nil), id: id) }
                     }, onResult: onResult)
                 } else {
                     try await transcriber.start(language: language, onResult: onResult)
@@ -715,19 +742,24 @@ final class CoworkSession {
                 }
                 startError = nil
                 retryAt = 0
-                beginHoldIfReady()
+                beginTalkIfReady()
             } catch {
-                captureFailed(error.localizedDescription, id: id)
+                captureFailed(error as? VoiceStartProblem ?? VoiceStartProblem(message: error.localizedDescription, fix: nil), id: id)
             }
         }
     }
 
-    private func captureFailed(_ problem: String, id: Int) {
+    private func captureFailed(_ problem: VoiceStartProblem, id: Int) {
         guard id == captureID else { return }
         if let readySince, VoiceClock.now() - readySince >= 10 { retryDelay = 1 }
+        refusePending(problem.message)
         preserveInterruptedRequest()
         stopCapture(preserveDraft: mode == .manual)
         interruptDelivery()
+        recordStartFailure(problem)
+    }
+
+    private func recordStartFailure(_ problem: VoiceStartProblem) {
         startError = problem
         retryAt = VoiceClock.now() + retryDelay
         retryDelay = min(retryDelay * 2, 30)
@@ -739,8 +771,7 @@ final class CoworkSession {
         readySince = nil
         talkKey.reset()
         holding = false
-        holdPending = false
-        holdKeyDown = false
+        talkPending = false
         releasing?.cancel()
         releasing = nil
         if preserveDraft {
@@ -766,6 +797,7 @@ final class CoworkSession {
             await start?.value
             await old?.0.stop()
             stopping = nil
+            if talkPending { tick() }
         }
     }
 
@@ -1389,7 +1421,7 @@ final class CoworkSession {
 
     private func quietForSpeech(at now: TimeInterval) -> TimeInterval {
         CoworkDeliveryRoute.quietFor(holdMode: mode == .hold,
-                                     keyDown: holding || releasing != nil || (mode == .hold && (holdPending || holdKeyDown)),
+                                     keyDown: holding || releasing != nil || talkPending,
                                      listening: ready, hearingWords: !capture.text.isEmpty,
                                      lastHeard: lastHeard, now: now)
     }

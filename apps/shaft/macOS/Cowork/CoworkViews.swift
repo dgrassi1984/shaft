@@ -86,6 +86,9 @@ struct CoworkSettingsPane: View {
     let store: InstancesStore
     @Environment(AppModel.self) private var model
     @State private var recorder = CoworkShortcutRecorder()
+    @State private var downloading = false
+    @State private var downloadError: String?
+    @Environment(\.openURL) private var openURL
 
     private var name: String { VoiceSetup.spokenName(session.instance.isEmpty ? "your instance" : session.instance) }
 
@@ -93,6 +96,16 @@ struct CoworkSettingsPane: View {
         Group {
             Section {
                 Toggle("Enable Co-work", isOn: Binding(get: { session.enabled }, set: { session.setEnabled($0) }))
+                if session.enabled {
+                    Text(session.status).font(.footnote)
+                        .foregroundStyle(session.startError == nil ? Color.textSecondary : Color.danger)
+                    if let problem = session.startError {
+                        if session.state != .paused(.error(problem.message)) {
+                            Text(problem.message).font(.footnote).foregroundStyle(Color.danger)
+                        }
+                        startFix(problem)
+                    }
+                }
                 Picker("Instance", selection: $session.instance) {
                     if session.instance.isEmpty { Text("First Paired Instance").tag("") }
                     else if !store.instances.contains(where: { $0.name == session.instance }) {
@@ -119,7 +132,7 @@ struct CoworkSettingsPane: View {
             } header: {
                 Text("Co-work")
             } footer: {
-                Text("While it is on, SHAFT listens on this Mac and sends only what you say to \(VoiceSetup.spokenName(session.instance.isEmpty ? "your instance" : session.instance)) by name, right after a spoken reply, or while you hold the shortcut. Everything else stays on this Mac and is never saved. It pauses whenever another app uses the microphone, a meeting is recorded or the screen is locked.")
+                Text("While it is on, SHAFT listens on this Mac and sends only what you say to \(VoiceSetup.spokenName(session.instance.isEmpty ? "your instance" : session.instance)) by name, right after a spoken reply, or while you hold the shortcut. Everything else stays on this Mac and is never saved. It pauses when other processes use the microphone (except Siri, Voice Control and Sound Recognition services), a meeting is recorded or the screen is locked.")
                     .font(.footnote).foregroundStyle(Color.textSecondary)
             }
             Section {
@@ -132,6 +145,9 @@ struct CoworkSettingsPane: View {
                             ) {
                                 recorder.toggle(action, shortcuts: session.shortcuts)
                             }
+                        }
+                        if action == .hold, !session.enabled {
+                            Text("Works while Co-work is on.").font(.footnote).foregroundStyle(Color.textSecondary)
                         }
                         if let message = recorder.validationErrors[action] ?? session.shortcuts.registrationErrors[action] {
                             Text(message)
@@ -174,10 +190,44 @@ struct CoworkSettingsPane: View {
             }
         }
         .settingsForm()
+        .onAppear { session.shortcuts.checkSymbolicHotKeys() }
+        .onChange(of: session.language) { _, _ in downloadError = nil }
         .task { if store.instances.isEmpty { await store.refresh() } }
         .onDisappear { recorder.stop(shortcuts: session.shortcuts) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             recorder.stop(shortcuts: session.shortcuts)
+        }
+    }
+
+    @ViewBuilder
+    private func startFix(_ problem: VoiceStartProblem) -> some View {
+        switch problem.fix {
+        case .openSettings:
+            Button("Open Settings") { if let url = VoiceSystemSettings.url { openURL(url) } }
+            Button("Try again") { session.prepareDictation() }
+        case .downloadModel(let language):
+            let download = VoiceModelDownload.shared
+            if download.language == language, let fraction = download.fraction {
+                ProgressView("Downloading the \(VoiceLabels.language(language)) speech model…", value: fraction)
+            } else {
+                Button("Download \(VoiceLabels.language(language)) speech model") {
+                    downloading = true
+                    downloadError = nil
+                    Task {
+                        do {
+                            try await VoiceSetup.downloadModel(language)
+                            if session.enabled, session.language == language { session.prepareDictation() }
+                        } catch {
+                            if session.language == language { downloadError = error.localizedDescription }
+                        }
+                        downloading = false
+                    }
+                }
+                .disabled(downloading || download.language != nil)
+            }
+            if let downloadError { Text(downloadError).font(.footnote).foregroundStyle(Color.warning) }
+        case nil:
+            Button("Try again") { session.prepareDictation() }
         }
     }
 }

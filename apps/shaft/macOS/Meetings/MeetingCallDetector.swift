@@ -20,17 +20,19 @@ enum MeetingCallDetector {
         }
     }
 
-    /// Includes background helpers and processes without a bundle identifier.
+    /// Includes background helpers and processes without a bundle identifier, except known system speech services.
     @MainActor
     static func otherMicrophoneUser() -> String? {
         let own = ProcessInfo.processInfo.processIdentifier
-        for process in processObjects() where uint32(process, kAudioProcessPropertyIsRunningInput) == 1 {
+        let processes = processObjects().lazy.compactMap { process -> (pid: pid_t?, bundleID: String?)? in
+            guard uint32(process, kAudioProcessPropertyIsRunningInput) == 1 else { return nil }
             let processID = pid(process)
-            guard processID != own else { continue }
-            let app = processID.flatMap { NSRunningApplication(processIdentifier: $0) }
-            return app?.localizedName ?? bundleID(process) ?? processID.map { "Process \($0)" } ?? "Another process"
+            guard processID != own else { return nil }
+            return (processID, bundleID(process))
         }
-        return nil
+        guard let process = CoworkMicrophoneUser.first(in: processes, bundleID: { $0.bundleID }) else { return nil }
+        let app = process.pid.flatMap { NSRunningApplication(processIdentifier: $0) }
+        return app?.localizedName ?? process.bundleID ?? process.pid.map { "Process \($0)" } ?? "Another process"
     }
 
     #if DEBUG

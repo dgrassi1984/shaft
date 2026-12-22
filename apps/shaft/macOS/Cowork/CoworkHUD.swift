@@ -13,27 +13,41 @@ final class CoworkHUD {
     @MainActor @Observable
     final class Model {
         var cue: CoworkCue = .heard
+        var refusal = false
         var instance = ""
         var text = ""
     }
 
     func show(_ cue: CoworkCue, instance: String, text: String) {
+        model.refusal = false
         model.cue = cue
         model.instance = instance
         model.text = String(text.split(whereSeparator: \.isWhitespace).prefix(10).joined(separator: " "))
+        present(width: 360, height: 54, seconds: cue == .sent ? 1.5 : 600)
+    }
+
+    func showRefusal(_ reason: String) {
+        model.refusal = true
+        model.text = reason
+        present(width: 440, height: 100, seconds: 4)
+    }
+
+    private func present(width: CGFloat, height: CGFloat, seconds: Double) {
         let panel = self.panel ?? make()
+        panel.setContentSize(NSSize(width: width, height: height))
         place(panel)
         panel.orderFrontRegardless()
         hide?.cancel()
         // "Listening" stays exactly as long as it listens (hideNow); "Sent" for a moment. The listening one has a
         // long safety limit only, should its end never come.
         hide = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(cue == .sent ? 1.5 : 600)) } catch { return }
+            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
             self?.panel?.orderOut(nil)
         }
     }
 
     func hideNow() {
+        guard !model.refusal else { return }
         hide?.cancel()
         hide = nil
         panel?.orderOut(nil)
@@ -67,20 +81,20 @@ private struct CoworkHUDView: View {
 
     var body: some View {
         HStack(spacing: Design.Space.s8) {
-            Image(systemName: model.cue == .heard ? "ear.fill" : "checkmark.circle.fill")
+            Image(systemName: model.refusal ? "exclamationmark.triangle.fill" : model.cue == .heard ? "ear.fill" : "checkmark.circle.fill")
                 .font(.title2)
-                .foregroundStyle(model.cue == .heard ? Color.brand : Color.brand)
+                .foregroundStyle(model.refusal ? Color.warning : Color.brand)
             VStack(alignment: .leading, spacing: 2) {
-                Text(model.cue == .heard ? "\(model.instance) is listening" : "Sent to \(model.instance)")
+                Text(model.refusal ? "Co-work can't listen now" : model.cue == .heard ? "\(model.instance) is listening" : "Sent to \(model.instance)")
                     .font(.headline)
                 if !model.text.isEmpty {
-                    Text(model.text).font(.caption).foregroundStyle(Color.textSecondary).lineLimit(1)
+                    Text(model.text).font(.caption).foregroundStyle(Color.textSecondary).lineLimit(model.refusal ? 3 : 1)
                 }
             }
             Spacer(minLength: 0)
         }
         .padding(.horizontal, Design.Space.s16)
-        .frame(width: 360, height: 54)
+        .frame(width: model.refusal ? 440 : 360, height: model.refusal ? 100 : 54)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous))
         .accessibilityElement(children: .combine)
     }
