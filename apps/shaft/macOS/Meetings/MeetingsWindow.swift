@@ -68,6 +68,7 @@ struct MeetingRecordButton: View {
 /// The timer keeps the same width when the recording reaches an hour.
 struct MeetingRecordStatus: View {
     let recorder: MeetingRecorder
+    @Environment(MeetingEndPrompter.self) private var ending
     @State private var confirmDeleteDamaged = false
 
     var body: some View {
@@ -99,6 +100,13 @@ struct MeetingRecordStatus: View {
                             .controlSize(.small)
                     }
                     if let notice = recorder.inputNotice { Text(notice).font(.caption).foregroundStyle(Color.warning) }
+                    if let question = ending.question {
+                        VStack(alignment: .leading, spacing: Design.Space.s4) {
+                            Text(question.headline).fontWeight(.semibold)
+                            Text(question.detail).font(.caption).foregroundStyle(Color.textSecondary)
+                            Button(question.keepTitle) { ending.keep() }.controlSize(.small)
+                        }
+                    }
                     if let warning = recorder.warning { Text(warning).font(.caption).foregroundStyle(Color.danger) }
                 }
             case .uploading:
@@ -123,6 +131,9 @@ struct MeetingRecordStatus: View {
                 EmptyView()
             }
             if !recorder.isRecording {
+                if let reason = recorder.stoppedBecause {
+                    card(tint: .brand) { Label(reason.said, systemImage: "stop.circle") }
+                }
                 // What the last recording could not keep stays said after it was sent (review 2026-11-27).
                 if let warning = recorder.warning {
                     card(tint: .warning) {

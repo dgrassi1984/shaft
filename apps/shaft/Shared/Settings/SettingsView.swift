@@ -106,7 +106,8 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .appearance: ["theme", "dark", "light", "text", "size", "font", "typeface", "serif", "rounded", "width",
                            "column", "spacing", "compact", "roomy"]
         case .notifications: ["push", "alerts", "permission", "apns"]
-        case .meetings: ["record", "recording", "calendar", "call", "zoom", "teams", "meet", "suggest", "popup"]
+        case .meetings: ["record", "recording", "calendar", "call", "zoom", "teams", "meet", "suggest", "popup",
+                     "stop", "silence", "longest", "limit", "duration"]
         #if os(macOS)
         case .cowork: ["microphone", "voice", "dictation", "shortcuts", "hold to talk"]
         #endif
@@ -154,12 +155,6 @@ struct SettingsView: View {
             #if os(macOS)
             case .cowork: !session.isDemo && cowork != nil
             #endif
-            case .meetings:
-                #if os(macOS)
-                true
-                #else
-                false
-                #endif
             case .location, .remarkable: !session.isDemo
             case .serverKeys:
                 #if os(macOS)
@@ -255,7 +250,7 @@ struct SettingsView: View {
                 #if os(macOS)
                 MeetingsSettingsPane()
                 #else
-                EmptyView()
+                MeetingEndSettings().settingsForm()
                 #endif
             #if os(macOS)
             case .cowork:

@@ -10,10 +10,16 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.MediaRecorder
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.os.SystemClock
+import android.text.format.DateFormat
 import java.io.File
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
+import java.util.Date
+import kotlin.math.log10
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
@@ -27,12 +33,36 @@ class MeetingService : Service() {
     private var recorder: MediaRecorder? = null
     private var file: File? = null
     private var started: String? = null
+    private var recordingPairing: Pairing? = null
+    private var startedElapsedMs = 0L
+    private var end: MeetingEnd? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private val readLevel = Runnable { sampleEnd() }
+    private val resetLevel = Runnable { resetAmplitude() }
+
+    private fun resetAmplitude() {
+        val rec = recorder
+        if (rec != null) {
+            try {
+                // maxAmplitude is the peak since its last read. Discard that peak (including the first read).
+                rec.maxAmplitude
+                handler.postDelayed(readLevel, 100)
+            } catch (_: Exception) {
+                restartEndWaits()
+                handler.postDelayed(resetLevel, 2_000)
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            STOP -> stopRecording()
+            STOP -> if (recorder != null) stopRecording() else stopSelf()
+            KEEP -> if (recorder != null) {
+                end?.keep()
+                clearQuestion()
+            } else stopSelf()
             else -> startRecording()
         }
         return START_NOT_STICKY
@@ -79,22 +109,98 @@ class MeetingService : Service() {
             return
         }
         recorder = rec; file = f; started = now.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+        startedElapsedMs = SystemClock.elapsedRealtime()
+        recordingPairing = Store(this).pairing
         _state.value = Recording.On(System.currentTimeMillis())
+        end = MeetingEnd(startedElapsedMs)
+        handler.post(resetLevel)
     }
 
-    private fun stopRecording() {
+    private fun sampleEnd() {
+        val rec = recorder ?: return
+        val watch = end ?: return
+        val stop = try {
+            val amplitude = rec.maxAmplitude
+            val level = if (amplitude <= 0) -90f else (20 * log10(amplitude / 32767.0)).toFloat()
+            val store = Store(this)
+            val longest = store.longestHours.takeIf { it > 0 }?.times(MeetingEnd.HOUR_MS)
+            val shouldStop = watch.sample(level, longest, store.askOnSilence, SystemClock.elapsedRealtime())
+            publishQuestion(watch.question)
+            shouldStop
+        } catch (_: Exception) {
+            restartEndWaits()
+            false
+        }
+        if (stop) stopRecording(longest = true)
+        else handler.postDelayed(resetLevel, 1_900)
+    }
+
+    private fun restartEndWaits() {
+        end?.restartWaits()
+        clearQuestion()
+    }
+
+    private fun publishQuestion(question: MeetingEnd.Question?) {
+        if (question == _question.value) return
+        if (question == null) {
+            clearQuestion()
+            return
+        }
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(QUESTION_CHANNEL, "Meeting questions",
+            NotificationManager.IMPORTANCE_HIGH))
+        val keep = PendingIntent.getService(this, 2, Intent(this, MeetingService::class.java).setAction(KEEP),
+            PendingIntent.FLAG_IMMUTABLE)
+        val stop = PendingIntent.getService(this, 1, Intent(this, MeetingService::class.java).setAction(STOP),
+            PendingIntent.FLAG_IMMUTABLE)
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE)
+        val n = Notification.Builder(this, QUESTION_CHANNEL)
+            .setSmallIcon(android.R.drawable.presence_audio_online)
+            .setContentTitle(question.headline(this))
+            .setContentText(question.detail)
+            .setStyle(Notification.BigTextStyle().bigText(question.detail))
+            .setContentIntent(open)
+            .addAction(Notification.Action.Builder(null,
+                if (question is MeetingEnd.Question.Longest) "Continue 1 hour" else "Keep recording", keep).build())
+            .addAction(Notification.Action.Builder(null, "Stop", stop).build())
+            .build()
+        nm.notify(QUESTION_ID, n)
+        _question.value = question
+    }
+
+    private fun clearQuestion() {
+        _question.value = null
+        runCatching { getSystemService(NotificationManager::class.java).cancel(QUESTION_ID) }
+    }
+
+    private fun stopRecording(longest: Boolean = false) {
+        handler.removeCallbacks(resetLevel)
+        handler.removeCallbacks(readLevel)
+        end = null
+        clearQuestion()
         val rec = recorder
         recorder = null
+        val f = file
+        val s = started
+        val pairing = recordingPairing
+        val durationMs = SystemClock.elapsedRealtime() - startedElapsedMs
+        file = null; started = null; recordingPairing = null; startedElapsedMs = 0L
         var outcome: Recording = Recording.Off
         if (rec != null) {
-            // stop() throws when no valid audio arrived (a press of Stop right after Record): that file is broken
+            // stop() can throw after a press of Stop right after Record, or after a long recording.
             val ok = runCatching { rec.stop() }.isSuccess
             rec.release()
-            val f = file
-            val s = started
-            val pairing = Store(this).pairing
-            if (ok && f != null && s != null && f.length() > 0 && pairing != null) {
-                Uploads.queue(f, s, OffsetDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME), pairing)
+            if (f != null && shouldQueueRecording(ok, durationMs, f.length())) {
+                try {
+                    Uploads.queue(f, checkNotNull(s) { "the recording's start time is missing" },
+                        OffsetDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
+                        checkNotNull(pairing) { "there was no pairing when the recording started" })
+                    if (!ok) outcome = Recording.Failed("The recording did not close properly. It was kept and will be sent.")
+                    else if (longest) outcome = Recording.StoppedAtLimit
+                } catch (e: Exception) {
+                    outcome = Recording.Failed("The recording is on this phone but could not be queued: ${e.message}")
+                }
             } else {
                 f?.delete()
                 if (!ok) outcome = Recording.Failed("The recording was too short to keep.")
@@ -113,24 +219,45 @@ class MeetingService : Service() {
 
     sealed interface Recording {
         data object Off : Recording
+        data object StoppedAtLimit : Recording
         data class On(val sinceMs: Long) : Recording
         data class Failed(val message: String) : Recording
     }
 
     companion object {
         private const val CHANNEL = "meeting"
+        private const val QUESTION_CHANNEL = "meeting_questions"
+        private const val QUESTION_ID = 2
+        private const val KEEP = "keep"
         const val STOP = "stop"
         private val STAMP = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
         private val _state = MutableStateFlow<Recording>(Recording.Off)
         val state: StateFlow<Recording> = _state
+        private val _question = MutableStateFlow<MeetingEnd.Question?>(null)
+        val question: StateFlow<MeetingEnd.Question?> = _question
 
         fun start(context: Context) {
             context.startForegroundService(Intent(context, MeetingService::class.java))
         }
 
+        fun keep(context: Context) {
+            context.startService(Intent(context, MeetingService::class.java).setAction(KEEP))
+        }
+
         fun stop(context: Context) {
             context.startService(Intent(context, MeetingService::class.java).setAction(STOP))
         }
+    }
+}
+
+internal fun shouldQueueRecording(closed: Boolean, durationMs: Long, bytes: Long): Boolean =
+    bytes > 0 && (closed || durationMs >= 5_000)
+
+internal fun MeetingEnd.Question.headline(context: Context): String = when (this) {
+    MeetingEnd.Question.Silence -> "Is the meeting over?"
+    is MeetingEnd.Question.Longest -> {
+        val time = Date(System.currentTimeMillis() + stopsAtMs - SystemClock.elapsedRealtime())
+        "Recording stops at ${DateFormat.getTimeFormat(context).format(time)}"
     }
 }
 

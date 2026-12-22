@@ -20,7 +20,9 @@ Watch mailbox key (§23), which stays Apple-only.
   AAC in `.m4a`, `inperson`, unfiled. The `device` defaults to `Android desk` and uses `Android desk (<name>)` when
   the pairing name is non-blank and differs from `iphone` ignoring case. A finished recording waits in the app's files with
   its meeting id and is resumed chunk by chunk after a dropped connection or a restart, then deleted once `finish`
-  accepted it. Listen transcribes it as any other meeting.
+  accepted it. Listen transcribes it as any other meeting. After ten minutes of silence, the desk asks if the
+  meeting is over and keeps recording. By default it also asks ten minutes before four hours have passed, then
+  stops and saves unless you choose to continue for another hour. Both rules have controls in the desk menu.
 - **Push-to-talk** needs Listen on the Mac (`shaft listen on`); without it the screen shows the server's refusal.
 - **The screen** stays on while the app is in front, dims after 5 minutes untouched (darker at night, a little
   brighter while something waits), and drifts a few pixels every 3 minutes so a fixed layout does not mark an OLED.
