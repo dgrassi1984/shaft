@@ -2462,7 +2462,7 @@ def _answer_item(name: str, cid: str, it: dict, archived: bool, seen: str | None
     # Keep partial answers readable; put the failure and recovery below them.
     mark = h(' <span class="warn incomplete">incomplete</span>') if it["incomplete"] else Html("")
     body = markdown(it["content"]) if it["content"] else Html("")
-    if not it["content"] and not it["failure"]:
+    if not it["content"] and not it["failure"] and not it.get("maps"):
         body = Html('<p class="dim">(no answer)</p>')
     current = name if archived else ""
     cards = join([doc_cards(it["docs"], current), artifact_cards(it.get("artifacts"), current),

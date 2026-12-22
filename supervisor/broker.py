@@ -2044,6 +2044,8 @@ class Broker:
             result = {"ok": False, "error": f"at most {REMARKABLE_CALLS_PER_RUN[tool]} {tool} calls per run"}
         elif tool in MAP_TOOLS and not maps.available():
             result = {"ok": False, "error": "SHAFT's Maps reader is not installed"}
+        elif tool in MAP_TOOLS and any(k in args and args[k] is None for k in ("via", "places", "stops")):
+            result = {"ok": False, "error": "Via, places and stops must be lists"}
         elif tool in MAP_TOOLS and sum(self.counts.get(t, 0) for t in MAP_TOOLS) > 40:
             result = {"ok": False, "error": "at most 40 map calls per run"}
         elif tool in REMINDER_TOOLS and not self.reminders_on():
@@ -2538,8 +2540,11 @@ class Broker:
                 spec["function"]["description"] += " Granted to you: " + self.gchat_env() + "."
             if tool == "map_route":
                 tools = self._maps()
-                with tools.lock, tools.data() as data:
-                    names = [u["title"] for u in data["usual"]]
+                try:
+                    with tools.lock, tools.data() as data:
+                        names = [u["title"] for u in data["usual"] if tools.visible(u)]
+                except (OSError, ValueError, RecursionError):
+                    names = []
                 if names:
                     spec = json.loads(json.dumps(spec))
                     spec["function"]["description"] += " Usual roads (data): " + json.dumps(names, ensure_ascii=False)
@@ -2789,9 +2794,7 @@ class Broker:
             return tools.along(map, what, road, max_detour_min, limit)
 
     def _map_show(self, map="", places=None, stops=None, road=0, title="") -> str:
-        tools = self._maps()
-        with tools.lock:
-            return tools.show(map, places, stops, road, title)
+        return self._maps().show(map, places, stops, road, title)
 
     def _map_usual(self, name="", map="", road=0, forget=False) -> str:
         tools = self._maps()

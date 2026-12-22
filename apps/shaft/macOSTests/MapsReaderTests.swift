@@ -119,6 +119,67 @@ struct MapsReaderTests {
         #expect(Reader.detour(base: 600, before: 0, toStop: 100, after: 300) == ["detour_s": 0, "arrive_s": 100])
     }
 
+    @Test func aFailedAlongRegionDoesNotDiscardOtherRegions() throws {
+        let road = [point(0, 0), point(0, 2)]
+        let error = Reader.Failure(code: "offline", message: "first region failed")
+        var started = 0, collected = 0
+        let rows = try Reader.along(road, query: "example", within: 500, limit: 8) { sample in
+            started += 1
+            let fails = started == 1
+            return {
+                #expect(started >= 4)
+                collected += 1
+                if fails { throw error }
+                return [MKMapItem(location: CLLocation(latitude: sample.point.latitude,
+                                                       longitude: sample.point.longitude), address: nil)]
+            }
+        }
+        #expect(started == 12 && collected == 12)
+        #expect(!rows.isEmpty)
+        started = 0
+        do {
+            _ = try Reader.along(road, query: "example", within: 500, limit: 8) { _ in
+                started += 1
+                let failure = started == 1 ? error : Reader.Failure(code: "throttled", message: "later failure")
+                return { throw failure }
+            }
+            Issue.record("Expected every failed region to fail the answer")
+        } catch let failure as Reader.Failure {
+            #expect(failure.code == "offline")
+        }
+    }
+
+    @Test func alongDeadlineCollectsStartedBatchAndStartsNoMoreRegions() throws {
+        let road = [point(0, 0), point(0, 2)]
+        var time: TimeInterval = 0
+        var started = 0, collected = 0
+        let rows = try Reader.along(road, query: "example", within: 500, limit: 8,
+                                    until: 45, now: { time }) { sample in
+            started += 1
+            return {
+                collected += 1
+                time = 45
+                return [MKMapItem(location: CLLocation(latitude: sample.point.latitude,
+                                                       longitude: sample.point.longitude), address: nil)]
+            }
+        }
+        #expect(started == 4 && collected == 4)
+        #expect(!rows.isEmpty)
+        #expect(throws: Reader.Failure.self) {
+            try Reader.along(road, query: "example", within: 500, limit: 8, until: 0) { _ in
+                Issue.record("Started a region after the deadline")
+                return { [] }
+            }
+        }
+    }
+
+    @Test func detoursDeadlineReturnsNullForUncomputedStops() throws {
+        let journey = Reader.Journey(points: [point(0, 0), point(0, 2)], mode: .automobile, depart: nil)
+        let answer = try Reader.detours(journey, places: [point(0, 1), point(0, 1.5)], until: 0)
+        let stops = try #require(answer["stops"] as? [NSNull])
+        #expect(stops.count == 2)
+    }
+
     private func refusal(_ operation: String, _ request: [String: Any]) -> String? {
         do {
             _ = try Reader.Request(operation, request)

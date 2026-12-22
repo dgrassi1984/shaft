@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from unittest.mock import patch
 
-from supervisor import broker, core, maps, web_chat
+from supervisor import broker, core, maps, web_chat, web_views
 
 
 def place(id, lat, lon):
@@ -235,7 +235,7 @@ class MapsTest(unittest.TestCase):
         self.assertEqual(item["maps"][0]["id"], id)
         self.assertNotIn("candidates", item["maps"][0])
         self.assertEqual(set(item["maps"][0]), {"id", "title", "mode", "created", "computed_at",
-                         "start", "end", "via", "road", "usual", "roads", "stops"})
+                         "start", "end", "via", "road", "usual", "roads", "stops", "expires"})
 
     def test_limit_and_disabled(self):
         self.b.disabled.add("map_search")
@@ -267,3 +267,161 @@ class MapsTest(unittest.TestCase):
                 self.b._map_show(id, stops=[{"place": "Cafe"}])
             self.b.talk_id = None
             self.assertIn("1%2C2.7", self.b._map_show(id, stops=[{"place": "twin"}]))
+
+    def test_revoked_location_grant_hides_private_maps_and_usuals(self):
+        report = {"at": maps._now().isoformat(), "latitude": 1, "longitude": 2.5}
+        with patch.object(self.b, "location_on", return_value=True) as grant, \
+                patch.object(maps.location, "reports", return_value=[report]):
+            ids = []
+            for name, args in (("PrivateStart", ("here", "hill", [])),
+                               ("PrivateEnd", ("brook", "here", [])),
+                               ("PrivateVia", ("brook", "hill", ["here"]))):
+                id = re.search(r"m-[a-f0-9]{8}", self.b._map_route(*args))[0]
+                ids.append(id)
+                self.b._map_usual(name, id)
+                ids.append(re.search(r"m-[a-f0-9]{8}", self.b._map_route(name, name))[0])
+            ids.append(self.route())  # matches PrivateVia
+            listed = json.loads(self.b._map_usual().splitlines()[-1])
+            self.assertTrue(all(set(u) == {"name", "start", "end", "road"} and
+                                isinstance(u["start"], str) and isinstance(u["end"], str)
+                                for u in listed))
+            self.assertEqual(len(listed), 3)
+            grant.return_value = False
+            for id in ids:
+                with self.subTest(id=id):
+                    for call in (lambda: self.b._map_show(id), lambda: self.b._map_along(id, "coffee"),
+                                 lambda: self.b._map_usual("Leak", id)):
+                        with self.assertRaisesRegex(maps.Refused, "does not share"):
+                            call()
+            for name in ("PrivateStart", "PrivateEnd", "PrivateVia"):
+                with self.assertRaisesRegex(maps.Refused, "does not share"):
+                    self.b._map_route(name, "hill")
+            self.assertEqual(json.loads(self.b._map_usual().splitlines()[-1]), [])
+            descriptions = {s["function"]["name"]: s["function"]["description"] for s in self.b.tool_specs()}
+            self.assertNotIn("PrivateVia", descriptions["map_route"])
+            self.assertNotIn("· usual", self.b._map_route("brook", "hill"))
+            self.assertEqual(len(maps.usual("example")), 3)
+            self.assertIsNotNone(maps.items("example", [ids[0]])[0]["start"]["lat"])
+            self.assertFalse(maps.snapshot("example")["maps"][-1]["private"])
+
+    def test_late_show_from_stopped_reply_cannot_attach_to_next_reply(self):
+        id = self.route()
+        stamp = maps._now().isoformat()
+        self.b.talk_id = "api-test"
+        chat = {"id": "web-test", "instance": "example", "created": stamp, "state": "replying",
+                "talks": [self.b.talk_id], "turns": [], "reply": {"started": stamp, "maps_started": stamp}}
+        web_chat.save(chat)
+        def fake(op, **args):
+            chat["reply"]["maps_started"] = maps._now().isoformat()
+            web_chat.save(chat)
+            return self.fake(op, **args)
+        with patch.object(maps, "read", side_effect=fake):
+            answer = self.b._map_show(id, stops=[{"place": "cafe"}])
+        self.assertIn("No map box can be shown here", answer)
+        self.assertEqual(maps.shown("example", "web-test", chat["reply"]["maps_started"]), [])
+        self.assertEqual(maps.items("example", [id])[0]["stops"], [])
+
+    def test_expired_map_show_refuses_before_resolving_new_stops(self):
+        id = self.route()
+        self.reader.reset_mock()
+        with patch.object(maps, "_now", return_value=maps._now() + timedelta(hours=maps.KEEP_H + 1)):
+            with self.assertRaisesRegex(maps.Refused, "The map expired; find the road again with map_route"):
+                self.b._map_show(id, stops=[{"place": "cafe"}])
+        self.reader.assert_not_called()
+        self.assertEqual(maps.items("example", [id])[0]["stops"], [])
+
+    def test_malformed_map_arguments_are_refused_before_lookup_or_storage(self):
+        id = self.route()
+        before = maps.path("example").read_bytes()
+        self.reader.reset_mock()
+        for call in (
+            lambda: self.b._map_show(id, title=[]),
+            lambda: self.b._map_show(id, stops=[{"place": "cafe", "hours": []}]),
+            lambda: self.b._map_show(id, stops=[{"place": "cafe", "note": 1}]),
+            lambda: self.b._map_show(id, stops=[{}]),
+            lambda: self.b._map_show(id, stops={}),
+            lambda: self.b._map_show(places="cafe"),
+            lambda: self.b._map_show(places=[{}]),
+            lambda: self.b._map_usual(name=[], map=id),
+            lambda: self.b._map_along(id, []),
+            lambda: self.b._map_search([]),
+            lambda: self.b._map_route("brook", "hill", mode=[]),
+            lambda: self.b._map_route("brook", "hill", leave_at=1),
+            lambda: self.b._map_route("brook", "hill", via="cafe"),
+            lambda: self.b._map_route("brook", "hill", via=[[1]]),
+        ):
+            with self.subTest(call=call), self.assertRaises(maps.Refused):
+                call()
+        for tool, args in (("map_route", {"start": "brook", "end": "hill", "via": None}),
+                           ("map_show", {"map": id, "places": None}),
+                           ("map_show", {"map": id, "stops": None})):
+            self.assertFalse(self.b.call(tool, args)["ok"])
+        self.reader.assert_not_called()
+        self.assertEqual(maps.path("example").read_bytes(), before)
+
+    def test_damaged_store_is_kept_aside_not_written_over(self):
+        self.b._map_usual("Valley road", self.route())
+        file = maps.path("example")
+        damaged = file.read_text()[:-5]
+        file.write_text(damaged)
+        self.route()
+        self.assertEqual(file.with_suffix(".bad").read_text(), damaged)
+
+    def test_corrupt_store_drops_bad_rows_and_keeps_chat_and_specs_working(self):
+        id = self.route()
+        file = maps.path("example")
+        valid = json.loads(file.read_text())
+        for corrupt in ("[", "[]", '{"maps": {}, "usual": []}', json.dumps(
+                {"maps": [None, {}, {**valid["maps"][0], "title": []}], "usual": [{}]})):
+            file.write_text(corrupt)
+            self.assertEqual(maps.items("example", [id]), [])
+            self.assertEqual(maps.shown("example", "web-test", maps._now().isoformat()), [])
+            self.assertTrue(self.b.tool_specs())
+            self.assertEqual(maps.items("example", None), [])
+        file.write_text(json.dumps({"maps": [{}, *valid["maps"]], "usual": [None]}))
+        self.assertEqual(len(maps.items("example", [id])), 1)
+        self.route()
+        self.assertEqual(len(json.loads(file.read_text())["maps"]), 2)
+
+    def test_forget_and_change_road_clear_stale_usual_marker(self):
+        id = self.route()
+        self.b._map_usual("Scenic", id, 1)
+        stamp = maps._now().isoformat()
+        self.b.talk_id = "api-test"
+        web_chat.save({"id": "web-test", "instance": "example", "created": stamp, "state": "replying",
+                       "talks": [self.b.talk_id], "turns": [], "reply": {"started": stamp}})
+        self.b._map_show(id, road=0)
+        self.assertIsNone(maps.items("example", [id])[0]["usual"])
+        self.b._map_usual("Scenic", id, 0)
+        self.assertEqual(maps.items("example", [id])[0]["usual"], "Scenic")
+        self.b._map_usual("scenic", forget=True)
+        self.assertIsNone(maps.items("example", [id])[0]["usual"])
+
+    def test_expired_link_omits_vias_only_when_stops_exist(self):
+        id = self.route()
+        self.b._map_usual("Scenic", id, 1)
+        with maps.store("example") as data:
+            data["maps"][0]["stops"] = [maps._stop(maps._place(PLACES["cafe"]))]
+        with patch.object(maps, "_now", return_value=maps._now() + timedelta(hours=maps.KEEP_H + 1)):
+            m = maps.items("example", [id])[0]
+        self.assertEqual(parse_qs(urlparse(maps.apple_link(m)).query)["waypoint"], ["Cafe"])
+        m["stops"] = []
+        self.assertEqual(parse_qs(urlparse(maps.apple_link(m)).query)["waypoint"], ["1.01,2.5"])
+
+    def test_expires_is_computed_at_plus_retention_or_null(self):
+        id = self.route()
+        m = maps.items("example", [id])[0]
+        self.assertEqual(m["expires"], (maps.datetime.fromisoformat(m["computed_at"]) +
+                                        timedelta(hours=maps.KEEP_H)).isoformat())
+        with patch.object(maps, "_now", return_value=maps._now() + timedelta(hours=maps.KEEP_H + 1)):
+            self.assertIsNone(maps.items("example", [id])[0]["expires"])
+
+    def test_map_only_reply_does_not_render_no_answer(self):
+        id = self.route()
+        stamp = maps._now().isoformat()
+        chat = {"id": "web-test", "instance": "example", "turns": [
+            {"role": "assistant", "ts": stamp, "content": "", "maps": [id]}]}
+        item = web_chat._turn_items("example", chat, False, {}, set(), reacted={})[0]
+        html = str(web_views._answer_item("example", "web-test", item, True))
+        self.assertIn("Open in Apple Maps", html)
+        self.assertNotIn("(no answer)", html)
