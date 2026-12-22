@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from unittest import mock
 
 from supervisor import app_api, calendar_proposals, contacts, contacts_messages, core, messages
-from supervisor import questions, reminders, waiting, web_chat, work
+from supervisor import outbox, questions, reminders, waiting, web_chat, work
 from supervisor.tests.test_app_api import AppTest
 
 NAME = "wisp"
@@ -78,6 +78,32 @@ class WaitingTest(AppTest):
             data["records"]["cycle:" + AT] = {"at": AT, "works": [], "internal": False, "change": "",
                 "ask": {"file": "question.md", "quote": "Which date?"}, "facts": [], "ended_badly": False}
         self.assertEqual([r["kind"] for r in self.get(ROUTE)["items"]], ["question"])
+
+    def test_mail_card_closes_waiting_draft_immediately_and_supplies_chat(self):
+        thread = self.chat([], cid="web-draft")
+        self.message(AT, "draft.md", "Email draft", thread=thread["id"], talk=None)
+        registry = self.sup / "mail-drafts" / f"{NAME}.json"
+        registry.parent.mkdir()
+        registry.write_text(json.dumps({"r-1": {"created": AT, "subject": "Report", "account": "example"}}))
+        with work.edit(NAME) as data:
+            data["drafts"]["r-1"] = {"open": True, "checked": AT}
+        card = outbox.new(NAME, "gmail", conversation="", label="example", text="", account="example",
+                          mail={"gmail_id": "r-1"}, now=NOW)
+        outbox.update(NAME, card["id"], card="draft.md")
+        with mock.patch.object(work, "_now", return_value=NOW), \
+             mock.patch.object(work, "refresh_later"), mock.patch("supervisor.mail.draft_message_id") as gmail:
+            row, = self.get(ROUTE)["items"]
+            self.assertEqual((row["kind"], row["id"], row["cid"]), ("draft", "r-1", thread["id"]))
+            for state in ("sent", "discarded", "replaced", "gone"):
+                with self.subTest(state=state):
+                    outbox.update(NAME, card["id"], state=state)
+                    self.assertEqual(self.get(ROUTE)["items"], [])
+            # A replacement card for the same Gmail ID represents the newer draft.
+            newer = outbox.new(NAME, "gmail", conversation="", label="example", text="", account="example",
+                               mail={"gmail_id": "r-1"}, now=NOW)
+            outbox.update(NAME, newer["id"], card="draft.md")
+            self.assertEqual(self.get(ROUTE)["items"][0]["id"], "r-1")
+            gmail.assert_not_called()
 
     def test_waiting_returns_question_card_fields(self):
         choices = {"options": [{"label": "Now", "detail": None}, {"label": "Later", "detail": "Tomorrow"}],

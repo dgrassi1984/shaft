@@ -49,9 +49,10 @@ class WorkTest(unittest.TestCase):
         self.sup.mkdir()
         for module, attr, value in ((core, "SUP_DIR", self.sup), (core, "INSTANCES", self.inst),
                                     (commitments, "INSTANCES", self.inst), (commitments, "SUP_DIR", self.sup),
-                                    (metrics, "INSTANCES", self.inst), (work, "_now", lambda: NOW),
+                                    (metrics, "INSTANCES", self.inst), (metrics, "SUP_DIR", self.sup),
+                                    (work, "_now", lambda: NOW),
                                     (messages, "history", mock.Mock(return_value=[])),
-                                    (dashboard, "live_state", mock.Mock(return_value={"state": "idle"})),
+                                    (dashboard, "live_activity", mock.Mock(return_value={"state": "idle"})),
                                     (waiting, "items", mock.Mock(return_value=[]))):
             self.enterContext(mock.patch.object(module, attr, value))
         self.enterContext(mock.patch.object(work, "MODEL", "claude-haiku-5-5"))
@@ -95,6 +96,7 @@ class WorkTest(unittest.TestCase):
             work.file_pending(NAME)
         data = work.load(NAME)
         self.assertIsNone(data["error"])
+        self.assertTrue(data["backfilled"])
         self.assertEqual(len(prompts), 2)
         first, second = data["records"].values()
         self.assertEqual(first["at"], AT)
@@ -107,6 +109,7 @@ class WorkTest(unittest.TestCase):
     def test_first_filing_uses_three_days_even_if_waiting_created_store_earlier(self):
         with mock.patch.object(work, "_now", return_value=NOW - timedelta(days=7)), work.edit(NAME):
             pass
+        work._path(NAME).with_suffix(".file.lock").touch()
         self.episodes(cycle("2026-10-29T14:00:00"), cycle())
         self.assertEqual(work.listing(NAME)["unfiled"], 1)
         reply = modelcall.Answer(json.dumps(answer(new=new())), {}, 0, "m")
@@ -115,12 +118,30 @@ class WorkTest(unittest.TestCase):
             ask.assert_called_once()
         self.assertEqual(list(work.load(NAME)["records"]), ["cycle:" + AT])
 
+    def test_empty_backfill_persists_its_boundary_and_legacy_store_loads(self):
+        path = work._path(NAME)
+        path.parent.mkdir()
+        old = work._empty()
+        old.pop("backfilled")
+        old.pop("attempts")
+        path.write_text(json.dumps(old))
+        self.assertFalse(work.load(NAME)["backfilled"])
+        work.file_pending(NAME)
+        data = work.load(NAME)
+        self.assertTrue(data["backfilled"])
+        with mock.patch.object(work, "_now", return_value=NOW + timedelta(days=4)):
+            self.episodes(cycle())
+            self.assertEqual(work.listing(NAME)["unfiled"], 1)
+            self.assertEqual(work.load(NAME)["since"], data["since"])
+
     def test_model_failure_leaves_unfiled_and_retries(self):
-        self.episodes(cycle())
-        with mock.patch.object(modelcall, "ask", side_effect=modelcall.ModelCallError("unavailable")):
+        self.episodes(cycle(), cycle("2026-11-03T14:30:00"))
+        with mock.patch.object(modelcall, "ask", side_effect=modelcall.ModelCallError("unavailable")) as failed:
             work.file_pending(NAME)
+            failed.assert_called_once()
+        self.assertEqual(work.load(NAME)["attempts"], {})
         got = work.listing(NAME)
-        self.assertEqual(got["unfiled"], 1)
+        self.assertEqual(got["unfiled"], 2)
         self.assertIn("unavailable", got["error"])
         reply = modelcall.Answer(json.dumps(answer(new=new())), {}, 0, "m")
         with mock.patch.object(modelcall, "ask", return_value=reply):
@@ -137,6 +158,62 @@ class WorkTest(unittest.TestCase):
         self.assertEqual(work.listing(NAME)["unfiled"], 1)
         self.assertTrue(work.listing(NAME)["error"])
 
+    def test_invalid_first_record_does_not_block_second_and_falls_back_after_three_passes(self):
+        later = "2026-11-03T14:30:00"
+        goal = "One two three four five six seven eight nine ten"
+        self.episodes(cycle(intent={"goal": goal}), cycle(later))
+        bad = modelcall.Answer(json.dumps(answer("w-unknown")), {}, 0, "m")
+        good = modelcall.Answer(json.dumps(answer(new=new(goal))), {}, 0, "m")
+        with mock.patch.object(modelcall, "ask", side_effect=[bad, bad, good, bad, bad, bad, bad]) as ask:
+            work.file_pending(NAME)
+            data = work.load(NAME)
+            self.assertEqual(list(data["records"]), ["cycle:" + later])
+            self.assertEqual(data["attempts"], {"cycle:" + AT: 1})
+            self.assertEqual(next(iter(data["works"].values()))["title"], "One two three four five six seven eight")
+            work.file_pending(NAME)
+            self.assertEqual(work.load(NAME)["attempts"], {"cycle:" + AT: 2})
+            work.file_pending(NAME)
+        data = work.load(NAME)
+        self.assertEqual(ask.call_count, 7)
+        self.assertEqual(data["attempts"], {})
+        self.assertEqual(set(data["records"]), {"cycle:" + AT, "cycle:" + later})
+        self.assertEqual(len(data["works"]), 2)
+        self.assertIsNone(data["error"])
+
+    def test_promise_cannot_be_classified_as_internal(self):
+        record = {"promise": True, "goal": "Review report"}
+
+        def ask(model, system, prompt, **kw):
+            self.assertEqual(kw["schema"]["properties"]["internal"]["enum"], [False])
+            self.assertTrue(kw["check"](answer(internal=True), work.SCHEMA))
+            for instruction in ("must never be internal", "language most existing works use",
+                                "one work across its days", "same outcome forward",
+                                "nothing is left to do, decide or wait for", "result for the operator"):
+                self.assertIn(instruction, system)
+            return modelcall.Answer(json.dumps(answer(new=new("Review"))), {}, 0, "m")
+
+        with mock.patch.object(modelcall, "ask", side_effect=ask):
+            self.assertEqual(work._ask(work._empty(), record)["new"]["title"], "Review")
+
+    def test_only_selected_full_episodes_are_loaded_and_bad_episode_is_skipped(self):
+        later = "2026-11-03T14:30:00"
+        self.episodes(cycle(), cycle(later), cycle(intent={"goal": 1}), cycle("invalid"))
+        reply = modelcall.Answer(json.dumps(answer(new=new())), {}, 0, "m")
+        full = metrics.full_episode
+
+        def load(root, row):
+            if row["ts"] == AT:
+                raise ValueError("bad episode")
+            return full(root, row)
+
+        with mock.patch.object(metrics, "full_episode", side_effect=load) as read, \
+             mock.patch.object(modelcall, "ask", return_value=reply):
+            work.file_pending(NAME)
+            self.assertEqual(read.call_count, 2)
+            self.assertEqual(list(work.load(NAME)["records"]), ["cycle:" + later])
+            work.file_pending(NAME)
+            self.assertEqual(read.call_count, 3)
+
     def test_states_obey_precedence_and_need_actual_delivery(self):
         ident = self.put(answer(new=new(), finished=True))
         w = work.load(NAME)["works"][ident]
@@ -145,17 +222,24 @@ class WorkTest(unittest.TestCase):
         overdue = {**p, "status": "overdue", "due": "2026-11-03T12:00:00"}
         record = records[0][1]
         record["facts"] = [work._fact("document", AT, "a.md", "Report")]
+        self.assertEqual(work._row(w, records, [], set(), set())["state"], "quiet")
+        w["finished"] = False
         self.assertEqual(work._row(w, records, [], set(), set())["state"], "open")
         record["facts"].append(work._fact("message", AT, "note.md", "Report"))
         for expected, ps, waits, live in (("waiting", [overdue], {ident}, {ident}),
                                           ("working", [overdue], set(), {ident}), ("stuck", [overdue], set(), set()),
                                           ("scheduled", [p], set(), set()), ("delivered", [], set(), set())):
             self.assertEqual(work._row(w, records, ps, waits, live)["state"], expected)
+        newer = {**record, "facts": [], "at": "2026-11-03T14:30:00"}
+        self.assertEqual(work._row(w, [("cycle:new", newer), *records], [], set(), set())["state"], "open")
+        w["finished"] = True
+        self.assertEqual(work._row(w, [("cycle:new", newer), *records], [], set(), set())["state"], "delivered")
+        w["finished"] = False
         record["ended_badly"] = True
         self.assertEqual(work._row(w, records, [p], set(), set())["state"], "stuck")
         newer = {**record, "ended_badly": False, "at": "2026-11-03T14:30:00"}
         self.assertEqual(work._row(w, [("cycle:new", newer), *records], [p], set(), set())["state"], "scheduled")
-        record.update(ended_badly=False, facts=[], at="2026-10-29T14:00:00")
+        record.update(ended_badly=False, facts=[], at="2026-11-02T14:59:59")
         self.assertEqual(work._row(w, records, [], set(), set())["state"], "quiet")
 
     def test_served_result_and_arguments_are_both_required(self):
@@ -180,9 +264,11 @@ class WorkTest(unittest.TestCase):
         row = {"from": NAME, "to": "operator", "file": "note.md", "ts": AT, "talk": None, "text": "Report",
                "attachments": [{"name": "report.pdf", "path": "operator-inbox/attachments/report.pdf"}]}
         with mock.patch.object(waiting, "_question_chat", return_value="from"):
-            facts, _ = work._cycle_facts(NAME, cycle(tools=[call]), [row], served.Record(NAME))
+            facts, _ = work._cycle_facts(NAME, cycle(tools=[None, {"tool": [], "result": "ok"}, call]),
+                                        [{**row, "attachments": [None, {"path": 1}, *row["attachments"]]}],
+                                        served.Record(NAME))
         self.assertEqual({(f["kind"], f["ref"]) for f in facts},
-                         {("document", "report.md"), ("message", "note.md"), ("document", "message/note.md/0")})
+                         {("document", "report.md"), ("message", "note.md"), ("document", "message/note.md/2")})
         doc.unlink()
         self.assertEqual(work._cycle_facts(NAME, cycle(tools=[call]), [], served.Record(NAME)), ([], []))
 
@@ -240,6 +326,10 @@ class WorkTest(unittest.TestCase):
         with mock.patch.object(work, "_promises", return_value={pid: p}):
             row, = work.listing(NAME)["works"]
             self.assertEqual((row["id"], row["state"]), ("promise:" + pid, "scheduled"))
+        self.put(answer(internal=True), key="promise:" + pid)
+        with mock.patch.object(work, "_promises", return_value={pid: p}):
+            self.assertEqual(work.listing(NAME)["works"], [])
+            self.assertEqual(work.listing(NAME)["unfiled"], 0)
         ident = self.put(answer(new=new()), key="promise:" + pid)
         with mock.patch.object(work, "_now", return_value=NOW + timedelta(days=31)), work.edit(NAME) as data:
             work._prune(data, {pid: p})
@@ -288,8 +378,20 @@ class WorkTest(unittest.TestCase):
         self.assertEqual((row["count"], row["state"]), (2, "scheduled"))
         self.assertEqual(work.detail(NAME, row["id"])["promises"][0]["id"], "c1103-1330-1")
 
+    def test_recorded_promises_reuse_source_memo(self):
+        path = self.root / "memory/commitments.jsonl"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"event": "made", "id": "c1103-1330-1", "at": AT,
+                                   "source": "talk", "promise": "Review", "due": "2026-11-04",
+                                   "criterion": "Checked", "made_to": "operator"}) + "\n")
+        with mock.patch.object(commitments, "_source_rows", wraps=commitments._source_rows) as check:
+            commitments.ledger(NAME, NOW)
+            self.assertEqual(len(work._promises(NAME)), 1)
+            self.assertEqual(len(work._promises(NAME)), 1)
+            check.assert_called_once()
+
     def test_live_classification_is_in_memory_only_and_scheduled_once(self):
-        dashboard.live_state.return_value = {"state": "in a cycle", "goal": "Review figures", "since": "14:30"}
+        dashboard.live_activity.return_value = {"state": "in a cycle", "goal": "Review figures", "since": "14:30"}
         with mock.patch.object(work.threading, "Thread") as thread, \
              mock.patch.object(work, "_ask", return_value=answer(new=new())) as ask:
             self.assertIsNone(work.listing(NAME, background=True)["now"]["work"])
@@ -300,6 +402,24 @@ class WorkTest(unittest.TestCase):
             self.assertEqual(work.load(NAME)["works"], {})
             thread.assert_called_once()
             ask.assert_called_once()
+
+    def test_failed_live_classification_retries_after_one_minute(self):
+        dashboard.live_activity.return_value = {"state": "in a cycle", "goal": "Check figures", "since": "14:30"}
+        with mock.patch.object(work.threading, "Thread") as thread, \
+             mock.patch.object(work.time, "monotonic", return_value=100) as clock, \
+             mock.patch.object(work, "_ask", side_effect=[modelcall.ModelCallError("unavailable"),
+                                                        answer(new=new())]) as ask:
+            self.assertIsNone(work.listing(NAME, background=True)["now"]["work"])
+            thread.call_args.kwargs["target"]()
+            clock.return_value = 159
+            self.assertIsNone(work.listing(NAME, background=True)["now"]["work"])
+            thread.assert_called_once()
+            clock.return_value = 160
+            work.listing(NAME, background=True)
+            thread.call_args.kwargs["target"]()
+            self.assertIsNotNone(work.listing(NAME, background=True)["now"]["work"])
+            self.assertEqual(ask.call_count, 2)
+            self.assertEqual(thread.call_count, 2)
 
     def test_work_usage_is_counted_and_model_input_is_redacted(self):
         self.episodes(cycle(intent={"goal": "Review token=secret-example"},

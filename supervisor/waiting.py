@@ -151,7 +151,7 @@ def _work_items(names, history, question_files, stores):
         data = stores[name]
         yield from _asks(name, data, history, question_files)
         for row in work.draft_items(name, data):
-            yield _item("draft", row["draft_id"], name, row["text"], at=row["ts"])
+            yield _item("draft", row["draft_id"], name, row["text"], at=row["ts"], cid=row.get("cid"))
 
 
 def ignore_items(names, ids):

@@ -97,6 +97,7 @@ class AppTest(WebTest):
                   mock.patch("supervisor.version.SERVICES", self.sup / "services"),
                   mock.patch.dict(core._file_cache, {"stamp": None, "values": {}}),
                   mock.patch.object(metrics, "INSTANCES", self.inst),
+                  mock.patch.object(metrics, "SUP_DIR", self.sup),
                   mock.patch.object(messages, "SUP_DIR", self.sup), mock.patch.object(messages, "INSTANCES", self.inst),
                   mock.patch.object(messages, "OPERATOR_INBOX", self.sup / "operator-inbox"),
                   mock.patch.object(messages, "log", lambda *_: None),
@@ -776,6 +777,7 @@ class WorkApiTest(AppTest):
             row = self.get(self.PATH + "/promise%3Ac1103-1400-1")
         self.assertEqual((row["id"], row["state"], row["promises"][0]["due"]),
                          ("promise:c1103-1400-1", "scheduled", "2026-11-04"))
+        self.assertEqual(row["next"]["at"], app_api.stamp("2026-11-04T00:00:00"))
 
     def test_get_schedules_model_and_gmail_work_without_running_either_inline(self):
         from supervisor import mail, modelcall, work
@@ -788,7 +790,11 @@ class WorkApiTest(AppTest):
         registry.write_text(json.dumps({"r-1": {"created": self.AT, "subject": "Report", "account": "example"}}))
         with mock.patch.object(work.threading, "Thread") as thread, mock.patch.object(modelcall, "ask") as ask, \
              mock.patch.object(mail, "draft_message_id") as gmail, \
-             mock.patch.object(dashboard, "live_state", return_value=live_snap(state="in a cycle", since="14:30",
+             mock.patch.object(metrics, "live_episodes") as full, \
+             mock.patch.object(metrics, "full_episode") as selected, \
+             mock.patch.object(metrics, "indexed_live_episodes", wraps=metrics.indexed_live_episodes) as index, \
+             mock.patch.object(dashboard, "_usd_today") as spend, \
+             mock.patch.object(dashboard, "live_activity", return_value=live_snap(state="in a cycle", since="14:30",
                                                                                 goal="Review figures")):
             got = self.get(self.PATH)
             self.get(self.PATH)
@@ -800,6 +806,10 @@ class WorkApiTest(AppTest):
             self.assertEqual(thread.call_count, 3)
             ask.assert_not_called()
             gmail.assert_not_called()
+            full.assert_not_called()
+            selected.assert_not_called()
+            spend.assert_not_called()
+            self.assertEqual(index.call_count, 2)
 
     def test_work_fixtures(self):
         from supervisor import work
@@ -825,7 +835,7 @@ class WorkApiTest(AppTest):
             key = (work._path("wisp"), "Review figures", "2026-11-03T14:30:00")
             with mock.patch.object(work, "_promises", return_value={promise["id"]: promise}), \
                  mock.patch.object(work, "_live", {key: {"work": [self.ID], "new": None}}), \
-                 mock.patch.object(dashboard, "live_state", return_value=live_snap(state="in a cycle", since="14:30",
+                 mock.patch.object(dashboard, "live_activity", return_value=live_snap(state="in a cycle", since="14:30",
                                                                                     goal="Review figures")), \
                  mock.patch.object(work, "refresh_later"):
                 write_or_check_fixtures(self, {"work": self.get(self.PATH),

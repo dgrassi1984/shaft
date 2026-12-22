@@ -2286,9 +2286,22 @@ instance's own name).
 ### 16.1b Autonomous work
 
 `GET /app/v1/work/<n>?all=1` returns the instance's autonomous work with the same bearer and ETag as §16.1.
-Filing runs in the background. The first filing pass looks back three days. An open operator promise remains
-visible even before filing. The default listing omits quiet works and those the operator stopped following. A live
-classification can add a temporary work in the API process until the cycle ends.
+Filing runs in the background. The first filing pass looks back three days, and the store remembers that boundary.
+Reads use the episode index and current cycle activity without calculating daily spend. Filing reads the full
+episodes it is about to classify. Malformed records and facts are skipped. A provider failure stops the pass.
+An invalid classification leaves the record unfiled while the pass continues. After three passes with an invalid
+answer, the record gets its own work, titled with the first eight words of its goal. The store remembers the attempts.
+
+An open operator promise has its own row until a filing record exists. Operator promises must be filed as work.
+The default listing omits quiet filed works and those the operator stopped following. A live classification can add
+a temporary work in the API process until the cycle ends. A failed live classification is retried at most once
+a minute per instance.
+
+The classifier writes titles, reasons and changes in the language most existing works use, or in the record's
+language when there are no existing works. Titles are cut to eight words. A recurrent daily or weekly routine
+is one work across its days. Records join an existing work only when they advance the same outcome. Changes
+describe results for the operator. Finished means nothing is left to do, decide or wait for, including a one-off
+check with no findings.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -2306,7 +2319,7 @@ Each Row has these fields.
 | `state` | str | First applicable of `waiting`, `working`, `stuck`, `scheduled`, `delivered`, `open`, `quiet`. |
 | `change` | str | Newest recorded change, empty if none. |
 | `at` | timestamp | Newest record time. |
-| `next` | object or null | Soonest future open promise, `{at, text}`. |
+| `next` | object or null | Soonest future open promise, `{at, text}`. Date-only deadlines use local midnight. |
 | `changed` | bool | A change is newer than the shared seen mark. First backfill starts seen. |
 | `delivered_at` | timestamp or null | Latest delivery recorded by the supervisor. |
 | `group` | null | Reserved for grouping. |
@@ -2314,8 +2327,10 @@ Each Row has these fields.
 
 A work is waiting while it has a waiting item, working while its cycle runs, stuck after its newest cycle ended
 badly or a linked promise is more than an hour overdue, scheduled with a future open promise, delivered when
-finished with recorded delivery, open when touched within three days, and quiet otherwise. A document alone is
-a result. Delivery requires a message or a verified reMarkable send.
+a delivery is recorded and either the work is finished or its newest record contains a delivery, open when
+unfinished and touched within the last 24 hours, and quiet otherwise. At this last stage, finished work with no
+delivery is quiet.
+A document alone is a result. Delivery requires a message or a verified reMarkable send.
 
 `GET /app/v1/work/<n>/<id>` returns the Row with these extra fields. A merged ID resolves to its destination.
 
@@ -3217,8 +3232,10 @@ Open questions leave this list on their own without being archived or modified i
 
 An `ask` leaves the list after a later operator turn in its chat, the same age limit, or dismissal. Messages
 already represented by a question do not produce a second item. A `draft` uses its Gmail draft ID and subject,
-including drafts made during conversations. A background refresh checks drafts at most every two minutes.
-Unknown draft status is hidden. Reading the list never waits for Gmail.
+including drafts made during conversations. A draft whose latest card is sent, discarded, replaced or gone
+leaves the list immediately, using the card record. Its `cid` opens the card's chat when known.
+A background refresh checks other drafts at most every two minutes. Unknown draft status is hidden.
+Reading the list never waits for Gmail.
 
 Within each kind, items appear oldest first, with unknown times last. `count` is the number of items.
 `by_instance` maps instance names to their nonzero counts. A reminder without an instance contributes only
