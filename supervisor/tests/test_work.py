@@ -289,6 +289,12 @@ class WorkTest(unittest.TestCase):
         self.assertEqual(list(data["records"]), ["cycle:" + at for at in (before, AT, later)])
         self.assertIsNone(data["error"])
 
+    def test_nothing_awaits_filing_when_it_is_off(self):
+        self.episodes(cycle())
+        self.assertEqual(work.listing(NAME)["unfiled"], 1)
+        with mock.patch.object(work, "MODEL", core.NO_FALLBACK):
+            self.assertEqual(work.listing(NAME)["unfiled"], 0)
+
     def test_states_obey_precedence_and_need_actual_delivery(self):
         ident = self.put(answer(new=new(), finished=True))
         w = work.load(NAME)["works"][ident]

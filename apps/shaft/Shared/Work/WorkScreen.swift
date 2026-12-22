@@ -546,7 +546,7 @@ struct WorkScreen: View {
                         inlineJobRow(item)
                             .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
                             .listRowBackground(Color.clear)
-                            .listRowSeparatorTint(Color.hairline)
+                            .listRowSeparator(.hidden)
                     }
                     if sections.stuckCount > shownWorks.count + shownJobs.count {
                         showAllButton(total: sections.stuckCount, section: .stuck)
@@ -599,7 +599,7 @@ struct WorkScreen: View {
                         inlinePromiseRow(item)
                             .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
                             .listRowBackground(Color.clear)
-                            .listRowSeparatorTint(Color.hairline)
+                            .listRowSeparator(.hidden)
                     }
                 } header: {
                     sectionHeader("Promises", count: sections.fallbackPromises.count)
@@ -615,7 +615,8 @@ struct WorkScreen: View {
             }
         }
         .listStyle(.plain)
-        .listSectionSpacing(.compact)
+        .listSectionSpacing(0)
+        .environment(\.defaultMinListHeaderHeight, 1)
         .scrollContentBackground(.hidden)
         .overlay {
             if !store.loaded && filteredFailures.isEmpty {
@@ -745,6 +746,7 @@ struct WorkScreen: View {
                 .foregroundStyle(Color.textTertiary)
         }
         .padding(.horizontal, Design.Space.s8)
+        .listRowInsets(EdgeInsets(top: Design.Space.s8, leading: 12, bottom: 0, trailing: 12))
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
     }

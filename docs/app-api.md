@@ -2321,7 +2321,7 @@ check with no findings.
 | `now` | object or null | Running cycle, if known. `{goal, since, work}` where `work` is `{id, title}` or null while unclassified. |
 | `works` | list of Row | Newest record first. |
 | `upkeep` | object | `{count, rows: [{at, goal}]}` for the last 24 hours, at most 30 rows, newest first. |
-| `unfiled` | int | Records awaiting filing. |
+| `unfiled` | int | Records awaiting filing; 0 with filing switched off. |
 | `error` | str | Empty on success, otherwise why the store or last filing failed. |
 
 Each Row has these fields.

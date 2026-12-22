@@ -61,7 +61,7 @@ struct JobRow: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Design.Space.s4) {
                 HStack(spacing: Design.Space.s8) {
-                    Text(job.plugin).foregroundStyle(Color.textPrimary).lineLimit(1)
+                    Text(job.plugin).font(.subheadline.weight(.semibold)).foregroundStyle(Color.textPrimary).lineLimit(1)
                     if job.state == "running" { ProgressView().controlSize(.mini) }
                     if let instance {
                         Text(instance).font(Design.Text.metadata).foregroundStyle(Color.textSecondary).lineLimit(1)
@@ -69,7 +69,7 @@ struct JobRow: View {
                 }
                 if !job.description.isEmpty {
                     Text(job.description)
-                        .font(.callout)
+                        .font(.footnote)
                         .foregroundStyle(Color.textSecondary)
                         .lineLimit(expanded ? nil : 2)
                         .fixedSize(horizontal: false, vertical: true)

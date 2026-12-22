@@ -34,6 +34,7 @@ struct PromiseRow: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Design.Space.s4) {
                 Text(promise.promise)
+                    .font(.subheadline)
                     .foregroundStyle(Color.textPrimary)
                     .lineLimit(expanded ? nil : 3)
                     .fixedSize(horizontal: false, vertical: true)

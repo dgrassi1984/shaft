@@ -823,8 +823,9 @@ def _view(name, data, episodes, *, background=False):
     from . import waiting, work_groups
 
     promises = _promises(name)
-    pending = _pending(data, promises, episodes)
-    if background and pending and MODEL != core.NO_FALLBACK:
+    # With filing off nothing is on its way: "still being sorted" would never end.
+    pending = [] if MODEL == core.NO_FALLBACK else _pending(data, promises, episodes)
+    if background and pending:
         _background((_path(name), "file"), 60, lambda: start(name))
     live, live_ids, new_live = _live_now(name, data, background=background)
     waiting_ids = {item["work"]["id"] for item in waiting._items([name], stores={name: data}) if item["work"]}
