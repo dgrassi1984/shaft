@@ -153,7 +153,7 @@ def move(name: str, gid: str, after: str | None) -> None:
 
 
 def delete(name: str, gid: str) -> None:
-    from . import group_context
+    from . import group_context, work_groups
     with _edit(name) as data:
         group = _group(data, gid)
         try:
@@ -162,6 +162,7 @@ def delete(name: str, gid: str) -> None:
             raise Refused(str(e)) from None
         data["groups"].remove(group)
         data["of"] = {cid: group for cid, group in data["of"].items() if group != gid}
+    work_groups.forget(name, gid)
 
 
 def assign(name: str, cid: str, gid: str | None) -> None:

@@ -11,7 +11,7 @@ _STATE_TONE = {"ok": "good", "running": "good", "resuming": "warn", "failing": "
 
 def load(name: str) -> dict:
     """Read an instance's scheduled jobs and open promises. An error on one side stays on that side."""
-    from . import commitments, jobs, metrics
+    from . import commitments, jobs, metrics, thread_groups, work_groups
     try:
         out = jobs.listing(name)
         out["jobs_error"] = ""
@@ -26,7 +26,13 @@ def load(name: str) -> dict:
             ledger, out["commitments_error"] = {}, f"{type(e).__name__}: {e}"
     items = sorted((it for it in ledger.values() if it["status"] in ("open", "overdue")),
                    key=lambda it: (it["status"] != "overdue", commitments._at(it["due"]) or datetime.max, it["id"]))
+    linked = work_groups.resolve(name, {**{"job:" + j["plugin"]: j for j in out["jobs"]},
+                                        **{"promise:" + it["id"]: it for it in items}})
+    out["groups"] = thread_groups.groups(name)
+    for job in out["jobs"]:
+        job.update(work_groups.fields(linked["job:" + job["plugin"]]))
     out["commitments"] = [{**{key: it[key] for key in ("id", "promise", "status", "made_to", "criterion")},
+                           **work_groups.fields(linked["promise:" + it["id"]]),
                            "due": it["due"], "self": it["made_to"] in ("self", "own", name)}
                           for it in items]
     return out
@@ -90,6 +96,8 @@ def _job_row(job: dict) -> tuple[list[Html | str], str]:
         tags.append("publishes " + ", ".join(str(p) for p in job["publishes"]))
     job_parts: list[Html] = [h("<strong>{p}</strong>{tags}", p=job.get("plugin") or "",
                                tags=h(' <span class="dim">· {t}</span>', t=" · ".join(tags)) if tags else Html(""))]
+    if job.get("group"):
+        job_parts.append(h('<p class="dim">{g}</p>', g=job["group"]["name"]))
     if job.get("description"):
         job_parts.append(h('<p class="wrap dim">{d}</p>', d=job["description"]))
     runs = job.get("runs") or []
@@ -147,7 +155,10 @@ def _promise_row(item: dict) -> tuple[list[Html | str], str]:
         to_cell = Html("to you")
     else:
         to_cell = h("to {who}", who=made_to or "?")
-    return ([h('<span class="wrap">{p}</span>', p=item.get("promise") or ""),
+    promise = h('<span class="wrap">{p}</span>', p=item.get("promise") or "")
+    if item.get("group"):
+        promise = join([promise, h('<div class="dim">{g}</div>', g=item["group"]["name"])])
+    return ([promise,
              due_cell,
              to_cell,
              h('<span class="wrap dim">{c}</span>', c=item.get("criterion") or "")],

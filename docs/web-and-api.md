@@ -124,9 +124,25 @@ returns 409 and creates no thread. See app-api.md §3.2 for the native app route
 
 A group's context holds instructions, source references and confirmed decisions written by the operator.
 It is shown to the instance from the next reply in any open thread in that group. Moving the thread changes the
-context at its next reply. Main and cycles have none. A source gives no access and the instance reads it with its
+context at its next reply. Main has no group context. A source gives no access and the instance reads it with its
 own tools under its current grants. Unavailable sources are marked. HTTP and HTTPS links are always treated as
 available without checking them. Deleting a group deletes its context and keeps the source files.
+
+A reminder or promise made in a group's thread follows that thread as it moves between groups. A scheduled job
+has no origin thread. The instance links it with `link_to_group` when it makes a job for a group. The operator can
+choose a group or explicitly choose none for any of this work. The instance cannot change the operator's choice.
+Explicit links live in `SUP_DIR/web/work-groups/<name>.json` with a side lock file. Deleting a group removes links
+to it. The work continues, following its origin thread if that thread belongs to another group.
+
+The broker's `GET /work-context` returns `{ok: true, text}` without spending a tool call. A cycle sees the full
+context of a group with a job result in its inbox, a fired active reminder, or an overdue promise or one due within
+24 hours. Other groups with live work and context are listed with a direction to call `group_context` before working
+on them. Empty contexts are omitted. Trial replays and battery exams receive null. The `group_context` tool lists
+groups and their live work or reads a group's context by name or ID. `link_to_group` accepts a work key and a group
+name or ID, an empty group for the current thread's group, or `none`. These tools are offered when the instance
+has groups, outside trial replays and battery exams. Scheduled jobs cannot call `link_to_group`. Linking grants
+no access. Only the operator
+writes group context. Commitments and Reminders show the resolved group name.
 
 `supervisor.api.ReplyQueue` gives API replies for each instance first-come tickets within a thread (one conversation,
 its talk id): a reply waits for the earlier ones of its thread. Replies to different threads run at once, up to
@@ -186,7 +202,7 @@ system message, so no turn or episode keeps an old copy.
 
 The broker's `read_thread` tool lists open threads followed by the 20 newest archived threads. With an id, it returns
 that instance's thread as text: the last 12,000 characters, never starting after the operator's latest message, with
-each of the instance's own items cut at 3,000. Trial replays cannot use it.
+each of the instance's own items cut at 3,000. The group context follows the pinned cards. Trial replays cannot use it.
 
 `supervisor.messages.record` writes `talk` on every new message row. Messages sent during an API reply belong to
 that thread's recorded talks. `supervisor.web_chat.from_feed` contains cycle messages with `talk: null` and the

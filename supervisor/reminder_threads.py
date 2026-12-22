@@ -57,10 +57,18 @@ def _locked(name: str):
             _save(path, data, before)
 
 
-def _open(name: str, title: str, now: datetime) -> dict:
-    from . import web_chat
+def _open(name: str, row: dict, now: datetime) -> dict:
+    from . import web_chat, work_groups
 
-    chat = web_chat.new_thread(name, "", "⏰ " + title)
+    title = row["title"]
+    key = "reminder:" + row["id"]
+    group = work_groups.resolve(name, {key: row})[key]["group"]
+    try:
+        chat = web_chat.new_thread(name, "", "⏰ " + title, group=group["id"] if group else None)
+    except web_chat.Refused:
+        if not group:
+            raise
+        chat = web_chat.new_thread(name, "", "⏰ " + title)
     core.log(f"reminder threads: {name}: opened {chat['id']} for «{title}»")
     return {"cid": chat["id"], "title": title, "opened": now.isoformat(), "fired": []}
 
@@ -97,7 +105,7 @@ def _deliver(row: dict, now: datetime) -> None:
             entry = entries.get(rid)
             chat = web_chat.load(entry["cid"]) if entry and not entry.get("closed") else None
             if not chat or chat.get("state") == "ended":
-                entry = entries[rid] = _open(name, row["title"], now)
+                entry = entries[rid] = _open(name, current, now)
             _tell(name, row, entry["cid"])
             delivered = True
             current["delivered_for"] = row["fired_for"]
