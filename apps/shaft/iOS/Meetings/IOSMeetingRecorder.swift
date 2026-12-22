@@ -194,6 +194,8 @@ final class IOSMeetingRecorder {
                 release = nil
                 if scanRequested { requestUpload() }
             }
+            // Also with nothing to send or no pairing: what iOS still has may carry a forgotten pairing's credential.
+            if let transfer, transfer.active { await transfer.cancelAll() }
             while scanRequested, !Task.isCancelled {
                 scanRequested = false
                 await sendPending(client)

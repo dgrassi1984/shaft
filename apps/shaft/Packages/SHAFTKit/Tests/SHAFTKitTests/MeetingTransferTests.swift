@@ -228,6 +228,38 @@ struct MeetingTransferTests {
         #expect(uploader.state == .done("m-example"))
     }
 
+    /// The app's try failed and the system took the chunk over: once one gets through, nothing is interrupted any more.
+    @Test func aChunkTheSystemGetsThroughEndsTheInterruption() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let audio = try recording()
+        let held = MeetingReplyGate()
+        defer { Task { await held.release() } }
+        let server = StubServer { request in
+            if request.path.hasSuffix("/chunk/1"), Self.hung.withLock({ $0.insert(request.url.host() ?? "").inserted }) {
+                throw StubServer.NetworkDown()
+            }
+            var response = Self.answer(request)
+            if request.path.hasSuffix("/chunk/2") { response.beforeReply = { await held.wait() } }
+            return response
+        }
+        let transfer = transfer(directTime: .seconds(3))
+        let clock = MeetingDirectClock()
+        transfer.directNow = { clock.now }
+        transfer.passStarted()
+        let uploader = MeetingUploader(client: server.client, audioURL: audio, transfer: transfer)
+        uploader.waitForDirectTimeout = { _ in try await clock.waitForExpiry() }
+        let pass = Task { await uploader.upload(create) }
+        defer { pass.cancel() }
+        try #require(await eventually { uploader.waiting })
+        clock.expire()
+        try #require(await eventually { uploader.state == .uploading(0.8) })
+        #expect(transfer.waitsForSystem)
+        #expect(!uploader.waiting)
+        await held.release()
+        await pass.value
+        #expect(uploader.state == .done("m-example"))
+    }
+
     /// A pairing forgotten while iOS still held its chunks: they are not sent again with the old credential.
     @Test func anotherPairingStopsWhatWasOnItsWay() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
