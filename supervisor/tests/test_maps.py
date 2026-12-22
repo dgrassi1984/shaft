@@ -359,6 +359,11 @@ class MapsTest(unittest.TestCase):
         self.reader.assert_not_called()
         self.assertEqual(maps.path("example").read_bytes(), before)
 
+    def test_exams_never_reach_the_live_maps_and_maps_is_a_known_source(self):
+        from supervisor import attention, battery
+        self.assertLessEqual(set(maps.TOOLS), battery.EXAM_OFF)
+        self.assertIn("maps", attention.VOCAB)
+
     def test_damaged_store_is_kept_aside_not_written_over(self):
         self.b._map_usual("Valley road", self.route())
         file = maps.path("example")

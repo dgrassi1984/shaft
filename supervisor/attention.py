@@ -63,7 +63,7 @@ SYNONYMS = {"apple reminders": ("apple_reminders",), "internet": ("web",), "emai
             "google chat": ("gchat",), "signal": ("messenger",), "whatsapp": ("messenger",),
             "history": ("record",), "code": ("shaft", "plugins", "tests", "run"), "another instance": ("instance",),
             "other instance": ("instance",), "instances": ("instance",), "the operator": ("operator",)}
-VOCAB = frozenset({"web", "memory", "mail", "calendar", "drive", "gchat", "messenger", "notion", "shortcuts", "reminders", "apple_reminders",
+VOCAB = frozenset({"web", "memory", "mail", "calendar", "drive", "gchat", "maps", "messenger", "notion", "shortcuts", "reminders", "apple_reminders",
                    "record", "coder", "operator", "instance",
                    "plugin", "run", "notes", "self", "skills", "shaft", "plugins", "tests", "inbox", "attachments",
                    *SYNONYMS, *TOOL_SOURCES})
