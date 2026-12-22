@@ -64,8 +64,8 @@ struct IOSMeetingRecorderTests {
                                                now: { [unowned self] in self.time }, device: { "Example device" },
                                                interruptionLimit: interruptionLimit, retryInterval: retryInterval,
                                                transfer: transfer,
-                                               holdAwake: { [unowned self] in
-                                                   self.held += 1
+                                               holdAwake: { [weak self] in
+                                                   self?.held += 1
                                                    return { [weak self] in self?.held -= 1 }
                                                },
                                                notify: { [unowned self] in self.notified.append($0) })
