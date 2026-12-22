@@ -4,7 +4,7 @@ import Testing
 
 @MainActor
 struct WorkGroupsTests {
-    private static let group = WorkGroup(id: "grp-a", name: "Project")
+    private static let group = WorkGroupRef(id: "grp-a", name: "Project")
     private static let reminder = """
     {"id":"r-a","instance":"example","title":"Review","due":false,"status":"open",
      "notify_operator":true,"created_by":"instance","rev":1}

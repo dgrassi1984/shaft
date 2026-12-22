@@ -31,7 +31,7 @@ public struct Reminder: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var place: ReminderPlace? = nil
     /// When a place reminder's arrival was reported (it has a due time since); nil while it waits.
     public var arrivedAt: Date? = nil
-    public var group: WorkGroup? = nil
+    public var group: WorkGroupRef? = nil
     public var groupBy: String? = nil
 
     public var active: Bool { status == "open" || status == "snoozed" }
@@ -86,7 +86,7 @@ public struct RemindersResponse: Codable, Sendable, Equatable {
     public var kept: Int?
     /// The instances that may set reminders (Access → Reminders).
     public var enabled: [String]
-    public var groups: [String: [WorkGroup]]
+    public var groups: [String: [WorkGroupRef]]
 
     private enum CodingKeys: String, CodingKey {
         case reminders, undated, due, open, undatedOpen, kept, enabled, groups
@@ -101,7 +101,7 @@ public struct RemindersResponse: Codable, Sendable, Equatable {
         undatedOpen = try fields.decodeIfPresent(Int.self, forKey: .undatedOpen) ?? 0
         kept = try fields.decodeIfPresent(Int.self, forKey: .kept)
         enabled = try fields.decode([String].self, forKey: .enabled)
-        groups = try fields.decodeIfPresent([String: [WorkGroup]].self, forKey: .groups) ?? [:]
+        groups = try fields.decodeIfPresent([String: [WorkGroupRef]].self, forKey: .groups) ?? [:]
     }
 }
 
@@ -199,7 +199,7 @@ extension APIClient {
 public final class RemindersStore {
     public private(set) var reminders: [Reminder] = []
     public private(set) var enabled: [String] = []
-    public private(set) var groups: [String: [WorkGroup]] = [:]
+    public private(set) var groups: [String: [WorkGroupRef]] = [:]
     public private(set) var loaded = false
     public var error: APIError?
     /// Reminders with an action on its way: their buttons show it and take no second tap.

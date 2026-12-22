@@ -1,6 +1,6 @@
 import Foundation
 
-public struct WorkGroup: Codable, Sendable, Hashable, Identifiable {
+public struct WorkGroupRef: Codable, Sendable, Hashable, Identifiable {
     public var id: String
     public var name: String
 
@@ -12,7 +12,7 @@ public struct WorkGroup: Codable, Sendable, Hashable, Identifiable {
 
 public struct WorkGroupResponse: Codable, Sendable, Equatable {
     public var work: String
-    public var group: WorkGroup?
+    public var group: WorkGroupRef?
     public var groupBy: String?
 }
 

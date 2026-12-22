@@ -3,8 +3,8 @@ import SwiftUI
 
 /// The group whose context applies to a piece of autonomous work.
 struct WorkGroupMenu: View {
-    let groups: [WorkGroup]
-    let current: WorkGroup?
+    let groups: [WorkGroupRef]
+    let current: WorkGroupRef?
     var disabled = false
     let select: (String?) -> Void
 

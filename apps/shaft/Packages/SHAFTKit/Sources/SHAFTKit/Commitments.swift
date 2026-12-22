@@ -15,7 +15,7 @@ public struct InstanceCommitments: Codable, Sendable, Equatable {
     public var jobsError: String
     public var commitments: [Promise]
     public var commitmentsError: String
-    public var groups: [WorkGroup] = []
+    public var groups: [WorkGroupRef] = []
 
     public struct Job: Codable, Sendable, Equatable {
         public var plugin: String
@@ -37,7 +37,7 @@ public struct InstanceCommitments: Codable, Sendable, Equatable {
         public var recent: Recent
         /// The latest runs, newest first.
         public var runs: [Run]
-        public var group: WorkGroup? = nil
+        public var group: WorkGroupRef? = nil
         public var groupBy: String? = nil
 
         public struct Recent: Codable, Sendable, Equatable {
@@ -68,7 +68,7 @@ public struct InstanceCommitments: Codable, Sendable, Equatable {
         public var criterion: String
         /// Made to itself rather than to the operator.
         public var isSelf: Bool
-        public var group: WorkGroup? = nil
+        public var group: WorkGroupRef? = nil
         public var groupBy: String? = nil
 
         private enum CodingKeys: String, CodingKey {
@@ -88,7 +88,7 @@ extension InstanceCommitments {
         jobsError = try fields.decode(String.self, forKey: .jobsError)
         commitments = try fields.decode([Promise].self, forKey: .commitments)
         commitmentsError = try fields.decode(String.self, forKey: .commitmentsError)
-        groups = try fields.decodeIfPresent([WorkGroup].self, forKey: .groups) ?? []
+        groups = try fields.decodeIfPresent([WorkGroupRef].self, forKey: .groups) ?? []
     }
 }
 
@@ -101,7 +101,7 @@ public struct CommitmentsItem: Identifiable, Equatable, Sendable {
     public var promise: InstanceCommitments.Promise?
     public var work: String { "\(kind.rawValue):\(job?.plugin ?? promise?.id ?? "")" }
     public var id: String { "\(instance)/\(work)" }
-    public var group: WorkGroup? { job?.group ?? promise?.group }
+    public var group: WorkGroupRef? { job?.group ?? promise?.group }
 
     /// What a search looks in.
     var text: [String] {
@@ -177,7 +177,7 @@ public final class CommitmentsStore {
     public private(set) var failures: [String: String] = [:]
     /// Per instance: the problems it should know about (jobs switched off, schedules not run, plugins being changed).
     public private(set) var notices: [String: [String]] = [:]
-    public private(set) var groups: [String: [WorkGroup]] = [:]
+    public private(set) var groups: [String: [WorkGroupRef]] = [:]
     public private(set) var changingGroup: Set<String> = []
     public private(set) var groupError: APIError?
     public private(set) var loaded = false
@@ -196,7 +196,7 @@ public final class CommitmentsStore {
         let client = client
         let previous = Dictionary(grouping: items, by: \.instance)
         var byInstance: [String: [CommitmentsItem]] = [:]
-        var availableGroups: [String: [WorkGroup]] = [:]
+        var availableGroups: [String: [WorkGroupRef]] = [:]
         var messages: [String: String] = [:]
         var notes: [String: [String]] = [:]
         do {
