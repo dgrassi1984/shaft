@@ -1773,6 +1773,7 @@ class Relay:
         self.answered_operator = False                 # it ended well, answering something the operator wrote (_finish)
         self.watch_mids: list[str] = []             # turns that started this reply
         self.fallback = ""                             # the model that answered when the picked plan failed
+        self.voiced: bool | None = None                # whether it was asked for aloud (_run)
         self.upto: int | None = None                   # how many turns its request was built from (_run)
         # What its own tool calls wrote, as the agent saw each call (template writes.py): {docs, docs_created,
         # artifacts, artifacts_created} as sets, or "unknown" once a call could not be looked at. None when the agent
@@ -1867,7 +1868,7 @@ def _run(relay: Relay) -> None:
     with _lock(cid):
         chat = load(cid)
         # Co-work's opening sentence carries a delivery tag too (the Mac app says it aloud): never shown
-        voiced = spoken(chat)
+        relay.voiced = voiced = spoken(chat)
         tagged = bool(chat.get("cowork")) and voiced
         unmarked = tones.strip if voiced else (lambda line: line)       # nor a tone mark (tones), in any spoken reply
         untagged = (lambda line: COWORK_TAG.sub("", unmarked(line))) if tagged else unmarked
@@ -2204,7 +2205,8 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
                                                    for t in chat["turns"][previous + 1:])
         spent = _spent(timing, reply.get("started"))
         how, tag = None, ""
-        if chat.get("cowork") and spoken(chat) and not note:   # a typed message there gets an ordinary answer
+        voiced = spoken(chat) if relay.voiced is None else relay.voiced     # a message typed meanwhile changes nothing
+        if chat.get("cowork") and voiced and not note:   # a typed message there gets an ordinary answer
             whole = answer.strip()
             how, answer = delivery(whole)
             tag = whole[:len(whole) - len(answer)] if answer else whole      # a bare tag is all it said

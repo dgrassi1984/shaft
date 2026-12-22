@@ -129,9 +129,15 @@ MESSENGER_PROBLEMS = {
 }
 
 
-def _speech_tone(name, text, marker, gone):
+def _speech_tone(name, text, marker, gone, tone=None):
+    """A beep instead of speech, higher when the sentence has a tone; what was asked for goes to <sup>/speech.jsonl."""
+    from supervisor import core
+
     rate = 24000
-    pcm = struct.pack("<2400h", *(int(3600 * math.sin(2 * math.pi * 440 * i / rate)) for i in range(2400)))
+    hertz = 660 if tone else 440
+    with (core.SUP_DIR / "speech.jsonl").open("a") as f:
+        f.write(json.dumps({"voice": name, "text": text, "tone": tone}) + "\n")
+    pcm = struct.pack("<2400h", *(int(3600 * math.sin(2 * math.pi * hertz * i / rate)) for i in range(2400)))
     yield rate
     for _ in range(5):
         if gone():
@@ -219,9 +225,14 @@ def setup(base: Path, port: int):
     from supervisor import listen_setup
     mock.patch.object(listen_setup, "missing", return_value=None).start()   # its fake Listen worker is set up
     from supervisor import speech
-    _write_json(base / "sup" / "speech.json", {"pocket": "fixture"})
-    mock.patch.object(speech, "CATALOGUE", {"server:pocket:giovanni": speech.CATALOGUE["server:pocket:giovanni"]}).start()
-    mock.patch.object(speech.MANAGERS["pocket"], "stream", _speech_tone).start()
+    _write_json(base / "sup" / "speech.json", {"pocket": "fixture", "zonos": "fixture"})
+    offered = ("server:pocket:giovanni", "server:zonos:giovanni", "server:zonos:rupert")
+    mock.patch.object(speech, "CATALOGUE", {voice: speech.CATALOGUE[voice] for voice in offered}).start()
+    (base / "zonos" / "gguf").mkdir(parents=True, exist_ok=True)
+    (base / "zonos" / "gguf" / "steer.gguf").touch()               # what lets a ZONOS voice express emotion
+    mock.patch.object(speech, "ZONOS", base / "zonos").start()
+    for engine in ("pocket", "zonos"):
+        mock.patch.object(speech.MANAGERS[engine], "stream", _speech_tone).start()
     mock.patch.object(version, "SERVICES", base / "sup" / "services").start()
     mock.patch.object(core, "SETTINGS_FILE", base / "sup" / "settings.env").start()
     from supervisor import gchat
@@ -1608,7 +1619,8 @@ class _VoiceAPI:
                 yield chunk({"reasoning_content": _note({"type": "tool_end", "name": name, "ok": True})})
                 yield event("tool_end", name=name, ok=True)
             heard = take_interjections()
-        answer = said + (VOICE_LONG if "long" in ask else VOICE_ANSWER)
+        tone = "[tone: happy] " if self.body.get("tones") else ""   # its voice can express emotion: the first sentence
+        answer = said + tone + (VOICE_LONG if "long" in ask else VOICE_ANSWER)
         pieces = [answer[i:i + 8] for i in range(0, len(answer), 8)]
         delay = 6 / (len(pieces) - 1) if "long" in ask else 0.08
         for i, piece in enumerate(pieces):

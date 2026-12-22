@@ -1048,7 +1048,7 @@ class Handler(BaseHTTPRequestHandler):
         def on_event(ev: dict) -> None:
             if ev.get("type") == "done":          # the supervisor's own word
                 return
-            if ev.get("type") == "tool_start":
+            if ev.get("type") in ("tool_start", "retry"):   # narration, or an attempt thrown away: not the answer
                 said.clear()
             if ev.get("type") == "content":
                 said.append(ev["text"])

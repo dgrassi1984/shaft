@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import array
 import atexit
+import filecmp
 import http.client
 import json
 import math
@@ -95,8 +96,8 @@ def state():
 
 
 def emotional(identifier):
-    """Whether a voice can say a sentence in a tone. An older ZONOS download may lack the file that steers it."""
-    return (identifier in CATALOGUE and identifier.split(":")[1] == "zonos"
+    """Whether a voice can say a sentence in a tone now. An older ZONOS download may lack the file that steers it."""
+    return (identifier in CATALOGUE and identifier.split(":")[1] == "zonos" and bool(state().get("zonos"))
             and (ZONOS / "gguf" / "steer.gguf").is_file())
 
 
@@ -649,9 +650,11 @@ class Zonos(Manager):
         for source in OWN_VOICES.glob("*/*"):
             target = ZONOS / "gguf" / "voices" / source.relative_to(OWN_VOICES)
             if target.parent.parent.is_dir() and not (
-                    target.is_file() and target.stat().st_size == source.stat().st_size):
+                    target.is_file() and filecmp.cmp(source, target, shallow=False)):
                 target.parent.mkdir(exist_ok=True)
-                shutil.copyfile(source, target)
+                part = target.with_name(f".{target.name}.{os.getpid()}")     # whole at once: another server may be reading
+                shutil.copyfile(source, part)
+                part.replace(target)
 
     @staticmethod
     def _read_port(proc, ready):

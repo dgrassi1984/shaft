@@ -23,7 +23,7 @@ CLEAN = "Ce l'abbiamo fatta! Il resto è come ieri. Però il disco è pieno."
 
 class ReaderTest(unittest.TestCase):
     def setUp(self):
-        self.enterContext(mock.patch.object(tones, "_marks", {}))
+        self.enterContext(mock.patch.object(tones, "_texts", {}))
 
     def test_every_cut_of_the_stream_gives_the_same_clean_text(self):
         """Bug guarded: a mark cut between two pieces reaches the app, which says "tone happy" aloud."""
@@ -58,6 +58,22 @@ class ReaderTest(unittest.TestCase):
         tones.Reader("wisp").feed("[tone: happy] [voice] Fatto.")
         self.assertEqual(tones.of("wisp", "Fatto."), "happy")
 
+    def test_a_sentence_later_said_plainly_is_neutral(self):
+        """Bug guarded: "Yes." said happily once made every plain "Yes." of the next hour happy, and so did another
+        sentence with the same first words (Codex review)."""
+        tones.Reader("wisp").feed("[tone: happy] Yes. [tone: happy] I can see the sun.")
+        tones.Reader("wisp").feed("Yes. I can see the problem.")
+        self.assertIsNone(tones.of("wisp", "Yes."))
+        self.assertIsNone(tones.of("wisp", "I can see the problem."))
+        self.assertEqual(tones.of("wisp", "I can see the sun."), "happy")
+
+    def test_a_sentence_that_starts_with_a_link_and_a_long_text(self):
+        tones.Reader("wisp").feed("[tone: happy] [The report](https://example.com/a) works.")
+        self.assertEqual(tones.of("wisp", "The report works."), "happy")
+        tones.Reader("wisp").feed("[tone: calm] Fine. " + "a " * 100_000)
+        self.assertEqual(tones.of("wisp", "Fine."), "calm")
+        self.assertLessEqual(sum(len(p[1]) for p in tones._texts["wisp"][-1][1]), tones.KEPT_CHARS)
+
     def test_the_last_tone_of_a_repeated_sentence_wins_and_an_old_one_is_forgotten(self):
         tones.Reader("wisp").feed("[tone: happy] Fatto. ")
         tones.Reader("wisp").feed("[tone: calm] Fatto. ")
@@ -77,7 +93,7 @@ class SpeechToneTest(test_speech.SpeechTest):
 
     def setUp(self):
         super().setUp()
-        self.enterContext(mock.patch.object(tones, "_marks", {}))
+        self.enterContext(mock.patch.object(tones, "_texts", {}))
         self.enable("pocket", "zonos")
         root = self.root / "zonos"
         (root / "gguf" / "voices").mkdir(parents=True)
@@ -116,6 +132,12 @@ class SpeechToneTest(test_speech.SpeechTest):
         self.assertIsNone(self.said("Ce l'abbiamo fatta!"))
         self.assertEqual(voices.emotion("example"), {"on": True, "available": False})
 
+    def test_an_engine_switched_off_offers_no_tones(self):
+        voices.assign("example", "it", GIOVANNI, "operator")
+        self.assertTrue(voices.tones_wanted("example"))
+        self.enable("pocket")
+        self.assertFalse(voices.tones_wanted("example"))
+
     def test_our_voices_are_added_when_the_engine_starts(self):
         self.said("Ciao.")
         self.assertEqual(sorted(p.name for p in (speech.ZONOS / "gguf" / "voices" / "Italian").iterdir()),
@@ -142,7 +164,7 @@ class RelayToneTest(stream_fixtures.VoiceTest):
 
     def setUp(self):
         super().setUp()
-        self.enterContext(mock.patch.object(tones, "_marks", {}))
+        self.enterContext(mock.patch.object(tones, "_texts", {}))
         self.wanted = self.enterContext(mock.patch.object(voices, "tones_wanted", return_value=True))
         pieces = [MARKED[i:i + 5] for i in range(0, len(MARKED), 5)]
         self.fake.script = [event("draft", text="[tone: calm] Guardo."), event("step_end", answer=False),

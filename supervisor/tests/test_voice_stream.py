@@ -735,6 +735,20 @@ class CoworkTest(VoiceTest):
         item = [i for i in self.get(f"/app/v1/chat/wisp/{cid}")["items"] if i["type"] == "assistant"][0]
         self.assertEqual((item["content"], item["delivery"]), ("You have a call at three.", "voice"))
 
+    def test_a_message_typed_meanwhile_leaves_the_answers_tag_a_delivery(self):
+        """Bug guarded: a message typed while a spoken Co-work reply ran left "[voice]" in its text, and the Mac was
+        not told to say it (Codex review, 2026-12-22)."""
+        cid = json.loads(self.api("/app/v1/chat/wisp/cowork", "POST", {}).body)["chat"]["id"]
+        hold = threading.Event()
+        self.fake.script = [chunk({"role": "assistant", "content": ""}), hold, chunk({"content": "[voice] You are free."}),
+                            chunk({}, "stop", interjections_heard=1), DONE]
+        self.sent(self.send(text="Wisp, am I free?", mid="i-1", voice="1", cid=cid))
+        self.wait_for(lambda: self.fake.written.get(0), what="the reply to start")
+        self.send(text="tomorrow, I mean", mid="i-2", cid=cid)
+        hold.set()
+        answer = self.wait_idle(cid)["turns"][-1]
+        self.assertEqual((answer["content"], answer.get("delivery")), ("You are free.", "voice"))
+
     def test_the_next_request_carries_the_answer_with_its_tag(self):
         """Bug guarded (2026-12-19): the history said "You have…" where the plan's model session held "[voice] You
         have…", so every Co-work turn after a tagged answer opened a new model session: 3.5 s to its first word
