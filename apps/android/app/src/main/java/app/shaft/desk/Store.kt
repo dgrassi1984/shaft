@@ -47,6 +47,14 @@ class Store(context: Context) {
         get() = prefs.getString("language", "it") ?: "it"
         set(value) = prefs.edit().putString("language", value).apply()
 
+    var longestHours: Int
+        get() = prefs.getInt("longest_hours", MeetingEnd.DEFAULT_LONGEST_HOURS)
+        set(value) = prefs.edit().putInt("longest_hours", value).apply()
+
+    var askOnSilence: Boolean
+        get() = prefs.getBoolean("ask_on_silence", true)
+        set(value) = prefs.edit().putBoolean("ask_on_silence", value).apply()
+
     var setupDone: Boolean
         get() = prefs.getBoolean("setup_done", false)
         set(value) = prefs.edit().putBoolean("setup_done", value).apply()

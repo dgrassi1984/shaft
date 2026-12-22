@@ -38,7 +38,7 @@ final class MeetingPrompter {
     @ObservationIgnored private var fetched: Date?
     @ObservationIgnored private var fetching = false
     @ObservationIgnored private var timer: Timer?
-    @ObservationIgnored private lazy var panel = MeetingPromptPanel(prompter: self)
+    @ObservationIgnored private lazy var panel = MeetingPromptPanel { [unowned self] in NSHostingView(rootView: MeetingPromptView(prompter: self)) }
     /// Set by a dev run's drive script: a suggestion drawn as is, never replaced or taken down by the checks.
     @ObservationIgnored var pinned = false
 
@@ -219,16 +219,15 @@ final class MeetingPromptPanel {
     /// draws it and the operator sees nothing.
     static var underDesktop = false
     #endif
-    private weak var prompter: MeetingPrompter?
+    private let content: () -> NSView
     private var panel: NSPanel?
 
-    init(prompter: MeetingPrompter) {
-        self.prompter = prompter
+    init(content: @escaping () -> NSView) {
+        self.content = content
     }
 
     func present() {
-        guard let prompter else { return }
-        let panel = self.panel ?? make(prompter)
+        let panel = self.panel ?? make()
         self.panel = panel
         panel.layoutIfNeeded()
         let size = panel.contentView?.fittingSize ?? NSSize(width: 360, height: 120)
@@ -251,7 +250,7 @@ final class MeetingPromptPanel {
         panel?.orderOut(nil)
     }
 
-    private func make(_ prompter: MeetingPrompter) -> NSPanel {
+    private func make() -> NSPanel {
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 360, height: 120),
                             styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
                             backing: .buffered, defer: true)
@@ -266,7 +265,7 @@ final class MeetingPromptPanel {
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.isMovableByWindowBackground = true
-        panel.contentView = NSHostingView(rootView: MeetingPromptView(prompter: prompter))
+        panel.contentView = content()
         return panel
     }
 }

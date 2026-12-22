@@ -35,6 +35,7 @@ struct MeetingMenuItems: View {
             Button("Record In-Person Meeting") { Task { await recorder.start(online: false) } }
             MeetingMicrophoneMenu(recorder: recorder)
             status
+            if let reason = recorder.stoppedBecause { Text(reason.said) }
             if let warning = recorder.warning { Text(warning) }
             if !recorder.damaged.isEmpty {
                 Button("Show \(recorder.damaged.count) Unreadable Recording\(recorder.damaged.count == 1 ? "" : "s") in Finder") {

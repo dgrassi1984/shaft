@@ -10,6 +10,7 @@ struct IOSMeetingRecorderTests {
         var canResume = true
         var currentTime: TimeInterval = 0
         var level: Float = 0
+        var decibels: Float = -40
         private var file: URL?
         private var paused = false
 
@@ -49,6 +50,8 @@ struct IOSMeetingRecorderTests {
     @MainActor
     private final class Fixture {
         private let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        private let defaultsSuite = "ios-meeting-tests-\(UUID().uuidString)"
+        lazy var defaults = UserDefaults(suiteName: defaultsSuite)!
         lazy var folder = root
         let audio = Audio()
         let audioUse = IOSAudioUse()
@@ -56,6 +59,8 @@ struct IOSMeetingRecorderTests {
         var interruptionLimit: Duration = .seconds(30)
         var retryInterval: Duration = .seconds(1)
         var notified: [String] = []
+        var questionNotifications: [MeetingEndQuestion?] = []
+        var stoppedNotifications: [MeetingEndReason] = []
         /// The chunks' way through the system's session; an ephemeral one stands in for the background one.
         var transfer: MeetingTransfer?
         /// Stretches of background time asked for and not given back.
@@ -68,9 +73,15 @@ struct IOSMeetingRecorderTests {
                                                    self?.held += 1
                                                    return { [weak self] in self?.held -= 1 }
                                                },
-                                               notify: { [unowned self] in self.notified.append($0) })
+                                               notify: { [unowned self] in self.notified.append($0) },
+                                               defaults: defaults,
+                                               notifyQuestion: { [unowned self] question, _ in self.questionNotifications.append(question) },
+                                               notifyStopped: { [unowned self] in self.stoppedNotifications.append($0) })
 
-        deinit { try? FileManager.default.removeItem(at: root) }
+        deinit {
+            try? FileManager.default.removeItem(at: root)
+            UserDefaults.standard.removePersistentDomain(forName: defaultsSuite)
+        }
 
         func file(_ ext: String) throws -> URL {
             let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
@@ -521,6 +532,227 @@ struct IOSMeetingRecorderTests {
         #expect(sidecar["problems"] as? [String] == ["The app stopped before the recording ended."])
         #expect(create["device"] as? String == "Apple Watch")
         #expect(fixture.recorder.lastSent == "m-example")
+    }
+
+    @Test func silenceAsksOnceInBackgroundAndKeepDismissesWhileRecordingGoesOn() async throws {
+        let fixture = Fixture()
+        let recorder = fixture.recorder
+        await recorder.start()
+        let room: [Float] = [-61, -60, -62, -59]
+        for step in 0..<305 {
+            fixture.time.addTimeInterval(2)
+            fixture.audio.decibels = room[step % room.count]
+            recorder.sampleWatch(at: fixture.time)
+        }
+        #expect(recorder.question == .silence)
+        #expect(fixture.questionNotifications == [.silence])
+        #expect(recorder.started != nil)
+
+        // Further silence never stops the recording and does not repost the notification.
+        for step in 0..<100 {
+            fixture.time.addTimeInterval(2)
+            fixture.audio.decibels = room[step % room.count]
+            recorder.sampleWatch(at: fixture.time)
+        }
+        #expect(recorder.started != nil)
+        #expect(recorder.question == .silence)
+        #expect(fixture.questionNotifications == [.silence])
+
+        recorder.keepRecording()
+        #expect(recorder.question == nil)
+        #expect(fixture.questionNotifications == [.silence, nil])
+        #expect(recorder.started != nil)
+        recorder.stop()
+        #expect(try fixture.sidecar()["stopped_by"] == nil)
+    }
+
+    /// Asked with SHAFT on screen, then the iPhone locks: the question follows on the lock screen, and goes on return.
+    @Test func aQuestionAskedOnScreenIsNotifiedWhenTheAppLeavesTheScreen() async throws {
+        let fixture = Fixture()
+        let recorder = fixture.recorder
+        recorder.updateUploadContext(foreground: true, client: nil)
+        await recorder.start()
+        fixture.audio.decibels = -60
+        for _ in 0..<305 {
+            fixture.time.addTimeInterval(2)
+            recorder.sampleWatch(at: fixture.time)
+        }
+        #expect(recorder.question == .silence)
+        #expect(fixture.questionNotifications.isEmpty)
+
+        recorder.updateUploadContext(foreground: false, client: nil)
+        #expect(fixture.questionNotifications == [.silence])
+        recorder.updateUploadContext(foreground: true, client: nil)
+        #expect(fixture.questionNotifications == [.silence, nil])
+        #expect(recorder.question == .silence)
+        recorder.stop()
+    }
+
+    @Test func longestLimitStopsAndSavesWithStoppedByAndNoProblem() async throws {
+        let fixture = Fixture()
+        fixture.defaults.set(1, forKey: MeetingEndRules.longestKey)
+        fixture.defaults.set(false, forKey: MeetingEndRules.silenceKey)
+        let recorder = fixture.recorder
+        await recorder.start()
+        let expectedStop = Date(timeIntervalSince1970: 3600)
+
+        for _ in 0..<150 {
+            fixture.time.addTimeInterval(20)
+            recorder.sampleWatch(at: fixture.time)
+        }
+        #expect(recorder.question == .longest(stopsAt: expectedStop))
+        #expect(fixture.questionNotifications == [.longest(stopsAt: expectedStop)])
+        #expect(recorder.started != nil)
+
+        for _ in 0..<30 {
+            fixture.time.addTimeInterval(20)
+            recorder.sampleWatch(at: fixture.time)
+        }
+        #expect(recorder.started == nil)
+        #expect(recorder.question == nil)
+        #expect(recorder.stoppedBecause == .longest)
+        #expect(recorder.problem == nil)
+        #expect(!recorder.problemUnseen)
+        #expect(fixture.notified.isEmpty)
+        #expect(fixture.questionNotifications == [.longest(stopsAt: expectedStop), nil])
+        #expect(fixture.stoppedNotifications == [.longest])
+        #expect(fixture.audioUse.claim(.voice))
+        fixture.audioUse.release(.voice)
+
+        #expect(try String(contentsOf: fixture.file("caf"), encoding: .utf8) == "before")
+        let sidecar = try fixture.sidecar()
+        #expect(sidecar["ended"] as? String == "1970-01-01T01:00:00Z")
+        #expect(sidecar["stopped_by"] as? String == "longest_recording")
+        #expect((sidecar["problems"] as? [String])?.isEmpty == true)
+
+        // The next recording clears stoppedBecause.
+        await recorder.start()
+        #expect(recorder.stoppedBecause == nil)
+        recorder.stop()
+    }
+
+    @Test func continueOneHourMovesTheLongestStop() async throws {
+        let fixture = Fixture()
+        fixture.defaults.set(1, forKey: MeetingEndRules.longestKey)
+        fixture.defaults.set(false, forKey: MeetingEndRules.silenceKey)
+        let recorder = fixture.recorder
+        await recorder.start()
+
+        for _ in 0..<155 {
+            fixture.time.addTimeInterval(20)
+            recorder.sampleWatch(at: fixture.time)
+        }
+        #expect(recorder.question == .longest(stopsAt: Date(timeIntervalSince1970: 3600)))
+
+        recorder.keepRecording()
+        #expect(recorder.question == nil)
+
+        // Past the original 1-hour limit the recording keeps going.
+        for _ in 0..<45 {
+            fixture.time.addTimeInterval(20)
+            recorder.sampleWatch(at: fixture.time)
+        }
+        #expect(recorder.started != nil)
+        #expect(recorder.question == nil)
+
+        // Ten minutes before the extended 2-hour limit it asks again, then stops at 2 hours.
+        for _ in 0..<130 {
+            fixture.time.addTimeInterval(20)
+            recorder.sampleWatch(at: fixture.time)
+        }
+        #expect(recorder.question == .longest(stopsAt: Date(timeIntervalSince1970: 7200)))
+
+        for _ in 0..<30 {
+            fixture.time.addTimeInterval(20)
+            recorder.sampleWatch(at: fixture.time)
+        }
+        #expect(recorder.started == nil)
+        #expect(recorder.stoppedBecause == .longest)
+        #expect(try fixture.sidecar()["stopped_by"] as? String == "longest_recording")
+    }
+
+    @Test func anInterruptedRecordingIsNotJudgedSilent() async throws {
+        let fixture = Fixture()
+        let recorder = fixture.recorder
+        await recorder.start()
+        fixture.audio.decibels = -160
+        fixture.audio.onEvent?(.interrupted)
+        #expect(recorder.interrupted)
+
+        for _ in 0..<450 {
+            fixture.time.addTimeInterval(2)
+            recorder.sampleWatch(at: fixture.time)
+        }
+        #expect(recorder.question == nil)
+        #expect(fixture.questionNotifications.isEmpty)
+        #expect(recorder.started != nil)
+        recorder.stop()
+    }
+
+    /// A phone call seconds before the longest recording's end must not end the meeting: it goes on after the call,
+    /// with the whole notice again (review 2026-12-22).
+    @Test func aPhoneCallNearTheLimitDoesNotEndTheMeeting() async throws {
+        let fixture = Fixture()
+        fixture.interruptionLimit = .seconds(3600)
+        fixture.defaults.set(1, forKey: MeetingEndRules.longestKey)
+        fixture.defaults.set(false, forKey: MeetingEndRules.silenceKey)
+        let recorder = fixture.recorder
+        await recorder.start()
+        for _ in 0..<178 {
+            fixture.time.addTimeInterval(20)
+            recorder.sampleWatch(at: fixture.time)
+        }
+        #expect(recorder.question == .longest(stopsAt: Date(timeIntervalSince1970: 3600)))
+        fixture.audio.canResume = false
+        fixture.audio.onEvent?(.interrupted)
+        for _ in 0..<30 {
+            fixture.time.addTimeInterval(20)
+            recorder.sampleWatch(at: fixture.time)
+        }
+        #expect(recorder.started != nil)
+        #expect(recorder.question == nil)
+        #expect(fixture.questionNotifications.last == .some(nil))
+        fixture.audio.canResume = true
+        recorder.updateUploadContext(foreground: true, client: nil)      // back on screen: it resumes
+        #expect(!recorder.interrupted)
+        fixture.time.addTimeInterval(2)
+        recorder.sampleWatch(at: fixture.time)
+        #expect(recorder.question == .longest(stopsAt: fixture.time.addingTimeInterval(600)))
+        recorder.stop()
+    }
+
+    /// "Stopped and saved" is not said of a recording that lost its microphone on the way.
+    @Test func anAutomaticStopWithProblemsSaysThem() async throws {
+        let fixture = Fixture()
+        fixture.defaults.set(1, forKey: MeetingEndRules.longestKey)
+        let recorder = fixture.recorder
+        await recorder.start()
+        fixture.audio.onEvent?(.routeChanged(input: "iPhone Microphone", recording: true))
+        for _ in 0..<185 {
+            fixture.time.addTimeInterval(20)
+            recorder.sampleWatch(at: fixture.time)
+        }
+        #expect(recorder.started == nil)
+        #expect(recorder.stoppedBecause == nil)
+        #expect(recorder.problem?.contains("Audio input disconnected.") == true)
+        #expect(fixture.stoppedNotifications.isEmpty)
+        #expect(try fixture.sidecar()["stopped_by"] as? String == "longest_recording")
+    }
+
+    @Test func aLateAnswerDoesNotTouchTheNextRecording() async throws {
+        let fixture = Fixture()
+        let recorder = fixture.recorder
+        await recorder.start()
+        let content = MeetingEndNotification.content(for: .silence, recording: fixture.time)
+        let stop = try #require(MeetingEndNotification.Answer(actionIdentifier: MeetingEndNotification.stopAction, content: content))
+        recorder.stop()
+        fixture.time.addTimeInterval(60)
+        await recorder.start()
+        recorder.answer(stop)
+        #expect(recorder.started != nil)
+        let now = MeetingEndNotification.content(for: .silence, recording: fixture.time)
+        recorder.answer(try #require(.init(actionIdentifier: MeetingEndNotification.stopAction, content: now)))
+        #expect(recorder.started == nil)
     }
 
     private func acceptWatchRecording(in fixture: Fixture, ended: Bool) throws {

@@ -21,6 +21,8 @@ public final class AppModel {
     /// The meeting a notification tap asked for (ready or failed): the Meetings screen opens on it, then sets this to
     /// nil.
     public var openMeeting: String?
+    /// A recording question notification tap asks the shell to show Meetings, then sets this to false.
+    public var openMeetings = false
     /// The reminder a notification tap asked for: the Reminders screen opens on it, then sets this to nil.
     public var openReminder: String?
     /// The approval a notification tap asked for. The screen consumes it after saving the card to highlight.

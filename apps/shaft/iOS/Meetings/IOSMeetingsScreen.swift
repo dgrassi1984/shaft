@@ -33,6 +33,10 @@ struct IOSMeetingsScreen: View {
                         .accessibilityValue(meetingClock(context.date.timeIntervalSince(started)))
                 }
                 if recorder.interrupted { Text("Recording paused by an audio interruption.") }
+                if let question = recorder.question {
+                    MeetingEndQuestionView(question: question, keep: { recorder.keepRecording() },
+                                           stop: { recorder.stop() })
+                }
                 // A dead or covered microphone shows as a still bar (review 2026-11-27: it looked like a quiet room).
                 TimelineView(.periodic(from: .now, by: 0.2)) { _ in
                     ProgressView(value: Double(recorder.level))
@@ -53,6 +57,11 @@ struct IOSMeetingsScreen: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(recorder.starting)
+            }
+            if let stopped = recorder.stoppedBecause {
+                Text(stopped.said)
+                    .font(.callout)
+                    .foregroundStyle(Color.textSecondary)
             }
             if let problem = recorder.problem {
                 Text(problem).font(.callout).foregroundStyle(Color.danger)
