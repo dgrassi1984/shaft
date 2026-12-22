@@ -123,7 +123,7 @@ struct MapsReaderTests {
         let road = [point(0, 0), point(0, 2)]
         let error = Reader.Failure(code: "offline", message: "first region failed")
         var started = 0, collected = 0
-        let rows = try Reader.along(road, query: "example", within: 500, limit: 8) { sample in
+        let rows = try Reader.along(road, query: "example", within: 500, limit: 8, startSearch: { sample in
             started += 1
             let fails = started == 1
             return {
@@ -133,16 +133,16 @@ struct MapsReaderTests {
                 return [MKMapItem(location: CLLocation(latitude: sample.point.latitude,
                                                        longitude: sample.point.longitude), address: nil)]
             }
-        }
+        })
         #expect(started == 12 && collected == 12)
         #expect(!rows.isEmpty)
         started = 0
         do {
-            _ = try Reader.along(road, query: "example", within: 500, limit: 8) { _ in
+            _ = try Reader.along(road, query: "example", within: 500, limit: 8, startSearch: { _ in
                 started += 1
                 let failure = started == 1 ? error : Reader.Failure(code: "throttled", message: "later failure")
                 return { throw failure }
-            }
+            })
             Issue.record("Expected every failed region to fail the answer")
         } catch let failure as Reader.Failure {
             #expect(failure.code == "offline")
@@ -166,10 +166,10 @@ struct MapsReaderTests {
         #expect(started == 4 && collected == 4)
         #expect(!rows.isEmpty)
         #expect(throws: Reader.Failure.self) {
-            try Reader.along(road, query: "example", within: 500, limit: 8, until: 0) { _ in
+            try Reader.along(road, query: "example", within: 500, limit: 8, until: 0, startSearch: { _ in
                 Issue.record("Started a region after the deadline")
                 return { [] }
-            }
+            })
         }
     }
 
