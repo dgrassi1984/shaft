@@ -628,8 +628,8 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
         self.assertEqual(second, f"pid {pid} turn 2: and the weather?")
         self.assertEqual(len(self.launched), 1)
         self.assertIsNone(base.fake_run_agent.args)              # nothing ran cold
-        self.assertFalse(runner.is_busy(self.name))
-        self.assertEqual(runner.replying(self.name), [])
+        # The answer can reach the client a moment before the server leaves the reply (gate, under load, 2026-12-22).
+        self.assertTrue(wait_for(lambda: not runner.is_busy(self.name) and runner.replying(self.name) == [], 15))
 
     def test_a_warm_voice_stream_is_the_one_a_cold_voice_turn_writes(self):
         """Bug guarded: the warm path dropping or reordering what L2's voice stream promises (drafts, step ends,
