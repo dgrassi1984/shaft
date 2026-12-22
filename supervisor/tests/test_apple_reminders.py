@@ -24,7 +24,7 @@ LISTS = [
 def item(identifier="abcdefgh-1", title="Milk", list_id="l1", **fields):
     return dict(id=identifier, title=title, list=list_id, completed=False, completed_at=None,
                 created_at="2026-12-22T00:00:00Z", notes=None, url=None, due=None,
-                priority="none", repeats=False, **fields)
+                priority="none", repeats=False) | fields
 
 
 class Fake:
@@ -82,6 +82,7 @@ class PureTest(TestCase):
     def test_ids_titles_and_paging(self):
         rows = [item("abcdefgh-1", "Milk"), item("abcdefgh-2", "Milk")]
         self.assertEqual(ar.short_id(rows[0], rows), "abcdefgh-1")
+        self.assertEqual(ar.short_id(rows[0], [rows[0], item("ABCDEFGH-2")]), "abcdefgh-1")
         for value in ("Milk", "abcdefgh", "missing"):
             with self.assertRaises(ValueError):
                 ar.match_items([value], rows)
@@ -89,9 +90,62 @@ class PureTest(TestCase):
         many = [item(str(i).zfill(12), "x" * 1000) for i in range(10)]
         page = ar.render(many, paged=True)
         self.assertLessEqual(len(page), 6000)
-        offset = int(page.rsplit("offset=", 1)[1])
-        self.assertGreater(offset, 0)
-        self.assertNotEqual(page, ar.render(many, offset=offset, paged=True))
+        offset = int(page.rsplit("offset=", 1)[1].rstrip(")"))
+        self.assertEqual(offset, 5)
+        self.assertEqual(page.count("- [ ] "), offset)
+        self.assertEqual(page.splitlines()[-1], "More: apple_reminders_read(offset=5)")
+        rest = ar.render(many, offset=offset, paged=True)
+        self.assertEqual(rest.count("- [ ] "), 5)
+        self.assertNotIn("More:", rest)
+        huge = ar.render([item(title="x" * 8000), item("other-id", "Tea")], paged=True)
+        self.assertEqual(len(huge), 6000)
+        self.assertTrue(huge.endswith("More: apple_reminders_read(offset=1)"))
+        with self.assertRaisesRegex(ValueError, "continuation call is too long"):
+            ar.page_text(["x" * 8000, "Tea"], call={"query": "x" * 6000})
+
+    def test_title_precedence_and_unknown_candidates(self):
+        older = item("older-id-1", "Milk", completed=True, completed_at="2026-12-10T12:00:00Z")
+        latest = item("latest-id-2", "MILK", completed=True, completed_at="2026-12-20T12:00:00Z")
+        opened = item("openmilk-3", " Milk ")
+        rows = [older, latest, opened]
+        self.assertEqual(ar.match_items([" milk  "], rows), [opened["id"]])
+        self.assertEqual(ar.match_items(["MILK"], rows, done=False), [latest["id"]])
+        self.assertEqual(ar.match_items(["milk"], rows[:2]), [latest["id"]])
+        self.assertEqual(ar.match_items(["milk"], [opened], done=False), [opened["id"]])
+        self.assertEqual(ar.match_items(["OLDER-ID"], rows), [older["id"]])
+        with self.assertRaisesRegex(ValueError, "Unknown item"):
+            ar.match_items(["OLDER-I"], rows)
+        with self.assertRaisesRegex(ValueError, "Ambiguous item.*openmilk.*secondid"):
+            ar.match_items(["milk"], rows + [item("secondid-4", "milk")])
+        many = [item(f"open-{i:08d}", f"Item {i}") for i in range(23)]
+        with self.assertRaises(ValueError) as error:
+            ar.match_items(["missing"], many + [older, latest])
+        message = str(error.exception)
+        self.assertIn("Item 19", message)
+        self.assertNotIn("Item 20", message)
+        self.assertNotIn("Milk", message)
+        self.assertIn("3 more open items", message)
+
+    def test_render_fields_and_order(self):
+        due = {"date": "2026-12-30", "time": "09:30"}
+        rows = [item("no-date2", "Second", created_at="2026-12-22T12:00:00Z"),
+                item("341EBA8E", "Milk\nwhole", due=due, repeats=True, priority="high",
+                     url="https://example.com", notes="two\nlines"),
+                item("no-date1", "First"),
+                item("dateonly", "Bread", due={"date": "2026-12-29", "time": None})]
+        self.assertEqual(ar.render(rows).splitlines(), [
+            "- [ ] Bread · dateonly · due 2026-12-29",
+            "- [ ] Milk whole · 341EBA8E · due 2026-12-30 09:30 · repeats · high · https://example.com · notes: two lines",
+            "- [ ] First · no-date1", "- [ ] Second · no-date2"])
+        old = item("old-item", "Old", completed=True, completed_at="2026-12-20T18:40:00Z")
+        new = item("new-item", "New", completed=True, completed_at="2026-12-21T18:40:00Z")
+        local = datetime.fromisoformat(new["completed_at"]).astimezone().strftime("%Y-%m-%d %H:%M")
+        self.assertEqual(ar.render([old, new]).splitlines()[0], f"- [x] New · new-item · done {local}")
+
+    def test_permission_problems(self):
+        self.assertEqual(ar.problem("reminders-denied"), "SHAFT was refused access to Reminders: allow it in "
+                         "System Settings → Privacy & Security → Reminders → SHAFT, on this Mac")
+        self.assertTrue(ar.problem("needs-reminders").startswith("SHAFT may not access Reminders yet:"))
 
     def test_reader_no_retry_and_status_closes(self):
         old = mock.Mock()
@@ -170,7 +224,7 @@ class BrokerTest(test_app_api.AppTest):
         self.grant("l1")
         result = self.call("add", list="l1", items=[" milk ", "Tea", "TEA"])
         self.assertTrue(result["ok"], result)
-        self.assertIn("skipped", result["result"])
+        self.assertIn("Already open, not added again:", result["result"])
         self.assertEqual(self.fake.writes[-1][1]["items"], [{"title": "Tea"}])
         self.assertEqual(self.fake.writes[-1][1]["allowed"], ["l1"])
         for args in ({"items": ["Milk", "missing"], "done": True},
@@ -180,8 +234,80 @@ class BrokerTest(test_app_api.AppTest):
         self.grant("*")
         ambiguous = self.call("read", list="Shopping List")
         self.assertFalse(ambiguous["ok"])
-        self.assertIn("iCloud, l1", ambiguous["error"])
-        self.assertIn("Work, l2", ambiguous["error"])
+        self.assertIn("- Shopping List · 1 open · iCloud · id l1", ambiguous["error"])
+        self.assertIn("- Shopping List · 0 open · Work · id l2", ambiguous["error"])
+
+    def test_list_labels_and_grouped_query(self):
+        self.grant("*")
+        self.fake.rows[2]["writable"] = False
+        labels = ["- Shopping List · 1 open · iCloud · id l1",
+                  "- Shopping List · 0 open · Work · id l2",
+                  "- Private · 0 open · iCloud · read-only"]
+        self.assertEqual(self.call("read")["result"].splitlines()[1:], labels)
+        error = self.call("read", list="unknown")["error"]
+        for label in labels:
+            self.assertIn(label, error)
+        self.grant("l1", "l3")
+        self.assertEqual(self.call("read")["result"].splitlines()[1:],
+                         ["- Shopping List · 1 open", "- Private · 0 open · read-only"])
+        self.fake.items = [item(f"item{i:08d}", "Milk " + "x" * 1000, list_id="l1" if i < 6 else "l3")
+                           for i in range(8)]
+        page = self.call("read", query="milk")["result"]
+        self.assertIn("Shopping List (1 open)", page)
+        self.assertEqual(page.splitlines()[-1],
+                         'More: apple_reminders_read(list="", done=false, query="milk", offset=5)')
+        rest = self.call("read", query="milk", offset=5)["result"]
+        self.assertIn("Shopping List (1 open)", rest)
+        self.assertIn("Private (0 open)", rest)
+        self.assertEqual(rest.count("- [ ] "), 3)
+
+    def test_write_answers_and_title_order(self):
+        self.grant("*")
+        older = item("older-id", "Milk", completed=True, completed_at="2026-12-19T12:00:00Z")
+        latest = item("latest-id", "Milk", completed=True, completed_at="2026-12-20T12:00:00Z")
+        self.fake.items.extend([older, latest, item("NEW-0000-old", "Old Tea", completed=True)])
+        result = self.call("add", list="l1", items=["Milk", "Tea"])["result"]
+        self.assertTrue(result.startswith("Added to Shopping List:\n- [ ] Tea · new-00000"))
+        self.assertNotIn(ar.DATA_MARKER, result)
+        self.assertTrue(self.call("add", list="l1", items=["Milk"])["result"].startswith("Nothing added:"))
+        result = self.call("update", list="l1", items=[" MILK "], done=True)["result"]
+        self.assertTrue(result.startswith("Changed in Shopping List:\n" + ar.DATA_MARKER))
+        self.assertEqual(self.fake.writes[-1][1]["ids"], ["abcdefgh-1"])
+        result = self.call("update", list="l1", items=["milk"], done=False, move_to="l3")["result"]
+        self.assertTrue(result.startswith("Moved from Shopping List to Private:\n" + ar.DATA_MARKER))
+        self.assertEqual(self.fake.writes[-1][1]["ids"], ["latest-id"])
+        self.fake.items.append(item("openmilk", "Milk"))
+        result = self.call("delete", list="l1", items=["milk"])["result"]
+        self.assertTrue(result.startswith("Deleted from Shopping List (add them again to undo):\n" + ar.DATA_MARKER))
+        self.assertEqual(self.fake.writes[-1][1]["ids"], ["openmilk"])
+
+    def test_repeating_completion_response(self):
+        self.grant("l1")
+        repeated = item(repeats=True, due={"date": "2026-12-30", "time": "09:30"})
+        with mock.patch.object(self.b, "_apple_write", return_value=[repeated]):
+            result = self.call("update", list="l1", items=["Milk"], done=True)["result"]
+        self.assertIn("- [ ] Milk · abcdefgh · this occurrence done · next due 2026-12-30 09:30 · repeats", result)
+
+    def test_call_does_not_hold_grant_lock(self):
+        self.grant("l1")
+        with mock.patch.object(core, "apple_reminders_lock", side_effect=AssertionError("grant lock taken")):
+            self.assertTrue(self.call("read", list="l1")["ok"])
+
+    def test_tool_descriptions(self):
+        self.grant("l1")
+        specs = {s["function"]["name"]: s["function"] for s in self.b.tool_specs()}
+        read = specs["apple_reminders_read"]
+        self.assertIn("Granted to you: l1", read["description"])
+        self.assertIn("Read before changing", read["description"])
+        for tool in broker.APPLE_REMINDERS_WRITE_TOOLS:
+            spec = specs[tool]
+            self.assertIn("See apple_reminders_read", spec["description"])
+            self.assertNotIn("Granted to you:", spec["description"])
+            self.assertNotIn("Read before changing", spec["description"])
+            self.assertEqual(spec["parameters"]["properties"]["list"]["description"], "list name or id")
+        self.assertIn('["Milk", "Eggs", "Bread"]', specs["apple_reminders_add"]["parameters"]["properties"]["items"]["description"])
+        for tool in ("apple_reminders_update", "apple_reminders_delete"):
+            self.assertIn("done=true", specs[tool]["description"])
 
     def test_new_list_and_changes(self):
         self.grant("l1")
@@ -224,8 +350,11 @@ class BrokerTest(test_app_api.AppTest):
             self.assertTrue(result["ok"], result)
         self.assertIn("Milk", replay.call("apple_reminders_read", {"list": "l1", "done": True})["result"])
         self.assertFalse(self.fake.writes)
-        self.assertNotIn("Milk", json.dumps(replay.trace))
-        self.assertNotIn("Tea", json.dumps(replay.trace))
+        self.assertEqual(json.loads(replay.trace[1]["args"])["items"], ["Milk"])
+        self.assertIn("- [x] Milk", replay.trace[1]["result"])
+        self.assertIn("- [ ] Tea", replay.trace[2]["result"])
+        self.assertNotIn("Milk", (self.sup / "replay.log").read_text())
+        self.assertNotIn("Tea", (self.sup / "replay.log").read_text())
         self.assertIn("simulated", json.dumps(replay.trace))
 
     def test_cli(self):

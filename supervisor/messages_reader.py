@@ -1,4 +1,5 @@
-"""The SHAFT app's messages reader, as the server runs it: Signal and WhatsApp on this Mac, read-only. Stdlib only.
+"""The SHAFT app's messages reader, as the server runs it: Signal and WhatsApp on this Mac, read-only.
+The same process reads and changes Apple Reminders. Stdlib only.
 
 macOS guards both stores (docs/integrations.md "Signal and WhatsApp"), and its permissions belong to a signed app, never
 to this Python: the app's own executable is run with `--messages-reader` (apps/shaft/macOS/Messages/
@@ -13,9 +14,12 @@ One reader answers this process's requests in turn and is closed after KEEP_S wi
 request: macOS's permission service keeps each judged process's file open for a while, and some hundred readers in a few
 seconds exhaust it, so that it refuses every app's requests until it catches up.
 
+A Reminders change is never sent twice: its caller disables retries.
+
   call(operation, request)   the answer's bytes, or ReaderError with the reader's own code.
   status()                   {"whatsapp": ..., "signal": ...}: ready, absent, needs-disk-access, needs-keychain, or
                              needs-app when no SHAFT app with a reader is on this Mac.
+  allow_reminders()          the Reminders permission state after the Mac's prompt.
   allow_signal()             macOS's own Keychain prompt, at this Mac; waits for the answer.
 """
 from __future__ import annotations
@@ -50,8 +54,10 @@ PROBLEMS = {
 REMINDERS_KEY = "SHAFTRemindersReader"
 REMINDERS_APP = "this Mac has no SHAFT app that can read Apple Reminders: install or update SHAFT in Applications"
 PROBLEMS.update({
-    "needs-reminders": "Allow Apple Reminders in Access settings (or shaft apple-reminders --ask) on this Mac",
-    "reminders-denied": "System Settings → Privacy & Security → Reminders → SHAFT, on this Mac",
+    "needs-reminders": "SHAFT may not access Reminders yet: allow Apple Reminders in Access settings "
+                       "(or shaft apple-reminders --ask) on this Mac",
+    "reminders-denied": "SHAFT was refused access to Reminders: allow it in System Settings → Privacy & Security → "
+                        "Reminders → SHAFT, on this Mac",
 })
 ABSENT = {"whatsapp": "WhatsApp for Mac is not set up on this Mac: install it and link it to your phone",
           "signal": "Signal Desktop is not set up on this Mac: install it and link it to your phone"}
@@ -212,6 +218,7 @@ def _path(key: str = "SHAFTMessagesReader") -> Path:
 
 def call(operation: str, request: dict | None = None, timeout: float = TIMEOUT_S, *,
          key: str = "SHAFTMessagesReader", retry: bool = True) -> bytes:
+    """Return the reader's answer, retrying a lost connection only when permitted."""
     global _reader
     path = _path(key)
     line = json.dumps({**(request or {}), "op": operation}).encode() + b"\n"

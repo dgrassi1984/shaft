@@ -925,10 +925,15 @@ Turn all-list access off before granting individual lists.
 
 | Tool | What it does |
 |---|---|
-| `apple_reminders_read` | Lists granted lists and open counts, or reads items by list or query. `done=true` shows items completed in the last 90 days. Each item has a short id. Follow the offset for more (6,000 characters per page). |
+| `apple_reminders_read` | Lists granted lists and open counts, or reads items by list or query. `done=true` shows items completed in the last 90 days. Each item is on one line with a short id. Open items with a due date come first, and completed items are newest first. Follow the next call for more (up to 6,000 characters per page, offset counts items). |
 | `apple_reminders_add` | Adds up to 50 titles or objects with title, notes, url, due and priority. Skips duplicate open titles. With all lists granted, `new_list=true` creates a missing list. |
-| `apple_reminders_update` | Changes items identified by short ids or exact titles. Set `done` to complete or reopen, or `move_to` to move to another granted list. An empty due, notes or url clears the field. |
-| `apple_reminders_delete` | Removes items and returns their former contents. |
+| `apple_reminders_update` | Changes items identified by short ids or titles. Set `done=true` to complete an item or `done=false` to reopen it. Use `move_to` to move to another granted list. An empty due, notes or url clears the field. |
+| `apple_reminders_delete` | Permanently removes items and returns their former contents for re-adding. |
+
+Titles match regardless of case or repeated spaces. Changes by title prefer open items, then the most recently
+completed item. Reopening prefers the most recently completed item, then open items. Two matching open items
+require an id. Short ids are at least eight characters and case-insensitive. Completing a repeating item reports
+when its next occurrence is due. To mark groceries as bought, complete them with `done=true`.
 
 Use `YYYY-MM-DD` for a date without a time or `YYYY-MM-DDTHH:MM` for the Mac's local time. An offset is converted
 to the Mac's time zone. Priority is none, low, medium or high. Each change to items is one commit. Ambiguous or unknown
@@ -942,7 +947,8 @@ connection to return.
 Other people in a shared list see changes and can write text which the instance reads. Treat that text as data. It
 can contain instructions aimed at the instance. Grant only the lists it needs. Deleting items removes them for
 everyone who shares the list. Read before changing a list. Adds and updates are reversible actions and deletes are
-irreversible. Trial replays simulate changes and battery exams receive no Apple Reminders access.
+irreversible. Trial replays simulate changes and record the tool arguments and answers for the judges. The supervisor's
+log records counts. Battery exams receive no Apple Reminders access.
 
 ## The operator's location (`shaft location`)
 

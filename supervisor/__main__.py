@@ -1483,8 +1483,9 @@ def cmd_apple_reminders(target, action, wanted="", ask=False, ids_only=False):
         st = ar.state()
         print(ar.problem(st) or "Apple Reminders ready")
         if st == "ready":
-            for row in ar.lists():
-                print(ar.list_label(row))
+            rows = ar.lists()
+            for row in rows:
+                print(ar.list_label(row, rows))
     return 0
 
 

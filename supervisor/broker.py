@@ -1005,30 +1005,36 @@ _APPLE_REMINDERS_DESCRIPTION = (
     "you to keep them. Other people in a shared list see changes. Read before changing. ")
 _AR_STRING = {"type": "string"}
 _AR_BOOL = {"type": "boolean"}
-_AR_ITEMS = {"type": "array", "items": _AR_STRING, "description": "short ids or exact titles from the list"}
-_AR_FIELDS = {k: _AR_STRING for k in ("title", "notes", "url", "due", "priority")}
+_AR_LIST = {"type": "string", "description": "list name or id"}
+_AR_ITEMS = {"type": "array", "items": _AR_STRING, "description": "short ids (at least eight characters) or titles"}
+_AR_FIELDS = {**{k: _AR_STRING for k in ("title", "notes", "url")},
+              "due": {"type": "string", "description": "YYYY-MM-DD or YYYY-MM-DDTHH:MM (Mac time), optionally with offset"},
+              "priority": {"type": "string", "description": "none, low, medium or high"}}
+_AR_READ_FIRST = "See apple_reminders_read for usage and granted lists. "
 SPECS["apple_reminders_read"] = _spec(
     "apple_reminders_read", _APPLE_REMINDERS_DESCRIPTION +
-    "List granted lists and open counts, or read items by list name/id or query. done=true reads recently completed "
-    "items. Follow the offset for more.",
-    {"list": _AR_STRING, "done": _AR_BOOL, "query": _AR_STRING, "offset": {"type": "integer"}}, [])
+    "List granted lists and open counts, or read items by list name/id or query. Follow the next call for more.",
+    {"list": _AR_LIST, "done": {"type": "boolean", "description": "false (default) for open items, true for items "
+     "completed in the last 90 days"}, "query": {"type": "string", "description": "search titles, notes and urls"},
+     "offset": {"type": "integer", "description": "number of items to skip, from the next call"}}, [])
 SPECS["apple_reminders_add"] = _spec(
-    "apple_reminders_add", _APPLE_REMINDERS_DESCRIPTION +
-    "Add up to 50 items, skipping duplicate open titles. With all lists granted, new_list=true creates a missing list. "
-    "Due is YYYY-MM-DD or YYYY-MM-DDTHH:MM, optionally with offset. Priority is none, low, medium or high.",
-    {"list": _AR_STRING, "items": {"type": "array", "items": {"anyOf": [_AR_STRING,
+    "apple_reminders_add", _AR_READ_FIRST +
+    "Add up to 50 items, skipping duplicate open titles. With all lists granted, new_list=true creates a missing list.",
+    {"list": _AR_LIST, "items": {"type": "array", "description": 'Titles or objects, e.g. ["Milk", "Eggs", "Bread"] '
+     "in one call.", "items": {"anyOf": [_AR_STRING,
        {"type": "object", "properties": _AR_FIELDS, "required": ["title"], "additionalProperties": False}]}},
      "new_list": _AR_BOOL}, ["list", "items"])
 SPECS["apple_reminders_update"] = _spec(
-    "apple_reminders_update", _APPLE_REMINDERS_DESCRIPTION +
-    "Change items together, tick or untick with done, move with move_to (list name/id). Rename only one item. "
-    "Empty notes, url or due clears it. Due is YYYY-MM-DD or YYYY-MM-DDTHH:MM, optionally with offset. "
-    "Priority is none, low, medium or high.",
-    {"list": _AR_STRING, "items": _AR_ITEMS, "done": _AR_BOOL, **_AR_FIELDS, "move_to": _AR_STRING},
-    ["list", "items"])
+    "apple_reminders_update", _AR_READ_FIRST +
+    "Change items together. 'I bought the milk' means done=true. Titles match open items first, or the latest "
+    "completed item; done=false prefers the latest completed item. Rename only one item. "
+    "Empty notes, url or due clears it.",
+    {"list": _AR_LIST, "items": _AR_ITEMS, "done": {"type": "boolean", "description": "true to complete, false to reopen"},
+     **_AR_FIELDS, "move_to": _AR_LIST}, ["list", "items"])
 SPECS["apple_reminders_delete"] = _spec(
-    "apple_reminders_delete", _APPLE_REMINDERS_DESCRIPTION + "Permanently remove items together.",
-    {"list": _AR_STRING, "items": _AR_ITEMS}, ["list", "items"])
+    "apple_reminders_delete", _AR_READ_FIRST + "Permanently remove items together. Titles match open items first, "
+    "or the latest completed item. 'I bought the milk' means update with done=true, not delete.",
+    {"list": _AR_LIST, "items": _AR_ITEMS}, ["list", "items"])
 
 
 _REMINDER_ID = {"type": "string", "description": "the reminder's id (r-YYYYMMDD-xxxxxxxx), from reminder_list"}
@@ -1824,10 +1830,6 @@ class Broker:
 
     # -- calls -------------------------------------------------------------------
     def call(self, tool: str, args: dict) -> dict:
-        if tool in APPLE_REMINDERS_TOOLS and getattr(self, "grants_allowed", False):
-            from .core import apple_reminders_lock
-            with apple_reminders_lock(self.name):
-                return self._call(tool, args)
         if tool in BROWSER_TAB_TOOLS:
             with self.browser_lock:
                 return self._call(tool, args)
@@ -2497,7 +2499,7 @@ class Broker:
             if tool == "gchat_search":
                 spec = json.loads(json.dumps(spec))
                 spec["function"]["description"] += " Granted to you: " + self.gchat_env() + "."
-            if tool in APPLE_REMINDERS_TOOLS:
+            if tool == "apple_reminders_read":
                 spec = json.loads(json.dumps(spec))
                 spec["function"]["description"] += " Granted to you: " + ", ".join(
                     "all lists" if g["list"] == "*" else g["name"] for g in apple_grants) + "."
@@ -4606,8 +4608,7 @@ class Broker:
         from . import apple_reminders as ar
         allowed, rows = self._apple_snapshot()
         if not list and not query:
-            return ar.page_text("\n".join(ar.list_label(r) + f": {r['open']} open" for r in rows)
-                                or "No granted lists present", offset)
+            return ar.page_text([ar.list_label(r, rows) for r in rows] or ["No granted lists present"], offset)
         selected = [ar.find_list(list, rows)] if list else rows
         shown, universe = [], []
         for row in selected:
@@ -4615,7 +4616,9 @@ class Broker:
             completed = self._apple_items(row["id"], True)
             shown.extend(completed if done else opened)
             universe.extend(opened + completed)
-        return ar.render(shown, universe=universe, query=query, offset=offset, paged=True)
+        return ar.render(shown, universe=universe, query=query, offset=offset, paged=True,
+                         lists=selected if len(selected) > 1 else None,
+                         call={"list": list, "done": done, "query": query})
 
     def _apple_reminders_direct(self, tool):
         action = self._action_route(tool, {})
@@ -4635,15 +4638,20 @@ class Broker:
         row = ar.find_list(list, rows, missing=new_list and allowed is None)
         if row is not None and not row["writable"]:
             raise PermissionError("List is read-only")
-        fresh, skipped = ar.duplicates(proposed, self._apple_items(row["id"], False) if row else [])
+        universe = self._apple_items(row["id"], False) if row else []
+        fresh, skipped = ar.duplicates(proposed, universe)
         if fresh:
             self._apple_reminders_direct("apple_reminders_add")
             if row is None:
                 row = self._apple_write("new_list", list)
+            else:
+                universe = universe + self._apple_items(row["id"], True)
             added = self._apple_write("add", row["id"], fresh, allowed)
         else:
             added = []
-        return ar.render(added) + ("\nAlready open (skipped): " + ", ".join(skipped) if skipped else "")
+        answer = (f"Added to {ar.one_line(row['title'])}:\n" + ar.render(added, universe=universe + added)
+                  if added else "Nothing added:")
+        return answer + ("\nAlready open, not added again: " + ", ".join(map(ar.one_line, skipped)) if skipped else "")
 
     def _apple_reminders_update(self, list, items, done=None, title=None, notes=None, url=None, due=None,
                                 priority=None, move_to=None):
@@ -4652,7 +4660,8 @@ class Broker:
         row = ar.find_list(list, rows)
         if not row["writable"]:
             raise PermissionError("List is read-only")
-        ids = ar.match_items(items, self._apple_items(row["id"], False) + self._apple_items(row["id"], True))
+        universe = self._apple_items(row["id"], False) + self._apple_items(row["id"], True)
+        ids = ar.match_items(items, universe, done=done)
         changes = ar.fields({k: v for k, v in (("title", title), ("notes", notes), ("url", url),
                             ("due", due), ("priority", priority)) if v is not None})
         if title is not None and len(ids) != 1:
@@ -4666,10 +4675,15 @@ class Broker:
             if not dest["writable"]:
                 raise PermissionError("Destination list is read-only")
             changes["list"] = dest["id"]
+            if dest["id"] != row["id"]:
+                universe = universe + self._apple_items(dest["id"], False) + self._apple_items(dest["id"], True)
         if not changes:
             raise ValueError("Supply at least one change")
         self._apple_reminders_direct("apple_reminders_update")
-        return ar.render(self._apple_write("edit", ids, changes, allowed))
+        source = ar.one_line(row["title"])
+        heading = f"Moved from {source} to {ar.one_line(dest['title'])}:" if move_to is not None else f"Changed in {source}:"
+        changed = self._apple_write("edit", ids, changes, allowed)
+        return heading + "\n" + ar.DATA_MARKER + "\n" + ar.render(changed, universe=universe + changed, done=done)
 
     def _apple_reminders_delete(self, list, items):
         from . import apple_reminders as ar
@@ -4677,9 +4691,11 @@ class Broker:
         row = ar.find_list(list, rows)
         if not row["writable"]:
             raise PermissionError("List is read-only")
-        ids = ar.match_items(items, self._apple_items(row["id"], False) + self._apple_items(row["id"], True))
+        universe = self._apple_items(row["id"], False) + self._apple_items(row["id"], True)
+        ids = ar.match_items(items, universe)
         self._apple_reminders_direct("apple_reminders_delete")
-        return ar.render(self._apple_write("remove", ids, allowed))
+        return f"Deleted from {ar.one_line(row['title'])} (add them again to undo):\n" + ar.DATA_MARKER + "\n" + ar.render(
+            self._apple_write("remove", ids, allowed), universe=universe)
 
     def remarkable_on(self) -> bool:
         """The operator's switch for this instance (core.remarkable_enabled) and a paired tablet, read on every call:
@@ -6118,9 +6134,6 @@ class ReplayBroker(Broker):
             tool == "reminder_on_arrival" and k in ("latitude", "longitude", "place")) else v)
             for k, v in args.items()}
         answer = str(result.get("result") if result["ok"] else result.get("error"))
-        if tool in APPLE_REMINDERS_TOOLS:
-            shown = {"items": len(args["items"])} if isinstance(args.get("items"), list) else {}
-            answer = f"{len(answer)} chars" if result["ok"] else "refused"
         self.trace.append({"tool": tool, "args": json.dumps(shown, ensure_ascii=False)[:2000], "ok": result["ok"],
                            "result": _marked(answer, 6000),
                            "tags": sorted(getattr(self._tags, "value", set()))})
@@ -6176,7 +6189,6 @@ class ReplayBroker(Broker):
     def _printers(self) -> list[dict]:
         return self._shared(["printers"], lambda: Broker._printers(self))
 
-    # checked against the shared listing as a real cycle's are, and nothing sent or changed
     def _apple_lists(self):
         if not hasattr(self, "_sim_apple_lists"):
             self._sim_apple_lists = json.loads(json.dumps(
@@ -6232,6 +6244,7 @@ class ReplayBroker(Broker):
                 row["open"] = sum(not r["completed"] for r in self._sim_apple_items[row["id"]])
         return result
 
+    # checked against the shared listing as a real cycle's are, and nothing sent or changed
     def _remarkable_upload(self, data: bytes, suffix: str, name: str, folder: str | None, replaces: str | None) -> dict:
         from . import remarkable
         plan = remarkable.plan_send(self._remarkable_rows(), name, folder, replaces)

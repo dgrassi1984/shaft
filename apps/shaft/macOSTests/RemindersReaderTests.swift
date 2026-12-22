@@ -68,7 +68,8 @@ struct RemindersReaderTests {
     @Test func aTimeSetInAnotherZoneIsSaidOnThisClock() throws {
         var there = DateComponents(year: 2026, month: 12, day: 31, hour: 20, minute: 30)
         there.timeZone = TimeZone(identifier: "America/New_York")
-        let here = try #require(RemindersReader.due(there, zone: #require(TimeZone(identifier: "Europe/Rome"))))
+        let rome = try #require(TimeZone(identifier: "Europe/Rome"))
+        let here = try #require(RemindersReader.due(there, zone: rome))
         #expect(here["date"] as? String == "2027-01-01" && here["time"] as? String == "02:30")
     }
 
