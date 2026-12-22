@@ -6,7 +6,7 @@ module enforces the label itself, on every call: the search filters on the label
 editing the search text), and every thread it returns, reads or downloads from is checked again for the label before
 anything of it is shown. A thread is visible while any of its messages carries the label — then all its messages
 are, later replies included — leaving out drafts, trashed and spam messages. Draft writes require a separate grant.
-Drafts are never sent. The reserved label name ALL ("*") grants the whole mailbox: every thread with a message that is
+An instance never sends one: a draft goes out only when the operator presses Send on its card (mail_card.py). The reserved label name ALL ("*") grants the whole mailbox: every thread with a message that is
 not a draft, trashed or spam; it is never a Gmail label, so it is never searched by, watched by or put on a message.
 
 google.urlopen is the one door to Google; the tests put a fake Gmail behind it.
@@ -23,7 +23,9 @@ import urllib.parse
 import uuid
 from datetime import datetime
 from email.header import decode_header, make_header
+from email.headerregistry import Address
 from email.message import Message, EmailMessage
+from email.parser import BytesParser
 from email.policy import SMTP
 from email.utils import formataddr, getaddresses
 
@@ -407,7 +409,7 @@ def attachment_bytes(acct: google.Account, msg: dict, att: dict) -> bytes:
     return data
 
 
-# -- drafts: never sent ----------------------------------------------------------
+# -- drafts: an instance never sends one; send_draft is the operator's Send (mail_card.py) ----------------------------
 def _addresses(msg: dict, name: str) -> list[str]:
     """One entry per address of a header, its display name decoded and re-quoted. Parsed from the raw header: a name
     decoded first ("Doe, Jane" from an encoded word) would split at its comma into two broken addresses."""
@@ -502,3 +504,137 @@ def draft_message_id(acct: google.Account, draft_id: str) -> str | None:
         if e.status == 404:
             return None
         raise
+
+
+def read_draft(acct: google.Account, draft_id: str) -> tuple[str, str, bytes] | None:
+    """(message id, thread id, the whole message) of a draft as Gmail has it now; None once it was sent or deleted."""
+    try:
+        msg = _get(acct, "drafts/" + urllib.parse.quote(draft_id, safe=""), format="raw")["message"]
+    except google.ApiError as e:
+        if e.status == 404:
+            return None
+        raise
+    return msg["id"], str(msg.get("threadId") or ""), _b64(msg["raw"])
+
+
+def send_draft(acct: google.Account, draft_id: str) -> dict:
+    """Send a draft as it is in Gmail. Only mail_card.send calls this, for the operator's Send on the draft's card."""
+    return acct.send_gmail_draft(draft_id)
+
+
+def sent_since(acct: google.Account, thread_id: str, since: datetime) -> datetime | None:
+    """When the operator's latest message of this thread went out, if after `since`: where a draft that is no longer
+    in Gmail went. None when nothing was sent there (the draft was deleted)."""
+    if not thread_id:
+        return None
+    try:
+        msgs = _get(acct, "threads/" + urllib.parse.quote(thread_id, safe=""), format="minimal").get("messages") or []
+    except google.ApiError as e:
+        if e.status == 404:   # the draft was all the thread had
+            return None
+        raise
+    sent = [_date(m) for m in msgs if "SENT" in (m.get("labelIds") or []) and "TRASH" not in (m.get("labelIds") or [])]
+    return max((d for d in sent if d >= since), default=None)
+
+
+# -- a draft as the operator edits it: its fields read from the message, and changed in it ------------------------------
+_KEEP = SMTP.clone(refold_source="none")     # headers nobody changed go back as they came
+# What the text alone does not show: a draft edited in Gmail's page is always HTML, usually only its line breaks.
+_FORMATTED = re.compile(r"<(?!/|!|(?:html|head|meta|body|title|div|br|p|span)\b)[a-z]", re.I)
+_ADDRESS = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+
+
+def _parse(raw: bytes) -> EmailMessage:
+    return BytesParser(policy=_KEEP).parsebytes(raw)
+
+
+def _shown_address(a: Address) -> str:
+    name = " ".join(a.display_name.split())
+    if not name:
+        return a.addr_spec
+    if re.search(r'[",;:<>@()\[\]\\]', name):
+        name = '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return f"{name} <{a.addr_spec}>"
+
+
+def _shown_addresses(msg: EmailMessage, header_name: str) -> str:
+    """A header's addresses as one line the operator can edit, names decoded. One that does not parse is shown as it is."""
+    out = []
+    for h in msg.get_all(header_name) or []:
+        found = [a for a in getattr(h, "addresses", ()) if a.addr_spec and "@" in a.addr_spec]
+        out += [_shown_address(a) for a in found] if found else [" ".join(str(h).split())] if str(h).strip() else []
+    return ", ".join(out)
+
+
+def parse_addresses(line: str) -> list[Address]:
+    """The addresses the operator wrote in one field: `a@x, Anna <b@y>, "Doe, Jane" <c@z>`, split at commas,
+    semicolons or new lines. Raises ValueError naming the first one that is not an address."""
+    pieces = [p.strip() for p in re.findall(r'(?:"(?:[^"\\]|\\.)*"|<[^>]*>|[^,;\n])+', line)]
+    out = []
+    for piece in filter(None, pieces):
+        m = re.fullmatch(r'(?:"(?P<q>(?:[^"\\]|\\.)*)"|(?P<n>[^<>"]*))\s*<(?P<a>[^<>]*)>', piece)
+        name, addr = ("", piece) if not m else (re.sub(r"\\(.)", r"\1", m["q"]) if m["q"] is not None else m["n"], m["a"])
+        addr = addr.strip()
+        if not _ADDRESS.fullmatch(addr) or re.search(r"[\x00-\x1f\x7f]", name):
+            raise ValueError(f"{piece!r} is not an email address")
+        out.append(Address(display_name=" ".join(name.split()), addr_spec=addr))
+    return out
+
+
+def _part_text(part: EmailMessage) -> str:
+    data = part.get_payload(decode=True) or b""
+    try:
+        return data.decode(part.get_content_charset() or "utf-8", errors="replace")
+    except LookupError:
+        return data.decode("utf-8", errors="replace")
+
+
+def _files(msg: EmailMessage) -> list[EmailMessage]:
+    """The attachments that stay when the text is replaced: parts beside the body, not images inside it."""
+    return list(msg.iter_attachments()) if msg.get_content_type() == "multipart/mixed" else []
+
+
+def draft_fields(raw: bytes) -> dict:
+    """What the operator sees of a draft: from, to, cc, bcc and subject as lines, the text, the attachments' names and
+    sizes, and `formatted` — whether changing the text loses formatting or images."""
+    from .broker import html_to_text
+    msg = _parse(raw)
+    rich, plain = msg.get_body(preferencelist=("html",)), msg.get_body(preferencelist=("plain",))
+    markup = _part_text(rich) if rich is not None else ""
+    # The page's own text part is wrapped at 72 characters: the HTML has the lines as they were written.
+    text = html_to_text(markup)[1] if markup.strip() else _part_text(plain) if plain is not None else ""
+    files = []
+    for part in _files(msg):
+        data = part.get_payload(decode=True)
+        files.append({"name": part.get_filename() or ("message.eml" if part.get_content_type() == "message/rfc822"
+                                                      else "attachment"),
+                      "size": len(data if data is not None else part.as_bytes())})
+    return {**{k: _shown_addresses(msg, k) for k in ("from", "to", "cc", "bcc")},
+            "subject": " ".join(str(msg.get("subject") or "").split()),
+            "text": text.replace("\r\n", "\n").replace("\r", "\n").strip(),
+            "formatted": bool(_FORMATTED.search(markup)), "attachments": files}
+
+
+def edit_draft(raw: bytes, changes: dict) -> bytes:
+    """The message with `changes` (to, cc, bcc: lists of Address; subject; text) and everything else as it was: its
+    attachments, reply headers and, while the text is not changed, its formatting."""
+    msg = _parse(raw)
+    for key in ("to", "cc", "bcc"):
+        if key in changes:
+            del msg[key]
+            if changes[key]:
+                msg[key.capitalize()] = changes[key]
+    if "subject" in changes:
+        del msg["subject"]
+        msg["Subject"] = changes["subject"]
+    if "text" in changes:
+        if msg.get_content_type() == "multipart/mixed":
+            body = EmailMessage(policy=_KEEP)
+            body.set_content(changes["text"])
+            del body["mime-version"]
+            files = _files(msg)
+            msg.set_payload([body, *files])
+        else:
+            msg.clear_content()
+            msg.set_content(changes["text"])
+    return msg.as_bytes()

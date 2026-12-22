@@ -9,6 +9,9 @@ WhatsApp: SHAFT never sends. The operator is shown the text and a link that open
 the text written (`whatsapp_link`); they press send there. The number is in the link only, never in the instance's
 answer.
 
+Email: the draft is in the operator's Gmail and only the operator sends it, on its card (mail_card.py); its row here,
+with app "gmail", holds the version the card shows under `mail`.
+
   new(name, app, ...)          a pending draft, with its id
   get(name, id) / of_card(name, file)
   update(name, id, **fields)   under the store's lock
@@ -30,7 +33,7 @@ from urllib.parse import quote
 from . import core
 
 ID_RE = re.compile(r"d-[0-9a-f]{12}")
-APPS = ("gchat", "whatsapp")
+APPS = ("gchat", "whatsapp", "gmail")
 SEND, DISCARD = "Send as me", "Don't send"      # the card's options: a label is what the answer carries back
 TEXT_MAX = 4_000
 KEEP = 200                                # drafts kept per instance: the oldest settled ones go first
@@ -76,19 +79,22 @@ def _save(name: str, drafts: list[dict]) -> None:
 
 
 def new(name: str, app: str, *, conversation: str, label: str, text: str, account: str = "", space: str = "",
-        talk: str | None = None, turn: str = "", now: datetime | None = None) -> dict:
+        talk: str | None = None, turn: str = "", mail: dict | None = None, now: datetime | None = None) -> dict:
     """A pending draft. `conversation` is the instance's handle, `label` the conversation's name as the operator
     knows it; `talk`/`turn` say in which conversation and which reply of it the draft was made (sendable)."""
     if app not in APPS:
         raise ValueError(f"app is one of {', '.join(APPS)}")
     text = text.strip()
-    if not text:
+    if app == "gmail":
+        text = ""   # its text is in `mail`; an email may have none
+    elif not text:
         raise Refused("a draft needs text")
     if len(text) > TEXT_MAX:
         raise Refused(f"a draft is at most {TEXT_MAX:,} characters ({len(text):,} given)")
     draft = {"id": f"d-{secrets.token_hex(6)}", "app": app, "conversation": conversation, "label": label,
              "text": text, "state": "pending", "created": (now or datetime.now()).isoformat(timespec="seconds"),
-             "talk": talk, "turn": turn, **({"account": account, "space": space} if app == "gchat" else {})}
+             "talk": talk, "turn": turn, **({"account": account, "space": space} if app == "gchat" else {}),
+             **({"account": account, "mail": mail} if app == "gmail" else {})}
     with _locked(name):
         _save(name, _load(name) + [draft])
     return draft
@@ -102,9 +108,43 @@ def get(name: str, draft_id: str) -> dict:
     return found
 
 
+_cards: dict[str, tuple[tuple, dict[str, dict]]] = {}
+
+
 def of_card(name: str, card: str) -> dict | None:
-    """The draft whose card (the question message's file) this is, or None."""
-    return next((d for d in _load(name) if d.get("card") == card), None)
+    """The draft whose card (the question message's file) this is, or None. To read, never to change: a feed asks for
+    every question it shows, so the file is read once per change of it."""
+    path = _path(name)
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return None
+    stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
+    held = _cards.get(str(path))
+    if held is None or held[0] != stamp:
+        held = _cards[str(path)] = (stamp, {d["card"]: d for d in _load(name) if d.get("card")})
+    return held[1].get(card)
+
+
+def pending_mail(name: str, gmail_id: str) -> list[dict]:
+    """The email drafts still on a card for this Gmail draft."""
+    return [d for d in _load(name) if d["app"] == "gmail" and d["state"] == "pending"
+            and d["mail"]["gmail_id"] == gmail_id]
+
+
+def is_mail(name: str, message: dict) -> bool:
+    """Whether a logged message carries an email draft's card, by the draft its topic names: at the push the card is
+    not yet written on the draft."""
+    m = re.fullmatch(r"draft (d-[0-9a-f]{12})", str(message.get("topic") or ""))
+    return bool(m) and any(d["id"] == m[1] and d["app"] == "gmail" for d in _load(name))
+
+
+def mail_registry(name: str) -> dict:
+    """The Gmail drafts the instance wrote (broker._draft_registry), read by a caller that holds its lock."""
+    try:
+        return json.loads((core.SUP_DIR / "mail-drafts" / f"{name}.json").read_text())
+    except FileNotFoundError:
+        return {}
 
 
 def update(name: str, draft_id: str, **fields) -> dict:
@@ -144,7 +184,7 @@ def sendable(draft: dict, talk: str | None, turn: str) -> str:
     """Why gchat_send may not send `draft` now ("" when it may): only a pending Chat draft, in a conversation with the
     operator (never a cycle), in a later turn than the one that wrote it — the operator spoke after seeing it."""
     if draft.get("app") != "gchat":
-        raise Refused("only a Google Chat draft is sent; a WhatsApp draft is sent by the operator in WhatsApp")
+        raise Refused("only a Google Chat draft is sent this way; a WhatsApp or email draft is sent by the operator")
     if draft["state"] != "pending":
         return f"this draft was {draft['state']} already"
     if not talk:

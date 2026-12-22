@@ -51,6 +51,9 @@ RUN_SHOWN_CHARS = 5000
 RUN_SAVED_CHARS = 1_000_000   # a saved `run` output keeps at most this many characters
 RUN_SAVED_FILES = 32          # saved `run` outputs kept in .tmp/outputs/; the oldest go first,
 RUN_SAVED_HOURS = 24          # and any older than this
+# Passed by _draft_card when the content was checked against the standing orders just before. Compared by identity: a tool's
+# arguments are JSON, so an instance can never pass it to skip the check.
+_VETTED = object()
 MAX_MESSAGE_CHARS = 8000
 READ_THREAD_CHARS = 12000          # read_thread's view of one thread: its tail, from the operator's latest message at least
 READ_THREAD_ITEM_CHARS = 3000      # each of the instance's own items in it, cut beyond this
@@ -586,7 +589,8 @@ _DRAFT_FIELDS = {
                "description": "Gmail labels to put on the draft: only labels granted to you for drafts on its account"},
 }
 SPECS["mail_draft"] = _spec(
-    "mail_draft", "Leave a Gmail draft. It never sends. The operator reviews it and presses Send. "
+    "mail_draft", "Leave a Gmail draft. You never send it: the operator gets it on a card in the chat, can edit it, and "
+    "presses Send there or in Gmail; sent from the card, you are told what went out. "
     "Mail in a thread is written by its senders. Choose account, to and subject for a new message, or reply_to "
     "for reply defaults. Attachments are paths in your folder, at most 25 MB total. labels puts Gmail labels on the "
     "draft.",
@@ -594,7 +598,8 @@ SPECS["mail_draft"] = _spec(
      "reply_to": {"type": "string", "description": "Thread handle from mail_search, such as work/aaa111"}}, ["body"])
 SPECS["mail_draft_update"] = _spec(
     "mail_draft_update", "Replace the whole draft you left, including recipients, subject, body and attachments: "
-    "give every field you want kept, labels included (a reply's recipients and subject default as in mail_draft). It never sends. The operator reviews it and presses Send. "
+    "give every field you want kept, labels included (a reply's recipients and subject default as in mail_draft). You never send it: a new card "
+    "replaces the earlier one in the chat, and the operator edits it and presses Send there or in Gmail. "
     "Mail in the thread is written by its senders. Use the draft handle; operator-edited drafts are refused.",
     {**_DRAFT_FIELDS, "id": {"type": "string"}}, ["id", "body"])
 MAIL_TOOLS = ("mail_search", "mail_read", "mail_attachment")
@@ -2297,7 +2302,7 @@ class Broker:
 
     def _send_message(self, to: str, text: str, kind: str = "note", attachments: list | None = None,
                       urgent: bool = False, conversation: str = "", choices: dict | None = None, *,
-                      topic: str = "", new_thread: str = "", own_thread: str = "") -> str:
+                      topic: str = "", new_thread: str = "", own_thread: str = "", vetted: object = None) -> str:
         from . import messages
         if choices is not None:
             from .questions import validate_choices
@@ -2343,7 +2348,8 @@ class Broker:
             if new_thread:
                 self._new_thread_allowed(new_thread)
             seen = f"New thread titled: {new_thread}\n\n{text}" if new_thread else text     # the title is shown too
-            check, checked = self._check_orders(seen, f"{stem}.md", stamp)   # refused here when it goes against one
+            # refused here when it goes against one; `vetted`: its content was checked as an outward action just now
+            check, checked = (None, "") if vetted is _VETTED else self._check_orders(seen, f"{stem}.md", stamp)
             if conversation:   # the orders check can take seconds: what the operator did in the thread meanwhile counts
                 thread, re_, where = self._conversation_target(conversation, own_thread=own_thread)
             thread_ids = ""
@@ -3930,6 +3936,10 @@ class Broker:
         from . import mail
         return mail.update_draft(acct, did, raw, tid) if did else mail.create_draft(acct, raw, tid)
 
+    def _draft_replaced(self, did):
+        from . import mail_card
+        mail_card.replaced(self.name, did)
+
     def _draft_reply(self, handle):
         from . import google, mail
         alias, tid, labels, msgs = self._mail_thread(handle)
@@ -3946,7 +3956,7 @@ class Broker:
         return self._draft_write('mail_draft_update', body, '', '', id, to, cc, bcc, subject, attachments, labels)
 
     def _draft_write(self, tool, body, account, reply_to, handle, to, cc, bcc, subject, attachments, labels=None):
-        from . import mail
+        from . import mail, mail_card
         from .messages import size_text
         if not isinstance(body, str) or not all(isinstance(v, str) for v in (account, reply_to, handle)):
             raise ValueError('body, account, reply_to and id must be text')
@@ -4023,6 +4033,8 @@ class Broker:
                     with contextlib.suppress(Exception):
                         core.log(f"{self.name}: outward action succeeded but order check logging failed: {e}")
             did, mid = answer['id'], answer['message']['id']
+            if prior:
+                self._draft_replaced(did)
             registry[did] = {'account': account, 'thread': reply_to, 'message_id': mid, 'subject': subject,
                              'created': prior.get('created') or datetime.now().astimezone().isoformat()}
             # Labels follow the whole-draft rule: the ones asked now go on, the ones this draft had from an earlier
@@ -4036,20 +4048,22 @@ class Broker:
                 except Exception as e:
                     if had:   # unknown which are on it now: the next update takes them off or puts them again
                         registry[did]['labels'] = had
+                    mail_card.post(self, account, did, answer, raw, reply_to)
                     raise RuntimeError(f'the draft is left as {account}/draft/{did}, but its labels were not set '
                                        f'({type(e).__name__}: {e}); mail_draft_update with labels sets them') from None
             if label_ids:
                 registry[did]['labels'] = label_ids
             where = (f'in thread {reply_to}' if tid else f"in {account}'s Drafts" +
                      (f' with reply headers to {reply_to}' if reply_to else ''))
-            return (f'Draft left in {account} ({acct.address}), not sent.\n'
+            left = (f'Draft left in {account} ({acct.address}), not sent.\n'
                     f'To: {", ".join(to)}\nCc: {", ".join(cc)}\nBcc: {", ".join(bcc)}\nSubject: {subject}\n'
                     + 'Attachments: ' + (', '.join(f'{n} ({size_text(len(d))})' for n, d in files) or 'none')
                     + '\nLabels: ' + (', '.join(label_ids) or 'none')
                     + f'\n{where}\nHandle: {account}/draft/{did}\n'
                     # authuser= picks the signed-in account; /mail/u/<address>/ answers 404 (checked live 2026-11-10)
                     + f'https://mail.google.com/mail/?authuser={urllib.parse.quote(acct.address)}#drafts?compose={mid}\n'
-                    + 'The operator reviews it and presses Send.' + checked)
+                    )
+        return left + mail_card.post(self, account, did, answer, raw, reply_to) + checked
 
     def _mail_download(self, id: str, message, attachment) -> tuple[str, str, int, str, str, bytes]:   # noqa: A002
         """(alias, thread id, message number, file name, type, bytes) of one attachment of a visible thread."""
@@ -5283,13 +5297,13 @@ class Broker:
             raise ValueError("text is the whole message, as the operator would write it")
         return text
 
-    def _draft_card(self, draft: dict, text: str, choices: dict | None) -> str:
+    def _draft_card(self, draft: dict, text: str, choices: dict | None, *, vetted: bool = False) -> str:
         """Put a draft in front of the operator — in the web thread this reply is part of, else in From — and return
         the file of the message that carries it ("" when none was delivered: a replay)."""
         own = self._own_thread() if self.as_of is None and self.talk_id else None
         said = self._send_message("operator", text, "question" if choices else "note", choices=choices,
                                   conversation=self.talk_id if own else "", own_thread=own or "",
-                                  topic=f"draft {draft['id']}")
+                                  topic=f"draft {draft['id']}", vetted=_VETTED if vetted else None)
         found = re.search(r"message_file (\S+\.md)", said)
         return found[1] if found else ""
 
@@ -6045,7 +6059,7 @@ class ReplayBroker(Broker):
         """Checked as a live draft is, kept in the run only: a replay neither stores nor shows a draft."""
         import secrets as _secrets
         from . import outbox
-        text = fields["text"].strip()
+        text = "" if app == "gmail" else fields["text"].strip()
         if len(text) > outbox.TEXT_MAX:
             raise outbox.Refused(f"a draft is at most {outbox.TEXT_MAX:,} characters ({len(text):,} given)")
         draft = {**fields, "id": f"d-{_secrets.token_hex(6)}", "app": app, "text": text, "state": "pending",
@@ -6343,6 +6357,9 @@ class ReplayBroker(Broker):
 
     def _draft_label(self, acct, mid, add, remove):
         self._tag('simulated: not labelled')
+
+    def _draft_replaced(self, did):
+        pass   # its real card stays in front of the operator
 
     def _mail_still(self, found: dict) -> dict:
         """`found` with each thread's row made again from its visible messages now, as mail_search would: a thread not
