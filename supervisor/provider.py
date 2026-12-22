@@ -1,8 +1,8 @@
 """`shaft provider use|check`: the Mac app's Model step, one switch for a fresh install.
 
 `use openrouter|codex|custom` writes one consistent preset of every model knob the supervisor itself calls (judges,
-coder, consults, describe_image, recap, the fallbacks) through settings.set_values — one write, each value checked by
-its knob's own parser — and says which functions the provider covers and which stay off, with the reason.
+coder, consults, describe_image, recap, work, the fallbacks) through settings.set_values — one write, each value
+checked by its knob's own parser — and says which functions the provider covers and which stay off, with the reason.
 `check PROVIDER` makes one minimal modelcall.ask per distinct configured model of that provider and says what the
 provider really answered. Neither verb touches the project .env: keys are set by `shaft secrets`.
 
@@ -27,11 +27,12 @@ CODEX_PRESET = ("codex/gpt-6-astra", "codex/gpt-6.1-sol")
 # function -> the knobs whose models serve it
 FUNCTIONS = {"instances": ("SHAFT_CLOUD_MODELS",), "judge": ("SHAFT_JUDGE_MODELS",), "judge2": ("SHAFT_JUDGE2_MODEL",),
              "coder": ("SHAFT_CODER_MODEL",), "consult": ("SHAFT_CONSULT_MODELS",), "describe": ("SHAFT_DESCRIBE_MODEL",),
-             "recap": ("SHAFT_RECAP_MODEL",), "trial": ("SHAFT_TRIAL_FALLBACK_MODEL",)}
+             "recap": ("SHAFT_RECAP_MODEL",), "work": ("SHAFT_WORK_MODEL",), "trial": ("SHAFT_TRIAL_FALLBACK_MODEL",)}
 MODEL_KNOBS = sorted({k for ks in FUNCTIONS.values() for k in ks} | {"SHAFT_CODEX_FALLBACK_MODEL"})
 CHECK_KNOBS = {"SHAFT_CLOUD_MODELS": ("cloudllm", "CLOUD_MODELS"), "SHAFT_JUDGE_MODELS": ("judge", "JUDGE_MODELS"),
                "SHAFT_JUDGE2_MODEL": ("judge", "JUDGE2_MODEL"), "SHAFT_CODER_MODEL": ("coder", "CODER_MODEL"),
                "SHAFT_CONSULT_MODELS": ("consult", "MODELS"), "SHAFT_DESCRIBE_MODEL": ("broker", "DESCRIBE_MODEL"),
+               "SHAFT_WORK_MODEL": ("work", "MODEL"),
                "SHAFT_RECAP_MODEL": ("recap", "MODEL"), "SHAFT_CODEX_FALLBACK_MODEL": ("codexcli", "FALLBACK_MODEL"),
                "SHAFT_TRIAL_FALLBACK_MODEL": ("trial", "FALLBACK_MODEL")}
 
@@ -63,6 +64,7 @@ def _openrouter(model: str | None) -> dict:
             "SHAFT_JUDGE_MODELS": default("SHAFT_JUDGE_MODELS"), "SHAFT_JUDGE2_MODEL": default("SHAFT_JUDGE2_MODEL"),
             "SHAFT_CODER_MODEL": OPENROUTER_CODER, "SHAFT_CONSULT_MODELS": default("SHAFT_CONSULT_MODELS"),
             "SHAFT_DESCRIBE_MODEL": OPENROUTER_SEEING, "SHAFT_RECAP_MODEL": OPENROUTER_SEEING,
+            "SHAFT_WORK_MODEL": OPENROUTER_SEEING,
             "SHAFT_CODEX_FALLBACK_MODEL": default("SHAFT_CODEX_FALLBACK_MODEL"),
             "SHAFT_TRIAL_FALLBACK_MODEL": default("SHAFT_TRIAL_FALLBACK_MODEL")}
 
@@ -75,7 +77,7 @@ def _codex(model: str | None) -> tuple[dict, dict]:
     models = ([m for m in CODEX_PRESET if m in listed] if listed else list(CODEX_PRESET)) or [model]
     others = [m for m in models if m != model] or [model]
     out = {"SHAFT_JUDGE_MODELS": ",".join(others), "SHAFT_JUDGE2_MODEL": others[0], "SHAFT_CODER_MODEL": model,
-           "SHAFT_CONSULT_MODELS": ",".join(models), "SHAFT_RECAP_MODEL": model,
+           "SHAFT_CONSULT_MODELS": ",".join(models), "SHAFT_RECAP_MODEL": model, "SHAFT_WORK_MODEL": model,
            "SHAFT_CODEX_FALLBACK_MODEL": NO_FALLBACK, "SHAFT_TRIAL_FALLBACK_MODEL": model,
            }
     why = _reads_images(model)
@@ -96,7 +98,8 @@ def _custom(model: str, judge: str | None) -> tuple[dict, dict]:
     forced = {} if seeing else {"describe": modelcall.reads_images(model)}
     return {"SHAFT_CLOUD_MODELS": model, "SHAFT_JUDGE_MODELS": judge, "SHAFT_JUDGE2_MODEL": judge,
             "SHAFT_CODER_MODEL": model, "SHAFT_CONSULT_MODELS": ",".join(dict.fromkeys((model, judge))),
-            "SHAFT_RECAP_MODEL": model, "SHAFT_DESCRIBE_MODEL": seeing or NO_FALLBACK, "SHAFT_CODEX_FALLBACK_MODEL": NO_FALLBACK,
+            "SHAFT_RECAP_MODEL": model, "SHAFT_WORK_MODEL": model, "SHAFT_DESCRIBE_MODEL": seeing or NO_FALLBACK,
+            "SHAFT_CODEX_FALLBACK_MODEL": NO_FALLBACK,
             "SHAFT_TRIAL_FALLBACK_MODEL": NO_FALLBACK}, forced
 
 

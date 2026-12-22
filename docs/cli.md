@@ -157,7 +157,7 @@ while `SHAFT_API_LOGINS` has none, never a second one. The app's and the web pan
 
 `shaft secrets set NAME` stores one of the supervisor's own keys in `.env`, the value read from stdin (one line), never
 from argv and never printed; `unset` removes it and `list` prints the names only. `shaft provider use` writes one
-consistent preset of every model the supervisor calls (judges, coder, consults, image descriptions, recaps, fallbacks)
+consistent preset of every model the supervisor calls (judges, coder, consults, image descriptions, recaps, work, fallbacks)
 for OpenRouter, a ChatGPT plan through Codex, or a priced OpenAI-compatible `custom/` endpoint, and says what it covers
 and what stays off and why; `shaft provider check` makes one minimal call per configured model of that provider. Both
 are what the Mac app's Model step runs. See [secrets](configuration.md#supervisor-secrets-and-identity) and
@@ -633,6 +633,8 @@ mailbox is down. Create invitations and compare codes in the paired app.
 ```text
 shaft top
 shaft recap [names]
+shaft work [name]
+shaft work file <name>
 shaft alerts [dismiss ID…]
 shaft docs <name> [show PATH | set PATH --file F --expect-sha SHA]
 shaft docs <name> rm PATH --expect-sha SHA
@@ -671,6 +673,10 @@ On the instance tab, `D` deletes after the operator types the instance name.
 `SHAFT_RECAP_MODEL`, default `claude-haiku-5-5` (any model the supervisor can call: Claude, OpenRouter, a priced
 `custom/` model or a `codex/` plan model), and records usage under recaps. `shaft alerts` lists open
 alerts or dismisses the given IDs.
+
+`shaft work [name]` lists filed autonomous work and filing errors (all instances by default).
+`shaft work file <name>` files pending cycles and operator promises using `SHAFT_WORK_MODEL`. The supervisor
+starts this command after a live cycle, and reading Work in the app can start it in the background.
 
 `shaft docs` lists, shows, writes, or deletes documents under `notes/docs/`. Writes and deletions require the
 expected SHA; use `none` for a new document. The next instance run commits the change. Deletion retains

@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from unittest import mock
 
 from supervisor import app_api, calendar_proposals, contacts, contacts_messages, core, messages
-from supervisor import questions, reminders, waiting, web_chat
+from supervisor import questions, reminders, waiting, web_chat, work
 from supervisor.tests.test_app_api import AppTest
 
 NAME = "wisp"
@@ -48,12 +48,36 @@ class WaitingTest(AppTest):
         self.assertEqual(rows[key], {
             "kind": "question", "id": key, "instance": NAME, "title": "x" * 120 + "…", "detail": None,
             "at": app_api.stamp(AT), "until": None, "cid": "from", "key": key,
-            "file": "q 1#.md", "choices": None, "text": "x" * 121 + "\nSecond line", "rev": None,
+            "file": "q 1#.md", "choices": None, "text": "x" * 121 + "\nSecond line", "rev": None, "work": None,
         })
         self.assertEqual({k: r["cid"] for k, r in rows.items()}, {
             key: "from", "sdirect.md": thread["id"], "stalk.md": thread["id"], "smain.md": "from",
             "sended.md": "from", "srerouted.md": "from", "sforeign.md": "from",
         })
+
+    def test_ask_closes_on_later_turn_and_dismissal(self):
+        thread = self.chat([], cid="web-ask")
+        self.message(AT, "ask.md", "Which date?", thread=thread["id"], talk=None)
+        self.message(AT, "other.md", "Which place?", thread=thread["id"], talk=None)
+        with work.edit(NAME) as data:
+            data["records"]["cycle:" + AT] = {"at": AT, "works": [], "internal": False, "change": "",
+                "ask": {"file": "ask.md", "quote": "Which date?"}, "facts": [], "ended_badly": False}
+            data["records"]["cycle:2026-11-03T14:01:00"] = {**data["records"]["cycle:" + AT],
+                "ask": {"file": "other.md", "quote": "Which place?"}}
+        self.assertEqual({r["id"] for r in self.get(ROUTE)["items"]}, {"ask.md", "other.md"})
+        self.assertEqual(self.get(IGNORE_ROUTE, method="POST", data={"items": ["ask:other.md"]}),
+                         {"ignored": 1, "skipped": []})
+        self.assertEqual([r["id"] for r in self.get(ROUTE)["items"]], ["ask.md"])
+        thread["turns"].append({"role": "user", "ts": "2026-11-03T14:01:00", "content": "Tomorrow"})
+        web_chat.save(thread)
+        self.assertEqual(self.get(ROUTE)["items"], [])
+
+    def test_a_question_message_does_not_also_make_an_ask(self):
+        self.question("question.md")
+        with work.edit(NAME) as data:
+            data["records"]["cycle:" + AT] = {"at": AT, "works": [], "internal": False, "change": "",
+                "ask": {"file": "question.md", "quote": "Which date?"}, "facts": [], "ended_badly": False}
+        self.assertEqual([r["kind"] for r in self.get(ROUTE)["items"]], ["question"])
 
     def test_waiting_returns_question_card_fields(self):
         choices = {"options": [{"label": "Now", "detail": None}, {"label": "Later", "detail": "Tomorrow"}],

@@ -716,6 +716,128 @@ class CommitmentsTest(AppTest):
 
 
 # -- who may use it (§1.2) -----------------------------------------------------------------------------------------------
+class WorkApiTest(AppTest):
+    AT = "2026-11-03T14:00:00"
+    NOW = datetime(2026, 11, 3, 15)
+    PATH = "/app/v1/work/wisp"
+    ID = "w-1234abcd"
+
+    def setUp(self):
+        super().setUp()
+        from supervisor import waiting, work
+        self.enterContext(mock.patch.object(work, "_now", return_value=self.NOW))
+        self.enterContext(mock.patch.object(waiting, "_now", return_value=self.NOW))
+        self.enterContext(mock.patch.object(commitments, "INSTANCES", self.inst))
+        self.enterContext(mock.patch.object(commitments, "SUP_DIR", self.sup))
+        self.message(self.AT, "report.md", "Report attached. Which date?", talk=None)
+        with work.edit("wisp") as data:
+            data["works"][self.ID] = {"id": self.ID, "title": "Review figures", "why": "Check the report",
+                                      "created": self.AT, "seen_at": "2026-11-03T13:00:00", "stopped": False,
+                                      "merged_into": None, "finished": True}
+            data["records"]["cycle:" + self.AT] = {"at": self.AT, "works": [self.ID], "internal": False,
+                "change": "Delivered the report", "ask": {"file": "report.md", "quote": "Which date?"},
+                "facts": [work._fact("message", self.AT, "report.md", "Report attached. Which date?", "from")],
+                "ended_badly": False}
+
+    def test_work_list_detail_and_mutations(self):
+        route = self.PATH + "/" + self.ID
+        response = self.api(self.PATH)
+        self.assertEqual(response.status, 200, response.body)
+        self.assertEqual(self.api(self.PATH, headers={"if-none-match": response.headers["ETag"]}).status, 304)
+        row, = json.loads(response.body)["works"]
+        self.assertEqual((row["id"], row["state"], row["at"], row["changed"]),
+                         (self.ID, "waiting", app_api.stamp(self.AT), True))
+        detail = self.get(route)
+        self.assertEqual(detail["events"][0]["facts"][0]["at"], app_api.stamp(self.AT))
+        self.assertEqual(detail["chats"], [{"cid": "from", "title": "Main"}])
+        self.assertEqual(self.get(route, method="POST", data={"action": "seen", "at": self.AT}), {"ok": True})
+        self.assertFalse(self.get(route)["changed"])
+        self.get(route, method="POST", data={"action": "stop"})
+        self.assertEqual(self.get(self.PATH)["works"], [])
+        self.assertEqual(self.get(self.PATH + "?all=1")["works"][0]["id"], self.ID)
+        self.get(route, method="POST", data={"action": "follow"})
+        self.assertEqual(self.get(self.PATH)["works"][0]["id"], self.ID)
+        self.get(self.PATH, method="POST", data={"action": "seen_all", "at": self.AT})
+        self.error(self.api(route, "POST", data={"action": "merge", "into": self.ID}), 409, "refused")
+        self.error(self.api(route, "POST", data={"action": "merge", "into": "gone"}), 409, "refused")
+        self.error(self.api(route, "POST", data={"action": "seen", "at": "bad"}), 400, "bad_request")
+        self.error(self.api(self.PATH + "/gone"), 404, "not_found")
+        self.error(self.api("/app/v1/work/ghost"), 404, "not_found")
+        self.error(self.api(self.PATH, bearer=False), 401, "unpaired")
+        self.assertEqual(self.get("/app/v1/waiting")["items"][0]["work"], {"id": self.ID, "title": "Review figures"})
+        self.assertEqual(self.get("/app/v1/instances")["waiting"]["count"], 1)
+
+    def test_unfiled_promise_can_be_opened_by_encoded_id(self):
+        from supervisor import work
+        p = {"id": "c1103-1400-1", "promise": "Review figures", "due": "2026-11-04", "status": "open",
+             "criterion": "Report checked", "made_at": self.AT, "made_to": "operator"}
+        with mock.patch.object(work, "_promises", return_value={p["id"]: p}), \
+             mock.patch.object(work, "_background"):
+            row = self.get(self.PATH + "/promise%3Ac1103-1400-1")
+        self.assertEqual((row["id"], row["state"], row["promises"][0]["due"]),
+                         ("promise:c1103-1400-1", "scheduled", "2026-11-04"))
+
+    def test_get_schedules_model_and_gmail_work_without_running_either_inline(self):
+        from supervisor import mail, modelcall, work
+        episodes = self.inst / "wisp/memory/episodes"
+        episodes.mkdir(parents=True)
+        (episodes / "2026-11-03.jsonl").write_text(json.dumps({"kind": "live", "ts": "2026-11-03T14:30:00",
+            "intent": {"goal": "Review figures"}}) + "\n")
+        registry = self.sup / "mail-drafts/wisp.json"
+        registry.parent.mkdir()
+        registry.write_text(json.dumps({"r-1": {"created": self.AT, "subject": "Report", "account": "example"}}))
+        with mock.patch.object(work.threading, "Thread") as thread, mock.patch.object(modelcall, "ask") as ask, \
+             mock.patch.object(mail, "draft_message_id") as gmail, \
+             mock.patch.object(dashboard, "live_state", return_value=live_snap(state="in a cycle", since="14:30",
+                                                                                goal="Review figures")):
+            got = self.get(self.PATH)
+            self.get(self.PATH)
+            self.get("/app/v1/waiting")
+            self.get("/app/v1/waiting")
+            self.assertEqual(got["unfiled"], 1)
+            self.assertIsNone(got["now"]["work"])
+            self.assertEqual(got["now"]["since"], app_api.stamp("2026-11-03T14:30:00"))
+            self.assertEqual(thread.call_count, 3)
+            ask.assert_not_called()
+            gmail.assert_not_called()
+
+    def test_work_fixtures(self):
+        from supervisor import work
+        old_tz = os.environ.get("TZ")
+        try:
+            os.environ["TZ"] = "Europe/Rome"
+            time.tzset()
+            registry = self.sup / "mail-drafts/wisp.json"
+            registry.parent.mkdir()
+            registry.write_text(json.dumps({"r-1": {"created": self.AT, "subject": "Report", "account": "example"}}))
+            promise = {"id": "c1103-1355-1", "promise": "Check figures", "due": "2026-11-04T14:00:00",
+                       "status": "open", "criterion": "Report checked", "made_at": "2026-11-03T13:55:00",
+                       "made_to": "operator"}
+            with work.edit("wisp") as data:
+                data["drafts"]["r-1"] = {"open": True, "checked": self.AT}
+                data["records"]["promise:" + promise["id"]] = {"at": promise["made_at"], "works": [self.ID],
+                    "internal": False, "change": "Promised to check figures", "ask": None, "facts": [],
+                    "ended_badly": False}
+                data["records"]["cycle:2026-11-03T13:45:00"] = {"at": "2026-11-03T13:45:00", "works": [],
+                    "internal": True, "change": "Checked logs", "ask": None, "facts": [], "ended_badly": False}
+                data["records"]["cycle:" + self.AT]["facts"].append(
+                    work._fact("draft", self.AT, "r-1", "Report"))
+            key = (work._path("wisp"), "Review figures", "2026-11-03T14:30:00")
+            with mock.patch.object(work, "_promises", return_value={promise["id"]: promise}), \
+                 mock.patch.object(work, "_live", {key: {"work": [self.ID], "new": None}}), \
+                 mock.patch.object(dashboard, "live_state", return_value=live_snap(state="in a cycle", since="14:30",
+                                                                                    goal="Review figures")), \
+                 mock.patch.object(work, "refresh_later"):
+                write_or_check_fixtures(self, {"work": self.get(self.PATH),
+                    "work-detail": self.get(self.PATH + "/" + self.ID), "waiting": self.get("/app/v1/waiting")})
+        finally:
+            if old_tz is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = old_tz
+            time.tzset()
+
+
 class AuthTest(AppTest):
     def test_no_bearer_is_refused_unpaired(self):
         self.error(self.api("/app/v1/instances", bearer=False), 401, "unpaired")

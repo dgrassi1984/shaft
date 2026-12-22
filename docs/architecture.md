@@ -495,13 +495,27 @@ An internal ledger or book the operator does not read or act on is `own_record`,
 The main judge rotation leaves out `SHAFT_JUDGE2_MODEL`, keeping the cross-check independent; a pool that still
 lists it uses it only when no other judge may grade a run (that run gets no second judgment). A run whose own models
 cover a pool of several models is skipped for now, and the runs after it are still judged; a pool of one model that is
-the instance's own grades it with that model and the verdict records `"independence": "same-model"`. Judges, recaps
+the instance's own grades it with that model and the verdict records `"independence": "same-model"`. Judges, recaps, work
 and describe_image call their model through `modelcall.ask` (claude-…, openrouter/…, custom/…, codex/…; a codex/
 call starts its own app-server for that call and closes it), which owns length retries: one escalation to twice the
 initial token ceiling; trial pair judging adds no retry. Cloud usage rows retain OpenRouter
 cache reads and writes. Native Claude judge rows record dollars from the shared pricing table. Self-hosted calls have
 `usd=null` and `unpriced=true` and add nothing to recorded dollar charges; spend reports count
 unpriced calls separately from their dollar totals.
+
+### Autonomous work
+
+`supervisor/work.py` files live episodes with an intent and promises to the operator into works by outcome.
+It uses `modelcall.ask` with `SHAFT_WORK_MODEL`. Each pending record is filed in time order. The first pass
+looks back three days, and the next pass retries any failed record. It stores records, work memberships,
+seen marks, draft status and dismissals in `.supervisor/work/<name>.json`. A file lock guards each atomic
+store edit, and a separate process lock prevents duplicate filing. Merged work IDs resolve to their destination.
+
+The view derives delivery from the messages log and matching served call fingerprints. Document and artifact
+results come from successful writes in episodes and files that still exist. The supervisor computes the current state
+from waiting items, live cycles, the commitments ledger and these facts. Reading the view starts background
+filing as needed. Gmail draft status refreshes outside requests. Trials and battery exams do not file work.
+Model usage goes to `work_usage.jsonl` and the Costs panel. Deletion removes the instance's work store and locks.
 
 Episode selection for judges and conversation audits uses `.supervisor/episode-index/<name>/<day>.json`.
 Each file carries its source file's full stamp and a format version. It keeps episode fields and tool names,
