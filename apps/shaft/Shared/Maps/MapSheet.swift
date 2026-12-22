@@ -147,6 +147,9 @@ struct MapSheet: View {
                 }
             }
             .navigationTitle(map.title)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)   // a large title lies over the map's place names
+            #endif
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .task {
