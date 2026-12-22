@@ -110,7 +110,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             show(open)
             return
         }
-        guard let client = AppDelegate.shared?.model.session?.store?.client else {
+        guard let store = AppDelegate.shared?.model.session?.store else {
             showList(CarInstances.notPaired)
             return
         }
@@ -120,7 +120,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             await other?.close()
             guard let self, self.opening, self.interface != nil else { return }
             self.opening = false
-            self.show(VoiceScreenModel(client: client, instance: instance, cid: ChatRef.fromID, inCar: true))
+            let model = VoiceScreenModel(client: store.client, instance: instance, cid: ChatRef.fromID, inCar: true)
+            model.draftOwner = store
+            self.show(model)
         }
     }
 

@@ -30,7 +30,7 @@ final class FieldDictation {
 
     private(set) var phase: Phase = .idle {
         didSet {
-            isActive ? ScreenAwake.shared.hold(awakeReason) : ScreenAwake.shared.release(awakeReason)
+            phase != .idle ? ScreenAwake.shared.hold(awakeReason) : ScreenAwake.shared.release(awakeReason)
             tell()
         }
     }
@@ -88,6 +88,8 @@ final class FieldDictation {
     @ObservationIgnored private lazy var awakeReason = "dictation \(ObjectIdentifier(self))"
 
     @ObservationIgnored private var source: (any TranscriptSource)?
+    @ObservationIgnored private var results: AsyncStream<TranscriptEvent>.Continuation?
+    @ObservationIgnored private var resultTask: Task<Void, Never>?
     @ObservationIgnored private var graph: VoiceAudioGraph?
     @ObservationIgnored private var capture: DictationAudioCapture?
     @ObservationIgnored private var client: APIClient?
@@ -108,6 +110,14 @@ final class FieldDictation {
     @ObservationIgnored private var pendingAudioSeconds: TimeInterval = 0
     /// Bumped by every start and stop, so a late result or a start that finished after a stop does nothing.
     @ObservationIgnored private var generation = 0
+
+    @ObservationIgnored private var flushing = false
+    private var retryClip: (Data, APIClient, VoiceLanguage, String?)?
+    var canRetry: Bool { retryClip != nil }
+    @ObservationIgnored private var interrupted = false
+    #if os(iOS)
+    @ObservationIgnored private var backgroundTask: BackgroundTask?
+    #endif
 
     private static let refinementTimeoutFloor: Duration = .seconds(20)
     /// Keep feeding the audio tap briefly after a stop request so trailing syllables are not clipped.
@@ -160,6 +170,9 @@ final class FieldDictation {
         }
         let (source, graph) = made
         self.source = source
+        graph.onMicrophoneLost = { [weak self] in
+            Task { @MainActor in await self?.endedBySource(generation: mine) }
+        }
         self.graph = graph
         self.capture = audioCapture
         self.client = client
@@ -168,9 +181,14 @@ final class FieldDictation {
         self.field = field
         text = DictationText(base: field.wrappedValue)
         written = field.wrappedValue
+        let (events, results) = AsyncStream<TranscriptEvent>.makeStream()
+        self.results = results
+        resultTask = Task { [weak self] in
+            for await event in events { self?.heard(event, generation: mine) }
+        }
         do {
-            let onResult: @Sendable (TranscriptEvent) -> Void = { [weak self] event in
-                Task { @MainActor in self?.heard(event, generation: mine) }
+            let onResult: @Sendable (TranscriptEvent) -> Void = { event in
+                results.yield(event)
             }
             if let recoverable = source as? any RecoverableTranscriptSource {
                 try await recoverable.start(language: language, onFailure: { [weak self] _ in
@@ -203,7 +221,7 @@ final class FieldDictation {
     /// enabled, keeps capturing a short audio tail and sends the clip to the server Mac to refine the inserted span.
     /// Safe when not dictating.
     func stop(refine: Bool = false) async {
-        if refine, beginRefinement() {
+        if refine, beginFinishing() {
             await Self.releasing?.value
             return
         }
@@ -211,82 +229,125 @@ final class FieldDictation {
         await release()
     }
 
-    /// Stop dictating for Composer Send: when listening or already refining with refinement enabled, run or await
-    /// server refinement within a budget based on the captured audio and `timeout` as its floor.
-    /// Returns true if refinement finished (or was not needed), false if it was cancelled.
+    /// Flush the local recognizer before sending, then wait for refinement if enabled.
     func finishForSend(timeout floor: Duration) async -> Bool {
-        if phase == .listening {
-            if !beginRefinement() {
-                stopNow()
-                await release()
-                return true
-            }
-        }
+        if phase == .listening { _ = beginFinishing() }
         guard phase == .refining, let task = refineTask else {
             if phase != .idle {
                 stopNow()
                 await release()
             }
-            return true
+            return problem == nil
         }
         let mine = generation
-        let timeout = DictationRefinementBudget.timeout(floor: floor, audioSeconds: pendingAudioSeconds)
+        let timeout = DictationRefinementBudget.sendTimeout(floor: floor, audioSeconds: pendingAudioSeconds,
+                                                            hasWords: !(pendingSpan?.inserted ?? text.heard).isEmpty)
         let timer = Task { @MainActor [weak self] in
-            do {
-                try await Task.sleep(for: timeout)
-            } catch {
-                return
-            }
-            guard let self, self.generation == mine, self.phase == .refining else { return }
-            self.stopNow()
+            guard let timeout else { return }
+            do { try await Task.sleep(for: timeout) } catch { return }
+            guard let self, self.generation == mine, self.phase == .refining, !self.flushing,
+                  self.pendingSpan?.inserted.isEmpty == false else { return }
+            self.refineTask?.cancel()
+            self.finishRefining(generation: mine)
         }
         await task.value
         timer.cancel()
-        return generation == mine
+        return generation == mine && problem == nil
     }
 
-    private func beginRefinement() -> Bool {
-        guard phase == .listening, VoicePreferences.refineDictation(),
-              let client, let capture, let field, let language,
-              field.wrappedValue == written else { return false }
-        let span = text.span
+    private func beginFinishing() -> Bool {
+        guard phase == .listening, let field else { return false }
+        let capture = VoicePreferences.refineDictation() ? self.capture : nil
+        let client = self.client
+        let language = self.language
         let instance = self.instance
-        generation += 1
         let mine = generation
-        cancelRefinement()
-        letGo(tail: Self.stopTail)
         pendingField = field
-        pendingSpan = span
-        pendingAudioSeconds = capture.duration
+        pendingAudioSeconds = capture?.duration ?? 0
+        flushing = true
         phase = .refining
+        letGo(tail: Self.stopTail, flush: true)
         let releasing = Self.releasing
         refineTask = Task { [weak self] in
             await releasing?.value
-            guard !Task.isCancelled, let self, self.generation == mine, self.phase == .refining else { return }
+            guard let self, self.generation == mine, !Task.isCancelled else { return }
+            self.flushing = false
+            self.field = nil
+            self.written = nil
+            self.pendingSpan = self.text.span
+            guard let capture, let client, let language else {
+                self.finishRefining(generation: mine)
+                return
+            }
             let wav = await Task.detached(priority: .userInitiated) { capture.finish() }.value
-            guard !Task.isCancelled, self.generation == mine, self.phase == .refining else { return }
+            guard !Task.isCancelled, self.generation == mine else { return }
             guard let wav else {
+                if capture.overflowed, self.text.heard.isEmpty {
+                    self.problem = VoiceStartProblem(message: self.interrupted ? "Dictation stopped. I could not transcribe that."
+                                                     : "I could not transcribe that.", fix: nil)
+                }
                 self.finishRefining(generation: mine)
                 return
             }
-            self.pendingAudioSeconds = DictationRefinementBudget.audioSeconds(in: wav)
-            let timeout = DictationRefinementBudget.timeout(floor: Self.refinementTimeoutFloor,
-                                                             audioSeconds: self.pendingAudioSeconds)
-            let refined = await Self.transcribeWithTimeout(client: client, clip: wav, language: language,
-                                                           instance: instance, timeout: timeout)
-            guard !Task.isCancelled, self.generation == mine, self.phase == .refining else { return }
-            guard let refined, let target = self.pendingField, var tracked = self.pendingSpan else {
-                self.finishRefining(generation: mine)
-                return
-            }
+            await self.refine(wav, client: client, language: language, instance: instance, generation: mine)
+        }
+        return true
+    }
+
+    private func refine(_ wav: Data, client: APIClient, language: VoiceLanguage, instance: String?,
+                        generation mine: Int) async {
+        pendingAudioSeconds = DictationRefinementBudget.audioSeconds(in: wav)
+        let timeout = DictationRefinementBudget.timeout(floor: Self.refinementTimeoutFloor, audioSeconds: pendingAudioSeconds)
+        let refined = await Self.transcribeWithTimeout(client: client, clip: wav, language: language,
+                                                       instance: instance, timeout: timeout)
+        guard !Task.isCancelled, generation == mine, let target = pendingField, var tracked = pendingSpan else { return }
+        if tracked.needsRetry(refined: refined) {
+            retryClip = (wav, client, language, instance)
+            problem = VoiceStartProblem(message: interrupted ? "Dictation stopped. I could not transcribe that."
+                                        : "I could not transcribe that.", fix: nil)
+            refineTask = nil
+            phase = .idle
+            return
+        }
+        if let refined {
             let current = target.wrappedValue
-            self.finishRefining(generation: mine)
+            tracked.trackFieldEdit(to: current)
             if let updated = tracked.apply(refined: refined, to: current), updated != current {
                 target.wrappedValue = updated
             }
         }
-        return true
+        finishRefining(generation: mine)
     }
+
+    func retry() {
+        guard let (clip, client, language, instance) = retryClip else { return }
+        retryClip = nil
+        problem = nil
+        generation += 1
+        let mine = generation
+        phase = .refining
+        refineTask = Task { await refine(clip, client: client, language: language, instance: instance, generation: mine) }
+    }
+
+    func dismissProblem() {
+        if canRetry { cancelRefinement() }
+        problem = nil
+    }
+
+    #if os(iOS)
+    func enteredBackground() {
+        guard phase != .idle, backgroundTask == nil else { return }
+        let background = BackgroundTask(name: "Dictation")
+        backgroundTask = background
+        if phase == .listening { _ = beginFinishing() }
+        if phase != .refining { stopNow() }
+        Task {
+            await refineTask?.value
+            background.end()
+            backgroundTask = nil
+        }
+    }
+    #endif
 
     /// Stop writing at once, for a send that reads the field next; the microphone is let go right after.
     func stopNow() {
@@ -313,11 +374,12 @@ final class FieldDictation {
         return nil
     }
 
-    /// True when `chat` has a listening or refining dictation and server refinement is enabled.
+    /// True when `chat` has dictation audio still to be processed.
     static func hasPendingAudio(in chat: ChatStore) -> Bool {
-        guard VoicePreferences.refineDictation(), let current = active(in: chat) else { return false }
-        return current.phase == .listening || current.phase == .refining
+        active(in: chat)?.hasPendingAudio == true
     }
+
+    var hasPendingAudio: Bool { phase == .listening || phase == .refining }
 
     /// Stop dictating into `chat` (main field or a Reply card) for Send, using `timeout` as the refinement budget floor.
     @discardableResult
@@ -363,6 +425,8 @@ final class FieldDictation {
         guard buttons <= 0 else { return }
         #if os(macOS)
         if chat != nil { return }
+        #else
+        if backgroundTask != nil, phase == .refining { return }
         #endif
         stopNow()
     }
@@ -395,8 +459,9 @@ final class FieldDictation {
     /// (tracks the span or drops the refinement if the dictated span itself was edited).
     func textChanged(to text: String) {
         if phase == .refining {
-            pendingSpan?.trackEdit(to: text)
+            pendingSpan?.trackFieldEdit(to: text)
             if pendingSpan?.isIntact == false {
+                if interrupted { problem = VoiceStartProblem(message: "Dictation stopped.", fix: nil) }
                 generation += 1
                 cancelRefinement()
                 phase = .idle
@@ -409,13 +474,21 @@ final class FieldDictation {
 
     private func endedBySource(generation mine: Int) async {
         guard mine == generation, phase == .listening else { return }
+        interrupted = true
         await stop(refine: true)
     }
 
     private func heard(_ event: TranscriptEvent, generation mine: Int) {
-        guard mine == generation, phase == .listening, let field else { return }
+        guard mine == generation, phase == .starting || phase == .listening || flushing, let field else { return }
         // Typed into while a result was on its way: the hand wins, and dictation stops.
-        guard field.wrappedValue == written else { return stopNow() }
+        if field.wrappedValue != written {
+            if flushing, text.heard.isEmpty {
+                text = DictationText(base: field.wrappedValue)
+            } else {
+                if !flushing { stopNow() }
+                return
+            }
+        }
         text.apply(event)
         let new = text.text
         guard new != field.wrappedValue else { return }
@@ -424,6 +497,9 @@ final class FieldDictation {
     }
 
     private func cancelRefinement() {
+        flushing = false
+        retryClip = nil
+        interrupted = false
         releaseTail?.cancel()
         releaseTail = nil
         refineTask?.cancel()
@@ -440,6 +516,11 @@ final class FieldDictation {
         pendingField = nil
         pendingSpan = nil
         pendingAudioSeconds = 0
+        retryClip = nil
+        if interrupted, problem == nil {
+            problem = VoiceStartProblem(message: "Dictation stopped.", fix: nil)
+        }
+        interrupted = false
         if phase == .refining { phase = .idle }
     }
 
@@ -469,10 +550,14 @@ final class FieldDictation {
     /// Let go of the run: what it holds is taken at once, so a release meanwhile never stops it twice, and the audio
     /// claim goes back only once the microphone and the audio session are let go. When `tail` is non-zero, the audio
     /// tap keeps feeding the capture briefly before stopping so trailing syllables reach the WAV.
-    private func letGo(tail: Duration = .zero) {
+    private func letGo(tail: Duration = .zero, flush: Bool = false) {
         let source = source
         let graph = graph
         let wasClaimed = claimed
+        let results = results
+        let resultTask = resultTask
+        self.results = nil
+        self.resultTask = nil
         self.source = nil
         self.graph = nil
         self.capture = nil
@@ -480,8 +565,11 @@ final class FieldDictation {
         self.instance = nil
         self.language = nil
         claimed = false
-        field = nil
-        written = nil
+        if !flush {
+            field = nil
+            written = nil
+        }
+        graph?.onMicrophoneLost = nil
         guard source != nil || graph != nil || wasClaimed else { return }
         releaseTail?.cancel()
         let tailTask: Task<Void, Never>? = tail > .zero ? Task {
@@ -492,7 +580,10 @@ final class FieldDictation {
         Self.releasing = Task {
             await before?.value
             await tailTask?.value
-            await source?.stop()
+            if flush { await source?.finish() } else { await source?.stop() }
+            // Drain the final result events before the caller snapshots the field.
+            results?.finish()
+            await resultTask?.value
             graph?.stop()
             if wasClaimed { IOSAudioUse.shared.release(.dictation) }
         }

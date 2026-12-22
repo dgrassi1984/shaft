@@ -495,6 +495,11 @@ public final class InstancesStore {
         return store
     }
 
+    func appendVoiceDraft(_ text: String, instance: String, cid: String?) throws {
+        let ref = ChatRef(cid: cid) ?? .current
+        try chat(instance, ref).appendVoiceDraft(text)
+    }
+
     /// Queue a document selection in the visible writable conversation, or in this instance's Main.
     @discardableResult
     public func addDocumentQuote(_ selection: String, path: String, instance: String,
@@ -1165,7 +1170,7 @@ public final class ChatStore {
     public private(set) var showingAll = false
     /// What the composer holds; kept on disk as it changes.
     public var draft: Draft {
-        didSet { saveDraft() }
+        didSet { if !loadingVoiceDraft { saveDraft() } }
     }
     /// The last action's answer, for the status line (`said`).
     public private(set) var said: String?
@@ -1955,6 +1960,18 @@ public final class ChatStore {
         case .current: owner?.threadsState(instance) == .unsupported
         case .thread, .from: owner?.threadsState(instance) != .unsupported
         }
+    }
+
+    @ObservationIgnored private var loadingVoiceDraft = false
+
+    func appendVoiceDraft(_ text: String) throws {
+        guard let owner else { throw APIError.notPaired }
+        var updated = draft
+        updated.text = [updated.text, text].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        try owner.drafts.save(updated, for: instance, cid: ref.draftKey)
+        loadingVoiceDraft = true
+        draft = updated
+        loadingVoiceDraft = false
     }
 
     private func saveDraft() {

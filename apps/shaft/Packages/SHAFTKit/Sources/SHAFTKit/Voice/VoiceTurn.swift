@@ -63,8 +63,11 @@ public struct VoiceTurn: Sendable {
     private var out: [VoiceAction] = []
     private var nextId = 1
     /// Utterances queued and not yet finished; the status lines among them.
-    private var queued: Set<Int> = []
+    private var queued: [Int: String] = [:]
     private var statusIds: Set<Int> = []
+    private var speechEndedAt: TimeInterval?
+    private var speakingID: Int?
+    private var lastSpoken = ""
     private var voiceAnnouncement: String?
     private var working = false
     /// The waiting sound plays (the reply keeps you waiting in silence: before its first text, or for a cycle).
@@ -171,6 +174,20 @@ public struct VoiceTurn: Sendable {
             break
         case .transcript(let event):
             hear(event)
+        case .captureFailed:
+            break
+        case .captureReset, .captureUnavailable:
+            if case .captureUnavailable = input {
+                muted = true
+                if adding { out.append(.holdSpeaking(false)) }
+            }
+            if heard.visible && !heard.volatile.isEmpty { promoteVolatile() }
+            forgetPromoted()
+            voicedUntil = nil
+        case .notice(let line):
+            out.append(.showStatus(line))
+            speak([line], status: true)
+            if state == .listening { setState(.speaking) }
         case .voiced(let until):
             if state != .speaking { voicedUntil = until }      // while it speaks, its own voice may be what was heard
         case .tick(let at):
@@ -205,16 +222,25 @@ public struct VoiceTurn: Sendable {
                 finishReply(at: at, failure: nil, flush: true)
             }
         case .speechStarted(let id, let at):
-            guard queued.contains(id), !statusIds.contains(id) else { return }
+            guard let text = queued[id] else { return }
+            lastSpoken = text
+            speechEndedAt = nil
+            speakingID = id
+            guard !statusIds.contains(id) else { return }
             if state == .thinking { setState(.speaking) }
             if let from = latencyFrom, id >= from, let sentAt {
                 latencyFrom = nil
                 out.append(.latency(at - sentAt))
                 if let lastWordAt { out.append(.waited(turnEnd: sentAt - lastWordAt, total: at - lastWordAt)) }
             }
-        case .speechFinished(let id, _):
-            queued.remove(id)
+        case .speechFinished(let id, let at):
+            guard queued.removeValue(forKey: id) != nil else { return }
             statusIds.remove(id)
+            if speakingID == id {
+                speakingID = nil
+                speechEndedAt = at
+            }
+            if queued.isEmpty { promotePastSpeech() }
             settle()
         case .mute(let on, let at):
             guard on != muted else { return }
@@ -259,8 +285,9 @@ public struct VoiceTurn: Sendable {
         var volatile = ""
         /// Where the audio of `volatile` ends.
         var volatileUntil: TimeInterval?
-        /// Where the audio of the last result, volatile or final, ends.
-        var until: TimeInterval?
+        /// The audio range of the last result, volatile or final.
+        var audio: ClosedRange<TimeInterval>?
+        var until: TimeInterval? { audio?.upperBound }
         /// When its words last changed.
         var lastSpeechAt: TimeInterval = 0
         /// Started while the instance thought or spoke.
@@ -303,8 +330,11 @@ public struct VoiceTurn: Sendable {
                 }
             }
         }
+        // A final result for a short echo can arrive after the speech has finished.
+        if !heard.visible, queued.isEmpty, let speechEndedAt, let audio = event.audio,
+           Self.wordCount(text) < tuning.bargeWords, !isPastSpeech(text, audio: audio, endedAt: speechEndedAt) { return }
         let wasEmpty = heard.isEmpty
-        heard.until = event.audio?.upperBound
+        heard.audio = event.audio
         // The transcriber adds a full stop, and confirms its words as final, seconds after you stopped (Italian,
         // 2026-12-10: the final came 2.8 to 4.7 s after the last word): only new words say you are still talking.
         let newWords = Self.normalized(text) != Self.normalized(heard.volatile)
@@ -490,6 +520,7 @@ public struct VoiceTurn: Sendable {
         heard = Heard()
         guard visible, !text.isEmpty || allowEmpty else { return }       // a backchannel or echo while it replied: not sent
         let added = adding
+        speechEndedAt = nil
         out.append(added && replyOpen ? .sendAddition(text: text) : .send(text: text))
         show("")
         unduck()
@@ -732,9 +763,40 @@ public struct VoiceTurn: Sendable {
         }
     }
 
+    mutating func takeUnsentText() -> String {
+        guard heard.visible else { return "" }
+        if !heard.volatile.isEmpty { promoteVolatile() }
+        let text = heard.live
+        heard.finals.removeAll()
+        return text
+    }
+
+    private func isPastSpeech(_ text: String, audio: ClosedRange<TimeInterval>, endedAt: TimeInterval) -> Bool {
+        guard audio.upperBound > endedAt else { return false }
+        if audio.lowerBound >= endedAt { return true }
+        let spoken = Set(Self.normalized(lastSpoken).split(separator: " "))
+        return !Set(Self.normalized(text).split(separator: " ")).isSubset(of: spoken)
+    }
+
+    private mutating func promotePastSpeech() {
+        guard !heard.visible, !heard.isEmpty, let speechEndedAt, let audio = heard.audio else { return }
+        guard isPastSpeech(heard.live, audio: audio, endedAt: speechEndedAt) else {
+            abandonTurn()
+            return
+        }
+        if replyOpen { bargeIn(at: audio.upperBound) } else { becomeVisible() }
+        show(heard.live)
+    }
+
     /// The reply is over and nothing is left to say: listening.
     private mutating func settle() {
-        if queued.isEmpty && !replyOpen && (state == .thinking || state == .speaking) { setState(.listening) }
+        if queued.isEmpty && !replyOpen && (state == .thinking || state == .speaking) {
+            if !heard.visible, let audio = heard.audio, let speechEndedAt,
+               !isPastSpeech(heard.live, audio: audio, endedAt: speechEndedAt) {
+                abandonTurn()
+            }
+            setState(.listening)
+        }
     }
 
     // MARK: - Working sound and fillers
@@ -837,7 +899,7 @@ public struct VoiceTurn: Sendable {
             guard !text.isEmpty else { continue }
             let id = nextId
             nextId += 1
-            queued.insert(id)
+            queued[id] = text
             if status { statusIds.insert(id) }
             out.append(.speak(id: id, text: text, isStatus: status))
         }

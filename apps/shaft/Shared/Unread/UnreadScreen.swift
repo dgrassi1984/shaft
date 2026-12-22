@@ -510,7 +510,7 @@ private struct UnreadReplyBox: View {
     private var sendButton: some View {
         Button("Send", action: send)
             .compactPrimary()
-            .disabled(sending || chat.draft.isEmpty)
+            .disabled(sending || (chat.draft.isEmpty && !FieldDictation.hasPendingAudio(in: chat)))
     }
 
     /// As the composer sends: dictation stops first (its refinement waited for briefly), its last words kept; the
@@ -521,11 +521,7 @@ private struct UnreadReplyBox: View {
         error = nil
         Task {
             defer { sending = false }
-            if FieldDictation.hasPendingAudio(in: chat) {
-                _ = await FieldDictation.finishForSend(in: chat, timeout: .seconds(4))
-            } else {
-                await FieldDictation.stop(in: chat)
-            }
+            guard await FieldDictation.finishForSend(in: chat, timeout: .seconds(4)) else { return }
             guard !chat.draft.isEmpty else { return }
             switch await chat.send() {
             case .success: sent()

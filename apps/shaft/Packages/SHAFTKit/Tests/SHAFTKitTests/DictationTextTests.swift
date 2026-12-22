@@ -48,4 +48,11 @@ final class DictationTextTests: XCTestCase {
         XCTAssertEqual(text.text, "one")
         XCTAssertEqual(text.finals, ["one"])
     }
+
+    func testTypingWhileNoWordsWereRecognizedKeepsRefinement() {
+        var span = DictationText(base: "").span
+        span.trackFieldEdit(to: "x")
+        XCTAssertTrue(span.isIntact)
+        XCTAssertEqual(span.apply(refined: "dictated words", to: "x"), "x dictated words")
+    }
 }

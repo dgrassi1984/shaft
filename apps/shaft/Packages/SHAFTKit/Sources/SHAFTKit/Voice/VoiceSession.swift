@@ -11,7 +11,7 @@ import Observation
 /// The voice screen (M3) reads the observable properties and calls `start`, `setMuted` and `end`.
 ///
 /// A spoken turn is sent straight to the server, never through the Outbox: a sentence said aloud and delivered
-/// minutes later, after the conversation moved on, would be wrong, so a failed send is shown and you say it again.
+/// minutes later, after the conversation moved on, would be wrong, so a failed send is saved in the draft.
 @MainActor @Observable
 public final class VoiceSession {
     /// What the screen shows.
@@ -97,7 +97,19 @@ public final class VoiceSession {
     /// Nobody spoke for a minute, and that was said: whoever shows the session closes it.
     @ObservationIgnored public var onSilence: (@MainActor () -> Void)?
     private var readied = -TimeInterval.infinity
+    @ObservationIgnored public var draftOwner: InstancesStore?
     private var ended = false
+    private var ending = false
+    private var closingNotices: [String] = []
+    private var audioUse: IOSAudioUse?
+    private var holdsAudioClaim = false
+    private var runner: Task<Void, Never>?
+    private var recovery: Task<Void, Never>?
+    private var pendingFailure: Int?
+    private var restartAttempts: [TimeInterval] = []
+    private var captureGeneration = 0
+    private var unmuting: Task<Void, Never>?
+    private var bufferedResults: [TranscriptEvent] = []
     private var flushing: Task<Void, Never>?
     private var muteGeneration = 0
     private var voiceAnnouncement: String?
@@ -109,6 +121,7 @@ public final class VoiceSession {
     /// decided. A stop decided while your turn's send is still on its way stops the reply that send starts (else
     /// "no reply is running", and the reply you talked over went on), and your next turn goes after the stop.
     private var serverStep: Task<Void, Never>?
+    private var pendingSends: [(mid: String, text: String)] = []
     /// Counts each send and stop as it is decided. A send whose answer comes after a later one was decided is
     /// superseded: it starts no follow (the stop decided after it already left its reply, whose events would be taken
     /// for the next turn's reply) and its failure is not the turn now awaited (Codex review).
@@ -131,6 +144,18 @@ public final class VoiceSession {
         (inbox, post) = AsyncStream.makeStream(of: VoiceInput.self)
     }
 
+    /// Take responsibility for the caller's voice claim, through the last closing notice.
+    public func takeAudioClaim(_ audioUse: IOSAudioUse) {
+        self.audioUse = audioUse
+        holdsAudioClaim = true
+    }
+
+    private func releaseAudioClaim() {
+        guard holdsAudioClaim else { return }
+        holdsAudioClaim = false
+        audioUse?.release(.voice)
+    }
+
     /// Open the session: the audio, the instance's voice for this language, then listening. Throws when the audio
     /// cannot start (no permission, the transcriber's language model not installed): the screen shows why.
     public func start() async throws {
@@ -142,9 +167,10 @@ public final class VoiceSession {
         graph?.speechRate = client.cachedSpeed(instance)       // the answer just fetched, else the last one saved
         await prepareVoice(voice)
         let post = post
-        try await transcriber.start(language: language) { post.yield(.transcript($0)) }
-        announceVoiceSubstitutionInCar()
-        tasks.append(Task { [weak self] in await self?.run() })
+        announceVoiceSubstitutionInCar()          // before the start, so it is said before listening shows
+        post.yield(.start(at: VoiceClock.now()))
+        try await startCapture()
+        runner = Task { [weak self] in await self?.run() }
         tasks.append(Task { [transcriber] in
             var voiced: TimeInterval?
             while !Task.isCancelled {
@@ -156,7 +182,6 @@ public final class VoiceSession {
                 post.yield(.tick(at: VoiceClock.now()))
             }
         })
-        post.yield(.start(at: VoiceClock.now()))
     }
 
     private func prepareVoice(_ voice: VoicesResponse.Voice?) async {
@@ -241,15 +266,78 @@ public final class VoiceSession {
         post.yield(.autoSend(on, at: VoiceClock.now()))
     }
 
+    private func startCapture() async throws {
+        captureGeneration += 1
+        let mine = captureGeneration
+        let post = post
+        graph?.onMicrophoneLost = { post.yield(.captureFailed(mine)) }
+        if let source = transcriber as? any RecoverableTranscriptSource {
+            try await source.start(language: language, onFailure: { _ in post.yield(.captureFailed(mine)) }) {
+                post.yield(.transcript($0))
+            }
+        } else {
+            try await transcriber.start(language: language) { post.yield(.transcript($0)) }
+        }
+    }
+
+    private func recoverCapture(_ generation: Int) {
+        guard generation == captureGeneration, !ending, !ended else { return }
+        if unmuting != nil || recovery != nil {
+            pendingFailure = generation
+            return
+        }
+        guard !muted else { return }
+        let mine = muteGeneration
+        recovery = Task {
+            defer {
+                recovery = nil
+                replayCaptureFailure()
+            }
+            await transcriber.finish()
+            guard !muted, !ending, muteGeneration == mine else { return }
+            post.yield(.captureReset)
+            restartAttempts.removeAll { VoiceClock.now() - $0 > 60 }
+            while restartAttempts.count < 3 {
+                try? await Task.sleep(for: .seconds(0.3 * Double(restartAttempts.count)))
+                guard !muted, !ending, muteGeneration == mine else { return }
+                restartAttempts.append(VoiceClock.now())
+                do {
+                    try await startCapture()
+                    return
+                } catch {}
+            }
+            guard !muted, !ending, muteGeneration == mine else { return }
+            microphoneUnavailable()
+        }
+    }
+
+    private func replayCaptureFailure() {
+        if let pendingFailure {
+            self.pendingFailure = nil
+            post.yield(.captureFailed(pendingFailure))
+        }
+    }
+
+    private func microphoneUnavailable() {
+        muted = true
+        captureGeneration += 1
+        post.yield(.captureUnavailable)
+        let line = language == .en ? "I cannot hear you. Unmute to try again."
+            : "Non riesco a sentirti. Riattiva il microfono per riprovare."
+        post.yield(.notice(line))
+    }
+
     /// Mute closes the capture and flushes its remaining words while the instance keeps speaking.
     /// Unmute opens a new capture after the flush.
     public func setMuted(_ on: Bool) async {
-        guard !ended, on != muted else { return }
-        muted = on
+        guard !ended, !ending, on != muted, on || unmuting == nil else { return }
         muteGeneration += 1
+        captureGeneration += 1
         let mine = muteGeneration
         if on {
-            let flush = flushing ?? Task { [transcriber, post] in
+            muted = true
+            let flush = flushing ?? Task { [transcriber, post, recovery] in
+                await recovery?.value
                 await transcriber.finish()
                 post.yield(.mute(true, at: VoiceClock.now()))
             }
@@ -257,26 +345,48 @@ public final class VoiceSession {
             await flush.value
             if flushing == flush { flushing = nil }
         } else {
-            await flushing?.value
-            guard !ended, !muted, muteGeneration == mine else { return }
-            flushing = nil
-            post.yield(.mute(false, at: VoiceClock.now()))
-            let post = post
-            do {
-                try await transcriber.start(language: language) { post.yield(.transcript($0)) }
-            } catch {
-                statusLine = error.localizedDescription
+            let opening = Task {
+                defer {
+                    unmuting = nil
+                    replayCaptureFailure()
+                }
+                await flushing?.value
+                guard !ending, !ended, muteGeneration == mine else { return }
+                flushing = nil
+                restartAttempts.removeAll()
+                do {
+                    try await startCapture()
+                    guard !ending, !ended, muteGeneration == mine else { return }
+                    muted = false
+                    post.yield(.mute(false, at: VoiceClock.now()))
+                } catch {
+                    guard !ending, !ended, muteGeneration == mine else { return }
+                    microphoneUnavailable()
+                }
             }
+            unmuting = opening
+            await opening.value
         }
     }
 
-    /// End: speech and sounds stop, the microphone closes. The chat stays open as it is; a reply still running goes
-    /// on and lands in the chat.
+    /// End: drain the microphone before saving words that have not been sent.
     public func end() async {
-        guard !ended else { return }
+        guard !ended, !ending else { return }
+        ending = true
+        captureGeneration += 1
+        graph?.onMicrophoneLost = nil
+        speech.stopAll()
+        sounds.working(false)
+        sounds.waiting(false)
+        await recovery?.value
+        await unmuting?.value
+        if let flushing { await flushing.value } else { await transcriber.finish() }
+        post.finish()
+        await runner?.value
+        restoreBufferedResults()
+        saveUnsent(turn.takeUnsentText(), announce: false)
         apply(turn.handle(.end(at: VoiceClock.now())))
         ended = true
-        // On its own: closing does not wait for the network, and without it the server notices the silence.
         Task { [client, instance, cid] in try? await client.voiceOver(instance, cid: cid) }
         for file in pendingPhotos { try? FileManager.default.removeItem(at: file.fileURL) }
         photos.removeAll()
@@ -284,13 +394,54 @@ public final class VoiceSession {
         follow?.cancel()
         voiceRefresh?.cancel()
         tasks.forEach { $0.cancel() }
-        // A late callback from the watchdog-bounded flush can only yield into the finished inbox.
-        post.finish()
         await transcriber.stop()
         speech.stopAll()
         sounds.working(false)
         sounds.waiting(false)
         graph?.stop()
+        ending = false
+        if !closingNotices.isEmpty {
+            speakAfterEnd(closingNotices.joined(separator: " "))
+            closingNotices.removeAll()
+        } else {
+            releaseAudioClaim()
+        }
+    }
+
+    /// The app is quitting, so a send's final answer must be accounted for before the process exits.
+    public func waitForPendingSends() async {
+        await serverStep?.value
+        if !closingSpeechIDs.isEmpty {
+            await withCheckedContinuation { closingSpeechWaiters.append($0) }
+        }
+    }
+
+    /// The closing work may wait on an unresponsive server or audio callback. A structured task group would wait
+    /// for that work even after cancellation, so the deadline does not join the closing task.
+    public static func waitForQuit(timeout: Duration, closing: @escaping @MainActor () async -> Void,
+                                   onTimeout: @MainActor () -> Void) async {
+        let clock = ContinuousClock()
+        let deadline = clock.now + timeout
+        var finished = false
+        let task = Task {
+            await closing()
+            finished = true
+        }
+        while !finished, clock.now < deadline {
+            do { try await clock.sleep(until: min(deadline, clock.now + .milliseconds(25))) } catch { break }
+        }
+        if !finished {
+            task.cancel()
+            onTimeout()
+        }
+    }
+
+    /// Called at the quit deadline, including sends queued behind a reply that has not answered.
+    public func preservePendingSendsForQuit() {
+        for send in pendingSends { saveUnsent(send.text, announce: false) }
+        pendingSends.removeAll()
+        if !ended { saveUnsent(turn.takeUnsentText(), announce: false) }
+        stopClosingSpeech()
     }
 
     // MARK: The loop
@@ -298,14 +449,48 @@ public final class VoiceSession {
     private func run() async {
         for await input in inbox {
             if ended { break }
+            if ending {
+                switch input {
+                case .transcript(let event):
+                    restoreBufferedResults()
+                    if turn.muted { apply(turn.handle(.mute(false, at: event.at))) }
+                    apply(turn.handle(.transcript(event), endpointing: false))
+                case .speechFinished: apply(turn.handle(input, endpointing: false))
+                case .notice(let line): closingNotices.append(line)
+                case .start: apply(turn.handle(input))
+                default: break
+                }
+                continue
+            }
+            if case .captureFailed(let generation) = input {
+                recoverCapture(generation)
+                continue
+            }
+            if case .transcript(let event) = input, turn.muted {
+                bufferedResults.append(event)
+                continue
+            }
+            if case .mute(false, _) = input {
+                restoreBufferedResults()
+                apply(turn.handle(input))
+                continue
+            }
+            if case .captureUnavailable = input { restoreBufferedResults() }
             if case .speechStarted(let id, _) = input, let t = texts.removeValue(forKey: id) {
                 speaking = (t.0, t.1)
             }
             if case .speechFinished(let id, _) = input { texts[id] = nil }       // dropped before it began
             // A pause during the flush must wait for the remaining transcript before sending.
-            apply(turn.handle(input, endpointing: !muted && flushing == nil && !takingPhoto,
+            apply(turn.handle(input, endpointing: !muted && recovery == nil && flushing == nil && !takingPhoto,
                               hasPhotos: !pendingPhotos.isEmpty))
         }
+    }
+
+    private func restoreBufferedResults() {
+        guard !bufferedResults.isEmpty else { return }
+        apply(turn.handle(.mute(false, at: VoiceClock.now())))
+        for event in bufferedResults { apply(turn.handle(.transcript(event), endpointing: false)) }
+        bufferedResults.removeAll()
     }
 
     private func apply(_ actions: [VoiceAction]) {
@@ -381,6 +566,7 @@ public final class VoiceSession {
         failedPhotos.removeAll()
         sendingPhotoCount += reserved.count
         let message = OutgoingMessage(text: text, mode: .now, files: reserved, voice: true, cid: cid)
+        pendingSends.append((message.mid, text))
         if !adding {
             sent = message.mid
             sentAt = VoiceClock.now()
@@ -402,6 +588,7 @@ public final class VoiceSession {
             defer { self.sendingPhotoCount -= photos.count }
             do {
                 let answer = try await Self.deliver(message, to: instance, client)
+                self.pendingSends.removeAll { $0.mid == message.mid }
                 for file in photos { try? FileManager.default.removeItem(at: file.fileURL) }
                 if !adding, mine == self.decided { self.mark("taken_s") }
                 if let chat = answer.chat { self.chat = chat }
@@ -409,24 +596,32 @@ public final class VoiceSession {
                 if adding {
                     // Which reply took it only the server knows; one that ended before reading it is followed by
                     // another, which answers it.
-                    guard !self.ended, mine == self.decided else { return }
+                    guard !self.ended, !self.ending, mine == self.decided else { return }
                     self.interjected = true
                     if self.follow == nil { self.followReply(fresh: false) }
                     return
                 }
                 // The send starts the reply before it answers (§6.1): follow it now, unless the reply already
                 // followed takes this turn as an interjection, or a later stop or send superseded it.
-                if !self.ended, self.follow == nil, mine == self.decided { self.followReply(fresh: true) }
+                if !self.ended, !self.ending, self.follow == nil, mine == self.decided { self.followReply(fresh: true) }
             } catch {
-                if self.ended {
+                if message.text.isEmpty {
+                    self.statusLine = Self.describe(error)
+                } else if self.pendingSends.contains(where: { $0.mid == message.mid }) {
+                    self.saveUnsent(message.text, announce: true)
+                }
+                self.pendingSends.removeAll { $0.mid == message.mid }
+                if self.ended || self.ending {
                     for file in photos { try? FileManager.default.removeItem(at: file.fileURL) }
                 } else {
                     self.failedPhotos.insert(contentsOf: photos, at: 0)
                 }
-                if adding {
-                    post.yield(.additionFailed(message: Self.describe(error), at: VoiceClock.now()))
-                } else if mine == self.decided {
-                    post.yield(.sendFailed(message: Self.describe(error), at: VoiceClock.now()))
+                if !self.ending, !self.ended {
+                    if adding, message.text.isEmpty {
+                        post.yield(.additionFailed(message: Self.describe(error), at: VoiceClock.now()))
+                    } else if !adding, mine == self.decided {
+                        post.yield(.sendFailed(message: self.statusLine, at: VoiceClock.now()))
+                    }
                 }
             }
         }
@@ -437,11 +632,80 @@ public final class VoiceSession {
     private static func deliver(_ message: OutgoingMessage, to instance: String,
                                 _ client: APIClient) async throws -> SendResponse {
         for delay in [0.3, 1.0] {
-            do { return try await client.send(instance, message) } catch APIError.transport {
+            do { return try await client.send(instance, message) } catch let error as APIError where error.isRetryable {
                 try await Task.sleep(for: .seconds(delay))
             }
         }
         return try await client.send(instance, message)
+    }
+
+    private func saveUnsent(_ text: String, announce: Bool) {
+        guard !text.isEmpty else { return }
+        let line: String
+        var shouldAnnounce = announce
+        do {
+            guard let draftOwner else { throw APIError.notPaired }
+            try draftOwner.appendVoiceDraft(text, instance: instance, cid: cid)
+            if announce {
+                line = language == .en ? "I could not send that. It is in the message box."
+                    : "Non sono riuscito a inviarlo. È nella casella del messaggio."
+            } else {
+                line = language == .en ? "Your words are in the message box." : "Le tue parole sono nella casella del messaggio."
+            }
+        } catch {
+            shouldAnnounce = true
+            line = language == .en ? "I could not save these words: " + text
+                : "Non sono riuscito a salvare queste parole: " + text
+        }
+        statusLine = line
+        guard shouldAnnounce else { return }
+        if ending {
+            closingNotices.append(line)
+        } else if ended {
+            speakAfterEnd(line)
+        } else {
+            post.yield(.notice(line))
+        }
+    }
+
+    private var closingSpeechIDs: Set<Int> = []
+    private var closingSpeechID = 0
+    private var closingSpeechWaiters: [CheckedContinuation<Void, Never>] = []
+    private var closingSpeechWatchdog: Task<Void, Never>?
+    @ObservationIgnored var closingSpeechTimeout: Duration = .seconds(10)
+
+    private func speakAfterEnd(_ line: String) {
+        if let audioUse, !holdsAudioClaim {
+            // A send may fail after end released the audio. Speak only if it is still available.
+            guard audioUse.claim(.voice) else { return }
+            holdsAudioClaim = true
+        }
+        closingSpeechID -= 1
+        closingSpeechIDs.insert(closingSpeechID)
+        speech.hold(false)
+        speech.speak(id: closingSpeechID, text: line, onStart: { _ in }, onFinish: { [self] id in
+            Task { @MainActor in
+                guard self.closingSpeechIDs.remove(id) != nil, self.closingSpeechIDs.isEmpty else { return }
+                self.stopClosingSpeech()
+            }
+        })
+        closingSpeechWatchdog?.cancel()
+        closingSpeechWatchdog = Task { [weak self] in
+            guard let self else { return }
+            do { try await Task.sleep(for: self.closingSpeechTimeout) } catch { return }
+            self.stopClosingSpeech()
+        }
+    }
+
+    private func stopClosingSpeech() {
+        closingSpeechWatchdog?.cancel()
+        closingSpeechWatchdog = nil
+        closingSpeechIDs.removeAll()
+        speech.stopAll()
+        graph?.stop()
+        if ended, !ending { releaseAudioClaim() }
+        for waiter in closingSpeechWaiters { waiter.resume() }
+        closingSpeechWaiters.removeAll()
     }
 
     private func stopReply() {

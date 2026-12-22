@@ -418,6 +418,36 @@ struct VoiceTurnTests {
         #expect(turn.handle(.submit(at: 8.5)) == [.send(text: "Thanks."), .showTranscript(""), .state(.thinking)])
     }
 
+    @Test(arguments: [false, true])
+    func oneWordAtSpeechEndIsKeptOnlyIfItExtendsPastSpeech(overlaps: Bool) {
+        var turn = thinkingTurn()
+        _ = turn.run(draft("It is sunny.", 3.0), started(1, 3.1), answer("It is sunny.", 3.2), end(nil, 3.3))
+        _ = turn.handle(.transcript(TranscriptEvent(text: "Yes.", isFinal: true, at: 4.1,
+                                                     audio: 3.8...(overlaps ? 4.2 : 3.9))))
+        _ = turn.handle(finished(1, 4.0))
+        #expect(turn.handle(tick(6)).contains(.send(text: "Yes.")) == overlaps)
+        if !overlaps {
+            _ = turn.handle(fin("Yes.", 6.1, 3.8...3.9))
+            #expect(!turn.handle(tick(8)).contains(.send(text: "Yes.")))
+        }
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func overlappingEchoIsDroppedEvenWhenTheFinalArrivesLate(late: Bool, replyEnded: Bool) {
+        var turn = thinkingTurn()
+        _ = turn.run(draft("It is sunny.", 3.0), started(1, 3.1), answer("It is sunny.", 3.2))
+        if replyEnded { _ = turn.handle(end(nil, 3.3)) }
+        if late { #expect(!turn.handle(finished(1, 4.0)).contains(.stopReply)) }
+        #expect(!turn.handle(fin("Sunny!", 4.1, 3.8...4.2)).contains(.stopReply))
+        if !late { #expect(!turn.handle(finished(1, 4.0)).contains(.stopReply)) }
+        #expect(turn.state != .userTalking)
+        if !replyEnded { _ = turn.handle(end(nil, 4.3)) }
+        #expect(turn.state == .listening)
+        #expect(!turn.handle(tick(6)).contains(.send(text: "Sunny!")))
+        _ = turn.handle(fin("Sunny!", 6.1, 6.0...6.1))
+        #expect(turn.handle(tick(8)).contains(.send(text: "Sunny!")))
+    }
+
     @Test func sendWithNothingSaidDoesNothing() {
         var turn = makeTurn(tuning: VoiceTuning(endpointS: 0.8, autoSend: false))
         _ = turn.handle(.start(at: 0))

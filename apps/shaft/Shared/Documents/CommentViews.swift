@@ -562,6 +562,7 @@ struct CommentComposer: View {
                 }
                 .contentShape(Rectangle())
                 .onTapGesture { focused = true }
+                .disabled(submitted)
             if draft.editing == nil {
                 #if os(macOS)
                 // One row, as a Mac form lays a labelled control out: the Mac's segments keep their own width.
@@ -629,14 +630,14 @@ struct CommentComposer: View {
     /// Sends (or saves) the comment.
     private var sendButton: some View {
         Button(action) { submit() }
-            .disabled(empty)
+            .disabled(submitted || (empty && !dictation.hasPendingAudio))
             .help(String(localized: "\(action) (⌘↩)"))
     }
 
     /// ⌘↩, on the Mac and with a keyboard on iPad: sends as the button does, and takes the key even while there is
     /// nothing to send. A disabled button lets it through to the menu bar, where Chat → Send sent the chat's own draft.
     private var sendShortcut: some View {
-        Button("") { if !empty { submit() } }
+        Button("") { if !empty || dictation.hasPendingAudio { submit() } }
             .keyboardShortcut(.return, modifiers: .command)
             .opacity(0)
             .frame(width: 0, height: 0)
@@ -666,9 +667,18 @@ struct CommentComposer: View {
 
     /// Hand off the draft before dismissing. The outbox keeps the same post ID on retry.
     private func submit() {
-        dictation.stopNow()                                      // what is sent is what the field shows
-        guard !empty, !submitted else { return }
+        guard !submitted else { return }
         submitted = true
+        Task {
+            guard await dictation.finishForSend(timeout: .seconds(4)), !empty else {
+                submitted = false
+                return
+            }
+            submitFinished()
+        }
+    }
+
+    private func submitFinished() {
         let kind: OutgoingComment.Kind
         if let post = draft.editing {
             kind = .edit(pid: post.pid)

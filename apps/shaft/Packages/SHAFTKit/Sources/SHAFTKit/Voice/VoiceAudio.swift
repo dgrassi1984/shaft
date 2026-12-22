@@ -101,6 +101,11 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     private var tapFormat: AVAudioFormat?
     /// Restarts done after a configuration or route change, or an interruption's end (for tests and the log).
     private var restartCount = 0
+    private var microphoneLost: (@Sendable () -> Void)?
+    public var onMicrophoneLost: (@Sendable () -> Void)? {
+        get { lock.withLock { microphoneLost } }
+        set { lock.withLock { microphoneLost = newValue } }
+    }
     private var restartHandlers: [@Sendable () -> Void] = []
     /// The system stopped the engine and the players were stopped for it, and the restart handlers have not run since:
     /// kept across a start that failed, so the start that succeeds still runs them.
@@ -177,6 +182,13 @@ public final class VoiceAudioGraph: @unchecked Sendable {
             #endif
             if running && !interrupted && engine.isRunning { return false }
             try activateSession()
+            #if os(iOS)
+            defer {
+                if !running, !playbackOnly {
+                    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+                }
+            }
+            #endif
             if !built {
                 if !silent && echoCancellation {
                     do {
@@ -310,9 +322,9 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     /// The interruption ended. `shouldResume`: the system says the app may play again, so the graph runs again.
     /// Otherwise it stays paused until the next `start()`.
     func interruptionEnded(shouldResume: Bool) {
-        guard shouldResume else { return }
         let paused = lock.withLock { running && interrupted }
         guard paused else { return }
+        guard shouldResume else { reportMicrophoneLost(); return }
         restart(reason: "interruption ended", resuming: true)
     }
 
@@ -350,6 +362,12 @@ public final class VoiceAudioGraph: @unchecked Sendable {
                       error.localizedDescription)
             }
         }
+        reportMicrophoneLost()
+    }
+
+    private func reportMicrophoneLost() {
+        let callback = lock.withLock { running ? microphoneLost : nil }
+        callback?()
     }
 
     /// Under `lock`, the engine stopped by the system: stop the players that still say they play (their queued audio
@@ -456,6 +474,10 @@ public final class VoiceAudioGraph: @unchecked Sendable {
             self?.configurationChanged()
         })
         #if os(iOS)
+        observers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil,
+                                            queue: changes) { [weak self] _ in
+            self?.reportMicrophoneLost()
+        })
         observers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil,
                                             queue: changes) { [weak self] note in
             let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
