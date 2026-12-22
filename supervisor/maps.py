@@ -116,7 +116,8 @@ def _prune(data):
     data["maps"] = sorted(data["maps"], key=lambda m: m["created"])[-200:]
     for m, is_usual in [(m, False) for m in data["maps"]] + [(u, True) for u in data["usual"]]:
         if is_usual and m["roads"]:
-            m.setdefault("road_name", m["roads"][m["road"]]["name"])
+            if not m.get("road_name"):
+                m["road_name"] = m["roads"][m["road"]]["name"]
         if m["computed_at"] and datetime.fromisoformat(m["computed_at"]) < cutoff:
             if m["roads"] and (m["road"] or m["usual"]):
                 m["via"] = m["roads"][m["road"]]["via"]
@@ -131,11 +132,77 @@ def _prune(data):
                 s.update(detour_s=None, arrive_at=None)
 
 
+def _valid_row(m, is_usual):
+    """Check the stored shape before pruning or exposing a row."""
+    def stamp(value):
+        return isinstance(value, str) and datetime.fromisoformat(value).utcoffset() is not None
+
+    def optional_text(value):
+        return value is None or isinstance(value, str)
+
+    def number(value):
+        return type(value) in (int, float) and math.isfinite(value)
+
+    def place(p):
+        return (isinstance(p["name"], str) and type(p["here"]) is bool
+                and all(optional_text(p[k]) for k in ("id", "address", "phone", "url"))
+                and (p["lat"] is None and p["lon"] is None
+                     or number(p["lat"]) and number(p["lon"]) and bool(_checked_coord(_coord(p)))))
+
+    def vias(values):
+        return isinstance(values, list) and all(_checked_coord(v) for v in values)
+
+    def stop(s):
+        return (place(s["place"]) and all(optional_text(s[k]) for k in ("hours", "note"))
+                and (s["detour_s"] is None or number(s["detour_s"]))
+                and (s["arrive_at"] is None or stamp(s["arrive_at"])))
+
+    def stops(values):
+        return isinstance(values, list) and all(stop(s) for s in values)
+
+    try:
+        if not (isinstance(m["id"], str) and isinstance(m["title"], str) and m["mode"] in MODES
+                and stamp(m["created"]) and (m["computed_at"] is None or stamp(m["computed_at"]))
+                and optional_text(m["usual"]) and type(m["road"]) is int and m["road"] >= 0
+                and vias(m["via"]) and stops(m["stops"]) and isinstance(m["roads"], list)
+                and (m["road"] < len(m["roads"]) or not m["roads"])
+                and ((m["start"] is None and m["end"] is None and m["stops"] and not is_usual)
+                     or place(m["start"]) and place(m["end"]))
+                and all(isinstance(r["name"], str) and number(r["distance_m"]) and number(r["duration_s"])
+                        and type(r["tolls"]) is bool and optional_text(r["points"]) and vias(r["via"])
+                        and isinstance(r["notices"], list) and all(isinstance(n, str) for n in r["notices"])
+                        for r in m["roads"])):
+            return False
+        if m["computed_at"]:
+            datetime.fromisoformat(m["computed_at"]) + timedelta(hours=KEEP_H)
+        words = m.get("words", {})
+        return (isinstance(words, dict)
+                and all(isinstance(words.get(k, ""), str) for k in ("start", "end"))
+                and isinstance(words.get("via", []), list)
+                and isinstance(words.get("places", []), list)
+                and isinstance(m.get("own_endpoints", []), list)
+                and type(m["private"]) is bool
+                and optional_text(m.get("road_name"))
+                and (not is_usual or m["roads"] or isinstance(m.get("road_name"), str))
+                and (m.get("depart") is None or stamp(m["depart"]))
+                and all(stops(v) for v in m.get("candidates", {}).values())
+                and ("shown" not in m or isinstance(m["shown"]["cid"], str) and stamp(m["shown"]["at"])
+                     and ("reply" not in m["shown"] or stamp(m["shown"]["reply"]))))
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
 def _load(file):
     try:
-        return json.loads(file.read_text())
+        data = json.loads(file.read_text())
     except FileNotFoundError:
         return {"maps": [], "usual": []}
+    except (ValueError, RecursionError):
+        data = None
+    if not isinstance(data, dict) or not all(isinstance(data.get(k), list) for k in ("maps", "usual")):
+        file.replace(file.with_suffix(".bad"))   # kept aside: the next save would write over his usual roads
+        return {"maps": [], "usual": []}
+    return {k: [m for m in data[k] if _valid_row(m, k == "usual")] for k in ("maps", "usual")}
 
 
 @contextmanager
@@ -191,6 +258,7 @@ def _find(data, id):
 def public(m):
     out = {k: m[k] for k in ("id", "title", "mode", "created", "computed_at", "start", "end",
                               "via", "road", "usual", "roads", "stops")}
+    out["expires"] = (datetime.fromisoformat(m["computed_at"]) + timedelta(hours=KEEP_H)).isoformat() if m["computed_at"] else None
     out["roads"] = [{k: v for k, v in r.items() if k != "notices"} for r in m["roads"]]
     return out
 
@@ -198,19 +266,26 @@ def public(m):
 def shown(name, cid, since):
     if not since:
         return []
-    if not path(name).exists():
+    try:
+        if not path(name).exists():
+            return []
+        with store(name) as data:
+            return [m["id"] for m in data["maps"] if m.get("shown", {}).get("cid") == cid
+                    and (m["shown"]["reply"] == since if "reply" in m["shown"] else
+                         datetime.fromisoformat(m["shown"]["at"]) >= datetime.fromisoformat(since).astimezone())]
+    except (OSError, ValueError, RecursionError):
         return []
-    with store(name) as data:
-        return [m["id"] for m in data["maps"] if m.get("shown", {}).get("cid") == cid
-                and datetime.fromisoformat(m["shown"]["at"]) >= datetime.fromisoformat(since).astimezone()]
 
 
 def items(name, ids):
     if not ids:
         return []
-    with store(name) as data:
-        by_id = {m["id"]: m for m in data["maps"]}
-        return [public(by_id[id]) for id in ids if id in by_id]
+    try:
+        with store(name) as data:
+            by_id = {m["id"]: m for m in data["maps"]}
+            return [public(by_id[id]) for id in ids if id in by_id]
+    except (OSError, ValueError, RecursionError):
+        return []
 
 
 def _coord(p):
@@ -283,6 +358,8 @@ def apple_link(m):
     road = m["roads"][m["road"]] if m["roads"] else {}
     points = _polyline(road.get("points"))
     vias = road.get("via", m["via"]) if m["road"] or m["usual"] else m["via"]
+    if not points and not m["computed_at"] and m["stops"]:
+        vias = []
     waypoints = [(v, ",".join(str(x) for x in v)) for v in vias]
     waypoints += [(_coord(s["place"]), _value(s["place"])) for s in m["stops"]]
     if points:
@@ -306,6 +383,12 @@ def _save_usual(data, id, road, name=""):
     m = _find(data, id)
     chosen = _road(m, road)
     name = name.strip() or f"{m['start']['name']} to {m['end']['name']}"
+    for other in data["maps"]:
+        if (other["usual"] and other["usual"].casefold() == name.casefold()
+                and other["id"] != m["id"]
+                and (not other["roads"] or other["roads"][other["road"]]["name"] != chosen["name"]
+                     or other["roads"][other["road"]]["via"] != chosen["via"])):
+            other["usual"] = None
     row = copy.deepcopy(m)
     row.update(title=name, usual=name, road=road, road_name=chosen["name"], via=chosen["via"], stops=[])
     row.pop("candidates", None)
@@ -335,6 +418,9 @@ def _forget(data, name):
     if len(kept) == len(data["usual"]):
         raise Missing("No such usual road")
     data["usual"] = kept
+    for m in data["maps"]:
+        if m["usual"] and m["usual"].casefold() == name.casefold():
+            m["usual"] = None
     return _usual_list(data)
 
 
@@ -405,6 +491,7 @@ class Tools:
         return _place(places[0])
 
     def search(self, query, near="", limit=8):
+        _texts(query=query, near=near)
         limit = min(20, _limit(limit))
         self.here_age = ""
         center = self.resolve(near) if near else None
@@ -420,6 +507,16 @@ class Tools:
         return f" Last iPhone report: {self.here_age}." if self.here_age else ""
 
     def route(self, start, end, via=None, mode="car", leave_at=""):
+        _texts(start=start, end=end, mode=mode, leave_at=leave_at)
+        if via is not None:
+            if not isinstance(via, list):
+                raise Refused("Via must be a list")
+            for v in via:
+                if isinstance(v, str):
+                    if not v.strip():
+                        raise Refused("A place must be text")
+                else:
+                    _checked_coord(v)
         self.here_age = ""
         if mode not in MODES:
             raise Refused("Mode must be car, walk, bike or transit")
@@ -430,9 +527,13 @@ class Tools:
         with self.data() as data:
             usuals = copy.deepcopy(data["usual"])
         own_endpoints = []
+        private = False
         def endpoint(value, key):
+            nonlocal private
             named = next((u for u in usuals if u["title"].casefold() == value.casefold()), None)
             if named:
+                self.check_private(named)
+                private = private or named.get("private", False)
                 p = named[key]
                 if _own_endpoint(named, key):
                     own_endpoints.append(key)
@@ -441,11 +542,13 @@ class Tools:
             return self.resolve(value)
         a, b = endpoint(start, "start"), endpoint(end, "end")
         vias = [_coord(self.resolve(v)) if isinstance(v, str) else _checked_coord(v) for v in (via or [])]
+        private = private or a["here"] or b["here"] or any(
+            isinstance(v, str) and v.casefold() == "here" for v in via or [])
         def matches(place, u, key, words):
             prior = u[key]
             return _same(place, prior) or (not _coord(prior) and not prior["here"]
                     and words in (u["title"], u.get("words", {}).get(key), prior["name"]))
-        saved = next((u for u in usuals if u["mode"] == mode and matches(a, u, "start", start)
+        saved = next((u for u in usuals if self.visible(u) and u["mode"] == mode and matches(a, u, "start", start)
                       and matches(b, u, "end", end)), None) if not vias else None
         def ask(v, alternatives):
             roads = self.read("route", **{"from": _coord(a), "to": _coord(b), "via": v, "mode": mode,
@@ -467,8 +570,9 @@ class Tools:
         if not roads:
             raise Missing("No road found")
         m = _new(_now(), f"{a['name']} to {b['name']}", mode, a, b, saved["via"] if saved else vias)
-        m.update(roads=roads[:3], usual=saved["title"] if saved else None, depart=depart.isoformat() if depart else None,
+        m.update(private=private or bool(saved and saved.get("private")), roads=roads[:3], usual=saved["title"] if saved else None, depart=depart.isoformat() if depart else None,
                  words={"start": start, "end": end, "via": via or []}, own_endpoints=own_endpoints)
+        self.check_private(m)
         with self.data() as data:
             data["maps"].append(m)
         lines = [f"{i+1} (road={i}): {r['name']} · {r['duration_s']/60:.1f} min · "
@@ -478,21 +582,28 @@ class Tools:
         endpoints = " to ".join(p["name"] + (f" ({p['address']})" if p["address"] else "") for p in (a, b))
         return DATA + self.age_text() + f"\n{m['id']} {endpoints}\n" + "\n".join(lines)
 
+    def visible(self, m):
+        return not m.get("private") or self.broker.location_on()
+
+    def check_private(self, m):
+        if not self.visible(m):
+            raise Refused("The operator does not share his location with you")
+
     def along(self, map, what, road=0, max_detour_min=15, limit=5):
+        _texts(map=map, what=what)
         limit = min(8, _limit(limit))
         if type(max_detour_min) not in (int, float) or not math.isfinite(max_detour_min) or max_detour_min <= 0:
             raise Refused("Invalid maximum detour")
         with self.data() as data:
             m = copy.deepcopy(_find(data, map))
+        self.check_private(m)
         r = _road(m, road)
-        if any(p["here"] for p in (m["start"], m["end"])) and not self.broker.location_on():
-            raise Refused("The operator does not share his location with you")
         if not r["points"]:
             raise Refused("This road has no path for finding stops")
         found = self.read("along", points=r["points"], query=what,
                           within_m=max(500, min(10000, max_detour_min * 300)), limit=limit)["places"][:limit]
         stops = []
-        depart = m["depart"] or self.now().isoformat()
+        depart = m.get("depart") or self.now().isoformat()
         for i in range(0, len(found), 5):
             batch = found[i:i+5]
             answer = self.read("detours", **{"from": _coord(m["start"]), "to": _coord(m["end"]), "via": r["via"],
@@ -504,8 +615,10 @@ class Tools:
                                   "arrive_at": (datetime.fromisoformat(depart) +
                                                 timedelta(seconds=detour["arrive_s"])).isoformat(),
                                   "hours": None, "note": None})
+        self.check_private(m)
         with self.data() as data:
             current = _find(data, map)
+            self.check_private(current)
             if not current["computed_at"]:
                 raise Refused("The map expired; find the road again")
             current.setdefault("candidates", {})[str(road)] = stops
@@ -515,20 +628,46 @@ class Tools:
             "Check the few finalists on the web.")
 
     def show(self, map="", places=None, stops=None, road=0, title=""):
+        from . import web_chat
+        cid = None if self.replay else self.broker._own_thread()
+
+        def reply_identity():
+            chat = web_chat.load(cid) if cid else None
+            if chat and chat["instance"] == self.broker.name and chat["state"] == "replying":
+                return chat["reply"].get("maps_started") or chat["reply"]["started"]
+
+        identity = reply_identity()
+        with self.lock:
+            return self._show(map, places, stops, road, title, cid, identity, reply_identity)
+
+    def _show(self, map, places, stops, road, title, cid, identity, reply_identity):
+        _texts(map=map, title=title)
+        if places is not None and (not isinstance(places, list) or not all(isinstance(p, str) and p.strip() for p in places)):
+            raise Refused("Places must be a list of place names")
+        if stops is not None:
+            if not isinstance(stops, list):
+                raise Refused("Stops must be a list")
+            for s in stops:
+                if not isinstance(s, dict) or not isinstance(s.get("place"), str) or not s["place"].strip():
+                    raise Refused("Each stop needs a place")
+                _texts(hours=s.get("hours", ""), note=s.get("note", ""))
+        if type(road) is not int or road < 0:
+            raise Refused("Choose a road from a fresh map")
         self.here_age = ""
         if bool(map) == bool(places):
             raise Refused("Choose a map or places")
         with self.data() as data:
             m = copy.deepcopy(_find(data, map)) if map else _new(_now(), title or "Places", "car", None, None, [])
         if map:
+            self.check_private(m)
+            if not m["computed_at"]:
+                raise Refused("The map expired; find the road again with map_route")
             if not m["end"]:
                 raise Refused("Choose a route map or places")
-            if any(p and p["here"] for p in (m["start"], m["end"])) and not self.broker.location_on():
-                raise Refused("The operator does not share his location with you")
-            if m["roads"]:
-                _road(m, road)
-            elif m["road"] != road:
-                raise Refused("Choose a fresh map to change roads")
+            _road(m, road)
+            if m["road"] != road:
+                m["usual"] = None
+                m["via"] = m["roads"][road]["via"]
             m["road"] = road
             m["stops"] = []
         else:
@@ -548,27 +687,31 @@ class Tools:
         points = _polyline(m["roads"][road]["points"]) if m["roads"] else []
         if points:
             m["stops"].sort(key=lambda s: _along(_coord(s["place"]), points) if _coord(s["place"]) else math.inf)
+        m["private"] = m.get("private", False) or any(s["place"]["here"] for s in m["stops"])
+        self.check_private(m)
         if title:
             m["title"] = title
         link = apple_link(m)
         if self.replay:
             self.broker._tag("simulated: not saved")
             return "Simulated map box. " + link + self.age_text()
-        cid = self.broker._own_thread()
         outside = "No map box can be shown here. Send the Apple Maps link."
-        if not cid:
+        if not identity:
             return outside + self.age_text() + "\n" + link
-        from . import web_chat
-        chat = web_chat.load(cid)
-        if not chat or chat["instance"] != self.broker.name or chat["state"] != "replying":
-            return outside + self.age_text() + "\n" + link
-        since = datetime.fromisoformat(chat["reply"].get("maps_started") or chat["reply"]["started"]).astimezone()
+        since = datetime.fromisoformat(identity).astimezone()
         with self.data() as data:
+            if reply_identity() != identity:
+                return outside + self.age_text() + "\n" + link
             if sum(1 for x in data["maps"] if x.get("shown", {}).get("cid") == cid
-                   and datetime.fromisoformat(x["shown"]["at"]) >= since) >= 3:
+                   and (x["shown"]["reply"] == identity if "reply" in x["shown"] else
+                        datetime.fromisoformat(x["shown"]["at"]) >= since)) >= 3:
                 return "At most three map boxes per reply. Send the Apple Maps link.\n" + link
             # A second showing of a map gets its own id so earlier replies keep their boxes.
             original = _find(data, map) if map else None
+            if original:
+                self.check_private(original)
+                if not original["computed_at"]:
+                    raise Refused("The map expired; find the road again with map_route")
             if original and not original.get("shown"):
                 m["candidates"] = original.get("candidates", {})
                 data["maps"][data["maps"].index(original)] = m
@@ -576,28 +719,45 @@ class Tools:
                 m["id"] = "m-" + uuid.uuid4().hex[:8]
                 m["created"] = self.now().isoformat()
                 data["maps"].append(m)
-            m["shown"] = {"cid": cid, "at": self.now().isoformat()}
+            m["shown"] = {"cid": cid, "at": self.now().isoformat(), "reply": identity}
         return f"Map box {m['id']} is under this reply. No need to repeat the link." + self.age_text() + "\n" + link
 
     def usual(self, name="", map="", road=0, forget=False):
+        _texts(name=name, map=map)
+        if type(forget) is not bool:
+            raise Refused("forget must be a boolean")
         with self.data() as data:
             if forget:
-                result = _forget(data, name)
+                _forget(data, name)
+                result = self.usual_list(data)
             elif map:
+                self.check_private(_find(data, map))
                 m = _save_usual(data, map, road, name)
                 result = {"saved": m["usual"], "road": m["roads"][road]["name"]}   # never the road's line: 5 KB of it
             else:
-                return DATA + "\n" + json.dumps(_usual_list(data), ensure_ascii=False)
+                return DATA + "\n" + json.dumps(self.usual_list(data), ensure_ascii=False)
         if self.replay:
             self.broker._tag("simulated: not saved")
         return DATA + "\n" + json.dumps(result, ensure_ascii=False)
+
+
+    def usual_list(self, data):
+        return [{"name": u["title"], "start": u["start"]["name"], "end": u["end"]["name"],
+                 "road": u["road_name"] if "road_name" in u else u["roads"][u["road"]]["name"]}
+                for u in data["usual"] if self.visible(u)]
+
+
+def _texts(**values):
+    for key, value in values.items():
+        if not isinstance(value, str):
+            raise Refused(f"{key} must be text")
 
 
 def _new(now, title, mode, start, end, via):
     stamp = now.isoformat()
     return {"id": "m-" + uuid.uuid4().hex[:8], "title": title, "mode": mode, "created": stamp,
             "computed_at": stamp, "start": start, "end": end, "via": via, "road": 0, "usual": None,
-            "roads": [], "stops": []}
+            "roads": [], "stops": [], "private": False}
 
 
 def _stop(p):

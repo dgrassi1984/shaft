@@ -811,7 +811,7 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
                           "comments": [{"id": c["id"], "doc": c["doc"]} for c in t.get("comments") or []],
                           "feedback": list(t.get("feedback") or []), "reactions": held(k)})
             continue
-        boxes = maps.items(name, t.get("maps"))
+        boxes = maps.items(name, t["maps"]) if t.get("maps") else []
         items.append({"key": f"a{k}", "type": "assistant",
                       **({"maps": boxes} if boxes else {}), "k": k, "ts": t["ts"], "content": t.get("content") or "",
                       **({"watch_mids": t["watch_mids"]} if "watch_mids" in t else {}),

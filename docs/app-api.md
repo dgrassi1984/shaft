@@ -3608,6 +3608,7 @@ returned when it is not one: the routes answer 404). `whole`: every turn (`?all=
 
 An assistant item's optional `maps` array contains map boxes shown in that reply. Each map has
 `id`, `title`, `mode` (car, walk, bike or transit), `created`, `computed_at` (ISO date-time or null),
+`expires` (ISO date-time, computed_at plus SHAFT_MAPS_HOURS, or null when computed_at is null),
 `start`, `end`, `via` (coordinate pairs), `road` (zero-based index), `usual` (name or null),
 `roads` and `stops`. A place has `id`, `name`, `address`, `lat`, `lon`, `phone`, `url`
 and `here`. Fields other than name and here may be null. A place-only box has null start and end.

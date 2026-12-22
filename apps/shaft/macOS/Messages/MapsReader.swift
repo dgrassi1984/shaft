@@ -6,6 +6,7 @@ import MapKit
 enum MapsReader {
     static let protocolVersion = 1
     static let requestTimeout: TimeInterval = 20
+    static let answerTimeout: TimeInterval = 45
     typealias Failure = MessagesReader.Failure
     typealias Coordinate = CLLocationCoordinate2D
 
@@ -137,12 +138,17 @@ enum MapsReader {
     private final class Pending<Value>: @unchecked Sendable {
         // Both the waiter and MapKit callbacks run on the main thread.
         private var result: Result<Value, Failure>?
-        private let deadline = ProcessInfo.processInfo.systemUptime + requestTimeout
+        private let deadline: TimeInterval
         private let cancel: () -> Void
 
-        init(cancel: @escaping () -> Void, start: (@escaping @Sendable (Value?, (any Error)?) -> Void) -> Void) {
+        init(cancel: @escaping () -> Void, until: TimeInterval = .infinity,
+             start: (@escaping @Sendable (Value?, (any Error)?) -> Void) -> Void) throws {
             precondition(Thread.isMainThread)
             self.cancel = cancel
+            deadline = min(until, ProcessInfo.processInfo.systemUptime + requestTimeout)
+            guard ProcessInfo.processInfo.systemUptime < deadline else {
+                throw Failure(code: "failed", message: "Maps did not answer in time")
+            }
             start { [weak self] value, error in
                 precondition(Thread.isMainThread)
                 guard let self, ProcessInfo.processInfo.systemUptime < self.deadline else { return }
@@ -187,7 +193,8 @@ enum MapsReader {
         return Failure(code: "failed", message: "Maps could not answer")
     }
 
-    private static func search(_ query: String, center: Coordinate?, span: Double) -> Pending<[MKMapItem]> {
+    private static func search(_ query: String, center: Coordinate?, span: Double,
+                               until: TimeInterval = .infinity) throws -> Pending<[MKMapItem]> {
         let request = MKLocalSearch.Request()
         request.naturalLanguageQuery = query
         if let center {
@@ -195,7 +202,7 @@ enum MapsReader {
             request.regionPriority = .required
         }
         let search = MKLocalSearch(request: request)
-        return Pending(cancel: search.cancel) { done in
+        return try Pending(cancel: search.cancel, until: until) { done in
             search.start { response, error in
                 if let error, failure(error).code == "not-found" { done([], nil) }
                 else { done(response?.mapItems, error) }
@@ -228,7 +235,10 @@ enum MapsReader {
     }
 
     private static func directions(_ from: Coordinate, _ to: Coordinate, mode: MKDirectionsTransportType,
-                                   depart: Date?, alternatives: Bool = false) throws -> [Road] {
+                                   depart: Date?, alternatives: Bool = false, until: TimeInterval = .infinity) throws -> [Road] {
+        guard ProcessInfo.processInfo.systemUptime < until else {
+            throw Failure(code: "failed", message: "Maps did not answer in time")
+        }
         func item(_ point: Coordinate) -> MKMapItem {
             MKMapItem(location: CLLocation(latitude: point.latitude, longitude: point.longitude), address: nil)
         }
@@ -240,11 +250,11 @@ enum MapsReader {
         request.requestsAlternateRoutes = alternatives && mode != .transit
         let directions = MKDirections(request: request)
         if mode == .transit {
-            let eta = try Pending<MKDirections.ETAResponse>(cancel: directions.cancel, start: directions.calculateETA).wait()
+            let eta = try Pending<MKDirections.ETAResponse>(cancel: directions.cancel, until: until, start: directions.calculateETA).wait()
             return [Road(name: "Transit", distance: eta.distance, duration: eta.expectedTravelTime,
                          tolls: false, notices: [], points: nil)]
         }
-        let found = try Pending<MKDirections.Response>(cancel: directions.cancel, start: directions.calculate).wait()
+        let found = try Pending<MKDirections.Response>(cancel: directions.cancel, until: until, start: directions.calculate).wait()
         guard !found.routes.isEmpty else { throw Failure(code: "not-found", message: "Maps found no road") }
         return found.routes.map { route in
             let line = route.polyline
@@ -255,11 +265,11 @@ enum MapsReader {
         }
     }
 
-    private static func legs(_ journey: Journey) throws -> [Road] {
+    private static func legs(_ journey: Journey, until: TimeInterval = .infinity) throws -> [Road] {
         var elapsed = 0.0, roads: [Road] = []
         let depart = journey.depart ?? Date()
         for (from, to) in zip(journey.points, journey.points.dropFirst()) {
-            let leg = try directions(from, to, mode: journey.mode, depart: depart.addingTimeInterval(elapsed))[0]
+            let leg = try directions(from, to, mode: journey.mode, depart: depart.addingTimeInterval(elapsed), until: until)[0]
             roads.append(leg)
             elapsed += leg.duration
         }
@@ -516,19 +526,43 @@ enum MapsReader {
         return chosen.sorted { $0.position.along < $1.position.along }
     }
 
-    private static func along(_ points: [Coordinate], query: String, within: Double, limit: Int) throws -> [[String: Any]] {
+    static func along(_ points: [Coordinate], query: String, within: Double, limit: Int,
+                      until: TimeInterval = ProcessInfo.processInfo.systemUptime + answerTimeout,
+                      now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+                      startSearch: ((Sample) throws -> () throws -> [MKMapItem])? = nil) throws -> [[String: Any]] {
         let samples = samples(points, within: within)
         var candidates: [Candidate] = []
+        var firstFailure: (any Error)?
+        var succeeded = false
         for start in stride(from: 0, to: samples.count, by: 4) {
-            let pending = samples[start ..< min(start + 4, samples.count)].map { search(query, center: $0.point, span: $0.span) }
-            // Collect the entire batch, even when one fails, before another request can be started.
-            let results = pending.map { request in Result { try request.wait() } }
-            for result in results {
-                for item in try result.get() {
-                    let found = position(item.location.coordinate, on: points)
-                    if found.off <= within { candidates.append(Candidate(place: describe(item), position: found)) }
+            guard now() < until else { break }
+            let pending = samples[start ..< min(start + 4, samples.count)].map { sample in
+                Result<() throws -> [MKMapItem], any Error> {
+                    guard now() < until else {
+                        throw Failure(code: "failed", message: "Maps did not answer in time")
+                    }
+                    if let startSearch { return try startSearch(sample) }
+                    let request = try search(query, center: sample.point, span: sample.span, until: until)
+                    return { try request.wait() }
                 }
             }
+            // Collect the entire batch, even when one fails, before another request can be started.
+            let results = pending.map { request in Result { try request.get()() } }
+            for result in results {
+                switch result {
+                case .failure(let error):
+                    if firstFailure == nil { firstFailure = error }
+                case .success(let items):
+                    succeeded = true
+                    for item in items {
+                        let found = position(item.location.coordinate, on: points)
+                        if found.off <= within { candidates.append(Candidate(place: describe(item), position: found)) }
+                    }
+                }
+            }
+        }
+        if !succeeded {
+            throw firstFailure ?? Failure(code: "failed", message: "Maps did not answer in time")
         }
         return mix(candidates, samples: samples, limit: limit).map { candidate in
             var place = candidate.place
@@ -548,20 +582,30 @@ enum MapsReader {
         legs.indices.min { position(place, on: legs[$0]).off < position(place, on: legs[$1]).off } ?? 0
     }
 
-    private static func detours(_ journey: Journey, places: [Coordinate]) throws -> [String: Any] {
+    static func detours(_ journey: Journey, places: [Coordinate],
+                        until: TimeInterval = ProcessInfo.processInfo.systemUptime + answerTimeout) throws -> [String: Any] {
         let depart = journey.depart ?? Date()
-        let base = try legs(Journey(points: journey.points, mode: journey.mode, depart: depart))
+        let base: [Road]
+        do {
+            base = try legs(Journey(points: journey.points, mode: journey.mode, depart: depart), until: until)
+        } catch {
+            if ProcessInfo.processInfo.systemUptime >= until {
+                return ["base_s": NSNull(), "stops": places.map { _ in NSNull() }]
+            }
+            throw error
+        }
         let duration = base.reduce(0) { $0 + $1.duration }
         let lines = base.indices.map { base[$0].points ?? [journey.points[$0], journey.points[$0 + 1]] }
         let stops: [Any] = places.map { place in
+            guard ProcessInfo.processInfo.systemUptime < until else { return NSNull() }
             let index = insertion(place, legs: lines)
             let before = base.prefix(index).reduce(0) { $0 + $1.duration }
             do {
                 let toStop = try directions(journey.points[index], place, mode: journey.mode,
-                                            depart: depart.addingTimeInterval(before))[0].duration
+                                            depart: depart.addingTimeInterval(before), until: until)[0].duration
                 let remaining = Journey(points: [place] + Array(journey.points.dropFirst(index + 1)), mode: journey.mode,
                                         depart: depart.addingTimeInterval(before + toStop))
-                let after = try legs(remaining).reduce(0) { $0 + $1.duration }
+                let after = try legs(remaining, until: until).reduce(0) { $0 + $1.duration }
                 return detour(base: duration, before: before, toStop: toStop, after: after)
             } catch { return NSNull() }
         }
