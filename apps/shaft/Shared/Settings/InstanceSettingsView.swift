@@ -1661,7 +1661,8 @@ private struct VoiceSettingsSection: View {
 
     private func emotionRow(_ emotion: VoicesResponse.Emotion) -> some View {
         VStack(alignment: .leading, spacing: Design.Space.s4) {
-            Toggle("Emotion in the voice", isOn: Binding(get: { emotion.on }, set: { setEmotion($0) }))
+            Toggle("Emotion in the voice", isOn: Binding(get: { emotion.on && emotion.available },
+                                                        set: { setEmotion($0) }))
                 .disabled(!emotion.available)
             Text(emotion.available
                  ? "The instance chooses the tone of a sentence: happy, sorry, urgent, calm or puzzled. Most stay neutral."
