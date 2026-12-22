@@ -504,8 +504,8 @@ TONE_NOTE = ("\n\nYour voice can say a sentence in a tone. To choose one, begin 
              "he should act soon, [tone: calm] to reassure, [tone: puzzled] when something does not add up. A mark "
              "covers only its own sentence, and you choose it from what you mean, as you would when speaking. Leave most "
              "sentences without one: they are said plainly. Write the marks exactly as here, in English, in any "
-             "language. They belong to what you say aloud: documents and messages carry none. He neither sees nor "
-             "hears the mark itself.")
+             "language. They belong to this spoken reply: what your tools write or send carries none. He neither "
+             "sees nor hears the mark itself.")
 
 # The operator's location (supervisor/location.py), when he lets me see it: the supervisor writes the sentence.
 LOCATION = "{operator}'s location, as his iPhone and Mac share it: {text}"
