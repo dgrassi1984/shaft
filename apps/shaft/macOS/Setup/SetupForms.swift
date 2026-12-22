@@ -64,7 +64,8 @@ enum DriveText {
     /// The access a card suggests, in the words of the Access step.
     static func suggests(_ preset: DrivePreset) -> String {
         let words = ["folder": "a folder", "browser": "the browser", "web": "web search", "telegram": "Telegram",
-                     "mail": "mail", "calendar": "calendar", "drive": "Drive", "chat": "Google Chat"]
+                     "mail": "mail", "calendar": "calendar", "drive": "Drive", "chat": "Google Chat",
+                     "apple_reminders": "Apple Reminders"]
         let named = preset.suggests.map { words[$0] ?? $0 }
         return named.isEmpty ? "Suggests no access" : "Suggests " + ListFormatter.localizedString(byJoining: named)
     }
@@ -270,13 +271,13 @@ enum CodexLogin {
 /// shows them. Continue applies the checked rows of `applied`, in that order; the Google rows are granted by the Google
 /// setup (Set up Google…), and a ticked one still off stops Continue there, saying so.
 enum AccessRow: String, CaseIterable, Identifiable, Sendable {
-    case folder, browser, messengers, reminders, location, printers, remarkable, mail, calendar, drive, chat, web, telegram
+    case folder, browser, messengers, reminders, appleReminders = "apple_reminders", location, printers, remarkable, mail, calendar, drive, chat, web, telegram
     var id: String { rawValue }
 
     /// The rows Continue goes through, in order: the Google rows last, each already on (granted in the Google setup)
     /// or the stop that asks for it.
     static let applied: [AccessRow] = [
-        .folder, .browser, .messengers, .web, .telegram, .reminders, .location, .printers, .remarkable, .mail, .calendar, .drive, .chat,
+        .folder, .browser, .messengers, .web, .telegram, .reminders, .appleReminders, .location, .printers, .remarkable, .mail, .calendar, .drive, .chat,
     ]
     static let google: [AccessRow] = [.mail, .calendar, .drive, .chat]
 
@@ -286,6 +287,7 @@ enum AccessRow: String, CaseIterable, Identifiable, Sendable {
         case .browser: "A real browser"
         case .messengers: "Signal and WhatsApp"
         case .reminders: "Reminders"
+        case .appleReminders: String(localized: "Apple Reminders")
         case .location: "Your location"
         case .printers: "Your printers"
         case .remarkable: String(localized: "Your reMarkable")
@@ -299,7 +301,11 @@ enum AccessRow: String, CaseIterable, Identifiable, Sendable {
     }
 
     func isAvailable(in access: AccessResponse?) -> Bool {
-        self != .remarkable || access?.remarkable != nil
+        switch self {
+        case .remarkable: access?.remarkable != nil
+        case .appleReminders: access?.appleReminders != nil
+        default: true
+        }
     }
 
     /// The rows the chosen drive suggests: pre-checked when the step first opens.
@@ -315,6 +321,10 @@ enum AccessRow: String, CaseIterable, Identifiable, Sendable {
         if access.folders?.isEmpty == false || access.folder != nil { on.insert(.folder) }
         if access.browser.installed != nil, access.browser.run { on.insert(.browser) }
         if access.reminders == true { on.insert(.reminders) }
+        if let reminders = access.appleReminders,
+           reminders.all || reminders.lists.contains(where: \.granted) {
+            on.insert(.appleReminders)
+        }
         if access.location == true { on.insert(.location) }
         if access.webSearch { on.insert(.web) }
         if access.printing == true { on.insert(.printers) }

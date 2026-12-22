@@ -15,6 +15,8 @@ struct AccessStepView: View {
     @Bindable var steps: SetupSteps
     @State private var messengerCheck = 0
     @State private var messengerError: String?
+    @State private var appleRemindersCheck = 0
+    @State private var appleRemindersError: String?
     @State private var settingUpGoogle = false
     @State private var addingKey = false
     @State private var keysStore: InstanceKeysStore?
@@ -65,8 +67,16 @@ struct AccessStepView: View {
                         }
                     }
                 }
-                row(.reminders, detail: "\(name) may set reminders that show in your Reminders, including ones that "
-                    + "fire when you arrive somewhere.") { EmptyView() }
+                row(.reminders, detail: "\(name) may set reminders in SHAFT's own Reminders (not Apple's Reminders app), "
+                    + "including ones that fire when you arrive somewhere.") { EmptyView() }
+                if AccessRow.appleReminders.isAvailable(in: steps.access),
+                   let reminders = steps.access?.appleReminders,
+                   let client = session.store?.client,
+                   let instance = setup.state.createdInstance {
+                    row(.appleReminders, detail: String(localized: "\(name) reads and changes the lists you allow in Apple's Reminders app, for example your shopping list. Changes reach your iPhone and other devices through iCloud, and everyone a list is shared with sees them.")) {
+                        appleRemindersRows(reminders, client: client, instance: instance)
+                    }
+                }
                 row(.location, detail: "Where you are, as your iPhone and this Mac share it. Turn on Settings › "
                     + "Location › Share my location in the iPhone app and allow Always, so \(name) can tell when you "
                     + "arrive somewhere.") { EmptyView() }
@@ -242,6 +252,71 @@ struct AccessStepView: View {
     }
 
     // MARK: Rows' own fields
+
+    private func appleRemindersRows(_ reminders: AppleRemindersAccess, client: APIClient,
+                                    instance: String) -> some View {
+        let presentLists = reminders.lists.filter(\.present)
+        let multipleAccounts = Set(presentLists.map(\.account).filter { !$0.isEmpty }).count > 1
+        return VStack(alignment: .leading, spacing: Design.Space.s8) {
+            if reminders.state != "ready" {
+                AppleRemindersPermission(reminders: reminders, client: client) {
+                    try await steps.refreshAppleReminders(client: client, name: instance)
+                }
+            } else {
+                Picker("Lists", selection: $steps.appleRemindersAll) {
+                    Text("All lists").tag(true)
+                    Text("Chosen lists").tag(false)
+                }
+                .pickerStyle(.radioGroup)
+                .labelsHidden()
+                if !steps.appleRemindersAll {
+                    if presentLists.isEmpty {
+                        AccessNote("No lists in Reminders.")
+                    } else {
+                        VStack(alignment: .leading, spacing: Design.Space.s4) {
+                            ForEach(presentLists) { list in
+                                Toggle(isOn: Binding(
+                                    get: { list.granted || steps.appleRemindersChoices.contains(list.id) },
+                                    set: { on in
+                                        if on { steps.appleRemindersChoices.insert(list.id) }
+                                        else { steps.appleRemindersChoices.remove(list.id) }
+                                    }
+                                )) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(list.name)
+                                        if let detail = AppleRemindersListFormat.detail(list,
+                                                                                        multipleAccounts: multipleAccounts) {
+                                            Text(detail).font(.caption).foregroundStyle(Color.textSecondary)
+                                        }
+                                    }
+                                }
+                                .toggleStyle(.checkbox)
+                                .disabled(list.granted)
+                            }
+                        }
+                        .padding(.leading, Design.Space.s24)
+                    }
+                }
+            }
+            if let appleRemindersError {
+                Text(appleRemindersError).foregroundStyle(Color.warning)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if reminders.state != "ready" { appleRemindersCheck += 1 }
+        }
+        .task(id: appleRemindersCheck) {
+            guard appleRemindersCheck > 0 else { return }
+            appleRemindersError = nil
+            do {
+                _ = try await steps.refreshAppleReminders(client: client, name: instance)
+            } catch {
+                if !Task.isCancelled {
+                    appleRemindersError = APIError.from(error)?.message ?? error.localizedDescription
+                }
+            }
+        }
+    }
 
     private func messengerRows(_ apps: [AccessResponse.Messenger], client: APIClient, instance: String) -> some View {
         VStack(alignment: .leading, spacing: Design.Space.s8) {

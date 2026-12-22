@@ -13,6 +13,13 @@ public enum AccessChanges {
         return [.messenger(app: app.app, id: id, action: on ? "grant" : "revoke")]
     }
 
+    public static func appleReminders(_ access: AppleRemindersAccess, id: String? = nil, on: Bool) -> [AccessGrant] {
+        let held = id.map { id in access.lists.contains { $0.id == id && $0.granted } } ?? access.all
+        guard held != on else { return [] }
+        let action = on ? "grant" : "revoke"
+        return [id.map { .appleReminders(id: $0, action: action) } ?? .appleRemindersAll(action: action)]
+    }
+
     public static func mailMode(alias: String, current: AccessResponse) -> MailMode {
         let held = current.mail.filter { $0.account == alias }
         if held.contains(where: \.isWholeMailbox) { return .all }
