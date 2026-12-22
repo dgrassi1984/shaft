@@ -24,6 +24,8 @@ final class IOSMeetingRecorder {
     var interrupted: Bool { capture.interrupted }
     /// The microphone's level while recording (0–1), polled by the meter.
     var level: Float { capture.level }
+    var question: MeetingEndQuestion? { capture.question }
+    var stoppedBecause: MeetingEndReason? { capture.stoppedBecause }
 
     private(set) var uploader: MeetingUploader?
     private(set) var uploadProblem: String?
@@ -45,6 +47,9 @@ final class IOSMeetingRecorder {
     @ObservationIgnored private let now: @MainActor () -> Date
     @ObservationIgnored private let device: @MainActor () -> String
     @ObservationIgnored private let notify: @MainActor (String) -> Void
+    @ObservationIgnored private let notifyQuestion: @MainActor (MeetingEndQuestion?) -> Void
+    @ObservationIgnored private let notifyStopped: @MainActor (MeetingEndReason) -> Void
+    @ObservationIgnored private var questionNotified = false
     @ObservationIgnored private var activity: (any IOSMeetingActivity)?
     /// The activity just ended, until its end has reached the system.
     @ObservationIgnored private var endingActivity: (any IOSMeetingActivity)?
@@ -65,8 +70,13 @@ final class IOSMeetingRecorder {
          interruptionLimit: Duration = .seconds(3 * 3600), retryInterval: Duration = .seconds(1),
          transfer: MeetingTransfer? = nil, holdAwake: @escaping @MainActor () -> (@MainActor () -> Void) = { {} },
          notify: @escaping @MainActor (String) -> Void = IOSMeetingRecorder.postNotification,
-         startActivity: @escaping @MainActor (Date) -> (any IOSMeetingActivity)? = { _ in nil }) {
+         startActivity: @escaping @MainActor (Date) -> (any IOSMeetingActivity)? = { _ in nil },
+         defaults: UserDefaults = .standard,
+         notifyQuestion: @escaping @MainActor (MeetingEndQuestion?) -> Void = IOSMeetingRecorder.postQuestionNotification,
+         notifyStopped: @escaping @MainActor (MeetingEndReason) -> Void = IOSMeetingRecorder.postStoppedNotification) {
         self.notify = notify
+        self.notifyQuestion = notifyQuestion
+        self.notifyStopped = notifyStopped
         self.transfer = transfer
         self.holdAwake = holdAwake
         self.audioUse = audioUse
@@ -74,9 +84,11 @@ final class IOSMeetingRecorder {
         self.now = now
         self.device = device
         capture = DeviceMeetingCapture(audio: audio, folder: folder, now: now,
-                                       interruptionLimit: interruptionLimit, retryInterval: retryInterval)
+                                       interruptionLimit: interruptionLimit, retryInterval: retryInterval,
+                                       defaults: defaults)
         capture.onStart = { [weak self] date in self?.activity = startActivity(date) }
         capture.onInterruption = { [weak self] in self?.activity?.setInterrupted($0) }
+        capture.onQuestion = { [weak self] in self?.questionChanged($0) }
         capture.onFinish = { [weak self] _, sidecar, problem in
             self?.finished(sidecar, problem: problem)
         }
@@ -100,6 +112,25 @@ final class IOSMeetingRecorder {
 
     func stop() { capture.stop() }
 
+    func keepRecording() { capture.keepRecording() }
+
+    func sampleWatch(at date: Date? = nil) { capture.sampleWatch(at: date) }
+
+    private func questionChanged(_ question: MeetingEndQuestion?) {
+        if let question {
+            if !foreground {
+                questionNotified = true
+                notifyQuestion(question)
+            } else if questionNotified {
+                questionNotified = false
+                notifyQuestion(nil)
+            }
+        } else if questionNotified {
+            questionNotified = false
+            notifyQuestion(nil)
+        }
+    }
+
     private func finished(_ sidecar: MeetingSidecar, problem stoppedEarly: String?) {
         audioUse.release(.meeting)
         activity?.end(at: sidecar.ended ?? now(), problem: stoppedEarly)
@@ -108,6 +139,8 @@ final class IOSMeetingRecorder {
         if let stoppedEarly {
             problemUnseen = true
             if !foreground { notify(stoppedEarly) }
+        } else if let reason = capture.stoppedBecause, !foreground {
+            notifyStopped(reason)
         }
         if client == nil { uploadProblem = "Pair with SHAFT to send this recording." }
         requestUpload()
@@ -140,6 +173,26 @@ final class IOSMeetingRecorder {
         content.sound = .default
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "meeting-stopped-" + UUID().uuidString,
                                                                      content: content, trigger: nil))
+    }
+
+    /// Asks on the lock screen when a recording question appears in the background; nil removes it.
+    static func postQuestionNotification(_ question: MeetingEndQuestion?) {
+        let center = UNUserNotificationCenter.current()
+        let id = MeetingEndNotification.requestIdentifier
+        guard let question else {
+            center.removePendingNotificationRequests(withIdentifiers: [id])
+            center.removeDeliveredNotifications(withIdentifiers: [id])
+            return
+        }
+        center.add(UNNotificationRequest(identifier: id, content: MeetingEndNotification.content(for: question),
+                                         trigger: nil))
+    }
+
+    /// Said on the lock screen when the longest recording limit stopped and saved the recording in the background.
+    static func postStoppedNotification(_ reason: MeetingEndReason) {
+        UNUserNotificationCenter.current().add(UNNotificationRequest(
+            identifier: "meeting-stopped-" + UUID().uuidString,
+            content: MeetingEndNotification.stoppedContent(), trigger: nil))
     }
 
     /// Leaving the screen stops nothing: the app goes on for a short while, then iOS sends the rest (MeetingTransfer).

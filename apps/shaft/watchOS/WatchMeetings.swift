@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import Observation
+import UserNotifications
 import WatchConnectivity
 import WatchKit
 
@@ -27,6 +28,8 @@ final class WatchMeetings {
     var recordingAudio: Bool { starting || started != nil }
     var interrupted: Bool { capture.interrupted }
     var level: Float { capture.level }
+    var question: MeetingEndQuestion? { capture.question }
+    var stoppedBecause: MeetingEndReason? { capture.stoppedBecause }
     var problem: String? { capture.problem ?? storageProblem }
 
     private(set) var pending: [Pending] = []
@@ -34,15 +37,23 @@ final class WatchMeetings {
     private var failures: [String: String] = [:]
     private var transfers: [String: WCSessionFileTransfer] = [:]
     private var delivered: Set<String> = []
+    @ObservationIgnored private var warningHapticTask: Task<Void, Never>?
+    @ObservationIgnored private let notificationDelegate = NotificationDelegate()
 
     init() {
+        notificationDelegate.meetings = self
+        UNUserNotificationCenter.current().delegate = notificationDelegate
         capture.onStart = { _ in WKInterfaceDevice.current().play(.start) }
         // watchOS lets an app take the microphone back only on screen, so the wrist says the recording stopped for now:
         // raise it, and opening SHAFT goes on recording (`becameActive`).
         capture.onInterruption = { paused in WKInterfaceDevice.current().play(paused ? .notification : .start) }
+        capture.onQuestion = { [weak self] in self?.questionChanged($0) }
         capture.onFinish = { [weak self] _, _, _ in
             guard let self else { return }
+            warningHapticTask?.cancel()
+            warningHapticTask = nil
             WKInterfaceDevice.current().play(capture.problem == nil ? .stop : .failure)
+            if capture.stoppedBecause == .longest { postStoppedNotification() }
             scan()
         }
     }
@@ -55,6 +66,70 @@ final class WatchMeetings {
     }
 
     func stop() { capture.stop() }
+
+    func keepRecording() { capture.keepRecording() }
+
+    private func questionChanged(_ question: MeetingEndQuestion?) {
+        warningHapticTask?.cancel()
+        warningHapticTask = nil
+        guard let question else {
+            removeQuestionNotification()
+            return
+        }
+        WKInterfaceDevice.current().play(.notification)
+        if case .longest(let stopsAt) = question {
+            let delay = stopsAt.timeIntervalSinceNow - 120
+            if delay > 0 {
+                warningHapticTask = Task { [weak self] in
+                    do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                    guard let self, !Task.isCancelled, case .longest = self.question else { return }
+                    WKInterfaceDevice.current().play(.notification)
+                }
+            }
+        }
+        postQuestionNotification(question)
+    }
+
+    private func removeQuestionNotification() {
+        let center = UNUserNotificationCenter.current()
+        let id = MeetingEndNotification.requestIdentifier
+        center.removePendingNotificationRequests(withIdentifiers: [id])
+        center.removeDeliveredNotifications(withIdentifiers: [id])
+    }
+
+    /// Posts only when notifications are already authorised on the watch; never prompts for authorisation.
+    private func postQuestionNotification(_ question: MeetingEndQuestion) {
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let status = await center.notificationSettings().authorizationStatus
+            guard status == .authorized || status == .provisional else { return }
+            guard self.question?.kind == question.kind else { return }
+            await ensureNotificationCategories(on: center)
+            let request = UNNotificationRequest(identifier: MeetingEndNotification.requestIdentifier,
+                                                content: MeetingEndNotification.content(for: question), trigger: nil)
+            try? await center.add(request)
+        }
+    }
+
+    private func postStoppedNotification() {
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let status = await center.notificationSettings().authorizationStatus
+            guard status == .authorized || status == .provisional else { return }
+            let request = UNNotificationRequest(identifier: "meeting-stopped-" + UUID().uuidString,
+                                                content: MeetingEndNotification.stoppedContent(), trigger: nil)
+            try? await center.add(request)
+        }
+    }
+
+    private func ensureNotificationCategories(on center: UNUserNotificationCenter) async {
+        let existing = await center.notificationCategories()
+        let ids = Set(MeetingEndNotification.notificationCategories.map(\.identifier))
+        guard !ids.isSubset(of: Set(existing.map(\.identifier))) else { return }
+        var updated = existing.filter { !ids.contains($0.identifier) }
+        for category in MeetingEndNotification.notificationCategories { updated.insert(category) }
+        center.setNotificationCategories(updated)
+    }
 
     /// The first launch asks for the microphone, so the first meeting does not open on a permission question. Answered or
     /// put off, it is not asked again at launch: **Record** asks then.
@@ -180,5 +255,26 @@ final class WatchMeetings {
     private func fail(_ name: String, _ message: String) {
         failures[name] = message
         WKInterfaceDevice.current().play(.failure)
+    }
+
+    @MainActor
+    private final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+        weak var meetings: WatchMeetings?
+
+        nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                                didReceive response: UNNotificationResponse,
+                                                withCompletionHandler completionHandler: @escaping () -> Void) {
+            let action = MeetingEndNotification.action(response.actionIdentifier)
+            nonisolated(unsafe) let completionHandler = completionHandler
+            Task { @MainActor [weak self] in
+                if let action {
+                    switch action {
+                    case .keep: self?.meetings?.keepRecording()
+                    case .stop: self?.meetings?.stop()
+                    }
+                }
+                completionHandler()
+            }
+        }
     }
 }

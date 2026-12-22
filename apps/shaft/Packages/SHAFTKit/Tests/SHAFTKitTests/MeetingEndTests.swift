@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UserNotifications
 @testable import SHAFTKit
 
 struct MeetingEndTests {
@@ -246,5 +247,35 @@ struct MeetingEndTests {
         defaults.set(0, forKey: MeetingEndRules.longestKey)
         #expect(MeetingEndRules(defaults: defaults) == MeetingEndRules(stopsWhenCallEnds: false, asksOnSilence: false,
                                                                        longest: nil))
+    }
+
+    @Test func fixedCategoriesIncludeBothMeetingEndNotifications() throws {
+        let categories = QuestionCategoryRegistry.withFixedCategories([])
+        let end = try #require(categories.first { $0.identifier == "shaft.meeting.end" })
+        let longest = try #require(categories.first { $0.identifier == "shaft.meeting.longest" })
+        #expect(end.actions.map(\.identifier) == ["meeting.keep", "meeting.stop"])
+        #expect(end.actions.map(\.title) == ["Keep Recording", "Stop Recording"])
+        #expect(end.actions.allSatisfy { $0.options.isEmpty })
+        #expect(longest.actions.map(\.identifier) == ["meeting.keep", "meeting.stop"])
+        #expect(longest.actions.map(\.title) == ["Continue 1 Hour", "Stop Recording"])
+        #expect(longest.actions.allSatisfy { $0.options.isEmpty })
+        #expect(MeetingEndNotification.action("meeting.keep") == .keep)
+        #expect(MeetingEndNotification.action("meeting.stop") == .stop)
+        #expect(MeetingEndNotification.action("choice.0") == nil)
+        #expect(MeetingEndNotification.category(for: .silence) == "shaft.meeting.end")
+        #expect(MeetingEndNotification.category(for: .longest(stopsAt: Self.start)) == "shaft.meeting.longest")
+    }
+
+    @Test func sidecarEncodesStoppedByOnlyWhenSet() throws {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        var sidecar = MeetingSidecar(started: Self.start, mode: "inperson", inputDevice: "Microphone")
+        let plain = try #require(JSONSerialization.jsonObject(with: encoder.encode(sidecar)) as? [String: Any])
+        #expect(plain["stopped_by"] == nil)
+        sidecar.stoppedBy = MeetingEndReason.longest.rawValue
+        let data = try encoder.encode(sidecar)
+        let automatic = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(automatic["stopped_by"] as? String == "longest_recording")
+        #expect(try MeetingSidecar.decode(data) == sidecar)
     }
 }

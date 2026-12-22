@@ -11,6 +11,7 @@ final class DeviceMeetingCapture {
     private struct Recording {
         let file: URL
         var sidecar: MeetingSidecar
+        var watch: MeetingEndWatch
         var interruption: (start: TimeInterval, deadline: ContinuousClock.Instant, began: Date)?
 
         mutating func endGap(at audioTime: TimeInterval, now: Date) {
@@ -26,6 +27,8 @@ final class DeviceMeetingCapture {
 
     private(set) var starting = false
     private(set) var problem: String?
+    private(set) var question: MeetingEndQuestion?
+    private(set) var stoppedBecause: MeetingEndReason?
     private var recording: Recording?
     var file: URL? { recording?.file }
     var started: Date? { recording?.sidecar.started }
@@ -38,6 +41,7 @@ final class DeviceMeetingCapture {
 
     @ObservationIgnored var onStart: ((Date) -> Void)?
     @ObservationIgnored var onInterruption: ((Bool) -> Void)?
+    @ObservationIgnored var onQuestion: ((MeetingEndQuestion?) -> Void)?
     @ObservationIgnored var onFinish: ((URL, MeetingSidecar, String?) -> Void)?
     @ObservationIgnored private let audio: any IOSMeetingAudio
     @ObservationIgnored private let folder: URL
@@ -45,17 +49,20 @@ final class DeviceMeetingCapture {
     @ObservationIgnored private let device: String?
     @ObservationIgnored private let interruptionLimit: Duration
     @ObservationIgnored private let retryInterval: Duration
+    @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var interruptionTask: Task<Void, Never>?
+    @ObservationIgnored private var watchTask: Task<Void, Never>?
 
     init(audio: any IOSMeetingAudio, folder: URL, now: @escaping @MainActor () -> Date = { Date() },
          device: String? = nil, interruptionLimit: Duration = .seconds(3 * 3600),
-         retryInterval: Duration = .seconds(1)) {
+         retryInterval: Duration = .seconds(1), defaults: UserDefaults = .standard) {
         self.audio = audio
         self.folder = folder
         self.now = now
         self.device = device
         self.interruptionLimit = interruptionLimit
         self.retryInterval = retryInterval
+        self.defaults = defaults
         audio.onEvent = { [weak self] in self?.handle($0) }
     }
 
@@ -63,6 +70,7 @@ final class DeviceMeetingCapture {
         guard recording == nil, !starting else { return }
         starting = true
         problem = nil
+        stoppedBecause = nil
         defer { starting = false }
         guard await audio.requestPermission() else {
             problem = "Microphone access is off. Allow SHAFT to use the microphone in Settings."
@@ -76,7 +84,14 @@ final class DeviceMeetingCapture {
             try sidecar.save(for: file)
             sidecar.inputDevice = try audio.start(at: file)
             try sidecar.save(for: file)
-            recording = Recording(file: file, sidecar: sidecar)
+            recording = Recording(file: file, sidecar: sidecar, watch: MeetingEndWatch(started: sidecar.started))
+            watchTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                    guard let self, !Task.isCancelled else { return }
+                    self.sampleWatch()
+                }
+            }
             onStart?(sidecar.started)
         } catch {
             audio.stop()
@@ -88,6 +103,33 @@ final class DeviceMeetingCapture {
 
     func stop() {
         finish()
+    }
+
+    func keepRecording() {
+        guard var recording else { return }
+        let hadQuestion = question != nil
+        recording.watch.keep()
+        self.recording = recording
+        question = recording.watch.question
+        if hadQuestion { onQuestion?(nil) }
+    }
+
+    /// Feed one sample into the end-of-meeting rules; tests call this with an explicit clock so they never sleep.
+    func sampleWatch(at date: Date? = nil) {
+        guard var recording else { return }
+        let at = date ?? now()
+        let before = question?.kind
+        // Interrupted audio says nothing about room silence; the longest limit still applies.
+        let level: Float? = recording.interruption == nil ? audio.decibels : nil
+        let reason = recording.watch.sample(level: level, rules: MeetingEndRules(defaults: defaults), at: at)
+        let updated = recording.watch.question
+        self.recording = recording
+        if let reason {
+            finish(stoppedBy: reason, at: at)
+            return
+        }
+        question = updated
+        if updated?.kind != before { onQuestion?(updated) }
     }
 
     private func handle(_ event: IOSMeetingAudioEvent) {
@@ -140,15 +182,21 @@ final class DeviceMeetingCapture {
         interruptionTask = nil
     }
 
-    private func finish(problem failure: String? = nil) {
+    private func finish(problem failure: String? = nil, stoppedBy reason: MeetingEndReason? = nil, at date: Date? = nil) {
         guard var recording else { return }
-        let ended = now()
+        let ended = date ?? now()
         recording.endGap(at: audio.currentTime, now: ended)
         interruptionTask?.cancel()
         interruptionTask = nil
+        watchTask?.cancel()
+        watchTask = nil
         audio.stop()
         self.recording = nil
+        let hadQuestion = question != nil
+        question = nil
+        stoppedBecause = reason
         recording.sidecar.ended = ended
+        recording.sidecar.stoppedBy = reason?.rawValue
         if let failure { recording.sidecar.problems.append(failure) }
         let stoppedEarly = failure.map { "Recording stopped early. \($0)" }
         problem = stoppedEarly
@@ -158,6 +206,7 @@ final class DeviceMeetingCapture {
             problem = [problem, "Could not save recording details. \(error.localizedDescription)"]
                 .compactMap { $0 }.joined(separator: " ")
         }
+        if hadQuestion { onQuestion?(nil) }
         onFinish?(recording.file, recording.sidecar, stoppedEarly)
     }
 
