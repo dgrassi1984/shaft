@@ -77,6 +77,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import hashlib
 import json
 import math
 import os
@@ -207,14 +208,20 @@ def pretend_gmail(base: Path):
     return urlopen
 
 
-def setup(base: Path, port: int):
-    """Import the supervisor over `base` and patch what lies outside the web service. Returns the modules."""
+def _fixture_base(base: Path) -> Path:
     base = base.resolve()
     real = (ROOT / ".supervisor").resolve()
     if base == ROOT or base in ROOT.parents or base == real or real in base.parents or base == (ROOT / "instances").resolve():
         raise SystemExit(f"refusing to use {base}: that is the real data")
+    return base
+
+
+def setup(base: Path, port: int):
+    """Import the supervisor over `base` and patch what lies outside the web service. Returns the modules."""
+    base = _fixture_base(base)
     (base / "sup").mkdir(parents=True, exist_ok=True)
     os.environ["SHAFT_SUPERVISOR_DIR"] = str(base / "sup")       # before the supervisor is imported: SUP_DIR follows it
+    os.environ["SHAFT_WORK_MODEL"] = "none"  # The fixture has filed records and must never call a filing model.
     sys.path.insert(0, str(ROOT))
     import supervisor
     from supervisor import (actions, autonomy, calendar_proposals, channel, chatmodel, cloudllm, commitments, core, dashboard,
@@ -243,6 +250,8 @@ def setup(base: Path, port: int):
         if hasattr(module, "SUP_DIR"):
             mock.patch.object(module, "SUP_DIR", base / "sup").start()
 
+    from supervisor import work
+    mock.patch.object(work, "MODEL", core.NO_FALLBACK).start()
     from supervisor import listen_setup
     mock.patch.object(listen_setup, "missing", return_value=None).start()   # its fake Listen worker is set up
     from supervisor import speech
@@ -2161,6 +2170,115 @@ def _act_map(base, web_chat, name, with_stops):
          "maps": [row["id"]]}]})
 
 
+def _check_work_paths(base: Path, name: str, now: datetime, *, include_setup=False) -> None:
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", name):
+        raise SystemExit("work needs an existing fixture instance")
+    root = base / "instances" / name
+    sup = base / "sup"
+    index = sup / "episode-index" / name
+    paths = [root / "shaft", root / "notes/docs/example-work.md", root / "memory/commitments.jsonl",
+             sup / "messages.jsonl", sup / "supervisor.log", index]
+    for minutes in (5, 15):
+        at = now - timedelta(minutes=minutes)
+        paths.append(sup / "operator-inbox" / f"{at:%Y%m%d-%H%M%S}-000000-from-{name}.md")
+    for folder in ("work", "web/thread-groups", "web/work-groups"):
+        path = sup / folder / f"{name}.json"
+        paths += [path, path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}")]
+        if folder != "web/thread-groups":
+            paths.append(path.with_suffix(".lock"))
+    if include_setup:
+        voice_lock = hashlib.sha1(str(sup / "voices.json").encode()).hexdigest()[:16]
+        paths += [base / "template/drive.md", base / "zonos/gguf/steer.gguf", sup / "voices.json",
+                  sup / "locks" / f"config-{voice_lock}.lock"]
+        for instance in INSTANCES:
+            folder = base / "instances" / instance
+            paths += [folder / relative for relative in ("shaft/config.py", ".git", "notes/docs", "inbox", "config.env")]
+        for path in [sup / "speech.json", *(sup / "services" / f"{service}.json" for service in ("api", "scheduler", "web"))]:
+            paths += [path, path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")]
+    for path in paths:
+        part = base
+        for component in path.relative_to(base).parts:
+            part = part / component
+            if part.is_symlink():
+                raise SystemExit(f"refusing fixture symlink: {part}")
+    # Linking the promise can build episode indexes while checking its ledger.
+    for path in index.glob("*.json"):
+        if path.is_symlink():
+            raise SystemExit(f"refusing fixture symlink: {path}")
+
+
+def _act_work(base: Path, name: str, *, now=None) -> None:
+    """File example outcomes against the same ledger and message history the API reads."""
+    from supervisor import core, thread_groups, work, work_groups
+
+    now = now or datetime.now().replace(microsecond=0)
+    _check_work_paths(base, name, now)
+    if not core.NAME_RE.fullmatch(name) or not (base / "instances" / name / "shaft").is_dir():
+        raise SystemExit("work needs an existing fixture instance")
+    root = base / "instances" / name
+    box = base / "sup" / "operator-inbox"
+    box.mkdir(parents=True, exist_ok=True)
+    doc = root / "notes" / "docs" / "example-work.md"
+    doc.write_text("# Example report\n\nThe figures are ready for review.\n")
+
+    def message(at, text):
+        file = f"{at:%Y%m%d-%H%M%S}-000000-from-{name}.md"
+        row = {"ts": at.isoformat(), "from": name, "to": "operator", "kind": "message",
+               "text": text, "file": file, "talk": None}
+        (box / file).write_text(text)
+        with (base / "sup" / "messages.jsonl").open("a") as out:
+            out.write(json.dumps(row) + "\n")
+        return row
+
+    ask_at = now - timedelta(minutes=5)
+    ask = message(ask_at, "Which format should the summary use?")
+    delivery_at = now - timedelta(minutes=15)
+    delivered = message(delivery_at, "The example report is ready.")
+    promise_at = now - timedelta(minutes=10)
+    pid = f"c{promise_at:%m%d-%H%M}-999"
+    ledger = root / "memory" / "commitments.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    with ledger.open("a") as out:
+        out.write(json.dumps({"event": "made", "id": pid, "at": promise_at.isoformat(),
+                              "source": "cycle", "made_to": "operator",
+                              "promise": "Check the figures tomorrow", "criterion": "Figures checked",
+                              "due": (now + timedelta(days=1)).isoformat()}) + "\n")
+
+    with work.edit(name) as data:
+        data["backfilled"] = True
+
+        def record(at, title, why, change, *, key=None, facts=(), messages=(), asks="",
+                   finished=False, failed=False, internal=False):
+            stamp = at.isoformat()
+            work._save_record(data, key or "cycle:" + stamp, stamp,
+                              {"ended_by": "limit" if failed else "finish"},
+                              {"work": [], "new": None if internal else {"title": title, "why": why},
+                               "internal": internal, "change": change, "asks": asks, "finished": finished},
+                              list(facts), list(messages))
+            if not internal:
+                data["works"][next(reversed(data["works"]))]["seen_at"] = data["since"]
+
+        record(ask_at, "Choose summary format", "Prepare a readable summary", "Asked which format to use",
+               facts=[work._fact("message", ask["ts"], ask["file"], ask["text"], "from")],
+               messages=[ask], asks=ask["text"])
+        record(now - timedelta(minutes=8), "Check build results", "Confirm the build is ready",
+               "Build check failed", failed=True)
+        record(promise_at, "Review figures", "Check the report", "Promised to check the figures",
+               key="promise:" + pid)
+        record(delivery_at, "Prepare report", "Share the example figures", "Delivered the report",
+               facts=[work._fact("message", delivered["ts"], delivered["file"], delivered["text"], "from"),
+                      work._fact("document", delivered["ts"], "example-work.md", "Example report")],
+               messages=[delivered], finished=True)
+        record(now - timedelta(minutes=20), "Organize notes", "Make the notes easier to find",
+               "Sorted the first folder")
+        record(now - timedelta(minutes=25), "", "", "Checked the local index", internal=True)
+
+    group = next((g for g in thread_groups.groups(name) if g["name"] == "Example work"), None)
+    if group is None:
+        group = thread_groups.create(name, "Example work")
+    work_groups.link(name, "promise:" + pid, group["id"], "operator")
+
+
 def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]) -> None:
     name = args[0] if args else "tundra"
     text = " ".join(args[1:])
@@ -2366,6 +2484,8 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
                                body="The agency closes at 18:00.", by=name)
         reminders.fire_due(datetime.now().astimezone() + timedelta(minutes=2))
         print(f"reminder {row['id']} fell due")
+    elif what == "work":
+        _act_work(base, name)
     elif what == "crowd":                              # many threads of every kind, as a busy instance has (groups)
         _act_crowd(args[0] if args else "wisp", web_chat)
     elif what == "approval":
@@ -2377,7 +2497,7 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
         print(f"approval {row['id']} is pending")
     else:
         raise SystemExit(f"unknown act {what!r}: google, messenger, message, question, state, doc, card, long, rich, "
-                         "meeting, reminder, approval, contact, contact-ended, crowd, map, mapstops")
+                         "meeting, reminder, approval, contact, contact-ended, crowd, map, mapstops, work")
 
 
 def _act_crowd(name: str, web_chat) -> None:
@@ -2587,6 +2707,14 @@ def main() -> int:
     a = p.parse_args()
     if a.port in (8444, 8785, 8781):
         raise SystemExit(f"port {a.port} belongs to a running SHAFT service: choose another")
+    if a.command == "act" and a.rest and a.rest[0] == "work":
+        now = datetime.now().replace(microsecond=0)
+        name = a.rest[1] if len(a.rest) > 1 else "tundra"
+        base = _fixture_base(a.dir)
+        _check_work_paths(base, name, now, include_setup=True)
+        setup(base, a.port)
+        _act_work(base, name, now=now)
+        return 0
     web, web_chat, messages, webpush = setup(a.dir, a.port)
     SIMCTL.extend(a.simctl)
     if a.command == "pair":

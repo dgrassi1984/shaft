@@ -43,6 +43,14 @@ class InstanceStateTest(unittest.TestCase):
         self.assertEqual(s["goal"], "Run the rogue-AI watch")
         self.assertEqual((s["model"], s["every"]), ("cloud mimo-v2.6-pro", "30 min"))
 
+    def test_live_activity_reads_goal_and_start_without_spend(self):
+        self.write_activity(os.getpid(), phase="thinking", step=1, goal="Check figures")
+        with mock.patch.object(dashboard, "_usd_today") as spend:
+            state = dashboard.live_activity("example")
+            self.assertEqual((state["state"], state["since"], state["goal"]),
+                             ("in a cycle", "13:47", "Check figures"))
+            spend.assert_not_called()
+
     def test_codex_and_self_hosted_instances_are_not_labeled_cloud(self):
         cases = [("broker", "codex/gpt-6.1-sol", "Codex gpt-6.1-sol"),
                  ("broker", "racer/bonsai2", "self-hosted bonsai2"),

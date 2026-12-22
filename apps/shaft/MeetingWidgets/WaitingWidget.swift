@@ -149,6 +149,8 @@ private enum WaitingWidgetCopy {
         switch kind {
         case .approval: count == 1 ? "1 approval" : "\(count) approvals"
         case .question: count == 1 ? "1 question" : "\(count) questions"
+        case .ask: count == 1 ? "1 ask" : "\(count) asks"
+        case .draft: count == 1 ? "1 draft" : "\(count) drafts"
         case .reminder: count == 1 ? "1 reminder" : "\(count) reminders"
         case .contact: count == 1 ? "1 message" : "\(count) messages"
         case nil: "\(count) other"
@@ -158,7 +160,8 @@ private enum WaitingWidgetCopy {
     static func kindAccessibilityName(_ kind: WaitingItem.Kind?) -> String {
         switch kind {
         case .approval: "Approval"
-        case .question: "Question"
+        case .question, .ask: "Question"
+        case .draft: "Draft"
         case .reminder: "Reminder"
         case .contact: "Message"
         case nil: "Waiting item"
@@ -169,6 +172,8 @@ private enum WaitingWidgetCopy {
         switch kind {
         case .approval: "checkmark.seal"
         case .question: "questionmark.bubble"
+        case .ask: "text.bubble"
+        case .draft: "envelope"
         case .reminder: "circle"
         case .contact: "person"
         case nil: "ellipsis.circle"

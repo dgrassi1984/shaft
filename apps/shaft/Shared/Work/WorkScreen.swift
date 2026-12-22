@@ -1,0 +1,1257 @@
+import SHAFTKit
+import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
+
+/// The sidebar's Work row, replacing Waiting for You and Commitments, with a badge for the waiting count.
+struct WorkSidebarRow: View {
+    let counts: WaitingCounts?
+    var open: () -> Void
+
+    var body: some View {
+        Button(action: open) {
+            HStack {
+                Label("Work", systemImage: "checklist")
+                Spacer()
+                if let count = counts?.count, count > 0 {
+                    Text("\(count)")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(Color.onAccent)
+                        .padding(.horizontal, 6).padding(.vertical, 1)
+                        .background(Capsule().fill(Color.danger))
+                        .accessibilityLabel(count == 1 ? "1 thing waiting for you" : "\(count) things waiting for you")
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .help("Everything your instances are working on or waiting on you for")
+    }
+}
+
+#if DEBUG
+/// Debug hook for `MacDevDriver` to open a specific work's detail without relying on SwiftUI hit-testing.
+@MainActor
+@Observable
+final class WorkDevRequest {
+    enum Target: Equatable {
+        case id(instance: String?, id: String)
+        case index(Int)
+        case routines
+        case upkeep
+    }
+
+    private(set) var target: Target?
+    private(set) var revision = 0
+
+    func show(_ target: Target?) {
+        self.target = target
+        revision += 1
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var workDevRequest: WorkDevRequest? = nil
+}
+#endif
+
+/// What is selected in the Work detail pane (or pushed on iPhone).
+private enum WorkSelection: Hashable {
+    case work(WorkKey)
+    case routines
+    case upkeep
+    case history
+}
+
+/// Work: one view of what every instance is doing on its own — Waiting for you, In progress, Stuck, Scheduled,
+/// Delivered (7 days), plus quiet links to Routines and Own upkeep.
+/// Falls back cleanly to waiting items, open promises, and routines against servers without `/work`.
+struct WorkScreen: View {
+    let client: APIClient
+    let openPage: (SidebarPin) -> Void
+    let openThread: (ChatSelection) -> Void
+
+    @Environment(AppModel.self) private var model
+    @Environment(InstancesStore.self) private var instances
+    @Environment(\.pageChrome) private var pageChrome
+    @Environment(\.openURL) private var openURL
+    #if os(macOS)
+    @Environment(\.windowTitle) private var windowTitle
+    #endif
+    #if DEBUG
+    @Environment(\.workDevRequest) private var devRequest
+    #endif
+
+    @State private var store: WorkStore
+    @State private var selectedInstance: String?
+    @State private var query = ""
+    @State private var selection: WorkSelection?
+    @State private var expandedSections: Set<WorkSectionKind> = []
+    @State private var expandedInline: Set<String> = []
+    @State private var ignoringOlder: Int?
+    @State private var paneWidth: CGFloat = 0
+    @Environment(\.workVisit) private var workVisit
+    @State private var appliedWorkVisit: WorkVisit?
+
+    init(client: APIClient, openPage: @escaping (SidebarPin) -> Void,
+         openThread: @escaping (ChatSelection) -> Void) {
+        self.client = client
+        self.openPage = openPage
+        self.openThread = openThread
+        _store = State(initialValue: WorkStore(client: client))
+    }
+
+    private struct VisitVisibility: Equatable {
+        let visit: WorkVisit
+        let hidden: Bool
+    }
+
+    private struct RefreshKey: Hashable {
+        let store: ObjectIdentifier
+        let loaded: Bool
+        let instances: [String]
+    }
+
+    private var instanceNames: [String] { instances.instances.map(\.name) }
+
+    private var activeInstance: String? {
+        guard let selectedInstance, instanceNames.contains(selectedInstance) else { return nil }
+        return selectedInstance
+    }
+
+    private var showInstance: Bool {
+        instanceNames.count > 1 && activeInstance == nil
+    }
+
+    /// Side-by-side list + detail when the pane has room on Mac and iPad; stacked push on iPhone and narrow windows.
+    private var showsSplit: Bool {
+        #if os(macOS)
+        paneWidth == 0 || paneWidth >= 700
+        #else
+        UIDevice.current.userInterfaceIdiom != .phone && paneWidth >= 700
+        #endif
+    }
+
+    private var filteredNotices: [(instance: String, message: String)] {
+        store.notices.keys.sorted()
+            .filter { activeInstance == nil || activeInstance == $0 }
+            .flatMap { name in (store.notices[name] ?? []).map { (name, $0) } }
+    }
+
+    private var filteredFailures: [(instance: String, message: String)] {
+        var rows: [(String, String)] = []
+        if let waitingError = store.waitingError { rows.append(("", waitingError)) }
+        for name in store.failures.keys.sorted() where activeInstance == nil || activeInstance == name {
+            if let message = store.failures[name] { rows.append((name, message)) }
+        }
+        return rows
+    }
+
+    @ScaledMetric(relativeTo: .body) private var iconWidth = Design.Space.s24
+
+    private var filterInToolbar: Bool { showsSplit || paneWidth < 560 }
+
+    private var hasQuestions: Bool {
+        store.waiting.contains { $0.knownKind == .question }
+    }
+
+    var body: some View {
+        let sections = store.sections(instance: activeInstance, query: query)
+        Group {
+            if showsSplit {
+                HStack(spacing: 0) {
+                    listColumn(sections)
+                        .frame(minWidth: 300, idealWidth: 360, maxWidth: 420)
+                    Divider()
+                    detailColumn(sections)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else {
+                #if os(iOS)
+                listColumn(sections)
+                    .navigationDestination(item: $selection) { chosen in
+                        detailContent(chosen, sections: sections)
+                    }
+                #else
+                if let chosen = selection {
+                    VStack(spacing: 0) {
+                        HStack {
+                            Button {
+                                selection = nil
+                            } label: {
+                                Label("Work", systemImage: "chevron.left")
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Color.brand)
+                            Spacer()
+                        }
+                        .padding(.horizontal, Design.Space.gutter)
+                        .padding(.vertical, Design.Space.s8)
+                        Divider()
+                        detailContent(chosen, sections: sections)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                } else {
+                    listColumn(sections)
+                }
+                #endif
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.canvas)
+        #if os(macOS)
+        .navigationTitle(windowTitle ?? String(localized: "Work"))
+        .pageActions(title: String(localized: "Work")) {
+            toolbarControls(sections)
+        }
+        .modifier(WorkToolbarSearch(active: pageChrome == .window, query: $query))
+        #else
+        .navigationTitle("Work")
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $query, prompt: "Search work")
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                toolbarControls(sections)
+            }
+        }
+        #endif
+        .alert("Action failed", isPresented: Binding(
+            get: { store.actionError != nil },
+            set: { if !$0 { store.actionError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(store.actionError ?? "")
+        }
+        .onChange(of: VisitVisibility(visit: workVisit, hidden: pageChrome == .hidden), initial: true) { old, new in
+            guard !new.hidden else { return }
+            if appliedWorkVisit != new.visit {
+                appliedWorkVisit = new.visit
+                selectedInstance = new.visit.instance
+                query = ""
+                selection = nil
+                store.clearDetail()
+            } else if old.hidden && !new.hidden {
+                // Returning through the tab strip has no chat-specific filter request.
+                selectedInstance = nil
+                query = ""
+            }
+        }
+        .onChange(of: selection) {
+            if case .work = selection { return }
+            store.clearDetail()
+        }
+        .onChange(of: store.detailKey) { old, new in
+            if let old, let new, selection == .work(old) {
+                selection = .work(new)
+            }
+        }
+        .task(id: selection) {
+            guard case .work(let key) = selection else { return }
+            if store.detailKey != key { await store.loadDetail(key) }
+            if !Task.isCancelled, selection == .work(key),
+               let resolved = store.detailKey, resolved != key {
+                selection = .work(resolved)
+            }
+        }
+        .onChange(of: ObjectIdentifier(client)) {
+            selection = nil
+            store = WorkStore(client: client)
+        }
+        .onChange(of: instanceNames) { _, names in
+            if let selectedInstance, !names.contains(selectedInstance) {
+                self.selectedInstance = nil
+            }
+        }
+        #if DEBUG
+        .onChange(of: devRequest?.revision ?? 0, initial: true) {
+            applyDevRequest(sections: store.sections(instance: activeInstance, query: query))
+        }
+        .onChange(of: store.loaded) {
+            applyDevRequest(sections: store.sections(instance: activeInstance, query: query))
+        }
+        #endif
+        // Kept behind another tab, it waits; shown again, it refreshes right away.
+        .task(id: pageChrome == .hidden
+              ? nil
+              : RefreshKey(store: ObjectIdentifier(store), loaded: instances.loaded, instances: instanceNames)) {
+            guard pageChrome != .hidden else { return }
+            let names = instanceNames
+            guard instances.loaded || !names.isEmpty else { return }
+            while !Task.isCancelled {
+                await store.refresh(instances: names)
+                do { try await Task.sleep(for: .seconds(15)) } catch { break }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func toolbarControls(_ sections: WorkSections) -> some View {
+        Menu {
+            if filterInToolbar && instanceNames.count > 1 {
+                instanceMenu
+            }
+            if sections.changedCount > 0 {
+                Button("Mark All as Seen") {
+                    Task { await store.markAllSeen(instance: activeInstance, query: query) }
+                }
+            }
+            if hasQuestions {
+                Button("Ignore Questions Older Than a Day") { ignoringOlder = 1 }
+                Button("Ignore Questions Older Than a Week") { ignoringOlder = 7 }
+                Divider()
+                Button("Ignore All Questions", role: .destructive) { ignoringOlder = 0 }
+            }
+        } label: {
+            Label("Work Actions", systemImage: "ellipsis.circle")
+        }
+        .confirmationDialog(
+            WaitingLabels.ignoreTitle(ignoringOlder ?? 0),
+            isPresented: Binding(get: { ignoringOlder != nil }, set: { if !$0 { ignoringOlder = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Ignore", role: .destructive) {
+                guard let days = ignoringOlder else { return }
+                ignoringOlder = nil
+                Task {
+                    await store.ignoreWaiting(.olderThan(days: days))
+                    await instances.refresh()
+                }
+            }
+        } message: {
+            Text("They leave this list and their chats. The instance is not told; the questions stay in the chat history.")
+        }
+        Button {
+            Task {
+                await store.refresh(instances: instanceNames, manual: true)
+                await instances.refresh()
+            }
+        } label: {
+            Label("Refresh", systemImage: "arrow.clockwise")
+        }
+        .help("Refresh work")
+    }
+
+    // MARK: - List Column
+
+    @ViewBuilder
+    private func listColumn(_ sections: WorkSections) -> some View {
+        VStack(spacing: 0) {
+            headerBar(sections)
+            if let error = store.groupError {
+                WorkGroupErrorRow(error: error, dismiss: store.dismissGroupError)
+                    .padding(.horizontal, Design.Space.gutter)
+            }
+            #if os(iOS)
+            iosList(sections)
+            #else
+            macScrollList(sections)
+            #endif
+        }
+        .background(Color.canvas)
+    }
+
+    @ViewBuilder
+    private func headerBar(_ sections: WorkSections) -> some View {
+        let showHeaderLine = sections.changedCount > 0
+        let showFilter = instanceNames.count > 1 && !filterInToolbar
+        let showInlineSearch: Bool = {
+            #if os(macOS)
+            pageChrome == .bar
+            #else
+            false
+            #endif
+        }()
+        if showHeaderLine || showFilter || showInlineSearch {
+            VStack(alignment: .leading, spacing: Design.Space.s8) {
+                HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
+                    if showHeaderLine {
+                        Text(sections.changedCount == 1
+                             ? "1 changed since you last looked"
+                             : "\(sections.changedCount) changed since you last looked")
+                            .font(.footnote)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .foregroundStyle(Color.textSecondary)
+                        Spacer(minLength: Design.Space.s8)
+                        Button("Mark All as Seen") {
+                            Task { await store.markAllSeen(instance: activeInstance, query: query) }
+                        }
+                        .buttonStyle(.plain)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(Color.brand)
+                        .fixedSize()
+                        .accessibilityLabel("Mark all as seen")
+                    } else if showFilter {
+                        Spacer(minLength: 0)
+                    }
+                    if showFilter {
+                        instanceMenu.font(.footnote).controlSize(.small)
+                    }
+                }
+                #if os(macOS)
+                if showInlineSearch {
+                    TextField("Search work", text: $query)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                }
+                #endif
+            }
+            .padding(.horizontal, Design.Space.gutter)
+            .padding(.vertical, Design.Space.s12)
+            Divider()
+        }
+    }
+
+    private var instanceMenu: some View {
+        Menu {
+            Button {
+                selectedInstance = nil
+            } label: {
+                if activeInstance == nil { Label("All Instances", systemImage: "checkmark") }
+                else { Text("All Instances") }
+            }
+            Divider()
+            ForEach(instanceNames, id: \.self) { name in
+                Button {
+                    selectedInstance = name
+                } label: {
+                    if activeInstance == name { Label(name, systemImage: "checkmark") }
+                    else { Text(name) }
+                }
+            }
+        } label: {
+            Text(activeInstance ?? String(localized: "All Instances")).lineLimit(1)
+        }
+        .accessibilityLabel("Instance filter")
+        .accessibilityValue(activeInstance ?? String(localized: "All Instances"))
+    }
+
+    private var emptyState: some View {
+        ContentUnavailableView(
+            query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "Nothing Under Way"
+                : "No Matches",
+            systemImage: "checklist",
+            description: Text(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                              ? "Things your instances are working on, waiting on you for, or have scheduled appear here."
+                              : "No work matches your search.")
+        )
+    }
+
+    #if os(iOS)
+    private func iosList(_ sections: WorkSections) -> some View {
+        List {
+            if store.loaded && sections.isEmpty && filteredFailures.isEmpty {
+                emptyState.listRowBackground(Color.clear)
+            }
+            if store.unfiledCount > 0 {
+                Text("\(store.unfiledCount) cycles still being sorted")
+                    .font(.footnote).foregroundStyle(Color.textSecondary)
+            }
+            ForEach(Array(filteredNotices.enumerated()), id: \.offset) { _, notice in
+                Text(showInstance ? "\(notice.instance): \(notice.message)" : notice.message)
+                    .font(.footnote).foregroundStyle(Color.textSecondary)
+            }
+            if !filteredFailures.isEmpty {
+                Section {
+                    ForEach(Array(filteredFailures.enumerated()), id: \.offset) { _, failure in
+                        failureLabel(failure.instance, failure.message)
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                }
+            }
+            if !sections.waiting.isEmpty {
+                let shown = capped(sections.waiting, section: .waiting)
+                Section {
+                    ForEach(shown) { row in
+                        waitingRowView(row)
+                            .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                            .swipeActions(edge: .trailing) {
+                                if case .item(let item, _) = row, let ignore = waitingActions(for: item).ignore {
+                                    Button("Ignore", systemImage: "xmark.circle", role: .destructive, action: ignore)
+                                }
+                            }
+                            .swipeActions(edge: .leading) {
+                                if case .item(let item, _) = row {
+                                    let acts = waitingActions(for: item)
+                                    if let review = acts.review {
+                                        Button("Review…", systemImage: "checkmark.seal", action: review)
+                                            .tint(Color.brand)
+                                    }
+                                    if let complete = acts.complete {
+                                        Button("Complete", systemImage: "checkmark.circle", action: complete)
+                                            .tint(Color.brand)
+                                    }
+                                }
+                            }
+                    }
+                    if sections.waiting.count > shown.count {
+                        showAllButton(total: sections.waiting.count, section: .waiting)
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                } header: {
+                    sectionHeader("Waiting for you", count: sections.waiting.count)
+                }
+            }
+            if sections.inProgressCount > 0 {
+                let shownLive = capped(sections.liveUnfiled, section: .inProgress)
+                let remainingBudget = expandedSections.contains(.inProgress)
+                    ? sections.inProgress.count
+                    : max(0, WorkPage.sectionPreviewLimit - shownLive.count)
+                let shownWorks = Array(sections.inProgress.prefix(remainingBudget))
+                Section {
+                    ForEach(shownLive) { live in
+                        liveUnfiledRow(live)
+                            .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                    ForEach(shownWorks) { entry in
+                        workRowView(entry, kind: .inProgress)
+                            .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                    if sections.inProgressCount > shownLive.count + shownWorks.count {
+                        showAllButton(total: sections.inProgressCount, section: .inProgress)
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                } header: {
+                    sectionHeader("In progress", count: sections.inProgressCount)
+                }
+            }
+            if sections.stuckCount > 0 {
+                let shownWorks = capped(sections.stuckWorks, section: .stuck)
+                let remainingBudget = expandedSections.contains(.stuck)
+                    ? sections.failingRoutines.count
+                    : max(0, WorkPage.sectionPreviewLimit - shownWorks.count)
+                let shownJobs = Array(sections.failingRoutines.prefix(remainingBudget))
+                Section {
+                    ForEach(shownWorks) { entry in
+                        workRowView(entry, kind: .stuck)
+                            .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                    ForEach(shownJobs) { item in
+                        inlineJobRow(item)
+                            .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                    if sections.stuckCount > shownWorks.count + shownJobs.count {
+                        showAllButton(total: sections.stuckCount, section: .stuck)
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                } header: {
+                    sectionHeader("Stuck", count: sections.stuckCount)
+                }
+            }
+            if !sections.scheduled.isEmpty {
+                let shown = capped(sections.scheduled, section: .scheduled)
+                Section {
+                    ForEach(shown) { entry in
+                        workRowView(entry, kind: .scheduled)
+                            .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                    if sections.scheduled.count > shown.count {
+                        showAllButton(total: sections.scheduled.count, section: .scheduled)
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                } header: {
+                    sectionHeader("Scheduled", count: sections.scheduled.count)
+                }
+            }
+            if !sections.delivered.isEmpty {
+                let shown = capped(sections.delivered, section: .delivered)
+                Section {
+                    ForEach(shown) { entry in
+                        workRowView(entry, kind: .delivered)
+                            .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                    if sections.delivered.count > shown.count {
+                        showAllButton(total: sections.delivered.count, section: .delivered)
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                } header: {
+                    sectionHeader("Delivered", count: sections.delivered.count)
+                }
+            }
+            if !sections.fallbackPromises.isEmpty {
+                Section {
+                    ForEach(sections.fallbackPromises) { item in
+                        inlinePromiseRow(item)
+                            .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                } header: {
+                    sectionHeader("Promises", count: sections.fallbackPromises.count)
+                }
+            }
+            if store.loaded {
+                Section {
+                    quietFooterRows(sections)
+                        .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
+            }
+        }
+        .listStyle(.plain)
+        .listSectionSpacing(0)
+        .environment(\.defaultMinListHeaderHeight, 1)
+        .scrollContentBackground(.hidden)
+        .overlay {
+            if !store.loaded && filteredFailures.isEmpty {
+                ProgressView()
+            }
+        }
+        .refreshable {
+            await store.refresh(instances: instanceNames, manual: true)
+            await instances.refresh()
+        }
+    }
+    #endif
+
+    private func macScrollList(_ sections: WorkSections) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Design.Space.s16) {
+                ForEach(Array(filteredNotices.enumerated()), id: \.offset) { _, notice in
+                    Text(showInstance ? "\(notice.instance): \(notice.message)" : notice.message)
+                        .font(.footnote).foregroundStyle(Color.textSecondary)
+                }
+                if store.unfiledCount > 0 {
+                    Text("\(store.unfiledCount) cycles still being sorted")
+                        .font(.footnote).foregroundStyle(Color.textSecondary)
+                }
+                ForEach(Array(filteredFailures.enumerated()), id: \.offset) { _, failure in
+                    failureLabel(failure.instance, failure.message)
+                }
+                if !store.loaded && filteredFailures.isEmpty {
+                    ProgressView().frame(maxWidth: .infinity)
+                } else if store.loaded && sections.isEmpty && filteredFailures.isEmpty {
+                    emptyState.frame(maxWidth: .infinity)
+                }
+                if !sections.waiting.isEmpty {
+                    let shown = capped(sections.waiting, section: .waiting)
+                    macSection("Waiting for you", count: sections.waiting.count) {
+                        ForEach(shown) { row in waitingRowView(row) }
+                        if sections.waiting.count > shown.count {
+                            showAllButton(total: sections.waiting.count, section: .waiting)
+                        }
+                    }
+                }
+                if sections.inProgressCount > 0 {
+                    let shownLive = capped(sections.liveUnfiled, section: .inProgress)
+                    let remainingBudget = expandedSections.contains(.inProgress)
+                        ? sections.inProgress.count
+                        : max(0, WorkPage.sectionPreviewLimit - shownLive.count)
+                    let shownWorks = Array(sections.inProgress.prefix(remainingBudget))
+                    macSection("In progress", count: sections.inProgressCount) {
+                        ForEach(shownLive) { live in liveUnfiledRow(live) }
+                        ForEach(shownWorks) { entry in workRowView(entry, kind: .inProgress) }
+                        if sections.inProgressCount > shownLive.count + shownWorks.count {
+                            showAllButton(total: sections.inProgressCount, section: .inProgress)
+                        }
+                    }
+                }
+                if sections.stuckCount > 0 {
+                    let shownWorks = capped(sections.stuckWorks, section: .stuck)
+                    let remainingBudget = expandedSections.contains(.stuck)
+                        ? sections.failingRoutines.count
+                        : max(0, WorkPage.sectionPreviewLimit - shownWorks.count)
+                    let shownJobs = Array(sections.failingRoutines.prefix(remainingBudget))
+                    macSection("Stuck", count: sections.stuckCount) {
+                        ForEach(shownWorks) { entry in workRowView(entry, kind: .stuck) }
+                        ForEach(shownJobs) { item in inlineJobRow(item) }
+                        if sections.stuckCount > shownWorks.count + shownJobs.count {
+                            showAllButton(total: sections.stuckCount, section: .stuck)
+                        }
+                    }
+                }
+                if !sections.scheduled.isEmpty {
+                    let shown = capped(sections.scheduled, section: .scheduled)
+                    macSection("Scheduled", count: sections.scheduled.count) {
+                        ForEach(shown) { entry in workRowView(entry, kind: .scheduled) }
+                        if sections.scheduled.count > shown.count {
+                            showAllButton(total: sections.scheduled.count, section: .scheduled)
+                        }
+                    }
+                }
+                if !sections.delivered.isEmpty {
+                    let shown = capped(sections.delivered, section: .delivered)
+                    macSection("Delivered", count: sections.delivered.count) {
+                        ForEach(shown) { entry in workRowView(entry, kind: .delivered) }
+                        if sections.delivered.count > shown.count {
+                            showAllButton(total: sections.delivered.count, section: .delivered)
+                        }
+                    }
+                }
+                if !sections.fallbackPromises.isEmpty {
+                    macSection("Promises", count: sections.fallbackPromises.count) {
+                        ForEach(sections.fallbackPromises) { item in inlinePromiseRow(item) }
+                    }
+                }
+                if store.loaded {
+                    VStack(alignment: .leading, spacing: Design.Space.s4) {
+                        quietFooterRows(sections)
+                    }
+                    .padding(.top, Design.Space.s8)
+                }
+            }
+            .padding(Design.Space.gutter)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .refreshable {
+            await store.refresh(instances: instanceNames, manual: true)
+            await instances.refresh()
+        }
+    }
+
+    private func macSection<Content: View>(
+        _ title: LocalizedStringKey, count: Int, @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: Design.Space.s4) {
+            sectionHeader(title, count: count)
+            VStack(alignment: .leading, spacing: 2) {
+                content()
+            }
+        }
+    }
+
+    private func sectionHeader(_ title: LocalizedStringKey, count: Int) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
+            Text(title)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Color.textSecondary)
+            Text("\(count)")
+                .font(Design.Text.metadata)
+                .foregroundStyle(Color.textTertiary)
+        }
+        .padding(.horizontal, Design.Space.s8)
+        .listRowInsets(EdgeInsets(top: Design.Space.s8, leading: 12, bottom: 0, trailing: 12))
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private func failureLabel(_ instance: String, _ message: String) -> some View {
+        let text = instance.isEmpty || !showInstance ? message : "\(instance): \(message)"
+        return Label(text, systemImage: "exclamationmark.triangle")
+            .font(.footnote)
+            .foregroundStyle(Color.warning)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func capped<T>(_ rows: [T], section: WorkSectionKind) -> [T] {
+        expandedSections.contains(section) ? rows : Array(rows.prefix(WorkPage.sectionPreviewLimit))
+    }
+
+    private func showAllButton(total: Int, section: WorkSectionKind) -> some View {
+        Button("Show all \(total)") {
+            expandedSections.insert(section)
+        }
+        .buttonStyle(.plain)
+        .font(.footnote.weight(.medium))
+        .foregroundStyle(Color.brand)
+        .padding(.horizontal, Design.Space.s8)
+        .padding(.vertical, Design.Space.s4)
+    }
+
+    // MARK: - Rows
+
+    @ViewBuilder
+    private func waitingRowView(_ row: WorkWaitingRow) -> some View {
+        switch row {
+        case .item(let item, let work):
+            let isSelected = work.map { selection == .work($0.key) } ?? false
+            WaitingItemRow(
+                item: item,
+                work: work,
+                showInstance: showInstance,
+                selected: isSelected,
+                actions: waitingActions(for: item, linkedWork: work)
+            )
+        case .work(let entry):
+            workRowView(entry, kind: .waiting)
+        }
+    }
+
+    private func liveUnfiledRow(_ live: WorkLiveItem) -> some View {
+        Button {
+            openThread(ChatSelection(live.instance, .from))
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
+                ProgressView()
+                    .controlSize(.mini)
+                    .frame(width: iconWidth)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: live.goal)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.textPrimary)
+                        .lineLimit(1)
+                    if showInstance {
+                        Text(live.instance)
+                            .font(.footnote)
+                            .foregroundStyle(Color.textSecondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: Design.Space.s8)
+                Text("now")
+                    .font(Design.Text.metadata)
+                    .foregroundStyle(Color.textSecondary)
+                    .fixedSize()
+            }
+            .padding(Design.Space.s8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(live.goal), in progress now\(showInstance ? ", \(live.instance)" : "")")
+        .accessibilityHint("Opens the chat")
+    }
+
+    private func workRowView(_ entry: WorkEntry, kind: WorkSectionKind) -> some View {
+        let isSelected = selection == .work(entry.key)
+        let isLive = entry.isLive || entry.row.knownState == .working
+        let subtitle = workSubtitle(entry, kind: kind)
+        let stamp = workStamp(entry, kind: kind, isLive: isLive)
+        let a11y = [
+            entry.row.displayTitle,
+            subtitle,
+            stamp,
+            entry.row.changed ? String(localized: "changed since you last looked") : nil,
+        ].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: ", ")
+
+        return Button {
+            selectWork(entry)
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
+                workGlyph(kind: kind, isLive: isLive)
+                    .frame(width: iconWidth, alignment: .center)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: entry.row.displayTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.textPrimary)
+                        .lineLimit(1)
+                    if !subtitle.isEmpty {
+                        Text(verbatim: subtitle)
+                            .font(.footnote)
+                            .foregroundStyle(Color.textSecondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: Design.Space.s8)
+                HStack(spacing: 6) {
+                    if let stamp {
+                        Text(stamp)
+                            .font(Design.Text.metadata)
+                            .foregroundStyle(Color.textSecondary)
+                            .fixedSize()
+                    }
+                    if entry.row.changed {
+                        Circle()
+                            .fill(Color.brand)
+                            .frame(width: 7, height: 7)
+                            .accessibilityHidden(true)
+                    }
+                }
+            }
+            .padding(Design.Space.s8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous)
+                    .fill(isSelected ? Color.rowSelected : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(a11y)
+        .accessibilityHint("Shows work details")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    @ViewBuilder
+    private func workGlyph(kind: WorkSectionKind, isLive: Bool) -> some View {
+        switch kind {
+        case .waiting:
+            Circle().fill(Color.warning).frame(width: 7, height: 7)
+        case .inProgress:
+            if isLive {
+                ProgressView().controlSize(.mini)
+            } else {
+                Circle().fill(Color.brand).frame(width: 7, height: 7)
+            }
+        case .stuck:
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(Color.danger)
+        case .scheduled:
+            Image(systemName: "clock")
+                .font(.caption)
+                .foregroundStyle(Color.textSecondary)
+        case .delivered:
+            Image(systemName: "checkmark")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color.brand)
+        }
+    }
+
+    private func workSubtitle(_ entry: WorkEntry, kind: WorkSectionKind) -> String {
+        var parts: [String] = []
+        if showInstance { parts.append(entry.instance) }
+        if let group = entry.row.group { parts.append(group.name) }
+        if !entry.row.change.isEmpty {
+            parts.append(entry.row.change)
+        } else if let goal = entry.liveGoal, !goal.isEmpty {
+            parts.append(goal)
+        } else if kind == .scheduled, let nextText = entry.row.next?.text, !nextText.isEmpty {
+            parts.append(nextText)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func workStamp(_ entry: WorkEntry, kind: WorkSectionKind, isLive: Bool) -> String? {
+        if kind == .inProgress && isLive { return String(localized: "now") }
+        if kind == .scheduled, let next = entry.row.next, let when = WorkStamp.upcoming(next) { return when }
+        if kind == .delivered, let at = entry.row.deliveredAt ?? entry.row.at { return SidebarStamp.text(at) }
+        if let at = entry.row.at { return SidebarStamp.text(at) }
+        return nil
+    }
+
+    private func inlineJobRow(_ item: WorkJobItem) -> some View {
+        let isExpanded = expandedInline.contains(item.id)
+        return Button {
+            if isExpanded { expandedInline.remove(item.id) } else { expandedInline.insert(item.id) }
+        } label: {
+            JobRow(job: item.job, instance: showInstance ? item.instance : nil, expanded: isExpanded)
+                .padding(.horizontal, Design.Space.s8)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint(isExpanded ? "Hides the details" : "Shows the details")
+        .workGroupActions(store: store, instance: item.instance, work: "job:\(item.job.plugin)",
+                          current: item.job.group, expanded: isExpanded)
+    }
+
+    private func inlinePromiseRow(_ item: WorkPromiseItem) -> some View {
+        let isExpanded = expandedInline.contains(item.id)
+        return Button {
+            if isExpanded { expandedInline.remove(item.id) } else { expandedInline.insert(item.id) }
+        } label: {
+            PromiseRow(promise: item.promise, instance: showInstance ? item.instance : nil, expanded: isExpanded)
+                .padding(.horizontal, Design.Space.s8)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint(isExpanded ? "Hides the details" : "Shows the details")
+        .workGroupActions(store: store, instance: item.instance, work: "promise:\(item.promise.id)",
+                          current: item.promise.group, expanded: isExpanded)
+    }
+
+    @ViewBuilder
+    private func quietFooterRows(_ sections: WorkSections) -> some View {
+        if !sections.routines.isEmpty || !sections.ownPromises.isEmpty || !filteredNotices.isEmpty {
+            let count = sections.routines.count
+            let failing = sections.failingRoutines.count
+            let summary: String = {
+                let noun = count == 1 ? String(localized: "1 routine") : String(localized: "\(count) routines")
+                if failing > 0 { return String(localized: "\(noun), \(failing) failing") }
+                return count > 0 ? String(localized: "\(noun), all others fine") : String(localized: "Routines")
+            }()
+            quietLinkRow(summary, selected: selection == .routines) {
+                selection = .routines
+            }
+        }
+        if sections.upkeepCount > 0 || !sections.upkeep.isEmpty {
+            let count = max(sections.upkeepCount, sections.upkeep.count)
+            let label = count == 1
+                ? String(localized: "Own upkeep: 1 task since yesterday")
+                : String(localized: "Own upkeep: \(count) tasks since yesterday")
+            quietLinkRow(label, selected: selection == .upkeep) {
+                selection = .upkeep
+            }
+        }
+        quietLinkRow("All work", selected: selection == .history) {
+            selection = .history
+        }
+    }
+
+    private func quietLinkRow(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: Design.Space.s4) {
+                Text(title)
+                    .font(.footnote)
+                    .foregroundStyle(Color.textSecondary)
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .foregroundStyle(Color.textTertiary)
+                    .accessibilityHidden(true)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Design.Space.s8)
+            .padding(.vertical, Design.Space.s8)
+            .background(
+                RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous)
+                    .fill(selected ? Color.rowSelected : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    // MARK: - Detail Column
+
+    @ViewBuilder
+    private func detailColumn(_ sections: WorkSections) -> some View {
+        if let selection {
+            detailContent(selection, sections: sections)
+        } else {
+            ContentUnavailableView(
+                "Select a Work",
+                systemImage: "checklist",
+                description: Text("Choose a work from the list to see why it exists, what changed, and its results.")
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    @ViewBuilder
+    private func detailContent(_ chosen: WorkSelection, sections: WorkSections) -> some View {
+        switch chosen {
+        case .work(let key):
+            let linkedWaiting = store.waiting.filter {
+                $0.instance == key.instance && $0.work?.id == key.id
+            }
+            WorkDetailView(
+                key: key,
+                store: store,
+                showInstance: showInstance,
+                waitingItems: linkedWaiting,
+                openPage: openPage,
+                openThread: openThread,
+                waitingActions: { waitingActions(for: $0, linkedWork: nil) },
+                onMerged: { target in
+                    if selection == .work(key) { selection = .work(target) }
+                },
+                onStopped: {
+                    if selection == .work(key) { selection = nil }
+                },
+                isSelected: { selection == .work(key) && pageChrome != .hidden }
+            )
+            .id(key)
+        case .routines:
+            WorkRoutinesView(store: store, routines: sections.routines, ownPromises: sections.ownPromises, notices: filteredNotices, showInstance: showInstance)
+        case .upkeep:
+            WorkUpkeepView(rows: sections.upkeep, totalCount: sections.upkeepCount, showInstance: showInstance)
+        case .history:
+            WorkHistoryView(store: store, instances: activeInstance.map { [$0] } ?? instanceNames,
+                            open: selectWork)
+
+        }
+    }
+
+    // MARK: - Actions
+
+    private func selectWork(_ entry: WorkEntry) {
+        if selection != .work(entry.key) {
+            store.clearDetail()
+            selection = .work(entry.key)
+        }
+    }
+
+    private func waitingActions(for item: WaitingItem, linkedWork: WorkEntry? = nil) -> WaitingRowActions {
+        let openWork: (() -> Void)? = linkedWork.map { entry in
+            { selectWork(entry) }
+        }
+        let openDestination: (() -> Void)? = {
+            switch item.knownKind {
+            case .approval:
+                return { model.openApproval = item.itemID }
+            case .reminder:
+                return { model.openReminder = item.itemID }
+            case .contact:
+                return { model.openContacts = true }
+            case .question:
+                guard let chat = item.chat else { return nil }
+                return {
+                    if let key = item.key { model.openQuestion = QuestionFocus(chat: chat, key: key) }
+                    model.openChat = chat
+                }
+            case .ask:
+                guard let chat = item.chat else { return nil }
+                return { model.openChat = chat }
+            case .draft:
+                return { openURL(WaitingLabels.gmailDraftsURL) }
+            case nil:
+                return nil
+            }
+        }()
+
+        let review = item.knownKind == .approval ? openDestination : nil
+
+        let complete: (() -> Void)? = item.knownKind == .reminder ? {
+            Task {
+                await store.completeReminder(item)
+                await instances.refresh()
+            }
+        } : nil
+
+        let ignore: (() -> Void)? = switch item.knownKind {
+        case .question:
+            {
+                Task {
+                    await store.ignoreWaiting(.questions([item.itemID]))
+                    await instances.refresh()
+                }
+            }
+        case .ask, .draft:
+            {
+                Task {
+                    await store.ignoreWaiting(.items([item.id]))
+                    await instances.refresh()
+                }
+            }
+        default:
+            nil
+        }
+
+        return WaitingRowActions(
+            openWork: openWork,
+            openDestination: openDestination,
+            review: review,
+            complete: complete,
+            ignore: ignore
+        )
+    }
+
+    #if DEBUG
+    private func applyDevRequest(sections: WorkSections) {
+        guard let target = devRequest?.target else { return }
+        switch target {
+        case .routines:
+            selection = .routines
+        case .upkeep:
+            selection = .upkeep
+        case .id(let instance, let id):
+            if let entry = store.works.first(where: { $0.row.id == id && (instance == nil || $0.instance == instance) }) {
+                selectWork(entry)
+            } else if let instance {
+                let key = WorkKey(instance: instance, id: id)
+                selection = .work(key)
+                store.clearDetail()
+            }
+        case .index(let oneBased):
+            let ordered: [WorkEntry] =
+                sections.waiting.compactMap(\.linkedWork)
+                + sections.inProgress + sections.stuckWorks + sections.scheduled + sections.delivered
+            let idx = oneBased - 1
+            if ordered.indices.contains(idx) {
+                selectWork(ordered[idx])
+            }
+        }
+    }
+    #endif
+}
+
+#if os(macOS)
+/// Toolbar search field, active only while this screen owns the window's toolbar.
+private struct WorkToolbarSearch: ViewModifier {
+    let active: Bool
+    @Binding var query: String
+
+    func body(content: Content) -> some View {
+        if active {
+            content.searchable(text: $query, placement: .toolbar, prompt: "Search work")
+        } else {
+            content
+        }
+    }
+}
+#endif
+
+struct WorkVisit: Equatable {
+    var instance: String? = nil
+    var revision = 0
+}
+
+extension EnvironmentValues {
+    @Entry var workVisit: WorkVisit = WorkVisit()
+}
+
+private struct WorkHistoryView: View {
+    let store: WorkStore
+    let instances: [String]
+    let open: (WorkEntry) -> Void
+    @State private var entries: [WorkEntry] = []
+    @State private var query = ""
+    @State private var error: String?
+    @State private var loading = true
+
+    var body: some View {
+        VStack {
+            TextField("Search all work", text: $query)
+                .padding()
+            if let error { Text(error).foregroundStyle(Color.warning) }
+            if loading { ProgressView() }
+            List {
+                ForEach(entries.filter { entry in
+                    query.isEmpty || [entry.instance, entry.row.title, entry.row.change, entry.row.why, entry.row.group?.name ?? ""].contains {
+                        $0.localizedCaseInsensitiveContains(query)
+                    }
+                }) { entry in
+                    HStack {
+                        Button { open(entry) } label: {
+                            VStack(alignment: .leading) {
+                                Text(entry.row.displayTitle)
+                                Text([entry.instance, entry.row.group?.name].compactMap { $0 }.joined(separator: " · "))
+                                    .font(.footnote).foregroundStyle(Color.textSecondary)
+                                if entry.row.stopped {
+                                    Text("Not followed").font(.footnote).foregroundStyle(Color.textSecondary)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        Spacer()
+                        if entry.row.stopped {
+                            Button("Follow Again") {
+                                Task {
+                                    if await store.follow(entry.key) { await load() }
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("All work")
+        .task(id: instances) { await load() }
+    }
+
+    private func load() async {
+        do { entries = try await store.history(instances: instances); error = nil }
+        catch { self.error = error.localizedDescription }
+        loading = false
+    }
+}

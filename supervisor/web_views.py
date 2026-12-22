@@ -1369,6 +1369,8 @@ def costs_page(c: dict, names: list[str], csrf: str) -> Html:
         parts.append(f"Claude plan: {rate['used_percent']}% of weekly allowance used")
     if today["recaps"]:
         parts.append(f"recaps ${today['recaps']:.2f}")
+    if today.get("work"):
+        parts.append(f"work ${today['work']:.2f}")
     if today["other"]:
         parts.append(f"other ${today['other']:.2f}")
     head = h('<section class="panel"><h2>Today ${t}</h2><p>{p}</p></section>', t=f"{today['total']:.2f}",

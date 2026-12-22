@@ -524,7 +524,7 @@ def _episode_key(root: Path) -> tuple:
     return _current_episode_key(root)
 
 
-def _current_episode_key(root: Path) -> tuple:
+def _current_episode_key(root: Path, unreadable=None) -> tuple:
     try:
         fd = dir_beneath(root, ["memory", "episodes"])
     except (FileNotFoundError, UnsafePath):
@@ -536,9 +536,13 @@ def _current_episode_key(root: Path) -> tuple:
                 try:
                     st = os.stat(fname, dir_fd=fd, follow_symlinks=False)
                 except FileNotFoundError:   # a reply can remove the file after the listing
+                    if unreadable is not None:
+                        unreadable.add(fname)
                     continue
                 if stat.S_ISREG(st.st_mode):
                     out.append((fname, *_stat_stamp(st)))
+                elif unreadable is not None:
+                    unreadable.add(fname)
         return tuple(out)
     finally:
         os.close(fd)
@@ -614,7 +618,7 @@ def _changed_episode(root: Path, stamp: tuple) -> None:
         log(f"{root.name}: episode file {stamp[0]} changed; left to the next measurement")
 
 
-def _parse_episode_file(root: Path, stamp: tuple, *, strict: bool = False, retain: bool = True) -> list[dict]:
+def _parse_episode_file(root: Path, stamp: tuple, *, strict: bool = False, retain: bool = True, require_read: bool = False) -> list[dict]:
     cache = None if strict else getattr(_REBUILD, "episodes", None)
     files = cache.setdefault(root, {}) if cache is not None else None
     fname = stamp[0]
@@ -639,11 +643,17 @@ def _parse_episode_file(root: Path, stamp: tuple, *, strict: bool = False, retai
         except core.TooBig:
             contents = ""
     else:
-        contents = safe_read(root, f"memory/episodes/{fname}", None if strict else "", errors="replace")
+        try:
+            contents = safe_read(root, f"memory/episodes/{fname}", errors="replace")
+        except (FileNotFoundError, UnsafePath, core.TooBig):
+            if strict or require_read:
+                raise
+            # A failed read must not be cached as an empty day.
+            return []
     for line in jsonl_lines(contents):
         try:
             rec = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if isinstance(rec, dict):
             rows.append(rec)
@@ -661,7 +671,8 @@ def live_episodes(name: str) -> list[dict]:
     return [rec for rec in _episode_records(name) if rec.get("kind") == "live"]
 
 
-EPISODE_INDEX_VERSION = 2
+# Earlier indexes could cache a failed day read as an empty day.
+EPISODE_INDEX_VERSION = 3
 
 
 class _IndexedTool(dict):
@@ -706,18 +717,23 @@ def _index_row(row: dict) -> dict:
     return small
 
 
-def _index_rows(root: Path, stamp: tuple, path: Path) -> list[dict]:
+def _index_rows(root: Path, stamp: tuple, path: Path, unreadable=None) -> list[dict]:
     cache = getattr(_REBUILD, "index", None)
     key = (root, path, stamp, _frozen(root))
     if (root, stamp) in getattr(_REBUILD, "changed", ()):
+        if unreadable is not None:
+            unreadable.add(stamp[0])
         return []
     if cache is not None and key in cache:
         return cache[key]
     try:
         rows = [_IndexedEpisode(row, stamp, i) for i, row in enumerate(_read_index_rows(root, stamp, path))]
-    except OSError:
-        _changed_episode(root, stamp)
-        rows = []
+    except (OSError, UnsafePath, core.TooBig) as e:
+        if isinstance(e, OSError):
+            _changed_episode(root, stamp)
+        if unreadable is not None:
+            unreadable.add(stamp[0])
+        return []
     if cache is not None:
         cache[key] = rows
     return rows
@@ -725,7 +741,7 @@ def _index_rows(root: Path, stamp: tuple, path: Path) -> list[dict]:
 
 def _read_index_rows(root: Path, stamp: tuple, path: Path) -> list[dict]:
     if stamp[-1] > core.FILE_READ_MAX_MB * 2**20:
-        return []   # the full reader refuses files over the current read limit
+        raise core.TooBig("episode file exceeds read limit")
     stored = None
     try:
         header, payload = path.read_bytes().split(b"\n", 1)
@@ -747,7 +763,7 @@ def _read_index_rows(root: Path, stamp: tuple, path: Path) -> list[dict]:
     if _frozen(root) and not (hit is not None and hit[0] == stamp):
         if not _frozen_stamp_matches(stamp, before):
             raise OSError(f"episode changed before reading {stamp[0]}")
-    rows = [_index_row(r) for r in _parse_episode_file(root, stamp, retain=getattr(_REBUILD, "full", False))]
+    rows = [_index_row(r) for r in _parse_episode_file(root, stamp, retain=getattr(_REBUILD, "full", False), require_read=True)]
     if stored is not None:
         if rows != stored:
             raise OSError(f"episode prefix changed in {stamp[0]}")
@@ -776,14 +792,18 @@ def _index_path(root: Path, fname: str) -> Path:
     return SUP_DIR / "episode-index" / root.name / (fname.removesuffix(".jsonl") + ".json")
 
 
-def _indexed_records(root: Path, stamps: tuple) -> list[dict]:
-    return [row for stamp in stamps for row in _index_rows(root, stamp, _index_path(root, stamp[0]))]
+def _indexed_records(root: Path, stamps: tuple, unreadable=None) -> list[dict]:
+    return [row for stamp in stamps for row in _index_rows(root, stamp, _index_path(root, stamp[0]), unreadable)]
 
 
 def indexed_episodes(root: Path) -> list[dict]:
     """Small episode records, in the same order as _parsed_episodes. Tool payloads are cut
     except for send_message; use full_episode before reading other tool fields."""
-    current = _current_episode_key(root)
+    return _indexed_episodes(root)
+
+
+def _indexed_episodes(root: Path, unreadable=None) -> list[dict]:
+    current = _current_episode_key(root, unreadable)
     stamps = _episode_key(root) if _frozen(root) else current
     folder = SUP_DIR / "episode-index" / root.name
     index_names = {_index_path(root, stamp[0]).name for stamp in current}
@@ -795,11 +815,18 @@ def indexed_episodes(root: Path) -> list[dict]:
                     path.unlink(missing_ok=True)
             except OSError:
                 pass
-    return _indexed_records(root, stamps)
+    return _indexed_records(root, stamps, unreadable)
 
 
 def indexed_live_episodes(name: str) -> list[dict]:
     return [rec for rec in indexed_episodes(INSTANCES / name) if rec.get("kind") == "live"]
+
+
+def indexed_live_episodes_with_errors(name: str):
+    """For filing, also report days the index could not read."""
+    unreadable = set()
+    rows = _indexed_episodes(INSTANCES / name, unreadable)
+    return [rec for rec in rows if rec.get("kind") == "live"], unreadable
 
 
 def full_episode(root: Path, ep: dict) -> dict:

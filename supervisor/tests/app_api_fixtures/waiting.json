@@ -1,0 +1,46 @@
+{
+  "items": [
+    {
+      "kind": "ask",
+      "id": "report.md",
+      "instance": "wisp",
+      "title": "Which date?",
+      "detail": null,
+      "at": "2026-11-03T14:00:00+01:00",
+      "until": null,
+      "cid": "from",
+      "key": "sreport.md",
+      "file": "report.md",
+      "choices": null,
+      "text": "Which date?",
+      "rev": null,
+      "work": {
+        "id": "w-1234abcd",
+        "title": "Review figures"
+      }
+    },
+    {
+      "kind": "draft",
+      "id": "r-1",
+      "instance": "wisp",
+      "title": "Report",
+      "detail": null,
+      "at": "2026-11-03T14:00:00+01:00",
+      "until": null,
+      "cid": null,
+      "key": null,
+      "file": null,
+      "choices": null,
+      "text": null,
+      "rev": null,
+      "work": {
+        "id": "w-1234abcd",
+        "title": "Review figures"
+      }
+    }
+  ],
+  "count": 2,
+  "by_instance": {
+    "wisp": 2
+  }
+}

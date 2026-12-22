@@ -18,7 +18,8 @@ def _item(kind, ident, instance, title, *, detail=None, at=None, until=None, cid
     if len(title) > 120:
         title = title[:120] + "…"
     return {"kind": kind, "id": ident, "instance": instance, "title": title, "detail": detail,
-            "at": at, "until": until, "cid": cid, "key": key, "file": file, "choices": choices, "text": text, "rev": rev}
+            "at": at, "until": until, "cid": cid, "key": key, "file": file, "choices": choices, "text": text,
+            "rev": rev, "work": None}
 
 
 def _approvals(names):
@@ -124,6 +125,49 @@ def _questions(names, history):
                     file=row["file"], choices=row.get("choices"), text=text)
 
 
+def _asks(name, data, history, question_files):
+    now = _now().astimezone()
+    latest_user = {}
+    asked = {r["ask"]["file"]: r["ask"]["quote"] for r in data["records"].values() if r["ask"]}
+    for row in history:
+        file = row.get("file")
+        if (row.get("from") != name or row.get("to") != "operator" or file not in asked
+                or file in question_files or row.get("kind") == "question" or "ask:" + file in data["dismissed"]
+                or row.get("cancelled")):
+            continue
+        at = _parse_ts(row.get("ts"))
+        if at is None or now - at > timedelta(days=core.WAITING_QUESTION_DAYS):
+            continue
+        cid = _question_chat(name, row)
+        if not _superseded(name, cid, at, latest_user):
+            yield _item("ask", file, name, asked[file], at=row["ts"], cid=cid,
+                        key="s" + quote(file, safe=""), file=file, text=asked[file])
+
+
+def _work_items(names, history, question_files, stores):
+    from . import work
+
+    for name in sorted(names):
+        data = stores[name]
+        yield from _asks(name, data, history, question_files)
+        for row in work.draft_items(name, data):
+            yield _item("draft", row["draft_id"], name, row["text"], at=row["ts"], cid=row.get("cid"))
+
+
+def ignore_items(names, ids):
+    from . import work
+
+    rows = {f'{r["kind"]}:{r["id"]}': r["instance"] for r in items(names) if r["kind"] in ("ask", "draft")}
+    ignored, skipped = 0, []
+    for ident in ids:
+        if (name := rows.pop(ident, None)) is None:
+            skipped.append(ident)
+        else:
+            work.dismiss(name, [ident])
+            ignored += 1
+    return ignored, skipped
+
+
 def _is_plain_name(name: str) -> bool:
     return (bool(name) and "/" not in name and "\\" not in name and "\0" not in name
             and ".." not in name and Path(name).name == name)
@@ -221,7 +265,17 @@ def _started(item):
 
 def items(names: list[str], *, history: list[dict] | None = None) -> list[dict]:
     """List each kind in sidebar order. The instances route can reuse its message history."""
+    return _items(names, history=history)
+
+
+def _items(names, *, history=None, stores=None):
+    from . import work
+
     included = set(names)
+    history = messages.history() if history is None else history
+    if stores is None:
+        stores = {name: work.load(name) for name in included}
+    lookups = {name: work.item_work_lookup(data) for name, data in stores.items()}
     out = []
     for kind, source in (
         ("approval", _approvals(included)),
@@ -238,6 +292,18 @@ def items(names: list[str], *, history: list[dict] | None = None) -> list[dict]:
         for item in group:
             item["at"], item["until"] = stamp(item["at"]), stamp(item["until"])
         out.extend(group)
+    question_files = {r["file"] for r in out if r["kind"] == "question"}
+    try:
+        extra = list(_work_items(included, history, question_files, stores))
+        extra.sort(key=lambda r: (r["kind"], _started(r)))
+        for item in extra:
+            item["at"] = stamp(item["at"])
+        out.extend(extra)
+    except Exception as exc:
+        core.log(f"waiting: work: {type(exc).__name__}: {exc}")
+    for item in out:
+        if item["instance"] in stores:
+            item["work"] = work.linked_item_work(lookups[item["instance"]], item)
     return out
 
 

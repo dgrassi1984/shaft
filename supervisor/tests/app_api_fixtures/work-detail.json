@@ -1,0 +1,78 @@
+{
+  "id": "w-1234abcd",
+  "title": "Review figures",
+  "why": "Check the report",
+  "state": "waiting",
+  "change": "Delivered the report",
+  "at": "2026-11-03T14:00:00+01:00",
+  "next": {
+    "at": "2026-11-04T14:00:00+01:00",
+    "text": "Check figures"
+  },
+  "changed": true,
+  "delivered_at": "2026-11-03T14:00:00+01:00",
+  "group": null,
+  "count": 2,
+  "events": [
+    {
+      "at": "2026-11-03T14:00:00+01:00",
+      "text": "Delivered the report",
+      "facts": [
+        {
+          "kind": "message",
+          "at": "2026-11-03T14:00:00+01:00",
+          "ref": "report.md",
+          "title": "Report attached. Which date?",
+          "cid": "from"
+        },
+        {
+          "kind": "draft",
+          "at": "2026-11-03T14:00:00+01:00",
+          "ref": "r-1",
+          "title": "Report",
+          "cid": null
+        }
+      ],
+      "asked": true
+    },
+    {
+      "at": "2026-11-03T13:55:00+01:00",
+      "text": "Promised to check figures",
+      "facts": [],
+      "asked": false
+    }
+  ],
+  "results": [
+    {
+      "kind": "message",
+      "at": "2026-11-03T14:00:00+01:00",
+      "ref": "report.md",
+      "title": "Report attached. Which date?",
+      "cid": "from"
+    },
+    {
+      "kind": "draft",
+      "at": "2026-11-03T14:00:00+01:00",
+      "ref": "r-1",
+      "title": "Report",
+      "cid": null
+    }
+  ],
+  "promises": [
+    {
+      "id": "c1103-1355-1",
+      "promise": "Check figures",
+      "due": "2026-11-04T14:00:00+01:00",
+      "status": "open",
+      "criterion": "Report checked",
+      "group": null
+    }
+  ],
+  "chats": [
+    {
+      "cid": "from",
+      "title": "Main"
+    }
+  ],
+  "stopped": false
+}

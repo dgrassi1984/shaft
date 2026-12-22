@@ -1,9 +1,26 @@
 import Foundation
 import Observation
 
+/// A work referenced by a waiting item (`work: {id, title}` in `GET /app/v1/waiting`).
+public struct WorkRef: Codable, Sendable, Equatable, Hashable {
+    public let id: String
+    public let title: String
+
+    public init(id: String, title: String) {
+        self.id = id
+        self.title = title
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? container.decodeIfPresent(String.self, forKey: .id)) ?? ""
+        title = (try? container.decodeIfPresent(String.self, forKey: .title)) ?? ""
+    }
+}
+
 /// One thing an instance waits on the operator for (`GET /app/v1/waiting`, docs/app-api.md): an approval, a question
-/// with choices, a due reminder, or a Contacts message to decide on. An open conversation is not one: the instance
-/// waits on nothing there (its state says "in conversation").
+/// with choices, an open ask in a message, an unsent Gmail draft, a due reminder, or a Contacts message to decide on.
+/// An open conversation is not one: the instance waits on nothing there (its state says "in conversation").
 public struct WaitingItem: Codable, Sendable, Equatable, Identifiable {
     /// A string, so a kind added by a newer server shows as a plain row and hides nothing.
     public let kind: String
@@ -16,27 +33,38 @@ public struct WaitingItem: Codable, Sendable, Equatable, Identifiable {
     public let at: Date?
     /// When it stops waiting on its own: an approval expires.
     public let until: Date?
-    /// The chat that holds a question: "from" for Main, a thread's id.
+    /// The chat that holds a question or ask: "from" for Main, a thread's id.
     public let cid: String?
     /// A question's feed item, to scroll to.
     public let key: String?
+    private var file: String?
+    private var text: String?
     /// A reminder's revision, so it is completed as it was shown; nil from an older server.
     public let rev: Int?
+    /// The work this waiting item belongs to, if filed.
+    public let work: WorkRef?
 
     public var id: String { "\(kind):\(itemID)" }
 
     public enum Kind: String, Sendable, CaseIterable {
-        case approval, question, reminder, contact
+        case approval, question, ask, draft, reminder, contact
     }
 
     public var knownKind: Kind? { Kind(rawValue: kind) }
 
+    /// The work's title when filed, otherwise the item's own title.
+    public var displayTitle: String {
+        if let workTitle = work?.title, !workTitle.isEmpty { return workTitle }
+        return title
+    }
+
     enum CodingKeys: String, CodingKey {
-        case kind, itemID = "id", instance, title, detail, at, until, cid, key, rev
+        case kind, itemID = "id", instance, title, detail, at, until, cid, key, file, text, rev, work
     }
 
     public init(kind: String, itemID: String, instance: String?, title: String, detail: String? = nil,
-                at: Date? = nil, until: Date? = nil, cid: String? = nil, key: String? = nil, rev: Int? = nil) {
+                at: Date? = nil, until: Date? = nil, cid: String? = nil, key: String? = nil, rev: Int? = nil,
+                work: WorkRef? = nil) {
         self.kind = kind
         self.itemID = itemID
         self.instance = instance
@@ -47,11 +75,40 @@ public struct WaitingItem: Codable, Sendable, Equatable, Identifiable {
         self.cid = cid
         self.key = key
         self.rev = rev
+        self.work = work
     }
 
-    /// The chat a question opens.
+    /// Lenient decoding: missing optional keys or malformed timestamps never drop a waiting row.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        kind = (try? container.decodeIfPresent(String.self, forKey: .kind)) ?? ""
+        itemID = (try? container.decodeIfPresent(String.self, forKey: .itemID)) ?? ""
+        instance = try? container.decodeIfPresent(String.self, forKey: .instance)
+        title = (try? container.decodeIfPresent(String.self, forKey: .title)) ?? ""
+        detail = try? container.decodeIfPresent(String.self, forKey: .detail)
+        at = Self.decodeDate(container, forKey: .at)
+        until = Self.decodeDate(container, forKey: .until)
+        cid = try? container.decodeIfPresent(String.self, forKey: .cid)
+        key = try? container.decodeIfPresent(String.self, forKey: .key)
+        file = try? container.decodeIfPresent(String.self, forKey: .file)
+        text = try? container.decodeIfPresent(String.self, forKey: .text)
+        rev = try? container.decodeIfPresent(Int.self, forKey: .rev)
+        if let ref = try? container.decodeIfPresent(WorkRef.self, forKey: .work), !ref.id.isEmpty {
+            work = ref
+        } else {
+            work = nil
+        }
+    }
+
+    private static func decodeDate(_ container: KeyedDecodingContainer<CodingKeys>, forKey key: CodingKeys) -> Date? {
+        if let date = try? container.decodeIfPresent(Date.self, forKey: key) { return date }
+        if let text = try? container.decodeIfPresent(String.self, forKey: key) { return SHAFTJSON.parseStamp(text) }
+        return nil
+    }
+
+    /// The chat a question or ask opens.
     public var chat: ChatTarget? {
-        guard let instance, let cid, knownKind == .question else { return nil }
+        guard let instance, let cid, knownKind == .question || knownKind == .ask else { return nil }
         return ChatTarget(instance: instance, cid: cid)
     }
 }
@@ -60,9 +117,22 @@ public struct WaitingResponse: Codable, Sendable, Equatable {
     public let items: [WaitingItem]
     public let count: Int
     public let byInstance: [String: Int]
+
+    public init(items: [WaitingItem], count: Int, byInstance: [String: Int]) {
+        self.items = items
+        self.count = count
+        self.byInstance = byInstance
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        items = (try? container.decodeIfPresent([WaitingItem].self, forKey: .items)) ?? []
+        count = (try? container.decodeIfPresent(Int.self, forKey: .count)) ?? items.count
+        byInstance = (try? container.decodeIfPresent([String: Int].self, forKey: .byInstance)) ?? [:]
+    }
 }
 
-/// The counts `GET /app/v1/instances` carries for the sidebar's Waiting for you row; nil from a server before it.
+/// The counts `GET /app/v1/instances` carries for the sidebar's Work row; nil from a server before it.
 public struct WaitingCounts: Codable, Sendable, Equatable {
     public let count: Int
     public let byInstance: [String: Int]
@@ -73,13 +143,22 @@ public struct WaitingCounts: Codable, Sendable, Equatable {
     }
 }
 
-/// What `POST /app/v1/waiting/ignore` sends: some questions by key, or every question older than a number of days.
+/// What `POST /app/v1/waiting/ignore` sends: some questions by key, every question older than a number of days,
+/// or ask/draft items by their `<kind>:<id>` ids.
 public struct WaitingIgnoreRequest: Encodable, Sendable, Equatable {
     public var questions: [String]?
     public var olderThanDays: Int?
+    public var items: [String]?
 
-    public static func questions(_ keys: [String]) -> WaitingIgnoreRequest { .init(questions: keys, olderThanDays: nil) }
-    public static func olderThan(days: Int) -> WaitingIgnoreRequest { .init(questions: nil, olderThanDays: days) }
+    public static func questions(_ keys: [String]) -> WaitingIgnoreRequest {
+        .init(questions: keys, olderThanDays: nil, items: nil)
+    }
+    public static func olderThan(days: Int) -> WaitingIgnoreRequest {
+        .init(questions: nil, olderThanDays: days, items: nil)
+    }
+    public static func items(_ ids: [String]) -> WaitingIgnoreRequest {
+        .init(questions: nil, olderThanDays: nil, items: ids)
+    }
 }
 
 public struct WaitingIgnoreResponse: Decodable, Sendable, Equatable {
@@ -131,6 +210,10 @@ public final class WaitingStore {
     public func ignore(_ request: WaitingIgnoreRequest) async -> Bool {
         if let keys = request.questions {
             items.removeAll { $0.knownKind == .question && keys.contains($0.itemID) }
+        }
+        if let ids = request.items {
+            let drop = Set(ids)
+            items.removeAll { drop.contains($0.id) }
         }
         generation += 1            // a read started before this must not bring the rows back
         etag = nil

@@ -134,8 +134,8 @@ def _paused_marker(root: Path) -> bool:
     return result
 
 
-def live_state(name: str, now: float | None = None) -> dict:
-    """Current activity, state and spend, without dashboard history or wake scheduling."""
+def live_activity(name: str, now: float | None = None) -> dict:
+    """Current activity and running goal, without calculating spend."""
     from .runner import busy_with, open_conversations
     now = now or time.time()
     root = instance_root(name)
@@ -165,15 +165,20 @@ def live_state(name: str, now: float | None = None) -> dict:
         elif act.get("phase") == "paused":
             doing = "paused"
         doing = f"{doing} · {since:.0f}s" if doing else ""
+    return {"name": name, "state": state, "since": busy.partition(" since ")[2], "doing": doing,
+            "goal": act.get("goal", "") if act else "", "conversations": len(convs)}
+
+
+def live_state(name: str, now: float | None = None) -> dict:
+    """Current activity, state and spend, without dashboard history or wake scheduling."""
+    live = live_activity(name, now)
     cfg = instance_config(name)
     model = cfg.get("LLM_MODEL", "?")
     channel = ""
     if cfg.get("LLM_BASE_URL") == "broker":
         from . import planchannel, selfhosted
         channel = planchannel.label(model) + " " if planchannel.serves(model) else "self-hosted " if selfhosted.serves(model) else "cloud "
-    return {"name": name, "state": state, "since": busy.partition(" since ")[2], "doing": doing,
-            "goal": act.get("goal", "") if act else "", "model": channel + model.split("/")[-1],
-            "conversations": len(convs), "usd_today": _usd_today(name)}
+    return {**live, "model": channel + model.split("/")[-1], "usd_today": _usd_today(name)}
 
 
 def instance_state(name: str, now: float | None = None) -> dict:

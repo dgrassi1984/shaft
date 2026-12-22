@@ -1,0 +1,726 @@
+import Foundation
+import Testing
+@testable import SHAFTKit
+
+@MainActor
+struct WorkTests {
+    private static let now = SHAFTJSON.parseStamp("2026-12-22T18:30:00+01:00")!
+
+    nonisolated private static let fullList = #"""
+    {
+      "now": {"goal": "Check build cache", "since": "2026-12-22T18:25:00+01:00", "work": "w-11111111"},
+      "works": [
+        {"id": "w-11111111", "title": "Faster CI builds", "why": "Cut median build time",
+         "state": "working", "change": "Testing cache on cold runner",
+         "at": "2026-12-22T18:25:00+01:00", "next": null, "changed": true,
+         "delivered_at": null, "group": null, "count": 4},
+        {"id": "w-22222222", "title": "Weekly reading digest", "why": "Filter saved essays",
+         "state": "waiting", "change": "Asks which format you prefer",
+         "at": "2026-12-22T17:00:00+01:00", "next": null, "changed": true,
+         "delivered_at": null, "group": null, "count": 2},
+        {"id": "w-33333333", "title": "Nightly benchmark", "why": "Track build speed",
+         "state": "stuck", "change": "Baseline file missing",
+         "at": "2026-12-22T16:00:00+01:00", "next": null, "changed": false,
+         "delivered_at": null, "group": null, "count": 3},
+        {"id": "w-44444444", "title": "Book shortlist", "why": "Weekly edition check",
+         "state": "scheduled", "change": "Added two editions",
+         "at": "2026-12-22T12:00:00+01:00",
+         "next": {"at": "2026-12-24T09:00:00+01:00", "text": "Next check"},
+         "changed": false, "delivered_at": null, "group": null, "count": 5},
+        {"id": "w-55555555", "title": "Field notes", "why": "Weekly summary",
+         "state": "delivered", "change": "Published notes",
+         "at": "2026-12-22T11:00:00+01:00", "next": null, "changed": true,
+         "delivered_at": "2026-12-22T11:00:00+01:00", "group": null, "count": 2}
+      ],
+      "upkeep": {"count": 2, "rows": [
+        {"at": "2026-12-22T15:00:00+01:00", "goal": "Pruned build logs"},
+        {"at": "2026-12-22T10:00:00+01:00", "goal": "Checked index"}
+      ]},
+      "unfiled": 1,
+      "error": ""
+    }
+    """#
+
+    @Test func serverFixturesDecode() throws {
+        let decoder = SHAFTJSON.decoder()
+        let list = try decoder.decode(InstanceWork.self, from: DecodingTests.fixture("work"))
+        let detail = try decoder.decode(WorkDetail.self, from: DecodingTests.fixture("work-detail"))
+        let waiting = try decoder.decode(WaitingResponse.self, from: DecodingTests.fixture("waiting"))
+        #expect(list.now?.work == detail.id)
+        #expect(list.works.first?.knownState == .waiting)
+        #expect(detail.events.count == 2 && detail.results.count == 2)
+        #expect(detail.promises.first?.promise == "Check figures")
+        #expect(waiting.items.map(\.knownKind) == [.ask, .draft])
+        #expect(waiting.items.allSatisfy { $0.work?.id == detail.id })
+    }
+
+    @Test func decodesLenientlyWithMissingKeysUnknownStatesAndUnknownKinds() throws {
+        let minimal = #"""
+        {
+          "now": {"goal": "Running", "since": "not-a-date", "work": {"id": "w-obj", "title": "Obj"}},
+          "works": [
+            {"id": "w-min"},
+            {"id": "w-future", "title": "Future state", "state": "brand_new_state",
+             "at": "bad-stamp", "group": {"id":"grp-example","name":"Example group"}, "next": {"at": "2026-12-28", "text": "Plain date"}}
+          ]
+        }
+        """#
+        let decoded = try SHAFTJSON.decoder().decode(InstanceWork.self, from: Data(minimal.utf8))
+        #expect(decoded.now?.work == "w-obj")
+        #expect(decoded.now?.since == nil)
+        #expect(decoded.works.count == 2)
+        #expect(decoded.works[0].id == "w-min")
+        #expect(decoded.works[0].displayTitle == "w-min")
+        #expect(decoded.works[0].changed == false)
+        #expect(decoded.works[1].state == "brand_new_state")
+        #expect(decoded.works[1].group?.name == "Example group")
+        #expect(decoded.works[1].knownState == nil)
+        #expect(decoded.works[1].next?.atRaw == "2026-12-28")
+        #expect(decoded.works[1].next?.at != nil)
+        #expect(decoded.upkeep.count == 0 && decoded.upkeep.rows.isEmpty)
+        #expect(decoded.unfiled == 0 && decoded.error.isEmpty)
+
+        let detailJSON = #"""
+        {
+          "id": "w-future",
+          "title": "Future state",
+          "state": "brand_new_state",
+          "events": [{"text": "Did a thing", "facts": [{"kind": "mystery_kind", "ref": "x/y"}]}],
+          "results": [{"kind": "mystery_kind", "ref": "notes/docs/a.md"}],
+          "promises": [{"id": "p1", "promise": "Check back"}],
+          "chats": [{"cid": "from"}]
+        }
+        """#
+        let detail = try SHAFTJSON.decoder().decode(WorkDetail.self, from: Data(detailJSON.utf8))
+        #expect(detail.id == "w-future")
+        #expect(detail.events.count == 1 && detail.events[0].asked == false)
+        #expect(detail.results.first?.knownKind == nil)
+        #expect(detail.results.first?.displayTitle == "a.md")
+        #expect(detail.promises.first?.asCommitmentPromise.madeTo == "operator")
+        #expect(detail.chats.first?.displayTitle == "Main")
+        #expect(detail.stopped == false)
+    }
+
+    @Test func waitingDecodesAskDraftWorkRefAndIgnoreItems() throws {
+        let payload = #"""
+        {"items":[
+          {"kind":"ask","id":"msg-1.md","instance":"example","title":"Include summary?",
+           "cid":"web-1","work":{"id":"w-22222222","title":"Weekly reading digest"}},
+          {"kind":"draft","id":"d-99","instance":"example","title":"Rollout email",
+           "work":{"id":"w-33333333","title":"Cache rollout"}}
+        ],"count":2,"by_instance":{"example":2}}
+        """#
+        let response = try SHAFTJSON.decoder().decode(WaitingResponse.self, from: Data(payload.utf8))
+        #expect(response.items.map(\.knownKind) == [.ask, .draft])
+        #expect(response.items[0].displayTitle == "Weekly reading digest")
+        #expect(response.items[0].chat == ChatTarget(instance: "example", cid: "web-1"))
+        #expect(response.items[1].displayTitle == "Cache rollout")
+        #expect(response.items[1].chat == nil)
+
+        let encoded = try SHAFTJSON.encoder().encode(WaitingIgnoreRequest.items(["ask:msg-1.md", "draft:d-99"]))
+        #expect(String(decoding: encoded, as: UTF8.self) == #"{"items":["ask:msg-1.md","draft:d-99"]}"#)
+    }
+
+    @Test func sectionOrderLiveFirstFailingRoutinesDeliveredWindowAndUnknownState() throws {
+        let oldDelivered = WorkRow(id: "w-old", title: "Old delivery", state: "delivered",
+                                   deliveredAt: Self.now.addingTimeInterval(-9 * 86_400))
+        let recentDelivered = WorkRow(id: "w-new", title: "Recent delivery", state: "delivered",
+                                      deliveredAt: Self.now.addingTimeInterval(-3600))
+        let undatedDelivered = WorkRow(id: "w-nodate", title: "Undated delivery", state: "delivered")
+        let openRow = WorkRow(id: "w-open", title: "Active open", state: "open",
+                              at: Self.now.addingTimeInterval(-600))
+        let unknownRow = WorkRow(id: "w-unknown", title: "Mystery", state: "later_state",
+                                 at: Self.now.addingTimeInterval(-1200))
+        let liveRow = WorkRow(id: "w-live", title: "Live work", state: "working",
+                              at: Self.now.addingTimeInterval(-1800))
+        let stuckRow = WorkRow(id: "w-stuck", title: "Stuck work", state: "stuck",
+                               at: Self.now.addingTimeInterval(-300))
+        let schedLater = WorkRow(id: "w-s2", title: "Later", state: "scheduled",
+                                 next: WorkNext(at: Self.now.addingTimeInterval(7200), text: "Later"))
+        let schedSooner = WorkRow(id: "w-s1", title: "Sooner", state: "scheduled",
+                                  next: WorkNext(at: Self.now.addingTimeInterval(1800), text: "Sooner"))
+
+        let works = [oldDelivered, recentDelivered, undatedDelivered, openRow, unknownRow, liveRow,
+                     stuckRow, schedLater, schedSooner].map {
+            WorkEntry(instance: "example", row: $0, isLive: $0.id == "w-live")
+        }
+        let failingJob = InstanceCommitments.Job(
+            plugin: "nightly", description: "Nightly sync", everyMinutes: 1440, nowEveryMinutes: 2880,
+            canWake: false, long: false, publishes: [], lastRun: nil, lastOk: nil, nextRun: nil,
+            runningSince: nil, fails: 2, lastError: "timeout", state: "failing",
+            recent: .init(runs: 5, failed: 2), runs: []
+        )
+        let okJob = InstanceCommitments.Job(
+            plugin: "hourly", description: "Hourly check", everyMinutes: 60, nowEveryMinutes: 60,
+            canWake: false, long: false, publishes: [], lastRun: nil, lastOk: nil, nextRun: nil,
+            runningSince: nil, fails: 0, lastError: nil, state: "ok",
+            recent: .init(runs: 5, failed: 0), runs: []
+        )
+        let sections = WorkPage.sections(
+            works: works,
+            waiting: [],
+            live: [WorkLiveItem(instance: "other", goal: "Unfiled live goal", since: Self.now)],
+            routines: [WorkJobItem(instance: "example", job: failingJob), WorkJobItem(instance: "example", job: okJob)],
+            fallbackPromises: [],
+            upkeep: [],
+            upkeepCount: 0,
+            instance: nil,
+            query: "",
+            now: Self.now
+        )
+
+        #expect(sections.liveUnfiled.map(\.goal) == ["Unfiled live goal"])
+        // Live working row comes first, followed by open and unknown states (newest first).
+        #expect(sections.inProgress.map(\.row.id) == ["w-live", "w-open", "w-unknown"])
+        #expect(sections.stuckWorks.map(\.row.id) == ["w-stuck"])
+        #expect(sections.failingRoutines.map(\.job.plugin) == ["nightly"])
+        // Soonest scheduled work comes first.
+        #expect(sections.scheduled.map(\.row.id) == ["w-s1", "w-s2"])
+        // Delivered older than 7 days is filtered out; recent and undated stay visible.
+        #expect(sections.delivered.map(\.row.id) == ["w-new", "w-nodate"])
+    }
+
+    @Test func waitingWorkIsNotListedTwice() throws {
+        let linked = WorkRow(id: "w-1", title: "Contract reply", state: "waiting",
+                             change: "Draft ready", next: WorkNext(text: "Next check"), changed: true)
+        let unmatched = WorkRow(id: "w-2", title: "Orphan waiting work", state: "waiting",
+                                change: "Needs answer", changed: false)
+        let skew = WorkRow(id: "w-3", title: "Skewed work", state: "open", change: "Touched")
+        let item1 = WaitingItem(kind: "draft", itemID: "d1", instance: "example", title: "Subject",
+                                work: WorkRef(id: "w-1", title: "Contract reply"))
+        let item3 = WaitingItem(kind: "ask", itemID: "a3", instance: "example", title: "Question",
+                                work: WorkRef(id: "w-3", title: "Skewed work"))
+
+        let sections = WorkPage.sections(
+            works: [linked, unmatched, skew].map { WorkEntry(instance: "example", row: $0) },
+            waiting: [item1, item3],
+            live: [],
+            routines: [],
+            fallbackPromises: [],
+            upkeep: [],
+            upkeepCount: 0,
+            instance: nil,
+            query: "",
+            now: Self.now
+        )
+
+        // Waiting has both waiting items plus the one unmatched waiting work; w-1 and w-3 are never duplicated.
+        #expect(sections.waiting.count == 3)
+        if case .item(let w, let matched) = sections.waiting[0] {
+            #expect(w.id == "draft:d1" && matched?.row.id == "w-1" && matched?.row.changed == true)
+        } else {
+            Issue.record("Expected waiting item first")
+        }
+        if case .work(let entry) = sections.waiting[2] {
+            #expect(entry.row.id == "w-2")
+        } else {
+            Issue.record("Expected unmatched waiting work third")
+        }
+        #expect(sections.inProgress.isEmpty)
+        #expect(sections.stuckWorks.isEmpty)
+        #expect(sections.scheduled.isEmpty)
+        #expect(sections.delivered.isEmpty)
+    }
+
+    @Test func searchMatchesLinkedWorkAndWaitingFieldsWithoutDuplicates() {
+        let work = WorkEntry(instance: "example", row: WorkRow(id: "a", title: "Project",
+            next: WorkNext(text: "Tomorrow"), changed: true,
+            group: WorkGroupRef(id: "grp-example", name: "Example group")), liveGoal: "Benchmark")
+        let item = WaitingItem(kind: "ask", itemID: "q", instance: "example", title: "Question",
+                               work: WorkRef(id: "a", title: "Project"))
+        let global = WaitingItem(kind: "contact", itemID: "global", instance: nil, title: "Contact")
+        for query in ["Tomorrow", "Benchmark", "Question", "Project", "Example group"] {
+            let sections = WorkPage.sections(works: [work], waiting: [item, global], live: [], routines: [],
+                fallbackPromises: [], upkeep: [], upkeepCount: 0, instance: "example", query: query)
+            #expect(sections.waiting.map(\.id) == ["waiting:ask:q"])
+            #expect(sections.inProgress.isEmpty)
+            #expect(sections.changedWorks.map(\.key) == [work.key])
+        }
+        let sections = WorkPage.sections(works: [work], waiting: [item, global], live: [], routines: [],
+            fallbackPromises: [], upkeep: [], upkeepCount: 0, instance: "other", query: "")
+        #expect(sections.waiting.map(\.id) == ["waiting:contact:global"])
+    }
+
+    @Test func fourOhFourFallbackShowsWaitingPromisesAndRoutinesWithoutError() async throws {
+        let waiting = #"{"items":[{"kind":"question","id":"q1","instance":"example","title":"Ship it?","cid":"from"}],"count":1,"by_instance":{"example":1}}"#
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/waiting": return .json(200, waiting)
+            case "/app/v1/work/example": return .json(404, #"{"error":{"code":"not_found","message":"Not found."}}"#)
+            case "/app/v1/commitments/example": return .json(200, CommitmentsTests.page)
+            default: return .json(404, "{}")
+            }
+        }
+        let store = WorkStore(client: server.client)
+        await store.refresh(instances: ["example"])
+        #expect(store.loaded)
+        #expect(store.fallbackInstances == ["example"])
+        #expect(store.failures.isEmpty)
+        #expect(store.waiting.count == 1)
+        #expect(store.fallbackPromises.count == 2)
+        #expect(store.routines.count == 3)
+
+        let sections = store.sections(instance: nil, query: "", now: Self.now)
+        #expect(sections.waiting.count == 1)
+        #expect(sections.failingRoutines.map(\.job.plugin) == ["refresh"])
+        #expect(sections.fallbackPromises.map(\.promise.id) == ["c1221-0845-1", "c1216-1930-1"])
+        #expect(sections.routines.count == 3)
+        server.setAnswer { _ in .json(503, "{}") }
+        await store.refresh(instances: ["example"])
+        #expect(store.fallbackInstances == ["example"])
+        #expect(store.fallbackPromises.count == 2)
+        #expect(store.failures["example"] != nil)
+    }
+
+    @Test func servedWorkKeepsOtherPromisesSearchableWithoutDuplicateOperatorPromises() async throws {
+        let page = #"""
+        {"jobs_off":false,"jobs_error":"","commitments_error":"","not_run":[],"changing":[],"jobs":[],
+         "commitments":[
+           {"id":"operator","promise":"Review report","status":"open","made_to":"operator","criterion":"Report reviewed","self":false},
+           {"id":"own","promise":"Weekly check","status":"open","made_to":"self","criterion":"Check recorded","self":true},
+           {"id":"other","promise":"Send figures","status":"overdue","made_to":"colleague","criterion":"Figures sent","self":false,
+            "group":{"id":"grp-example","name":"Example group"}}]}
+        """#
+        let server = StubServer { request in
+            if request.path == "/app/v1/commitments/example" { return .json(200, page) }
+            return .json(200, "{}")
+        }
+        let store = WorkStore(client: server.client)
+        await store.refresh(instances: ["example"])
+        #expect(store.fallbackPromises.isEmpty)
+        #expect(store.ownPromises.map(\.promise.id) == ["other", "own"])
+        let sections = store.sections(instance: "example", query: "Weekly check")
+        #expect(sections.ownPromises.map(\.promise.id) == ["own"])
+        #expect(!sections.isEmpty && sections.routines.isEmpty)
+        #expect(store.sections(instance: nil, query: "Example group").ownPromises.map(\.promise.id) == ["other"])
+        #expect(store.sections(instance: "other", query: "Weekly check").isEmpty)
+        #expect(store.sections(instance: nil, query: "Review report").ownPromises.isEmpty)
+    }
+
+    @Test func promiseGroupsDecodeIndependentlyAndLeniently() throws {
+        let json = #"""
+        {"id":"w-example","promises":[
+          {"id":"p1","group":{"id":"grp-example","name":"Example"}},
+          {"id":"p2","group":null}, {"id":"p3","group":"invalid"}, {"id":"p4"}]}
+        """#
+        let detail = try SHAFTJSON.decoder().decode(WorkDetail.self, from: Data(json.utf8))
+        #expect(detail.promises.count == 4)
+        #expect(detail.promises.map(\.group?.id) == ["grp-example", nil, nil, nil])
+        #expect(detail.promises.first?.asCommitmentPromise.group?.name == "Example")
+    }
+
+    @Test func workRefreshCannotEraseGroupRefusal() async throws {
+        let gate = WorkReplyGate()
+        let server = StubServer { _ in .json(200, "{}") }
+        let store = WorkStore(client: server.client)
+        await store.refresh(instances: [])
+        server.setAnswer { _ in
+            var response = StubServer.Response.json(200, "{}")
+            response.beforeReply = { await gate.hold() }
+            return response
+        }
+        let refresh = Task { await store.refresh(instances: []) }
+        defer { refresh.cancel(); Task { await gate.release() } }
+        try #require(await eventually(within: .seconds(2)) { await gate.entered })
+        server.setAnswer { request in
+            if request.method == "POST" {
+                return .json(409, #"{"error":{"code":"refused","message":"Group refused."}}"#)
+            }
+            return .json(200, "{}")
+        }
+        await store.setGroup(instance: "example", work: "promise:p1", group: "grp-example")
+        #expect(store.groupError?.message == "Group refused.")
+        await gate.release()
+        await refresh.value
+        #expect(store.groupError?.message == "Group refused.")
+        store.dismissGroupError()
+        #expect(store.groupError == nil)
+    }
+
+    @Test func commitmentsRefreshCannotEraseGroupRefusal() async throws {
+        let actionGate = WorkReplyGate()
+        let refreshGate = WorkReplyGate()
+        let server = StubServer { _ in .json(200, CommitmentsTests.page) }
+        let store = CommitmentsStore(client: server.client)
+        await store.refresh(instances: ["example"])
+        let item = try #require(store.items.first)
+        server.setAnswer { request in
+            if request.method == "POST" {
+                return .json(409, #"{"error":{"code":"refused","message":"Group refused."}}"#)
+            }
+            var response = StubServer.Response.json(200, CommitmentsTests.page)
+            response.beforeReply = { await actionGate.hold() }
+            return response
+        }
+        let action = Task { await store.setGroup(item, group: "grp-example", instances: ["example"]) }
+        defer { action.cancel(); Task { await actionGate.release() } }
+        try #require(await eventually(within: .seconds(2)) { await actionGate.entered })
+        server.setAnswer { _ in
+            var response = StubServer.Response.json(200, CommitmentsTests.page)
+            response.beforeReply = { await refreshGate.hold() }
+            return response
+        }
+        let refresh = Task { await store.refresh(instances: ["example"]) }
+        defer { refresh.cancel(); Task { await refreshGate.release() } }
+        try #require(await eventually(within: .seconds(2)) { await refreshGate.entered })
+        await actionGate.release()
+        await action.value
+        #expect(store.groupError?.message == "Group refused.")
+        await refreshGate.release()
+        await refresh.value
+        #expect(store.groupError?.message == "Group refused.")
+        store.dismissGroupError()
+        #expect(store.groupError == nil)
+    }
+
+    @Test func seenMarksClearChangedFlagAndSendExpectedPayloads() async throws {
+        let server = StubServer { request in
+            switch (request.method, request.path) {
+            case ("GET", "/app/v1/waiting"): return .json(200, #"{"items":[],"count":0,"by_instance":{}}"#)
+            case ("GET", "/app/v1/work/example"): return .json(200, Self.fullList)
+            case ("GET", "/app/v1/commitments/example"): return .json(200, #"{"jobs_off":false,"jobs_error":"","commitments_error":"","not_run":[],"changing":[],"jobs":[],"commitments":[]}"#)
+            case ("POST", "/app/v1/work/example/w-11111111"): return .json(200, #"{"ok":true}"#)
+            case ("POST", "/app/v1/work/example"): return .json(200, #"{"ok":true}"#)
+            default: return .json(404, "{}")
+            }
+        }
+        let store = WorkStore(client: server.client)
+        await store.refresh(instances: ["example"])
+        #expect(store.sections(instance: nil, query: "", now: Self.now).changedCount == 3)
+
+        let key = WorkKey(instance: "example", id: "w-11111111")
+        #expect(await store.markSeen(key))
+        #expect(store.sections(instance: nil, query: "", now: Self.now).changedCount == 2)
+        let seenReq = try #require(server.requests.last { $0.method == "POST" && $0.path.hasSuffix("/w-11111111") })
+        let seenJSON = try #require(JSONSerialization.jsonObject(with: seenReq.body) as? [String: Any])
+        #expect(seenJSON["action"] as? String == "seen")
+        #expect((seenJSON["at"] as? String).flatMap(SHAFTJSON.parseStamp) == SHAFTJSON.parseStamp("2026-12-22T18:25:00+01:00"))
+
+        #expect(await store.markAllSeen(instance: "example", now: Self.now))
+        #expect(store.sections(instance: nil, query: "", now: Self.now).changedCount == 0)
+        let allReq = try #require(server.requests.last { $0.method == "POST" && $0.path == "/app/v1/work/example" })
+        let allJSON = try #require(JSONSerialization.jsonObject(with: allReq.body) as? [String: Any])
+        #expect(allJSON["action"] as? String == "seen_all")
+        #expect((allJSON["at"] as? String).flatMap(SHAFTJSON.parseStamp) == SHAFTJSON.parseStamp("2026-12-22T17:00:00+01:00"))
+    }
+
+    @Test func mergeAndStopUpdateStoreAndRespectRefusals() async throws {
+        let server = StubServer { request in
+            switch (request.method, request.path) {
+            case ("GET", "/app/v1/waiting"): return .json(200, #"{"items":[],"count":0,"by_instance":{}}"#)
+            case ("GET", "/app/v1/work/example"): return .json(200, Self.fullList)
+            case ("GET", "/app/v1/commitments/example"): return .json(200, #"{"jobs_off":false,"jobs_error":"","commitments_error":"","not_run":[],"changing":[],"jobs":[],"commitments":[]}"#)
+            case ("GET", "/app/v1/work/example/w-44444444"):
+                return .json(200, #"{"id":"w-44444444","title":"Book shortlist","why":"Weekly","state":"scheduled","change":"","events":[],"results":[],"promises":[],"chats":[],"stopped":false}"#)
+            case ("POST", "/app/v1/work/example/w-33333333"):
+                let body = (try? JSONSerialization.jsonObject(with: request.body) as? [String: Any]) ?? [:]
+                if body["action"] as? String == "merge", body["into"] as? String == "w-33333333" {
+                    return .json(409, #"{"error":{"code":"refused","message":"Cannot merge into itself."}}"#)
+                }
+                if body["action"] as? String == "merge" {
+                    return .json(200, #"{"ok":true,"merged_into":"w-44444444"}"#)
+                }
+                return .json(200, #"{"ok":true}"#)
+            case ("POST", "/app/v1/work/example/w-55555555"):
+                return .json(200, #"{"ok":true}"#)
+            default: return .json(404, "{}")
+            }
+        }
+        let store = WorkStore(client: server.client)
+        await store.refresh(instances: ["example"])
+        let stuck = WorkKey(instance: "example", id: "w-33333333")
+        let delivered = WorkKey(instance: "example", id: "w-55555555")
+
+        // Refused self-merge preserves state and surfaces the server message.
+        #expect(await store.merge(stuck, into: "w-33333333") == nil)
+        #expect(store.actionError == "Cannot merge into itself.")
+        #expect(store.works.contains { $0.key == stuck })
+
+        #expect(store.works.contains { $0.key == delivered })
+    }
+
+    @Test func detailRaceAndRedirectUseFullKey() async throws {
+        let gate = WorkReplyGate()
+        let server = StubServer { request in
+            if request.path == "/app/v1/work/one/shared" {
+                var response = StubServer.Response.json(200, #"{"id":"shared","title":"Old"}"#)
+                response.beforeReply = { await gate.hold() }
+                return response
+            }
+            return .json(200, #"{"id":"resolved","title":"New"}"#, headers: ["ETag": "new"])
+        }
+        let store = WorkStore(client: server.client)
+        let old = Task { await store.loadDetail(WorkKey(instance: "one", id: "shared")) }
+        defer { old.cancel(); Task { await gate.release() } }
+        try #require(await eventually(within: .seconds(2)) { await gate.entered })
+        await store.loadDetail(WorkKey(instance: "two", id: "shared"))
+        await gate.release()
+        await old.value
+        #expect(store.detailKey == WorkKey(instance: "two", id: "resolved"))
+        #expect(store.detail?.row.title == "New")
+    }
+
+    @Test func waitingRefreshDuringMutationCannotResurrectItem() async throws {
+        let gate = WorkReplyGate()
+        let item = #"{"items":[{"kind":"question","id":"q","title":"Question"}]}"#
+        let server = StubServer { _ in .json(200, item) }
+        let store = WorkStore(client: server.client)
+        await store.refresh(instances: [])
+        server.setAnswer { request in
+            if request.method == "POST" {
+                var response = StubServer.Response.json(200, #"{"ignored":1,"skipped":[]}"#)
+                response.beforeReply = { await gate.hold() }
+                return response
+            }
+            return .json(200, item)
+        }
+        let mutation = Task { await store.ignoreWaiting(.questions(["q"])) }
+        defer { mutation.cancel(); Task { await gate.release() } }
+        try #require(await eventually(within: .seconds(2)) { await gate.entered })
+        await store.refresh(instances: [])
+        #expect(store.waiting.isEmpty)
+        server.setAnswer { _ in .json(200, #"{"items":[]}"#) }
+        await gate.release()
+        #expect(await mutation.value)
+        #expect(store.waiting.isEmpty)
+    }
+
+    @Test func waitingReadStartedBeforeMutationCannotApplyAfterIt() async throws {
+        let gate = WorkReplyGate()
+        let item = #"{"items":[{"kind":"question","id":"q","title":"Question"}]}"#
+        let server = StubServer { _ in .json(200, item) }
+        let store = WorkStore(client: server.client)
+        await store.refresh(instances: [])
+        server.setAnswer { _ in
+            var response = StubServer.Response.json(200, item)
+            response.beforeReply = { await gate.hold() }
+            return response
+        }
+        let stale = Task { await store.refresh(instances: []) }
+        defer { stale.cancel(); Task { await gate.release() } }
+        try #require(await eventually(within: .seconds(2)) { await gate.entered })
+        server.setAnswer { request in
+            request.method == "POST"
+                ? .json(200, #"{"ignored":1,"skipped":[]}"#)
+                : .json(200, #"{"items":[]}"#)
+        }
+        #expect(await store.ignoreWaiting(.questions(["q"])))
+        #expect(store.waiting.isEmpty)
+        await gate.release()
+        await stale.value
+        #expect(store.waiting.isEmpty)
+    }
+
+    @Test func searchedSeenUsesSingleActionsAndInstanceScope() async throws {
+        let server = StubServer { request in
+            if request.method == "POST" { return .json(200, #"{"ok":true}"#) }
+            if request.path.hasPrefix("/app/v1/work/") { return .json(200, Self.fullList) }
+            return .json(200, "{}")
+        }
+        let store = WorkStore(client: server.client)
+        await store.refresh(instances: ["example", "other"])
+        #expect(await store.markAllSeen(instance: "example", query: "digest", now: Self.now))
+        let posts = server.requests.filter { $0.method == "POST" }
+        #expect(posts.map(\.path) == ["/app/v1/work/example/w-22222222"])
+        #expect(posts.first?.json?["action"] as? String == "seen")
+        #expect((posts.first?.json?["at"] as? String).flatMap(SHAFTJSON.parseStamp) == SHAFTJSON.parseStamp("2026-12-22T17:00:00+01:00"))
+        #expect(store.sections(instance: "other", query: "", now: Self.now).changedCount == 3)
+        #expect(store.sections(instance: "example", query: "", now: Self.now).changedCount == 2)
+        #expect(await store.markAllSeen(instance: nil, query: "", now: Self.now))
+        let bulk = server.requests.filter { $0.method == "POST" && $0.json?["action"] as? String == "seen_all" }
+        #expect(bulk.map(\.path) == ["/app/v1/work/example", "/app/v1/work/other"])
+        #expect(bulk.allSatisfy {
+            ($0.json?["at"] as? String).flatMap(SHAFTJSON.parseStamp) == SHAFTJSON.parseStamp("2026-12-22T18:25:00+01:00")
+        })
+        #expect(store.sections(instance: nil, query: "", now: Self.now).changedCount == 0)
+    }
+
+    @Test func detailSeenUsesDisplayedStampAndRequiresSelection() async throws {
+        let server = StubServer { request in
+            if request.method == "POST" { return .json(200, #"{"ok":true}"#) }
+            if request.path.hasSuffix("/w-11111111") {
+                return .json(200, #"{"id":"w-11111111","at":"2026-12-22T18:00:00+01:00","changed":true}"#)
+            }
+            if request.path == "/app/v1/work/example" { return .json(200, Self.fullList) }
+            return .json(200, "{}")
+        }
+        let store = WorkStore(client: server.client)
+        await store.refresh(instances: ["example"])
+        let key = WorkKey(instance: "example", id: "w-11111111")
+        let shown = SHAFTJSON.parseStamp("2026-12-22T18:00:00+01:00")!
+        #expect(!(await store.markDetailSeen(key, at: shown)))
+        await store.loadDetail(key)
+        #expect(await store.markDetailSeen(key, at: shown))
+        #expect(store.works.first { $0.key == key }?.row.changed == true)
+        store.clearDetail()
+        #expect(!(await store.markDetailSeen(key, at: shown)))
+        let posts = server.requests.filter { $0.method == "POST" }
+        #expect(posts.count == 1)
+        #expect((posts.first?.json?["at"] as? String).flatMap(SHAFTJSON.parseStamp) == shown)
+    }
+
+    @Test func pollingAppliesWorkBeforeCommitmentsAndRefreshesDetailConditionally() async throws {
+        let gate = WorkReplyGate()
+        let server = StubServer { request in
+            if request.path == "/app/v1/commitments/example" {
+                var response = StubServer.Response.json(200, CommitmentsTests.page)
+                response.beforeReply = { await gate.hold() }
+                return response
+            }
+            if request.path == "/app/v1/work/example/a" {
+                if request.header("If-None-Match") == "detail-v1" { return .notModified }
+                return .json(200, #"{"id":"a","title":"Detail"}"#, headers: ["ETag":"detail-v1"])
+            }
+            if request.path == "/app/v1/work/example" {
+                return .json(200, #"{"works":[{"id":"a","title":"Work"}]}"#)
+            }
+            return .json(200, #"{"items":[{"kind":"question","id":"q","title":"Question"}]}"#)
+        }
+        let store = WorkStore(client: server.client)
+        await store.loadDetail(WorkKey(instance: "example", id: "a"))
+        let refresh = Task { await store.refresh(instances: ["example"]) }
+        defer { refresh.cancel(); Task { await gate.release() } }
+        try #require(await eventually(within: .seconds(2)) {
+            await gate.entered && store.works.count == 1 && store.waiting.count == 1
+        })
+        await gate.release()
+        await refresh.value
+        await store.refresh(instances: ["example"])
+        #expect(store.detail?.row.title == "Detail")
+        #expect(server.requests.filter { $0.path == "/app/v1/work/example/a" }.map { $0.header("If-None-Match") } == [nil, "detail-v1", "detail-v1"])
+        #expect(server.requests.filter { $0.path == "/app/v1/commitments/example" }.count == 1)
+        await store.refresh(instances: ["example"], manual: true)
+        #expect(server.requests.filter { $0.path == "/app/v1/commitments/example" }.count == 2)
+    }
+
+    @Test func artifactFactsNormalizePathToSlug() throws {
+        let fact = try SHAFTJSON.decoder().decode(WorkFact.self, from: Data(#"{"kind":"artifact","ref":"notes/artifacts/summary/index.html"}"#.utf8))
+        #expect(fact.ref == "summary")
+        #expect(WorkFact(kind: "artifact", ref: "notes/artifacts/summary").ref == "summary")
+        #expect(WorkFact(kind: "artifact", ref: "summary").ref == "summary")
+    }
+
+    @Test func historyRequestsAllAndSortsStoppedRows() async throws {
+        let server = StubServer { request in
+            guard request.query("all") == "1" else { return .json(400, "{}") }
+            return .json(200, #"{"works":[{"id":"old","at":"2026-12-21T12:00:00Z","stopped":true},{"id":"new","at":"2026-12-22T12:00:00Z"}]}"#)
+        }
+        let store = WorkStore(client: server.client)
+        #expect(server.requests.isEmpty)
+        let rows = try await store.history(instances: ["example"])
+        #expect(rows.map(\.row.id) == ["new", "old"])
+        #expect(rows.last?.row.stopped == true)
+        #expect(server.requests.map { $0.query("all") } == ["1"])
+    }
+
+    @Test func savedWaitingAndCommitmentsTabsMigrateToWork() throws {
+        let suite = "WorkTests.tabs.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let initial = WorkspaceTabs(defaults: defaults, key: "tabs")
+        initial.open(.place("waiting"), title: "Waiting for You")
+        initial.open(.place("commitments"), title: "Commitments")
+        initial.open(.place("calendar"), title: "Calendar")
+        initial.select("place:commitments")
+
+        let reloaded = WorkspaceTabs(defaults: defaults, key: "tabs")
+        #expect(reloaded.tabs.map(\.content) == [.place("work"), .place("calendar")])
+        #expect(reloaded.tabs.first?.title == "Work")
+        #expect(reloaded.selected == "place:work")
+    }
+
+    @Test func demoServerAnswersWorkWaitingAndCommitmentsRoutes() async throws {
+        let folder = try temporaryFolder("demo-work")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let session = SHAFTSession(
+            pairing: PairingStore(store: MemoryCredentialStore()),
+            outbox: try Outbox(directory: folder.appending(path: "outbox")),
+            drafts: DraftStore(directory: folder.appending(path: "drafts"))
+        )
+        session.startDemo()
+        defer { session.leaveDemo() }
+        let client = try #require(session.store?.client)
+
+        let store = WorkStore(client: client)
+        await store.refresh(instances: ["tundra", "wisp", "ada"])
+        #expect(store.loaded && store.fallbackInstances.isEmpty && store.failures.isEmpty)
+        let sections = store.sections(instance: nil, query: "")
+        #expect(sections.waiting.count == 3)
+        #expect(!sections.inProgress.isEmpty)
+        #expect(!sections.stuckWorks.isEmpty)
+        #expect(!sections.failingRoutines.isEmpty)
+        #expect(!sections.scheduled.isEmpty)
+        #expect(!sections.delivered.isEmpty)
+        #expect(!sections.routines.isEmpty)
+        #expect(sections.upkeepCount > 0)
+
+        // Detail, seen, merge, and stop all work end-to-end against DemoServer.
+        let buildKey = WorkKey(instance: "tundra", id: "w-build01")
+        await store.loadDetail(buildKey)
+        #expect(store.detail?.id == "w-build01")
+        #expect(store.detail?.results.isEmpty == false)
+        let group = try #require(store.groups(for: buildKey.instance).first)
+        let promise = try #require(store.detail?.promises.first)
+        await store.setGroup(instance: buildKey.instance, work: "promise:\(promise.id)", group: group.id)
+        #expect(store.groupError == nil)
+        #expect(store.promiseGroup(instance: buildKey.instance, id: promise.id) == group)
+        #expect(store.works.first { $0.key == buildKey }?.row.group == group)
+        #expect(store.detail?.row.group == group)
+        #expect(store.detail?.promises.first?.group == group)
+        let stamp = try #require(store.detail?.row.at)
+        #expect(await store.markSeen(buildKey, at: stamp.addingTimeInterval(-1)))
+        #expect(store.detail?.row.changed == true)
+        #expect(await store.markSeen(buildKey, at: stamp))
+        #expect(store.detail?.row.changed == false)
+        let stopped = WorkKey(instance: "tundra", id: "w-bench03")
+        await store.loadDetail(stopped)
+        #expect(store.detailKey == stopped)
+        #expect(await store.stop(stopped))
+        #expect(store.detail == nil && store.detailKey == nil)
+        #expect(!store.works.contains { $0.key == stopped })
+        let history = try await store.history(instances: ["tundra"])
+        #expect(history.first { $0.key == stopped }?.row.stopped == true)
+        #expect(await store.follow(stopped))
+        #expect(store.works.contains { $0.key == stopped })
+        await store.loadDetail(stopped)
+        #expect(await store.merge(stopped, into: buildKey.id) == buildKey)
+        #expect(!store.works.contains { $0.key == stopped })
+        #expect(store.detailKey == buildKey && store.detail?.id == buildKey.id)
+        let waiting = try #require(store.waiting.first { $0.work?.id == "w-cache02" })
+        #expect(await store.ignoreWaiting(.items([waiting.id])))
+        #expect(store.works.first { $0.row.id == "w-cache02" }?.row.state == "open")
+        let cacheKey = WorkKey(instance: buildKey.instance, id: "w-cache02")
+        let build = try await client.workDetail(buildKey.instance, id: buildKey.id)
+        let cache = try await client.workDetail(cacheKey.instance, id: cacheKey.id)
+        guard case .value(let buildDetail, _) = build, case .value(let cacheDetail, _) = cache else {
+            Issue.record("Demo details missing")
+            return
+        }
+        #expect(await store.merge(buildKey, into: cacheKey.id) == cacheKey)
+        await store.loadDetail(cacheKey)
+        #expect(store.detail?.promises.map(\.id) == (buildDetail.promises + cacheDetail.promises).map(\.id))
+        #expect(Set(store.detail?.results.map(\.ref) ?? []) == Set((buildDetail.results + cacheDetail.results).map(\.ref)))
+        #expect(store.detail?.chats.count == 1)
+
+    }
+}
+
+
+private actor WorkReplyGate {
+    private(set) var entered = false
+    private var released = false
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func hold() async {
+        entered = true
+        if released { return }
+        await withCheckedContinuation { continuation = $0 }
+    }
+
+    func release() {
+        released = true
+        continuation?.resume()
+        continuation = nil
+    }
+}

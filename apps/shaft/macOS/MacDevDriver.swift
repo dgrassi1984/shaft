@@ -111,6 +111,9 @@ import WebKit
 ///     contact <id>                  open Contacts in the main window with that contact's conversation pushed
 ///     contacts pane|invite|paste|accept <link>|detail [id]|topic [id]|compare [id]|share [id]
 ///                                   open Contacts and optionally a sheet, without pressing a write action
+///     work                          open Work in the main window
+///     workdetail <id>|<inst> <id>|<n>|routines|upkeep
+///                                   open Work and show that work's detail (1-based index, work id, routines or upkeep)
 ///     settingsshot <pane> | <name>  the Settings window on that pane (general, appearance, notifications, instances,
 ///                                   server, supervisor, serverKeys, device), drawn off screen at 760×560 to <name>.png
 ///                                   (SHAFT_DEV_SETTINGS_HEIGHT sets a taller window); instancesettingsshot <instance>
@@ -1256,10 +1259,9 @@ enum MacDevDriver {
             case "meetings": state.show(.meetings)
             case "reminders": state.show(.reminders)
             case "approvals": state.show(.approvals)
-            case "waiting": state.reveal(.waiting)           // as the row does, without bringing the window forward
+            case "work", "waiting", "commitments": state.reveal(.work)  // as the row does, without bringing the window forward
             case "unread": state.reveal(.unread)
             case "artifacts": state.reveal(.artifacts)
-            case "commitments": state.reveal(.commitments)
             case "contacts": state.reveal(.contacts)
             case let page where page.hasPrefix("pin:"):
                 // A pinned row's click: `pin:<n>`, the sidebar's nth pin (from 0), over the pane.
@@ -1274,6 +1276,26 @@ enum MacDevDriver {
             state.place = .contacts
             state.contactOpen = rest
             log("contact open \(rest)")
+        case "work":
+            state.reveal(.work)
+            log("work open")
+        case "workdetail":
+            state.reveal(.work)
+            let parts = rest.split(separator: " ", maxSplits: 1).map(String.init)
+            if parts.isEmpty {
+                state.workDevRequest.show(.index(1))
+            } else if parts[0] == "routines" {
+                state.workDevRequest.show(.routines)
+            } else if parts[0] == "upkeep" {
+                state.workDevRequest.show(.upkeep)
+            } else if parts.count == 1, let index = Int(parts[0]), index > 0 {
+                state.workDevRequest.show(.index(index))
+            } else if parts.count == 2 {
+                state.workDevRequest.show(.id(instance: parts[0], id: parts[1]))
+            } else {
+                state.workDevRequest.show(.id(instance: nil, id: parts[0]))
+            }
+            log("workdetail \(rest.isEmpty ? "1" : rest)")
         case "tables":
             // Each list in the window: its rows and their heights, left to right.
             for table in descendants(of: window?.contentView).compactMap({ $0 as? NSTableView }) {

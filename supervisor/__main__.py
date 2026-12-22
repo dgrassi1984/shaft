@@ -2492,6 +2492,8 @@ def main(argv: list[str]) -> int:
     p = sub.add_parser("recap", help="write each instance's one-line recap now (what it is doing, what it did in the "
                                      "last hour), by a small model; shown by shaft top and the web UI")
     p.add_argument("names", nargs="*")
+    p = sub.add_parser("work", help="list autonomous work for an instance (all by default)")
+    p.add_argument("names", nargs="*")
     p = sub.add_parser("alerts", help="the control panel's open alerts with their ids; 'dismiss ID…' hides them")
     p.add_argument("action", nargs="?", choices=["dismiss"])
     p.add_argument("ids", nargs="*")
@@ -3096,6 +3098,9 @@ def _dispatch(args, parser) -> int:
     if args.cmd == "recap":
         from . import recap
         return recap.command(args.names)
+    if args.cmd == "work":
+        from . import work
+        return work.command(args.names)
     if args.cmd == "alerts":
         return cmd_alerts(args.action, args.ids)
     if args.cmd == "web":

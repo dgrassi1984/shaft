@@ -69,6 +69,7 @@ struct ChatsLayout: View {
     @State private var switching = false
     @Environment(\.openURL) private var openURL
     @State private var contactsVisit = 0
+    @State private var workVisit = WorkVisit()
     /// The iPad's contact conversation pushed over Contacts: here, so leaving Contacts takes it away. Left in Contacts'
     /// own state it stayed over the next destination, Calendar chosen and Morgan still shown (2026-12-15).
     @State private var contactOpen: String?
@@ -118,7 +119,10 @@ struct ChatsLayout: View {
         .environment(\.chatCovered, switching || settings || place != .chat)
         .environment(\.pageCovered, switching || settings)
         .environment(\.openApprovals, { show(.approvals) })
-        .environment(\.openWaiting, { show(.waiting) })
+        .environment(\.openWork, { instance in
+            show(.work)
+            workVisit.instance = instance
+        })
     }
 
     /// What asks for a screen from outside: a notification, a link, a widget.
@@ -142,7 +146,7 @@ struct ChatsLayout: View {
             shell.screen?.dismissPresentations()
             switching = false
             settings = false
-            show(.waiting)
+            show(.work)
             model.openWaiting = false
         }
         // Write, dictate or talk in the chat last open: it comes to the front, and ChatScreen starts. One with an
@@ -184,12 +188,11 @@ struct ChatsLayout: View {
                 // a phone, not presented over it).
                 .navigationDestination(isPresented: shows(.meetings)) { meetingsScreen(.stack) }
                 .navigationDestination(isPresented: shows(.approvals)) { approvalsScreen }
-                .navigationDestination(isPresented: shows(.waiting)) { waitingScreen }
+                .navigationDestination(isPresented: shows(.work)) { workScreen }
                 .navigationDestination(isPresented: shows(.unread)) { unreadScreen }
                 .navigationDestination(isPresented: shows(.contacts)) { contactsScreen() }
                 .navigationDestination(isPresented: shows(.calendar)) { calendarScreen }
                 .navigationDestination(isPresented: shows(.artifacts)) { artifactsScreen }
-                .navigationDestination(isPresented: shows(.commitments)) { commitmentsScreen }
                 .navigationDestination(isPresented: shows(.reminders)) { remindersScreen }
                 // A pinned artifact or document, pushed as the destinations are.
                 .navigationDestination(item: Binding(get: { place.page }, set: { if $0 == nil, place.page != nil { place = .chat } })) { pin in
@@ -209,8 +212,8 @@ struct ChatsLayout: View {
                     leaveSwitcher(for: .meetings)
                 }, approvals: {
                     leaveSwitcher(for: .approvals)
-                }, waiting: {
-                    leaveSwitcher(for: .waiting)
+                }, work: {
+                    leaveSwitcher(for: .work)
                 }, unread: {
                     leaveSwitcher(for: .unread)
                 }, contacts: {
@@ -219,8 +222,6 @@ struct ChatsLayout: View {
                     leaveSwitcher(for: .calendar)
                 }, artifacts: {
                     leaveSwitcher(for: .artifacts)
-                }, commitments: {
-                    leaveSwitcher(for: .commitments)
                 }, reminders: {
                     leaveSwitcher(for: .reminders)
                 }, openArtifact: { pin in
@@ -245,6 +246,7 @@ struct ChatsLayout: View {
     /// A destination chosen in the switcher: pushed under the sheet while it goes, so its content is there when the
     /// sheet is gone. Waiting for the sheet first added its whole animation before the screen asked for anything.
     private func leaveSwitcher(for destination: SidebarPlace) {
+        if destination == .work { workVisit = WorkVisit(revision: workVisit.revision + 1) }
         place = destination
         switching = false
     }
@@ -257,12 +259,11 @@ struct ChatsLayout: View {
                           settings: { settings = true },
                           meetings: session.isDemo ? nil : { show(.meetings) },
                           approvals: { show(.approvals) },
-                          waiting: { show(.waiting) },
+                          work: { show(.work) },
                           unread: { show(.unread) },
                           contacts: { show(.contacts) },
                           calendar: { show(.calendar) },
                           artifacts: { show(.artifacts) },
-                          commitments: { show(.commitments) },
                           reminders: { show(.reminders) },
                           place: place,
                           recordingSince: recorder.started,
@@ -374,11 +375,10 @@ struct ChatsLayout: View {
         case .reminders: remindersScreen
         case .approvals: approvalsScreen
         case .contacts: contactsScreen(opened: $contactOpen)
-        case .waiting: waitingScreen
+        case .work: workScreen
         case .unread: unreadScreen
         case .calendar: calendarScreen
         case .artifacts: artifactsScreen
-        case .commitments: commitmentsScreen
         case .page(let pin): pinnedPage(pin)
         }
     }
@@ -443,8 +443,9 @@ struct ChatsLayout: View {
             .modifier(RecordingInset(recorder: recorder, place: $place))
     }
 
-    private var waitingScreen: some View {
-        WaitingScreen(client: store.client)
+    private var workScreen: some View {
+        WorkScreen(client: store.client, openPage: { show(.page($0)) }, openThread: { open($0) })
+            .environment(\.workVisit, workVisit)
             .environment(store)
             .modifier(RecordingInset(recorder: recorder, place: $place))
     }
@@ -457,12 +458,6 @@ struct ChatsLayout: View {
 
     private var artifactsScreen: some View {
         ArtifactsScreen(client: store.client, open: { show(.page($0)) })
-            .environment(store)
-            .modifier(RecordingInset(recorder: recorder, place: $place))
-    }
-
-    private var commitmentsScreen: some View {
-        CommitmentsScreen(client: store.client)
             .environment(store)
             .modifier(RecordingInset(recorder: recorder, place: $place))
     }
@@ -480,6 +475,7 @@ struct ChatsLayout: View {
 
     /// Meetings or Reminders in the iPad's detail pane, the sidebar's choice.
     private func show(_ shown: SidebarPlace) {
+        if shown == .work { workVisit = WorkVisit(revision: workVisit.revision + 1) }
         inspectorRestore?.cancel()
         path.removeAll()
         contactOpen = shown.keeping(contact: contactOpen, chosen: true)

@@ -66,6 +66,10 @@ class ModelCallError(Exception):
     pass
 
 
+class InvalidAnswer(ModelCallError):
+    """The provider answered, but its answer failed validation."""
+
+
 class NoAnswerYet(ModelCallError):
     """Cut off at max_tokens twice: there is no answer to use."""
 
@@ -194,7 +198,7 @@ def _claude(model, system, messages, max_tokens, effort, schema, log) -> Answer:
                 raise ValueError("not an object")
         except ValueError as e:
             log(Call(said, usage, usd, seconds, f"bad json: {text[:200]}", stop))
-            raise ModelCallError(f"{model} returned non-JSON: {text[:200]!r}") from e
+            raise InvalidAnswer(f"{model} returned non-JSON: {text[:200]!r}") from e
     log(Call(said, usage, usd, seconds, None, stop))
     return Answer(text, usage, usd, said)
 
@@ -256,7 +260,7 @@ def _instructed(transport, model, system, messages, max_tokens, effort, schema, 
         if not problem:
             return Answer(json.dumps(out, ensure_ascii=False), r.usage, r.usd, model)
         unusable = r.text
-    raise ModelCallError(f"{model} gave no usable answer: {problem}")
+    raise InvalidAnswer(f"{model} gave no usable answer: {problem}")
 
 
 def valid(out: object, schema: dict) -> str:

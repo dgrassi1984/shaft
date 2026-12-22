@@ -1,0 +1,39 @@
+{
+  "now": {
+    "goal": "Review figures",
+    "since": "2026-11-03T14:30:00+01:00",
+    "work": {
+      "id": "w-1234abcd",
+      "title": "Review figures"
+    }
+  },
+  "works": [
+    {
+      "id": "w-1234abcd",
+      "title": "Review figures",
+      "why": "Check the report",
+      "state": "waiting",
+      "change": "Delivered the report",
+      "at": "2026-11-03T14:00:00+01:00",
+      "next": {
+        "at": "2026-11-04T14:00:00+01:00",
+        "text": "Check figures"
+      },
+      "changed": true,
+      "delivered_at": "2026-11-03T14:00:00+01:00",
+      "group": null,
+      "count": 2
+    }
+  ],
+  "upkeep": {
+    "count": 1,
+    "rows": [
+      {
+        "at": "2026-11-03T13:45:00+01:00",
+        "goal": "Checked logs"
+      }
+    ]
+  },
+  "unfiled": 0,
+  "error": ""
+}
