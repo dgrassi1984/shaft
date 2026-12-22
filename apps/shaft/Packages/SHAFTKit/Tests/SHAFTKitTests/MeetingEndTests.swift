@@ -164,6 +164,15 @@ struct MeetingEndTests {
         #expect(run.asked.map(\.kind) == ["callMaybeEnded"])
     }
 
+    /// Both on the microphone at the very second the first counts as a call: the second is where it went on.
+    @Test func aCallHandedOverAsItIsRecognisedIsHeardThere() {
+        var run = Run()
+        run.go(5, [Self.zoom])
+        run.go(1, [Self.call(true, true, name: "Chrome", hold: 30), Self.zoom])
+        #expect(run.go(3600, [Self.call(false, true, name: "Chrome", hold: 30)]) == nil)
+        #expect(run.asked.map(\.kind) == ["callMaybeEnded"])
+    }
+
     @Test func switchedOffAndOnAgainGivesTheWholeWait() {
         var run = Run()
         run.go(60, [Self.zoom])

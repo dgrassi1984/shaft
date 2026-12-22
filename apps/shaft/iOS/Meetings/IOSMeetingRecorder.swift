@@ -47,7 +47,7 @@ final class IOSMeetingRecorder {
     @ObservationIgnored private let now: @MainActor () -> Date
     @ObservationIgnored private let device: @MainActor () -> String
     @ObservationIgnored private let notify: @MainActor (String) -> Void
-    @ObservationIgnored private let notifyQuestion: @MainActor (MeetingEndQuestion?) -> Void
+    @ObservationIgnored private let notifyQuestion: @MainActor (MeetingEndQuestion?, Date?) -> Void
     @ObservationIgnored private let notifyStopped: @MainActor (MeetingEndReason) -> Void
     @ObservationIgnored private var questionNotified = false
     @ObservationIgnored private var activity: (any IOSMeetingActivity)?
@@ -72,7 +72,7 @@ final class IOSMeetingRecorder {
          notify: @escaping @MainActor (String) -> Void = IOSMeetingRecorder.postNotification,
          startActivity: @escaping @MainActor (Date) -> (any IOSMeetingActivity)? = { _ in nil },
          defaults: UserDefaults = .standard,
-         notifyQuestion: @escaping @MainActor (MeetingEndQuestion?) -> Void = IOSMeetingRecorder.postQuestionNotification,
+         notifyQuestion: @escaping @MainActor (MeetingEndQuestion?, Date?) -> Void = IOSMeetingRecorder.postQuestionNotification,
          notifyStopped: @escaping @MainActor (MeetingEndReason) -> Void = IOSMeetingRecorder.postStoppedNotification) {
         self.notify = notify
         self.notifyQuestion = notifyQuestion
@@ -114,6 +114,12 @@ final class IOSMeetingRecorder {
 
     func keepRecording() { capture.keepRecording() }
 
+    /// Keep or Stop pressed in the notification.
+    func answer(_ answer: MeetingEndNotification.Answer) {
+        guard answer.fits(recording: started, question: question) else { return }
+        if answer.action == .keep { keepRecording() } else { stop() }
+    }
+
     func sampleWatch(at date: Date? = nil) { capture.sampleWatch(at: date) }
 
     /// The question is a notification while SHAFT is off screen, also when it was first asked on screen and nobody
@@ -121,10 +127,10 @@ final class IOSMeetingRecorder {
     private func questionChanged(_ question: MeetingEndQuestion?) {
         if let question, !foreground {
             questionNotified = true
-            notifyQuestion(question)
+            notifyQuestion(question, started)
         } else if questionNotified {
             questionNotified = false
-            notifyQuestion(nil)
+            notifyQuestion(nil, nil)
         }
     }
 
@@ -173,15 +179,15 @@ final class IOSMeetingRecorder {
     }
 
     /// Asks on the lock screen when a recording question appears in the background; nil removes it.
-    static func postQuestionNotification(_ question: MeetingEndQuestion?) {
+    static func postQuestionNotification(_ question: MeetingEndQuestion?, recording: Date?) {
         let center = UNUserNotificationCenter.current()
         let id = MeetingEndNotification.requestIdentifier
-        guard let question else {
+        guard let question, let recording else {
             center.removePendingNotificationRequests(withIdentifiers: [id])
             center.removeDeliveredNotifications(withIdentifiers: [id])
             return
         }
-        center.add(UNNotificationRequest(identifier: id, content: MeetingEndNotification.content(for: question),
+        center.add(UNNotificationRequest(identifier: id, content: MeetingEndNotification.content(for: question, recording: recording),
                                          trigger: nil))
     }
 

@@ -61,8 +61,14 @@ final class MeetingEndPrompter {
             if let calls, now.timeIntervalSince(calls.at) <= Self.freshCalls { audio = calls.audio }
             readCalls()
         }
-        let reason = watch?.sample(level: recorder.decibels, calls: audio?.calls,
+        var reason = watch?.sample(level: recorder.decibels, calls: audio?.calls,
                                    otherMicrophoneUser: audio?.otherMicrophoneUser ?? false, rules: rules, at: now)
+        if reason == .callEnded {
+            // The answer used is about a second old: look once more, now, in case the call has just come back.
+            let last = MeetingCallDetector.callAudio()
+            reason = watch?.sample(level: recorder.decibels, calls: last?.calls,
+                                   otherMicrophoneUser: last?.otherMicrophoneUser ?? false, rules: rules, at: now)
+        }
         show(watch?.question)
         guard let reason else { return }
         Self.log.info("recording stopped by itself: \(reason.rawValue, privacy: .public)")

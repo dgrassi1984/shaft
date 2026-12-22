@@ -56,12 +56,36 @@ public enum MeetingEndNotification {
         }
     }
 
-    public static func content(for question: MeetingEndQuestion) -> UNMutableNotificationContent {
+    private static let recordingKey = "meeting_recording"
+
+    /// A press of Keep or Stop, with the recording and the kind of question it was asked about: a notification answered
+    /// late must not stop or extend the next recording, nor answer another question.
+    public struct Answer: Sendable, Equatable {
+        public let action: Action
+        let recording: TimeInterval
+        let category: String
+
+        public init?(actionIdentifier: String, content: UNNotificationContent) {
+            guard let action = MeetingEndNotification.action(actionIdentifier),
+                  let recording = content.userInfo[recordingKey] as? TimeInterval else { return nil }
+            self.action = action
+            self.recording = recording
+            category = content.categoryIdentifier
+        }
+
+        public func fits(recording started: Date?, question: MeetingEndQuestion?) -> Bool {
+            guard started?.timeIntervalSince1970 == recording else { return false }
+            return action == .stop || question.map(MeetingEndNotification.category(for:)) == category
+        }
+    }
+
+    public static func content(for question: MeetingEndQuestion, recording: Date) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
         content.title = question.headline
         content.body = question.detail
         content.sound = .default
         content.categoryIdentifier = category(for: question)
+        content.userInfo = [recordingKey: recording.timeIntervalSince1970]
         return content
     }
 

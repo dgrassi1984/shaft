@@ -118,10 +118,16 @@ final class DeviceMeetingCapture {
     func sampleWatch(at date: Date? = nil) {
         guard var recording else { return }
         let at = date ?? now()
-        let before = question?.kind
-        // Interrupted audio says nothing about room silence; the longest limit still applies.
-        let level: Float? = recording.interruption == nil ? audio.decibels : nil
-        let reason = recording.watch.sample(level: level, rules: MeetingEndRules(defaults: defaults), at: at)
+        let before = question
+        // Paused by a phone call or Siri: `interruptionLimit` alone ends it, so the meeting can go on after the call.
+        guard recording.interruption == nil else {
+            recording.watch.pause()
+            self.recording = recording
+            question = nil
+            if before != nil { onQuestion?(nil) }
+            return
+        }
+        let reason = recording.watch.sample(level: audio.decibels, rules: MeetingEndRules(defaults: defaults), at: at)
         let updated = recording.watch.question
         self.recording = recording
         if let reason {
@@ -129,7 +135,7 @@ final class DeviceMeetingCapture {
             return
         }
         question = updated
-        if updated?.kind != before { onQuestion?(updated) }
+        if updated != before { onQuestion?(updated) }       // also a new stop time after a pause
     }
 
     private func handle(_ event: IOSMeetingAudioEvent) {
@@ -194,17 +200,24 @@ final class DeviceMeetingCapture {
         self.recording = nil
         let hadQuestion = question != nil
         question = nil
-        stoppedBecause = reason
+        // "Stopped and saved" would claim too much for a recording with problems: the problem says why it stopped.
+        let incomplete = reason != nil && !recording.sidecar.problems.isEmpty
+        stoppedBecause = incomplete ? nil : reason
         recording.sidecar.ended = ended
         recording.sidecar.stoppedBy = reason?.rawValue
         if let failure { recording.sidecar.problems.append(failure) }
-        let stoppedEarly = failure.map { "Recording stopped early. \($0)" }
+        var stoppedEarly = failure.map { "Recording stopped early. \($0)" }
+        if incomplete, let reason {
+            stoppedEarly = "SHAFT stopped the recording because \(reason.cause). It may be incomplete: "
+                + recording.sidecar.problems.joined(separator: " ")
+        }
         problem = stoppedEarly
         do {
             try recording.sidecar.save(for: recording.file)
         } catch {
             problem = [problem, "Could not save recording details. \(error.localizedDescription)"]
                 .compactMap { $0 }.joined(separator: " ")
+            stoppedBecause = nil
         }
         if hadQuestion { onQuestion?(nil) }
         onFinish?(recording.file, recording.sidecar, stoppedEarly)

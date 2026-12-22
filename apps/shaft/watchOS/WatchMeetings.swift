@@ -103,11 +103,13 @@ final class WatchMeetings {
             let center = UNUserNotificationCenter.current()
             let status = await center.notificationSettings().authorizationStatus
             guard status == .authorized || status == .provisional else { return }
-            guard self.question?.kind == question.kind else { return }
             await ensureNotificationCategories(on: center)
+            guard let started, self.question == question else { return }
             let request = UNNotificationRequest(identifier: MeetingEndNotification.requestIdentifier,
-                                                content: MeetingEndNotification.content(for: question), trigger: nil)
+                                                content: MeetingEndNotification.content(for: question, recording: started),
+                                                trigger: nil)
             try? await center.add(request)
+            if self.question == nil { removeQuestionNotification() }       // answered while it was being posted
         }
     }
 
@@ -264,14 +266,13 @@ final class WatchMeetings {
         nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                                 didReceive response: UNNotificationResponse,
                                                 withCompletionHandler completionHandler: @escaping () -> Void) {
-            let action = MeetingEndNotification.action(response.actionIdentifier)
+            let answer = MeetingEndNotification.Answer(actionIdentifier: response.actionIdentifier,
+                                                       content: response.notification.request.content)
             nonisolated(unsafe) let completionHandler = completionHandler
             Task { @MainActor [weak self] in
-                if let action {
-                    switch action {
-                    case .keep: self?.meetings?.keepRecording()
-                    case .stop: self?.meetings?.stop()
-                    }
+                if let answer, let meetings = self?.meetings,
+                   answer.fits(recording: meetings.started, question: meetings.question) {
+                    if answer.action == .keep { meetings.keepRecording() } else { meetings.stop() }
                 }
                 completionHandler()
             }

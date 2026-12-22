@@ -187,6 +187,15 @@ public struct MeetingEndWatch: Sendable {
         return .longest
     }
 
+    /// The recording is paused (a phone call took the microphone): nothing is asked, nothing stops it, and every wait
+    /// starts again once it goes on.
+    public mutating func pause() {
+        restartCallWaits()
+        listeningSince = nil
+        longestStop = nil
+        question = nil
+    }
+
     private mutating func restartCallWaits() {
         heldSince = [:]
         goneSince = nil
@@ -216,11 +225,10 @@ public struct MeetingEndWatch: Sendable {
     private mutating func callQuestion(_ calls: [CallAudio], otherMicrophoneUser: Bool, at now: Date) -> MeetingEndQuestion? {
         let holding = calls.filter(\.input)
         heldSince = heldSince.filter { name, _ in holding.contains { $0.name == name } }
-        for app in holding {
-            let since = heldSince[app.name] ?? now
-            heldSince[app.name] = since
-            // During a followed call, an app that takes the microphone even briefly may be where the call moved to.
-            if !followed.isEmpty || now.timeIntervalSince(since) >= app.hold { followed.insert(app.name) }
+        for app in holding { heldSince[app.name] = heldSince[app.name] ?? now }
+        // During a followed call, an app that takes the microphone even briefly may be where the call moved to.
+        if !followed.isEmpty || holding.contains(where: { now.timeIntervalSince(heldSince[$0.name] ?? now) >= $0.hold }) {
+            followed.formUnion(holding.map(\.name))
         }
         guard !followed.isEmpty else { return nil }
         // An app that takes the microphone counts at once here: a call moved to another app is not over.

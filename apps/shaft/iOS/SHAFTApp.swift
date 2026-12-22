@@ -239,8 +239,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let contacts = NotificationContent.contacts(from: userInfo)
         if response.actionIdentifier != UNNotificationDefaultActionIdentifier {
             guard response.actionIdentifier != UNNotificationDismissActionIdentifier else { return }
-            if let action = MeetingEndNotification.action(response.actionIdentifier) {
-                await actOnMeetingEnd(action)
+            if MeetingEndNotification.isCategory(content.categoryIdentifier) {
+                if let answer = MeetingEndNotification.Answer(actionIdentifier: response.actionIdentifier, content: content) {
+                    await actOnMeetingEnd(answer)
+                }
                 return
             }
             if let approval, content.categoryIdentifier == ApprovalNotification.category,
@@ -271,13 +273,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         }
     }
 
-    private func actOnMeetingEnd(_ action: MeetingEndNotification.Action) async {
-        switch action {
-        case .keep: meetings.keepRecording()
-        case .stop:
-            meetings.stop()
-            await meetings.settleActivity()
-        }
+    private func actOnMeetingEnd(_ answer: MeetingEndNotification.Answer) async {
+        meetings.answer(answer)
+        if meetings.started == nil { await meetings.settleActivity() }
     }
 
     private func actOnApproval(_ approval: String, _ action: String) async {
