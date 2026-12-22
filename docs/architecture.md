@@ -696,7 +696,7 @@ The operator can also ask the instance to drop or replace an order in the chat i
 The supervisor checks the request against its own copy of the operator's words using a judge, and refuses without
 a positive verdict. The drop records the actor, conversation and what the operator said. A replacement is appended
 with the drop under the same lock. The CLI lists authors, refusal counts and drop details. In the SHAFT app, open
-the chat's ⋯ menu → Settings → Standing orders to manage orders and restore one by adding its text again.
+the chat's ⋯ menu → Settings for <instance> → Standing orders to manage orders and restore one by adding its text again.
 
 Orders are shown verbatim every run and conversation in the `record_order` tool description, or in
 `send_message` when `record_order` is disabled. A judge from the rotation, excluding the instance's own model,

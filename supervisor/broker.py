@@ -2784,7 +2784,7 @@ class Broker:
     def _drop_order(self, id: str, replacement: str = "") -> str:
         """Only the supervisor's copy of this reply's operator messages can authorize a drop."""
         from . import core, metrics, orders, web_chat
-        help_ = (f" In the SHAFT app: chat's ⋯ menu → Settings → Standing orders; in the web UI: ⋯ → Config → "
+        help_ = (f" In the SHAFT app: chat's ⋯ menu → Settings for {self.name} → Standing orders; in the web UI: ⋯ → Config → "
                  f"Standing orders; or shaft orders {self.name} drop {id}. He can also ask in chat.")
         if self.as_of is not None:
             raise PermissionError("drop_order is unavailable in a trial replay." + help_)
@@ -2864,7 +2864,7 @@ class Broker:
                     core.log(f"{self.name}: drop_order check log failed: {e}")
         new = dropped.get("replacement")
         replaced = f" Replaced by {new['id']}: {new['text']}." if new else ""
-        return (f"Dropped standing order {id}: {dropped['text']}.{replaced} The operator sees it under Settings → Standing orders with "
+        return (f"Dropped standing order {id}: {dropped['text']}.{replaced} The operator sees it in the app's Standing orders with "
                 "his words and can restore it. Tell him what changed in your reply.")
 
     def _nothing_to_do(self, reason: str) -> str:

@@ -2668,7 +2668,7 @@ routes answers `404 not_found`. The app says "This needs a newer SHAFT server."
 
 #### 18.6.2 Standing orders
 
-In the SHAFT app, the chat's ⋯ menu → Settings → Standing orders. These paired-device routes run the
+In the SHAFT app, the chat's ⋯ menu → Settings for <instance> → Standing orders. These paired-device routes run the
 `shaft orders <n> ... --json` verb with the device's actor. All three return
 `{"orders": [Order], "dropped": [Order], "max_text": 1000, "max_orders": 40}`.
 Orders in force are oldest first, and the 20 most recently dropped are newest first.
