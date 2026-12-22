@@ -2130,7 +2130,7 @@ def _act_map(base, web_chat, name, with_stops):
     chat = web_chat.from_chat(name, ME, create=True)
     row = {"id": "m-" + os.urandom(4).hex(), "title": "Bologna to Porretta Terme", "mode": "car",
            "created": now, "computed_at": now, "start": place("Bologna Centrale station", start),
-           "end": place("Porretta Terme station", end), "via": [], "road": 0, "usual": None,
+           "end": place("Porretta Terme station", end), "via": [], "private": False, "road": 0, "usual": None,
            "roads": roads, "stops": stops, "shown": {"cid": chat["id"], "at": now}}
     path = base / "sup" / "maps" / f"{name}.json"
     data = _read_json(path)
