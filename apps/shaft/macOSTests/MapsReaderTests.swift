@@ -67,6 +67,24 @@ struct MapsReaderTests {
         #expect(Reader.distinctHint(road, others: []) == nil)
     }
 
+    @Test func roadJSONSimplifiesLongLinesAndKeepsBendsAndEnds() throws {
+        let points = (0 ..< 5000).map { i in
+            point(i == 2500 ? 0.001 : 0, Double(i) * 0.00001)
+        }
+        let road = Reader.Road(name: "Example", distance: 6000, duration: 600, tolls: false, notices: [],
+                               points: points, hint: points[2500])
+        let encoded = try #require(road.json["points"] as? String)
+        let simplified = try Reader.decode(encoded)
+        #expect(simplified.count == 5)
+        #expect(simplified.map(\.latitude) == [0, 0, 0.001, 0, 0])
+        #expect(simplified.first?.longitude == 0 && simplified.last?.longitude == 0.04999)
+        #expect(road.json["via_hint"] as? [Double] == [0.001, 0.025])
+        let jitter = [point(0, 0), point(0.00005, 0.01), point(0, 0.02)]
+        #expect(Reader.simplify(jitter).count == 2)
+        let crossing = [point(0, 179.99), point(0, 180), point(0, -179.99)]
+        #expect(Reader.simplify(crossing).map(\.longitude) == [179.99, -179.99])
+    }
+
     @Test func alternativesWithEqualNamesHaveDistinctLabels() {
         let road = Reader.Road(name: "Example", distance: 1000, duration: 60, tolls: false, notices: [], points: nil)
         var longer = road

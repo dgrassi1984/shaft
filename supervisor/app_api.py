@@ -881,6 +881,33 @@ def _card_action(name: str, data: dict) -> dict:
     return card
 
 
+def _map_usual(req: Request, n: str) -> Response:
+    from . import maps
+    data = _body(req)
+    road = data.get("road")
+    if type(road) is not int:
+        raise Refusal(400, "bad_request", "road must be an integer.")
+    try:
+        return _json(200, {"map": maps.save_usual(n, _str(data, "map"), road)})
+    except maps.Missing as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except maps.Refused as e:
+        raise Refusal(409, "refused", str(e)) from None
+
+
+def _map_list(req: Request, n: str) -> Response:
+    from . import maps
+    return _json(200, {"usual": maps.usual(n)})
+
+
+def _map_forget(req: Request, n: str) -> Response:
+    from . import maps
+    try:
+        return _json(200, {"usual": maps.forget(n, _str(_body(req), "name"))})
+    except maps.Missing as e:
+        raise Refusal(404, "not_found", str(e)) from None
+
+
 def _card(req: Request, n: str) -> Response:
     return _json(200, {"card": _card_json(_card_action(n, _body(req)))})
 
@@ -3875,6 +3902,9 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/services/(?P<service>scheduler)/(?P<act>cancel)", {"POST": _service_action}),
     (rf"/chat/{N}", {"GET": _feed}),
     (rf"/chat/{N}/card", {"POST": _card}),
+    (rf"/map/{N}", {"GET": _map_list}),
+    (rf"/map/{N}/usual", {"POST": _map_usual}),
+    (rf"/map/{N}/forget", {"POST": _map_forget}),
     (rf"/chat/{N}/answer", {"POST": _answer}),
     (rf"/chat/{N}/send", {"POST": _send}),
     (rf"/chat/{N}/stream", {"GET": _stream}),

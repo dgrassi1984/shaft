@@ -32,6 +32,7 @@ MEMORY_TOOLS = ("search_memory", "search_corrections", "remember", "rewrite_fact
 # its name says (PLUGIN_SOURCES: gmail and mail_tail are mail, cal-watch calendar, gdrive drive). Every tool touches
 # its own name.
 TOOL_SOURCES = {
+    **{t: ("maps",) for t in ("map_search", "map_route", "map_along", "map_show", "map_usual")},
     "web_search": ("web",), "fetch_page": ("web",), "http_request": ("web",), "browse": ("web",),
     "drive_search": ("drive",), "drive_read": ("drive",), "drive_download": ("drive",),
     "gchat_search": ("gchat",), "gchat_read": ("gchat",), "gchat_download": ("gchat",),

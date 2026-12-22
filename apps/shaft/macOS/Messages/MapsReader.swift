@@ -223,7 +223,7 @@ enum MapsReader {
 
         var json: [String: Any] {
             ["name": name, "distance_m": distance, "duration_s": duration, "tolls": tolls, "notices": notices,
-             "points": points.map(encode) ?? NSNull(), "via_hint": hint.map(pair) ?? NSNull()]
+             "points": points.map { encode(simplify($0)) } ?? NSNull(), "via_hint": hint.map(pair) ?? NSNull()]
         }
     }
 
@@ -358,6 +358,50 @@ enum MapsReader {
     }
 
     // MARK: Geometry
+
+    /// Iterative Douglas-Peucker. Project once and measure in local metres at each point.
+    static func simplify(_ points: [Coordinate]) -> [Coordinate] {
+        guard points.count > 2 else { return points }
+        let world = MKMapSize.world.width
+        var projected: [(x: Double, y: Double, scale: Double)] = []
+        projected.reserveCapacity(points.count)
+        for point in points {
+            let map = MKMapPoint(point)
+            var x = map.x
+            if let last = projected.last {
+                x -= world * ((x - last.x) / world).rounded()
+            }
+            let scale = MKMetersPerMapPointAtLatitude(point.latitude)
+            projected.append((x, map.y, scale * scale))
+        }
+        var keep = [Bool](repeating: false, count: points.count)
+        keep[0] = true
+        keep[points.count - 1] = true
+        var pending = [(0, points.count - 1)]
+        while let (first, last) = pending.popLast() {
+            let a = projected[first], b = projected[last]
+            let dx = b.x - a.x, dy = b.y - a.y
+            let squared = dx * dx + dy * dy
+            var farthest = first, maximum = 100.0  // 10 metres squared
+            for i in (first + 1) ..< last {
+                let p = projected[i]
+                let x = p.x - a.x, y = p.y - a.y
+                let fraction = squared == 0 ? 0 : min(1, max(0, (x * dx + y * dy) / squared))
+                let offX = x - fraction * dx, offY = y - fraction * dy
+                let off = (offX * offX + offY * offY) * p.scale
+                if off > maximum {
+                    maximum = off
+                    farthest = i
+                }
+            }
+            if farthest != first {
+                keep[farthest] = true
+                pending.append((first, farthest))
+                pending.append((farthest, last))
+            }
+        }
+        return points.indices.compactMap { keep[$0] ? points[$0] : nil }
+    }
 
     struct Position {
         let off: Double
