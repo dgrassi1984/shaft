@@ -44,7 +44,7 @@ class TailnetUserNoneTest(unittest.TestCase):
         self.post.assert_not_called()
 
     def test_tailnet_user_none_reminder_thread_closes_after_keep_hours(self):
-        entry = reminder_threads._open(NAME, "Review", NOW)
+        entry = reminder_threads._open(NAME, {"id": "r-20261204-00000001", "title": "Review", "source": None}, NOW)
         row = {"status": "done", "completed_at": NOW.isoformat()}
         close_at = NOW + timedelta(hours=reminder_threads.KEEP_H)
         reminder_threads._tidy(NAME, entry, row, close_at)
