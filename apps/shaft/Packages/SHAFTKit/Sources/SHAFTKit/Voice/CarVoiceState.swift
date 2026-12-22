@@ -64,6 +64,13 @@ public enum CarVoiceState: String, CaseIterable, Sendable {
     /// Whether Mute needs the navigation bar because the action row cannot hold it beside Send or Add.
     public static func muteInBar(room: Int) -> Bool { room < 2 }
 
+    /// The newest answer can offer its last usable map when the conversation closes.
+    public static func latestRoute(in replies: [AssistantItem]) -> ChatMap? {
+        replies.max(by: { $0.ts < $1.ts })?.maps.last(where: { map in
+            !map.isExpired && MapLinks.apple(map, road: map.road, stops: Set(map.stops.indices)) != nil
+        })
+    }
+
     /// The instances the car offers: those whose voice mode is on, in the server's order.
     public static func voiceInstances(_ rows: [InstanceRow]) -> [String] {
         rows.filter { $0.voiceMode == "on" }.map(\.name)

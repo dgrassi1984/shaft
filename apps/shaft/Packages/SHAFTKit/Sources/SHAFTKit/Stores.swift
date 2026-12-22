@@ -1217,11 +1217,42 @@ public final class ChatStore {
     /// Structured answers stay on their cards while sending, and retain their body for Retry.
     public let questionAnswers = QuestionAnswers()
 
+    @ObservationIgnored private var mailCheckDue: [String: ContinuousClock.Instant] = [:]
+    @ObservationIgnored private var checkingMail: Set<String> = []
+    public private(set) var mailCheckErrors: [String: APIError] = [:]
+
+    public func refreshMailDraft(file: String) async {
+        let now = ContinuousClock.now
+        guard confirmed, let client, !checkingMail.contains(file),
+              mailCheckDue[file].map({ $0 <= now }) ?? true else { return }
+        mailCheckDue[file] = now.advanced(by: .seconds(20))
+        checkingMail.insert(file)
+        defer { checkingMail.remove(file) }
+        do {
+            let draft = try await client.refreshMailDraft(instance, file: file)
+            mailCheckErrors.removeValue(forKey: file)
+            let current = content?.items.compactMap { item -> MailDraft? in
+                guard case .sent(let message) = item, message.file == file else { return nil }
+                return message.mailDraft
+            }.first
+            if draft != current, isPolling {
+                stop()
+                start()
+            }
+        } catch {
+            if let error = APIError.from(error) { mailCheckErrors[file] = error }
+        }
+    }
+
     public func answerQuestion(file: String, picked: [Int], other: String?,
-                               text: String? = nil, isDraft: Bool = false) async {
+                               text: String? = nil, mail: MailEdit? = nil, isDraft: Bool = false) async {
         guard confirmed, let client, let chatID else { return }
         await questionAnswers.send(file: file, cid: chatID, picked: picked, other: other,
-                                   text: text, isDraft: isDraft, instance: instance, client: client)
+                                   text: text, mail: mail, isDraft: isDraft, instance: instance, client: client)
+        if questionAnswers.pending[file]?.error?.code == "changed", isPolling {
+            stop()
+            start()
+        }
     }
 
     public func retryQuestion(file: String) async {
@@ -1363,10 +1394,13 @@ public final class ChatStore {
             let moved = polledFeed != nil && polledFeed?.version != feed.version
             polledFeed = feed
             confirmed = true
-            if !questionAnswers.edits.isEmpty || !questionAnswers.pending.isEmpty {
+            if !questionAnswers.edits.isEmpty || !questionAnswers.mailEdits.isEmpty || !questionAnswers.pending.isEmpty {
                 for case .sent(let message) in feed.content?.items ?? [] {
-                    if let file = message.file, let answer = message.answer {
+                    guard let file = message.file else { continue }
+                    if let answer = message.answer {
                         questionAnswers.receiveAnswer(file: file, answer: answer)
+                    } else if let draft = message.mailDraft {
+                        questionAnswers.reconcileMail(file: file, draft: draft)
                     }
                 }
             }

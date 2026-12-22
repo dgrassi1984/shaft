@@ -5,7 +5,7 @@ import urllib.parse
 from html.parser import HTMLParser
 from unittest import mock
 
-from supervisor import core, gchat, google, outbox, questions, web, web_pages, web_views
+from supervisor import app_api, core, gchat, google, outbox, questions, web, web_pages, web_views
 from supervisor.tests import test_app_api as fixtures
 
 
@@ -96,6 +96,84 @@ class QuestionCardTest(unittest.TestCase):
         self.assertNotIn("No longer waiting", html)
         self.assertNotIn('data-answer="1"', html)
 
+    def mail_draft(self, **extra):
+        return {"state": "pending", "account": "work", "from": 'Operator <op"a@example.com>',
+                "to": 'Anna <a@example.com>, "O\'Neil" <o@example.com>', "cc": "<cc@example.com>",
+                "bcc": 'b"c@example.com', "subject": 'Re: <script>alert(1)</script>',
+                "text": "</textarea><script>x</script>\nLine 2", "formatted": True,
+                "attachments": [{"name": "<a&b>.pdf", "size": 1536}, {"name": "note.txt", "size": 512}],
+                "version": 'v"1<2>', "max": 50000,
+                "url": 'https://mail.google.com/mail/?authuser=op%40example.com&x="1"#drafts?compose=v1',
+                "sent": None, "how": None, **extra}
+
+    def test_mail_draft_pending_markup_and_escaping(self):
+        md = self.mail_draft()
+        item = self.item(mail_draft=md)
+        html = self.render(item)
+        fields = Fields(html).values
+        self.assertEqual(fields["mail_version"], 'v"1<2>')
+        for suffix, name, label in (
+            ("to", "mail_to", "To"), ("cc", "mail_cc", "Cc"), ("bcc", "mail_bcc", "Bcc"),
+            ("subject", "mail_subject", "Subject"),
+        ):
+            self.assertIn(f'<label for="mail-{suffix}-q&quot;&lt;.md">{label}</label>', html)
+            self.assertIn(f'<input id="mail-{suffix}-q&quot;&lt;.md" type="text" name="{name}"', html)
+        self.assertIn('<label for="mail-text-q&quot;&lt;.md">Body</label>', html)
+        self.assertIn('<textarea id="mail-text-q&quot;&lt;.md" name="mail_text" maxlength="50000"', html)
+        self.assertIn('>\n&lt;/textarea&gt;&lt;script&gt;x&lt;/script&gt;\nLine 2</textarea>', html)
+        self.assertIn('From Operator &lt;op&quot;a@example.com&gt;', html)
+        self.assertIn('&lt;a&amp;b&gt;.pdf <span class="dim">(1.5 KB)</span>', html)
+        self.assertIn('note.txt <span class="dim">(512 B)</span>', html)
+        self.assertIn("This email has formatting made in Gmail. If you change its text here, it goes out as plain text.",
+                      html)
+        self.assertIn('href="https://mail.google.com/mail/?authuser=op%40example.com&amp;x=&quot;1&quot;#drafts?compose=v1"'
+                      ' target="_blank" rel="noopener">Open in Gmail</a>', html)
+        self.assertNotIn("<script>", html)
+        self.assertEqual(self.render(item), html)
+
+        plain = self.render(self.item(mail_draft=self.mail_draft(formatted=False, url=None, attachments=[])))
+        self.assertNotIn("formatting made in Gmail", plain)
+        self.assertNotIn("Open in Gmail", plain)
+        self.assertNotIn("Attachments", plain)
+
+    def test_mail_draft_settled_states(self):
+        sent_card = self.render(self.item(
+            open=False, answer={"picked": [0], "other": None},
+            mail_draft=self.mail_draft(state="sent", how="card", sent="2026-11-03T14:05:00", url=None)))
+        self.assertIn("Sent 14:05", sent_card)
+        self.assertNotIn("Sent from Gmail", sent_card)
+        self.assertIn('To: Anna &lt;a@example.com&gt;, &quot;O&#x27;Neil&quot; &lt;o@example.com&gt;', sent_card)
+        self.assertIn("Subject: Re: &lt;script&gt;alert(1)&lt;/script&gt;", sent_card)
+        self.assertIn("&lt;/textarea&gt;&lt;script&gt;x&lt;/script&gt;\nLine 2", sent_card)
+        self.assertNotIn('data-answer="1"', sent_card)
+        self.assertNotIn("No longer waiting for an answer.", sent_card)
+        self.assertNotIn("<script>", sent_card)
+
+        sent_gmail = self.render(self.item(
+            open=False, answer=None,
+            mail_draft=self.mail_draft(state="sent", how="gmail", sent="2026-11-03T14:09:00", url=None)))
+        self.assertIn("Sent from Gmail 14:09", sent_gmail)
+        self.assertIn("Subject: Re: &lt;script&gt;alert(1)&lt;/script&gt;", sent_gmail)
+        self.assertIn("&lt;/textarea&gt;&lt;script&gt;x&lt;/script&gt;\nLine 2", sent_gmail)
+        self.assertNotIn('data-answer="1"', sent_gmail)
+
+        for state, expected, answer in (
+            ("gone", "No longer in Gmail&#x27;s Drafts.", None),
+            ("replaced", "Replaced by a newer draft.", None),
+            ("discarded", "Not sent: it is in Gmail&#x27;s Drafts.", {"picked": [1], "other": None}),
+        ):
+            with self.subTest(state=state):
+                html = self.render(self.item(open=False, answer=answer, mail_draft=self.mail_draft(state=state)))
+                self.assertIn(expected, html)
+                self.assertNotIn('data-answer="1"', html)
+                self.assertNotIn("No longer waiting for an answer.", html)
+
+        other_only = self.render(self.item(
+            open=False, answer={"picked": [], "other": "Ask about Friday"},
+            mail_draft=self.mail_draft(state="pending")))
+        self.assertIn("You answered: Other: Ask about Friday", other_only)
+        self.assertNotIn('data-answer="1"', other_only)
+
 
 class QuestionRoutesTest(fixtures.AppTest):
     choice_question = fixtures.ChoiceAnswerTest.choice_question
@@ -175,3 +253,35 @@ class QuestionRoutesTest(fixtures.AppTest):
         self.assertEqual(self.post(fields, {"sec-fetch-site": "cross-site"}).status, 403)
         self.assertNotIn("choice.md", questions.answers())
         self.assertEqual(self.post(fields, {"x-csrf-token": self.csrf(self.cookie)}).status, 200)
+
+    def test_mail_draft_post_builds_mail_only_for_picked_zero(self):
+        token = {"x-csrf-token": self.csrf(self.cookie)}
+        base = {"cid": "from", "file": "choice.md", "mid": "web-mail-1",
+                "mail_version": "v1", "mail_to": "a@example.com", "mail_cc": "c@example.com",
+                "mail_bcc": "", "mail_subject": "Hello", "mail_text": "Line 1\r\nLine 2"}
+        with mock.patch.object(app_api, "_answer_question", return_value={"said": "Sent."}) as answer_q:
+            r = self.post({**base, "picked": "0"}, token)
+            self.assertEqual(r.status, 200, r.body)
+            data = answer_q.call_args.args[2]
+            self.assertEqual(data["picked"], [0])
+            self.assertEqual(data["mail"], {"version": "v1", "to": "a@example.com", "cc": "c@example.com",
+                                            "bcc": "", "subject": "Hello", "text": "Line 1\r\nLine 2"})
+
+            answer_q.reset_mock()
+            r = self.post({**base, "picked": "1"}, token)
+            self.assertEqual(r.status, 200, r.body)
+            data = answer_q.call_args.args[2]
+            self.assertEqual(data["picked"], [1])
+            self.assertNotIn("mail", data)
+
+            answer_q.reset_mock()
+            r = self.post({**base, "picked": "", "other": "Wait"}, token)
+            self.assertEqual(r.status, 200, r.body)
+            data = answer_q.call_args.args[2]
+            self.assertEqual(data["picked"], [])
+            self.assertNotIn("mail", data)
+
+            answer_q.reset_mock()
+            r = self.post({"cid": "from", "file": "choice.md", "mid": "web-mail-2", "picked": "0"}, token)
+            self.assertEqual(r.status, 200, r.body)
+            self.assertNotIn("mail", answer_q.call_args.args[2])

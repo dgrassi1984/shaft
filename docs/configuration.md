@@ -88,6 +88,7 @@ Defaults below are source defaults, not values read from this checkout's private
 
 | Name | Default | Meaning | Declaration |
 |---|---|---|---|
+| `SHAFT_MAPS_HOURS` | `24` | hours to keep computed Apple Maps data | [maps.py](../supervisor/maps.py) |
 | `SHAFT_ACTION_INSTANCES` | empty | Instances using conservative operator action classes; comma-separated, empty disables | [actions.py](../supervisor/actions.py) |
 | `SHAFT_APNS_KEY_ID` | empty | APNs signing key id; empty disables native push | [apns.py](../supervisor/apns.py) |
 | `SHAFT_APNS_TEAM_ID` | empty | Apple developer team id for native push | [apns.py](../supervisor/apns.py) |

@@ -8,7 +8,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 
 | Module | Classes | Functions |
 |---|---|---|
-| `apps/shaft/DevServer/fixture_server.py` | — | `setup`, `seed`, `act`, `main` |
+| `apps/shaft/DevServer/fixture_server.py` | — | `pretend_gmail`, `setup`, `seed`, `act`, `main` |
 | `apps/shaft/DevServer/test_fixture_contacts.py` | `FixtureContactsTest` | — |
 | `apps/shaft/DevServer/test_fixture_keys.py` | `FixtureKeysTest` | — |
 | `apps/shaft/DevServer/test_fixture_orders.py` | `FixtureOrdersTest` | — |
@@ -114,8 +114,10 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/listen_worker.py` | `Progress`, `Engines` | `hints`, `calendar_event`, `speaker_caps`, `recover`, `recorder_problems`, `process_next`, `main` |
 | `supervisor/localmodel.py` | — | `server_of`, `is_service`, `pinned_by`, `idle_exit_due`, `answers`, `plist`, `pack_problem`, `ensure`, `down_problem` |
 | `supervisor/location.py` | `Refused` | `check`, `record`, `forget`, `reports`, `state`, `text` |
-| `supervisor/mail.py` | `NotVisible`, `HistoryExpired` | `labels`, `label_id`, `visible`, `get_thread`, `row`, `search`, `history_now`, `history`, `header`, `attachments`, `body_text`, `sender_line`, `render`, `pick_attachment`, `attachment_bytes`, `reply_defaults`, `build_message`, `create_draft`, `update_draft`, `label_message`, `draft_message_id` |
+| `supervisor/mail.py` | `NotVisible`, `HistoryExpired` | `labels`, `label_id`, `visible`, `get_thread`, `row`, `search`, `history_now`, `history`, `header`, `attachments`, `body_text`, `sender_line`, `render`, `pick_attachment`, `attachment_bytes`, `reply_defaults`, `build_message`, `create_draft`, `update_draft`, `label_message`, `draft_message_id`, `read_draft`, `send_draft`, `find_sent`, `parse_addresses`, `draft_fields`, `edit_draft` |
+| `supervisor/mail_card.py` | `Changed`, `Unknown` | `card_text`, `register`, `post`, `replaced`, `refresh`, `validate`, `differs`, `send`, `sent_note`, `shown` |
 | `supervisor/mailbox.py` | — | `device_lock`, `read_key`, `key_for`, `rotate` |
+| `supervisor/maps.py` | `Refused`, `Missing`, `Tools` | `available`, `read`, `path`, `store`, `snapshot`, `public`, `shown`, `items`, `apple_link`, `save_usual`, `usual`, `forget` |
 | `supervisor/mcp_server.py` | — | `handle`, `serve`, `install`, `uninstall`, `command` |
 | `supervisor/meeting_proposals.py` | — | `create`, `drop`, `pending`, `decide` |
 | `supervisor/meeting_upcoming.py` | — | `today_end`, `upcoming`, `remaining_today`, `join_url`, `read` |
@@ -136,7 +138,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/opsecrets.py` | — | `command` |
 | `supervisor/order.py` | `Refused`, `Missing` | `threads`, `hand_ordered`, `move_thread`, `sort_threads_by_update`, `thread_order_rev`, `set_thread_pin`, `instances`, `move_instance`, `pinned_threads`, `thread_pins_rev`, `instance_rev`, `sidebar`, `artifact_pins`, `pinned`, `pinned_docs`, `set_pin`, `set_doc_pin`, `forget_doc` |
 | `supervisor/orders.py` | `Missing` | `path`, `checks_path`, `listing`, `clean`, `in_force`, `add`, `added`, `drop`, `recent_dropped`, `snapshot`, `line`, `corrections`, `case`, `check`, `requested`, `request_case`, `log_check`, `refusal`, `shown`, `violations` |
-| `supervisor/outbox.py` | `Refused` | `store`, `new`, `get`, `of_card`, `update`, `signed_text`, `edited_note`, `card_text`, `sendable`, `discard`, `send_gchat`, `whatsapp_link`, `whatsapp_note` |
+| `supervisor/outbox.py` | `Refused` | `store`, `new`, `get`, `of_card`, `pending_mail`, `mail_of`, `mail_registry`, `update`, `signed_text`, `edited_note`, `card_text`, `sendable`, `discard`, `send_gchat`, `whatsapp_link`, `whatsapp_note` |
 | `supervisor/outcomes.py` | — | `records`, `draft_records`, `delivery_lines`, `record_text`, `lines`, `offer_lines` |
 | `supervisor/page_seen.py` | `Missing` | `baseline`, `changed`, `listing`, `mark`, `operator_saved`, `forget` |
 | `supervisor/panel.py` | — | `cached`, `jsonl`, `judge_usd`, `codex_rate`, `claude_rate`, `costs`, `judgments`, `traits`, `template_merges`, `journal_heading`, `instance_detail`, `probation_events`, `changes`, `trials`, `trial_progress`, `battery_status`, `evals`, `surprise_summary`, `log_tail`, `services_detail`, `scheduled_runs`, `extras`, `pause_alert`, `provider_alerts`, `alerts`, `model_down_problem`, `log_alert_id`, `transcripts`, `transcript_summary`, `transcript_lines`, `dismissed`, `dismiss` |
@@ -188,6 +190,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/contacts_relay.py` | `Mailbox` | — |
 | `supervisor/tests/contacts_worker.py` | — | `keep_worker` |
 | `supervisor/tests/fakellm.py` | `FakeLLM` | — |
+| `supervisor/tests/gmail_drafts.py` | `GmailDrafts` | — |
 | `supervisor/tests/mindfix.py` | — | `commit_at`, `store_state` |
 | `supervisor/tests/node_helpers.py` | — | `requires_tool` |
 | `supervisor/tests/process_helpers.py` | — | `assert_process_gone` |
@@ -198,7 +201,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_anticipated.py` | `AnticipatedStorageTest`, `AnticipatedTest` | — |
 | `supervisor/tests/test_api.py` | `KeepingStringIO`, `FakeProc`, `ReplyAdmissionTest`, `ApiTest`, `InterjectTest`, `LongReplyTest`, `InboxDoorbellTest`, `ConversationIdTest`, `StreamHeardTest`, `TailscaleLookupTest`, `OutsideTheGuiSessionTest` | `fake_run_agent` |
 | `supervisor/tests/test_apns.py` | `APNsTest` | `unb64`, `raw_to_der` |
-| `supervisor/tests/test_app_api.py` | `StubApns`, `AppTest`, `ChoiceAnswerTest`, `CyclesTest`, `CommitmentsTest`, `AuthTest`, `PairingTest`, `FeedTest`, `PinnedCardTest`, `LongPollTest`, `SendTest`, `SeenTest`, `FeedbackTest`, `DocsTest`, `PushTest`, `MailboxTest`, `FixturesTest` | `turn`, `html_keys`, `json_keys`, `write_or_check_fixtures` |
+| `supervisor/tests/test_app_api.py` | `StubApns`, `AppTest`, `ChoiceAnswerTest`, `CyclesTest`, `CommitmentsTest`, `AuthTest`, `PairingTest`, `FeedTest`, `PinnedCardTest`, `MapsApiTest`, `LongPollTest`, `SendTest`, `SeenTest`, `FeedbackTest`, `DocsTest`, `PushTest`, `MailboxTest`, `FixturesTest` | `turn`, `html_keys`, `json_keys`, `write_or_check_fixtures` |
 | `supervisor/tests/test_app_api_delete.py` | `DeleteInstanceTest`, `SetupModelsTest` | — |
 | `supervisor/tests/test_app_api_google_login.py` | `GoogleLoginRouteTest`, `ConsoleUrlTest` | — |
 | `supervisor/tests/test_app_api_live_state.py` | `LiveStateTest`, `PausedSidebarTest` | — |
@@ -359,11 +362,13 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_m5_pushes.py` | `PushTest` | — |
 | `supervisor/tests/test_m7_m9_regressions.py` | `Clock`, `Fixture`, `OutcomesTest`, `JudgingTest`, `PlanTest` | — |
 | `supervisor/tests/test_mail.py` | `FakeGmail`, `MailCase`, `EnforcementTest`, `OfferedTest`, `ReplayTest`, `AttachmentTest`, `ConfigTest`, `CliTest`, `TemplatePromptTest` | `ms`, `b64`, `applefile`, `msg`, `git` |
+| `supervisor/tests/test_mail_card.py` | `MailCardCase`, `MailCardTest`, `OrdersBypassTest`, `DraftFieldsTest` | `html_draft` |
 | `supervisor/tests/test_mail_draft.py` | `DraftGmail`, `DraftTest` | — |
 | `supervisor/tests/test_mail_draft_grant.py` | `Forms`, `MailDraftGrantTest` | — |
 | `supervisor/tests/test_mail_paging.py` | `PagingTest`, `SearchPagingTest` | — |
 | `supervisor/tests/test_mail_watch_labels.py` | `ChosenLabelsTest`, `WatchVerbTest`, `AccessShapeTest`, `WebWatchTest` | — |
 | `supervisor/tests/test_mail_whole_mailbox.py` | `WholeMailboxReadTest`, `WholeMailboxHistoryTest`, `WholeMailboxWatchTest`, `WholeMailboxCliTest`, `WholeMailboxAccessTest` | — |
+| `supervisor/tests/test_maps.py` | `MapsTest` | `place` |
 | `supervisor/tests/test_measure_yields.py` | `MeasurementYieldsToRepliesTest` | — |
 | `supervisor/tests/test_measurement.py` | `InstanceDirCase`, `CycleValueTest`, `JudgingTest`, `ValueTest`, `JudgeMixTest`, `JudgeMixWithinRotationTest`, `ModelTest`, `ProbationMeasureTest`, `ChanceOfDropTest`, `BatteryExamCopyTest`, `HiddenTestsTest`, `BatteryScheduleTest`, `BatteryResultsTest`, `BrokerRootTest`, `BatteryEndToEndTest` | `judgment`, `valued_j`, `tree` |
 | `supervisor/tests/test_mechanisms_248.py` | `UnrecordedOrdersReachInstanceTest`, `IdenticalJobMessagesDroppedTest` | — |

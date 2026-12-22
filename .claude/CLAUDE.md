@@ -15,6 +15,8 @@
   a real cycle would and records them; a trial never takes an instance's time on the local model.
 - An instance reads the operator's mail only through the broker's mail tools: it never holds a mail credential, and the
   supervisor checks the granted label (or the whole-mailbox grant, `*`) on every thread it returns, reads or downloads from.
+- An instance never sends email from the operator's address: a Gmail draft goes out only when the operator presses Send, on
+  its card (`mail_card.send`, reached only from the card's answer) or in Gmail, and the card sends only what it shows.
 - An instance reads the operator's Drive only through the broker's Drive tools: it never holds a Drive credential on
   the operator's account, and the supervisor checks the grant and reach on every file.
 - An instance reads the operator's Google Chat only through the broker's Chat tools: it never holds a Chat credential on the operator's account, and the supervisor checks the grant on every call and marks every message as written by its sender.

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import SHAFTKit
 
@@ -386,7 +387,48 @@ struct WatchTurnTests {
         let payload = try #require(try await WatchTurn.latest("tundra", client: server.client, fallback: .en))
         #expect(payload.text == "Still on it: 3 of 5 done.")
         #expect(payload.mid == nil)
-        #expect(!server.requests.contains { $0.path == "/app/v1/chat/tundra" }, "no feed read when a reply runs")
+        #expect(server.requests.filter { $0.path == "/app/v1/chat/tundra" }.count == 1,
+                "read the saved reply once for its map")
+    }
+
+    @Test func aMapOnlyReplyIsFoundAfterStreamingAndByLatest() async throws {
+        var feed = try #require(JSONSerialization.jsonObject(with: DecodingTests.fixture("idle")) as? [String: Any])
+        var items = try #require(feed["items"] as? [[String: Any]])
+        let index = try #require(items.lastIndex { $0["type"] as? String == "assistant" })
+        items[index]["content"] = ""
+        items[index]["watch_mids"] = ["watch-map"]
+        let map: [String: Any] = [
+            "id": "m-example", "title": "Places", "mode": "walk", "created": "2026-12-22T14:00:00Z",
+            "computed_at": ISO8601DateFormatter().string(from: Date()),
+            "stops": [["place": ["name": "Post office", "lat": 42.0, "lon": 12.0, "address": "Main Street"]]]
+        ]
+        var earlier = map
+        earlier["id"] = "m-earlier"
+        earlier["title"] = "Earlier"
+        items[index]["maps"] = [earlier, map]
+        feed["items"] = items
+        let body = String(decoding: try JSONSerialization.data(withJSONObject: feed), as: UTF8.self)
+        let running = try Self.runningFeed(mid: "watch-map")
+        let streamed = Mutex(false)
+        let server = StubServer { request in
+            if request.path.hasSuffix("/stream") {
+                streamed.withLock { $0 = true }
+                return .events(Self.stream(""))
+            }
+            if request.path.hasPrefix("/app/v1/chat/") {
+                return .json(200, streamed.withLock { $0 } ? body : running)
+            }
+            return .json(200, #"{"voices": {}, "proposals": [], "available": {}}"#)
+        }
+        let reply = try #require(try await WatchTurn.reply(to: "watch-map", in: "example", chat: "web-1",
+                                                             client: server.client, fallback: .en))
+        #expect(reply.text.isEmpty)
+        #expect(reply.map?.title == "Places")
+        #expect(reply.map?.stops.first?.line == "Main Street")
+        #expect(server.requests.filter { $0.path == "/app/v1/chat/example/web-1" }.count == 2)
+        let latest = try #require(try await WatchTurn.latestWritten("example", client: server.client, fallback: .en))
+        #expect(latest.text.isEmpty)
+        #expect(latest.map == reply.map)
     }
 
     @Test func latestWithNothingRunningIsTheLastMessageTheInstanceWrote() async throws {

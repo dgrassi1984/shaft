@@ -25,7 +25,7 @@ from .core import KNOB_GROUPS, KNOBS, SERVICE_NAMES, config_lock, log, resolve
 
 # Every module that calls knob() at import (test_settings greps the code for knob(" calls and checks each is here).
 MODULES = ("core", "actions", "api", "apns", "autonomy", "battery", "broker", "calendar_proposals", "event_threads", "cloudllm", "contacts_messages", "contacts_check", "effortcatalog", "codexcli", "grokcli", "claudecli", "agycli", "coder", "consult", "dictation",
-           "finetune", "gate", "jobs", "judge", "listen_worker", "localmodel", "location", "metrics", "orders",
+           "finetune", "gate", "jobs", "judge", "listen_worker", "localmodel", "location", "maps", "metrics", "orders",
            "panel", "planchannel", "pushes", "recap", "work", "selfhosted", "speakers", "telegram", "trial",
            "reminder_threads", "speech", "vision", "watch", "web")
 VALUE_MAX = 4000
