@@ -217,6 +217,16 @@ class MailCardTest(MailCardCase):
         self.assertEqual(len(self.gmail.sent()), 1)
         self.assertIn("> mio", self.delivered())
 
+    def test_a_second_device_is_told_its_changes_did_not_go_out(self):
+        self.write()
+        same, other = self.fields(), self.fields(to="other@example.com")
+        self.assertEqual(self.press(mail=same)[0], 200)
+        status, body = self.press(mid="b1", mail=other)
+        self.assertEqual((status, body["error"]["code"]), (409, "not_sent"))
+        self.assertIn("these changes were not", body["error"]["message"])
+        self.assertEqual(self.press(mid="b2", mail=same)[1]["error"]["code"], "answered")
+        self.assertEqual(len(self.gmail.sent()), 1)
+
     def test_a_lost_answer_does_not_say_other_words_went_out(self):
         self.write()
         self.gmail.fail_send = TimeoutError("timed out")

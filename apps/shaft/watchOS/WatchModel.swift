@@ -374,7 +374,7 @@ final class WatchModel: NSObject {
         guard WatchTurnRecovery.firstDelivery(reply.mid, seen: &delivered) else { return }
         clearWaiting(instance)
         UserDefaults.standard.set(delivered, forKey: "watchDeliveredMids")
-        if reply.text.isEmpty, let failure = reply.failure {
+        if reply.text.isEmpty, reply.map == nil, let failure = reply.failure {
             phase[instance] = .failed(failure, retry: false)
             return
         }

@@ -405,7 +405,8 @@ def _unread(req: Request) -> Response:
                 "kind": _thread_kind(cid, bool(chat.get("event")), reminder_ids) if chat else "main",
                 "last": stamp(items[-1]["ts"] if items else feeds[cid]["last"]),
                 "replies": [{"key": i["key"], "ts": stamp(i["ts"]), "text": i.get("text", i.get("content", "")),
-                             "attachments": [_attachment_json(a) for a in i.get("attachments", [])]}
+                             "attachments": [_attachment_json(a) for a in i.get("attachments", [])],
+                             **({"maps": i["maps"]} if i.get("maps") else {})}
                             for i in items[-20:]],
                 "more": max(0, len(items) - 20),
             })
@@ -793,9 +794,10 @@ def _threads(req: Request, n: str, group: dict | None = None) -> Response:
 
     def preview(cid):
         model = feeds[cid]
-        item = next((i for i in reversed(model["items"]) if i.get("text") or i.get("content") or i.get("attachments")), {})
+        item = next((i for i in reversed(model["items"]) if i.get("text") or i.get("content") or i.get("attachments") or i.get("maps")), {})
         line = first_line(item.get("text", item.get("content", "")))
-        return {"line": (line or ("(a file)" if item.get("attachments") else ""))[:80], "last": stamp(model["last"]),
+        return {"line": (line or ("(a file)" if item.get("attachments") else "(a map)" if item.get("maps") else ""))[:80],
+                "last": stamp(model["last"]),
                 "unread": unread[cid]}
 
     return _json(200, {"threads_rev": revision, "order": "hand" if order.hand_ordered(n) else "updated",
@@ -879,6 +881,33 @@ def _card_action(name: str, data: dict) -> dict:
     with web_chat.chat_saved:
         web_chat.chat_saved.notify_all()
     return card
+
+
+def _map_usual(req: Request, n: str) -> Response:
+    from . import maps
+    data = _body(req)
+    road = data.get("road")
+    if type(road) is not int:
+        raise Refusal(400, "bad_request", "road must be an integer.")
+    try:
+        return _json(200, {"map": maps.save_usual(n, _str(data, "map"), road)})
+    except maps.Missing as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except maps.Refused as e:
+        raise Refusal(409, "refused", str(e)) from None
+
+
+def _map_list(req: Request, n: str) -> Response:
+    from . import maps
+    return _json(200, {"usual": maps.usual(n)})
+
+
+def _map_forget(req: Request, n: str) -> Response:
+    from . import maps
+    try:
+        return _json(200, {"usual": maps.forget(n, _str(_body(req), "name"))})
+    except maps.Missing as e:
+        raise Refusal(404, "not_found", str(e)) from None
 
 
 def _card(req: Request, n: str) -> Response:
@@ -1032,6 +1061,10 @@ def _answer_question(n: str, login: str, data: dict, *, client: str) -> dict:
         if old := stored.get(file):
             if old["mid"] == mid:
                 return {"said": old["said"], "answer": {**old["answer"], "ts": stamp(old["answer"]["ts"])}}
+            # An "answered" Send shows as sent: not when it carries changes that did not go out (another device's, or
+            # made after an answer lost on its way back).
+            if draft and draft["app"] == "gmail" and draft["state"] == "sent" and data.get("picked") == [0]:
+                _mail_answered(n, draft, {"picked": [0]}, data.get("mail"))
             raise Refusal(409, "answered", "This question was already answered.",
                           answer={**old["answer"], "ts": stamp(old["answer"]["ts"])})
         # A late card adds nothing, except to acknowledge a Chat draft already sent in words.
@@ -3940,6 +3973,9 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/services/(?P<service>scheduler)/(?P<act>cancel)", {"POST": _service_action}),
     (rf"/chat/{N}", {"GET": _feed}),
     (rf"/chat/{N}/card", {"POST": _card}),
+    (rf"/map/{N}", {"GET": _map_list}),
+    (rf"/map/{N}/usual", {"POST": _map_usual}),
+    (rf"/map/{N}/forget", {"POST": _map_forget}),
     (rf"/chat/{N}/answer", {"POST": _answer}),
     (rf"/chat/{N}/mail-draft", {"POST": _mail_draft}),
     (rf"/chat/{N}/send", {"POST": _send}),

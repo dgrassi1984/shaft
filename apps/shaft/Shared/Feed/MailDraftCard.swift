@@ -29,6 +29,7 @@ struct MailDraftCard: View {
 
     private func binding(_ key: WritableKeyPath<MailEdit, String>) -> Binding<String> {
         Binding(get: { edit[keyPath: key] }, set: {
+            if key == \.cc || key == \.bcc { showsCcBcc = true }    // emptied, the field stays under the cursor
             var changed = edit
             changed[keyPath: key] = $0
             var rebased = changed

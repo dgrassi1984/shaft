@@ -171,6 +171,11 @@ python3 apps/shaft/DevServer/fixture_server.py act --dir /tmp/shaft-fixture --po
 ```
 
 Use one of the seeded names for `<name>`; `act` defaults to the first when the name is omitted.
+Use `act ... map <name>` to add a map with three routes between Bologna Centrale and Porretta Terme,
+or `act ... mapstops <name>` for a route with three stops. The lines and travel times are invented.
+A map card offers directions, alternative routes, stops, a live map, and saving a usual road.
+Saved roads can be removed in the instance's General settings.
+
 The fixture accepts each device's APNs topic unless `SHAFT_APNS_TOPIC` is set, which restricts registration to that topic.
 `serve` prints a pairing link; type or paste it into the app. `act` (with the same `--dir`, `--port` and `--simctl`)
 makes an instance send a message or a question (with its push), change its state, write a document, pin a card in

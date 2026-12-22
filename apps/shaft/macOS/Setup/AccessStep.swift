@@ -77,9 +77,7 @@ struct AccessStepView: View {
                         appleRemindersRows(reminders, client: client, instance: instance)
                     }
                 }
-                row(.location, detail: "Where you are, as your iPhone and this Mac share it. Turn on Settings › "
-                    + "Location › Share my location in the iPhone app and allow Always, so \(name) can tell when you "
-                    + "arrive somewhere.") { EmptyView() }
+                row(.location, detail: "Where you are, as your iPhone and this Mac share it. The iPhone sends your location with messages by default (Settings › Location). Turn on Share my location and allow Always for background sharing, so \(name) can tell when you arrive somewhere.") { EmptyView() }
             }
             if let tabs = steps.access?.browserTabs, let store = session.store,
                let instance = setup.state.createdInstance {
