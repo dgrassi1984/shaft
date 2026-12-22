@@ -13,7 +13,7 @@ One folder per artifact: `notes/artifacts/<name>/` (lowercase letters, digits, `
   the name. A pinned card becomes one with `card_artifact`. When it needs more (charts, filters), I write an
   `index.html` beside it, which then shows instead, and delete the `index.md`.
 - `data.json` (optional): what it shows. The page reads it as `window.SHAFT_DATA` (null when there is none).
-- `state.json` (optional): what the page saves through `SHAFT.state`. I can read and write it too.
+- `state.json` (optional): what an `index.html` page saves through `SHAFT.state`. I can read and write it too.
 - `*.js`, `*.css` beside them (optional): a library or my own code. `<script src="chart.min.js"></script>` and
   `<link rel="stylesheet" href="look.css">` naming a file in the same folder are put into the page.
 
@@ -23,8 +23,8 @@ the whole page 32 MB, 16 .js/.css files.
 ## What a page can and cannot do
 
 The page runs sandboxed: it loads **nothing** from the network or from other files — no `fetch`, no CDN `<script
-src="https://…">`, no remote images or fonts, no forms, no `localStorage`, no cookies. It can save state through
-`SHAFT.state`. So:
+src="https://…">`, no remote images or fonts, no forms, no `localStorage`, no cookies. An `index.html` can
+save state through `SHAFT.state`. So:
 
 - Put every library in the folder: download it once in `run` (I reach the public internet there), e.g.
   `curl -sL https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js -o notes/artifacts/<name>/chart.umd.min.js`,
@@ -42,7 +42,7 @@ operator sees the problem above it. I check mine the way the operator will see i
 
 ## Keeping what the operator does
 
-Every artifact page has `SHAFT.state`, one JSON object per artifact that survives reopening on every device.
+Every `index.html` page has `SHAFT.state`, one JSON object per artifact that survives reopening on every device.
 I read it when the page loads, draw from it and save right after each change (a ticked box, a choice, a filter, a note).
 
 ```javascript
@@ -57,8 +57,8 @@ Keys are 1–128 characters, with at most 256 keys and 256 KB in all.
 
 I can read `state.json` beside the page to see what the operator chose and write it to set defaults. I keep it
 a valid JSON object, since an invalid one blocks the page's saves until I fix it. Saving state leaves the artifact's
-version unchanged. I am not woken when the state changes, so I read it when my work needs it. Slide decks do not
-have `SHAFT.state`.
+version unchanged. I am not woken when the state changes, so I read it when my work needs it. Slide decks and
+`index.md` pages do not have `SHAFT.state`: for ticks or choices to keep, I write an `index.html`.
 
 ## Keeping it up to date by itself
 
