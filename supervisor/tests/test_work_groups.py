@@ -40,6 +40,9 @@ class WorkGroupsTest(test_app_api.AppTest):
     def resolved(self):
         return work_groups.resolve(NAME, {self.key: self.row, PROMISE: self.promise})
 
+    def files(self):
+        return {p: p.read_bytes() for root in (self.sup, self.inst) for p in root.rglob("*") if p.is_file()}
+
     def test_origin_moves_and_explicit_choices(self):
         self.assertEqual(self.resolved(), {k: {"group": self.a, "by": "thread"} for k in (self.key, PROMISE)})
         thread_groups.assign(NAME, self.thread["id"], self.b["id"])
@@ -154,8 +157,10 @@ class WorkGroupsTest(test_app_api.AppTest):
         with mock.patch.object(core, "shared_folders", return_value={"example": self.root}):
             group_context.add_source(NAME, self.a["id"], "shared", "shared/example")
         with mock.patch.object(core, "shared_folders", return_value={}):
+            before = self.files()
             work_groups.link(NAME, "job:watch", self.a["id"], "operator")
-            self.assertEqual(core.shared_folders(NAME), {})
+            changed = {p for p, text in self.files().items() if before.get(p) != text}
+            self.assertEqual(changed, {work_groups._path(NAME)})   # a link writes no grant or share, only itself
             self.assertIn("Not accessible now", self.broker.work_context())
 
     def test_cycle_uses_raw_ledger_and_active_reminders(self):
