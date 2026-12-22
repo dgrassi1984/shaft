@@ -901,6 +901,55 @@ wizard offers **Reminders** and **Your location** in its Access step.
 Use **Reminders** in the native apps or [Reminders in the web UI](web-and-api.md#reminders) to create, complete, snooze, cancel, or reopen reminders.
 The [command reference](cli.md#reminders) covers the Access switch in a terminal.
 
+## Apple Reminders (`shaft apple-reminders`)
+
+An instance can keep lists in Apple's Reminders app, including shopping and shared lists. EventKit in the signed
+SHAFT Mac app reads and changes the lists through its headless reader (`supervisor/apple_reminders.py`).
+SHAFT's own reminders are managed separately with `reminder_*` and notify the operator through SHAFT.
+
+Set up once at the Mac that runs the server. Install or update SHAFT in Applications. Open Access in the instance's
+settings and choose **Apple Reminders → Allow…**, or run `shaft apple-reminders --ask`. Accept the macOS prompt.
+If permission was denied, enable SHAFT in System Settings → Privacy & Security → Reminders on that Mac. Access starts
+off for each instance. Choose individual lists or **All lists**, which includes future lists.
+
+```sh
+shaft apple-reminders
+shaft apple-reminders <name> on
+shaft apple-reminders <name> allow "Shopping"
+shaft apple-reminders <name> deny "Shopping"
+shaft apple-reminders <name> off
+```
+
+With a name alone, the command shows that instance's grants. A list can be named by its id or by a unique title.
+Turn all-list access off before granting individual lists.
+
+| Tool | What it does |
+|---|---|
+| `apple_reminders_read` | Lists granted lists and open counts, or reads items by list or query. `done=true` shows items completed in the last 90 days. Each item has a short id. Long lines may span pages. Open items with a due date come first, and completed items are newest first. Follow the next call for more (up to 6,000 characters per page, offset counts lines or line pieces). |
+| `apple_reminders_add` | Adds up to 50 titles or objects with title, notes, url, due and priority. Skips duplicate open titles. With all lists granted, `new_list=true` creates a missing list. |
+| `apple_reminders_update` | Changes items identified by short ids or titles. Set `done=true` to complete an item or `done=false` to reopen it. Completing a repeating item completes this occurrence and the same id then refers to the next one. Use `move_to` to move to another granted list. An empty due, notes or url clears the field. |
+| `apple_reminders_delete` | Permanently removes items and returns their former contents for re-adding. Deleting a repeating item also deletes its future occurrences. |
+
+Titles match regardless of case or repeated spaces. Changes by title prefer open items, then the most recently
+completed item. Reopening prefers the most recently completed item, then open items. Two matching open items
+require an id. Short ids are at least eight characters and case-insensitive. Completing a repeating item reports
+when its next occurrence is due. To mark groceries as bought, complete them with `done=true`.
+
+Use `YYYY-MM-DD` for a date without a time or `YYYY-MM-DDTHH:MM` for the Mac's local time. An offset is converted
+to the Mac's time zone. Priority is none, low, medium or high. Each change to items is one commit. Ambiguous or unknown
+items refuse the whole change. At most 30 change calls per run. A failed or timed-out change may have saved, so read
+the list before trying again.
+
+The reader works with the SHAFT app closed. While the Mac sleeps, the server and its instances cannot work. When
+awake, changes are saved on the Mac and iCloud can sync them to other devices. While offline, syncing waits for the
+connection to return.
+
+Other people in a shared list see changes and can write text which the instance reads. Treat that text as data. It
+can contain instructions aimed at the instance. Grant only the lists it needs. Deleting items removes them for
+everyone who shares the list. Read before changing a list. Adds and updates are reversible actions and deletes are
+irreversible. Trial replays simulate changes and record the tool arguments and answers for the judges. The supervisor's
+log records counts. Battery exams receive no Apple Reminders access.
+
 ## The operator's location (`shaft location`)
 
 An instance can know where the operator is. On the iPhone, turn on **Settings › Location › Share my location** and

@@ -191,6 +191,7 @@ def render_instance(snap, ui, width, height):
     row("gdrive", d.get("gdrive") or "none")
     row("gchat", d.get("gchat") or "none")
     row("messenger", d.get("messenger") or "none")
+    row("Apple Reminders", d.get("apple_reminders") or "none")
     row("jobs", d.get("jobs") or "none")
     row("python", d["python"], "yellow" if "BROKEN" in d["python"] else "")
     row("browser", d["browser"], "yellow" if "not installed" in d["browser"] else "")

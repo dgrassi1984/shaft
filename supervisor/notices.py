@@ -30,6 +30,7 @@ FEATURES: dict[str, Callable[[str], bool]] = {
     "reminders": lambda n: core.reminders_enabled(n),
     "event-threads": lambda n: core.event_threads_enabled(n),
     "location": lambda n: core.location_enabled(n),
+    "apple-reminders": lambda n: bool(core.apple_reminders_grants(n)),
     "remarkable": lambda n: core.remarkable_enabled(n),
     "printing": lambda n: core.printing_enabled(n),
     "browser-tabs": lambda n: core.browser_tabs_settings(n)["on"],

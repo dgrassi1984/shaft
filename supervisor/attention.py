@@ -41,6 +41,8 @@ TOOL_SOURCES = {
     "calendar_events": ("calendar",), "calendar_event": ("calendar",), "calendar_create": ("calendar",),
     "calendar_move": ("calendar",), "calendar_respond": ("calendar",), "record": ("record",), "history": ("record",),
     "delegate_coding": ("coder",),
+    **{t: ("apple_reminders",) for t in ("apple_reminders_read", "apple_reminders_add",
+                                         "apple_reminders_update", "apple_reminders_delete")},
     "shortcut_list": ("shortcuts",), "shortcut_run": ("shortcuts",),
     **{t: ("reminders",) for t in ("reminder_create", "reminder_on_arrival", "reminder_list", "reminder_update",
                                    "reminder_complete", "reminder_cancel")}, **{t: ("memory",) for t in MEMORY_TOOLS}}
@@ -56,11 +58,11 @@ AGENT_TOOLS = frozenset({
 PATH_ARGS = ("path", "save_to", "save_as", "body_file")
 # Words a declared source may use for what the calls touch. Plain "chat" is not one: it reads as the web UI's
 # conversations with an instance, not the operator's Google Chat.
-SYNONYMS = {"internet": ("web",), "email": ("mail",), "e-mail": ("mail",), "google drive": ("drive",),
+SYNONYMS = {"apple reminders": ("apple_reminders",), "internet": ("web",), "email": ("mail",), "e-mail": ("mail",), "google drive": ("drive",),
             "google chat": ("gchat",), "signal": ("messenger",), "whatsapp": ("messenger",),
             "history": ("record",), "code": ("shaft", "plugins", "tests", "run"), "another instance": ("instance",),
             "other instance": ("instance",), "instances": ("instance",), "the operator": ("operator",)}
-VOCAB = frozenset({"web", "memory", "mail", "calendar", "drive", "gchat", "messenger", "notion", "shortcuts", "reminders",
+VOCAB = frozenset({"web", "memory", "mail", "calendar", "drive", "gchat", "messenger", "notion", "shortcuts", "reminders", "apple_reminders",
                    "record", "coder", "operator", "instance",
                    "plugin", "run", "notes", "self", "skills", "shaft", "plugins", "tests", "inbox", "attachments",
                    *SYNONYMS, *TOOL_SOURCES})

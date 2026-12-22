@@ -2589,6 +2589,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `printing` | bool | the instance may print on at least one of the server Mac's CUPS printers (`printer_list`, `print_file`, `shaft printing`) |
 | `printers` | [{`name`, `default`: bool, `state`: str, `description`: str or null, `granted`: bool, `present`: bool}] | this Mac's CUPS printers in `lpstat` order with `granted`, followed by any granted printer no longer on the Mac (`present`: false, `default`: false, `state`: `"gone"`); when listing failed (`printers_problem` non-null), only the granted printers appear (`present`: true, `state`: `"unknown"`) |
 | `printers_problem` | str or null | why this Mac's printers could not be listed (no CUPS on this computer, or `lpstat` failed) |
+| `apple_reminders` | {`state`, `problem`: str or null, `all`: bool, `lists`: [{`id`, `name`, `account`, `writable`, `granted`, `present`}]} | Apple Reminders on the server's Mac. State is `ready`, `needs-app`, `needs-reminders`, `reminders-denied`, `timeout` or `failed`. Granted lists that have disappeared have `present: false`. When permission is missing or denied, `problem` explains how to allow SHAFT access on the server’s Mac. |
 | `remarkable` | {`on`: bool, `paired`: bool, `connect_url`: str} | the instance may send documents to the operator's reMarkable, read his annotations, and move, rename and delete what is there (`remarkable_send`, `remarkable_list`, `remarkable_read`, `remarkable_move`, `remarkable_trash`, `shaft remarkable`); `paired`: the tablet is paired on the server; `connect_url`: where the operator makes a one-time pairing code |
 | `browser_tabs` | {`on`: bool, `alone`: bool, `never`: [host], `linked`: [browser]} | open tabs in the operator's own browser (§26). Each `linked` row has the fields returned by `GET /browser`. |
 | `screen` | {`on`: bool, `alone`: bool, `never`: [bundle id], `linked`: [mac]} | the instance may look at the operator's Mac screen when he asks (§27). Each `linked` row has the fields returned by `GET /screen`. Grants: `screen`, `screen_alone`, `screen_never` (`what`: a bundle id) |
@@ -2619,6 +2620,7 @@ object:
 | `event_threads_quiet` | None | `event-threads <n> quiet on` for grant and `event-threads <n> quiet off` for revoke |
 | `location` | None | `location <n> on` for grant and `location <n> off` for revoke |
 | `printing` | None | `printing <n> on` (allows this Mac's current default printer; `409 refused` if none) for grant and `printing <n> off` (revokes every printer) for revoke |
+| `apple_reminders` | Either `what` (a list id) or `all` (`true`) | `apple-reminders <n> allow\|deny <id>` or `apple-reminders <n> on\|off`. Revoking one list while all are granted is refused. |
 | `remarkable` | None | `remarkable <n> on` for grant and `remarkable <n> off` for revoke |
 | `printer` | `what` (a printer name, up to 127 characters) | `printing <n> allow <what>` for grant (must be on this Mac now, else `409 refused`) and `printing <n> deny <what>` for revoke (works even when the printer is gone) |
 | `browser_tabs` | None | `tabs <n> on\|off` |
@@ -2690,6 +2692,9 @@ What a mail or calendar grant may name, read live from Google with the operator'
 `calendar.calendars`). `labels`: the label names, sorted. `calendars`: `{id, title, primary, access}`, primary first.
 An account that is not logged in, or whose login lacks `gmail.readonly` / `calendar.readonly`, is `409 refused` with
 the command that fixes it; Google's own error (`Google answered HTTP …`) is `409 refused` too.
+
+`POST /app/v1/apple-reminders/allow` opens the macOS Reminders permission prompt on the server's Mac and returns
+`{said}` at once. Check the instance's access again to see the new state.
 
 `GET /messengers/<app>/chats` (`app`: `signal` or `whatsapp`) lists what a messenger grant may name: `{app, chats: [{id,
 name, kind: "dm"|"group", last: "YYYY-MM-DD HH:MM" or null}]}`, most recent first. `409 refused` says what the app still
