@@ -47,6 +47,7 @@ def access(name: str) -> dict:
             "location": a["location"], "printing": a["printing"],
             # the operator's reMarkable (remarkable.py): this instance's switch and whether the tablet is paired
             "remarkable": a["remarkable"],
+            "apple_reminders": a["apple_reminders"],
             "printers": a.get("printers", []), "printers_problem": a.get("printers_problem"),
             "browser_tabs": a["browser_tabs"],
             "screen": a["screen"],   # the operator's Mac screen (screen.py): on, alone, never apps, linked Macs
@@ -134,6 +135,10 @@ def _granted(a: dict) -> list[str]:
     if granted_printers:
         lines.append(f"the operator's printers {', '.join(granted_printers)}: you may print a file of your folder on "
                      "them with print_file when they ask you to")
+    ar = a.get("apple_reminders", {})
+    if ar.get("all") or any(r["granted"] for r in ar.get("lists", [])):
+        lines.append("their Apple Reminders lists: read with apple_reminders_read and change them when asked "
+                     "with apple_reminders_add, apple_reminders_update and apple_reminders_delete")
     if (a.get("remarkable") or {}).get("on") and a["remarkable"].get("paired"):
         lines.append("their reMarkable tablet: send it a PDF with remarkable_send instead of printing when they ask, "
                      "read back what they wrote on it with remarkable_read, and keep it tidy (folders, newer versions in "

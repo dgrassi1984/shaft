@@ -47,6 +47,12 @@ PROBLEMS = {
     "needs-keychain": "SHAFT may not read Signal yet: allow it in an instance's Access settings (or with `shaft "
                       "messenger --allow signal`) and choose Always Allow in the window macOS opens on this Mac",
 }
+REMINDERS_KEY = "SHAFTRemindersReader"
+REMINDERS_APP = "this Mac has no SHAFT app that can read Apple Reminders: install or update SHAFT in Applications"
+PROBLEMS.update({
+    "needs-reminders": "Allow Apple Reminders in Access settings (or shaft apple-reminders --ask) on this Mac",
+    "reminders-denied": "System Settings → Privacy & Security → Reminders → SHAFT, on this Mac",
+})
 ABSENT = {"whatsapp": "WhatsApp for Mac is not set up on this Mac: install it and link it to your phone",
           "signal": "Signal Desktop is not set up on this Mac: install it and link it to your phone"}
 
@@ -59,14 +65,14 @@ class ReaderError(RuntimeError):
         self.code = code
 
 
-def executable() -> Path | None:
+def executable(key: str = "SHAFTMessagesReader") -> Path | None:
     """The installed app's executable, when it has a reader: an older app given the flag would open its window."""
     for app in APPS:
         try:
             info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
         except (OSError, ValueError, plistlib.InvalidFileException):
             continue
-        if info.get("SHAFTMessagesReader") == VERSION and isinstance(info.get("CFBundleExecutable"), str):
+        if info.get(key) == VERSION and isinstance(info.get("CFBundleExecutable"), str):
             return app / "Contents/MacOS" / info["CFBundleExecutable"]
     return None
 
@@ -197,16 +203,18 @@ def _keep() -> None:
     _idle.start()
 
 
-def _path() -> Path:
-    path = executable() if sys.platform == "darwin" else None
+def _path(key: str = "SHAFTMessagesReader") -> Path:
+    path = executable(key) if sys.platform == "darwin" else None
     if path is None:
-        raise ReaderError("needs-app", PROBLEMS["needs-app"])
+        raise ReaderError("needs-app", REMINDERS_APP if key == REMINDERS_KEY else PROBLEMS["needs-app"])
     return path
 
 
-def call(operation: str, request: dict | None = None, timeout: float = TIMEOUT_S) -> bytes:
+def call(operation: str, request: dict | None = None, timeout: float = TIMEOUT_S, *,
+         key: str = "SHAFTMessagesReader", retry: bool = True) -> bytes:
     global _reader
-    path, line = _path(), json.dumps({**(request or {}), "op": operation}).encode() + b"\n"
+    path = _path(key)
+    line = json.dumps({**(request or {}), "op": operation}).encode() + b"\n"
     with _lock:
         _keep()
         for last in (False, True):
@@ -217,17 +225,27 @@ def call(operation: str, request: dict | None = None, timeout: float = TIMEOUT_S
             if fresh:
                 _reader = _Reader(path)
             try:
-                return _reader.ask(line, timeout)
+                answer = _reader.ask(line, timeout)
+                if operation == "reminders-status" and json.loads(answer).get("state") in (
+                        "needs-reminders", "reminders-denied"):
+                    _reader.close()
+                    _reader = None
+                return answer
             except ReaderError as e:
                 # A refusal is remembered for the process it was given to: the next request starts another, so a
                 # permission granted since is seen.
-                if e.code in ("timeout", "too-large", "needs-disk-access", "needs-keychain"):
+                if e.code in ("timeout", "too-large", "needs-disk-access", "needs-keychain",
+                              "needs-reminders", "reminders-denied"):
                     _reader.close()
                     _reader = None
+                if not retry and e.code in ("timeout", "too-large"):
+                    raise ReaderError(e.code, "The change may have been saved; read the list before trying again") from None
                 raise
-            except (EOFError, BrokenPipeError, ValueError, KeyError, TypeError):
+            except (EOFError, OSError, ValueError, KeyError, TypeError):
                 _reader.close()
                 _reader = None
+                if not retry:
+                    raise ReaderError("failed", "The change may have been saved; read the list before trying again") from None
                 if last or fresh:
                     raise ReaderError("failed", "the messages reader stopped") from None
     raise AssertionError("unreachable")
@@ -265,3 +283,14 @@ def problem(app: str, state: str) -> str | None:
     if state == "absent":
         return ABSENT[app]
     return PROBLEMS.get(state, "SHAFT's messages reader did not answer: try again")
+
+
+def allow_reminders(timeout: float = ASK_TIMEOUT_S) -> dict:
+    """Ask macOS for Reminders permission in a reader of its own."""
+    reader = _Reader(_path(REMINDERS_KEY))
+    try:
+        return json.loads(reader.ask(b'{"op": "allow-reminders"}\n', timeout))
+    except (EOFError, BrokenPipeError, ValueError, KeyError, TypeError):
+        raise ReaderError("failed", "the messages reader stopped") from None
+    finally:
+        reader.close()

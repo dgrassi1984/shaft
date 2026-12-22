@@ -131,7 +131,7 @@ class SetupTest(LocalTest):
                 code = tailnet.command(args[1], args[2], args[3] if len(args) > 3 else None)
             lines = out.getvalue().strip().splitlines()
             return code == 0, lines[-1] if lines else ""
-        if args[0] in ("messenger", "tabs", "screen"):   # the real verbs too
+        if args[0] in ("messenger", "tabs", "screen", "apple-reminders"):   # the real verbs too
             from supervisor.__main__ import main
             with contextlib.redirect_stdout(io.StringIO()):
                 return main(args) == 0, ""
@@ -810,6 +810,29 @@ class AccessTest(SetupTest):
     def grant(self, **body):
         return self.api("/app/v1/access/wisp", "POST", body)
 
+    def test_apple_reminders_access(self):
+        from supervisor.tests.test_apple_reminders import Fake
+        from supervisor import apple_reminders as ar
+        fake = Fake()
+        self.enterContext(mock.patch.object(messages_reader, "call", fake.call))
+        got = self.get("/app/v1/access/wisp")["apple_reminders"]
+        self.assertEqual(got["state"], "ready")
+        self.assertEqual(len(got["lists"]), 3)
+        self.assertFalse(got["all"])
+        self.assertFalse(any(r["granted"] for r in got["lists"]))
+        self.grant(grant="apple_reminders", action="grant", what="l1")
+        self.assertEqual(core.apple_reminders_grants("wisp"), [{"list": "l1", "name": "Shopping List"}])
+        self.grant(grant="apple_reminders", action="revoke", what="l1")
+        self.assertFalse(core.apple_reminders_grants("wisp"))
+        self.grant(grant="apple_reminders", action="grant", all=True)
+        self.assertTrue(self.get("/app/v1/access/wisp")["apple_reminders"]["all"])
+        self.grant(grant="apple_reminders", action="revoke", all=True)
+        fake.state = "needs-reminders"
+        asked = threading.Event()
+        with mock.patch.object(ar, "allow", side_effect=lambda: asked.set()):
+            self.api("/app/v1/apple-reminders/allow", "POST")
+            self.assertTrue(asked.wait(2))
+
     def test_get_shape(self):
         got = self.get("/app/v1/access/wisp")
         self.assertEqual(got, {"instance": "wisp", "folders": [], "folder": None, "browser": {"installed": "1.64.0", "run": True},
@@ -818,6 +841,8 @@ class AccessTest(SetupTest):
                                "event_threads": False, "event_threads_quiet": False, "location": False,
                                "printing": False, "printers": [],
                                "printers_problem": "CUPS printing (lpstat/lp) is not on this computer",
+                               "apple_reminders": {"state": "needs-app", "problem": messages_reader.REMINDERS_APP,
+                                                   "all": False, "lists": []},
                                "remarkable": {"on": False, "paired": False,
                                               "connect_url": "https://my.remarkable.com/device/desktop/connect"},
                                "browser_tabs": {"on": False, "alone": False, "never": [], "linked": []},

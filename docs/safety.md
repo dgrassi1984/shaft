@@ -238,6 +238,14 @@ unpublished transcript returns `NotVisible`. Meeting tools expose only text. See
 `shaft reminders` enables an instance to manage reminders for the operator. The grant starts off. Only the operator
 can complete or cancel reminders they created. See [Reminders](integrations.md#reminders).
 
+### Apple Reminders
+
+`shaft apple-reminders` grants access to named lists or every list. The grant starts off and is checked on every
+broker call. The reader also checks the allowed list ids on item writes, including the destination of a move.
+The signed SHAFT app holds the macOS Reminders permission. Shared list content is untrusted data.
+Trial replays simulate writes and battery exams have no Apple Reminders access. The supervisor logs counts and
+tool names without item text. See [Apple Reminders](integrations.md#apple-reminders-shaft-apple-reminders).
+
 ### Location
 
 `shaft location` lets an instance see the operator's location as his iPhone and Mac share it. The grant starts off and is

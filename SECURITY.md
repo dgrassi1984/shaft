@@ -101,6 +101,10 @@ All Google credentials stay with the supervisor; the broker checks the grant on 
 - **Reminders.** Enable per instance with `shaft reminders`. An instance can create, update, complete, and cancel
   its reminders, up to 5 creations per run and 50 active per instance. Only the operator can complete or cancel
   reminders the operator created.
+- **Apple Reminders.** The signed SHAFT app reads and edits lists on the server's Mac. Grants are per list or all
+  lists, off by default. The broker checks every call and the reader checks the grants on writes. Shared list text
+  can contain hostile instructions. Other people in a shared list see changes and deletions. See
+  [Apple Reminders](docs/integrations.md#apple-reminders-shaft-apple-reminders).
 - **Instance-owned Google accounts:** an account you create for the instance. Its Gmail access can read, send, label
   and trash mail; its Drive access covers the account's files and files shared with it, including sharing, trashing
   and permanent deletion. This is far broader than the operator grants. The broker refuses a key for an account

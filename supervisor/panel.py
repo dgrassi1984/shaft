@@ -18,7 +18,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from . import browser, core, corrections, egress, planchannel, pyenv
-from .core import (jsonl_lines, SUP_DIR, calendar_grants, gdrive_grants, gchat_grants, messenger_grants, disabled_tools, dollars, git, instance_config, instance_names,
+from .core import (jsonl_lines, SUP_DIR, calendar_grants, gdrive_grants, gchat_grants, messenger_grants, apple_reminders_grants, disabled_tools, dollars, git, instance_config, instance_names,
                    instance_root, journal_entries, knob, list_beneath, mail_grants, paused, safe_read, shared_folders)
 from . import jsonl as jsonl_store
 from . import selfhosted
@@ -248,6 +248,7 @@ def instance_detail(name: str) -> dict:
             "mail": ", ".join(f"{g['account']}/{g['label']}" + (" (whole mailbox)" if g["label"] == "*" else "")
                               + (" [drafts]" if g.get("draft") else "") for g in mail_grants(name)),
             "gchat": ", ".join(g["account"] for g in gchat_grants(name)),
+            "apple_reminders": ", ".join(g["name"] for g in apple_reminders_grants(name)),
             "messenger": "; ".join(f"{g['app']}/{'(every conversation)' if g['chat'] == '*' else g['name']}"
                                    for g in messenger_grants(name)),
             "gdrive": ", ".join(f"{g['account']} ({g['reach']})" for g in gdrive_grants(name)),

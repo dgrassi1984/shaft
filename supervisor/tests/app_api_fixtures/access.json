@@ -45,6 +45,12 @@
   "event_threads_quiet": false,
   "location": false,
   "printing": false,
+  "apple_reminders": {
+    "state": "needs-app",
+    "problem": "this Mac has no SHAFT app that can read Apple Reminders: install or update SHAFT in Applications",
+    "all": false,
+    "lists": []
+  },
   "remarkable": {
     "on": false,
     "paired": false,
