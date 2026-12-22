@@ -98,6 +98,7 @@ public final class VoiceSession {
     @ObservationIgnored public var onSilence: (@MainActor () -> Void)?
     private var readied = -TimeInterval.infinity
     @ObservationIgnored public var draftOwner: InstancesStore?
+    @ObservationIgnored public var messageLocation: MessageLocation?
     private var ended = false
     private var ending = false
     private var closingNotices: [String] = []
@@ -587,7 +588,14 @@ public final class VoiceSession {
             let photos = message.files
             defer { self.sendingPhotoCount -= photos.count }
             do {
-                let answer = try await Self.deliver(message, to: instance, client)
+                let answer: SendResponse
+                if let location = self.messageLocation {
+                    answer = try await location.send(to: instance) {
+                        try await Self.deliver(message, to: instance, client)
+                    }
+                } else {
+                    answer = try await Self.deliver(message, to: instance, client)
+                }
                 self.pendingSends.removeAll { $0.mid == message.mid }
                 for file in photos { try? FileManager.default.removeItem(at: file.fileURL) }
                 if !adding, mine == self.decided { self.mark("taken_s") }

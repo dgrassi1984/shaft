@@ -46,6 +46,126 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
     static let maxWatched = 20
     private var geocoding: MKReverseGeocodingRequest?
     private var syncing = false
+    #if os(iOS)
+    private var messagePosts = 0
+    private var lastAccessCheck: Date?
+    private var lastAccessUpdate: Date?
+    private var messageAccessRefresh: Task<Void, Never>?
+    private var messageAccessGeneration = 0
+    private var messageDeletionGeneration = 0
+    private var lastMessageFix: LocationReport?
+    private var lastNamedFix: LocationReport?
+    private var messagePermissionRequested = false
+    var supportsMessageLocation: Bool { UIDevice.current.userInterfaceIdiom == .phone }
+    private(set) var sendWithMessages = true
+    /// How long the list of instances that may see the location is believed before a message reads it again. The
+    /// server checks every read itself, so an old list never shows the location to anyone.
+    private static let accessKept: TimeInterval = 600
+
+    /// On the iPhone's screen or the car's: speaking in the car is using the app too, with the phone locked.
+    private var isInUse: Bool {
+        UIApplication.shared.connectedScenes.contains {
+            [.foregroundActive, .foregroundInactive].contains($0.activationState)
+        }
+    }
+
+    /// The system's question is for the phone in his hand, never for the driver.
+    private var phoneSceneIsActive: Bool {
+        UIApplication.shared.connectedScenes.contains { $0 is UIWindowScene && $0.activationState == .foregroundActive }
+    }
+
+    func setSendWithMessages(_ enabled: Bool) {
+        guard let client, client === pairedClient() else { return }
+        sendWithMessages = enabled
+        defaults.set(enabled, forKey: preferenceKey(client) + ".sendWithMessages")
+    }
+
+    func messageLocation(using client: APIClient) -> MessageLocation {
+        MessageLocation { [weak self] instance in
+            try await self?.reportForMessage(to: instance, using: client)
+        }
+    }
+
+    private func mayReportForMessage(to instance: String, using client: APIClient) -> Bool {
+        client === pairedClient() && client === self.client && supportsMessageLocation
+            && MessageLocation.shouldAttach(enabled: sendWithMessages, active: isInUse,
+                                            deletionPending: deletionPending, instances: instances, instance: instance)
+    }
+
+    private func refreshMessageAccessIfNeeded() async {
+        guard supportsMessageLocation, sendWithMessages, isInUse, !deletionPending else { return }
+        if let messageAccessRefresh {
+            await messageAccessRefresh.value
+            return
+        }
+        guard MessageLocation.shouldRefreshAccess(lastCheck: lastAccessCheck, lastUpdate: lastAccessUpdate,
+                                                  now: Date(), keptFor: Self.accessKept) else { return }
+        let generation = messageAccessGeneration
+        let task = Task { await refresh() }
+        messageAccessRefresh = task
+        await task.value
+        if generation == messageAccessGeneration { messageAccessRefresh = nil }
+    }
+
+    private func reportForMessage(to instance: String, using client: APIClient) async throws {
+        guard client === self.client, client === pairedClient(), supportsMessageLocation,
+              sendWithMessages, isInUse, !deletionPending, !Task.isCancelled else { return }
+        let generation = messageDeletionGeneration
+        await refreshMessageAccessIfNeeded()
+        try await MessageLocation.reportIfEligible(eligible: {
+            generation == self.messageDeletionGeneration
+                && self.mayReportForMessage(to: instance, using: client)
+                && self.lastAccessUpdate.map { Date().timeIntervalSince($0) < Self.accessKept } == true
+        }, fix: {
+            await self.fixForMessage()
+        }, post: { report in
+            guard self.authorization == .authorizedAlways || self.whenInUseOnly else { return }
+            try await self.postMessageReport(report, using: client)
+        })
+    }
+
+    private func fixForMessage() async -> LocationReport? {
+        prepareManager()
+        if authorization == .notDetermined {
+            if !messagePermissionRequested, phoneSceneIsActive {
+                messagePermissionRequested = true
+                manager?.requestWhenInUseAuthorization()
+            }
+            return nil
+        }
+        guard authorization == .authorizedAlways || whenInUseOnly else { return nil }
+        let cached = [lastMessageFix, manager?.location.map { Self.messageReport($0) }]
+            .compactMap { $0 }.filter { MessageLocation.isFresh($0, now: Date()) }
+            .max { $0.at < $1.at }
+        if var cached {
+            if let named = lastNamedFix, named.at == cached.at, named.latitude == cached.latitude,
+               named.longitude == cached.longitude {
+                cached.place = named.place
+            }
+            return cached
+        }
+        return await MessageFixRequest().fix()
+    }
+
+    private func postMessageReport(_ report: LocationReport, using client: APIClient) async throws {
+        lastMessageFix = report
+        // Do not wait for reverse geocoding. The fix itself carries its observation time.
+        messagePosts += 1
+        defer {
+            messagePosts -= 1
+            if deletionPending || retryRequested { retryPending() }
+        }
+        let state = try await client.reportLocation(report)
+        guard client === pairedClient(), !deletionPending else { return }
+        apply(state, using: client)
+        lastSentAt = Date()
+    }
+
+    fileprivate static func messageReport(_ fix: CLLocation) -> LocationReport {
+        LocationReport(latitude: fix.coordinate.latitude, longitude: fix.coordinate.longitude,
+                       accuracyM: fix.horizontalAccuracy, at: fix.timestamp, kind: .moved)
+    }
+    #endif
     private var retryRequested = false
     private var lastSent: LocationFilter.SentPoint?
     private var optInAt: Date?
@@ -81,6 +201,18 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         guard client !== current else { return }
         stopMonitoring()
         client = current
+        #if os(iOS)
+        sendWithMessages = true
+        lastAccessCheck = nil
+        lastAccessUpdate = nil
+        messageAccessGeneration += 1
+        messageDeletionGeneration += 1
+        messageAccessRefresh?.cancel()
+        messageAccessRefresh = nil
+        lastMessageFix = nil
+        lastNamedFix = nil
+        messagePermissionRequested = false
+        #endif
         isEnabled = false
         deletionPending = false
         enableAfterDeletion = false
@@ -97,6 +229,9 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         isForgetting = false
         guard let current else { return }
         let key = preferenceKey(current)
+        #if os(iOS)
+        sendWithMessages = defaults.object(forKey: key + ".sendWithMessages") as? Bool ?? true
+        #endif
         retentionDays = defaults.object(forKey: key + ".retentionDays") as? Int ?? 7
         deletionPending = defaults.bool(forKey: key + ".deletionPending")
         if deletionPending {
@@ -115,6 +250,9 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         }
         updateMonitoring()
         retryPending()
+        #if os(iOS)
+        Task { await refreshMessageAccessIfNeeded() }
+        #endif
     }
 
     func refresh() async {
@@ -124,6 +262,9 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
             retryPending()
             return
         }
+        #if os(iOS)
+        lastAccessCheck = Date()
+        #endif
         prepareManager()
         requestPermissionIfNeeded()
         loadError = nil
@@ -147,6 +288,9 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
             enableAfterDeletion = false
             defaults.set(true, forKey: key + ".deletionPending")
             deletionPending = true
+            #if os(iOS)
+            messageDeletionGeneration += 1
+            #endif
             clearLocalSharing(key)
             stopMonitoring()
             forget()
@@ -184,6 +328,24 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
             setEnabled(true)
         }
     }
+
+    #if os(iOS)
+    func messageAccessChanged(using client: APIClient) {
+        guard supportsMessageLocation, client === pairedClient(), client === self.client else { return }
+        instances = nil
+        lastAccessUpdate = nil
+        lastAccessCheck = nil
+        messageAccessGeneration += 1
+        messageAccessRefresh?.cancel()
+        let generation = messageAccessGeneration
+        let task = Task { await refresh() }
+        messageAccessRefresh = task
+        Task {
+            await task.value
+            if generation == messageAccessGeneration { messageAccessRefresh = nil }
+        }
+    }
+    #endif
 
     /// The operator's own "Allow location access" (sharing on, the system not asked or an Allow Once expired).
     func askPermission() {
@@ -253,6 +415,10 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         lastSent = nil
         lastSentAt = nil
         lastError = nil
+        #if os(iOS)
+        lastMessageFix = nil
+        lastNamedFix = nil
+        #endif
     }
 
     private func retryPending() {
@@ -260,6 +426,12 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
               deletionPending || (isEnabled && authorization == .authorizedAlways && !pendingReports.isEmpty)
         else { return }
         // A DELETE waits for any POST already on the wire, even across a session change.
+        #if os(iOS)
+        guard messagePosts == 0 else {
+            retryRequested = true
+            return
+        }
+        #endif
         guard !syncing else {
             retryRequested = true
             return
@@ -333,6 +505,10 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         isUnsupported = false
         loadError = nil
         instances = state.instances
+        #if os(iOS)
+        lastAccessCheck = Date()
+        lastAccessUpdate = lastAccessCheck
+        #endif
         retentionDays = state.days
         if let places = state.places { watched = places }
         updatePlaces()
@@ -359,6 +535,9 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         requestAlwaysIfReady()
         requestInitialFixIfReady()
         retryPending()
+        #if os(iOS)
+        Task { await refreshMessageAccessIfNeeded() }
+        #endif
     }
 
     private func requestInitialFixIfReady() {
@@ -443,6 +622,9 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         guard manager === self.manager else { return }
         authorization = manager.authorizationStatus
+        #if os(iOS)
+        if authorization != .notDetermined { messagePermissionRequested = false }
+        #endif
         requestAlwaysIfReady()
         updateMonitoring()
         requestInitialFixIfReady()
@@ -524,6 +706,9 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
             guard !Task.isCancelled, isEnabled, authorization == .authorizedAlways,
                   client === pairedClient() else { return }
             guard pendingReports.first?.id == entry.id else { continue }
+            #if os(iOS)
+            if report.place != nil { lastNamedFix = report }
+            #endif
             do {
                 let state = try await client.reportLocation(report)
                 guard isEnabled, client === pairedClient() else { return }
@@ -575,3 +760,37 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
                                     country: item.addressRepresentations?.regionName)
     }
 }
+
+#if os(iOS)
+/// One foreground fix. Cancelling the stream's reader stops the request even without a delegate callback.
+@MainActor
+private final class MessageFixRequest: NSObject, @preconcurrency CLLocationManagerDelegate {
+    private let manager = CLLocationManager()
+    private let stream = AsyncStream<LocationReport>.makeStream()
+
+    func fix() async -> LocationReport? {
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyHundredMeters   // a road needs no better, and it comes sooner
+        manager.requestLocation()
+        defer {
+            manager.stopUpdatingLocation()
+            manager.delegate = nil
+            stream.continuation.finish()
+        }
+        var reader = stream.stream.makeAsyncIterator()
+        return await reader.next()
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        if let report = locations.map({ LocationSharing.messageReport($0) })
+            .filter({ MessageLocation.isFresh($0, now: Date()) }).max(by: { $0.at < $1.at }) {
+            stream.continuation.yield(report)
+        }
+        stream.continuation.finish()
+    }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: any Error) {
+        stream.continuation.finish()
+    }
+}
+#endif

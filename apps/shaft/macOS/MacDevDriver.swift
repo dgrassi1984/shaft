@@ -92,6 +92,9 @@ import WebKit
 ///                                   many seconds ago (0 if none: 3590 crosses the hour 10 s later): for drawing checks
 ///     suggestion calendar|calendarjoin|call|off [| <name>]  the meeting suggestion panel with a made-up meeting (calendarjoin: with a Meet link) or call (kept up
 ///                                   until off), drawn to <name>.png when a name is given
+///     fakecall <app> [in] [out]|other|none|off  what the end of a recording takes the call apps to be doing
+///     endquestion callended|maybe|silence|longest|keep|stop|state|off [| <name>]  the panel shown when a meeting being
+///                                   recorded seems over: drawn as is, answered, or only said; to <name>.png when named
 ///     micapps                       log every process Core Audio lists (input/output running) and the call apps found
 ///     titledetails <name>           the chat title's popover for the chat shown, drawn on its own to <name>.png
 ///     modelpicker <name>            the composer's model picker for the chat shown, drawn on its own to <name>.png
@@ -495,6 +498,33 @@ enum MacDevDriver {
             delegate.meetings.pretendRecording(online: mode == "off" ? nil : mode == "online",
                                                elapsed: min(max(words.dropFirst().first.flatMap { TimeInterval($0) } ?? 0, 0), 86_400))
             log("recording=\(delegate.meetings.isRecording) since=\(delegate.meetings.recordingStarted.map { "\($0)" } ?? "-")")
+        case "fakecall":
+            // `<app> in out`, `<app> out`, `other`, `none` (no app uses audio) or `off` (Core Audio again).
+            let words = rest.split(separator: " ").map(String.init)
+            let app = CallApp.of(bundleID: "us.zoom.xos")!
+            MeetingCallDetector.pretendCall = switch words.first ?? "off" {
+            case "off": nil
+            case "none": ([], false)
+            case "other": ([], true)
+            default: ([CallAudio(name: app.name, hold: CallWatch.appHold, input: words.contains("in"),
+                                 output: words.contains("out"))], false)
+            }
+            log("fakecall \(rest)")
+        case "endquestion":
+            MeetingPromptPanel.underDesktop = true
+            let parts = rest.components(separatedBy: " | ")
+            switch parts[0] {
+            case "keep": delegate.meetingEnd.keep()
+            case "stop": delegate.meetingEnd.stop()
+            case "callended": delegate.meetingEnd.pin(.callEnded(app: "Zoom", stopsAt: Date().addingTimeInterval(45)))
+            case "maybe": delegate.meetingEnd.pin(.callMaybeEnded(app: "Safari"))
+            case "silence": delegate.meetingEnd.pin(.silence)
+            case "longest": delegate.meetingEnd.pin(.longest(stopsAt: Date().addingTimeInterval(540)))
+            case "off": delegate.meetingEnd.pin(nil)
+            default: break       // `state`: only said
+            }
+            log("question=\(delegate.meetingEnd.question.map { "\($0)" } ?? "-") recording=\(delegate.meetings.isRecording) stopped=\(delegate.meetings.stoppedBecause?.rawValue ?? "-")")
+            if parts.count == 2 { await capturePanel(titled: MeetingPromptPanel.title, as: parts[1], dir: dir) }
         case "micapps":
             log("audio processes: " + MeetingCallDetector.describeAll().joined(separator: "; "))
             log("call apps holding the microphone: \(MeetingCallDetector.appsHoldingMicrophone().map(\.name))")
@@ -517,19 +547,7 @@ enum MacDevDriver {
                 prompts.dismiss()
             }
             guard parts.count == 2 else { return log("suggestion \(parts[0])") }
-            try? await Task.sleep(for: .milliseconds(300))
-            guard let panel = NSApp.windows.first(where: { $0.isVisible && $0.title == MeetingPromptPanel.title }) else {
-                return log("no suggestion panel")
-            }
-            log("suggestion \(Int(panel.frame.width))x\(Int(panel.frame.height)) at \(Int(panel.frame.minX)),\(Int(panel.frame.minY)) key=\(panel.isKeyWindow) active=\(NSApp.isActive) nonactivating=\(panel.styleMask.contains(.nonactivatingPanel))")
-            // Drawn by `screencapture -l` from the terminal running this (glass included), as `capture` does.
-            let ack = dir.appending(path: "\(parts[1]).ack")
-            try? FileManager.default.removeItem(at: ack)
-            log("CAPTURE \(parts[1]) \(panel.windowNumber)")
-            let start = Date()
-            while !FileManager.default.fileExists(atPath: ack.path), Date().timeIntervalSince(start) < 5 {
-                try? await Task.sleep(for: .milliseconds(50))
-            }
+            await capturePanel(titled: MeetingPromptPanel.title, as: parts[1], dir: dir)
         case "modelpicker":
             guard let store = state.store, let screen = state.screen else { return log("no chat shown") }
             let size = NSSize(width: 440, height: 480)
@@ -1316,6 +1334,23 @@ enum MacDevDriver {
         "e": (14, "e"), "E": (14, "E"), "y": (16, "y"), "Y": (16, "Y"), "delete": (51, "\u{7F}"),
         "tab": (48, "\t"), "w": (13, "w"), "t": (17, "t"),
     ]
+
+    /// The floating panel with this title, drawn by `screencapture -l` from the terminal running this, as `capture` does.
+    private static func capturePanel(titled title: String, as name: String, dir: URL) async {
+        try? await Task.sleep(for: .milliseconds(300))
+        guard let panel = NSApp.windows.first(where: { $0.isVisible && $0.title == title }) else {
+            return log("no panel \(title)")
+        }
+        log("\(title) \(Int(panel.frame.width))x\(Int(panel.frame.height)) at \(Int(panel.frame.minX)),\(Int(panel.frame.minY)) key=\(panel.isKeyWindow) active=\(NSApp.isActive) nonactivating=\(panel.styleMask.contains(.nonactivatingPanel))")
+        // Drawn by `screencapture -l` from the terminal running this (glass included), as `capture` does.
+        let ack = dir.appending(path: "\(name).ack")
+        try? FileManager.default.removeItem(at: ack)
+        log("CAPTURE \(name) \(panel.windowNumber)")
+        let start = Date()
+        while !FileManager.default.fileExists(atPath: ack.path), Date().timeIntervalSince(start) < 5 {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
 
     private static func key(_ combo: String, literal: Bool = false) {
         guard let window else { return log("no window") }

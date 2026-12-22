@@ -33,6 +33,7 @@ struct SHAFTApp: App {
                 .onChange(of: meetingClient.map(ObjectIdentifier.init)) {
                     WidgetCenter.shared.reloadAllTimelines()        // paired, unpaired or paired anew
                     updateMeetingUploads()
+                    delegate.configureMessageLocation()
                     delegate.locationSharing.updateSession()
                     delegate.watch.updateMailboxKey()
                 }
@@ -136,6 +137,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         guard let session = self?.model.session, session.isPaired, !session.isDemo else { return nil }
         return session.store?.client
     }
+    func configureMessageLocation() {
+        guard locationSharing.supportsMessageLocation, let session = model.session, !session.isDemo,
+              let store = session.store else { return }
+        store.outbox.messageLocation = locationSharing.messageLocation(using: store.client)
+    }
+
     /// The Apple Watch app's way to the server (it has none of its own).
     lazy var watch = WatchRelay(model: model, meetings: meetings) { [weak self] in
         guard let self, let client = meetingClient else { return }   // sent once SHAFT is paired
@@ -162,6 +169,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             }
         }
         #endif
+        configureMessageLocation()
         locationSharing.updateSession()
         UNUserNotificationCenter.current().delegate = self
         // At launch, before anything waits: a watch message may be what woke the app.
@@ -229,7 +237,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     }
 
     private nonisolated func respond(to response: UNNotificationResponse) async {
-        let userInfo = response.notification.request.content.userInfo
+        let content = response.notification.request.content
+        let userInfo = content.userInfo
         let instance = NotificationContent.instance(from: userInfo)
         let cid = NotificationContent.cid(from: userInfo)
         let meeting = NotificationContent.meeting(from: userInfo)
@@ -238,7 +247,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let contacts = NotificationContent.contacts(from: userInfo)
         if response.actionIdentifier != UNNotificationDefaultActionIdentifier {
             guard response.actionIdentifier != UNNotificationDismissActionIdentifier else { return }
-            if let approval, response.notification.request.content.categoryIdentifier == ApprovalNotification.category,
+            if MeetingEndNotification.isCategory(content.categoryIdentifier) {
+                if let answer = MeetingEndNotification.Answer(actionIdentifier: response.actionIdentifier, content: content) {
+                    await actOnMeetingEnd(answer)
+                }
+                return
+            }
+            if let approval, content.categoryIdentifier == ApprovalNotification.category,
                ApprovalNotification.action(response.actionIdentifier) != nil {
                 await actOnApproval(approval, response.actionIdentifier)
                 return
@@ -253,14 +268,22 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             await sendAnswer(request, instance: instance)
             return
         }
+        let meetingQuestion = MeetingEndNotification.isCategory(content.categoryIdentifier)
         await MainActor.run {
             if contacts {
                 model.openContacts = true
+            } else if meetingQuestion {
+                model.openMeetings = true
             } else {
                 model.notificationTapped(instance: instance, cid: cid, meeting: meeting, reminder: reminder,
                                          approval: approval)
             }
         }
+    }
+
+    private func actOnMeetingEnd(_ answer: MeetingEndNotification.Answer) async {
+        meetings.answer(answer)
+        if meetings.started == nil { await meetings.settleActivity() }
     }
 
     private func actOnApproval(_ approval: String, _ action: String) async {

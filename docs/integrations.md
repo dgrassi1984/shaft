@@ -102,13 +102,14 @@ for `gmail.readonly`, `gmail.compose`, `gmail.modify`, `calendar.readonly`, `cal
 (the consent page lets you untick one): `shaft google` lists them. A tool whose scope was not granted refuses, naming
 the login to run again; it never returns an empty result. Mail drafts and calendar writes need per-instance grants
 on top (`grant-draft`, `grant-write`). `gmail.compose` is the only Gmail scope that writes drafts, and it could also
-send: no SHAFT code calls a send endpoint. An account logged in before drafts lacks it; its reads keep working, and
+send: SHAFT sends only a draft whose card you press Send on (below), never on an instance's call. An account logged in before drafts lacks it; its reads keep working, and
 drafting asks for Log in again after you add `https://www.googleapis.com/auth/gmail.compose` to Data Access.
 Labels on a draft need `https://www.googleapis.com/auth/gmail.modify` the same way: Gmail changes a message's labels
 only through `messages.modify`, which `gmail.compose` cannot call. That scope could also trash or relabel any
 message; SHAFT's code only changes labels on a draft an instance wrote, and a test fails on any other write. The
-session on an operator's account (`google.Account`) refuses every Gmail write but a draft upload and a label change
-on one message, so no send, insert, trash, delete, batch or settings call is ever made with your token. An
+session on an operator's account (`google.Account`) refuses every Gmail write but a draft upload, a label change
+on one message and the send of one existing draft, which only the card's Send reaches (a test pins that chain of
+callers), so no other send, insert, trash, delete, batch or settings call is ever made with your token. An
 account without it keeps reading and drafting; only a draft that asks for labels is refused, before it is written.
 
 Before re-login, add `https://www.googleapis.com/auth/calendar.events` in Google Cloud → Google Auth Platform →
@@ -171,9 +172,10 @@ Source: [Google account login](../supervisor/google.py).
 ## Mail (`shaft mail …`)
 
 The read tools check the granted label on each thread. The draft tools are `reversible` under the
-[action class model](safety.md#operator-action-classes). There is no operator mail-send broker tool.
+[action class model](safety.md#operator-action-classes). There is no operator mail-send broker tool:
+only you send, from the draft's card or from Gmail.
 
-**Drafts.** With a draft grant, `mail_draft` leaves a draft in the operator's Gmail and never sends it. The instance
+**Drafts.** With a draft grant, `mail_draft` leaves a draft in the operator's Gmail; the instance never sends it. The instance
 picks the account in `account` among those with a draft grant; the tool's description lists them with their
 addresses. `reply_to` (a thread handle) fills To (the last message's Reply-To or From; the operator's own last
 message keeps its To and Cc), `Re:` subject, `In-Reply-To` and `References`. From the thread's own account the draft
@@ -189,6 +191,17 @@ does not ask again come off. A sent message keeps its labels, so a labelled draf
 that label. There is no delete. Five draft calls per run, inside the 30 mail calls. The broker
 log keeps counts, never recipients, subject or body. A trial replay checks a draft and answers as a cycle would, and
 writes nothing. The supervisor's register of drafts is `.supervisor/mail-drafts/<name>.json`.
+
+**The draft's card.** Each draft also appears in the chat (the conversation that asked for it, else Main) on a card where
+you read it, change recipients, Cc, Bcc, subject and text, and press **Send as me** (`supervisor/mail_card.py`). What
+you see is what goes out: the email itself goes with the request that sends the draft, so an edit made in Gmail at the
+same moment cannot take its place. No extra permission is needed beyond the drafts' own `gmail.compose`. Attachments are listed and always stay; add or remove one in Gmail.
+Formatting made in Gmail stays unless you change the text on the card, which then goes out as plain text. If the draft
+was edited in Gmail, the card takes that version when it opens, and Send refuses the old one; if it was sent or deleted
+there, the card closes. **Don't send** leaves it in Gmail's Drafts. An update by the instance replaces the card. If
+Gmail's answer to a send is lost, a second Send checks first and never sends twice. Notifications have no Send button,
+and an app too old to show the email cannot send it. The instance is told what went out when it differs from its draft.
+A text over 50,000 characters has no card: use Gmail. The card's record is `.supervisor/drafts/<name>.json`.
 
 An instance you pick may read the Gmail threads that carry a label you pick, on an
 account logged in with `shaft google login`. The search filters on the label's ID, and every thread it returns,
@@ -208,7 +221,7 @@ Keep the query and account selection on continuations. The handle tracks each ac
 including threads left over after merging accounts; every continuation checks the current grant and label again.
 `shaft mail example grant work AssistantAccess` checks that the label exists and saves the grant in
 `.supervisor/tools/example.json`. `shaft mail <name> grant-draft work AssistantAccess` also permits drafts,
-never sending. It requires the label to exist and the login to include `gmail.compose`, and adds read access
+which only you send. It requires the label to exist and the login to include `gmail.compose`, and adds read access
 if missing. `shaft mail <name> revoke-draft work AssistantAccess` keeps read access. A plain `grant` keeps
 existing draft access. `shaft mail example revoke work AssistantAccess` or `shaft mail example off` holds from example's
 next mail call. A label renamed or deleted in Gmail is refused until you grant it again. Up to 30 mail calls per run; a continuation page of `mail_read` (message or offset past the start, of a thread already opened this run) counts as a call but not against those 30.
@@ -977,6 +990,14 @@ instance's web **Access** page, or with `shaft location <name> on`. The switch s
 turns on that device's sharing, so the system asks for location permission right away; if the permission was refused,
 the app says so and opens the system's settings.
 
+On iPhone, **Settings › Location › Send with my messages** is on by default. When you type, dictate or speak
+a message to an instance with location access, the app tries to send your current location first. It waits at most
+two seconds for the fix and report together, then sends the message whatever happened; a fix that comes a few seconds
+late is still reported. Speaking in the car counts too. The first eligible message
+asks for **When In Use** permission and goes straight away. The next message can share a fix once permission is
+granted. This setting works independently of **Share my location** and needs no background location permission.
+Pending deletion blocks message location reports.
+
 An instance with the switch on sees the last report, its age and the places before it in the last 12 hours, in the
 order they happened. A cycle's prompt shows it in its "Now" section; a conversation shows it at the first reply and
 again whenever a new report comes, and if you switch it off mid-conversation the next reply tells the instance it is no
@@ -984,8 +1005,8 @@ longer shared. It is context, not a tool, and costs no call. Plugins can read th
 cycle's start; a battery exam never sees it.
 
 The server keeps the reports `SHAFT_LOCATION_DAYS` (default 7) and drops older ones at every read, so an expired
-report is never shown, in a replay either. Turning sharing off in an app, or `shaft location forget`, deletes all
-of them.
+report is never shown, in a replay either. Turning background sharing off in an app, or `shaft location forget`, deletes all
+of them. On iPhone, switch off **Send with my messages** to stop future message location reports as well.
 
 ## The operator's open browser tabs (shaft tabs)
 
@@ -1203,3 +1224,17 @@ reMarkable**) and the instance's Access settings in the apps change the per-inst
   `remarkable_read` are reads.
 - **When the cloud changes**: reMarkable has broken unofficial clients a few times a year; a release that bumps
   `RMAPI_VERSION` and its digests in `supervisor/remarkable.py` fixes it, and `shaft remarkable setup` installs it.
+
+## Maps and stops along a road
+
+With a SHAFT app installed on the server Mac that has the Maps reader, instances can search Apple Maps
+without an API key. Use `map_route` for a road and `map_along` for stops on it. Check the opening hours
+of the few best stops on the web. Use `map_show` to put the road or places under a chat reply, with
+a link to Apple Maps. Outside web and app chats the tool returns the link and asks the instance to send it.
+Save the road the operator says he usually takes with `map_usual`; the next route between those ends
+prefers it. Use the usual road's name to refer to its ends. The word "here" uses the last iPhone report
+only when the instance's location access is on.
+
+Computed map data is kept for SHAFT_MAPS_HOURS (24 by default), with at most 200 maps per instance.
+The names, place ids, saved vias and the instance's own words remain after expiry. Usual roads also keep
+endpoint coordinates supplied as "here" or explicit latitude and longitude.

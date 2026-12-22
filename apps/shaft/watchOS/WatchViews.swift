@@ -1,3 +1,4 @@
+import MapKit
 import SwiftUI
 
 /// Record from the wrist or choose an instance to talk to.
@@ -99,12 +100,32 @@ private struct MeetingElapsed: View {
 
 private struct WatchMeetingView: View {
     @Environment(WatchModel.self) private var model
+    @AppStorage(MeetingEndRules.longestKey) private var longestHours = MeetingEndRules.defaultLongestHours
     @State private var deleting: WatchMeetings.Pending?
 
     var body: some View {
         let meetings = model.meetings
         List {
             if meetings.started != nil {
+                if let question = meetings.question {
+                    Section {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(question.headline).font(.headline)
+                            if let stopsAt = question.stopsAt {
+                                let now = Date.now
+                                Text(timerInterval: now...max(now, stopsAt), countsDown: true)
+                                    .monospacedDigit()
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.red)
+                            }
+                            Text(question.detail)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        Button(question.keepTitle) { meetings.keepRecording() }
+                        Button("Stop Recording", role: .destructive) { meetings.stop() }
+                    }
+                }
                 MeetingElapsed(meetings: meetings)
                 TimelineView(.periodic(from: .now, by: 0.2)) { _ in
                     ProgressView(value: Double(meetings.level)).accessibilityLabel("Microphone level")
@@ -115,6 +136,16 @@ private struct WatchMeetingView: View {
                     Task { await meetings.start(stopping: model.speaker) }
                 }
                 .disabled(meetings.starting)
+                Picker("Longest recording", selection: $longestHours) {
+                    ForEach(MeetingEndRules.longestChoices, id: \.self) { hours in
+                        Text(MeetingEndRules.longestTitle(hours)).tag(hours)
+                    }
+                }
+            }
+            if let stopped = meetings.stoppedBecause {
+                Text(stopped.said)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
             Text("Tell the people in the meeting that you are recording.")
                 .font(.footnote)
@@ -223,8 +254,11 @@ struct TalkView: View {
             }
             .labelStyle(.iconOnly)
             .disabled(model.meetings.recordingAudio)
-            Text(reply.text.isEmpty ? AttributedString("(no words in the reply)") : reply.screenText)
-                .font(.footnote)
+            if !reply.text.isEmpty || reply.map == nil {
+                Text(reply.text.isEmpty ? AttributedString("(no words in the reply)") : reply.screenText)
+                    .font(.footnote)
+            }
+            if let map = reply.map { WatchReplyMapView(map: map) }
             if let failure = reply.failure {
                 Text(failure).font(.caption2).foregroundStyle(.orange)
             }
@@ -234,6 +268,54 @@ struct TalkView: View {
                 .foregroundStyle(.orange)
             if retry {
                 Button("Retry", systemImage: "arrow.clockwise") { model.retry(instance) }
+            }
+        }
+    }
+}
+
+
+private struct WatchReplyMapView: View {
+    let map: WatchMapPayload
+    @Environment(\.openURL) private var openURL
+
+    private func coordinate(_ point: MapCoordinate) -> CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: point.latitude, longitude: point.longitude)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(map.title).font(.headline)
+            if !map.points.isEmpty || map.stops.contains(where: { $0.coordinate != nil }) {
+                Map(initialPosition: .automatic, interactionModes: []) {
+                    if map.points.count > 1 {
+                        MapPolyline(coordinates: map.points.map(coordinate))
+                            .stroke(.blue, lineWidth: 3)
+                    }
+                    ForEach(map.stops.indices, id: \.self) { index in
+                        if let point = map.stops[index].coordinate {
+                            Annotation(map.stops[index].name, coordinate: coordinate(point)) {
+                                Text("\(index + 1)")
+                                    .font(.caption2.bold())
+                                    .padding(4)
+                                    .background(.blue, in: Circle())
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                    }
+                }
+                .frame(height: 110)
+                .allowsHitTesting(false)
+                .accessibilityLabel(map.title)
+            }
+            ForEach(map.stops.indices, id: \.self) { index in
+                let stop = map.stops[index]
+                Text("\(index + 1). \(stop.name)").font(.footnote)
+                if !stop.line.isEmpty {
+                    Text(stop.line).font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            if let url = URL(string: map.url) {
+                Button("Open in Maps") { openURL(url) }
             }
         }
     }

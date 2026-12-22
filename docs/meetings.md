@@ -124,6 +124,34 @@ invitees' names join the prompt (below). The meeting keeps the event's key (`eve
 instance that prepared a thread for that event ([event threads](integrations.md#event-threads)) is asked there for
 its outcome.
 
+## When a recording ends by itself
+
+A recording ends when you stop it. Three things can also end it or make SHAFT ask, and when SHAFT is unsure it goes
+on recording. **Settings → Meetings** has the switches, kept on each device (on SHAFT Desk, its menu).
+
+| What happens | What SHAFT does |
+|---|---|
+| The call closes (Mac, online recordings) | The call app stopped using both the microphone and the sound for 10 seconds. SHAFT says **The call has ended** and saves the recording a minute later. **Keep Recording** cancels it, and so does the call coming back. **Stop when the call ends** turns it off. |
+| The call may have closed (Mac, online recordings) | The call app let the microphone go but still plays sound, or another app took the microphone. After two minutes SHAFT asks once, and goes on recording until you stop it. |
+| Nobody speaks for ten minutes | SHAFT asks whether the meeting is over, and goes on recording until you stop it. **Ask after ten minutes of silence** turns it off. |
+| The longest recording is reached (4 hours unless you change it) | Ten minutes before, SHAFT says when it stops. **Continue 1 Hour** puts it off, as often as you like. Without an answer the recording is saved then. **No limit** turns it off. |
+
+The end of the calendar event never stops a recording: meetings run over. A call that drops and comes back is one
+recording. A pause, or the Mac asleep, starts the waits again. An online recording whose computer sound never arrived
+is not judged for silence. In-person recordings, and every recording on iPhone,
+iPad, Apple Watch and SHAFT Desk, have no call to follow, so only silence and the longest recording apply to them.
+
+On the Mac the question is a small window at the top right that never takes the keyboard, and a line in the recording
+card in Meetings. SHAFT follows the apps listed under
+[Suggestions to record on the Mac](#suggestions-to-record-on-the-mac), whether or not suggestions are on, and reads
+only which app uses the microphone or plays sound. It follows a call once the app has held the microphone for 5 seconds
+(a browser for 30). Muting yourself does not end a call as long as the app keeps playing the others; an app that lets go
+of both while you are still in the call looks like a closed one, which is why the minute's notice comes first.
+When SHAFT cannot read which apps use the microphone, the minute starts again.
+
+A recording that ended this way says so in Meetings, and its sidecar has `stopped_by`: `call_ended` or
+`longest_recording`.
+
 ## Set up the Listen worker
 
 On an Apple Silicon Mac, run `shaft listen on` from the SHAFT checkout. It needs no admin rights and no Homebrew: it

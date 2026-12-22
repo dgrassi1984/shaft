@@ -666,8 +666,8 @@ final class MeetingCapture: @unchecked Sendable {
     }
 
     /// Stop and finalise the file; the sidecar (also written next to the file) is returned. Runs on the control queue,
-    /// so it never races the watchdog.
-    func stop() -> [String: Any] {
+    /// so it never races the watchdog. `reason` is said in the sidecar when SHAFT stopped it by itself.
+    func stop(by reason: String? = nil) -> [String: Any] {
         control.sync { () -> [String: Any] in
         timer?.cancel()
         timer = nil
@@ -699,7 +699,7 @@ final class MeetingCapture: @unchecked Sendable {
             problems.append(String(format: "the file holds %.1f s of the %.1f s recorded", seconds, accepted))
         }
         if !problems.isEmpty { log("stop: " + problems.joined(separator: "; ")) }
-        let sidecar: [String: Any] = [
+        var sidecar: [String: Any] = [
             "started": iso(started), "ended": iso(Date()), "mode": online ? "online" : "inperson",
             "input_device": inputName, "input_device_uid": activeUID ?? "?", "input_chosen": inputUID ?? "default", "sample_rate": fileRate, "channels": Int(channels),
             "channel_map": online ? ["mic", "system"] : ["mic"], "seconds": seconds,
@@ -711,6 +711,7 @@ final class MeetingCapture: @unchecked Sendable {
             }, "rebuilds": rebuilds,
             "seconds_lost": lost, "problems": problems,
         ]
+        if let reason { sidecar["stopped_by"] = reason }
         let side = url.deletingPathExtension().appendingPathExtension("json")
         if let data = try? JSONSerialization.data(withJSONObject: sidecar, options: [.prettyPrinted, .sortedKeys]) {
             try? data.write(to: side)

@@ -31,15 +31,16 @@ struct QuestionAnswerTests {
 
     @Test func anOlderServerAndNullFieldsStillDecode() throws {
         var object = try sentObject()
-        for key in ["choices", "answer", "open", "draft"] { object.removeValue(forKey: key) }
+        for key in ["choices", "answer", "open", "draft", "mail_draft"] { object.removeValue(forKey: key) }
         let old = try SHAFTJSON.decoder().decode(SentItem.self, from: JSONSerialization.data(withJSONObject: object))
-        #expect(old.choices == nil && old.answer == nil && !old.open && old.draft == nil)
+        #expect(old.choices == nil && old.answer == nil && !old.open && old.draft == nil && old.mailDraft == nil)
         object["choices"] = NSNull()
         object["answer"] = NSNull()
         object["draft"] = NSNull()
+        object["mail_draft"] = NSNull()
         object["open"] = false
         let current = try SHAFTJSON.decoder().decode(SentItem.self, from: JSONSerialization.data(withJSONObject: object))
-        #expect(current.choices == nil && current.answer == nil && !current.open && current.draft == nil)
+        #expect(current.choices == nil && current.answer == nil && !current.open && current.draft == nil && current.mailDraft == nil)
     }
 
     @Test func messageDraftAndEditedAnswerDecode() throws {
@@ -59,6 +60,138 @@ struct QuestionAnswerTests {
         #expect(unsigned.draft?.signature == nil)
     }
 
+    private static let mailJSON = """
+        {"state":"pending","account":"work","from":"me@example.com","to":"you@example.com","cc":"","bcc":"",
+         "subject":"Hello","text":"Draft","formatted":true,"attachments":[{"name":"note.txt","size":12}],
+         "version":"v1","max":50000,"url":"https://mail.google.com/","sent":null,"how":null}
+        """
+
+    private func mailDraft() throws -> MailDraft {
+        try SHAFTJSON.decoder().decode(MailDraft.self, from: Data(Self.mailJSON.utf8))
+    }
+
+    @Test func mailDraftDecodesAndRefreshPostsFile() async throws {
+        var object = try sentObject()
+        object["mail_draft"] = try JSONSerialization.jsonObject(with: Data(Self.mailJSON.utf8))
+        let item = try SHAFTJSON.decoder().decode(SentItem.self, from: JSONSerialization.data(withJSONObject: object))
+        let draft = try #require(item.mailDraft)
+        let expected = try mailDraft()
+        #expect(draft == expected)
+        #expect(draft.from == "me@example.com")
+        #expect(draft.to == "you@example.com")
+        #expect(draft.version == "v1")
+        #expect(draft.attachments == [MailDraftFile(name: "note.txt", size: 12)])
+        #expect(draft.formatted && draft.sent == nil && draft.how == nil)
+
+        let server = StubServer { _ in .json(200, "{\"mail_draft\":\(Self.mailJSON)}") }
+        let refreshed = try await server.client.refreshMailDraft("tundra", file: "q.md")
+        #expect(refreshed == draft)
+        let request = try #require(server.requests.first)
+        #expect(request.path == "/app/v1/chat/tundra/mail-draft")
+        #expect(request.method == "POST")
+        #expect(request.json?["file"] as? String == "q.md")
+    }
+
+    @Test @MainActor func failedMailSendCanBeEditedAndSentAgain() async throws {
+        let server = StubServer { _ in .json(409, #"{"error":{"code":"changed","message":"Changed in Gmail"}}"#) }
+        let model = QuestionAnswers()
+        var draft = try mailDraft()
+        var edit = MailEdit(from: draft)
+        edit.text = "My edit"
+        edit.cc = "copy@example.com"
+        model.mailEdits["q.md"] = edit
+        await model.send(file: "q.md", cid: "from", picked: [0], other: nil, mail: edit,
+                         instance: "tundra", client: server.client)
+        let failed = try #require(model.pending["q.md"])
+        #expect(failed.error?.code == "changed")
+        #expect(failed.error?.message == "Changed in Gmail")
+        #expect(model.mailEdits["q.md"] == edit)
+        let body = try #require(server.requests.first?.json?["mail"] as? [String: String])
+        #expect(body == ["version": "v1", "to": draft.to, "cc": edit.cc, "bcc": "", "subject": draft.subject, "text": edit.text])
+
+        draft.version = "v2"
+        model.reconcileMail(file: "q.md", draft: draft)
+        #expect(QuestionAnswers.mailConflict(model.mailEdits["q.md"], draft: draft) == .conflict)
+        model.keepMine(file: "q.md", draft: draft)
+        var again = try #require(model.mailEdits["q.md"])
+        #expect(again.version == "v2")
+        #expect(again.text == edit.text)
+        again.subject = "Changed subject"
+        model.mailEdits["q.md"] = again
+        server.setAnswer { _ in .json(200, Self.responseJSON) }
+        await model.send(file: "q.md", cid: "from", picked: [0], other: nil, mail: again,
+                         instance: "tundra", client: server.client)
+        #expect(server.requests.count == 2)
+        #expect(model.pending["q.md"]?.request.mid != failed.request.mid)
+        #expect(model.pending["q.md"]?.request.mail == again)
+        #expect(server.requests.last?.json?["mail"] as? [String: String] ==
+                ["version": "v2", "to": draft.to, "cc": edit.cc, "bcc": "", "subject": again.subject, "text": edit.text])
+        #expect(model.mailEdits["q.md"] == nil)
+    }
+
+    @Test @MainActor func mailConflictResolution() throws {
+        let model = QuestionAnswers()
+        var draft = try mailDraft()
+        var edit = MailEdit(from: draft)
+        #expect(QuestionAnswers.mailConflict(nil, draft: draft) == .none)
+        #expect(QuestionAnswers.mailConflict(edit, draft: draft) == .none)
+        edit.subject = "Mine"
+        model.mailEdits["q.md"] = edit
+        draft.version = "v2"
+        #expect(QuestionAnswers.mailConflict(edit, draft: draft) == .conflict)
+        model.useGmailVersion(file: "q.md")
+        #expect(model.mailEdits["q.md"] == nil)
+
+        draft.subject = edit.subject
+        model.mailEdits["q.md"] = edit
+        #expect(QuestionAnswers.mailConflict(edit, draft: draft) == .none)
+        model.reconcileMail(file: "q.md", draft: draft)
+        #expect(model.mailEdits["q.md"] == nil)
+    }
+
+    @Test @MainActor func feedReconcilesMailEditsWithoutOtherPendingAnswers() throws {
+        let folder = try temporaryFolder("mail-edits")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let server = StubServer { _ in .notModified }
+        let store = try StoresTests().makeStore(server, folder: folder)
+        let chat = store.chat("tundra")
+        var draft = try mailDraft()
+        var edit = MailEdit(from: draft)
+        edit.text = "My edit"
+        chat.questionAnswers.mailEdits["q.md"] = edit
+        draft.version = "v2"
+
+        var feed = try SHAFTJSON.decoder().decode(Feed.self, from: DecodingTests.fixture("sent"))
+        var item = try SHAFTJSON.decoder().decode(SentItem.self, from: JSONSerialization.data(withJSONObject: sentObject()))
+        item.file = "q.md"
+        item.answer = nil
+        item.mailDraft = draft
+        feed.content?.items = [.sent(item)]
+        chat.apply(.feed(feed))
+        #expect(chat.questionAnswers.mailEdits["q.md"] == edit)
+
+        draft.text = edit.text
+        item.mailDraft = draft
+        feed.content?.items = [.sent(item)]
+        chat.apply(.feed(feed))
+        #expect(chat.questionAnswers.mailEdits["q.md"] == nil)
+    }
+
+    @Test func mailValidityRequiresARecipientAndCountsUnicodeScalars() throws {
+        var edit = MailEdit(from: try mailDraft())
+        edit.text = ""
+        #expect(QuestionAnswers.validMail(edit, max: 0))
+        edit.to = " \n"
+        #expect(!QuestionAnswers.validMail(edit, max: 0))
+        edit.cc = "copy@example.com"
+        #expect(QuestionAnswers.validMail(edit, max: 0))
+        edit.cc = ""
+        edit.bcc = "blind@example.com"
+        edit.text = "🇮🇹"
+        #expect(QuestionAnswers.validMail(edit, max: 2))
+        #expect(!QuestionAnswers.validMail(edit, max: 1))
+    }
+
     @Test func answerPostsJSONToTheInstanceWithTheDisplayedCID() async throws {
         let server = StubServer { _ in .json(200, Self.responseJSON) }
         let response = try await server.client.answer("tundra", ChoiceAnswerRequest(
@@ -72,6 +205,7 @@ struct QuestionAnswerTests {
         let body = try #require(request.json)
         #expect(body.count == 5)
         #expect(body["text"] == nil)
+        #expect(body["mail"] == nil)
         #expect(body["cid"] as? String == "from")
         #expect(body["file"] as? String == "question one.md")
         #expect(body["picked"] as? [Int] == [0, 1])
@@ -177,6 +311,8 @@ struct QuestionAnswerTests {
         let store = try StoresTests().makeStore(server, folder: folder)
         let chat = store.chat("tundra")
         chat.questionAnswers.edits = ["q.md": "An edit", "other.md": "Keep this"]
+        let mail = MailEdit(from: try mailDraft())
+        chat.questionAnswers.mailEdits = ["q.md": mail, "other.md": mail]
         var feed = try SHAFTJSON.decoder().decode(Feed.self, from: DecodingTests.fixture("sent"))
         var item = try SHAFTJSON.decoder().decode(SentItem.self, from: JSONSerialization.data(withJSONObject: sentObject()))
         item.file = "q.md"
@@ -184,6 +320,7 @@ struct QuestionAnswerTests {
         feed.content?.items = [.sent(item)]
         chat.apply(.feed(feed))
         #expect(chat.questionAnswers.edits == ["other.md": "Keep this"])
+        #expect(chat.questionAnswers.mailEdits == ["other.md": mail])
     }
 
     @Test func draftValidityCountsUnicodeScalars() {

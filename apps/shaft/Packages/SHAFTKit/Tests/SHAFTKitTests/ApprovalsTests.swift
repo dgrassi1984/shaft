@@ -149,7 +149,9 @@ struct ApprovalsTests {
         let question = UNNotificationCategory(identifier: "shaft.question.example", actions: [],
                                               intentIdentifiers: [], options: [])
         let categories = QuestionCategoryRegistry.withFixedCategories([question])
-        #expect(Set(categories.map(\.identifier)) == ["shaft.question.example", "shaft.reminder", "shaft.approval"])
+        #expect(Set(categories.map(\.identifier)) == [
+            "shaft.question.example", "shaft.reminder", "shaft.approval", "shaft.meeting.end", "shaft.meeting.longest"
+        ])
         let approval = try #require(categories.first { $0.identifier == "shaft.approval" })
         #expect(approval.actions.map(\.title) == ["Approve", "Decline"])
         #expect(approval.actions.allSatisfy { $0.options.contains(.authenticationRequired) })

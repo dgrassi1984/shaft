@@ -307,6 +307,7 @@ private final class DemoState: @unchecked Sendable {
     private var demoWorks: [String: [DemoWork]] = [:]
     private var demoWaiting: [DemoWaiting] = []
     private var feeds: [String: [String: Any]] = [:]
+    private var usualRoads: [String: [[String: Any]]] = [:]
     private var order: [String: [String]] = [:]
     private var unread: Set<String> = ["wisp", "ada"]
     private var sends: [String: DemoResponse] = [:]
@@ -1577,6 +1578,48 @@ private final class DemoState: @unchecked Sendable {
                 return setDemoInstanceKey(name, json: json)
             case ("POST", "keys") where parts.count == 3 && action == "delete":
                 return deleteDemoInstanceKey(name, json: json)
+            case ("GET", "map") where parts.count == 2:
+                return .json(["usual": usualRoads[name, default: []]])
+            case ("POST", "map") where parts.count == 3 && action == "usual":
+                guard let id = json["map"] as? String, let road = json["road"] as? Int else { return .unavailable }
+                for cid in Array(feeds.keys) where feeds[cid]?["instance"] as? String == name {
+                    guard var items = feeds[cid]?["items"] as? [[String: Any]] else { continue }
+                    for index in items.indices {
+                        guard var maps = items[index]["maps"] as? [[String: Any]],
+                              let mapIndex = maps.firstIndex(where: { $0["id"] as? String == id }),
+                              let roads = maps[mapIndex]["roads"] as? [[String: Any]], roads.indices.contains(road),
+                              let start = maps[mapIndex]["start"] as? [String: Any],
+                              let end = maps[mapIndex]["end"] as? [String: Any],
+                              let from = start["name"] as? String, let to = end["name"] as? String
+                        else { continue }
+                        let title = "\(from) – \(to)"
+                        usualRoads[name, default: []].removeAll { $0["name"] as? String == title }
+                        usualRoads[name, default: []].append(["name": title, "start": start, "end": end, "road": roads[road]])
+                        maps[mapIndex]["road"] = road
+                        maps[mapIndex]["usual"] = title
+                        items[index]["maps"] = maps
+                        feeds[cid]?["items"] = items
+                        touch(cid)
+                        return .json(["map": maps[mapIndex]])
+                    }
+                }
+                return .unavailable
+            case ("POST", "map") where parts.count == 3 && action == "forget":
+                guard let title = json["name"] as? String else { return .unavailable }
+                usualRoads[name, default: []].removeAll { $0["name"] as? String == title }
+                for cid in Array(feeds.keys) where feeds[cid]?["instance"] as? String == name {
+                    guard var items = feeds[cid]?["items"] as? [[String: Any]] else { continue }
+                    for index in items.indices {
+                        guard var maps = items[index]["maps"] as? [[String: Any]] else { continue }
+                        for mapIndex in maps.indices where maps[mapIndex]["usual"] as? String == title {
+                            maps[mapIndex]["usual"] = NSNull()
+                        }
+                        items[index]["maps"] = maps
+                    }
+                    feeds[cid]?["items"] = items
+                    touch(cid)
+                }
+                return .json(["usual": usualRoads[name, default: []]])
             case ("GET", "orders") where parts.count == 2:
                 return .json(standingOrdersJSON(name))
             case ("POST", "orders") where parts.count == 2:

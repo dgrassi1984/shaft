@@ -365,6 +365,9 @@ struct AssistantItemView: View {
                 }
                 .buttonStyle(.plain)
             }
+            ForEach(answer.maps) { map in
+                MapCard(map: map, instance: screen.instance)
+            }
             if !answer.attachments.isEmpty { AttachmentsView(attachments: answer.attachments) }
             if !answer.answered.isEmpty || !answer.opened.isEmpty {
                 FlowLayout {
@@ -951,17 +954,49 @@ struct SentItemView: View {
         return draft
     }
 
+    private var activeMailDraft: MailDraft? {
+        guard message.open, message.answer == nil, let draft = message.mailDraft, draft.state == "pending",
+              let file = message.file, let choices = message.choices, choices.options.count == 2,
+              screen.chat.questionAnswers.pending[file]?.answer == nil else { return nil }
+        return draft
+    }
+
+    private func mailSource(_ mail: MailEdit) -> String {
+        var lines = ["To: \(mail.to)"]
+        if !mail.cc.isEmpty { lines.append("Cc: \(mail.cc)") }
+        if !mail.bcc.isEmpty { lines.append("Bcc: \(mail.bcc)") }
+        lines += ["Subject: \(mail.subject)", "", mail.text]
+        return lines.joined(separator: "\n")
+    }
+
     var body: some View {
         let draft = activeDraft
-        let source = draft.map { draft in
-            message.file.flatMap { screen.chat.questionAnswers.edits[$0] } ?? draft.text
-        } ?? message.text
+        let mail = activeMailDraft
+        let sentMail = message.mailDraft.flatMap { $0.state == "sent" ? $0 : nil }
+        let source = mail.map { draft in
+            mailSource(message.file.flatMap { screen.chat.questionAnswers.mailEdits[$0] } ?? MailEdit(from: draft))
+        }
+            ?? sentMail.map { mailSource(MailEdit(from: $0)) }
+            ?? draft.map { draft in
+                message.file.flatMap { screen.chat.questionAnswers.edits[$0] } ?? draft.text
+            } ?? message.text
         VStack(alignment: .leading, spacing: Design.Space.inTurn) {
-            if let draft, let file = message.file, let choices = message.choices {
+            if let mail, let file = message.file, let choices = message.choices {
+                header.messageMenu(source, rating: message.rating, file: file, rateable: true,
+                                   key: message.key, reactionItem: .sent(message))
+                MailDraftCard(draft: mail, file: file, choices: choices)
+            } else if let draft, let file = message.file, let choices = message.choices {
                 // The menu stays off the card: a long press in its field selects text.
                 header.messageMenu(source, rating: message.rating, file: file, rateable: true,
                                    key: message.key, reactionItem: .sent(message))
                 DraftCard(draft: draft, file: file, choices: choices)
+            } else if sentMail != nil {
+                header
+                Text(verbatim: source)
+                    .font(.body).foregroundStyle(Color.textPrimary)
+                    .textSelection(.enabled)
+                    .messageMenu(source, rating: message.rating, file: message.file, rateable: true,
+                                 key: message.key, reactionItem: .sent(message))
             } else if message.text.isEmpty {
                 header.messageMenu("", reactionItem: .sent(message))
             } else {
@@ -971,7 +1006,12 @@ struct SentItemView: View {
                     .messageMenu(message.text, rating: message.rating, file: message.file, rateable: true,
                                  key: message.key, reactionItem: .sent(message))
             }
-            if draft == nil, let choices = message.choices {
+            if let mailDraft = message.mailDraft {
+                if mail == nil {
+                    let answer = message.answer ?? message.file.flatMap { screen.chat.questionAnswers.pending[$0]?.answer }
+                    MailDraftStatus(draft: mailDraft, picked: answer?.picked.first)
+                }
+            } else if draft == nil, let choices = message.choices {
                 QuestionCard(message: message, choices: choices)
             }
             AttachmentsView(attachments: message.attachments)
