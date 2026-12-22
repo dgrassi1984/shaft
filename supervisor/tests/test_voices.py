@@ -190,7 +190,7 @@ class VoicesTest(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         settings = json.loads(result["result"])
         self.assertEqual({key: row["value"] for key, row in settings.items()},
-                         {"voice_speed": 1.0, "voice_en": None, "voice_it": None})
+                         {"voice_speed": 1.0, "voice_en": None, "voice_it": None, "voice_emotion": "on"})
         self.assertTrue(all(row["allowed"] for row in settings.values()))
         result = b.call("set_my_setting", {"setting": "voice_speed", "value": "1.256"})
         self.assertTrue(result["ok"], result)

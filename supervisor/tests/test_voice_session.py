@@ -519,6 +519,21 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
         self.assertIn("hello", again["messages"][-1]["content"])
         self.assertNotIn("answer", again)
 
+    def test_the_next_turn_is_prepared_with_the_answer_kept_not_the_attempt_thrown_away(self):
+        """Bug guarded: after a call cut off and asked again, the prepared history held both attempts, so the next
+        turn did not match it (Codex review, 2026-12-22)."""
+        (self.root / ".tmp").mkdir(exist_ok=True)
+        (self.root / ".tmp/script.json").write_text(json.dumps([
+            {"type": "content", "text": "Almost"}, {"type": "retry", "old": 1, "new": 2},
+            {"type": "content", "text": "Finished."},
+            {"type": "turn_end", "steps": 1, "ended_by": "answer"}]))
+        self.prepare()
+        self.turn([{"role": "user", "content": "hello"}])
+        requests = self.root / ".tmp/requests.jsonl"
+        rows = lambda: [json.loads(line) for line in requests.read_text().splitlines()]
+        self.assertTrue(wait_for(lambda: len(rows()) == 3, 5), rows())
+        self.assertEqual(rows()[-1]["messages"][-1], {"role": "assistant", "content": "Finished."})
+
     def test_preparing_skips_paused_instances_and_disabled_sessions(self):
         """Bug guarded: opening voice mode starts a process even when warm sessions are unavailable."""
         self.paused = True

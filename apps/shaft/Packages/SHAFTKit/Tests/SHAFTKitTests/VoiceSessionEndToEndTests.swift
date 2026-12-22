@@ -148,15 +148,19 @@ final class VoiceSessionEndToEndTests: XCTestCase {
     }
 
     /// A session over the fixture server, its speech and sounds logged, hearing `clips`.
-    private func session(_ clips: [(URL, at: TimeInterval)], log: Log) async throws -> (VoiceSession, APIClient) {
+    private func session(_ clips: [(URL, at: TimeInterval)], log: Log,
+                         voice: String? = nil) async throws -> (VoiceSession, APIClient) {
         let server = try FixtureServer()
         self.server = server
         let credential = try await APIClient.pair(link: PairingLink(server.link))
         let client = APIClient(credential: credential)
+        if let voice { _ = try await client.setVoice("tundra", language: "en", identifier: voice) }
         let graph = VoiceAudioGraph(silent: true)
+        let speech = voice == nil ? EngineSpeechOutput(graph: graph)
+            : EngineSpeechOutput(graph: graph, client: client, serverPatience: 10)
         let session = VoiceSession(client: client, instance: "tundra", instanceName: "Tundra", language: .en,
                                    transcriber: FileTranscriber(clips),
-                                   speech: RecordingSpeech(EngineSpeechOutput(graph: graph), log),
+                                   speech: RecordingSpeech(speech, log),
                                    sounds: RecordingSounds(GeneratedVoiceSounds(graph: graph), log), graph: graph)
         do {
             try await session.start()
@@ -335,6 +339,27 @@ final class VoiceSessionEndToEndTests: XCTestCase {
         XCTAssertEqual(turns.count, 2, "\(turns.map(\.text))")
         XCTAssertTrue(turns.last?.text.lowercased().hasPrefix("add") ?? false, "\(turns.last?.text ?? "")")
         print("e2e add:", log.all.map { String(format: "%.2f %@", $0.at - log.all[0].at, $0.what) })
+    }
+
+    /// A reply whose first sentence has a tone, in a voice that can express it: the app never sees the mark, and the
+    /// audio it asks for, by the text it was sent, is made in that tone for that sentence only.
+    func testASentenceWithAToneIsSpokenInItAndItsMarkIsNeverSeen() async throws {
+        let log = Log()
+        let (session, client) = try await session([(try spoken("Tell me about the garden."), at: 0.5)], log: log,
+                                                  voice: "server:zonos:rupert")
+        defer { Task { await session.end() } }
+        try await wait(40, "the answer to be spoken") { log.first("finish The lantern is beside the door.") != nil }
+
+        XCTAssertEqual(log.all.map(\.what).filter { $0.hasPrefix("queue ") },
+                       ["queue The garden gate is open.", "queue The lantern is beside the door."])
+        struct Said: Decodable { var text: String; var tone: String? }
+        let file = try XCTUnwrap(server).dir.appendingPathComponent("sup/speech.jsonl")
+        let said = try String(contentsOf: file, encoding: .utf8).split(separator: "\n")
+            .map { try JSONDecoder().decode(Said.self, from: Data($0.utf8)) }
+        XCTAssertEqual(said.first { $0.text == "The garden gate is open." }?.tone, "happy", "\(said)")
+        XCTAssertTrue(said.contains { $0.text == "The lantern is beside the door." && $0.tone == nil }, "\(said)")
+        guard case .value(let feed, _) = try await client.feed("tundra") else { return XCTFail("no feed") }
+        XCTAssertFalse((feed.content?.items ?? []).contains { "\($0)".contains("tone:") })
     }
 
     /// A voice of the server's chosen for an instance, over the real route and the fixture's tone: the app plays what

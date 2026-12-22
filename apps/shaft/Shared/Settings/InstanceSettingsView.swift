@@ -1684,6 +1684,7 @@ private struct VoiceSettingsSection: View {
                     languageRow(language, voices: voices)
                 }
                 if voices.speed != nil { speedRow(voices) }      // a server older than the setting sends none
+                if let emotion = voices.emotion { emotionRow(emotion) }
                 ForEach(voices.proposals.filter { $0.state == "open" }, id: \.id) { proposal in
                     proposalRow(proposal)
                 }
@@ -1742,6 +1743,29 @@ private struct VoiceSettingsSection: View {
             defer { model.pending = nil }
             do { model.voices = try await client.setVoiceSpeed(store.instance, speed: speed) }
             catch { model.rowErrors["speed"] = APIError.from(error)?.message }
+        }
+    }
+
+    private func emotionRow(_ emotion: VoicesResponse.Emotion) -> some View {
+        VStack(alignment: .leading, spacing: Design.Space.s4) {
+            Toggle("Emotion in the voice", isOn: Binding(get: { emotion.on && emotion.available },
+                                                        set: { setEmotion($0) }))
+                .disabled(!emotion.available)
+            Text(emotion.available
+                 ? "The instance chooses the tone of a sentence: happy, sorry, urgent, calm or puzzled. Most stay neutral."
+                 : "The chosen voice speaks in one tone. Pick a voice marked “Expresses emotion”.")
+                .font(.footnote).foregroundStyle(Color.textSecondary)
+            errorRow("emotion")
+        }
+    }
+
+    private func setEmotion(_ on: Bool) {
+        model.pending = "emotion"
+        model.rowErrors["emotion"] = nil
+        Task {
+            defer { model.pending = nil }
+            do { model.voices = try await client.setVoiceEmotion(store.instance, on: on) }
+            catch { model.rowErrors["emotion"] = APIError.from(error)?.message }
         }
     }
 

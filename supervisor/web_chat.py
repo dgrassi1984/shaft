@@ -36,6 +36,7 @@ from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import quote
 
+from . import tones
 from .core import SUP_DIR, UnsafePath, file_stamp, log
 from .web_md import first_line
 
@@ -1514,9 +1515,10 @@ def _group_note(chat: dict) -> str:
 THREADS_DIGEST = "Other open threads:\n"
 
 
-def _api_messages(chat: dict) -> list[dict]:
+def _api_messages(chat: dict, voiced: bool | None = None) -> list[dict]:
     """The conversation for the API — without a try that failed and was retried (mark_retried): the model would read the
-    question twice and a failed answer between. A short digest names the other open threads."""
+    question twice and a failed answer between. A short digest names the other open threads. `voiced`: the request is a
+    spoken turn's (None: as the last message was)."""
     others = [c for c in threads(chat["instance"]) if c["id"] != chat["id"]]
     digest = []
     for c in others:
@@ -1526,7 +1528,7 @@ def _api_messages(chat: dict) -> list[dict]:
                       f"you: {last['user']} / me: {last['assistant']}")
     prefix = [{"role": "system", "content": THREADS_DIGEST + "\n".join(digest)
                + "\nread_thread reads any of them."}] if digest else []
-    items = _dialogue(chat, fresh=True)
+    items = _dialogue(chat, fresh=True, voiced=spoken(chat) if voiced is None else voiced)
     if clears := chat.get("clears"):
         prefix += [{"role": "system", "content": CLEARED_NOTE.format(at=clears[-1]["at"][:16].replace("T", " "))}]
     if opened := _opened_note(chat):
@@ -1563,9 +1565,10 @@ def _model_body(sel: dict | None) -> dict:
 def warm_voice(chat: dict, text: str = "", over: bool = False) -> None:
     """Prepare the voice process with the next reply's request, all but the message to come. `text`: what the operator
     has said so far of it, for which memory is searched already. `over`: he closed Talk, so nothing waits for him."""
+    from . import voices
     name = chat["instance"]
     try:
-        so_far = [] if over else _api_messages(chat)
+        so_far = [] if over else _api_messages(chat, voiced=True)
         messages = [m for m in so_far if m["role"] == "system"]
         history = [m for m in so_far if m["role"] != "system"]
         status, body = _post(chat, "warm", {"model": name, "messages": messages,   # it answers once ready
@@ -1573,7 +1576,8 @@ def warm_voice(chat: dict, text: str = "", over: bool = False) -> None:
                                             **({"over": True} if over else {}),
                                             **_model_body(chat.get("model_once") or chat.get("model")),
                                             **({"text": text} if text else {}),
-                                            **({"cowork": True} if chat.get("cowork") else {})}, timeout=120)
+                                            **({"cowork": True} if chat.get("cowork") else {}),
+                                            **({"tones": True} if voices.tones_wanted(name) else {})}, timeout=120)
         if status != 200:
             log(f"{name}: voice session not warmed (API {status}: {body.get('error', {}).get('message', '')})")
     except (Refused, OSError, http.client.HTTPException) as e:
@@ -1627,9 +1631,10 @@ def _turn_sender(name: str, t: dict) -> dict:
 
 
 def _dialogue(chat: dict, history: list[dict] | None = None, *,
-              fresh: bool = False) -> list[tuple[str, str, str, bool, str]]:
+              fresh: bool = False, voiced: bool = False) -> list[tuple[str, str, str, bool, str]]:
     """dialogue(), each item also saying whether it was routed in (True) or is a turn of the thread (False), and who
-    wrote it. `fresh`: only what came after the chat's last clear (clear) — what a reply's request carries."""
+    wrote it. `fresh`: only what came after the chat's last clear (clear) — what a reply's request carries. `voiced`:
+    that request is a spoken turn's, and its answers keep their tone marks; a typed reply would copy them."""
     from . import reactions
     name = chat["instance"]
     turns = chat.get("turns") or []
@@ -1655,6 +1660,8 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
         text = REACTION_ONLY_TEXT if t.get("reaction_only") else t["content"]
         if fresh and t.get("tag"):      # the answer as the instance wrote it (COWORK_TAG): a plan's model session goes
             text = t["tag"] + text      # on only from the very words it holds (planchannel._select)
+        if voiced and t.get("marked"):  # the same, with its tone marks (tones)
+            text = t["marked"]
         own.append((at, pos, t.get("ts", ""), t["role"], said(text, {"kind": "chat", "chat": chat["id"], "k": k}),
                     False, _turn_sender(name, t)))
     own.sort(key=lambda x: x[1])                       # in the order written, never the clock's (in_time, #16)
@@ -1766,6 +1773,7 @@ class Relay:
         self.answered_operator = False                 # it ended well, answering something the operator wrote (_finish)
         self.watch_mids: list[str] = []             # turns that started this reply
         self.fallback = ""                             # the model that answered when the picked plan failed
+        self.voiced: bool | None = None                # whether it was asked for aloud (_run)
         self.upto: int | None = None                   # how many turns its request was built from (_run)
         # What its own tool calls wrote, as the agent saw each call (template writes.py): {docs, docs_created,
         # artifacts, artifacts_created} as sets, or "unknown" once a call could not be looked at. None when the agent
@@ -1850,6 +1858,7 @@ def _start(cid: str) -> None:
 
 
 def _run(relay: Relay) -> None:
+    from . import voices
     cid = relay.cid
     answer, activity, error, heard, last_save = "", [], None, None, 0.0   # heard: None until the API says
     said: list[str] = []                         # its working lines (api.INTERIM_NOTE), shown while it runs
@@ -1859,8 +1868,11 @@ def _run(relay: Relay) -> None:
     with _lock(cid):
         chat = load(cid)
         # Co-work's opening sentence carries a delivery tag too (the Mac app says it aloud): never shown
-        tagged = bool(chat.get("cowork")) and spoken(chat)
-        untagged = (lambda line: COWORK_TAG.sub("", line)) if tagged else (lambda line: line)
+        relay.voiced = voiced = spoken(chat)
+        tagged = bool(chat.get("cowork")) and voiced
+        unmarked = tones.strip if voiced else (lambda line: line)       # nor a tone mark (tones), in any spoken reply
+        untagged = (lambda line: COWORK_TAG.sub("", unmarked(line))) if tagged else unmarked
+        drafts = tones.Reader(chat["instance"])                         # ... whose sentences it remembers
         sent = chat["reply"].get("interjections", 0)
         relay.upto = len(chat["turns"])             # the turns its request carries (_finish)
         relay.watch_mids = _watch_mids(chat["turns"][k] for k in chat["reply"].get("asked", []))
@@ -1872,6 +1884,8 @@ def _run(relay: Relay) -> None:
             body["voice"] = True
             if chat.get("cowork"):                  # ... in Co-work: it answers with a delivery tag
                 body["cowork"] = True
+            if voices.tones_wanted(chat["instance"]):   # ... in a voice that can say a sentence in a tone
+                body["tones"] = True
         conn.request("POST", "/v1/chat/completions", json.dumps(body), _headers(chat))
         posted = True
         relay.sock = conn.sock
@@ -1928,7 +1942,13 @@ def _run(relay: Relay) -> None:
                     last_save = 0.0                      # shown at once, not up to SAVE_EVERY_S later
                 # `started` only tells this relay the reply holds the instance now: not a line for the apps to show
                 if isinstance(se, dict) and se.get("type") in STREAM_EVENTS and se.get("phase") != "started":
-                    relay.emit(se["type"], **{k: se.get(k) for k in STREAM_EVENTS[se["type"]]})
+                    fields = {k: se.get(k) for k in STREAM_EVENTS[se["type"]]}
+                    if voiced and se["type"] == "draft":
+                        fields["text"] = drafts.feed(str(fields["text"] or ""))
+                    elif voiced and se["type"] == "step_end" and (rest := drafts.finish()):
+                        relay.emit("draft", text=rest)
+                    if fields != {"text": ""}:           # a piece that was all mark says nothing
+                        relay.emit(se["type"], **fields)
                 delta = (ev.get("choices") or [{}])[0].get("delta") or {}
                 if delta.get("reasoning_content"):
                     activity.append(untagged(delta["reasoning_content"]).strip())
@@ -1938,7 +1958,7 @@ def _run(relay: Relay) -> None:
                     last_save = time.monotonic()
                     with _lock(cid):
                         chat = load(cid)
-                        chat["reply"].update(activity=activity[-200:], answer=answer, said=said[-SAID_KEEP:])
+                        chat["reply"].update(activity=activity[-200:], answer=unmarked(answer), said=said[-SAID_KEEP:])
                         sent = chat["reply"].get("interjections", 0)
                         save(chat)
             if not complete and not error and not relay.stopped:
@@ -1959,10 +1979,11 @@ def _run(relay: Relay) -> None:
         if wrapped:
             error = wrapped.group(1).strip()
             answer = ""
+    marked, answer = answer, unmarked(answer)
     # A comment send must mark its post sent before even a very fast reply is attached.
     with _inst_lock(chat["instance"]):
         docs_to_sync = _finish(relay, answer, activity, error, heard, status=status, posted=posted, exc=exc, tools=tools,
-                               timing=timing)
+                               timing=timing, marked=marked if marked != answer else "")
     # _finish ends the stream once the answer is saved; a reply it had nothing to save for (a chat cleared, or taken
     # over by a newer relay meanwhile) ends it here
     relay.close_stream(answer.strip(), "stopped by you" if relay.stopped else f"error: {error}" if error else None)
@@ -2135,7 +2156,8 @@ def reaction_only(chat: dict, reply: dict, answer: str) -> str | None:
 
 def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard: int | None, *,
             status: int | None = None, posted: bool = True, exc: BaseException | None = None,
-            tools: bool | None = None, timing: dict | None = None) -> list[str]:
+            tools: bool | None = None, timing: dict | None = None, marked: str = "") -> list[str]:
+    """`marked`: the answer with its tone marks, when it had any, for the next spoken reply's request (_dialogue)."""
     docs_to_sync = []
     cid = relay.cid
     with _lock(cid):
@@ -2183,13 +2205,14 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
                                                    for t in chat["turns"][previous + 1:])
         spent = _spent(timing, reply.get("started"))
         how, tag = None, ""
-        if chat.get("cowork") and spoken(chat) and not note:   # a typed message there gets an ordinary answer
+        voiced = spoken(chat) if relay.voiced is None else relay.voiced     # a message typed meanwhile changes nothing
+        if chat.get("cowork") and voiced and not note:   # a typed message there gets an ordinary answer
             whole = answer.strip()
             how, answer = delivery(whole)
             tag = whole[:len(whole) - len(answer)] if answer else whole      # a bare tag is all it said
         quiet = not note and reaction_only(chat, reply, answer)
         chat["turns"].append({"role": "assistant", "content": answer.strip(), "ts": _now(), **({"delivery": how} if how else {}),
-                              **({"tag": tag} if tag else {}),
+                              **({"tag": tag} if tag else {}), **({"marked": marked.strip()} if marked else {}),
                               **({"reaction_only": True} if quiet else {}),
                               "activity": activity[-200:], "note": note, **cause,
                               **({"model": {**reply["model"], **({"fallback": relay.fallback} if relay.fallback and answer.strip() else {})}}
