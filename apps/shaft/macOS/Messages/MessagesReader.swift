@@ -72,6 +72,7 @@ enum MessagesReader {
 
     static func answer(_ operation: String, _ request: [String: Any], places: Places = Places()) throws -> Data {
         if RemindersReader.handles(operation) { return json(try RemindersReader.answer(operation, request)) }
+        if MapsReader.handles(operation) { return json(try MapsReader.answer(operation, request)) }
         switch operation {
         case "status": return json(state(places))
         case "allow-signal": return json(["key": try signalKey(asking: true)])

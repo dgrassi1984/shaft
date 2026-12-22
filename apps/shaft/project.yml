@@ -212,6 +212,7 @@ targets:
         SHAFTMessagesReader: 1
         # The same process also reads and changes Apple's Reminders (macOS/Messages/RemindersReader.swift).
         SHAFTRemindersReader: 1
+        SHAFTMapsReader: 1
         NSRemindersFullAccessUsageDescription: >-
           The instances you choose read and change your lists in Reminders when you ask them to, for example your
           shopping list.
@@ -341,6 +342,7 @@ targets:
       - path: macOS/UpdateFeed.swift
       - path: macOS/Messages/MessagesReader.swift
       - path: macOS/Messages/RemindersReader.swift
+      - path: macOS/Messages/MapsReader.swift
       - path: macOS/Browser
       - path: macOS/Cowork/CoworkHotKeys.swift
       - path: macOS/Cowork/CoworkSession.swift
