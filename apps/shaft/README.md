@@ -318,7 +318,8 @@ A final `ok` reports success or carries an `error`. Cancel terminates the comman
 non-Google rows through `/access/<n>`, `/setup/secret` and `/setup/telegram*`. The optional **Signal and WhatsApp**
 row guides the operator through Full Disk Access for SHAFT and **Always Allow** for Signal on the server Mac.
 Continue grants every conversation for each selected app. Choose individual conversations later in the instance's
-**Settings → Access**. The Google
+**Settings → Access**. The optional **Apple Reminders** row guides the operator through macOS Reminders access on the
+server Mac and grants all lists or chosen lists (adjustable later in **Settings → Access**). The Google
 rows (mail labels, calendars, Drive, Chat) are granted by "Set up Google…" (`macOS/Setup/GoogleStep.swift`): five
 cards into Google Cloud (a project, the APIs, the audience published In production, the Data Access scopes, a Desktop
 app client), then the client's JSON dropped or chosen and sent on `shaft google client google --json`'s stdin, the

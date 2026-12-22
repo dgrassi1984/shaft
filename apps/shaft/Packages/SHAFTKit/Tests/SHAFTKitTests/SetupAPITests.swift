@@ -243,6 +243,69 @@ struct SetupAPITests {
                 NSDictionary(dictionary: ["grant": "messenger", "action": "revoke", "app": "whatsapp", "all": true]))
     }
 
+    @Test func appleRemindersDecodeRequestsAndTolerateUnknownStatesAndOlderServers() async throws {
+        let legacy = """
+            {"instance":"example","browser":{"run":false},"web_search":false,"telegram":false,
+             "mail":[],"calendar":[],"drive":[],"chat":[],"google_accounts":[]}
+            """
+        let decoder = SHAFTJSON.decoder()
+        #expect(try decoder.decode(AccessResponse.self, from: Data(legacy.utf8)).appleReminders == nil)
+
+        let unknownState = legacy.dropLast() + #"""
+            ,"apple_reminders":{"state":"future-state","problem":"Needs an update.","all":false,"lists":[]}}
+            """#
+        let unknown = try #require(decoder.decode(AccessResponse.self, from: Data(unknownState.utf8)).appleReminders)
+        #expect(unknown.state == "future-state")
+        #expect(unknown.problem == "Needs an update.")
+        #expect(!unknown.all && unknown.lists.isEmpty)
+
+        let readyJSON = #"""
+            {"instance":"ledger","browser":{"run":false},"web_search":false,"telegram":false,
+             "mail":[],"calendar":[],"drive":[],"chat":[],"google_accounts":[],
+             "apple_reminders":{"state":"ready","problem":null,"all":false,
+               "lists":[{"id":"l1","name":"Shopping","account":"iCloud","writable":true,"granted":true,"present":true},
+                        {"id":"l2","name":"Shared","account":"Work","writable":false,"granted":false,"present":true},
+                        {"id":"l3","name":"Old","account":"iCloud","writable":true,"granted":true,"present":false}]}}
+            """#
+        let server = StubServer { request in
+            if request.path == "/app/v1/apple-reminders/allow" {
+                return .json(200, #"{"said":"Allow Reminders on the server Mac."}"#)
+            }
+            return .json(200, readyJSON)
+        }
+        let prompt = try await server.client.allowAppleReminders()
+        #expect(prompt.said == "Allow Reminders on the server Mac.")
+        let access = try await server.client.grantAccess("ledger", .appleRemindersAll())
+        let reminders = try #require(access.appleReminders)
+        #expect(reminders.state == "ready" && reminders.problem == nil && !reminders.all)
+        #expect(reminders.lists == [
+            .init(id: "l1", name: "Shopping", account: "iCloud", writable: true, granted: true, present: true),
+            .init(id: "l2", name: "Shared", account: "Work", writable: false, granted: false, present: true),
+            .init(id: "l3", name: "Old", account: "iCloud", writable: true, granted: true, present: false),
+        ])
+        _ = try await server.client.grantAccess("ledger", .appleRemindersAll(action: "revoke"))
+        _ = try await server.client.grantAccess("ledger", .appleReminders(id: "l1"))
+        _ = try await server.client.grantAccess("ledger", .appleReminders(id: "l1", action: "revoke"))
+
+        let requests = server.requests
+        #expect(requests.map { "\($0.method) \($0.path)" } == [
+            "POST /app/v1/apple-reminders/allow",
+            "POST /app/v1/access/ledger",
+            "POST /app/v1/access/ledger",
+            "POST /app/v1/access/ledger",
+            "POST /app/v1/access/ledger",
+        ])
+        #expect(requests[0].json?.isEmpty == true)
+        #expect(NSDictionary(dictionary: requests[1].json ?? [:]) ==
+                NSDictionary(dictionary: ["grant": "apple_reminders", "action": "grant", "all": true]))
+        #expect(NSDictionary(dictionary: requests[2].json ?? [:]) ==
+                NSDictionary(dictionary: ["grant": "apple_reminders", "action": "revoke", "all": true]))
+        #expect(requests[3].json as? [String: String] ==
+                ["grant": "apple_reminders", "action": "grant", "what": "l1"])
+        #expect(requests[4].json as? [String: String] ==
+                ["grant": "apple_reminders", "action": "revoke", "what": "l1"])
+    }
+
     @Test func googlePickersReadLiveAndGrantsSendOnlyTheirFields() async throws {
         let server = StubServer { request in
             request.path.hasSuffix("/labels") ? .json(200, Self.fixture("google-labels"))

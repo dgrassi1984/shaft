@@ -533,6 +533,7 @@ private struct InstanceAccessSection: View {
                 accountCard(account, access: access)
             }
             personalSection(access)
+            if let appleReminders = access.appleReminders { appleRemindersSection(appleReminders) }
             if let tabs = access.browserTabs {
                 Section {
                     BrowserTabAccessRows(tabs: tabs, client: client, setGrant: setGrant,
@@ -693,6 +694,29 @@ private struct InstanceAccessSection: View {
         return fresh.state == "ready"
     }
 
+    private func refreshAppleReminders() async throws -> String? {
+        let answer = try await client.access(instance)
+        try Task.checkCancellation()
+        guard let fresh = answer.appleReminders else { return nil }
+        // A permission check can finish during a grant; replace only the Apple Reminders block.
+        if saving, let current = access?.appleReminders {
+            let grantedIDs = Set(current.lists.filter(\.granted).map(\.id))
+            var merged = fresh
+            merged.all = current.all
+            merged.lists = fresh.lists.map { list in
+                var list = list
+                list.granted = grantedIDs.contains(list.id)
+                return list
+            }
+            let freshIDs = Set(merged.lists.map(\.id))
+            merged.lists += current.lists.filter { $0.granted && !freshIDs.contains($0.id) }
+            access?.appleReminders = merged
+        } else {
+            access?.appleReminders = fresh
+        }
+        return fresh.state
+    }
+
     /// What is not tied to a Google account: the operator's day, devices and Claude.
     private func personalSection(_ access: AccessResponse) -> some View {
         Section {
@@ -708,7 +732,7 @@ private struct InstanceAccessSection: View {
             }
             if access.reminders != nil {
                 grantToggle("Reminders", symbol: "checklist", grant: "reminders", isOn: access.reminders == true,
-                            note: "It may set reminders that show in your Reminders.")
+                            note: "It may set reminders in SHAFT's own Reminders (not Apple's Reminders app).")
             }
             if access.location != nil { locationRow(isOn: access.location == true) }
             if access.printers == nil, access.printing != nil {   // an older server: one switch
@@ -776,6 +800,59 @@ private struct InstanceAccessSection: View {
             AccessNote(note)
         }
         .disabled(saving)
+    }
+
+    private func appleRemindersSection(_ appleReminders: AppleRemindersAccess) -> some View {
+        let ready = appleReminders.state == "ready"
+        let multipleAccounts = Set(appleReminders.lists.map(\.account).filter { !$0.isEmpty }).count > 1
+        let shownLists = ready ? appleReminders.lists : appleReminders.lists.filter(\.granted)
+        return Section {
+            if !ready {
+                AppleRemindersPermission(reminders: appleReminders, client: client) {
+                    try await refreshAppleReminders()
+                }
+                .disabled(saving)
+            }
+            if ready || appleReminders.all {
+                Toggle(isOn: Binding(
+                    get: { self.access?.appleReminders?.all == true },
+                    set: { setGrants(AccessChanges.appleReminders(appleReminders, on: $0)) }
+                )) {
+                    Label("All lists", systemImage: "checklist")
+                }
+                .disabled(saving || (!ready && !appleReminders.all))
+            }
+            if !appleReminders.all {
+                if ready, shownLists.isEmpty {
+                    Text("No lists in Reminders.").foregroundStyle(Color.textSecondary)
+                }
+                ForEach(shownLists) { list in
+                    Toggle(isOn: Binding(
+                        get: { self.access?.appleReminders?.lists.first { $0.id == list.id }?.granted == true },
+                        set: { setGrants(AccessChanges.appleReminders(appleReminders, id: list.id, on: $0)) }
+                    )) {
+                        Label {
+                            VStack(alignment: .leading, spacing: Design.Space.s4) {
+                                Text(list.name)
+                                if let detail = AppleRemindersListFormat.detail(list, multipleAccounts: multipleAccounts,
+                                                                                ready: ready) {
+                                    Text(detail).font(.caption).foregroundStyle(Color.textSecondary)
+                                }
+                            }
+                        } icon: {
+                            Image(systemName: "list.bullet")
+                        }
+                    }
+                    .disabled(saving || (!ready && !list.granted))
+                }
+            }
+        } header: {
+            Text("Apple Reminders")
+        } footer: {
+            Text("It reads and changes these lists in Apple's Reminders app, for example your shopping list. Changes reach your iPhone and other devices through iCloud, and everyone a list is shared with sees them.")
+                .foregroundStyle(Color.textSecondary)
+        }
+        .listRowBackground(Color.elevated)
     }
 
     private func foldersSection(_ folders: [AccessResponse.SharedFolder]) -> some View {

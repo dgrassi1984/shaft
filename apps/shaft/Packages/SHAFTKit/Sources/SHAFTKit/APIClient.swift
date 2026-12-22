@@ -1240,6 +1240,11 @@ public final class APIClient: Sendable {
         try await post("/app/v1/messengers/signal/allow", json: EmptyBody())
     }
 
+    /// Asks macOS to show the Reminders permission prompt on the server Mac.
+    public func allowAppleReminders() async throws -> SaidResponse {
+        try await post("/app/v1/apple-reminders/allow", json: EmptyBody())
+    }
+
     /// `first-reply`: `resume` (it works on its own after the first answered reply) or `stay`.
     public func setupAutonomy(_ instance: String, then: String) async throws -> SetupAutonomyResponse {
         try await post("/app/v1/setup/autonomy/\(instance)", json: ["then": then])

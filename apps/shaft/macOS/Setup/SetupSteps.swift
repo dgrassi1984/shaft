@@ -79,6 +79,9 @@ final class SetupSteps {
     /// The folder chosen (`NSOpenPanel`), the ScrapeBadger key and the bot token as typed: held only until sent.
     var accessFolder = ""
     var messengerChoices: Set<String> = []
+    /// Apple Reminders: all lists by default, or specific list IDs when `appleRemindersAll` is false.
+    var appleRemindersAll = true
+    var appleRemindersChoices: Set<String> = []
     /// The printers ticked under "Your printers"; nil until the operator changes them: then the Mac's default printer.
     var printerChoices: Set<String>?
 
@@ -167,6 +170,8 @@ final class SetupSteps {
             (nil, nil, nil, nil, [], [], [])
         telegramStarting = false
         messengerChoices = []
+        appleRemindersAll = true
+        appleRemindersChoices = []
         printerChoices = nil
         (accessFolder, webKey, telegramToken, grantingRow, failedRow) = ("", "", "", nil, nil)
         google.reset()
@@ -500,6 +505,14 @@ final class SetupSteps {
         return fresh
     }
 
+    func refreshAppleReminders(client: APIClient, name: String) async throws -> String? {
+        let answer = try await client.access(name)
+        try Task.checkCancellation()
+        guard accessPrepared == name else { return nil }
+        access?.appleReminders = answer.appleReminders
+        return answer.appleReminders?.state
+    }
+
     /// Access was read for this instance and its suggestions ticked: what Continue on Access waits for.
     func accessReady(_ instance: String?) -> Bool {
         instance != nil && accessPrepared == instance
@@ -623,6 +636,25 @@ final class SetupSteps {
         case .reminders:
             let answer = try await client.grantAccess(name, AccessGrant(grant: "reminders", action: "grant"))
             if current() { access = answer }
+        case .appleReminders:
+            guard let reminders = access?.appleReminders else { return }
+            guard reminders.state == "ready" else {
+                throw FormProblem(String(localized: "Allow Apple Reminders above, or untick Apple Reminders."))
+            }
+            if appleRemindersAll {
+                let answer = try await client.grantAccess(name, .appleRemindersAll())
+                if current() { access = answer }
+            } else {
+                let chosen = reminders.lists.filter { $0.present && appleRemindersChoices.contains($0.id) && !$0.granted }
+                guard !chosen.isEmpty else {
+                    throw FormProblem(String(localized: "Choose a list, switch to All lists, or untick Apple Reminders."))
+                }
+                for list in chosen {
+                    guard current() else { return }
+                    let answer = try await client.grantAccess(name, .appleReminders(id: list.id))
+                    if current() { access = answer }
+                }
+            }
         case .location:
             let answer = try await client.grantAccess(name, AccessGrant(grant: "location", action: "grant"))
             if current() { access = answer }

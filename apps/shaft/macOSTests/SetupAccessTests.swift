@@ -313,6 +313,147 @@ struct SetupAccessTests {
         #expect(f.setup.state.step == .voiceAndScreen)
     }
 
+    nonisolated static func appleRemindersAccess(state: String = "ready", problem: String? = nil, all: Bool = false,
+                                                 lists: String = "[]") -> String {
+        let problemJSON = problem.map { #""\#($0)""# } ?? "null"
+        return nothingGranted.replacingOccurrences(of: #""telegram":false"#, with:
+            #""telegram":false,"apple_reminders":{"state":"\#(state)","problem":\#(problemJSON),"all":\#(all),"lists":\#(lists)}"#)
+    }
+
+    @Test func appleRemindersRowIsUnavailableOnOlderServers() async throws {
+        let f = try Fixture(step: .access) { $0.createdInstance = "ledger" }
+        f.server.answer { Self.read($0) ?? Self.notFound }
+        await prepared(f)
+        let steps = f.setup.steps
+        #expect(!AccessRow.appleReminders.isAvailable(in: steps.access))
+        #expect(!steps.isOn(.appleReminders))
+        steps.accessChecked = [.appleReminders]
+        steps.applyAccess(store: f.store, setup: f.setup)
+        await f.settle()
+        #expect(posts(f).isEmpty)
+        #expect(f.setup.state.step == .voiceAndScreen)
+    }
+
+    @Test func appleRemindersRowGrantsAllListsByDefaultAndShowsOnWhenAnyListIsGranted() async throws {
+        let lists = #"[{"id":"shop","name":"Shopping","account":"iCloud","writable":true,"granted":false,"present":true}]"#
+        let ready = Self.appleRemindersAccess(lists: lists)
+        let grantedAll = Self.appleRemindersAccess(all: true, lists: lists)
+        let f = try Fixture(step: .access) { $0.createdInstance = "ledger" }
+        f.server.answer { request in
+            if let read = Self.read(request, access: ready) { return read }
+            if request.path == "/app/v1/access/ledger" { return .init(200, grantedAll) }
+            return Self.notFound
+        }
+        await prepared(f)
+        let steps = f.setup.steps
+        #expect(AccessRow.appleReminders.isAvailable(in: steps.access))
+        #expect(!steps.accessChecked.contains(.appleReminders))
+        #expect(!steps.isOn(.appleReminders))
+        #expect(steps.appleRemindersAll)
+
+        steps.accessChecked = [.appleReminders]
+        steps.applyAccess(store: f.store, setup: f.setup)
+        await f.settle()
+        #expect(posts(f) == ["apple_reminders"])
+        let sent = try #require(f.server.requests.first { $0.method == "POST" })
+        #expect(NSDictionary(dictionary: sent.json ?? [:]) ==
+                NSDictionary(dictionary: ["grant": "apple_reminders", "action": "grant", "all": true]))
+        #expect(steps.isOn(.appleReminders))
+        #expect(f.setup.state.step == .voiceAndScreen)
+
+        let oneList = try SHAFTJSON.decoder().decode(
+            AccessResponse.self,
+            from: Data(Self.appleRemindersAccess(
+                lists: #"[{"id":"shop","name":"Shopping","account":"iCloud","writable":true,"granted":true,"present":true}]"#
+            ).utf8)
+        )
+        #expect(AccessRow.granted(in: oneList).contains(.appleReminders))
+    }
+
+    @Test func appleRemindersRowGrantsChosenListsAndStopsWhenNoneChosen() async throws {
+        let lists = #"""
+            [{"id":"shop","name":"Shopping","account":"iCloud","writable":true,"granted":false,"present":true},
+             {"id":"work","name":"Work","account":"Work","writable":true,"granted":false,"present":true},
+             {"id":"gone","name":"Old","account":"iCloud","writable":true,"granted":false,"present":false}]
+            """#
+        let ready = Self.appleRemindersAccess(lists: lists)
+        let grantedWork = Self.appleRemindersAccess(lists: lists.replacingOccurrences(
+            of: #""id":"work","name":"Work","account":"Work","writable":true,"granted":false"#,
+            with: #""id":"work","name":"Work","account":"Work","writable":true,"granted":true"#
+        ))
+        let f = try Fixture(step: .access) { $0.createdInstance = "ledger" }
+        f.server.answer { request in
+            if let read = Self.read(request, access: ready) { return read }
+            if request.path == "/app/v1/access/ledger" { return .init(200, grantedWork) }
+            return Self.notFound
+        }
+        await prepared(f)
+        let steps = f.setup.steps
+        steps.accessChecked = [.appleReminders]
+        steps.appleRemindersAll = false
+        steps.applyAccess(store: f.store, setup: f.setup)
+        await f.settle()
+        #expect(posts(f).isEmpty)
+        #expect(steps.failedRow == .appleReminders)
+        #expect(f.setup.state.step == .access)
+
+        steps.appleRemindersChoices = ["work", "gone"]
+        steps.applyAccess(store: f.store, setup: f.setup)
+        await f.settle()
+        let sent = f.server.requests.filter { $0.method == "POST" }
+        #expect(sent.map { $0.json as? [String: String] } == [
+            ["grant": "apple_reminders", "action": "grant", "what": "work"],
+        ])
+        #expect(steps.accessDone == [.appleReminders])
+        #expect(f.setup.state.step == .voiceAndScreen)
+    }
+
+    @Test func appleRemindersRowStopsWhenPermissionMissingAndRefreshUpdatesState() async throws {
+        let missing = Self.appleRemindersAccess(state: "needs-reminders", problem: "Allow Reminders on this Mac.")
+        let ready = Self.appleRemindersAccess(
+            state: "ready",
+            lists: #"[{"id":"shop","name":"Shopping","account":"iCloud","writable":true,"granted":false,"present":true}]"#
+        )
+        let answers = Answers(["/app/v1/access/ledger": .init(200, missing)])
+        let f = try Fixture(step: .access) { $0.createdInstance = "ledger" }
+        f.server.answer { request in
+            if request.method == "GET", request.path == "/app/v1/access/ledger" { return answers.answer(request) }
+            return Self.read(request) ?? Self.notFound
+        }
+        await prepared(f)
+        let steps = f.setup.steps
+        steps.accessChecked = [.appleReminders]
+        steps.applyAccess(store: f.store, setup: f.setup)
+        await f.settle()
+        #expect(posts(f).isEmpty)
+        #expect(steps.failedRow == .appleReminders)
+        #expect(steps.granting.failure?.contains("untick") == true)
+        #expect(f.setup.state.step == .access)
+
+        // Refresh picks up the ready state and lists once allowed.
+        answers.set("/app/v1/access/ledger", .init(200, ready))
+        let state = try await steps.refreshAppleReminders(client: f.store.client, name: "ledger")
+        #expect(state == "ready")
+        #expect(steps.access?.appleReminders?.lists.map(\.id) == ["shop"])
+
+        // Unticking lets setup continue even without granting.
+        answers.set("/app/v1/access/ledger", .init(200, missing))
+        _ = try await steps.refreshAppleReminders(client: f.store.client, name: "ledger")
+        steps.accessChecked.remove(.appleReminders)
+        steps.applyAccess(store: f.store, setup: f.setup)
+        await f.settle()
+        #expect(posts(f).isEmpty)
+        #expect(f.setup.state.step == .voiceAndScreen)
+    }
+
+    @Test func appleRemindersIsSuggestedOnlyWhenADrivePresetNamesIt() throws {
+        let preset = try JSONDecoder().decode(DrivePreset.self, from: Data(#"""
+            {"id":"shopper","title":"Shopper","text":"Keep the list.","suggests":["apple_reminders"]}
+            """#.utf8))
+        #expect(AccessRow.suggested(by: preset) == [.appleReminders])
+        #expect(DriveText.suggests(preset) == "Suggests Apple Reminders")
+    }
+
     /// "Your printers": ticked, Continue sends the `printing` grant (after the folder, in `AccessRow.applied`'s order);
     /// a server that says it is on shows the row on and sends nothing again.
     @Test func printersRowGrantsPrintingAndAServerThatHasItShowsItOn() async throws {
