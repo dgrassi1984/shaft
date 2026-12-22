@@ -834,7 +834,8 @@ as it writes a spoken reply, by beginning the sentence with a mark such as `[ton
 (`supervisor/tones.py`) takes the marks out before the reply is shown, streamed or saved, and remembers which sentence
 had which. When an app asks for that sentence's audio, the server finds the tone from its text, so it works in voice
 mode, CarPlay, Co-work and on the watch without the app knowing. A sentence without a mark is neutral, and so is one that
-is read aloud more than an hour later. Tone adds no wait.
+is read aloud more than an hour later. The latest reply that has a sentence decides: said happily once and plainly
+later, it is plain. Tone adds no wait.
 
 The voice stays the one chosen in the instance's voice settings, where the voices that can do this are marked. With any
 other voice the instance is not told about tones and every sentence is neutral. **Emotion in the voice**, in the same
