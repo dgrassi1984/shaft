@@ -10,8 +10,8 @@ public enum MapLinks {
         "\(coordinate.latitude),\(coordinate.longitude)"
     }
 
-    private static func value(_ place: ChatMap.Place) -> String {
-        place.coordinate.map(coordinateText) ?? place.name
+    private static func value(_ place: ChatMap.Place, expired: Bool) -> String {
+        (expired ? nil : place.coordinate.map(coordinateText)) ?? place.name
     }
 
     private static func waypoints(_ map: ChatMap, road: Int, stops: Set<Int>) -> [String] {
@@ -20,7 +20,7 @@ public enum MapLinks {
         let points = vias.map { Waypoint(value: coordinateText($0), coordinate: $0) }
             + map.stops.indices.filter { stops.contains($0) }.map {
                 let place = map.stops[$0].place
-                return Waypoint(value: value(place), coordinate: place.coordinate)
+                return Waypoint(value: value(place, expired: map.isExpired), coordinate: map.isExpired ? nil : place.coordinate)
             }
         let path = selected?.points.map(Polyline.decode) ?? []
         // When the server has pruned the line, retain the supplied order and use names where necessary.
@@ -49,15 +49,15 @@ public enum MapLinks {
         guard let end = destination(map, stops: stops) else { return nil }
         if map.placesOnly {
             var items = [URLQueryItem(name: "name", value: end.name)]
-            if let coordinate = end.coordinate { items.append(.init(name: "coordinate", value: coordinateText(coordinate))) }
+            if !map.isExpired, let coordinate = end.coordinate { items.append(.init(name: "coordinate", value: coordinateText(coordinate))) }
             if let id = end.id { items.append(.init(name: "place-id", value: id)) }
             return url("maps.apple.com", "/place", items)
         }
         let mode = ["car": "driving", "walk": "walking", "bike": "cycling", "transit": "transit"][map.mode] ?? "driving"
-        var items = [URLQueryItem(name: "destination", value: value(end)), .init(name: "mode", value: mode)]
+        var items = [URLQueryItem(name: "destination", value: value(end, expired: map.isExpired)), .init(name: "mode", value: mode)]
         if let id = end.id { items.append(.init(name: "destination-place-id", value: id)) }
         if let start = map.start, !start.here {
-            items.append(.init(name: "source", value: value(start)))
+            items.append(.init(name: "source", value: value(start, expired: map.isExpired)))
             if let id = start.id { items.append(.init(name: "source-place-id", value: id)) }
         }
         items += waypoints(map, road: road, stops: stops).map { .init(name: "waypoint", value: $0) }
@@ -67,12 +67,12 @@ public enum MapLinks {
     public static func google(_ map: ChatMap, road: Int, stops: Set<Int>) -> URL? {
         guard let end = destination(map, stops: stops) else { return nil }
         if map.placesOnly {
-            return url("www.google.com", "/maps/search/", [.init(name: "api", value: "1"), .init(name: "query", value: value(end))])
+            return url("www.google.com", "/maps/search/", [.init(name: "api", value: "1"), .init(name: "query", value: value(end, expired: map.isExpired))])
         }
         let mode = ["car": "driving", "walk": "walking", "bike": "bicycling", "transit": "transit"][map.mode] ?? "driving"
-        var items = [URLQueryItem(name: "api", value: "1"), .init(name: "destination", value: value(end)),
+        var items = [URLQueryItem(name: "api", value: "1"), .init(name: "destination", value: value(end, expired: map.isExpired)),
                      .init(name: "travelmode", value: mode)]
-        if let start = map.start, !start.here { items.append(.init(name: "origin", value: value(start))) }
+        if let start = map.start, !start.here { items.append(.init(name: "origin", value: value(start, expired: map.isExpired))) }
         let points = waypoints(map, road: road, stops: stops)
         if !points.isEmpty { items.append(.init(name: "waypoints", value: points.joined(separator: "|"))) }
         return url("www.google.com", "/maps/dir/", items)
@@ -80,7 +80,7 @@ public enum MapLinks {
 
     public static func waze(_ map: ChatMap, stops: Set<Int>) -> URL? {
         guard let end = destination(map, stops: stops) else { return nil }
-        return url("www.waze.com", "/ul", [.init(name: end.coordinate == nil ? "q" : "ll", value: value(end)),
+        return url("www.waze.com", "/ul", [.init(name: map.isExpired || end.coordinate == nil ? "q" : "ll", value: value(end, expired: map.isExpired)),
                                            .init(name: "navigate", value: "yes")])
     }
 }

@@ -3,9 +3,10 @@ import Testing
 @testable import SHAFTKit
 
 struct ChatMapTests {
-    private let mapJSON = """
+    private var mapJSON: String {
+        """
         {"id":"m-12345678","title":"A route","mode":"bike","created":"2026-12-22T14:00:00Z",
-         "computed_at":"2026-12-22T14:00:00Z","start":{"id":"a","name":"Start","lat":38.5,"lon":-120.2,"here":true},
+         "computed_at":"\(ISO8601DateFormatter().string(from: Date()))","start":{"id":"a","name":"Start","lat":38.5,"lon":-120.2,"here":true},
          "end":{"id":"b","name":"Destination","lat":43.252,"lon":-126.453,"here":false},
          "road":1,"via":[],"usual":null,"roads":[
             {"name":"Road 1","distance_m":10,"duration_s":90,"tolls":false,"points":null,"via":[]},
@@ -16,9 +17,11 @@ struct ChatMapTests {
             {"place":{"id":null,"name":"Other","lat":43,"lon":-126,"here":false},"detour_s":null}],
          "future_field":true}
         """
+    }
 
     @Test func mapDecodesAndOlderAssistantItemsDefaultToEmpty() throws {
-        let map = try SHAFTJSON.decoder().decode(ChatMap.self, from: Data(mapJSON.utf8))
+        let json = mapJSON
+        let map = try SHAFTJSON.decoder().decode(ChatMap.self, from: Data(json.utf8))
         #expect(map.start?.here == true)
         #expect(map.stops.first?.detourS == 180)
         #expect(map.selectedRoad(1)?.via == [MapCoordinate(latitude: 42, longitude: -125)])
@@ -31,8 +34,74 @@ struct ChatMapTests {
             """
         let old = try SHAFTJSON.decoder().decode(AssistantItem.self, from: Data((prefix + "}").utf8))
         #expect(old.maps.isEmpty)
-        let answer = try SHAFTJSON.decoder().decode(AssistantItem.self, from: Data((prefix + ",\"maps\":[\(mapJSON)]}").utf8))
+        let answer = try SHAFTJSON.decoder().decode(AssistantItem.self, from: Data((prefix + ",\"maps\":[\(json)]}").utf8))
         #expect(answer.maps == [map])
+    }
+
+    @Test func mapsExpireLocallyAfterTwentyFourHours() throws {
+        let fresh = try SHAFTJSON.decoder().decode(ChatMap.self, from: Data(mapJSON.utf8))
+        #expect(!fresh.isExpired)
+        var object = try #require(JSONSerialization.jsonObject(with: Data(mapJSON.utf8)) as? [String: Any])
+        object["computed_at"] = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-24 * 3600 - 60))
+        let old = try SHAFTJSON.decoder().decode(ChatMap.self, from: JSONSerialization.data(withJSONObject: object))
+        #expect(old.isExpired)
+        #expect(old.selectedRoad(1) == nil)
+        #expect(old.stopDetails(old.stops[0]).isEmpty)
+        #expect(fresh.stopDetails(fresh.stops[0]).contains("hours not checked"))
+        let link = try #require(MapLinks.apple(old, road: 1, stops: [0]))
+        let query = try #require(URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems)
+        #expect(query.first { $0.name == "destination" }?.value == "Destination")
+        #expect(query.filter { $0.name == "waypoint" }.compactMap(\.value) == ["A & B"])
+    }
+
+    @Test func carUsesOnlyTheNewestReplyWithAUsableMap() throws {
+        let map = try SHAFTJSON.decoder().decode(ChatMap.self, from: Data(mapJSON.utf8))
+        let json = """
+            {"key":"a1","k":1,"ts":"2026-12-22T14:00:00Z","content":"Route","activity":[],
+             "incomplete":false,"docs":[],"answered":[],"opened":[],"last":true}
+            """
+        var reply = try SHAFTJSON.decoder().decode(AssistantItem.self, from: Data(json.utf8))
+        reply.maps = [map]
+        #expect(CarVoiceState.latestRoute(in: [reply]) == map)
+        var newer = reply
+        newer.ts = reply.ts.addingTimeInterval(60)
+        newer.maps = []
+        #expect(CarVoiceState.latestRoute(in: [reply, newer]) == nil)
+        var object = try #require(JSONSerialization.jsonObject(with: Data(mapJSON.utf8)) as? [String: Any])
+        object["computed_at"] = NSNull()
+        let expired = try SHAFTJSON.decoder().decode(ChatMap.self, from: JSONSerialization.data(withJSONObject: object))
+        newer.maps = [expired]
+        #expect(CarVoiceState.latestRoute(in: [newer, reply]) == nil)
+        newer.maps = [map, expired]
+        #expect(CarVoiceState.latestRoute(in: [newer, reply]) == map)
+    }
+
+    @Test func watchMapThinsTheSelectedRoadAndSurvivesOlderPayloadsAndSizeLimits() throws {
+        var object = try #require(JSONSerialization.jsonObject(with: Data(mapJSON.utf8)) as? [String: Any])
+        var roads = try #require(object["roads"] as? [[String: Any]])
+        // First point followed by 200 increments of 0.00001 degrees in each axis.
+        roads[1]["points"] = "_p~iF~ps|U" + String(repeating: "AA", count: 200)
+        object["roads"] = roads
+        let map = try SHAFTJSON.decoder().decode(ChatMap.self, from: JSONSerialization.data(withJSONObject: object))
+        let compact = try #require(WatchMapPayload(map))
+        let path = Polyline.decode(try #require(roads[1]["points"] as? String))
+        #expect(compact.points.count == 100)
+        #expect(compact.points.first == path.first && compact.points.last == path.last)
+        #expect(compact.stops.first?.line.contains("+3 min") == true)
+        #expect(compact.stops.first?.line.contains("hours not checked") == true)
+        #expect(compact.url == MapLinks.apple(map, road: map.road, stops: Set(map.stops.indices))?.absoluteString)
+        var reply = WatchReplyPayload(instance: "example", mid: nil, text: "", spoken: [], language: "en-US", voice: nil)
+        #expect(WatchReplyPayload(reply.dictionary)?.map == nil)
+        reply.map = compact
+        let data = try PropertyListSerialization.data(fromPropertyList: reply.dictionary, format: .binary, options: 0)
+        let back = try #require(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+        #expect(WatchReplyPayload(back) == reply)
+        #expect(reply.fittingMessage() == reply)
+        reply.map = WatchMapPayload(title: String(repeating: "x", count: 70_000), points: compact.points,
+                                    stops: compact.stops, url: compact.url)
+        reply.text = "Keep all of this."
+        #expect(reply.fittingMessage().map == nil)
+        #expect(reply.fittingMessage().text == reply.text)
     }
 
     @Test func polylineDecodesPrecisionFiveAndRejectsBadInput() {
@@ -69,7 +138,7 @@ struct ChatMapTests {
              "stops":[{"place":{"id":"place-id","name":"A & B","here":false},"hours":null,"note":"A place"}]}
             """
         let map = try SHAFTJSON.decoder().decode(ChatMap.self, from: Data(json.utf8))
-        #expect(map.computedAt == nil && map.placesOnly)
+        #expect(map.isExpired && map.placesOnly)
         let link = try #require(MapLinks.apple(map, road: 0, stops: [0]))
         let components = try #require(URLComponents(url: link, resolvingAgainstBaseURL: false))
         #expect(components.path == "/place")

@@ -9,6 +9,7 @@ import AppKit
 
 private struct MapPictureKey: Hashable {
     let map: ChatMap
+    let expired: Bool
     let road: Int
     let stops: Set<Int>
     let width: Int
@@ -83,10 +84,10 @@ struct MapCard: View {
 
     static let pictureHeight: CGFloat = 200
     private var current: ChatMap { saved ?? map }
-    private var road: Int { pickedRoad ?? current.road }
-    private var stops: Set<Int> { Set(current.stops.indices).subtracting(excludedStops) }
+    private var road: Int { current.isExpired ? 0 : pickedRoad ?? current.road }
+    private var stops: Set<Int> { Set(current.stops.indices).subtracting(current.placesOnly ? [] : excludedStops) }
     private var key: MapPictureKey {
-        MapPictureKey(map: current, road: road, stops: stops, width: width, dark: scheme == .dark, scale: scale)
+        MapPictureKey(map: current, expired: current.isExpired, road: road, stops: stops, width: width, dark: scheme == .dark, scale: scale)
     }
     private var apple: URL? { MapLinks.apple(current, road: road, stops: stops) }
 
@@ -134,7 +135,7 @@ struct MapCard: View {
                 .padding(Design.Space.s12)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            if current.stops.isEmpty, current.computedAt != nil {
+            if current.stops.isEmpty, !current.isExpired {
                 ForEach(current.roads.indices, id: \.self) { index in
                     rule
                     roadRow(index)
@@ -159,34 +160,36 @@ struct MapCard: View {
                     stopRow(index)
                 }
             }
-            rule
-            HStack(spacing: Design.Space.s8) {
-                Button(directionTitle) { if let apple { openURL(apple) } }
-                    .buttonStyle(CompactAccentButton())
+            if !current.placesOnly || current.stops.count == 1 {
+                rule
+                HStack(spacing: Design.Space.s8) {
+                    Button(directionTitle) { if let apple { openURL(apple) } }
+                        .buttonStyle(CompactAccentButton())
+                        .disabled(apple == nil)
+                    Spacer(minLength: 0)
+                    Menu {
+                        Button("Google Maps") {
+                            if let url = MapLinks.google(current, road: road, stops: stops) { openURL(url) }
+                        }
+                        Button("Waze (destination only)") {
+                            if let url = MapLinks.waze(current, stops: stops) { openURL(url) }
+                        }
+                        Button("Copy Link") { if let apple { Clipboard.copy(apple.absoluteString) } }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .foregroundStyle(Color.textSecondary)
+                            .frame(minWidth: Design.Space.s20 + Design.Space.s24, minHeight: Design.Space.s20 + Design.Space.s24)
+                    }
+                    #if os(macOS)
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    #endif
+                    .fixedSize()
+                    .accessibilityLabel("More map actions")
                     .disabled(apple == nil)
-                Spacer(minLength: 0)
-                Menu {
-                    Button("Google Maps") {
-                        if let url = MapLinks.google(current, road: road, stops: stops) { openURL(url) }
-                    }
-                    Button("Waze (destination only)") {
-                        if let url = MapLinks.waze(current, stops: stops) { openURL(url) }
-                    }
-                    Button("Copy Link") { if let apple { Clipboard.copy(apple.absoluteString) } }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .foregroundStyle(Color.textSecondary)
-                        .frame(minWidth: Design.Space.s20 + Design.Space.s24, minHeight: Design.Space.s20 + Design.Space.s24)
                 }
-                #if os(macOS)
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                #endif
-                .fixedSize()
-                .accessibilityLabel("More map actions")
-                .disabled(apple == nil)
+                .padding(.horizontal, Design.Space.s12)
             }
-            .padding(.horizontal, Design.Space.s12)
             if let error {
                 Text(error).font(.footnote).foregroundStyle(Color.warning).padding(Design.Space.s12)
             }
@@ -202,6 +205,8 @@ struct MapCard: View {
         .onChange(of: map) {
             saved = nil
             if let pickedRoad, !map.roads.indices.contains(pickedRoad) { self.pickedRoad = nil }
+            excludedStops.formIntersection(map.stops.indices)
+            if map.placesOnly { excludedStops.removeAll() }
         }
         .onDisappear { placeTask?.cancel() }
     }
@@ -212,7 +217,8 @@ struct MapCard: View {
 
     private var directionTitle: String {
         if current.placesOnly { return "Open in Maps" }
-        return stops.isEmpty ? "Directions" : "Directions with \(stops.count) stops"
+        if stops.isEmpty { return "Directions" }
+        return stops.count == 1 ? "Directions with 1 stop" : "Directions with \(stops.count) stops"
     }
 
     private func roadRow(_ index: Int) -> some View {
@@ -244,13 +250,21 @@ struct MapCard: View {
 
     private func stopRow(_ index: Int) -> some View {
         let stop = current.stops[index]
+        let address = current.isExpired ? nil : stop.place.address
+        let placeLabel = [stop.place.name, address ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")
+        let details = current.stopDetails(stop)
         return HStack(spacing: Design.Space.s8) {
             Button { openPlace(stop.place) } label: {
                 HStack(spacing: Design.Space.s8) {
                     MapNumber(index: index, selected: stops.contains(index))
                     VStack(alignment: .leading, spacing: Design.Space.s4) {
                         Text(stop.place.name).lineLimit(1)
-                        Text(stopDetails(stop)).font(.callout).foregroundStyle(Color.textSecondary)
+                        if let address, !address.isEmpty {
+                            Text(address).font(.callout).foregroundStyle(Color.textSecondary).lineLimit(1)
+                        }
+                        if !details.isEmpty {
+                            Text(details).font(.callout).foregroundStyle(Color.textSecondary)
+                        }
                         if let note = stop.note { Text(note).font(.callout).foregroundStyle(Color.textSecondary) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -260,39 +274,42 @@ struct MapCard: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Stop \(index + 1), \(stop.place.name), \(stopDetails(stop))")
+            .accessibilityLabel(["Stop \(index + 1)", placeLabel, details]
+                .filter { !$0.isEmpty }.joined(separator: ", "))
             .accessibilityHint("Opens place details")
-            Button {
-                if excludedStops.contains(index) { excludedStops.remove(index) }
-                else { excludedStops.insert(index) }
-            } label: {
-                Image(systemName: stops.contains(index) ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(stops.contains(index) ? Color.brand : Color.textSecondary)
-                    .frame(minWidth: Design.Space.s20 + Design.Space.s24, minHeight: Design.Space.s20 + Design.Space.s24)
-                    .contentShape(.rect)
+            if current.placesOnly {
+                let url = MapLinks.apple(current, road: road, stops: [index])
+                Button {
+                    if let url { openURL(url) }
+                } label: {
+                    Image(systemName: "arrow.up.right.square")
+                        .foregroundStyle(Color.brand)
+                        .frame(minWidth: Design.Space.s20 + Design.Space.s24, minHeight: Design.Space.s20 + Design.Space.s24)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open \(placeLabel) in Maps")
+                .disabled(url == nil)
+            } else {
+                Button {
+                    if excludedStops.contains(index) { excludedStops.remove(index) }
+                    else { excludedStops.insert(index) }
+                } label: {
+                    Image(systemName: stops.contains(index) ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(stops.contains(index) ? Color.brand : Color.textSecondary)
+                        .frame(minWidth: Design.Space.s20 + Design.Space.s24, minHeight: Design.Space.s20 + Design.Space.s24)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Include \(placeLabel)")
+                .accessibilityValue(stops.contains(index) ? "Included" : "Excluded")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Include \(stop.place.name)")
-            .accessibilityValue(stops.contains(index) ? "Included" : "Excluded")
         }
         .padding(.leading, Design.Space.s12)
     }
 
     private func minutes(_ seconds: Double) -> String {
         (seconds / 60).rounded().formatted(.number.precision(.fractionLength(0)))
-    }
-
-    private func stopDetails(_ stop: ChatMap.Stop) -> String {
-        var details: [String] = []
-        if current.computedAt != nil {
-            if let detour = stop.detourS { details.append("+\(minutes(detour)) min") }
-            if let arrive = stop.arriveAt {
-                let rounded = Date(timeIntervalSince1970: (arrive.timeIntervalSince1970 / 60).rounded() * 60)
-                details.append("there at \(Stamp.time(rounded))")
-            }
-        }
-        details.append(current.computedAt != nil ? stop.hours ?? "hours not checked" : "hours not checked")
-        return details.joined(separator: " · ")
     }
 
     private func saveRoad() {
@@ -314,7 +331,7 @@ struct MapCard: View {
         error = nil
         placeTask = Task {
             do {
-                let item = try await MapGeometry.placeItem(place)
+                let item = try await MapGeometry.placeItem(place, expired: current.isExpired)
                 guard !Task.isCancelled else { return }
                 if let item { placeItem = item }
                 else { error = "Place details unavailable." }

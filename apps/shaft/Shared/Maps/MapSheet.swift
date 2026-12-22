@@ -33,11 +33,11 @@ struct MapGeometry {
                                               longitudeDelta: min(360, max(0.01, (east - west) * 1.4))))
     }
 
-    static func placeItem(_ place: ChatMap.Place) async throws -> MKMapItem? {
+    static func placeItem(_ place: ChatMap.Place, expired: Bool = false) async throws -> MKMapItem? {
         if let id = place.id, let identifier = MKMapItem.Identifier(rawValue: id) {
             return try await MKMapItemRequest(mapItemIdentifier: identifier).mapItem
         }
-        guard let coordinate = place.coordinate else { return nil }
+        guard !expired, let coordinate = place.coordinate else { return nil }
         let item = MKMapItem(location: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude), address: nil)
         item.name = place.name
         return item
@@ -47,11 +47,11 @@ struct MapGeometry {
         guard !Task.isCancelled, let place else { return nil }
         if !expired, let coordinate = place.coordinate { return coordinate.location }
         guard place.id != nil else { return nil }
-        return (try? await placeItem(place))?.location.coordinate
+        return (try? await placeItem(place, expired: expired))?.location.coordinate
     }
 
     static func load(_ map: ChatMap) async -> MapGeometry {
-        let expired = map.computedAt == nil
+        let expired = map.isExpired
         var pins: [Pin] = []
         for (index, stop) in map.stops.enumerated() {
             if Task.isCancelled { break }

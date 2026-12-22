@@ -108,8 +108,30 @@ public struct ChatMap: Codable, Hashable, Sendable, Identifiable {
 
     public var placesOnly: Bool { start == nil && end == nil }
 
+    public var isExpired: Bool {
+        guard let computedAt else { return true }
+        return Date().timeIntervalSince(computedAt) > 24 * 60 * 60
+    }
+
+    public func stopDetails(_ stop: Stop) -> String {
+        guard !isExpired else { return "" }
+        var details: [String] = []
+        if !placesOnly {
+            if let detour = stop.detourS {
+                details.append("+\((detour / 60).rounded().formatted(.number.precision(.fractionLength(0)))) min")
+            }
+            if let arrive = stop.arriveAt {
+                let rounded = Date(timeIntervalSince1970: (arrive.timeIntervalSince1970 / 60).rounded() * 60)
+                details.append("there at \(rounded.formatted(.dateTime.hour().minute()))")
+            }
+        }
+        if let hours = stop.hours { details.append(hours) }
+        else if !placesOnly, !roads.isEmpty { details.append("hours not checked") }
+        return details.joined(separator: " · ")
+    }
+
     public func selectedRoad(_ index: Int) -> Road? {
-        computedAt != nil && roads.indices.contains(index) ? roads[index] : nil
+        !isExpired && roads.indices.contains(index) ? roads[index] : nil
     }
 }
 
