@@ -118,6 +118,23 @@ struct MeetingUploaderTests {
         #expect(creates.compactMap { $0.json?["client_id"] as? String } == [id, id])
     }
 
+    /// A dead connection is given up after 30 s; on a link so slow that a chunk looks dead by then, the next try waits longer.
+    @Test func aChunkThatTimesOutIsGivenMoreTime() async throws {
+        let recording = try Recording()
+        defer { recording.cleanUp() }
+        let tries = Mutex(0)
+        let server = StubServer { request in
+            if request.path == "\(Self.detail)/chunk/1", tries.withLock({ $0 += 1; return $0 == 1 }) {
+                throw URLError(.timedOut)
+            }
+            return Self.answer(request)
+        }
+        let uploader = MeetingUploader(client: server.client, audioURL: recording.audio)
+        await uploader.upload(create)
+        #expect(uploader.state == .done(Self.id))
+        #expect(chunks(server).map(\.timeout) == [30, 30, 60, 30])
+    }
+
     @Test func newUploaderResumesWithOnlyTheMissingChunk() async throws {
         let recording = try Recording()
         defer { recording.cleanUp() }

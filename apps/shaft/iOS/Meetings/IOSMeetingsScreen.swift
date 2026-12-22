@@ -72,12 +72,12 @@ struct IOSMeetingsScreen: View {
             if let uploader = recorder.uploader {
                 if case .uploading(let progress) = uploader.state {
                     ProgressView(value: progress) {
-                        Text(uploader.waiting ? "SHAFT is not answering. Trying again…" : "Uploading recording…")
+                        Text(uploader.waiting ? "Upload interrupted. Trying again…" : "Uploading recording…")
                     } currentValueLabel: {
                         Text(MeetingPresentation.uploadPercentText(progress))
                     }
                 } else {
-                    ProgressView(uploader.waiting ? "SHAFT is not answering. Trying again…" : "Preparing or finishing upload…")
+                    ProgressView(uploader.waiting ? "Upload interrupted. Trying again…" : "Preparing or finishing upload…")
                 }
             } else if let problem = recorder.uploadProblem {
                 Text(problem).font(.callout).foregroundStyle(Color.danger)

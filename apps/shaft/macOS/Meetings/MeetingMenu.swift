@@ -49,7 +49,7 @@ struct MeetingMenuItems: View {
         case .uploading:
             Divider()
             if let uploader = recorder.uploader, uploader.totalBytes > 0 {
-                Text((uploader.waiting ? "SHAFT is not answering. Trying again… " : "Sending to SHAFT… ")
+                Text((uploader.waiting ? "Upload interrupted. Trying again… " : "Sending to SHAFT… ")
                      + "\(Int(100 * Double(uploader.bytesSent) / Double(uploader.totalBytes)))%")
             } else {
                 Text("Sending to SHAFT…")

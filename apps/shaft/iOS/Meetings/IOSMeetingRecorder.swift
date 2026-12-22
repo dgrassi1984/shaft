@@ -185,6 +185,7 @@ final class IOSMeetingRecorder {
         scanRequested = true
         guard uploadTask == nil else { return }
         uploadTask = Task {
+            release?()      // asked for already when the app came back before this task ran
             release = holdAwake()
             transfer?.passStarted()
             defer {
@@ -193,7 +194,6 @@ final class IOSMeetingRecorder {
                 release = nil
                 if scanRequested { requestUpload() }
             }
-            if let transfer, transfer.active { await transfer.cancelAll() }
             while scanRequested, !Task.isCancelled {
                 scanRequested = false
                 await sendPending(client)

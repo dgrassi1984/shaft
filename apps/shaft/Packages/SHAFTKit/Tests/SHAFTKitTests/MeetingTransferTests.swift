@@ -204,11 +204,15 @@ struct MeetingTransferTests {
     @Test func anUploadThatGetsNoAnswerSaysSo() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let audio = try recording()
+        let held = MeetingReplyGate()
+        defer { Task { await held.release() } }
         let server = StubServer { request in
             if request.path.hasSuffix("/chunk/1"), Self.hung.withLock({ $0.insert(request.url.host() ?? "").inserted }) {
                 throw StubServer.NetworkDown()
             }
-            return Self.answer(request)
+            var response = Self.answer(request)
+            if request.path.hasSuffix("/chunk/2") { response.beforeReply = { await held.wait() } }
+            return response
         }
         let transfer = transfer()
         transfer.active = true
@@ -217,8 +221,10 @@ struct MeetingTransferTests {
         defer { pass.cancel() }
         try #require(await eventually { uploader.waiting })
         #expect(uploader.state == .uploading(0.4))
-        await pass.value
+        try #require(await eventually { uploader.state == .uploading(0.8) })
         #expect(!uploader.waiting)
+        await held.release()
+        await pass.value
         #expect(uploader.state == .done("m-example"))
     }
 

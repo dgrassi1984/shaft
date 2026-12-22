@@ -58,10 +58,16 @@ struct IOSMeetingRecorderTests {
         var notified: [String] = []
         /// The chunks' way through the system's session; an ephemeral one stands in for the background one.
         var transfer: MeetingTransfer?
+        /// Stretches of background time asked for and not given back.
+        var held = 0
         lazy var recorder = IOSMeetingRecorder(audio: audio, audioUse: audioUse, folder: folder,
                                                now: { [unowned self] in self.time }, device: { "Example device" },
                                                interruptionLimit: interruptionLimit, retryInterval: retryInterval,
                                                transfer: transfer,
+                                               holdAwake: { [unowned self] in
+                                                   self.held += 1
+                                                   return { [weak self] in self?.held -= 1 }
+                                               },
                                                notify: { [unowned self] in self.notified.append($0) })
 
         deinit { try? FileManager.default.removeItem(at: root) }
@@ -469,6 +475,25 @@ struct IOSMeetingRecorderTests {
         #expect(server.requests.dropFirst(count).filter { $0.method == "PUT" }.map(\.path)
                 == ["/app/v1/meetings/m-example/chunk/1"])
         #expect(!transfer.waitsForSystem)
+        // The system gave up its two: a chunk's file goes when its task ends.
+        let chunks = fixture.folder.appendingPathComponent("chunks").path
+        while try !FileManager.default.contentsOfDirectory(atPath: chunks).isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: chunks).isEmpty)
+    }
+
+    /// Every stretch of background time asked for is given back, also when the app comes back before the pass has begun.
+    @Test func theTimeAskedForIsGivenBack() async throws {
+        let fixture = Fixture()
+        try acceptWatchRecording(in: fixture, ended: true)
+        let recorder = fixture.recorder
+        let client = StubServer { Self.watchUploadAnswer($0) }.client
+        recorder.updateUploadContext(foreground: false, client: client)
+        recorder.updateUploadContext(foreground: true, client: client)
+        while let pass = recorder.uploadTask { await pass.value }
+        #expect(recorder.lastSent == "m-example")
+        #expect(fixture.held == 0)
     }
 
     @Test func anotherPairingStopsTheUpload() async throws {

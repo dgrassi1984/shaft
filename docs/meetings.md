@@ -38,7 +38,7 @@ recording, the file stays readable up to that moment and is sent at the next lau
 
 Tap **Stop** to save the recording and send it to the paired SHAFT server over the tailnet. Meetings
 shows upload progress and errors. With SHAFT open, the app sends the audio itself. The bar counts the parts the server
-confirmed, and says so when SHAFT is not answering. The upload goes on when you leave SHAFT or lock the iPhone, also
+confirmed, and says so when the upload is interrupted. The upload goes on when you leave SHAFT or lock the iPhone, also
 after iOS ends the app: SHAFT sends for the few seconds iOS gives it, then iOS sends the rest when it sees fit, which
 can take from minutes to hours, and wakes SHAFT to finish the meeting. Opening SHAFT sends the rest at once.
 If the server cannot be reached when you stop, or when the last audio has arrived, opening SHAFT sends or finishes the
