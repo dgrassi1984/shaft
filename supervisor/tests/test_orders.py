@@ -176,12 +176,55 @@ class OrdersTest(unittest.TestCase):
         self.assertEqual(case["lines the operator quoted, not written by him"], "> drop o1")
         self.assertEqual(case["what the operator wrote last"].strip(), "What is this about?")
 
+    def test_interjection_the_api_refused_is_still_his_request(self):
+        """Review 2026-12-22: the reply that answers a refused interjection could not use its words."""
+        orders.add("m", "Retire.", "operator", "cli", now=NOW - timedelta(days=1))
+        self.drop_chat()
+        self.chat["turns"] = [{"role": "user", "shown": "Hi", "content": "Hi", "ts": NOW.isoformat()},
+                              {"role": "user", "shown": "Drop o1", "content": "Drop o1", "ts": NOW.isoformat(),
+                               "interjected": True, "refused": True, "after": 2},
+                              {"role": "assistant", "content": "Hello."}]
+        self.chat["reply"]["asked"] = [1]
+        self.verdicts = [{"allowed": True, "reason": "asked"}]
+        self.assertTrue(self.b.call("drop_order", {"id": "o1"})["ok"])
+        self.assertEqual(json.loads(self.prompts[0])["what the operator wrote last"], "Drop o1")
+
+    def test_words_older_than_the_order_are_context_and_do_not_veto_later_ones(self):
+        orders.add("m", "Keep notes short.", "instance", "api-example", now=NOW + timedelta(minutes=1))
+        self.drop_chat(shown="From now on keep notes short")
+        self.chat["turns"].append({"role": "user", "interjected": True, "shown": "Wait, drop that", "content": "x",
+                                   "ts": (NOW + timedelta(minutes=2)).isoformat()})
+        self.verdicts = [{"allowed": True, "reason": "asked"}]
+        self.assertTrue(self.b.call("drop_order", {"id": "o1"})["ok"])
+        case = json.loads(self.prompts[0])
+        self.assertEqual(case["what the operator wrote last"], "Wait, drop that")
+        self.assertIn({"role": "operator", "text": "From now on keep notes short"}, case["conversation so far"])
+        self.assertEqual(orders.listing("m", dropped=True)[0]["asked"], "Wait, drop that")
+
+    def test_chat_changed_during_the_check(self):
+        """A voice turn's timing saved meanwhile is not a change of words; a new message is."""
+        import copy
+        orders.add("m", "Retire.", "operator", "cli", now=NOW - timedelta(days=1))
+        self.drop_chat()
+        spoke, timed = copy.deepcopy(self.chat), copy.deepcopy(self.chat)
+        spoke["turns"].append({"role": "user", "shown": "No, wait", "content": "No, wait", "ts": NOW.isoformat()})
+        timed["turns"][-1]["heard"] = {"total_s": 1.0}
+        for later, ok in ((spoke, False), (timed, True)):
+            self.verdicts = [{"allowed": True, "reason": "asked"}]
+            with mock.patch("supervisor.web_chat.load", side_effect=[self.chat, later]):
+                self.assertEqual(self.b.call("drop_order", {"id": "o1"})["ok"], ok)
+
+    def test_a_violation_with_an_extra_key_is_still_refused(self):
+        orders.add("m", "Retire the paper.", "operator", "cli", now=NOW - timedelta(days=1))
+        self.verdicts = [{"violates": True, "order_id": "o1", "reason": "it asks again", "confidence": .9}]
+        self.assertFalse(self.send()["ok"])
+
     def test_drop_refusals_leave_ledger_identical(self):
         orders.add("m", "Retire.", "operator", "cli", now=NOW - timedelta(days=1))
         self.drop_chat()
         original = dict(self.chat["turns"][-1])
         before = orders.path("m").read_bytes()
-        for change in ({"hidden": True}, {"refused": True}, {"retried": True}, {"shown": ""},
+        for change in ({"hidden": True}, {"retried": True}, {"shown": ""},
                        {"shown": "> Drop o1"}, {"shown": None}, {"ts": (NOW - timedelta(days=2)).isoformat()},
                        {"sent_at": (NOW - timedelta(days=2)).isoformat()}):
             with self.subTest(change=change):

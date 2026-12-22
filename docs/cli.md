@@ -688,7 +688,7 @@ disabled tool. `shaft orders` lists, adds, or drops standing orders shown verbat
 The listing includes per-order refusal counts. An instance can record an order heard from the operator with
 `record_order` and cite the message file or conversation ID. Up to 40 orders can be in force. The operator can drop one directly
 or ask the instance in chat to drop or replace it with `drop_order`. The listing shows who dropped it, the words
-of the request and its replacement. Add the dropped text again to restore it with a new id. The `--json` option
+of the request and its replacement. Add the dropped text again to restore it with a new id. Put `--` before a text that contains options. The `--json` option
 returns the current and 20 most recently dropped orders, with the same fields as the app API (§18.6.2).
 Orders and held corrections are
 checked on messages to the operator or another instance, mail drafts and updates, and calendar creation,

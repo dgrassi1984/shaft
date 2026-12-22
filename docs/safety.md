@@ -401,9 +401,9 @@ means no judge call (`supervisor/broker.py`, `Broker._check_orders`).
 An instance can record an order heard from the operator with `record_order`. It cites the message file or
 conversation ID. Up to 40 orders can be in force. The operator can drop an order directly or ask the
 instance to drop or replace it in the web or app chat it is replying in (`drop_order`). The supervisor reads
-the operator's displayed words from its chat store, excluding attached content, hidden, retried and refused
-turns. A judge decides whether those words authorize the specific change. The tool fails closed on a refusal,
-missing verdict or missing eligible conversation. Cycles, sleep and trial replays cannot drop orders.
+the operator's displayed words from its chat store, excluding attached content, hidden and retried turns, and what
+he wrote before the order existed. Lines he quoted are shown to the judge apart, as not his. A judge decides whether those words authorize the specific change. The tool fails closed on a refusal,
+missing verdict or missing eligible conversation. Cycles, sleep, scheduled jobs, exams and trial replays cannot drop orders.
 The judge interprets natural language and can make mistakes. Drops record the actor and request, and the
 operator can restore an order by adding its text again.
 Refusals are counted per rule. Only passing messages to the operator advance a held correction's pass

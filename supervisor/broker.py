@@ -2799,21 +2799,19 @@ class Broker:
             turns = chat.get("turns") or []
             clear = (chat.get("clears") or [{}])[-1].get("turn", 0)
             last = max((i for i, t in enumerate(turns) if t["role"] == "assistant"), default=-1)
-            # A late accepted interjection sits before the answer it missed in the store, but after it in dialogue.
+            # A message this reply answers can sit before the last answer in the store (one that answer did not hear).
             answered = (chat["reply"].get("asked") or [])
-            visible = [t for i, t in enumerate(turns) if i >= clear
-                       and (i > last or (i in answered and t.get("after") == last)) and t["role"] == "user"
-                       and not any(t.get(k) for k in ("hidden", "retried", "refused"))
-                       and isinstance(t.get("shown"), str) and t["shown"]]
-            own = [t for t in visible if any(line.strip() and not line.lstrip().startswith(">")
-                                              for line in t["shown"].splitlines())]
+
+            def his(t: dict) -> bool:       # `refused` ones count: the API refused the interjection, a reply answers it
+                return t["role"] == "user" and not t.get("hidden") and not t.get("retried")
+
+            def lines(t: dict, quoted: bool) -> str:
+                return "\n".join(line for line in t["shown"].splitlines()
+                                 if line.lstrip().startswith(">") == quoted).strip()
+            own = [t for i, t in enumerate(turns) if i >= clear and his(t) and isinstance(t.get("shown"), str)
+                   and (i > last or (i in answered and t.get("after") == last)) and lines(t, False)]
             if not own:
                 raise PermissionError("the operator has written no words of his own in this reply")
-            quoted = "\n".join(line for t in visible for line in t["shown"].splitlines()
-                               if line.lstrip().startswith(">"))
-            asked = "\n\n".join("\n".join(line for line in t["shown"].splitlines()
-                                           if not line.lstrip().startswith(">")) for t in own)
-            row["request"] = asked[:orders.ASKED_MAX]
             every = orders.listing(self.name, dropped=True)
             order = next((o for o in every if o["id"] == id), None)
             if order is None:
@@ -2822,10 +2820,14 @@ class Broker:
                 raise ValueError(f"standing order {id} was already dropped")
             active = [o for o in every if not o.get("dropped_at")]
             added = orders._at(order["added_at"])
-            stamps = [orders._at(t.get("sent_at", t.get("ts"))) for t in own]
-            if any(at is None or added is None or added.replace(microsecond=0) > at.replace(microsecond=0)
-                   for at in stamps):
+            # What he wrote before the order existed cannot ask to end it: the judge reads it as context only.
+            since = [t for t in own if added and (at := orders._at(t.get("sent_at", t.get("ts"))))
+                     and at.replace(microsecond=0) >= added.replace(microsecond=0)]
+            if not since:
                 raise PermissionError("the order was added after the operator's message, or its time is unknown")
+            asked = "\n\n".join(lines(t, False) for t in since)
+            quoted = "\n".join(q for t in since if (q := lines(t, True)))
+            row["request"] = asked[:orders.ASKED_MAX]
             if not isinstance(replacement, str):
                 raise ValueError("replacement must be text")
             replacement = orders.clean(replacement) if replacement else ""
@@ -2833,8 +2835,8 @@ class Broker:
                 raise ValueError("the replacement is the same as the order")
             context = [{"role": "operator" if t["role"] == "user" else "instance",
                         "text": ((t.get("shown") if t["role"] == "user" else t.get("content")) or "")[:1500]}
-                       for t in turns[clear:last + 1][-8:] if t["role"] in ("user", "assistant") and t not in visible
-                       and not any(t.get(k) for k in ("hidden", "retried", "refused"))]
+                       for t in turns[clear:] if not any(t is x for x in since)
+                       and (his(t) or t["role"] == "assistant" and not t.get("retried"))][-8:]
             try:
                 verdict = orders.requested(self.name, order, replacement, active, context, asked, quoted,
                                            exclude=metrics.own_models(self.name))
@@ -2847,7 +2849,10 @@ class Broker:
                     f"not {'replaced' if replacement else 'dropped'}: {verdict['reason']} If he changed only a part, pass "
                     "the whole new order as replacement; if you are not sure what he wants, ask him plainly")
             current = web_chat.load(cid)
-            if (not current or not current.get("reply") or current.get("turns") != turns or
+
+            def words(c: dict) -> list:     # what the verdict rests on; a voice turn's timing (`heard`) may be saved meanwhile
+                return [[t.get(k) for k in ("role", "shown", "hidden", "retried", "after")] for t in c.get("turns") or []]
+            if (not current or not current.get("reply") or words(current) != words(chat) or
                     current["reply"].get("started") != chat["reply"].get("started")):
                 raise PermissionError("the conversation changed while the request was checked; try again")
             dropped = orders.drop(self.name, id, by="instance", source=self.talk_id, asked=asked,

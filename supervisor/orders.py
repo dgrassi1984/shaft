@@ -386,10 +386,10 @@ def _verdict(name, system, prompt, schema, exclude):
         raise judge.JudgeError(f"the judge {model} gave no verdict within {CHECK_TIMEOUT_S} s") from None
     types = {"boolean": bool, "string": str}
     props = schema["properties"]
-    if not (isinstance(out, dict) and set(out) == set(props)
-            and all(type(out[k]) is types[v["type"]] for k, v in props.items())):
+    if not (isinstance(out, dict) and all(type(out.get(k)) is types[v["type"]] for k, v in props.items())):
         raise judge.JudgeError(f"the judge {model} gave no verdict fitting the schema: {str(out)[:200]!r}")
-    return {**out, "judge": model, **judge.independence(model, exclude)}
+    # keys beside the schema's are left out, never a reason to have no verdict: that would let a violation through
+    return {**{k: out[k] for k in props}, "judge": model, **judge.independence(model, exclude)}
 
 
 def log_check(name: str, row: dict) -> None:
