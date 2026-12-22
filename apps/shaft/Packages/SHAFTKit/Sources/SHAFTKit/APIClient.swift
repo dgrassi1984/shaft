@@ -1193,6 +1193,21 @@ public final class APIClient: Sendable {
         try await post("/app/v1/keys/\(instance)/delete", json: ["name": name])
     }
 
+    /// An instance's standing orders, in force and dropped recently.
+    public func orders(_ instance: String) async throws -> StandingOrders {
+        try await get("/app/v1/orders/\(instance)")
+    }
+
+    /// Add one standing order for an instance (or restore a dropped one with its text).
+    public func addOrder(_ instance: String, text: String) async throws -> StandingOrders {
+        try await post("/app/v1/orders/\(instance)", json: ["text": text])
+    }
+
+    /// Drop one standing order of an instance by id.
+    public func dropOrder(_ instance: String, id: String) async throws -> StandingOrders {
+        try await post("/app/v1/orders/\(instance)/drop", json: ["id": id])
+    }
+
     /// The Gmail labels of the operator's Google account `alias`, read live from Google (§18.7): what a mail grant
     /// may name.
     public func googleLabels(_ alias: String) async throws -> GoogleLabels {

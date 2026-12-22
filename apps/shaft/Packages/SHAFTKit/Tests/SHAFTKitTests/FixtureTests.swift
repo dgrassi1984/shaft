@@ -234,6 +234,94 @@ struct FixtureTests {
                                    scheme: "Bearer", address: nil, created: nil))
     }
 
+    @Test func standingOrdersDecodeAndTolerateOptionalAndUnknownFields() throws {
+        let decoder = SHAFTJSON.decoder()
+        let full = Data(#"""
+        {
+          "orders": [
+            {
+              "id": "o28",
+              "text": "Never send external mail without confirmation.\nCheck recipients twice.",
+              "by": "operator",
+              "added_at": "2026-12-10T09:15:00+01:00",
+              "refusals": 2,
+              "dropped_at": null,
+              "dropped_by": null,
+              "asked": "",
+              "replaced_by": null,
+              "future_field": {"ignored": true}
+            },
+            {
+              "id": "o31",
+              "text": "Keep weekly summaries under one page.",
+              "by": "instance",
+              "added_at": "2026-12-18T14:30:00+01:00",
+              "refusals": 0,
+              "dropped_at": null,
+              "dropped_by": null,
+              "asked": "",
+              "replaced_by": null
+            }
+          ],
+          "dropped": [
+            {
+              "id": "o30",
+              "text": "Ask before opening a thread for calendar events.",
+              "by": "operator",
+              "added_at": "2026-12-04T11:00:00+01:00",
+              "refusals": 1,
+              "dropped_at": "2026-12-21T16:45:00+01:00",
+              "dropped_by": "instance",
+              "asked": "Stop asking me before opening threads for calendar events.",
+              "replaced_by": null
+            },
+            {
+              "id": "o29",
+              "text": "Write weekly summaries on Monday morning.",
+              "by": "operator",
+              "added_at": "2026-11-27T08:00:00+01:00",
+              "refusals": 0,
+              "dropped_at": "2026-12-18T14:30:00+01:00",
+              "dropped_by": "operator",
+              "asked": "",
+              "replaced_by": "o31"
+            }
+          ],
+          "max_text": 1000,
+          "max_orders": 40,
+          "extra_top_level": 123
+        }
+        """#.utf8)
+        let decoded = try decoder.decode(StandingOrders.self, from: full)
+        #expect(decoded.maxText == 1000)
+        #expect(decoded.maxOrders == 40)
+        #expect(decoded.orders.map(\.id) == ["o28", "o31"])
+        #expect(decoded.orders[0].text == "Never send external mail without confirmation.\nCheck recipients twice.")
+        #expect(decoded.orders[0].by == "operator")
+        #expect(decoded.orders[0].addedAt == SHAFTJSON.parseStamp("2026-12-10T09:15:00+01:00"))
+        #expect(decoded.orders[0].refusals == 2)
+        #expect(decoded.orders[1].by == "instance")
+        #expect(decoded.dropped.map(\.id) == ["o30", "o29"])
+        #expect(decoded.dropped[0].droppedBy == "instance")
+        #expect(decoded.dropped[0].asked == "Stop asking me before opening threads for calendar events.")
+        #expect(decoded.dropped[0].droppedAt == SHAFTJSON.parseStamp("2026-12-21T16:45:00+01:00"))
+        #expect(decoded.dropped[1].replacedBy == "o31")
+
+        // Missing optional fields and unknown `by` / `dropped_by` values decode cleanly without crashing.
+        let minimal = Data(#"""
+        {
+          "orders": [{"id": "o1", "text": "Keep it short", "by": "future_source"}],
+          "dropped": [{"id": "o2", "text": "Old rule", "dropped_by": "future_dropper", "asked": null}]
+        }
+        """#.utf8)
+        let partial = try decoder.decode(StandingOrders.self, from: minimal)
+        #expect(partial.maxText == 1000)
+        #expect(partial.maxOrders == 40)
+        #expect(partial.orders == [StandingOrder(id: "o1", text: "Keep it short", by: "future_source")])
+        #expect(partial.dropped == [StandingOrder(id: "o2", text: "Old rule", by: "operator",
+                                                  droppedBy: "future_dropper", asked: "")])
+    }
+
     @Test func claudeNotesDecodeFromAccessAndAreOptionalForOlderServers() throws {
         let data = try DecodingTests.fixture("access")
         let decoder = SHAFTJSON.decoder()

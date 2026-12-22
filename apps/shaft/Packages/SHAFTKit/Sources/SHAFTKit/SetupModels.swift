@@ -572,3 +572,75 @@ public struct InstanceKey: Codable, Sendable, Equatable, Identifiable {
         created = try fields.decodeIfPresent(String.self, forKey: .created)
     }
 }
+
+/// `GET|POST /orders/<n>` and `POST /orders/<n>/drop`: an instance's standing orders, in force and dropped recently.
+public struct StandingOrders: Codable, Sendable, Equatable {
+    public var orders: [StandingOrder]
+    public var dropped: [StandingOrder]
+    public var maxText: Int
+    public var maxOrders: Int
+
+    public init(orders: [StandingOrder] = [], dropped: [StandingOrder] = [],
+                maxText: Int = 1000, maxOrders: Int = 40) {
+        self.orders = orders
+        self.dropped = dropped
+        self.maxText = maxText
+        self.maxOrders = maxOrders
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case orders, dropped, maxText, maxOrders
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        orders = try fields.decodeIfPresent([StandingOrder].self, forKey: .orders) ?? []
+        dropped = try fields.decodeIfPresent([StandingOrder].self, forKey: .dropped) ?? []
+        maxText = try fields.decodeIfPresent(Int.self, forKey: .maxText) ?? 1000
+        maxOrders = try fields.decodeIfPresent(Int.self, forKey: .maxOrders) ?? 40
+    }
+}
+
+public struct StandingOrder: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var text: String
+    /// `"operator"` or `"instance"` (unknown future values still decode without failing the list).
+    public var by: String
+    public var addedAt: Date?
+    public var refusals: Int
+    public var droppedAt: Date?
+    /// `"operator"`, `"instance"`, or `nil` (in force, or an older row treated as `"operator"`).
+    public var droppedBy: String?
+    public var asked: String
+    public var replacedBy: String?
+
+    public init(id: String, text: String, by: String = "operator", addedAt: Date? = nil, refusals: Int = 0,
+                droppedAt: Date? = nil, droppedBy: String? = nil, asked: String = "", replacedBy: String? = nil) {
+        self.id = id
+        self.text = text
+        self.by = by
+        self.addedAt = addedAt
+        self.refusals = refusals
+        self.droppedAt = droppedAt
+        self.droppedBy = droppedBy
+        self.asked = asked
+        self.replacedBy = replacedBy
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, text, by, addedAt, refusals, droppedAt, droppedBy, asked, replacedBy
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(String.self, forKey: .id)
+        text = try fields.decode(String.self, forKey: .text)
+        by = try fields.decodeIfPresent(String.self, forKey: .by) ?? "operator"
+        addedAt = try? fields.decodeIfPresent(Date.self, forKey: .addedAt)
+        refusals = try fields.decodeIfPresent(Int.self, forKey: .refusals) ?? 0
+        droppedAt = try? fields.decodeIfPresent(Date.self, forKey: .droppedAt)
+        droppedBy = try fields.decodeIfPresent(String.self, forKey: .droppedBy)
+        asked = try fields.decodeIfPresent(String.self, forKey: .asked) ?? ""
+        replacedBy = try fields.decodeIfPresent(String.self, forKey: .replacedBy)
+    }
+}
