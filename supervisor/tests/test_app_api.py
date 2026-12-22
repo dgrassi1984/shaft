@@ -1041,6 +1041,28 @@ class PinnedCardTest(AppTest):
                          "Before\n\n> (from the card «Plan», plan)\n> first\n> second\n\nYes\n\n> plain")
 
 
+class MapsApiTest(AppTest):
+    def test_map_routes_validate_instance_and_road(self):
+        from supervisor import maps
+        for suffix, method in (("", "GET"), ("/usual", "POST"), ("/forget", "POST")):
+            self.error(self.api("/app/v1/map/missing" + suffix, method), 404, "not_found")
+        start = maps._place({"id": "start", "name": "Start"})
+        end = maps._place({"id": "end", "name": "End"})
+        m = maps._new(maps._now(), "Route", "car", start, end, [])
+        m["roads"] = [{"name": "Example road", "distance_m": 1000, "duration_s": 600,
+                       "tolls": False, "points": None, "via": [], "notices": []}]
+        with maps.store("wisp") as data:
+            data["maps"].append(m)
+        path = "/app/v1/map/wisp/usual"
+        for fields in ({}, {"road": "0"}, {"road": True}, {"road": None}):
+            self.error(self.api(path, "POST", {"map": m["id"], **fields}), 400, "bad_request")
+        self.error(self.api(path, "POST", {"map": m["id"], "road": 1}), 409, "refused")
+        self.error(self.api(path, "POST", {"map": "missing", "road": 0}), 404, "not_found")
+        self.error(self.api("/app/v1/map/wisp/forget", "POST", {"name": "missing"}), 404, "not_found")
+        self.assertEqual(self.get(path, method="POST", data={"map": m["id"], "road": 0})["map"]["road"], 0)
+        self.assertEqual(self.get("/app/v1/map/wisp")["usual"][0]["name"], "Start to End")
+
+
 class LongPollTest(AppTest):
     def test_held_poll_without_at_does_not_undo_away(self):
         """A held poll without at re-marked watching after away and suppressed native push."""

@@ -884,8 +884,11 @@ def _card_action(name: str, data: dict) -> dict:
 def _map_usual(req: Request, n: str) -> Response:
     from . import maps
     data = _body(req)
+    road = data.get("road")
+    if type(road) is not int:
+        raise Refusal(400, "bad_request", "road must be an integer.")
     try:
-        return _json(200, {"map": maps.save_usual(n, _str(data, "map"), data.get("road", 0))})
+        return _json(200, {"map": maps.save_usual(n, _str(data, "map"), road)})
     except maps.Missing as e:
         raise Refusal(404, "not_found", str(e)) from None
     except maps.Refused as e:

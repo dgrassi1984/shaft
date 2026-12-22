@@ -92,22 +92,37 @@ def _place(p, here=False):
     return {**{k: p.get(k) for k in ("id", "name", "address", "lat", "lon", "phone", "url")}, "here": here}
 
 
-def _strip(p):
+def _strip(p, keep_coords=False):
     if p:
         for k in ("address", "lat", "lon", "phone", "url"):
-            p[k] = None
+            if not keep_coords or k not in ("lat", "lon"):
+                p[k] = None
+
+
+def _own_endpoint(m, key):
+    p = m[key]
+    if not _coord(p) or p["id"] is not None:
+        return False
+    if p["here"] or key in m.get("own_endpoints", []):
+        return True
+    try:
+        return list(map(float, m.get("words", {}).get(key, "").split(","))) == _coord(p)
+    except ValueError:
+        return False
 
 
 def _prune(data):
     cutoff = _now() - timedelta(hours=KEEP_H)
     data["maps"] = sorted(data["maps"], key=lambda m: m["created"])[-200:]
-    for m in data["maps"] + data["usual"]:
+    for m, is_usual in [(m, False) for m in data["maps"]] + [(u, True) for u in data["usual"]]:
+        if is_usual and m["roads"]:
+            m.setdefault("road_name", m["roads"][m["road"]]["name"])
         if m["computed_at"] and datetime.fromisoformat(m["computed_at"]) < cutoff:
             if m["roads"] and (m["road"] or m["usual"]):
                 m["via"] = m["roads"][m["road"]]["via"]
             m["computed_at"] = None
-            _strip(m["start"])
-            _strip(m["end"])
+            for key in ("start", "end"):
+                _strip(m[key], keep_coords=is_usual and _own_endpoint(m, key))
             m.pop("candidates", None)
             m.pop("depart", None)
             m["roads"] = []
@@ -292,7 +307,7 @@ def _save_usual(data, id, road, name=""):
     chosen = _road(m, road)
     name = name.strip() or f"{m['start']['name']} to {m['end']['name']}"
     row = copy.deepcopy(m)
-    row.update(title=name, usual=name, road=road, via=chosen["via"], stops=[])
+    row.update(title=name, usual=name, road=road, road_name=chosen["name"], via=chosen["via"], stops=[])
     row.pop("candidates", None)
     row.pop("shown", None)
     data["usual"] = [u for u in data["usual"] if u["title"].casefold() != name.casefold()] + [row]
@@ -390,13 +405,15 @@ class Tools:
         return _place(places[0])
 
     def search(self, query, near="", limit=8):
-        limit = _limit(limit)
+        limit = min(20, _limit(limit))
         self.here_age = ""
         center = self.resolve(near) if near else None
         places = self.read("search", query=query, center=_coord(center), span_m=20000,
                            limit=limit)["places"]
         rows = [{**_place(p), **({"distance_m": round(_distance(_coord(center), _coord(p)))}
                                 if center else {})} for p in places]
+        if center:
+            rows.sort(key=lambda r: r["distance_m"])
         return DATA + (" Near " + center["name"] + "." if center else "") + self.age_text() + "\n" + json.dumps(rows, ensure_ascii=False)
 
     def age_text(self):
@@ -412,10 +429,14 @@ class Tools:
             depart = None
         with self.data() as data:
             usuals = copy.deepcopy(data["usual"])
+        own_endpoints = []
         def endpoint(value, key):
             named = next((u for u in usuals if u["title"].casefold() == value.casefold()), None)
             if named:
                 p = named[key]
+                if _own_endpoint(named, key):
+                    own_endpoints.append(key)
+                    return _place({"name": f"{key.title()} of {named['title']}", "lat": p["lat"], "lon": p["lon"]})
                 return self.resolve(p["id"] or named.get("words", {}).get(key) or p["name"])
             return self.resolve(value)
         a, b = endpoint(start, "start"), endpoint(end, "end")
@@ -437,6 +458,8 @@ class Tools:
         if saved:
             preferred = ask(saved["via"], False)
             if preferred:
+                if saved.get("road_name"):
+                    preferred[0]["name"] = saved["road_name"]
                 roads = preferred + [r for r in roads if not any(
                     r["points"] and r["points"] == p["points"] or r["name"] == p["name"] for p in preferred)]
             else:
@@ -445,7 +468,7 @@ class Tools:
             raise Missing("No road found")
         m = _new(_now(), f"{a['name']} to {b['name']}", mode, a, b, saved["via"] if saved else vias)
         m.update(roads=roads[:3], usual=saved["title"] if saved else None, depart=depart.isoformat() if depart else None,
-                 words={"start": start, "end": end, "via": via or []})
+                 words={"start": start, "end": end, "via": via or []}, own_endpoints=own_endpoints)
         with self.data() as data:
             data["maps"].append(m)
         lines = [f"{i+1} (road={i}): {r['name']} · {r['duration_s']/60:.1f} min · "
@@ -456,7 +479,7 @@ class Tools:
         return DATA + self.age_text() + f"\n{m['id']} {endpoints}\n" + "\n".join(lines)
 
     def along(self, map, what, road=0, max_detour_min=15, limit=5):
-        limit = _limit(limit)
+        limit = min(8, _limit(limit))
         if type(max_detour_min) not in (int, float) or not math.isfinite(max_detour_min) or max_detour_min <= 0:
             raise Refused("Invalid maximum detour")
         with self.data() as data:
@@ -467,7 +490,7 @@ class Tools:
         if not r["points"]:
             raise Refused("This road has no path for finding stops")
         found = self.read("along", points=r["points"], query=what,
-                          within_m=max_detour_min * 1000, limit=limit)["places"][:limit]
+                          within_m=max(500, min(10000, max_detour_min * 300)), limit=limit)["places"][:limit]
         stops = []
         depart = m["depart"] or self.now().isoformat()
         for i in range(0, len(found), 5):
@@ -513,10 +536,18 @@ class Tools:
             m["words"] = {"places": places}
         for s in stops or []:
             candidates = m.get("candidates", {}).get(str(road), []) + m["stops"]
-            match = next((x for x in candidates if s["place"] in (x["place"]["id"], x["place"]["name"])), None)
+            match = next((x for x in candidates if s["place"] == x["place"]["id"]), None)
+            if not match:
+                named = [x for x in candidates if s["place"] == x["place"]["name"]]
+                if len(named) > 1:   # branches of one chain share a name: the first would be a guess
+                    raise Refused("Several stops have that name; give the place id")
+                match = named[0] if named else None
             stop = copy.deepcopy(match) if match else _stop(self.resolve(s["place"]))
-            stop.update(hours=(s.get("hours") or "")[:60] or None, note=s.get("note") or None)
+            stop.update(hours=(s.get("hours") or "")[:60] or None, note=(s.get("note") or "")[:200] or None)
             m["stops"] = [x for x in m["stops"] if x["place"] != stop["place"]] + [stop]
+        points = _polyline(m["roads"][road]["points"]) if m["roads"] else []
+        if points:
+            m["stops"].sort(key=lambda s: _along(_coord(s["place"]), points) if _coord(s["place"]) else math.inf)
         if title:
             m["title"] = title
         link = apple_link(m)
@@ -524,17 +555,18 @@ class Tools:
             self.broker._tag("simulated: not saved")
             return "Simulated map box. " + link + self.age_text()
         cid = self.broker._own_thread()
+        outside = "No map box can be shown here. Send the Apple Maps link."
         if not cid:
-            return link + self.age_text()
+            return outside + self.age_text() + "\n" + link
         from . import web_chat
         chat = web_chat.load(cid)
         if not chat or chat["instance"] != self.broker.name or chat["state"] != "replying":
-            return link + self.age_text()
+            return outside + self.age_text() + "\n" + link
         since = datetime.fromisoformat(chat["reply"].get("maps_started") or chat["reply"]["started"]).astimezone()
         with self.data() as data:
             if sum(1 for x in data["maps"] if x.get("shown", {}).get("cid") == cid
                    and datetime.fromisoformat(x["shown"]["at"]) >= since) >= 3:
-                return "At most three map boxes per reply. " + link
+                return "At most three map boxes per reply. Send the Apple Maps link.\n" + link
             # A second showing of a map gets its own id so earlier replies keep their boxes.
             original = _find(data, map) if map else None
             if original and not original.get("shown"):
@@ -545,14 +577,15 @@ class Tools:
                 m["created"] = self.now().isoformat()
                 data["maps"].append(m)
             m["shown"] = {"cid": cid, "at": self.now().isoformat()}
-        return f"Map box {m['id']}. " + link + self.age_text()
+        return f"Map box {m['id']} is under this reply. No need to repeat the link." + self.age_text() + "\n" + link
 
     def usual(self, name="", map="", road=0, forget=False):
         with self.data() as data:
             if forget:
                 result = _forget(data, name)
             elif map:
-                result = public(_save_usual(data, map, road, name))
+                m = _save_usual(data, map, road, name)
+                result = {"saved": m["usual"], "road": m["roads"][road]["name"]}   # never the road's line: 5 KB of it
             else:
                 return DATA + "\n" + json.dumps(_usual_list(data), ensure_ascii=False)
         if self.replay:
