@@ -16,6 +16,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `apps/shaft/DevServer/test_fixture_settings.py` | `FixtureSettingsTest` | — |
 | `apps/shaft/DevServer/test_fixture_setup.py` | `FixtureSetupTest` | — |
 | `apps/shaft/DevServer/test_fixture_threads.py` | `FixtureActsTest`, `FixtureThreadRepliesTest` | — |
+| `apps/shaft/DevServer/test_fixture_urgent_alerts.py` | `FixtureUrgentAlertsTest` | — |
 | `apps/shaft/DevServer/test_fixture_voice.py` | `FixtureVoiceTest` | — |
 | `apps/shaft/DevServer/test_fixture_work.py` | `FixtureWorkTest` | — |
 | `apps/shaft/Shared/make_icons.py` | — | `main` |
@@ -37,6 +38,8 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/battery.py` | `Interrupted`, `ExamBroker` | `base`, `items_dir`, `off_path`, `is_off`, `results_path`, `load_items`, `checksum`, `backup`, `exam_dir`, `make_exam_copy`, `make_control`, `run_hidden_tests`, `grade`, `headline`, `truth`, `recall_candidates`, `recall_refresh_why`, `pick_recall`, `make_recall`, `results`, `era`, `order`, `run`, `schedule_lock`, `window`, `due`, `stats_lines`, `recall_by_age`, `report` |
 | `supervisor/bonsai_lora.py` | — | `load_text_model`, `load`, `logits_of`, `make_cache`, `render`, `make_lora_class`, `attach_lora`, `spike`, `train`, `load_adapter`, `generate`, `answers` |
 | `supervisor/bonsai_server.py` | `ThinkingBudget`, `Activity` | `tool_progress_handler`, `exit_if_generation_dies`, `exit_when_idle`, `bound_cache_graphs`, `request_budget`, `main` |
+| `supervisor/broker.py` | `ChatMarked`, `BlockedAddress`, `Broker`, `ReplayBroker` | `judgment_text`, `judgments_text`, `notify`, `resolve_public`, `check_public`, `html_to_text` |
+| `supervisor/broker.py` | `ChatMarked`, `BlockedAddress`, `Broker`, `ReplayBroker` | `judgment_text`, `judgments_text`, `notify`, `resolve_public`, `check_public`, `html_to_text` |
 | `supervisor/broker.py` | `ChatMarked`, `BlockedAddress`, `Broker`, `ReplayBroker` | `judgment_text`, `judgments_text`, `notify`, `resolve_public`, `check_public`, `html_to_text` |
 | `supervisor/browser.py` | — | `version`, `profile`, `env`, `install`, `describe_install`, `describe`, `startup_note`, `sweep` |
 | `supervisor/calendar.py` | `NotVisible`, `SyncExpired` | `cal_hash`, `handle`, `calendars`, `resolve`, `grant_id`, `parse_when`, `window`, `start_key`, `all_day`, `span`, `events`, `event`, `series`, `sync_now`, `changes`, `by_operator`, `own_response`, `written_by`, `recurrence_text`, `render_row`, `render_event`, `write_times`, `direct_only` |
@@ -139,7 +142,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/opconfig.py` | `Refused` | `backend_label`, `backend`, `model_choices`, `base_url_for`, `model_efforts`, `effort_choices`, `fields`, `voice_mode`, `coupled`, `set_values`, `drive`, `set_drive`, `config_command`, `drive_command` |
 | `supervisor/opsecrets.py` | — | `command` |
 | `supervisor/order.py` | `Refused`, `Missing` | `threads`, `hand_ordered`, `move_thread`, `sort_threads_by_update`, `thread_order_rev`, `set_thread_pin`, `instances`, `move_instance`, `pinned_threads`, `thread_pins_rev`, `instance_rev`, `sidebar`, `artifact_pins`, `pinned`, `pinned_docs`, `set_pin`, `set_doc_pin`, `forget_doc` |
-| `supervisor/orders.py` | `Missing` | `path`, `checks_path`, `listing`, `clean`, `in_force`, `add`, `added`, `drop`, `recent_dropped`, `snapshot`, `line`, `corrections`, `case`, `check`, `requested`, `request_case`, `log_check`, `refusal`, `shown`, `violations` |
+| `supervisor/orders.py` | `Missing` | `path`, `checks_path`, `copy_path`, `listing`, `clean`, `in_force`, `add`, `added`, `drop`, `recent_dropped`, `snapshot`, `line`, `copy_corrections`, `corrections`, `case`, `check`, `requested`, `request_case`, `log_check`, `refusal`, `shown`, `violations` |
 | `supervisor/outbox.py` | `Refused` | `store`, `new`, `get`, `of_card`, `pending_mail`, `mail_of`, `mail_registry`, `update`, `signed_text`, `edited_note`, `card_text`, `sendable`, `discard`, `send_gchat`, `whatsapp_link`, `whatsapp_note` |
 | `supervisor/outcomes.py` | — | `records`, `draft_records`, `delivery_lines`, `record_text`, `lines`, `offer_lines` |
 | `supervisor/page_seen.py` | `Missing` | `openings`, `baseline`, `changed`, `listing`, `mark`, `operator_saved`, `forget` |
@@ -182,6 +185,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/speakers.py` | — | `known_names`, `complete_processing`, `name_label`, `merge_labels`, `clip`, `list_people`, `rename`, `forget`, `delete_meeting`, `command` |
 | `supervisor/speech.py` | `Unavailable`, `Refused`, `Disconnected`, `Manager`, `Pocket`, `SegmentPause`, `Zonos` | `state_path`, `state`, `emotional`, `available`, `segments`, `respell`, `prepare`, `pcm16`, `speaker_ids`, `stop_all`, `stream`, `warm` |
 | `supervisor/speech_setup.py` | — | `command` |
+| `supervisor/superseded.py` | — | `is_his`, `lines`, `words_since`, `case`, `look`, `history` |
 | `supervisor/surprise.py` | — | `flag`, `kind_of`, `episodes`, `events`, `recurrence`, `cycles`, `baseline`, `report`, `command`, `inward`, `fold`, `ledger`, `disposition`, `disposition_text`, `p2_class`, `stats_lines`, `write_ledger`, `coin_comparison`, `m5_report`, `m5_command` |
 | `supervisor/tabs.py` | — | `hostname`, `visible`, `openable`, `unavailable`, `access`, `link`, `browsers`, `work`, `answer`, `open_page`, `close`, `call` |
 | `supervisor/tailnet.py` | — | `parse`, `host_port`, `now`, `not_live`, `keys_for`, `access`, `change`, `command` |
@@ -469,6 +473,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_speakers.py` | `SpeakerBase`, `SpeakerTest`, `OperatorPushTest` | — |
 | `supervisor/tests/test_speech.py` | `FakeZonosHTTP`, `SpeechTest`, `ClauseTest`, `SegmentPauseTest`, `WorkerTest` | `connect_http` |
 | `supervisor/tests/test_stats_rebuild.py` | `Clock`, `StatsRebuildTest` | `fixture`, `benchmark` |
+| `supervisor/tests/test_superseded.py` | `SupersededTest` | `passes` |
 | `supervisor/tests/test_supervision.py` | `BrokerTest`, `DnsRebindingTest`, `EnforcementTest`, `StatsTest`, `CloudTranslationTest`, `RunToolTest`, `AgentEnvironmentTest`, `AgentPythonOnPathTest`, `SymlinkEscapeTest`, `FinetuneGuardTest`, `ProbationTest` | — |
 | `supervisor/tests/test_surprise.py` | `Fixture`, `RuleAndFoldContractTest`, `PredictionLoopTest`, `QueueGuardTest`, `CuriosityDrawTest`, `SleepDispositionTest` | — |
 | `supervisor/tests/test_surprise_judge.py` | `SurpriseJudgeTest` | — |

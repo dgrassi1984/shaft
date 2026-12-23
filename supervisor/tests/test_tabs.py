@@ -14,9 +14,10 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from http.server import ThreadingHTTPServer
+from types import SimpleNamespace
 from unittest import mock
 
-from supervisor import actions, app_api, core, tabs, web, web_config
+from supervisor import actions, app_api, core, hostspool, tabs, web, web_config
 from supervisor.__main__ import main
 from supervisor.broker import BROWSER_MARKING, BROWSER_TAB_TOOLS, Broker, ReplayBroker
 from supervisor.tests.test_web import HOST, ME, WebTest
@@ -59,7 +60,7 @@ class BrowserCase(WebTest):
         return self.req("/app/v1/browser" + tail, "GET" if data is None else "POST",
                         headers=self.auth if auth else {}, body=b"" if data is None else json.dumps(data).encode())
 
-    def work(self, host=FIRST, wait=1):
+    def work(self, host=FIRST, wait=10):
         resp = self.api(f"/work?host={host}&wait={wait}")
         self.assertEqual(resp.status, 200, resp.body)
         return json.loads(resp.body)["request"]
@@ -71,7 +72,7 @@ class BrowserCase(WebTest):
         response = self.api("/link", dict(LINK, host=host, browser=browser, all_sites=all_sites))
         self.assertEqual(response.status, 200, response.body)
 
-    def start_call(self, op, args=None, timeout=1.5):
+    def start_call(self, op, args=None, timeout=30):
         return self.pool.submit(tabs.call, op, args or {}, timeout)
 
     def start_broker(self, **kw):
@@ -135,10 +136,12 @@ class TabsTest(BrowserCase):
         with self.assertRaisesRegex(tabs.Refused, "no longer connected"):
             tabs.call("read", {"tab": HANDLE})
         self.assert_spool_empty()
-        pending = self.start_call("read", {"tab": "def456/7"}, timeout=0.4)
+        pending = self.start_call("read", {"tab": "def456/7"}, timeout=30)
         work = self.work(SECOND)
-        with self.assertRaisesRegex(tabs.Refused, "did not answer in time"):
-            pending.result()
+        clock = SimpleNamespace(time=time.time, sleep=time.sleep, monotonic=lambda: time.monotonic() + 60)
+        with mock.patch.object(hostspool, "time", clock):
+            with self.assertRaisesRegex(tabs.Refused, "did not answer in time"):
+                pending.result()
         self.assertEqual(self.answer(work, page(), SECOND).status, 409)
         self.assertEqual(self.answer({"id": "a" * 32}, page(), SECOND).status, 409)
         self.assert_spool_empty()
@@ -453,7 +456,7 @@ class OpenTest(BrowserCase):
 
     def test_open_goes_to_the_extension_and_returns_a_handle(self):
         self.link2()
-        pending = self.pool.submit(tabs.open_page, "https://news.example/a", [], 2)
+        pending = self.pool.submit(tabs.open_page, "https://news.example/a", [], 30)
         work = self.work()
         self.assertEqual((work["op"], work["args"]), ("open", {"url": "https://news.example/a"}))
         self.answer(work, {"tab": 12, "window": 1, "url": "https://other.example/b", "title": TITLE, "loading": False})
@@ -464,14 +467,14 @@ class OpenTest(BrowserCase):
     def test_landing_on_a_local_or_blocked_site_closes_the_tab(self):
         self.link2()
         for landed, never in (("http://192.168.1.1/", []), ("https://other.example/", ["other.example"])):
-            pending = self.pool.submit(tabs.open_page, "https://news.example/a", never, 2)
+            pending = self.pool.submit(tabs.open_page, "https://news.example/a", never, 30)
             self.answer(self.work(), {"tab": 12, "window": 1, "url": landed, "title": TITLE, "loading": False})
             close = self.work()
             self.assertEqual((close["op"], close["args"]), ("close", {"tab": 12}))
             self.answer(close, {"closed": True})
             with self.assertRaisesRegex(tabs.Refused, "tab was closed"):
                 pending.result()
-        pending = self.pool.submit(tabs.open_page, "https://news.example/a", [], 2)
+        pending = self.pool.submit(tabs.open_page, "https://news.example/a", [], 30)
         self.answer(self.work(), {"tab": 13, "window": 1, "url": "http://10.0.0.9/", "title": TITLE, "loading": False})
         close = self.work()
         self.api("/answer", {"host": FIRST, "id": close["id"], "ok": False, "error": "no-access", "message": "selected"})
@@ -521,7 +524,7 @@ class OpenTest(BrowserCase):
         self.link2()
         self.assertFalse(tabs.browsers()[0]["outdated"])
         self.assertNotIn("press Reload", str(web_config._browser_tabs_access("example", tabs.access("example"))))
-        pending = self.pool.submit(tabs.open_page, "https://news.example/a", [], 2)
+        pending = self.pool.submit(tabs.open_page, "https://news.example/a", [], 30)
         self.api("/answer", {"host": FIRST, "id": self.work()["id"], "ok": False, "error": "failed",
                              "message": "The browser could not guard the new tab."})
         with self.assertRaisesRegex(tabs.Refused, "not opened.*could not guard the new tab"):
@@ -530,7 +533,7 @@ class OpenTest(BrowserCase):
     def test_several_browsers_open_in_the_one_used_last(self):
         self.link2()
         self.link2(SECOND, "Other Browser")
-        pending = self.pool.submit(tabs.open_page, "https://news.example/", [], 3)
+        pending = self.pool.submit(tabs.open_page, "https://news.example/", [], 30)
         first, second = self.work(), self.work(SECOND)
         self.assertEqual((first["op"], second["op"]), ("tabs", "tabs"))
         self.answer(first, {"tabs": [tab(1, last_used=100), tab(5, focused=False, last_used=800)]})

@@ -779,7 +779,7 @@ def cmd_urgent_alerts(name: str, action: str | None, value: list[str], as_json: 
 
 def cmd_orders(name: str, action: str | None, value: list[str], via: str = "cli", as_json: bool = False) -> int:
     """List orders and refusal counts, add an operator order, or drop any order by id."""
-    from . import orders
+    from . import orders, superseded
 
     def fail(code, message, status=1):
         if as_json:
@@ -837,6 +837,9 @@ def cmd_orders(name: str, action: str | None, value: list[str], via: str = "cli"
     for c in orders.corrections(name, root):
         print(f"{c['id']} still checked on its messages to you ({c['passes']} of {orders.CORRECTION_PASSES} passed): "
               f"{c['what_operator_said']}")
+    for s in superseded.history(name)[:20]:
+        print(f"{s['id']} did not hold for {s['covers'] or 'one action'} ({s['tool']}, {s['at'][:16].replace('T', ' ')}): "
+              f"you wrote «{s['words']}» on {s['said_at'][:16].replace('T', ' ')}")
     if not every:
         print(f"{name} has no standing orders")
     return 0
