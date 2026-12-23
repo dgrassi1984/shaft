@@ -1,5 +1,8 @@
 import SHAFTKit
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// The sidebar's Artifacts row: every artifact and document across instances, one click away.
 struct ArtifactsRow: View {
@@ -21,6 +24,7 @@ struct ArtifactsScreen: View {
     let client: APIClient
     let open: (SidebarPin) -> Void
     @Environment(InstancesStore.self) private var instances
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.pageChrome) private var pageChrome
     #if os(macOS)
     @Environment(\.windowTitle) private var windowTitle
@@ -202,6 +206,19 @@ struct ArtifactsScreen: View {
         .accessibilityValue(activeInstance ?? String(localized: "All Instances"))
     }
 
+    private var columns: [GridItem] {
+        let spacing = Design.Space.s12
+        if dynamicTypeSize.isAccessibilitySize {
+            return [GridItem(.flexible(), spacing: spacing, alignment: .top)]
+        }
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            return Array(repeating: GridItem(.flexible(), spacing: spacing, alignment: .top), count: 2)
+        }
+        #endif
+        return [GridItem(.adaptive(minimum: 230), spacing: spacing, alignment: .top)]
+    }
+
     @ViewBuilder
     private func content(items: [ArtifactsLibraryItem], pinnedIDs: Set<String>, failures: [Failure]) -> some View {
         if !library.loaded {
@@ -221,48 +238,38 @@ struct ArtifactsScreen: View {
             )
         } else {
             let showInstance = instanceNames.count > 1
-            List {
-                ForEach(items) { item in
-                    let pinned = pinnedIDs.contains(item.id)
-                    let changed = instances.pageMarks.isNew(id: item.id, version: item.pin.version, changed: item.changed)
-                    let canPin = item.isArtifact ? instances.pinsSupported : instances.docPinsSupported
-                    Button { open(item.pin) } label: {
-                        LibraryRow(item: item, showInstance: showInstance, changed: changed, pinned: pinned)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(rowAccessibilityLabel(item, changed: changed, pinned: pinned))
-                    // The context menu and the swipe hold Pin too; VoiceOver reaches it here, as on the sidebar's pins.
-                    .accessibilityAction(named: pinned ? "Unpin from Sidebar" : "Pin to Sidebar") {
-                        if canPin || pinned { Task { await instances.setPin(item.pin, pinned: !pinned) } }
-                    }
-                    .listRowBackground(Color.clear)
-                    .listRowSeparatorTint(Color.hairline)
-                    .contextMenu {
-                        Button("Open") { open(item.pin) }
-                        if canPin || pinned {
-                            pinButton(item, pinned: pinned)
+            ScrollView {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: Design.Space.s20) {
+                    ForEach(items) { item in
+                        let pinned = pinnedIDs.contains(item.id)
+                        let changed = instances.pageMarks.isNew(id: item.id, version: item.pin.version, changed: item.changed)
+                        let canPin = item.isArtifact ? instances.pinsSupported : instances.docPinsSupported
+                        Button { open(item.pin) } label: {
+                            LibraryCard(item: item, client: client, showInstance: showInstance, changed: changed, pinned: pinned)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(rowAccessibilityLabel(item, changed: changed, pinned: pinned))
+                        .accessibilityAction(named: pinned ? "Unpin from Sidebar" : "Pin to Sidebar") {
+                            if canPin || pinned { Task { await instances.setPin(item.pin, pinned: !pinned) } }
+                        }
+                        .contextMenu {
+                            Button("Open") { open(item.pin) }
+                            if canPin || pinned { pinButton(item, pinned: pinned) }
                         }
                     }
-                    #if os(iOS)
-                    .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                        if canPin || pinned {
-                            pinButton(item, pinned: pinned).tint(Color.brand)
-                        }
-                    }
-                    #endif
                 }
                 if !failures.isEmpty {
-                    Section {
+                    VStack(alignment: .leading, spacing: Design.Space.s8) {
                         ForEach(failures) { failure in
                             failureRow(failure)
-                                .listRowBackground(Color.clear)
-                                .listRowSeparator(.hidden)
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, Design.Space.s12)
                 }
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
+            .contentMargins(.horizontal, Design.Space.gutter)
+            .contentMargins(.vertical, Design.Space.s12)
             .background(Color.canvas)
             .refreshable {
                 await library.refresh(instances: instanceNames)
@@ -320,71 +327,112 @@ struct ArtifactsScreen: View {
     }
 }
 
-private struct LibraryRow: View {
+private struct LibraryCard: View {
     let item: ArtifactsLibraryItem
+    let client: APIClient
     let showInstance: Bool
     let changed: Bool
     let pinned: Bool
-    @ScaledMetric(relativeTo: .body) private var iconWidth = Design.Space.s24
+    @Environment(\.pageChrome) private var pageChrome
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var preview: CGImage?
+    @State private var previewKey: ArtifactThumbnails.Key?
 
     private var subtitle: String {
         var parts: [String] = []
         if showInstance { parts.append(item.instance) }
-        if !item.isArtifact, !item.folder.isEmpty { parts.append(item.folder) }
+        if !item.folder.isEmpty { parts.append(item.folder) }
+        parts.append(item.mtime.formatted(.relative(presentation: .named)))
         return parts.joined(separator: " · ")
     }
 
+    private var titleLines: Int? {
+        if dynamicTypeSize.isAccessibilitySize { return nil }
+        #if os(iOS)
+        return UIDevice.current.userInterfaceIdiom == .phone ? 2 : 1
+        #else
+        return 1
+        #endif
+    }
+
+    private var key: ArtifactThumbnails.Key {
+        ArtifactThumbnails.Key(client: client, item: item, scheme: scheme)
+    }
+
+    private var activeKey: ArtifactThumbnails.Key? {
+        pageChrome != .hidden && scenePhase != .background ? key : nil
+    }
+
     var body: some View {
-        HStack(spacing: Design.Space.s12) {
-            Image(systemName: item.kind.symbol)
-                .foregroundStyle(Color.brand)
-                .frame(width: iconWidth)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: Design.Space.s4) {
-                Text(item.title)
-                    .foregroundStyle(Color.textPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                if !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(Design.Text.metadata)
-                        .foregroundStyle(Color.textSecondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+        VStack(alignment: .leading, spacing: Design.Space.s4) {
+            Color.elevated
+                .aspectRatio(16.0 / 10, contentMode: .fit)
+                .overlay {
+                    if let preview, previewKey?.sameSubject(as: key) == true {
+                        Image(decorative: preview, scale: 1)
+                            .resizable()
+                            .scaledToFill()
+                            .transition(.opacity)
+                    } else {
+                        Image(systemName: item.kind.symbol)
+                            .font(.largeTitle)
+                            .foregroundStyle(Color.textTertiary)
+                    }
                 }
-            }
-            Spacer(minLength: Design.Space.s8)
-            HStack(spacing: Design.Space.s8) {
+                .clipShape(RoundedRectangle(cornerRadius: Design.Radius.card))
+                .overlay {
+                    RoundedRectangle(cornerRadius: Design.Radius.card)
+                        .strokeBorder(Color.hairline, lineWidth: 1)
+                }
+                .accessibilityHidden(true)
+            HStack(alignment: .top, spacing: Design.Space.s4) {
+                Group {
+                    if let titleLines {
+                        Text(item.title).lineLimit(titleLines)
+                    } else {
+                        Text(item.title).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .foregroundStyle(Color.textPrimary)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 if changed {
-                    Circle()
-                        .fill(Color.brand)
-                        .frame(width: 7, height: 7)
-                        .accessibilityHidden(true)
+                    Circle().fill(Color.brand)
+                        .frame(width: Design.Space.s8, height: Design.Space.s8)
                 }
                 if item.openComments > 0 {
-                    HStack(spacing: Design.Space.s4) {
-                        Image(systemName: "text.bubble")
-                        Text("\(item.openComments)")
-                    }
-                    .font(Design.Text.pill)
-                    .foregroundStyle(Color.brand)
-                    .accessibilityHidden(true)
+                    Label("\(item.openComments)", systemImage: "text.bubble")
+                        .font(Design.Text.pill)
+                        .foregroundStyle(Color.brand)
                 }
                 if pinned {
                     Image(systemName: "pin.fill")
                         .font(.caption2)
                         .foregroundStyle(Color.textSecondary)
-                        .accessibilityHidden(true)
                 }
-                Text(item.mtime, format: .relative(presentation: .named))
-                    .font(Design.Text.metadata)
-                    .foregroundStyle(Color.textSecondary)
-                    .lineLimit(1)
+            }
+            HStack(spacing: Design.Space.s4) {
+                Image(systemName: item.kind.symbol)
+                Text(subtitle)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
+                    .truncationMode(.middle)
+            }
+            .font(Design.Text.metadata)
+            .foregroundStyle(Color.textSecondary)
+        }
+        .contentShape(Rectangle())
+        .task(id: activeKey) {
+            guard let activeKey else { return }
+            await ArtifactThumbnails.shared.load(key: activeKey, item: item, client: client) { image in
+                withAnimation(reduceMotion ? nil : Design.Motion.spring) {
+                    previewKey = activeKey
+                    preview = image
+                }
             }
         }
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
-        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + iconWidth + Design.Space.s12 }
     }
 }
 
