@@ -45,7 +45,7 @@ STAGES = {"decode": "decoding", "segment": "speakers", "embed": "speakers", "mix
           "transcribe": "transcribing", "finish": "finishing"}
 RATE_HISTORY = 5
 PROGRESS_INTERVAL = 2
-# Early measurements can cover just one short step and say nothing about the remaining work.
+# Measure the pace of post-decode work only after a minute of expected work is done.
 PACE_AFTER_SECONDS = 60
 
 
@@ -127,11 +127,22 @@ class Progress:
         try:
             # One second keeps the step weights available when the recording has no end timestamp yet.
             expected = [rate * (self.audio_seconds or 1.0) for rate in self.rates]
-            total = sum(expected)
-            elapsed = sum(expected[:self.position]) + expected[self.position] * self.step_fraction
-            self.fraction = min(1.0, max(self.fraction, elapsed / total))
-            pace = (now - self.started) / elapsed if elapsed >= PACE_AFTER_SECONDS else 1.0
-            eta = int(max(0.0, total - elapsed) * pace) if elapsed > 0 else None
+            current = expected[self.position]
+            future = sum(expected[self.position + 1:])
+            elapsed = now - self.started
+            # A slow step takes more of the meeting's processing time than history predicted. Limit the
+            # extrapolation from its first few percent, when startup time can dominate the measured pace.
+            current_total = max(current, (now - self.step_started) / max(0.05, self.step_fraction))
+            remaining = current_total * (1 - self.step_fraction)
+            # Decode's CPU and disk pace says little about the steps that follow it.
+            if self.position > 0:
+                expected_done = sum(expected[1:self.position]) + current * self.step_fraction
+                if expected_done >= PACE_AFTER_SECONDS:
+                    future *= (elapsed - self.durations[0]) / expected_done
+            remaining += future
+            total = elapsed + remaining
+            self.fraction = min(1.0, max(self.fraction, elapsed / total)) if total else self.fraction
+            eta = int(remaining) if elapsed > 0 else None
             meetings.set_progress(self.meeting_id, {"stage": stage, "fraction": self.fraction, "eta_seconds": eta})
         except meetings.Missing:
             pass
@@ -428,7 +439,6 @@ def process_next(engines) -> bool:
 def main() -> int:
     logging.basicConfig(format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     LOG.setLevel(logging.INFO)
-    os.setpriority(os.PRIO_PROCESS, 0, max(10, os.getpriority(os.PRIO_PROCESS, 0)))
     os.environ["PYANNOTE_METRICS_ENABLED"] = "0"
     root = meetings._root()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -443,7 +453,7 @@ def main() -> int:
         recover()
         meetings.deliver_owed()
         record_service("listen", {"diarisation": DIARISATION, "asr": ASR})
-        LOG.info("Listen started, polling every %ss at background priority with %s and %s",
+        LOG.info("Listen started, polling every %ss with %s and %s",
                  POLL_SECONDS, DIARISATION, ASR)
         engines = Engines()
         while True:
