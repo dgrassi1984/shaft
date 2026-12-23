@@ -13,7 +13,9 @@ struct PromiseRow: View {
 
     private var due: String {
         let when = promise.due.map { due in
-            SHAFTJSON.parseStamp(due).map { Stamp.short($0) } ?? due
+            let day = WorkNext(atRaw: due)
+            if day.isDateOnly, let at = day.at { return at.formatted(.dateTime.day().month(.abbreviated)) }
+            return SHAFTJSON.parseStamp(due).map { Stamp.short($0) } ?? due
         }
         // Only a promise made to the operator is "to you": one to another instance names it.
         let to = promise.isSelf ? String(localized: "to itself")

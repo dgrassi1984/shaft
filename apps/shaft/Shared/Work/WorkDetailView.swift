@@ -9,7 +9,7 @@ enum WorkStamp {
         let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now),
                                            to: calendar.startOfDay(for: date)).day
         let style = Date.FormatStyle(calendar: calendar, timeZone: calendar.timeZone)
-        let hasClock = !(next.atRaw?.count == 10 && next.atRaw?.contains("T") == false)
+        let hasClock = !next.isDateOnly
         if days == 0 { return hasClock ? date.formatted(style.hour().minute()) : String(localized: "Today") }
         if days == 1 {
             return hasClock

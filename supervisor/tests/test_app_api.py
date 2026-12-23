@@ -811,7 +811,24 @@ class WorkApiTest(AppTest):
             row = self.get(self.PATH + "/promise%3Ac1103-1400-1")
         self.assertEqual((row["id"], row["state"], row["promises"][0]["due"]),
                          ("promise:c1103-1400-1", "scheduled", "2026-11-04"))
-        self.assertEqual(row["next"]["at"], app_api.stamp("2026-11-04T00:00:00"))
+        self.assertEqual(row["next"]["at"], "2026-11-04")
+
+    def test_work_deadlines_keep_date_only_but_stamp_explicit_2359(self):
+        from supervisor import work
+        for due, expected in (("2026-11-04T23:59:59.999999", "2026-11-04"),
+                              ("2026-11-04T23:59:00", app_api.stamp("2026-11-04T23:59:00")),
+                              ("2026-11-04T23:59:59.999998", app_api.stamp("2026-11-04T23:59:59.999998"))):
+            p = {"id": "c1103-1400-1", "promise": "Review figures", "due": due, "status": "open",
+                 "criterion": "Report checked", "made_at": self.AT, "made_to": "operator"}
+            with self.subTest(due=due), mock.patch.object(work, "_promises", return_value={p["id"]: p}), \
+                 mock.patch.object(work, "_background"):
+                row = self.get(self.PATH + "/promise%3Ac1103-1400-1")
+                self.assertEqual(row["next"]["at"], expected)
+                self.assertEqual(row["promises"][0]["due"], expected)
+                self.assertEqual(row["at"], app_api.stamp(self.AT))
+        sentinel = "2026-11-04T23:59:59.999999"
+        self.assertEqual(app_api._work_stamps({"at": sentinel, "last_cycle": sentinel}),
+                         {"at": app_api.stamp(sentinel), "last_cycle": app_api.stamp(sentinel)})
 
     def test_get_schedules_model_and_gmail_work_without_running_either_inline(self):
         from supervisor import mail, modelcall, work
@@ -837,6 +854,7 @@ class WorkApiTest(AppTest):
             self.assertEqual(got["unfiled"], 1)
             self.assertIsNone(got["now"]["work"])
             self.assertEqual(got["now"]["since"], app_api.stamp("2026-11-03T14:30:00"))
+            self.assertEqual(got["last_cycle"], app_api.stamp("2026-11-03T14:30:00"))
             self.assertEqual(thread.call_count, 3)
             ask.assert_not_called()
             gmail.assert_not_called()
