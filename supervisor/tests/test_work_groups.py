@@ -144,6 +144,14 @@ class WorkGroupsTest(test_app_api.AppTest):
         self.assertIn("for this work:", text)
         self.assertIn("Check assumptions.", text)
         self.assertIn("job:watch", text)
+        group_context.propose(NAME, self.a["id"], "decision", "Waiting proposal")
+        group_context.add_decision(NAME, self.a["id"], "Old decision")
+        old = group_context.get(NAME, self.a["id"])["decisions"][0]["id"]
+        group_context.add_decision(NAME, self.a["id"], "Current decision", about=old)
+        text = self.broker.work_context()
+        self.assertIn("Current decision", text)
+        self.assertNotIn("Old decision", text)
+        self.assertNotIn("Waiting proposal", text)
         with mock.patch.object(jobs, "SUP_DIR", self.sup):
             self.assertIn(", group Planning", jobs.describe(NAME))
         with mock.patch.object(core, "reminders_enabled", return_value=True):
@@ -205,6 +213,46 @@ class WorkGroupsTest(test_app_api.AppTest):
         self.assertEqual(listed["undated"][0]["group"], self.a)
         self.error(self.api(path, "POST", {"work": self.key}), 400, "bad_request")
         self.error(self.api(path, "POST", {"work": self.key, "group_id": "grp-gone"}), 404, "not_found")
+
+    def test_propose_tool_origin_and_availability(self):
+        def offered():
+            return {s["function"]["name"] for s in self.broker.tool_specs()}
+
+        def propose(**args):
+            return self.broker.call("propose_to_group", {"kind": "decision", "text": "Use version three", **args})
+
+        self.assertIn("propose_to_group", offered())
+        self.assertIn("link_to_group", offered())
+        self.assertFalse(propose()["ok"])
+        self.assertFalse(propose(group="none")["ok"])
+        self.assertFalse(propose(group="gone")["ok"])
+        self.broker.talk_id = "api-example"
+        self.assertTrue(propose()["ok"])
+        proposal = group_context.get(NAME, self.a["id"])["proposals"][0]
+        self.assertEqual(proposal["from"], {"cid": self.thread["id"], "title": web_chat.title(self.thread)})
+        self.assertFalse(propose()["ok"])
+        # Models fill the arguments they do not use with an empty string.
+        self.assertTrue(propose(group="Research", name="", about="")["ok"])
+        self.assertTrue(self.broker.call("propose_to_group", {"kind": "person", "name": "Eva Example"})["ok"])
+        self.assertIsNone(group_context.get(NAME, self.b["id"])["proposals"][0]["from"])
+        self.assertNotIn("Use version three", self.broker._read_thread(self.thread["id"]))
+        self.assertIn("Use version three", self.broker.call("group_context", {"group": "Planning"})["result"])
+        self.assertNotIn("Use version three", group_context.prompt_block(NAME, self.a["id"]))
+        thread_groups.assign(NAME, self.thread["id"], None)
+        self.assertFalse(propose(text="Different")["ok"])
+        self.assertTrue(propose(text="Different", group=self.a["id"])["ok"])
+        self.assertIsNone(group_context.get(NAME, self.a["id"])["proposals"][-1]["from"])
+        for setting, value in (("as_of", self.now), ("grants_allowed", False), ("unavailable", jobs.OFF_IN_JOBS)):
+            with self.subTest(setting=setting), mock.patch.object(self.broker, setting, value):
+                self.assertNotIn("propose_to_group", offered())
+                self.assertNotIn("link_to_group", offered())
+                self.assertFalse(propose(group="Planning", text="Denied")["ok"])
+                self.assertFalse(self.broker.call("link_to_group", {"work": self.key, "group": "Planning"})["ok"])
+        thread_groups.delete(NAME, self.a["id"])
+        thread_groups.delete(NAME, self.b["id"])
+        self.assertNotIn("propose_to_group", offered())
+        self.assertNotIn("link_to_group", offered())
+        self.assertFalse(propose(group="Planning")["ok"])
 
     def test_commitments_api_resolves_jobs_and_ledger_items(self):
         ledger = self.root / commitments.FILE

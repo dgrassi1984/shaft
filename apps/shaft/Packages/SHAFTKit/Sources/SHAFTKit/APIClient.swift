@@ -323,10 +323,12 @@ public final class APIClient: Sendable {
         try await post("/app/v1/threads/\(instance)/groups/\(group)/context/source-remove", json: ["id": id])
     }
 
-    public func addGroupDecision(_ instance: String, group: String, text: String, cid: String? = nil) async throws -> GroupContext {
-        struct Body: Encodable { let text: String; let cid: String? }
-        return try await post("/app/v1/threads/\(instance)/groups/\(group)/context/decision",
-                              json: Body(text: text, cid: cid))
+    public func addGroupDecision(_ instance: String, group: String, text: String, cid: String? = nil,
+                                 about: String? = nil) async throws -> GroupContext {
+        var body = ["text": text]
+        body["about"] = about
+        body["cid"] = cid
+        return try await post("/app/v1/threads/\(instance)/groups/\(group)/context/decision", json: body)
     }
 
     public func editGroupDecision(_ instance: String, group: String, id: String, text: String) async throws -> GroupContext {
@@ -335,6 +337,52 @@ public final class APIClient: Sendable {
 
     public func removeGroupDecision(_ instance: String, group: String, id: String) async throws -> GroupContext {
         try await post("/app/v1/threads/\(instance)/groups/\(group)/context/decision-remove", json: ["id": id])
+    }
+
+    public func addGroupPerson(_ instance: String, group: String, name: String, note: String = "",
+                               cid: String? = nil) async throws -> GroupContext {
+        var body = ["name": name, "note": note]
+        body["cid"] = cid
+        return try await post("/app/v1/threads/\(instance)/groups/\(group)/context/person", json: body)
+    }
+
+    public func editGroupPerson(_ instance: String, group: String, id: String, name: String,
+                                note: String = "") async throws -> GroupContext {
+        try await post("/app/v1/threads/\(instance)/groups/\(group)/context/person-edit", json: ["id": id, "name": name, "note": note])
+    }
+
+    public func removeGroupPerson(_ instance: String, group: String, id: String) async throws -> GroupContext {
+        try await post("/app/v1/threads/\(instance)/groups/\(group)/context/person-remove", json: ["id": id])
+    }
+
+    public func addGroupQuestion(_ instance: String, group: String, text: String, cid: String? = nil) async throws -> GroupContext {
+        var body = ["text": text]
+        body["cid"] = cid
+        return try await post("/app/v1/threads/\(instance)/groups/\(group)/context/question", json: body)
+    }
+
+    public func editGroupQuestion(_ instance: String, group: String, id: String, text: String) async throws -> GroupContext {
+        try await post("/app/v1/threads/\(instance)/groups/\(group)/context/question-edit", json: ["id": id, "text": text])
+    }
+
+    public func removeGroupQuestion(_ instance: String, group: String, id: String) async throws -> GroupContext {
+        try await post("/app/v1/threads/\(instance)/groups/\(group)/context/question-remove", json: ["id": id])
+    }
+
+    public func removeGroupReplaced(_ instance: String, group: String, id: String) async throws -> GroupContext {
+        try await post("/app/v1/threads/\(instance)/groups/\(group)/context/replaced-remove", json: ["id": id])
+    }
+
+    public func acceptGroupProposal(_ instance: String, group: String, id: String, text: String? = nil,
+                                    name: String? = nil) async throws -> GroupContext {
+        var body = ["id": id]
+        body["text"] = text
+        body["name"] = name
+        return try await post("/app/v1/threads/\(instance)/groups/\(group)/context/proposal-accept", json: body)
+    }
+
+    public func dismissGroupProposal(_ instance: String, group: String, id: String) async throws -> GroupContext {
+        try await post("/app/v1/threads/\(instance)/groups/\(group)/context/proposal-dismiss", json: ["id": id])
     }
 
     public func moveInstance(_ name: String, after: String?) async throws -> OrderMoveResponse {

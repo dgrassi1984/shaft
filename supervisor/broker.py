@@ -1042,9 +1042,10 @@ SPECS["apple_reminders_delete"] = _spec(
     {"list": _AR_LIST, "items": _AR_ITEMS}, ["list", "items"])
 
 
-GROUP_TOOLS = ("group_context", "link_to_group")
+GROUP_TOOLS = ("group_context", "link_to_group", "propose_to_group")
 SPECS["group_context"] = _spec(
-    "group_context", "Read the operator's group context. Leave group empty to list groups and their live work. "
+    "group_context", "Read the operator's group context, including people, open questions, replaced decisions "
+    "and proposals waiting for confirmation. Leave group empty to list groups and their live work. "
     "Work born in a group's thread already belongs to it, except scheduled jobs, which must be linked. "
     "A group link only chooses which context applies and grants no access.",
     {"group": {"type": "string", "description": "group name or id, or empty to list groups"}}, [])
@@ -1055,6 +1056,18 @@ SPECS["link_to_group"] = _spec(
     {"work": {"type": "string", "description": "job:<plugin>, reminder:<id>, or promise:<id>"},
      "group": {"type": "string", "description": "group name or id, none for no group, empty for this thread's group"}},
     ["work"])
+
+SPECS["propose_to_group"] = _spec(
+    "propose_to_group", "Propose something durable about the project that came up in the conversation: "
+    "a decision the operator made in words, who someone is, or a question left open. "
+    "He confirms or dismisses it in the app. It is not in force until then. "
+    "Do not propose guesses or what is already there. Never say it is recorded; say it is waiting for his confirmation.",
+    {"kind": {"type": "string", "enum": ["decision", "question", "person"]},
+     "text": {"type": "string", "description": "decision or question text, or a person's note (may be empty)"},
+     "name": {"type": "string", "description": "person's name, only for a person"},
+     "about": {"type": "string", "description": "id of a decision to replace or a question to answer"},
+     "group": {"type": "string", "description": "group name or id, empty for this thread's group"}},
+    ["kind"])
 
 
 _REMINDER_ID = {"type": "string", "description": "the reminder's id (r-YYYYMMDD-xxxxxxxx), from reminder_list"}
@@ -4447,6 +4460,22 @@ class Broker:
             gid = None if group.casefold() == "none" else work_groups.find_group(self.name, group)
         result = work_groups.link(self.name, work, gid, "instance")
         return f"{work}: " + (result["group"]["name"] if result["group"] else "no group")
+
+    def _propose_to_group(self, kind: str, text: str = "", name: str = "", about: str = "",
+                          group: str = "") -> str:
+        from . import group_context, thread_groups, work_groups
+        cid = self._own_thread() if self.talk_id else None
+        if not group:
+            if not self.talk_id:
+                raise ValueError("This is a cycle. Name a group explicitly.")
+            if not cid or not (gid := thread_groups.of(self.name).get(cid)):
+                raise ValueError("This conversation has no group. Name a group explicitly.")
+        else:
+            if group.casefold() == "none":
+                raise ValueError("Name a group explicitly.")
+            gid = work_groups.find_group(self.name, group)
+        group_context.propose(self.name, gid, kind, text, name, about or None, cid)
+        return "Waiting for the operator's confirmation."
 
     def _reminder_source(self) -> dict | None:
         return {"cid": self.talk_id} if self.talk_id else {"run": self.run_kind} if self.run_kind else None

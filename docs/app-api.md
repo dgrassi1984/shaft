@@ -432,16 +432,31 @@ On the web, ungrouped threads appear under Other threads below the custom groups
 
 #### Group context
 
-Each group has a `context` field, null when empty, or `{instructions: bool, sources: int, unavailable: int, decisions: int}`.
+Each group has a `context` field, null when empty, or
+`{instructions: bool, sources: int, unavailable: int, decisions: int, people: int, questions: int, proposals: int}`.
+A group with only replaced decisions or proposals also has a context.
 Clients hide context commands if the field is absent. `threads_rev` changes on context edits and changes in the
 count of unavailable sources.
 
-`GET /app/v1/threads/<n>/groups/<gid>/context` returns `{group: {id, name}, rev, instructions, sources, decisions}`.
+`GET /app/v1/threads/<n>/groups/<gid>/context` returns
+`{group: {id, name}, rev, instructions, sources, decisions, people, questions, replaced, proposals}`.
 Instructions are up to 8000 characters. Up to 30 sources each have `{id, kind, ref, title, added, available, why}`.
 References are up to 2000 characters. The server checks availability on each read. Links are always considered
 available and are never checked over
 the network. Titles are one line, up to 200 characters. Up to 50 decisions each have
-`{id, text, confirmed, from}`, where `from` is null or `{cid, title}` and text is up to 1000 characters.
+`{id, text, confirmed, from, answers}`, where `from` is null or `{cid, title}` and text is up to 1000 characters.
+`answers` is the text of the question the decision answered, or null. Only current decisions are in this list.
+All four new lists are present, including when empty.
+
+Up to 50 people each have `{id, name, note, added, from}`. Names are one line, up to 200 characters, and unique
+under NFC normalization, case folding and collapsed spaces. Notes may be empty and are up to 500 characters.
+Up to 50 open questions each have `{id, text, asked, from}`, with text up to 1000 characters.
+Up to 200 replaced decisions have the same fields as a decision plus `replaced` (the time of replacement) and
+`by` (the newer decision's id). Up to 20 waiting proposals each have
+`{id, kind, text, name, about, proposed, from}`. Kind is `decision`, `question` or `person`.
+For a person, text is the note and name is the person's name. For other kinds, name is empty.
+About is null or, for a decision, the id of the decision to replace or open question to answer.
+All dates carry the server's UTC offset.
 
 Each POST under `/app/v1/threads/<n>/groups/<gid>/context/` returns the same object as GET.
 
@@ -450,10 +465,29 @@ Each POST under `/app/v1/threads/<n>/groups/<gid>/context/` returns the same obj
 | `instructions` | `{text, rev}` |
 | `source` | `{kind, ref, title?}` |
 | `source-remove` | `{id}` |
-| `decision` | `{text, cid?}` |
+| `decision` | `{text, cid?, about?}` |
 | `decision-edit` | `{id, text}` |
 | `decision-remove` | `{id}` |
+| `person` | `{name, note?, cid?}` |
+| `person-edit` | `{id, name, note?}` |
+| `person-remove` | `{id}` |
+| `question` | `{text, cid?}` |
+| `question-edit` | `{id, text}` |
+| `question-remove` | `{id}` |
+| `replaced-remove` | `{id}` |
+| `proposal-accept` | `{id, text?, name?}` |
+| `proposal-dismiss` | `{id}` |
 | `file` | Multipart form with one file, using the chat upload limits |
+
+A decision with `about` replaces a current decision or answers an open question in one write.
+Replacing moves the old decision to the history and does not increase the number of current decisions.
+When the history is full, remove an old replaced decision first. Answering removes the question and records its
+text in `answers`. Removing a current decision leaves its history intact. Omitting a person's note clears it.
+
+Accepting a proposal creates the entry with any supplied edits, keeps its origin and dates it at acceptance.
+If the referenced decision or question has disappeared, acceptance adds a decision without replacing or answering
+anything. Dismissing removes the proposal. The server remembers the last 30 dismissed comparison keys and refuses
+a matching proposal. Proposals are never included in the automatic group context.
 
 Source kinds are `document` (path in notes/docs), `artifact` (slug), `shared` (shared/<label>/<path>),
 `link` (HTTP or HTTPS URL without credentials), and `file` (created by the upload route).

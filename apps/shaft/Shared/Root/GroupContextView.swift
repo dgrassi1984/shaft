@@ -10,7 +10,7 @@ struct GroupContextTarget: Identifiable, Hashable {
 }
 
 /// Context… of a group (docs/app-api.md §3.2): what the operator gives every thread in it. Instructions, sources and
-/// confirmed decisions, nothing of which comes from the threads by itself.
+/// confirmed decisions, people and open questions, including proposals the operator can confirm.
 struct GroupContextSheet: View {
     let target: GroupContextTarget
     @State private var context: GroupContextStore
@@ -22,7 +22,7 @@ struct GroupContextSheet: View {
     @State private var picking: Picking?
     @State private var importing = false
     @State private var fileProblem: String?
-    @State private var writing: Writing?
+    @State var writing: Writing?
     @State private var leaving = false
     @Environment(InstancesStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -32,10 +32,15 @@ struct GroupContextSheet: View {
         var id: String { rawValue }
     }
 
-    /// A decision being written: an existing one, or a new one (no id).
-    private struct Writing: Identifiable {
-        var id: String?
+    struct Writing: Identifiable {
+        let id = UUID()
+        let title: LocalizedStringKey
+        var kind = GroupEntryKind.decision
         var text = ""
+        var name = ""
+        var reference: String?
+        var confirming = false
+        let save: @MainActor (GroupContextStore, String, String) async -> Bool
     }
 
     init(target: GroupContextTarget, client: APIClient) {
@@ -56,9 +61,19 @@ struct GroupContextSheet: View {
                         Text("Every thread in this group gets it, from its next reply. Only what you write or confirm here is in it.")
                             .foregroundStyle(Color.textSecondary)
                     }
+                    if content.people != nil, let proposals = content.proposals, !proposals.isEmpty {
+                        proposalsSection(proposals, content: content)
+                    }
                     instructionsSection
                     sourcesSection(content.sources)
-                    decisionsSection(content.decisions)
+                    decisionsSection(content.decisions, memory: content.people != nil)
+                    if let people = content.people {
+                        questionsSection(content.questions ?? [])
+                        peopleSection(people)
+                        if let replaced = content.replaced, !replaced.isEmpty {
+                            replacedSection(replaced, decisions: content.decisions)
+                        }
+                    }
                 } else if let error = context.error {
                     Section {
                         Text(error.message).foregroundStyle(Color.warning)
@@ -92,10 +107,11 @@ struct GroupContextSheet: View {
             .fileImporter(isPresented: $importing, allowedContentTypes: [.item]) { result in
                 if case .success(let url) = result { upload(url) }
             }
-            .sheet(item: $writing) { decision in
-                DecisionSheet(title: decision.id == nil ? "New Decision" : "Edit the Decision",
-                              group: context.content?.group.name ?? "", text: decision.text) { text in
-                    let saved = if let id = decision.id { await context.editDecision(id, text) } else { await context.addDecision(text) }
+            .sheet(item: $writing) { entry in
+                DecisionSheet(title: entry.title, group: context.content?.group.name ?? "", text: entry.text,
+                              kind: entry.kind, name: entry.name, reference: entry.reference,
+                              confirming: entry.confirming) { text, name in
+                    let saved = await entry.save(context, text, name)
                     await store.refreshThreads(target.instance)
                     return saved ? nil : context.error
                 }
@@ -180,19 +196,36 @@ struct GroupContextSheet: View {
         }
     }
 
-    private func decisionsSection(_ decisions: [GroupContext.Decision]) -> some View {
+    private func decisionsSection(_ decisions: [GroupContext.Decision], memory: Bool) -> some View {
         Section {
             ForEach(decisions) { decision in
                 HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
                     VStack(alignment: .leading, spacing: Design.Space.s4) {
                         Text(decision.text).textSelection(.enabled)
-                        Text(Self.origin(decision)).font(.caption).foregroundStyle(Color.textSecondary)
+                        Text(Self.origin(decision.confirmed, decision.from)).font(.caption).foregroundStyle(Color.textSecondary)
+                        if memory, let answers = decision.answers {
+                            Text("Answers: \(answers)").font(.caption).foregroundStyle(Color.textSecondary)
+                        }
                     }
                     Spacer(minLength: 0)
-                    Button { write(decision) } label: { Image(systemName: "pencil") }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel("Edit the decision")
-                    removeButton("Remove the decision") { await $0.removeDecision(decision.id) }
+                    if memory {
+                        actionsMenu(decision.text) {
+                            Button("Edit…", systemImage: "pencil") { write(decision) }
+                            Button("Replace…", systemImage: "arrow.triangle.swap") {
+                                writing = Writing(title: "Replace the Decision", reference: decision.text) { context, text, _ in
+                                    await context.addDecision(text, about: decision.id)
+                                }
+                            }
+                            Button("Remove", systemImage: "minus.circle", role: .destructive) {
+                                change { await $0.removeDecision(decision.id) }
+                            }
+                        }
+                    } else {
+                        Button { write(decision) } label: { Image(systemName: "pencil") }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Edit the decision")
+                        removeButton("Remove the decision") { await $0.removeDecision(decision.id) }
+                    }
                 }
             }
             Button { write(nil) } label: { Label("Add a Decision", systemImage: "plus") }.rowTextButton()
@@ -204,15 +237,19 @@ struct GroupContextSheet: View {
         }
     }
 
-    private func removeButton(_ label: LocalizedStringKey,
-                              _ remove: @escaping (GroupContextStore) async -> Bool) -> some View {
+    func removeButton(_ label: LocalizedStringKey,
+                      _ remove: @escaping (GroupContextStore) async -> Bool) -> some View {
         Button { change(remove) } label: { Image(systemName: "minus.circle").foregroundStyle(Color.danger) }
             .buttonStyle(.borderless)
             .accessibilityLabel(label)
     }
 
     private func write(_ decision: GroupContext.Decision?) {
-        writing = Writing(id: decision?.id, text: decision?.text ?? "")
+        writing = Writing(title: decision == nil ? "New Decision" : "Edit the Decision",
+                          text: decision?.text ?? "") { context, text, _ in
+            if let decision { await context.editDecision(decision.id, text) }
+            else { await context.addDecision(text) }
+        }
     }
 
     private func load() async {
@@ -229,7 +266,7 @@ struct GroupContextSheet: View {
         return saved
     }
 
-    private func change(_ change: @escaping (GroupContextStore) async -> Bool) {
+    func change(_ change: @escaping (GroupContextStore) async -> Bool) {
         fileProblem = nil
         Task {
             _ = await change(context)
@@ -259,9 +296,9 @@ struct GroupContextSheet: View {
         }
     }
 
-    private static func origin(_ decision: GroupContext.Decision) -> String {
-        let when = decision.confirmed.map { $0.formatted(date: .abbreviated, time: .omitted) } ?? ""
-        guard let from = decision.from else { return when }
+    static func origin(_ date: Date?, _ from: GroupContext.Origin?) -> String {
+        let when = date.map { $0.formatted(date: .abbreviated, time: .omitted) } ?? ""
+        guard let from else { return when }
         return String(localized: "\(when), in \u{201C}\(from.title)\u{201D}")
     }
 }
@@ -344,6 +381,10 @@ struct GroupContextLine: View {
                 HStack(spacing: Design.Space.s4) {
                     Image(systemName: "folder").accessibilityHidden(true)
                     Text("Context: \(group.name)").lineLimit(1)
+                    if let proposals = context.proposals, proposals > 0 {
+                        Text(proposals == 1 ? "1 to confirm" : "\(proposals) to confirm")
+                            .foregroundStyle(Color.warning).lineLimit(1)
+                    }
                     if context.unavailable > 0 {
                         Label(context.unavailable == 1 ? "1 source not accessible"
                                                        : "\(context.unavailable) sources not accessible",
@@ -365,36 +406,76 @@ struct GroupContextLine: View {
     }
 }
 
-/// A decision's words, before they are saved: what a message said (Confirm as Decision…), for the operator to cut to
+enum GroupEntryKind {
+    case decision, question, person
+
+    var field: LocalizedStringKey {
+        switch self {
+        case .decision: "Decision"
+        case .question: "Open question"
+        case .person: "Note"
+        }
+    }
+
+    var limit: Int { self == .person ? 500 : 1000 }
+}
+
+/// An entry's words, before they are saved: what a message said (Confirm as Decision…), for the operator to cut to
 /// what was decided, one written anew, or one being corrected. `save` answers why it was refused, nil once saved.
 struct DecisionSheet: View {
     let title: LocalizedStringKey
     let group: String
-    let save: (String) async -> APIError?
+    let kind: GroupEntryKind
+    let reference: String?
+    let confirming: Bool
+    let save: @MainActor (String, String) async -> APIError?
     @State private var text: String
+    @State private var name: String
     @State private var saving = false
     @State private var problem: String?
     @Environment(\.dismiss) private var dismiss
 
-    static let limit = 1000
-
-    init(title: LocalizedStringKey, group: String, text: String, save: @escaping (String) async -> APIError?) {
-        (self.title, self.group, self.save) = (title, group, save)
+    init(title: LocalizedStringKey, group: String, text: String, kind: GroupEntryKind = .decision,
+         name: String = "", reference: String? = nil, confirming: Bool = false,
+         save: @escaping @MainActor (String, String) async -> APIError?) {
+        (self.title, self.group, self.kind, self.reference, self.confirming, self.save) =
+            (title, group, kind, reference, confirming, save)
         _text = State(initialValue: text)
+        _name = State(initialValue: name)
     }
 
     private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var valid: Bool {
+        guard trimmed.unicodeScalars.count <= kind.limit else { return false }
+        if kind == .person {
+            return !trimmedName.isEmpty && trimmedName.unicodeScalars.count <= 200 && !trimmedName.contains(where: \.isNewline)
+        }
+        return !trimmed.isEmpty
+    }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Decision", text: $text, axis: .vertical).lineLimit(4...14).labelsHidden()
+                    if let reference {
+                        Text(reference).foregroundStyle(Color.textSecondary).textSelection(.enabled)
+                    }
+                    if kind == .person {
+                        TextField("Name", text: $name)
+                    }
+                    TextField(kind.field, text: $text, axis: .vertical).lineLimit(4...14)
+                        .labelsHidden().accessibilityLabel(Text(kind.field))
                 } footer: {
                     VStack(alignment: .leading, spacing: Design.Space.s4) {
-                        Text("Every thread in \u{201C}\(group)\u{201D} gets it, from its next reply. Keep only what was decided.")
-                        if trimmed.unicodeScalars.count > Self.limit {
-                            Text("\(trimmed.unicodeScalars.count) of \(Self.limit) characters").foregroundStyle(Color.warning)
+                        Text("Every thread in \u{201C}\(group)\u{201D} gets it, from its next reply.")
+                        if kind == .decision { Text("Keep only what was decided.") }
+                        if kind == .question { Text("Keep only the open question.") }
+                        if kind == .person, trimmedName.unicodeScalars.count > 200 {
+                            Text("Name: \(trimmedName.unicodeScalars.count) of 200 characters").foregroundStyle(Color.warning)
+                        }
+                        if trimmed.unicodeScalars.count > kind.limit {
+                            Text("\(trimmed.unicodeScalars.count) of \(kind.limit) characters").foregroundStyle(Color.warning)
                         }
                         if let problem { Text(problem).foregroundStyle(Color.warning) }
                     }
@@ -409,8 +490,8 @@ struct DecisionSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Confirm", action: confirm)
-                        .disabled(trimmed.isEmpty || trimmed.unicodeScalars.count > Self.limit || saving)
+                    Button(kind == .decision || confirming ? "Confirm" : "Save", action: confirm)
+                        .disabled(!valid || saving)
                 }
             }
         }
@@ -420,7 +501,7 @@ struct DecisionSheet: View {
     private func confirm() {
         saving = true
         Task {
-            if let refused = await save(trimmed) {
+            if let refused = await save(trimmed, trimmedName) {
                 problem = refused.message
                 saving = false
             } else {

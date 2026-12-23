@@ -6,6 +6,9 @@ public struct GroupContextSummary: Codable, Sendable, Hashable {
     public var sources: Int
     public var unavailable: Int
     public var decisions: Int
+    public var people: Int?
+    public var questions: Int?
+    public var proposals: Int?
 }
 
 public struct GroupContext: Codable, Sendable, Equatable {
@@ -24,6 +27,42 @@ public struct GroupContext: Codable, Sendable, Equatable {
         public var text: String
         public var confirmed: Date?
         public var from: Origin?
+        public var answers: String?
+    }
+
+    public struct Person: Codable, Sendable, Equatable, Identifiable {
+        public var id: String
+        public var name: String
+        public var note: String
+        public var added: Date?
+        public var from: Origin?
+    }
+
+    public struct Question: Codable, Sendable, Equatable, Identifiable {
+        public var id: String
+        public var text: String
+        public var asked: Date?
+        public var from: Origin?
+    }
+
+    public struct ReplacedDecision: Codable, Sendable, Equatable, Identifiable {
+        public var id: String
+        public var text: String
+        public var confirmed: Date?
+        public var from: Origin?
+        public var answers: String?
+        public var replaced: Date?
+        public var by: String
+    }
+
+    public struct Proposal: Codable, Sendable, Equatable, Identifiable {
+        public var id: String
+        public var kind: String
+        public var text: String
+        public var name: String
+        public var about: String?
+        public var proposed: Date?
+        public var from: Origin?
     }
 
     public struct Origin: Codable, Sendable, Equatable {
@@ -36,6 +75,10 @@ public struct GroupContext: Codable, Sendable, Equatable {
     public var instructions: String
     public var sources: [Source]
     public var decisions: [Decision]
+    public var people: [Person]?
+    public var questions: [Question]?
+    public var replaced: [ReplacedDecision]?
+    public var proposals: [Proposal]?
 }
 
 @MainActor @Observable
@@ -90,8 +133,8 @@ public final class GroupContextStore {
         await change { try await client.removeGroupSource(instance, group: group, id: id) }
     }
 
-    public func addDecision(_ text: String, cid: String? = nil) async -> Bool {
-        await change { try await client.addGroupDecision(instance, group: group, text: text, cid: cid) }
+    public func addDecision(_ text: String, cid: String? = nil, about: String? = nil) async -> Bool {
+        await change { try await client.addGroupDecision(instance, group: group, text: text, cid: cid, about: about) }
     }
 
     public func editDecision(_ id: String, _ text: String) async -> Bool {
@@ -100,6 +143,42 @@ public final class GroupContextStore {
 
     public func removeDecision(_ id: String) async -> Bool {
         await change { try await client.removeGroupDecision(instance, group: group, id: id) }
+    }
+
+    public func addPerson(name: String, note: String = "", cid: String? = nil) async -> Bool {
+        await change { try await client.addGroupPerson(instance, group: group, name: name, note: note, cid: cid) }
+    }
+
+    public func editPerson(_ id: String, name: String, note: String = "") async -> Bool {
+        await change { try await client.editGroupPerson(instance, group: group, id: id, name: name, note: note) }
+    }
+
+    public func removePerson(_ id: String) async -> Bool {
+        await change { try await client.removeGroupPerson(instance, group: group, id: id) }
+    }
+
+    public func addQuestion(_ text: String, cid: String? = nil) async -> Bool {
+        await change { try await client.addGroupQuestion(instance, group: group, text: text, cid: cid) }
+    }
+
+    public func editQuestion(_ id: String, _ text: String) async -> Bool {
+        await change { try await client.editGroupQuestion(instance, group: group, id: id, text: text) }
+    }
+
+    public func removeQuestion(_ id: String) async -> Bool {
+        await change { try await client.removeGroupQuestion(instance, group: group, id: id) }
+    }
+
+    public func removeReplaced(_ id: String) async -> Bool {
+        await change { try await client.removeGroupReplaced(instance, group: group, id: id) }
+    }
+
+    public func acceptProposal(_ id: String, text: String? = nil, name: String? = nil) async -> Bool {
+        await change { try await client.acceptGroupProposal(instance, group: group, id: id, text: text, name: name) }
+    }
+
+    public func dismissProposal(_ id: String) async -> Bool {
+        await change { try await client.dismissGroupProposal(instance, group: group, id: id) }
     }
 
     private func begin(saving change: Bool) async -> Bool {
