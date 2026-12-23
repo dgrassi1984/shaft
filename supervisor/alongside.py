@@ -10,7 +10,8 @@ the whole conversation (2026-12-23: 28 and 13 minutes), so a cycle then goes on 
 - a reply beside it leaves the code, the journal, the core personality and the config lines to it, as it does for
   another reply still running (runner._settle defer_code). The config lines are kept in a file, for the settle that gates;
 - when nobody talks any more it takes the run lock back and goes on as any cycle;
-- one that ends while he still talks settles its mind at once if no code or config changed, else when he is done.
+- one that ends while he still talks settles its mind at once if no code or config changed, else when he is done. The
+  marker is let go only once nothing a reply left to it is unchecked (runner._hand_over, under deferring(name)).
 
 Only live cycles, and only on a cloud model: one that shares a model server with the conversation would slow it."""
 from __future__ import annotations
@@ -31,6 +32,7 @@ ON, _ = knob("SHAFT_CYCLES_WHILE_TALKING", "on", on_off, "an instance's cycle go
              services=("runs", "scheduler"))
 TALKING = "talking"                      # api.TalkHolds registers a conversation had aloud as a reply of this kind
 _here: dict[str, "Alongside"] = {}       # this process's cycles going on beside a conversation, by instance
+_reserved_here: set[str] = set()         # this process's cycles paused for a reply, by instance
 
 
 def _locks() -> Path:
@@ -41,10 +43,12 @@ def _locks() -> Path:
 def active(name: str) -> bool:
     """A cycle of the instance goes on beside a conversation now. Its marker is locked by its process, so a crashed one
     stops counting at once."""
-    if name in _here:
-        return True
+    return name in _here or _locked(f"{name}.alongside")
+
+
+def _locked(marker: str) -> bool:
     try:
-        f = (_locks() / f"{name}.alongside").open("r")
+        f = (_locks() / marker).open("r")
     except OSError:
         return False
     with f:
@@ -58,6 +62,12 @@ def active(name: str) -> bool:
 
 def elsewhere(name: str) -> bool:
     return name not in _here and active(name)
+
+
+def reserved_elsewhere(name: str) -> bool:
+    """A cycle of another process is paused for a reply and gets the instance back after it: no other run may slip in
+    between two replies, or two cycles would each hold what the other needs."""
+    return name not in _reserved_here and _locked(f"{name}.reserved")
 
 
 def busy(name: str) -> str | None:
@@ -89,26 +99,49 @@ def between_turns(name: str) -> bool:
 
 
 @contextlib.contextmanager
-def settling(name: str):
-    """One settle or commit of an instance at a time, whichever process it is in: a cycle's beside a reply's. Nothing
-    that starts a reply waits for it."""
-    path = _locks() / f"{name}.settling"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
+def settling(name: str, wait: bool = True):
+    """One settle or commit of an instance at a time, whichever process it is in: a cycle's beside a reply's. Yields
+    False, at once, when `wait` is false and another holds it: a reply beside a cycle never waits for it."""
+    with _flock(name, "settling", wait) as got:
+        yield got
+
+
+@contextlib.contextmanager
+def deferring(name: str):
+    """Held for an instant by a reply leaving its checks to the cycle beside it, and by that cycle while it looks for
+    the last time whether anything was left to it: neither can miss the other."""
+    with _flock(name, "deferring", True):
         yield
 
 
-def settle_free(name: str) -> bool:
-    """No settle or commit of the instance is under way in another process."""
-    try:
-        with (_locks() / f"{name}.settling").open("a") as f:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return True
-    except FileNotFoundError:
-        return True
-    except BlockingIOError:
-        return False
+@contextlib.contextmanager
+def _flock(name: str, what: str, wait: bool):
+    path = _locks() / f"{name}.{what}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+
+
+def leave_unscrubbed(name: str, since: datetime, marks: dict[str, int]) -> None:
+    """A reply's changes go with the next commit: from where that one must look for secrets."""
+    folder = _locks() / f"{name}.unscrubbed"
+    folder.mkdir(parents=True, exist_ok=True)
+    tmp = folder / f"{time.time_ns()}-{os.getpid()}.tmp"
+    tmp.write_text(json.dumps({"since": since.isoformat(), "marks": marks}))
+    tmp.rename(tmp.with_suffix(".json"))
+
+
+def unscrubbed(name: str) -> list[tuple[Path, datetime, dict[str, int]]]:
+    out = []
+    for path in sorted((_locks() / f"{name}.unscrubbed").glob("*.json")):
+        left = json.loads(path.read_text())
+        out.append((path, datetime.fromisoformat(left["since"]), left["marks"]))
+    return out
 
 
 def _told(name: str) -> dict:
@@ -158,7 +191,7 @@ class Alongside:
 
     def __init__(self, name: str, held):
         self.name, self.held = name, held
-        self.marker = self.ledger = None
+        self.marker = self.ledger = self.reserved = self.shown = None
         self.before: dict = {}                   # what the cycle started from (runner._snapshot)
         self.mu = threading.RLock()
 
@@ -186,11 +219,42 @@ class Alongside:
                         return False
                     time.sleep(0.01)
             self.marker = f
-            self._tell()
+            try:
+                self._tell()
+            except OSError as e:                         # a full disk: it pauses, as without this
+                self.marker = None
+                f.close()
+                log(f"{self.name}: its cycle cannot go on beside the conversation: {e}")
+                return False
             _here[self.name] = self
             self.held.release()
         log(f"{self.name}: its cycle goes on while the operator talks with it")
         return True
+
+    def reserve(self) -> None:
+        """Paused for a reply, the run lock about to be let go: only replies may take the instance until unreserve()."""
+        path = _locks() / f"{self.name}.reserved"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        f = path.open("a+")
+        fcntl.flock(f, fcntl.LOCK_EX)
+        self.reserved = f
+        _reserved_here.add(self.name)
+
+    def unreserve(self) -> None:
+        f, self.reserved = self.reserved, None
+        if f is not None:
+            _reserved_here.discard(self.name)
+            f.close()
+
+    def show(self, root: Path, pid: int) -> None:
+        """Tell the instance's own runs that its cycle `pid` works beside the conversation now (background.beside)."""
+        if self.on and self.shown is None:
+            from .core import UnsafePath, safe_write
+            try:
+                safe_write(root, ".tmp/beside", str(pid))
+                self.shown = root
+            except (OSError, UnsafePath) as e:
+                log(f"{self.name}: .tmp/beside not written: {e}")
 
     def started_from(self, before: dict) -> None:
         self.before = before
@@ -243,6 +307,13 @@ class Alongside:
         self.let_ledger_go()
         f, self.marker = self.marker, None
         _here.pop(self.name, None)
+        root, self.shown = self.shown, None
+        if root is not None:
+            from .core import UnsafePath, unlink_beneath
+            try:
+                unlink_beneath(root, ".tmp/beside")
+            except (OSError, UnsafePath):
+                pass
         if f is not None:
             fcntl.flock(f, fcntl.LOCK_UN)
             f.close()
@@ -250,5 +321,6 @@ class Alongside:
     def leave(self) -> None:
         """The run is over: whatever is left of this is let go."""
         with self.mu:
+            self.unreserve()
             if self.on:
                 self._unmark()

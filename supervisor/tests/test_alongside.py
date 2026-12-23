@@ -133,7 +133,40 @@ class GoesOnTest(RunningCycleCase):
             t.join(30)
             self.assertFalse(t.is_alive())                       # it does not wait for the talk to end
             self.assertEqual(self.settles, [True])               # its mind only: nothing else changed
-        self.assertFalse(alongside.active("kiln"))
+            self.assertFalse(alongside.active("kiln"))           # over: from here each reply checks its own changes
+        self.assertFalse((self.root / ".tmp/beside").exists())
+
+    def test_what_a_reply_leaves_to_it_as_it_ends_is_checked_whole_after_the_talk(self):
+        """Codex review: the cycle settled its mind, a reply then left its core change to it, and nobody checked it."""
+        def settle(*a, defer_code=False, **k):
+            self.settles.append(defer_code)
+            if len(self.settles) == 1:
+                runner._core.return_value = "changed by a reply that left it to this cycle"
+            return True
+        with mock.patch.object(runner, "_settle", side_effect=settle):
+            with runner.Reply("kiln", alongside.TALKING):
+                t = self.cycle()
+                self.assertTrue(until(lambda: (self.root / ".tmp/beside").exists()))   # its replies know of it
+                (self.root / "end").write_text("")
+                time.sleep(2.5)
+                self.assertEqual(self.settles, [True])
+                self.assertTrue(alongside.active("kiln"))
+            t.join(30)
+        self.assertEqual(self.settles, [True, False])
+
+    def test_no_other_cycle_slips_in_between_two_replies_to_a_paused_one(self):
+        """Codex review: a second cycle took the lock there, and each then held what the other waited for."""
+        held = runner._Held("kiln", "live")
+        held.along = alongside.Alongside("kiln", held)
+        held.acquire(True)
+        held.along.reserve()
+        held.release()
+        self.assertTrue(self.elsewhere(reply=False).startswith("busy") )
+        self.assertTrue(self.elsewhere(reply=True).startswith("took it"))
+        held.acquire(True)                                       # its own way back is open
+        held.along.unreserve()
+        held.release()
+        self.assertTrue(self.elsewhere(reply=False).startswith("took it"))
 
     def test_what_it_changed_in_its_code_is_checked_once_he_is_done_talking(self):
         with runner.Reply("kiln", alongside.TALKING):
@@ -206,7 +239,7 @@ class SettleBesideTest(unittest.TestCase):
         marker = self.cycle_beside()
         settle = runner.partial(runner._settle, "kiln", self.root, "api", before, [])
         with mock.patch.object(gate, "run_tests", return_value=(True, "ok")) as tests:
-            self.assertTrue(runner._settle_beside_cycle("kiln", settle, [write]))
+            self.assertTrue(runner._left_to_cycle("kiln", [write]) and settle([], defer_code=True))
             tests.assert_not_called()
             self.assertNotIn("set-by-a-reply", snapshots.git(self.root, "show", "HEAD:config.env"))
             self.assertEqual(alongside.left_config("kiln"), [write])
@@ -217,14 +250,34 @@ class SettleBesideTest(unittest.TestCase):
 
     def test_a_reply_never_waits_for_the_cycles_commit(self):
         self.cycle_beside()
-        settle = mock.Mock(return_value=True)
-        with alongside.settling("kiln"):
-            t0 = time.monotonic()
-            self.assertTrue(runner._settle_beside_cycle("kiln", settle, []))
-            self.assertLess(time.monotonic() - t0, 0.5)
-        settle.assert_not_called()
-        self.assertTrue(runner._settle_beside_cycle("kiln", settle, []))
-        settle.assert_called_once_with([], defer_code=True)
+        before = runner._snapshot(self.root)
+        with mock.patch.object(runner, "_settle_now", return_value=True) as now, \
+                mock.patch("supervisor.redact.scrub_mind") as scrub:
+            with alongside.settling("kiln"):
+                t0 = time.monotonic()
+                self.assertTrue(runner._settle("kiln", self.root, "api", before, [], [], defer_code=True))
+                self.assertLess(time.monotonic() - t0, 0.5)
+            now.assert_not_called()
+            later = datetime.now() + timedelta(minutes=5)         # the next commit looks for secrets in it too
+            runner._scrub_mind("kiln", self.root, {"started": later, "marks": {"memory/journal.md": 10 ** 6}})
+            self.assertEqual(scrub.call_args.args[2:], (before["started"], before["marks"]))
+            runner._scrub_mind("kiln", self.root, {"started": later, "marks": {}})
+            self.assertEqual(scrub.call_args.args[2], later)      # once
+        self.assertFalse(runner._left_to_cycle("wisp", []))       # no cycle there: the reply checks its own
+
+    def test_what_is_written_between_the_scrub_and_the_commit_is_scrubbed_too(self):
+        self.cycle_beside()
+        before, journal = runner._snapshot(self.root), self.root / "memory/journal.md"
+        real = runner._scrub_mind
+
+        def scrub_then_the_cycle_writes(*a):
+            real(*a)
+            with journal.open("a") as f:
+                f.write("the value is hunter2-hunter2\n")
+        with mock.patch.object(runner, "_scrub_mind", side_effect=scrub_then_the_cycle_writes), \
+                mock.patch("supervisor.redact.secret_values", return_value={"hunter2-hunter2": "KEY"}):
+            self.assertTrue(runner._settle("kiln", self.root, "api", before, [], [], defer_code=True))
+        self.assertNotIn("hunter2", journal.read_text())
 
     def test_secrets_are_looked_for_from_where_the_cycle_began(self):
         """The reply's commit carries what the cycle wrote before the reply started."""
@@ -268,6 +321,16 @@ class SettleBesideTest(unittest.TestCase):
 
 
 class WakeTest(unittest.TestCase):
+    def test_while_he_talks_a_cycle_starts_for_something_to_do_never_for_having_been_idle(self):
+        now = datetime(2026, 12, 23, 12)
+        st = {"cycles": {"kiln": (now - timedelta(hours=9)).isoformat()}}
+        for unread, talking, wakes in ((0, "talk", False), (1, "talk", True), (0, "", True)):
+            with self.subTest(unread=unread, talking=talking):
+                start, _ = autonomy.decide_wakes(now, st, ["kiln"], lambda n: timedelta(minutes=3), lambda n: "",
+                                                 lambda *a: autonomy.WakeFacts(unread=unread), timedelta(hours=1),
+                                                 busy_of=lambda n: talking)
+                self.assertEqual("kiln" in start, wakes)
+
     def test_probation_is_left_to_the_next_cycle_while_he_talks(self):
         from supervisor import judge_probe, metrics, unrecorded
         stub = mock.Mock(return_value=0)

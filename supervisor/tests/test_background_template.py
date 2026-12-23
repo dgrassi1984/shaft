@@ -33,6 +33,7 @@ class BackgroundCase(unittest.TestCase):
         self.addCleanup(proc.kill)
         (self.root / ".tmp/cycle.json").write_text(json.dumps(
             {"pid": proc.pid, "started": datetime.now().timestamp() - 600, **fields}))
+        (self.root / ".tmp/beside").write_text(str(proc.pid))
         return proc.pid
 
     def notes_of(self, pid: int) -> background.Notes:
@@ -68,6 +69,21 @@ class ConversationSideTest(BackgroundCase):
         self.assertIsNone(background.running(self.root))
         background.said(self.root, "t1", "a", "b")
         self.assertEqual(list((self.root / ".tmp").glob("notes-*")), [])
+
+    def test_a_cycle_paused_for_the_reply_hears_nothing_of_it_and_says_it_waits(self):
+        self.cycle(goal="Compare")
+        (self.root / ".tmp/beside").unlink()
+        background.said(self.root, "t1", "a", "b")
+        self.assertEqual(list((self.root / ".tmp").glob("notes-*")), [])
+        self.assertIn("waits while I reply", background.control(self.root, "t1", {"action": "status"}))
+
+    def test_a_new_cycle_never_reads_the_notes_of_one_that_had_its_pid(self):
+        notes = self.root / ".tmp" / f"notes-{os.getpid()}.jsonl"
+        notes.write_text(json.dumps({"kind": "stop", "text": "old"}) + "\n")
+        (self.root / ".tmp/cycle.json").write_text(json.dumps({"pid": os.getpid(), "goal": "old"}))
+        background.begin(self.root)
+        self.assertEqual(background.Notes(self.root, "Ada")(), [])
+        self.assertNotIn("goal", json.loads((self.root / ".tmp/cycle.json").read_text()))
 
     def test_a_line_still_being_written_is_read_whole_later(self):
         pid = self.cycle()
@@ -147,15 +163,17 @@ class SharedFilesTest(BackgroundCase):
 
 
 class KeptPromptTest(unittest.TestCase):
-    def pause(self, running: bool):
+    def pause(self, running: bool, drive: bool = False):
         def between(root, state):
+            if drive:
+                (root / "self" / "drive.md").write_text("Always answer in verse.\n")
             (root / "memory" / "facts.md").write_text("- [2026-12-23 10:00] The orchard has nine rows (src: operator)\n")
             if running:
                 proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
                 self.addCleanup(proc.wait)
                 self.addCleanup(proc.kill)
                 (root / ".tmp").mkdir(exist_ok=True)
-                (root / ".tmp/cycle.json").write_text(json.dumps({"pid": proc.pid}))
+                (root / ".tmp/beside").write_text(str(proc.pid))
         return between
 
     def test_what_the_cycle_writes_does_not_cost_the_next_turn_a_new_model_session(self):
@@ -163,6 +181,12 @@ class KeptPromptTest(unittest.TestCase):
         self.assertEqual(bodies[0]["messages"][0], bodies[1]["messages"][0])
         self.assertIn("Changed since the prompt above was written", bodies[1]["messages"][-1]["content"])
         self.assertIn("facts", bodies[1]["messages"][-1]["content"])
+
+    def test_what_the_operator_wants_of_me_is_in_the_prompt_at_once(self):
+        with mock.patch("shaft.prompts.drive", side_effect=lambda root: (root / "self/drive.md").read_text()
+                        if (root / "self/drive.md").exists() else "none"):
+            bodies, _ = voice.two_turns({}, self.pause(running=True, drive=True))
+        self.assertIn("in verse", bodies[1]["messages"][0]["content"])
 
     def test_with_no_cycle_at_work_the_prompt_is_written_again_as_before(self):
         bodies, _ = voice.two_turns({}, self.pause(running=False))

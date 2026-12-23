@@ -374,9 +374,6 @@ class WakeFacts:
     queued_waiting: int = 0  # unread queued work that has already had six chances to wake the instance
 
 
-NO_CYCLE = "no cycle for"      # the idle wake's reason
-
-
 def wake_gate(now: datetime, since: datetime | None, until: datetime, idle_after: timedelta, facts) -> tuple[bool, str]:
     """(wake?, why) for a due timed wake (review C15/G1/G4). Pure and model-free: an unread message, a commitment
     due before `until` (the next check), a job result since `since` (its last cycle), a standing reason (a project
@@ -385,7 +382,7 @@ def wake_gate(now: datetime, since: datetime | None, until: datetime, idle_after
     if since is None:
         return True, "no cycle on record"
     if now - since >= idle_after:
-        return True, f"{NO_CYCLE} {int((now - since).total_seconds() // 60)} min"
+        return True, f"no cycle for {int((now - since).total_seconds() // 60)} min"
     f = facts()
     if f.error:
         return True, f"what it has to do could not be read ({f.error})"
@@ -405,10 +402,11 @@ def wake_gate(now: datetime, since: datetime | None, until: datetime, idle_after
 
 
 def decide_wakes(now: datetime, st: dict, names: list[str], interval_of, awake_of, facts_of=None,
-                 idle_after: timedelta | None = None) -> tuple[dict[str, str], dict[str, str]]:
+                 idle_after: timedelta | None = None, busy_of=lambda name: "") -> tuple[dict[str, str], dict[str, str]]:
     """({instance to wake now: why}, {instance: why its due wake is skipped}). Pure: the scheduler's rule. With
     `facts_of(name, since, until)` -> WakeFacts, a due wake also passes wake_gate; one it stops is skipped with a reason
-    starting NOTHING_TO_DO."""
+    starting NOTHING_TO_DO. `busy_of(name)`: the operator is talking with it aloud: a cycle starts only for something to
+    do, never because none ran for long."""
     start, skip = {}, {}
     idle_after = idle_after or timedelta(minutes=IDLE_WAKE_MIN)
     for name in names:
@@ -429,6 +427,8 @@ def decide_wakes(now: datetime, st: dict, names: list[str], interval_of, awake_o
         # After a cycle the instance itself ended as nothing worth doing, the idle wake waits longer, once (not
         # compounding); the entry is gone at its next cycle, and an unread message or a due commitment wakes it anyway.
         idle = idle_after * IDLE_BACKOFF if (st.get("idle_exits") or {}).get(name) else idle_after
+        if since and busy_of(name):
+            idle += now - since
         go, why = wake_gate(now, since, until, idle, lambda: facts_of(name, since, until))
         (start if go else skip)[name] = why
     return start, skip
@@ -570,6 +570,8 @@ def _awake_for_cycle(name: str) -> str:
     and goes on beside the conversation (alongside.py)."""
     from . import alongside
     why = _awake(name)
+    if alongside.reserved_elsewhere(name):
+        return "its cycle is paused for a reply"
     return "" if why == REPLY_WAITS and alongside.between_turns(name) else why
 
 
@@ -664,7 +666,7 @@ def serve(poll_s: int = 30) -> int:
             # a wake due during an update starts right after it
             start, skip = decide_wakes(now, st, names, wake_interval,
                                        lambda n: "waking already" if f"wake {n}" in children else _awake_for_cycle(n),
-                                       wake_facts, timedelta(minutes=IDLE_WAKE_MIN))
+                                       wake_facts, timedelta(minutes=IDLE_WAKE_MIN), busy_of=_awake)
             for name, why in skip.items():
                 why = why if why.startswith(NOTHING_TO_DO) else f"already awake ({why})"
                 record("skip", name, why)   # skipped, not queued: the next wake is a full interval later
@@ -674,8 +676,6 @@ def serve(poll_s: int = 30) -> int:
                     log(f"{name}: wake skipped — {why}")
                     wake_skips[name] = reason, now
             for name, why in start.items():
-                if why.startswith(NO_CYCLE) and _awake(name):   # nothing asked for it, and the operator is talking
-                    continue
                 record("wake", name)
                 log(f"scheduler: waking {name} — {why}")
                 try:   # a project or order that just woken it has had its turn for a day (wakereasons.PACE)

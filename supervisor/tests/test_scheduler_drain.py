@@ -62,7 +62,7 @@ class DrainRestartTest(unittest.TestCase):
 
     def serve_in_thread(self, secs: float, decide=None):
         """The real serve loop, every stage but the wakes stubbed; wakes start real child processes."""
-        def wakes(now, st, names, interval_of, awake_of, facts_of=None, idle=None):
+        def wakes(now, st, names, interval_of, awake_of, facts_of=None, idle=None, **_):
             return {n: "due" for n in names if not awake_of(n)}, {}
         stack = ExitStack()
         self.addCleanup(stack.close)
@@ -134,7 +134,7 @@ class DrainRestartTest(unittest.TestCase):
     def test_past_its_deadline_a_drain_gives_up_and_cuts_nothing(self):
         seen = {"after": False}
 
-        def wakes(now, st, names, interval_of, awake_of, facts_of=None, idle=None):
+        def wakes(now, st, names, interval_of, awake_of, facts_of=None, idle=None, **_):
             if any("FAILED to drain" in l for l in self.lines):
                 seen["after"] = True
                 raise Stop                                       # scheduling resumed: the loop is back here
@@ -208,7 +208,7 @@ class DrainRestartTest(unittest.TestCase):
                 return 0
         regates, calls = [], []
 
-        def wakes(now, st, names, interval_of, awake_of, facts_of=None, idle=None):
+        def wakes(now, st, names, interval_of, awake_of, facts_of=None, idle=None, **_):
             calls.append(1)
             if len(calls) == 2:   # one tick in (the loop's children known): the request and a green warm-up together
                 autonomy.request_restart(os.getpid(), within_s=60)
