@@ -109,6 +109,11 @@ struct MapCard: View {
     }
     private var apple: URL? { MapLinks.apple(current, road: road, stops: stops) }
 
+    private func openApple(_ url: URL) {
+        if let shape = MapLinks.shape(url) { NSLog("SHAFT Maps: card %@", shape) }
+        openURL(url)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button { showingMap = true } label: {
@@ -181,7 +186,7 @@ struct MapCard: View {
             if !current.placesOnly || current.stops.count == 1 {
                 rule
                 HStack(spacing: Design.Space.s8) {
-                    Button(directionTitle) { if let apple { openURL(apple) } }
+                    Button(directionTitle) { if let apple { openApple(apple) } }
                         .buttonStyle(CompactAccentButton())
                         .disabled(apple == nil)
                     Spacer(minLength: 0)
@@ -299,7 +304,7 @@ struct MapCard: View {
             if current.placesOnly {
                 let url = MapLinks.apple(current, road: road, stops: [index])
                 Button {
-                    if let url { openURL(url) }
+                    if let url { openApple(url) }
                 } label: {
                     Image(systemName: "arrow.up.right.square")
                         .foregroundStyle(Color.brand)

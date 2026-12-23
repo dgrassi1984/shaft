@@ -123,6 +123,7 @@ extension ChatLink {
                 open(path)
                 return .handled
             case .outside:
+                if let shape = MapLinks.shape(url) { NSLog("SHAFT Maps: text %@", shape) }
                 return .systemAction
             case .discard:
                 return .discarded
