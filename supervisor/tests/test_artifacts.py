@@ -46,6 +46,49 @@ class ArtifactsTest(unittest.TestCase):
             (d / name.replace("_", ".", 1) if name in ("index_html", "data_json") else d / name).write_text(text)
         return d
 
+    def test_word_listing_renders_only_on_open_and_caches_the_result_or_refusal(self):
+        d = self.put("word", **{"Z.docx": "other", "A.docx": "raw", "~$temp.docx": "tmp"})
+        self.addCleanup(artifacts._word_pages.clear)
+        with mock.patch.object(artifacts.wordfile, "render", return_value="<p>Preview</p>") as render:
+            listed = artifacts.summary("wisp", "word")
+            self.assertEqual((listed["word"], listed["title"], listed["kind"], listed["bytes"]),
+                             ("A.docx", "A", "page", 3))
+            self.assertIn("Several Word files", listed["problems"][0])
+            render.assert_not_called()
+            page = artifacts.page("wisp", "word")
+            self.assertEqual(page["version"], listed["version"])
+            self.assertEqual(page["source"], "A.docx")
+            self.assertIn("<p>Preview</p>", page["html"])
+            self.assertNotIn(artifacts.STATE_JS, page["html"])
+            artifacts.page("wisp", "word")
+            artifacts.summary("wisp", "word")
+            render.assert_called_once_with(b"raw")
+            (d / "A.docx").write_bytes(b"bad")
+            render.side_effect = artifacts.wordfile.Refused("bad package")
+            with self.assertRaisesRegex(artifacts.Refused, "bad package"):
+                artifacts.page("wisp", "word")
+            self.assertIn("bad package", artifacts.summary("wisp", "word")["problems"])
+            with self.assertRaisesRegex(artifacts.Refused, "bad package"):
+                artifacts.page("wisp", "word")
+            self.assertEqual(render.call_count, 2)
+            artifacts._word_pages.clear()
+            self.assertIn("bad package", artifacts.summary("wisp", "word")["problems"])
+            (d / "index.md").write_text("# Markdown")
+            self.assertNotIn("word", artifacts.summary("wisp", "word"))
+
+    def test_word_creation_is_idempotent_even_concurrently(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.addCleanup(artifacts._word_pages.clear)
+        with mock.patch.object(artifacts.wordfile, "render", return_value="<p>Preview</p>") as render:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                slugs = list(pool.map(lambda _: artifacts.create_word("wisp", "../École.docx", b"raw"), range(2)))
+            self.assertEqual(slugs, ["ecole", "ecole"])
+            self.assertEqual(artifacts.word_data("wisp", "ecole"), ("École.docx", b"raw"))
+            render.assert_called_once_with(b"raw")
+            self.assertEqual(artifacts.create_word("wisp", "École.docx", b"different"), "ecole-2")
+            with self.assertRaisesRegex(artifacts.Refused, "Word file"):
+                artifacts.state("wisp", "ecole")
+
     def test_a_markdown_page_shows_its_text_and_runs_nothing_of_it(self):
         d = self.put("books", **{"index.md": "Intro\n\n# Three *books*\n\n| B | P |\n|---|--:|\n"
                                             "| [One](https://example.test/1) | 10 |\n\n<script>alert(1)</script>"})
@@ -328,6 +371,20 @@ class RoutesTest(test_app_api.AppTest):
         # without the paired cookie, nothing: the page is the operator's like any other
         self.assertEqual(self.req("/i/wisp/artifact?a=board", headers=FRAME).status, 403)
         self.assertEqual(self.req("/i/wisp/artifact?a=nope", cookie=self.cookie, headers=FRAME).status, 404)
+
+    def test_word_frame_uses_the_text_page_policy(self):
+        d = self.inst / "wisp" / "notes/artifacts/word"
+        d.mkdir()
+        (d / "Plan.docx").write_bytes(b"word")
+        self.addCleanup(artifacts._word_pages.clear)
+        with mock.patch.object(artifacts.wordfile, "render", return_value="<p>Plan</p>"):
+            shown = self.req("/i/wisp/artifacts?a=word", cookie=self.cookie)
+            self.assertEqual(shown.status, 200)
+            self.assertIn(f'sandbox="{artifacts.TEXT_SANDBOX}"'.encode(), shown.body)
+            page = self.req("/i/wisp/artifact?a=word", cookie=self.cookie, headers=FRAME)
+            self.assertEqual(page.status, 200)
+            self.assertEqual(page.headers["Content-Security-Policy"], artifacts.TEXT_HEADER_POLICY)
+            self.assertIn(b"<p>Plan</p>", page.body)
 
     def test_full_screen_takes_the_frames_stage_and_leaves_its_sandbox_as_it_is(self):
         body = self.req("/i/wisp/artifacts", cookie=self.cookie).body.decode()

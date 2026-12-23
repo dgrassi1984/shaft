@@ -1143,6 +1143,71 @@ class FeedTest(AppTest):
         r = self.api(sent["attachments"][0]["url"])
         self.assertEqual((r.status, r.body), (200, b"a,b\n"))
 
+    def test_open_word_attachment_and_download_with_open_comments(self):
+        from supervisor import artifacts, wordfile, doc_comments
+        self.addCleanup(artifacts._word_pages.clear)
+        self.addCleanup(artifacts._cache.clear)
+        f = self.inst / "wisp" / "file.docx"
+        raw = b"original word bytes"
+        f.write_bytes(raw)
+        att = {"name": "Résumé.docx", "path": "instances/wisp/file.docx", "bytes": len(raw)}
+        self.chat([turn("user", "2026-11-03T13:58:40", "file", attachments=[att])])
+        url = "/app/v1/artifacts/wisp/word"
+        chat_url = f"/app/v1/file/chat/{CID}/0/0"
+        with mock.patch.object(wordfile, "render", return_value="<p>Original words</p>") as render:
+            opened = self.get(url, method="POST", data={"attachment": chat_url})
+            self.assertEqual(opened, {"slug": "resume", "title": "Résumé"})
+            self.assertEqual(opened, self.get(url, method="POST", data={"attachment": chat_url}))
+            self.message("2026-11-03T14:02:30", "file name.md", "word", attachments=[att])
+            self.assertEqual(opened, self.get(url, method="POST", data={"attachment": "/app/v1/file/message/file%20name.md/0"}))
+            [entry] = self.get("/app/v1/artifacts/wisp")["artifacts"]
+            self.assertEqual(entry["word"], "Résumé.docx")
+            page = self.get("/app/v1/artifacts/wisp/page?slug=resume")
+            self.assertEqual((page["kind"], page["word"]), ("page", "Résumé.docx"))
+            render.assert_called_once_with(raw)
+            target = "notes/artifacts/resume/"
+            anchor = {"exact": "Original", "prefix": "", "suffix": " words", "start": 0}
+            pid = "p-0000000000000011"
+            tid = doc_comments.add_thread("wisp", pid, target, anchor, page["version"], "Check")
+            closed = doc_comments.add_thread("wisp", "p-0000000000000012", target, None, page["version"], "Done")
+            doc_comments.set_state("wisp", closed, "resolved")
+            block = doc_comments.block("wisp", tid, pid)
+            self.assertIn("the Word file notes/artifacts/resume/Résumé.docx", block)
+            self.assertIn("text as shown from the Word file", block)
+            self.assertIn("download the Word file with the comments", block)
+            artifact_chat = web_chat.artifact_thread("wisp", ME, "resume")
+            context = "\n".join(m["content"] for m in web_chat._api_messages(artifact_chat))
+            self.assertIn("the Word file notes/artifacts/resume/Résumé.docx", context)
+            r = self.api(url + "?slug=resume")
+            self.assertEqual((r.status, r.body), (200, raw))
+            self.assertIn("R%C3%A9sum%C3%A9.docx", r.headers["Content-Disposition"])
+            (self.inst / "wisp" / "config.env").write_text('OPERATOR_NAME="Dana"\n')
+            with mock.patch.object(wordfile, "annotate", return_value=(b"commented", 1)) as annotate:
+                r = self.api(url + "?slug=resume&comments=1")
+                self.assertEqual(r.status, 200, r.body)
+                self.assertEqual((r.body, r.headers["X-Shaft-Unplaced"]), (b"commented", "1"))
+                self.assertIn("%20%28comments%29.docx", r.headers["Content-Disposition"])
+                original, threads = annotate.call_args.args
+                self.assertEqual(original, raw)
+                self.assertEqual(len(threads), 1)
+                self.assertEqual(threads[0]["anchor"]["exact"], "Original")
+                self.assertEqual(threads[0]["posts"][0]["by"], "Dana")
+                self.assertEqual(threads[0]["posts"][0]["text"], "Check")
+            self.assertEqual(self.api(url + "?slug=resume").body, raw)
+            self.chat([turn("user", "2026-11-03T13:58:40", "file", attachments=[att])], instance="other")
+            self.error(self.api(url, "POST", {"attachment": chat_url}), 404, "not_found")
+            self.message("2026-11-03T14:02:31", "other.md", "word", frm="other", attachments=[att])
+            self.error(self.api(url, "POST", {"attachment": "/app/v1/file/message/other.md/0"}), 404, "not_found")
+            self.error(self.api(url, "POST", {"attachment": "/app/v1/file/message/missing.md/0"}), 404, "not_found")
+            self.message("2026-11-03T14:02:32", "traversal.md", "word", attachments=[{**att, "path": "instances/wisp/../other/file.docx"}])
+            self.error(self.api(url, "POST", {"attachment": "/app/v1/file/message/traversal.md/0"}), 404, "not_found")
+            for path in ("/app/v1/file/message/%2e%2e%2fother.md/0", "https://example.test" + chat_url,
+                         chat_url + "?x=1", "/app/v1/file/message/bad%zz/0"):
+                self.error(self.api(url, "POST", {"attachment": path}), 400, "bad_request")
+            f.write_bytes(b"bad")
+            render.side_effect = wordfile.Refused("bad Word file")
+            self.error(self.api(url, "POST", {"attachment": "/app/v1/file/message/file%20name.md/0"}), 409, "refused")
+
     def test_earlier_chats_newest_first(self):
         self.chat([turn("user", "2026-11-02T21:40:03", "x", shown="What did October look like?\nmore")],
                   state="ended", cid="web-77ab02c4e9d15f30", created="2026-11-02T21:40:03", ended="2026-11-02T22:12:44")

@@ -1802,6 +1802,7 @@ def _artifacts(req: Request, n: str) -> Response:
     return _json(200, {"dir": artifacts.DIR, "can_delete": True, "can_rename": True, "artifacts": [
         {"slug": a["slug"], "title": a["title"], "mtime": stamp(a["mtime"]), "bytes": a["bytes"],
          "version": a["version"], "changed": a["changed"], "problems": a["problems"], "kind": a["kind"],
+         **({"word": a["word"]} if "word" in a else {}),
          "open_comments": counts.get(f"{artifacts.DIR}/{a['slug']}/", 0),
          "comments_rev": revs.get(f"{artifacts.DIR}/{a['slug']}/", ""), "pinned": a["slug"] in pins} for a in listing]})
 
@@ -1959,6 +1960,79 @@ def _artifact_page(req: Request, n: str) -> Response:
         threads, rev = [], ""
     return _json(200, {**page, "target": target, "comments_rev": rev,
                        "threads": [_thread(t, page["version"]) for t in threads]})
+
+
+def _word_attachment(url: str, n: str) -> dict:
+    """Only a canonical file URL of a chat or message belonging to this instance."""
+    from . import web_chat
+    chat = re.fullmatch(rf"{PREFIX}/file/chat/{CID}/([0-9]+)/([0-9]+)", url)
+    message = re.fullmatch(rf"{PREFIX}/file/message/([^/?#\s]+)/([0-9]+)", url)
+    match = chat or message
+    if match is None:
+        raise Refusal(400, "bad_request", "Send a chat or message attachment URL.")
+    try:
+        indices = tuple(map(int, match.groups()[1:]))
+    except ValueError:
+        raise Refusal(404, "not_found", "No such file (any more).") from None
+    if chat:
+        row = web_chat.load(chat["cid"])
+        a = web._chat_attachment(row, *indices) if row and row.get("instance") == n else None
+    else:
+        if re.search(r"%(?![0-9a-fA-F]{2})", message[1]):
+            raise Refusal(400, "bad_request", "Invalid attachment URL.")
+        try:
+            file = urllib.parse.unquote(message[1], errors="strict")
+        except UnicodeError:
+            raise Refusal(400, "bad_request", "Invalid attachment URL.") from None
+        if file in (".", "..") or any(c in "/\\" or ord(c) < 32 or ord(c) == 127 for c in file):
+            raise Refusal(400, "bad_request", "Invalid attachment URL.")
+        row = web._message(file)
+        a = web._message_attachment(row, *indices) if row and n in (row.get("from"), row.get("to")) else None
+    if a is None:
+        raise Refusal(404, "not_found", "No such file (any more).")
+    return a
+
+
+def _artifact_word(req: Request, n: str) -> Response:
+    from . import artifacts, core, doc_comments, docexport, wordfile
+    if req.method == "POST":
+        a = _word_attachment(_str(_body(req), "attachment"), n)
+        try:
+            found = web._read_attachment(a, "Word artifact", wordfile.MAX_FILE)
+            if found is None:
+                raise Refusal(404, "not_found", "No such file (any more).")
+            file, data = found
+            s = artifacts.create_word(n, file, data)
+            opened = artifacts.summary(n, s)
+            if opened is None:
+                raise Refusal(404, "not_found", "The Word artifact is not there (any more).")
+            return _json(200, {"slug": s, "title": opened["title"]})
+        except (core.TooBig, artifacts.Refused) as e:
+            raise Refusal(409, "refused", str(e)) from None
+    s = req.query.get("slug", "")
+    comments = req.query.get("comments", "")
+    if not artifacts.SLUG.fullmatch(s) or comments not in ("", "1"):
+        raise Refusal(400, "bad_request", "Send an artifact slug and optional comments=1.")
+    try:
+        file, data = artifacts.word_data(n, s)
+        headers = {}
+        if comments == "1":
+            operator = core.instance_config(n).get("OPERATOR_NAME", "").strip() or "Operator"
+            threads = [{"anchor": t["anchor"], "posts": [
+                {"by": operator if p["by"] == "operator" else p["by"],
+                 "text": p["text"] + "".join("\n\n" + doc_comments._suggestion_fence(one)
+                                              for one in p.get("suggestions") or []), "ts": p["ts"]}
+                for p in t["posts"]]} for t in doc_comments.threads(n, f"{artifacts.DIR}/{s}/") if t["state"] == "open"]
+            data, unplaced = wordfile.annotate(data, threads)
+            file = file.rsplit(".", 1)[0] + " (comments).docx"
+            headers["X-Shaft-Unplaced"] = str(unplaced)
+    except artifacts.Missing as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except (artifacts.Refused, doc_comments.Refused, wordfile.Refused) as e:
+        raise Refusal(409, "refused", str(e)) from None
+    headers.update({"Content-Type": docexport.DOCX, "Content-Disposition":
+                    "attachment; filename*=UTF-8''" + urllib.parse.quote(file, safe="")})
+    return Response(200, data, headers)
 
 
 def artifact_state(n: str, method: str, query: dict, data: dict) -> dict:
@@ -4193,6 +4267,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/docs/{N}/comment(?:/(?P<act>edit|delete|send|state))?", {"POST": _comment}),
     (rf"/artifacts/{N}", {"GET": _artifacts}),
     (rf"/artifacts/{N}/page", {"GET": _artifact_page}),
+    (rf"/artifacts/{N}/word", {"GET": _artifact_word, "POST": _artifact_word}),
     (rf"/artifacts/{N}/state", {"GET": _artifact_state, "POST": _artifact_state}),
     (rf"/artifacts/{N}/deck", {"GET": deck_route, "POST": deck_route}),
     (rf"/artifacts/{N}/deck/(?P<action>versions|version)", {"GET": deck_route}),

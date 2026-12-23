@@ -1582,9 +1582,13 @@ def _api_messages(chat: dict, voiced: bool | None = None) -> list[dict]:
     if forked := _forked_note(chat):
         prefix += [{"role": "system", "content": forked}]
     if slug := chat.get("artifact"):
+        from . import doc_comments
+        word = doc_comments.word_target(chat["instance"], f"notes/artifacts/{slug}/")
+        target = word or f"the artifact notes/artifacts/{slug}/"
         prefix += [{"role": "system", "content":
-                    f"This thread is dedicated to the artifact notes/artifacts/{slug}/ («{title(chat)}»). "
-                    "The operator's comments on it are sent here. Do the work on that artifact here."}]
+                    f"This thread is dedicated to {target} («{title(chat)}»). "
+                    + ("The artifact shows the text from that Word file. " if word else "")
+                    + "The operator's comments on it are sent here. Do the work on that artifact here."}]
     if context := _group_note(chat):
         prefix += [{"role": "system", "content": context}]
     if reminder := _reminder_note(chat):

@@ -1722,7 +1722,10 @@ the document meanwhile: read it again.
 
 The instance's artifacts live under `notes/artifacts/<slug>/`. Each folder contains a page (`index.html`, or
 `index.md` for a page of text) or a
-[slide deck](decks.md) (`deck.json`). The last changed first, at most 100, and any pinned one (§10.9) past those.
+[slide deck](decks.md) (`deck.json`), or a Word file (`.docx`). A Word file is shown when neither page nor deck is
+there. Temporary Word files starting with `~$` and hidden files are ignored. If several Word files are present,
+the alphabetically first is shown and the others are reported in `problems`. The last changed first, at most 100,
+and any pinned one (§10.9) past those.
 
 | Field | Type | |
 |---|---|---|
@@ -1731,10 +1734,11 @@ The instance's artifacts live under `notes/artifacts/<slug>/`. Each folder conta
 | `can_rename` | bool | `true` when the server supports renaming artifacts (§10.9.2). Offer Rename only when this is true. |
 | `artifacts` | list | `{slug, title, kind, mtime, bytes, version, problems, open_comments, comments_rev, pinned, changed}` |
 | `slug` | str | its folder: lowercase letters, digits, `-`, `_` |
-| `title` | str | The name the operator gave it (§10.9.2), else the page's `<title>` (an `index.md`'s first `# ` heading) or the deck's title. Falls back to the slug. |
+| `title` | str | The name the operator gave it (§10.9.2), else the page's `<title>` (an `index.md`'s first `# ` heading), the deck's title, or the Word file's name without its extension. Falls back to the slug. |
 | `kind` | str | `page` or `deck` |
+| `word` | str | Word file name, including `.docx`; absent for all other artifacts. |
 | `mtime` | timestamp | its newest file |
-| `bytes` | int | the assembled page's size (0 when it cannot be assembled) |
+| `bytes` | int | the assembled page's size (0 when it cannot be assembled); for a Word file whose preview is not cached, the file size. |
 | `version` | str | Changes when a displayed file changes, including deck images. Poll this list for version changes. |
 | `changed` | bool | the current version has not been seen by the operator on any device (§10.13) |
 | `problems` | list of str | what the page lacks or wants from the network, an invalid `data.json`, a size over the limits: shown above the page |
@@ -1743,7 +1747,8 @@ The instance's artifacts live under `notes/artifacts/<slug>/`. Each folder conta
 | `pinned` | bool | pinned to the sidebar (§10.9); absent from a server before pins, which offers no Pin |
 
 `500 internal` "artifacts not readable: …" when the folder cannot be read (no folder yet is an empty list). One
-artifact that cannot be assembled is listed with why in `problems`, never dropping the others.
+artifact that cannot be assembled is listed with why in `problems`, never dropping the others. The listing does
+not render Word files. A renderer refusal is reported after a preview is attempted.
 
 ### 10.8 `GET /app/v1/artifacts/<n>/page?slug=<slug>`
 
@@ -1752,7 +1757,11 @@ The response has `{slug, title, kind, version, problems, html, target, comments_
 `anchor` is null for a whole-artifact comment and holds the selected text and its context for a selection comment.
 `doc_changed` compares the saved version with the current artifact version.
 
-The `html` field holds a single self-contained document. For `kind: "page"`, its scripts and styles
+A Word artifact also has `word` (its file name). Its preview is rendered by the supervisor from the file, with
+selection and print scripts. It has no instance script or saved page state. The original file can be downloaded
+with or without comments (§10.8.2).
+
+The `html` field holds a single self-contained document. For an HTML page, its scripts and styles
 are inlined, `data.json` is `window.SHAFT_DATA`, and its first element is a Content-Security-Policy `<meta>` that
 lets it load nothing (no network, no forms, no frames). It is the instance's code: the app shows it in a web view
 with no persistent storage and a rule list that blocks every load, loads it as a string with no base URL (never from
@@ -1778,7 +1787,7 @@ What a page keeps with `SHAFT.state` (a ticked box, a filter): one JSON object p
 supervisor in `notes/artifacts/<slug>/state.json`, where the instance reads it with its own file tools. It is not part
 of the page: writing it moves neither `version` nor the artifact's time. Every device reads the same state.
 
-The supervisor's script in every `kind: "page"` document defines `SHAFT.state.get(key)` (the value, or `null`),
+The supervisor's script in HTML and Markdown pages defines `SHAFT.state.get(key)` (the value, or `null`),
 `SHAFT.state.get()` (the whole object), `SHAFT.state.set(key, value)` and `SHAFT.state.remove(key)`, each a promise.
 The page names no artifact and reaches nothing itself: in the apps it calls the one reply handler `shaftState` (main
 frame only) with `{shaft: "state", op: "get" | "set" | "remove", key, json}`, where `json` is the value as JSON text;
@@ -1789,8 +1798,24 @@ an `id`, to its frame parent, which answers `{shaft: "state-reply", id, json}` o
 `GET ?slug=<slug>` answers `{slug, json}`. `POST {"slug", "op": "set", "key", "json"}` keeps the value; `POST {"slug",
 "op": "remove", "key"}` drops the key; both answer the state after it, as `GET` does. A key is 1–128 characters with no
 control characters; at most 256 keys and 256 KB in all. `400 bad_request` for a bad slug, op, key or value, or a state
-over the limits; `404 not_found` when there is no such artifact; `409 refused` for a deck, or a `state.json` that is not
+over the limits; `404 not_found` when there is no such artifact; `409 refused` for a deck, a Word artifact, or a `state.json` that is not
 one JSON object (the instance can write it too: it is never read as empty and overwritten).
+
+### 10.8.2 `POST|GET /app/v1/artifacts/<n>/word`
+
+Open a Word attachment with `POST {"attachment": "<url>"}`. The URL must be one of the file URLs in §8 for a
+chat or message of this instance. The server validates the Word file and copies it into an artifact folder.
+Opening identical bytes again reuses the existing artifact, including its comments. The response is `{slug, title}`.
+Limits are 20 MB for the Word file and 32 MB for its preview. `400 bad_request` for an invalid URL or body,
+`404 not_found` for an absent file or a message belonging to another instance, `409 refused` for a Word file
+that cannot be read or rendered.
+
+`GET ?slug=<slug>` downloads the original `.docx` byte for byte as an attachment, with its file name in
+`Content-Disposition` (`filename*=UTF-8''…`). With `&comments=1`, it downloads a copy named `<stem> (comments).docx`
+with the open SHAFT comment threads as Word comments. `X-Shaft-Unplaced` counts comments whose quoted text could
+not be found and that were attached to the first paragraph with the quoted text included. The original file and
+document text are never changed. `400 bad_request` for an invalid slug or comments parameter, `404 not_found` for
+an absent Word artifact, `409 refused` when the file cannot be read or annotated.
 
 ### 10.9 `POST /app/v1/artifacts/<n>/pin`
 
