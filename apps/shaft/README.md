@@ -296,6 +296,9 @@ its page no clicks).
 
 A chat that opens blank until scrolled: run `DevServer/mac-feed-blank.drive` on that seed; its `feedgeom` lines log
 where the feed is and whether what is on screen of it draws anything (`BLANK` when not).
+For a chat that keeps scrolling by itself, run `DevServer/mac-feed-loop.drive` on the same seed; `feedwatch <seconds>`
+logs changes in scroll position and height, whether the feed draws anything, whether it settles, and the moves it made;
+after `feedmute on` (the last row's marker taken for silent) it must still settle, with no more than a few moves.
 
 To check the document-opening crash, seed a long chat with `fixture_server.py act ... long <name> 120`
 for the instance `mac-doc-open.drive` opens.
