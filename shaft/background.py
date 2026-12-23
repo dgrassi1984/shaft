@@ -79,6 +79,17 @@ def beside(root: Path) -> int | None:
     return pid
 
 
+def overlapped(root: Path, since_ns: int) -> bool:
+    """Whether two runs of mine worked at once at some time after `since_ns` (time.time_ns): the supervisor writes
+    .tmp/overlap when my cycle goes beside a conversation and when it comes back."""
+    if beside(root) is not None:
+        return True
+    try:
+        return int((Path(root) / ".tmp" / "overlap").read_text()) >= since_ns
+    except (OSError, ValueError):
+        return False
+
+
 def leave(root: Path, kind: str, talk_id: str = "", **fields) -> bool:
     """Leave the running cycle a note, read at its next step; False when no cycle is running."""
     now = running(root)
@@ -119,7 +130,7 @@ class Notes:
         new = data[self.read:data.rfind(b"\n") + 1]       # a line still being written waits for the next step
         self.read += len(new)
         parts = []
-        for line in new.decode("utf-8", errors="replace").splitlines():
+        for line in new.decode("utf-8", errors="replace").split("\n"):
             try:
                 note = json.loads(line)
             except ValueError:

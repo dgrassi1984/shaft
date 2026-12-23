@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -229,7 +230,7 @@ class Toolbox:
         self.plugins = self._discover_plugins()
         self.remote = self._discover_broker()
         self.log: list[dict] = []
-        self.read_beside: set[str] = set()    # files read while another run of mine worked beside this one
+        self.read_at: dict[str, int] = {}     # such a file outside notes/docs/ -> when I read it (background.overlapped)
         self.docs_seen: dict[str, str] = {}   # file -> its digest when I last read or wrote it in this run
         self.shown: list[Path] = []       # images view_image showed, for the agent loop to send after the results
         self.commit_source = ""           # "cycle" or "talk" where commit_to is offered (COMMITMENTS on), else ""
@@ -408,8 +409,7 @@ class Toolbox:
                 return f"ERROR: {path} changed since you read its start: read it again from offset 0."
         elif offset == 0:
             self.docs_seen[str(target)] = hashlib.sha256(data).hexdigest()
-            if background.beside(self.root):
-                self.read_beside.add(str(target))
+            self.read_at[str(target)] = time.time_ns()
         text = data.decode(errors="replace").replace("\r\n", "\n").replace("\r", "\n")   # as read_text
         offset = max(0, len(text) + offset if offset < 0 else offset)   # a negative offset reads the tail
         if len(text) - offset <= MAX_RESULT_CHARS:
@@ -425,7 +425,7 @@ class Toolbox:
         """Why this file, not a document, may not be rewritten now: I read it, and another run of mine changed it since."""
         seen = self.docs_seen.get(str(target))
         if seen is None or not target.is_file() or seen == hashlib.sha256(target.read_bytes()).hexdigest() \
-                or not (str(target) in self.read_beside or background.beside(self.root)):
+                or not background.overlapped(self.root, self.read_at.get(str(target), 0)):
             return None
         return (f"ERROR: not written. {path} changed since I last read it, by another run of mine. Read it "
                 "with read_file, put your change into the text as it is now, and write it again.")
