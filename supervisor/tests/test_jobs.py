@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from supervisor import core, jobs
+from supervisor.tests.test_idle_exit import IsolatedCase, NOW
 
 TEMPLATE = Path(__file__).resolve().parents[2] / "template"
 
@@ -59,6 +60,99 @@ class JobCase(unittest.TestCase):
     def rows(self) -> list[dict]:
         path = self.sup / "jobs" / "wisp.jsonl"
         return [json.loads(l) for l in path.read_text().splitlines()] if path.is_file() else []
+
+
+class FixedJobTest(IsolatedCase):
+    def setUp(self):
+        super().setUp()
+        self.name = self.root.name
+        plugin = self.root / "plugins" / "watch"
+        plugin.mkdir(parents=True)
+        (plugin / "main.py").write_text("def run(): return ''")
+        (plugin / "plugin.json").write_text(json.dumps({"schedule": {"every_minutes": 15}}))
+        self.enterContext(mock.patch.object(jobs, "uncommitted", return_value=set()))
+        self.job = jobs.declared(self.name)[0][0]
+        self.last_ok = (NOW - timedelta(hours=2)).isoformat()
+        self.last_start = (NOW - timedelta(hours=1)).isoformat()
+        self.hash = self.job["hash"]
+        jobs._log_row(self.name, {"ts": self.last_ok, "plugin": "watch", "hash": self.hash, "exit": 0})
+        for minutes in (30, 15, 0):
+            jobs._log_row(self.name, {"ts": (datetime.fromisoformat(self.last_start) - timedelta(minutes=minutes)).isoformat(),
+                                     "plugin": "watch", "hash": self.hash, "exit": 1, "error": "broken"})
+        jobs._update(self.name, "watch", hash=self.hash, fails=3, last_ok=self.last_ok,
+                     last_start=self.last_start, last_error="broken", status="failed")
+
+    def test_fixed_clears_backoff_and_historical_state_but_preserves_runs(self):
+        before = jobs.listing(self.name)["jobs"][0]
+        self.assertEqual((before["state"], before["fails"], before["now_every_minutes"]), ("failing", 3, 30))
+        with mock.patch.object(jobs, "datetime", wraps=datetime) as clock, \
+                mock.patch.object(jobs, "uncommitted", return_value={"watch"}):
+            clock.now.return_value = NOW
+            jobs.mark_fixed(self.name, "watch", "  repaired\n checked " + "x" * 400)
+        after = jobs.listing(self.name)["jobs"][0]
+        self.assertEqual((after["state"], after["fails"], after["now_every_minutes"], after["last_error"]),
+                         ("ok", 0, 15, None))
+        for key in ("last_run", "last_ok", "recent", "runs"):
+            self.assertEqual(after[key], before[key])
+        self.assertEqual(jobs.entry(self.name, "watch"), {"hash": self.hash, "fails": 0, "last_ok": self.last_ok,
+                         "last_start": self.last_start, "last_error": None, "status": "fixed"})
+        row = jobs._rows(self.name, None)[-1]
+        self.assertEqual(row, {"ts": NOW.isoformat(), "plugin": "watch", "hash": self.hash,
+                               "fixed": "repaired checked " + "x" * 282 + "…"})
+        self.assertIsNone(jobs._listing_run(row))
+        self.assertEqual(jobs.results_since(self.name, NOW - timedelta(seconds=1), set()), 0)
+        self.assertEqual(jobs._entry_then(jobs._rows(self.name, None, NOW), "watch", self.hash)["fails"], 3)
+        then = jobs._entry_then(jobs._rows(self.name, None, NOW + timedelta(seconds=1)), "watch", self.hash)
+        self.assertEqual((then["fails"], then["last_ok"], then["last_error"], then["status"]),
+                         (0, self.last_ok, None, "fixed"))
+        self.assertIn("watch: marked fixed — repaired checked", jobs.describe(self.name, limit=1))
+        self.assertNotIn("FAILED", jobs.describe(self.name, limit=1))
+        with mock.patch.object(jobs, "_deliver") as deliver:
+            jobs._report_intermittent(self.name, {"plugin": "watch", "hash": self.hash, "error": "broken"}, 120)
+        self.assertIn("failed 3 out of its last 4 runs", deliver.call_args.args[2])
+
+    def test_invalid_repairs_leave_state_and_log_unchanged(self):
+        for changes, plugin, how, error in (
+                ({}, "missing", "checked", "declared jobs: watch"),
+                ({}, "watch", " \n ", "how must say"),
+                ({"fails": 0}, "watch", "checked", "not failing"),
+                ({"fails": 1, "hash": "old"}, "watch", "checked", "not failing"),
+                ({"hash": self.hash, "running": self.last_start, "pid": os.getpid()},
+                 "watch", "checked", "wait for its outcome")):
+            jobs._update(self.name, "watch", **changes)
+            state, rows = jobs.entry(self.name, "watch"), jobs._rows(self.name, None)
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                jobs.mark_fixed(self.name, plugin, how)
+            self.assertEqual(jobs.entry(self.name, "watch"), state)
+            self.assertEqual(jobs._rows(self.name, None), rows)
+
+    def test_broker_replay_records_the_repair_without_writing_live_state_or_log(self):
+        args = {"plugin": "watch", "how": "repair checked"}
+        live = self.box()
+        self.assertIn("job_fixed", {spec["function"]["name"] for spec in live.tool_specs()})
+        live.run_kind = "talk"
+        self.assertIn("job_fixed", {spec["function"]["name"] for spec in live.tool_specs()})
+        live.unavailable = dict(jobs.OFF_IN_JOBS)
+        self.assertIn("in a scheduled job", live.call("job_fixed", args)["error"])
+        live.unavailable = {}
+        replay = self.box(replay=True)
+        state, rows = jobs.entry(self.name, "watch"), jobs._rows(self.name, None)
+        result = replay.call("job_fixed", args)
+        self.assertTrue(result["ok"], result)
+        self.assertIn("simulated: not saved", replay.trace[-1]["tags"])
+        self.assertIn("marked fixed — repair checked", replay.call("record", {"kind": "jobs"})["result"])
+        self.assertIn("not failing", replay.call("job_fixed", args)["error"])
+        self.assertEqual(jobs.entry(self.name, "watch"), state)
+        self.assertEqual(jobs._rows(self.name, None), rows)
+        self.assertEqual(live.call("job_fixed", args), result)
+
+    def test_replay_refuses_a_job_running_at_the_replayed_time(self):
+        jobs._log_row(self.name, {"ts": (NOW - timedelta(seconds=2)).isoformat(),
+                                 "done": (NOW + timedelta(seconds=2)).isoformat(),
+                                 "plugin": "watch", "hash": self.hash, "exit": 1})
+        replay = self.box(replay=True)
+        self.assertIn("wait for its outcome", replay.call("job_fixed", {"plugin": "watch", "how": "checked"})["error"])
+        self.assertFalse(replay.sim_job_fixes)
 
 
 class DeclaredTest(JobCase):
@@ -282,6 +376,24 @@ class SchedulerTest(JobCase):
 class RunTest(JobCase):
     """jobs.run under the real sandbox-exec, with a real broker."""
 
+    def test_repaired_weekly_job_stayed_failed_last_time_until_its_next_run(self):
+        name = self.root.name
+        schedule = {"every_minutes": 7 * 24 * 60}
+        self.plugin("weekly", "def run(): raise RuntimeError('broken')", schedule)
+        self.assertEqual(jobs.run(name, "weekly"), 1)
+        self.assertEqual(jobs.listing(name)["jobs"][0]["state"], "failing")
+        self.plugin("weekly", "def run(): return ''", schedule, commit=False)
+        jobs.mark_fixed(name, "weekly", "checked repair")
+        self.git("add", "plugins/weekly/main.py")
+        self.git("commit", "-q", "-m", "repair")
+        fixed = jobs.listing(name)["jobs"][0]
+        self.assertEqual((fixed["state"], fixed["fails"], fixed["last_ok"]), ("ok", 0, None))
+        self.assertFalse(jobs.due(name, jobs.declared(name)[0][0], datetime.now()))
+        self.plugin("weekly", "def run(): raise RuntimeError('new failure')", schedule)
+        self.assertEqual(jobs.run(name, "weekly"), 1)
+        failed = jobs.listing(name)["jobs"][0]
+        self.assertEqual((failed["state"], failed["fails"]), ("failing", 1))
+
     def test_job_output_lands_in_inbox_and_empty_output_delivers_nothing(self):
         self.plugin("hello", "def run(who): return f'hello {who}'", {"every_minutes": 10, "args": {"who": "wisp"}})
         self.plugin("quiet", "def run(): return ''", {"every_minutes": 10})
@@ -332,12 +444,18 @@ class RunTest(JobCase):
                     sent = "SENT"
                 except broker.BrokerError as e:
                     sent = str(e)
-                return model + "\\n" + sent
+                try:
+                    broker.call("job_fixed", plugin="asker", how="checked")
+                    fixed = "MARKED FIXED"
+                except broker.BrokerError as e:
+                    fixed = str(e)
+                return model + "\\n" + sent + "\\n" + fixed
             """, {"every_minutes": 10})
         self.assertEqual(jobs.run("wisp", "asker"), 0)
         report = self.inbox()[0]
         self.assertIn("model 403: a scheduled job has no model", report)
         self.assertIn("send_message is not available in a scheduled job", report)
+        self.assertIn("job_fixed is not available in a scheduled job", report)
         self.assertFalse((self.sup / "operator-inbox").exists())
 
     def test_job_mail_grant_applies(self):

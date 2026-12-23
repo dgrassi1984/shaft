@@ -343,6 +343,10 @@ SPECS = {
                            "ordinary one again, as does keeping a code change.",
                            {"reason": {"type": "string", "description": "one sentence: what you checked and found "
                                                                         "nothing in"}}, ["reason"]),
+    "job_fixed": _spec("job_fixed", "Say you repaired the cause of a scheduled job's last failure. It stops "
+                       "showing as failing to the operator now. Its next run decides, and a new failure shows again. "
+                       "Use only after fixing the cause and checking the fix. Give one line on what you fixed and "
+                       "how you checked it.", {"plugin": S, "how": S}, ["plugin", "how"]),
     "withdraw_held": _spec("withdraw_held", "Withdraw one of your own held code changes so it is never re-gated. "
                            "record(kind='gate') lists your held ids. Give the reason you no longer want it.",
                            {"id": S, "reason": S}, ["id", "reason"]),
@@ -3102,6 +3106,10 @@ class Broker:
         autonomy.record("idle_revoke", self.name)
         log(f"{self.name}: nothing-worth-a-cycle exit withdrawn: it called {tool} afterwards")
 
+    def _job_fixed(self, plugin: str, how: str) -> str:
+        from . import jobs
+        return jobs.mark_fixed(self.name, plugin, how)
+
     def _withdraw_held(self, id: str, reason: str) -> str:   # noqa: A002
         from . import gate_held
         return gate_held.withdraw(self.name, id, reason)
@@ -3592,7 +3600,9 @@ class Broker:
         elif kind == "jobs":
             from . import jobs
             # A replay sees the record as it stood when its cycle began, in a live answer's shape (never "a replay")
-            text = jobs.describe(self.name, limit, as_of=self.as_of, root=self.root if self.as_of else None)
+            text = (jobs._describe(self.name, limit, self.as_of, self.root, self.sim_job_fixes)
+                    if isinstance(self, ReplayBroker) else
+                    jobs.describe(self.name, limit, as_of=self.as_of, root=self.root if self.as_of else None))
         elif kind == "gate":
             from . import gate_held
             # Its own rows only (gate-runs/<its name>.jsonl), never another instance's; a replay sees the runs before
@@ -6170,6 +6180,7 @@ class ReplayBroker(Broker):
         self.sim_orders: list[dict] = []     # orders recorded in this replay and its checks: never written, but seen
         self.sim_checks: list[dict] = []     # by the rest of the replay as a live cycle sees its own (orders.py)
         self.sim_withdrawn: set[str] = set()
+        self.sim_job_fixes: list[dict] = []
         self.sim_cards: dict[str, list[dict]] = {}
         self._tags = threading.local()
 
@@ -6846,6 +6857,19 @@ class ReplayBroker(Broker):
 
     def _log_check(self, row: dict) -> None:
         self.sim_checks.append({**row, "ts": self.as_of.isoformat(timespec="seconds")})   # counted as of the replay
+
+    def _job_fixed(self, plugin: str, how: str) -> str:
+        from . import jobs
+        job = jobs._job_to_fix(jobs.declared(self.name, self.root, committed=True)[0], plugin)
+        rows = jobs._rows(self.name, None)
+        cut = self.as_of.isoformat(timespec="seconds")
+        # An eventual outcome can establish that a run was already in progress at the cutoff.
+        running = any(r["plugin"] == plugin and r["ts"] <= cut <= jobs._known(r)
+                      and "fixed" not in r and "skipped" not in r for r in rows)
+        e = jobs._entry_then([r for r in rows if jobs._known(r) < cut] + self.sim_job_fixes, plugin, job["hash"])
+        self.sim_job_fixes.append(jobs._fix_entry(job, e, how, self.as_of, running=running))
+        self._tag("simulated: not saved")
+        return f"Marked {plugin} fixed. Its next run decides whether it is failing again."
 
     def _withdraw_held(self, id: str, reason: str) -> str:   # noqa: A002
         from . import gate_held

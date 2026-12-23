@@ -732,6 +732,8 @@ row the instance gets one message and the job backs off (its interval doubles, u
 `record(kind='jobs')` show them: each job's arguments, what it publishes, and its status (running, or for a long job
 done / resuming n of N / gave up). Jobs are on by default; `shaft jobs <name> off` stops an instance's jobs. They
 never run during a battery exam, nor in trial replays.
+After repairing and checking the cause of a failed job, the instance can call `job_fixed(plugin, how)` in a cycle or
+conversation to clear the failure and restore its normal interval. If the next run fails, the job is shown as failing again.
 
 Source: [jobs execution and scheduling](../supervisor/jobs.py).
 

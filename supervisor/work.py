@@ -801,8 +801,10 @@ def _row(w, records, promises, waiting_ids, live_ids):
         state = "waiting"
     elif ident in live_ids:
         state = "working"
+    # One cut-short cycle is usually picked up by the next, often under another work.
     elif (any(p["status"] in OPEN and now - _at(p["due"]) > timedelta(hours=1) for p in promises)
-          or cycles and cycles[0]["ended_badly"]):
+          or len(cycles) >= 2 and cycles[0]["ended_badly"] and cycles[1]["ended_badly"]
+          and now - _at(cycles[0]["at"]) <= timedelta(hours=24)):
         state = "stuck"
     elif future:
         state = "scheduled"
