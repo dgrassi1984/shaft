@@ -306,6 +306,15 @@ private final class DemoState: @unchecked Sendable {
     private var nextOrderNumber: [String: Int] = [:]
     private var demoWorks: [String: [DemoWork]] = [:]
     private var demoWaiting: [DemoWaiting] = []
+    private let demoMeetingID = "m-example-planning"
+    private var demoMeetingTitle = "Project planning"
+    private var demoMeetingAccount: String? = "example"
+    private var demoVoiceName: String?
+    private var demoNamesLeft = false
+
+    private var demoMeetingVoices: Int { demoVoiceName == nil && !demoNamesLeft ? 1 : 0 }
+    private var demoMeetingWaits: Bool { demoMeetingAccount == nil || demoMeetingVoices > 0 }
+
     private var feeds: [String: [String: Any]] = [:]
     private var usualRoads: [String: [[String: Any]]] = [:]
     private var order: [String: [String]] = [:]
@@ -432,10 +441,6 @@ private final class DemoState: @unchecked Sendable {
     private func seedWork() {
         let t = now
         demoWaiting = [
-            DemoWaiting(kind: "draft", itemID: "draft-cache-1", instance: "tundra",
-                        title: "CI cache rollout note", detail: "Draft ready in Gmail, ready to send",
-                        at: t.addingTimeInterval(-900), cid: nil, key: nil,
-                        workID: "w-cache02", workTitle: "Cache rollout email"),
             DemoWaiting(kind: "question", itemID: "sdemo-question.md", instance: "wisp",
                         title: "How should I send the digest?", detail: "Asks which format you prefer for 14 articles",
                         at: t.addingTimeInterval(-1800), cid: "wisp-chat", key: "sdemo-question.md",
@@ -445,6 +450,10 @@ private final class DemoState: @unchecked Sendable {
                         detail: "Asks whether to add last quarter's summary to the brief",
                         at: t.addingTimeInterval(-42_000), cid: eventID, key: nil,
                         workID: "w-review01", workTitle: "Quarterly review prep"),
+            DemoWaiting(kind: "draft", itemID: "draft-cache-1", instance: "tundra",
+                        title: "CI cache rollout note", detail: "Draft ready in Gmail, ready to send",
+                        at: t.addingTimeInterval(-900), cid: nil, key: nil,
+                        workID: "w-cache02", workTitle: "Cache rollout email"),
         ]
 
         let buildArtifact: [String: Any] = [
@@ -616,12 +625,47 @@ private final class DemoState: @unchecked Sendable {
         ]
     }
 
+    private func demoMeetingJSON(detail: Bool = false) -> [String: Any] {
+        let stamp = DemoData.stamp(now)
+        var row: [String: Any] = [
+            "id": demoMeetingID, "title": demoMeetingTitle, "created": stamp, "started": stamp, "ended": stamp,
+            "ready_at": stamp, "mode": "online", "device": "Example", "account": demoMeetingAccount as Any? ?? NSNull(),
+            "state": "ready", "ext": "m4a", "chunk_size": 8388608, "chunks_received": [],
+            "has_transcript": true, "unnamed_speakers": demoVoiceName == nil ? 1 : 0,
+        ]
+        if demoNamesLeft { row["names_left"] = true }
+        if detail {
+            row["transcript"] = [
+                "meeting": demoMeetingID, "page": 1, "total_segments": 1,
+                "segments": [["start": 0, "end": 4, "channel": 1, "speaker": "S1",
+                              "text": "Let's review the project plan."]],
+                "speakers": ["S1": demoSpeakerJSON()],
+            ] as [String: Any]
+        }
+        return row
+    }
+
+    private func demoSpeakerJSON() -> [String: Any] {
+        ["channel": 1, "seconds": 4, "name": demoVoiceName as Any? ?? NSNull()]
+    }
+
+    private func demoMeetingWaitingJSON() -> [String: Any] {
+        var detail: [String] = []
+        if demoMeetingAccount == nil { detail.append("Needs an account") }
+        if demoMeetingVoices > 0 { detail.append("1 voice to name") }
+        return [
+            "kind": "meeting", "id": demoMeetingID, "instance": NSNull(),
+            "title": demoMeetingTitle.isEmpty ? "Untitled meeting" : demoMeetingTitle,
+            "detail": detail.joined(separator: " · "), "at": DemoData.stamp(now), "voices": demoMeetingVoices,
+        ]
+    }
+
     private func waitingCountsJSON() -> [String: Any] {
         var byInstance: [String: Int] = [:]
         for item in demoWaiting {
             byInstance[item.instance, default: 0] += 1
         }
-        return ["count": demoWaiting.count, "by_instance": byInstance]
+        return ["count": demoWaiting.count + (demoMeetingWaits ? 1 : 0), "by_instance": byInstance]
     }
 
     private func waitingResponse(request: URLRequest) -> DemoResponse {
@@ -629,8 +673,12 @@ private final class DemoState: @unchecked Sendable {
         for item in demoWaiting {
             byInstance[item.instance, default: 0] += 1
         }
-        return etagged(["items": demoWaiting.map(\.json), "count": demoWaiting.count, "by_instance": byInstance],
-                       request: request)
+        var rows = demoWaiting.map(\.json)
+        if demoMeetingWaits {
+            let index = demoWaiting.firstIndex { $0.kind == "ask" || $0.kind == "draft" } ?? rows.count
+            rows.insert(demoMeetingWaitingJSON(), at: index)
+        }
+        return etagged(["items": rows, "count": rows.count, "by_instance": byInstance], request: request)
     }
 
     private func etagged(_ payload: Any, request: URLRequest) -> DemoResponse {
@@ -1313,7 +1361,8 @@ private final class DemoState: @unchecked Sendable {
                 ["host": host.host, "port": host.port, "keys": host.host == Self.sampleTailnetHost.host ? ["box-ro"] : []]
             }
         return ["instance": name, "browser": ["run": false], "web_search": false, "telegram": false,
-                "mail": [], "calendar": [], "drive": [], "chat": [], "google_accounts": [],
+                "mail": [], "calendar": [], "drive": [], "chat": [],
+                "google_accounts": [["alias": "example", "address": "operator@example.com", "scopes": []]],
                 "event_threads": eventThreadsEnabled.contains(name),
                 "event_threads_quiet": eventThreadsQuiet.contains(name),
                 "tailnet": ["hosts": hosts, "not_live": [], "problem": NSNull(), "editable": true]]
@@ -1688,14 +1737,49 @@ private final class DemoState: @unchecked Sendable {
                      "threads_rev": String(revision), "next_cycle": "for \(name)'s next cycle", "voice_mode": "on"]
                 }, "paused": [], "badge": unread.count, "instances_rev": revision, "pins": pinsJSON(),
                    "sidebar_pins": sidebarPinsJSON(), "waiting": waitingCountsJSON(),
-                   "reminders": ["due": 0, "open": 2, "enabled": true]])
+                   "reminders": ["due": 0, "open": 2, "enabled": true],
+                   "meetings": ["processing": 0, "unfiled": demoMeetingAccount == nil ? 1 : 0,
+                                "waiting": demoMeetingWaits ? 1 : 0]])
             }
+            if parts == ["meetings"], method == "GET" {
+                return .json(["meetings": [demoMeetingJSON()]])
+            }
+            if parts == ["meetings", demoMeetingID] {
+                if method == "GET" { return .json(demoMeetingJSON(detail: true)) }
+                if method == "POST" {
+                    if json.keys.contains("leave_unnamed") {
+                        guard json.count == 1, let number = json["leave_unnamed"] as? NSNumber,
+                              CFGetTypeID(number) == CFBooleanGetTypeID() else {
+                            return .error(400, code: "bad_request", message: "Expected leave_unnamed alone.")
+                        }
+                        let leave = number.boolValue
+                        guard !leave || demoVoiceName == nil else {
+                            return .error(409, code: "refused", message: "No unnamed voices.")
+                        }
+                        demoNamesLeft = leave
+                    } else {
+                        if json.keys.contains("account") { demoMeetingAccount = json["account"] as? String }
+                        if let title = json["title"] as? String { demoMeetingTitle = title }
+                    }
+                    return .json(demoMeetingJSON())
+                }
+            }
+            if parts == ["meetings", demoMeetingID, "speakers"], method == "POST" {
+                guard json["label"] as? String == "S1", let name = json["name"] as? String, !name.isEmpty else {
+                    return .error(400, code: "bad_request", message: "Expected a speaker name.")
+                }
+                demoVoiceName = name
+                return .json(demoSpeakerJSON().merging(["label": "S1"]) { _, new in new })
+            }
+            if parts == ["speakers"], method == "GET" { return .json(["people": []]) }
+            if parts == ["meetings", "proposals"], method == "GET" { return .json(["proposals": []]) }
             if parts == ["waiting"], method == "GET" {
                 return waitingResponse(request: request)
             }
             if parts == ["waiting", "ignore"], method == "POST" {
                 let previousWaiting = demoWaiting
                 var ignored = 0
+                var skipped: [String] = []
                 if let keys = json["questions"] as? [String] {
                     let drop = Set(keys)
                     let before = demoWaiting.count
@@ -1703,6 +1787,14 @@ private final class DemoState: @unchecked Sendable {
                     ignored += before - demoWaiting.count
                 }
                 if let ids = json["items"] as? [String] {
+                    for id in ids where id.hasPrefix("meeting:") {
+                        if id == "meeting:\(demoMeetingID)", demoMeetingVoices > 0 {
+                            demoNamesLeft = true
+                            ignored += 1
+                        } else {
+                            skipped.append(id)
+                        }
+                    }
                     let drop = Set(ids)
                     let before = demoWaiting.count
                     demoWaiting.removeAll { drop.contains($0.id) }
@@ -1724,7 +1816,7 @@ private final class DemoState: @unchecked Sendable {
                     }
                     demoWorks[name] = works
                 }
-                return .json(["ignored": ignored, "skipped": []])
+                return .json(["ignored": ignored, "skipped": skipped])
             }
             if parts == ["unread"], method == "GET" {
                 return .json(unreadJSON())

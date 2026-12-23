@@ -361,10 +361,13 @@ def _instances(req: Request) -> Response:
     from . import calendar_proposals, reminders
     side = order.sidebar(names)
     waiting_items = waiting.items(names + paused_names, history=history)
+    meeting_counts = meetings.counts()
+    # Use the same snapshot for both badges if a meeting changed between the two reads.
+    meeting_counts["waiting"] = sum(item["kind"] == "meeting" for item in waiting_items)
     return _etagged(req, {"instances": rows, "paused": paused, "instances_rev": order.instance_rev(),
                           "badge": sum(unread.values()), "pins": order.artifact_pins(side), "sidebar_pins": side,
                           "reminders": {**reminders.counts(), "enabled": any(core.reminders_enabled(n) for n in names)},
-                          "meetings": meetings.counts(), "approvals": calendar_proposals.counts(),
+                          "meetings": meeting_counts, "approvals": calendar_proposals.counts(),
                           "waiting": waiting.count_items(waiting_items)})
 
 
@@ -1802,6 +1805,7 @@ def _artifacts(req: Request, n: str) -> Response:
     return _json(200, {"dir": artifacts.DIR, "can_delete": True, "can_rename": True, "artifacts": [
         {"slug": a["slug"], "title": a["title"], "mtime": stamp(a["mtime"]), "bytes": a["bytes"],
          "version": a["version"], "changed": a["changed"], "problems": a["problems"], "kind": a["kind"],
+         "state_rev": artifacts.state_revision(n, a["slug"]) if a["kind"] == "page" else "",
          "open_comments": counts.get(f"{artifacts.DIR}/{a['slug']}/", 0),
          "comments_rev": revs.get(f"{artifacts.DIR}/{a['slug']}/", ""), "pinned": a["slug"] in pins} for a in listing]})
 
@@ -3943,7 +3947,8 @@ def _meeting_metadata(row: dict) -> dict:
     public = {key: value for key, value in row.items() if key not in private}
     return {**public, "has_transcript": meetings.has_transcript(row),
             "unnamed_speakers": meetings.unnamed_speakers(row),
-            **{key: stamp(row[key]) for key in ("created", "started", "ended", "audio_deleted") if key in row}}
+            **{key: stamp(row[key]) for key in ("created", "started", "ended", "audio_deleted", "ready_at")
+               if key in row}}
 
 
 def _create_meeting(req: Request) -> Response:
@@ -3989,7 +3994,11 @@ def _show_meeting(req: Request, meeting_id: str) -> Response:
 
 
 def _update_meeting(req: Request, meeting_id: str) -> Response:
-    return _json(200, _meeting_metadata(_meeting_call(meetings.update, meeting_id, _body(req))))
+    changes = _body(req)
+    row = _meeting_call(meetings.update, meeting_id, changes)
+    if changes.keys() & {"account", "leave_unnamed"}:
+        apns.refresh_widgets()
+    return _json(200, _meeting_metadata(row))
 
 
 def _meeting_proposals(req: Request) -> Response:
@@ -4000,7 +4009,10 @@ def _meeting_proposals(req: Request) -> Response:
 def _decide_meeting_proposal(req: Request) -> Response:
     from . import meeting_proposals
     data = _body(req)
-    return _json(200, _meeting_call(meeting_proposals.decide, data.get("id"), data.get("approve")))
+    row = _meeting_call(meeting_proposals.decide, data.get("id"), data.get("approve"))
+    if data.get("approve"):
+        apns.refresh_widgets()
+    return _json(200, row)
 
 
 def _upcoming_meetings(req: Request) -> Response:
@@ -4015,13 +4027,17 @@ def _upcoming_meetings(req: Request) -> Response:
 
 
 def _reprocess_meeting(req: Request, meeting_id: str) -> Response:
-    return _json(200, _meeting_metadata(_meeting_call(meetings.reprocess, meeting_id)))
+    row = _meeting_call(meetings.reprocess, meeting_id)
+    apns.refresh_widgets()
+    return _json(200, _meeting_metadata(row))
 
 
 def _delete_meeting(req: Request, meeting_id: str) -> Response:
     from . import meetings_delete
     forget = _meeting_flag(req, "forget_voices")
-    return _json(200, _meeting_call(meetings_delete.delete, meeting_id, forget_voices=forget))
+    row = _meeting_call(meetings_delete.delete, meeting_id, forget_voices=forget)
+    apns.refresh_widgets()
+    return _json(200, row)
 
 
 def _delete_meeting_audio(req: Request, meeting_id: str) -> Response:
@@ -4074,7 +4090,9 @@ def _meeting_speaker(req: Request, meeting_id: str) -> Response:
         raise Refusal(400, "bad_request", "Supply either name or merge_into.")
     operation, value = ((speakers.name_label, body["name"]) if "name" in body
                         else (speakers.merge_labels, body["merge_into"]))
-    return _json(200, _meeting_call(operation, meeting_id, body.get("label"), value))
+    row = _meeting_call(operation, meeting_id, body.get("label"), value)
+    apns.refresh_widgets()
+    return _json(200, row)
 
 
 def _list_speakers(req: Request) -> Response:

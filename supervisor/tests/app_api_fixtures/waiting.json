@@ -17,7 +17,8 @@
       "work": {
         "id": "w-1234abcd",
         "title": "Review figures"
-      }
+      },
+      "voices": null
     },
     {
       "kind": "draft",
@@ -36,7 +37,8 @@
       "work": {
         "id": "w-1234abcd",
         "title": "Review figures"
-      }
+      },
+      "voices": null
     }
   ],
   "count": 2,

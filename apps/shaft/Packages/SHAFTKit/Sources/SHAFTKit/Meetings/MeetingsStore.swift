@@ -21,6 +21,9 @@ public final class MeetingsStore {
     public private(set) var peopleError: String?
     public private(set) var actionError: String?
 
+    /// The app refreshes its sidebar counts after a successful change.
+    @ObservationIgnored public var didMutate: (@MainActor () -> Void)?
+
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored private var listGeneration = 0
     @ObservationIgnored private var detailGeneration = 0
@@ -232,10 +235,18 @@ public final class MeetingsStore {
                 meetings[index] = updated
                 if dropped { await refresh() }
             }
+            didMutate?()
             return true
         } catch {
             actionError = APIError.from(error)?.message
             return false
+        }
+    }
+
+    public func leaveUnnamed(_ id: String, leave: Bool) async {
+        await mutate {
+            let updated = try await client.leaveMeetingUnnamed(id, leave: leave)
+            await applyMetadataUpdate(updated, to: id)
         }
     }
 
@@ -316,7 +327,6 @@ public final class MeetingsStore {
         guard !mutating else { return }
         mutating = true
         actionError = nil
-        defer { mutating = false }
         var failed: [String] = []
         for id in ids {
             do {
@@ -327,6 +337,8 @@ public final class MeetingsStore {
             }
         }
         if !failed.isEmpty { actionError = failed.joined(separator: "\n") }
+        mutating = false
+        if failed.count < ids.count { didMutate?() }
     }
 
     public func clip(_ id: String, label: String) async throws -> Data {
@@ -369,11 +381,14 @@ public final class MeetingsStore {
         guard !mutating else { return }
         mutating = true
         actionError = nil
-        defer { mutating = false }
+        var changed = false
         do {
             try await action()
+            changed = true
         } catch {
             actionError = APIError.from(error)?.message
         }
+        mutating = false
+        if changed { didMutate?() }
     }
 }

@@ -50,8 +50,11 @@ struct MeetingsStoreTests {
                 .replacingOccurrences(of: #""title": "Planning""#, with: #""title": "Weekly sync""#))
         }
         let store = MeetingsStore(client: server.client)
+        var notifications = 0
+        store.didMutate = { notifications += 1 }
         #expect(await store.rename(Self.id, title: "Weekly sync"))
         #expect(store.actionError == nil)
+        #expect(notifications == 1)
     }
 
     /// Review 2026-12-11: a title's answer dropped the list refresh under way after a speaker was named, so the row kept
@@ -108,6 +111,67 @@ struct MeetingsStoreTests {
         let unfiled = try await server.client.fileMeeting(Self.id, account: nil, title: nil)
         #expect(unfiled.account == nil)
         #expect(unfiled.chatReference(timeZone: utc) == nil)
+    }
+
+    @Test func leaveUnnamedUpdatesListAndDetailAndCanBeReversed() async throws {
+        let original = Self.metadata("ready", unnamedSpeakers: 1)
+        let left = String(original.dropLast()) + #", "names_left": true}"#
+        let leaving = Mutex(false)
+        let server = StubServer { request in
+            switch (request.method, request.path) {
+            case ("GET", Self.base):
+                return .json(200, "{\"meetings\":[\(original)]}")
+            case ("GET", Self.detail):
+                return .json(200, leaving.withLock { $0 } ? left : original)
+            case ("POST", Self.detail):
+                guard let fields = request.json as? [String: Bool], fields.count == 1,
+                      let leave = fields["leave_unnamed"] else { return Self.unexpected }
+                leaving.withLock { $0 = leave }
+                return .json(200, leave ? left : original)
+            default: return Self.unexpected
+            }
+        }
+        let store = MeetingsStore(client: server.client)
+        await store.refresh()
+        await store.load(Self.id)
+        var notifications = 0
+        store.didMutate = { [weak store] in
+            #expect(store?.mutating == false)
+            notifications += 1
+        }
+        await store.leaveUnnamed(Self.id, leave: true)
+        #expect(store.meetings.first?.namesLeft == true)
+        #expect(store.detail?.namesLeft == true)
+        #expect(store.actionError == nil)
+        #expect(notifications == 1)
+        await store.leaveUnnamed(Self.id, leave: false)
+        #expect(store.meetings.first?.namesLeft == nil)
+        #expect(store.detail?.namesLeft == nil)
+        #expect(store.actionError == nil)
+        #expect(notifications == 2)
+    }
+
+    @Test func refusedLeaveUnnamedKeepsMeetingAndReportsError() async throws {
+        let original = Self.metadata("ready", unnamedSpeakers: 0)
+        let server = StubServer { request in
+            switch (request.method, request.path) {
+            case ("GET", Self.base):
+                return .json(200, "{\"meetings\":[\(original)]}")
+            case ("POST", Self.detail):
+                return .json(409, #"{"error":{"code":"refused","message":"No unnamed voices."}}"#)
+            default: return Self.unexpected
+            }
+        }
+        let store = MeetingsStore(client: server.client)
+        await store.refresh()
+        var notifications = 0
+        store.didMutate = { notifications += 1 }
+        let before = store.meetings
+        await store.leaveUnnamed(Self.id, leave: true)
+        #expect(store.meetings == before)
+        #expect(store.actionError == "No unnamed voices.")
+        #expect(!store.mutating)
+        #expect(notifications == 0)
     }
 
     @Test func dismissingAccountSuggestionClearsItFromListAndDetail() async throws {
@@ -377,12 +441,48 @@ struct MeetingsStoreTests {
         let store = MeetingsStore(client: server.client)
         await store.refresh()
         #expect(store.meetings.map(\.id) == ids)
+        var notifications = 0
+        store.didMutate = { [weak store] in
+            #expect(store?.mutating == false)
+            notifications += 1
+        }
 
         await store.delete(ids, forgetVoices: true)
 
         #expect(store.meetings.isEmpty)
         #expect(store.actionError == nil)
+        #expect(notifications == 1)
         #expect(server.requests.filter { $0.method == "DELETE" }.map(\.path) == ids.map { "\(Self.base)/\($0)" })
+    }
+
+    @Test(arguments: [false, true])
+    func bulkDeleteNotifiesOnlyIfAnySucceeded(firstSucceeds: Bool) async {
+        let ids = [Self.id, Self.secondID]
+        let rows = ids.map { Self.metadata("ready", id: $0) }.joined(separator: ",")
+        let server = StubServer { request in
+            if request.method == "GET", request.path == Self.base {
+                return .json(200, "{\"meetings\":[\(rows)]}")
+            }
+            guard request.method == "DELETE" else { return Self.unexpected }
+            if firstSucceeds, request.path == Self.detail {
+                return .json(200, #"{"id":"\#(Self.id)","deleted":true}"#)
+            }
+            return .json(409, #"{"error":{"code":"refused","message":"Cannot delete meeting."}}"#)
+        }
+        let store = MeetingsStore(client: server.client)
+        await store.refresh()
+        var notifications = 0
+        store.didMutate = { [weak store] in
+            #expect(store?.mutating == false)
+            notifications += 1
+        }
+
+        await store.delete(ids, forgetVoices: false)
+
+        #expect(notifications == (firstSucceeds ? 1 : 0))
+        #expect(store.meetings.map(\.id) == (firstSucceeds ? [Self.secondID] : ids))
+        #expect(store.actionError != nil)
+        #expect(!store.mutating)
     }
 
     /// Bug (review 2026-11-30): a bulk delete stopped at the first failed request, so a meeting already deleted

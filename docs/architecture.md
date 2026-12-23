@@ -735,8 +735,36 @@ The instance may rewrite and retry. A judge error lets the call proceed with an 
 No orders and no held corrections means no judge call.
 
 A correction stays checked until `SHAFT_CORRECTION_PASSES` messages to the operator pass, regardless of the
-instance's closing ledger. Only operator messages advance or restart that count. Other checks do neither.
-Unchecked messages do not count. Corrections marked `not_accepted` are left out. Check logging is best effort
+instance's own ledger. Only operator messages advance or restart that count. Other checks do neither.
+Unchecked messages do not count. The ledger is the instance's file, so the supervisor keeps its own copy of each
+correction as it first saw it, in `.supervisor/orders/corrections/<name>.jsonl`. It looks at the ledger before every request
+it serves the instance, every `ledger_mirror.POLL_S` seconds of a run, and when it ends. Closing a correction there (also as
+`not_accepted`), rewriting it or deleting it does not lift the check. Corrections closed as `not_accepted` before the
+copy was started stay out. What the supervisor cannot see is a correction the instance
+never recorded, or one written and taken back between two looks.
+
+A correction can be about one piece of work ("for now only the minutes") and end when the operator decides
+differently. The judges tell that from his words, never from the `kind` the instance filed it under. So a refusal is looked at again before it stands
+([superseded.py](../supervisor/superseded.py)): a second verdict reads what he wrote after the correction. The supervisor
+collects those words itself: his turns in the web and app chats and his next-cycle notes, never hidden or retried turns,
+quoted lines, attached content, mail, or the instance's account of what he said. Words from a terminal or Telegram
+talk are not in that store and authorize nothing.
+- `superseded`: a later explicit request of his covers all that goes against the correction. That content passes. The
+  correction still holds for everything else and the next content is judged afresh, so he can take it back.
+- `asks`: a message to him that only asks what he wants is delivered, unless the correction itself told the instance to
+  stop asking and he has not come back to it.
+- `stands`: the refusal stays, says why his later words do not change it and that the instance can ask him. Any doubt,
+  a missing verdict, a part his words do not cover, or a verdict naming an entry that is not his ends here.
+
+His words are read again when the last verdict is in: anything he wrote meanwhile sends the instance back to read it.
+
+Standing orders are lasting: this never passes an action over one. A question to him about an order passes only when he
+has written something since that bears on it. Every pass is kept on its check row (`superseded` with his words, when and
+where he wrote them and what they cover; `asked`) and counts neither as a pass nor as a refusal of that correction.
+`shaft orders <name>` and the Config page list the superseded ones. The corrections ledger is not changed. All verdicts of
+one call share `CHECK_TIMEOUT_S`.
+
+Check logging is best effort
 after successful outward writes; a logging failure does not turn a completed action into a tool error. Checks go in
 `.supervisor/orders/<name>-checks.jsonl` with the tool name and, for messages, the recipient category.
 Old rows without a tool name count as operator messages. Refusals count per order across all checked tools.

@@ -85,13 +85,20 @@ struct ArtifactWebView {
     static let deckHandler = "shaftDeck"
     static let stateHandler = "shaftState"
 
-    private func makeWebView(_ coordinator: Coordinator, captureKeys: Bool = true) -> WKWebView {
+    func makeWebView(_ coordinator: Coordinator, captureKeys: Bool = true, thumbnail: Bool = false) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.preferences.shouldPrintBackgrounds = true
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.userContentController.add(rules)
+        if thumbnail {
+            // An unshown web view may never receive a display refresh.
+            configuration.userContentController.addUserScript(WKUserScript(source: """
+                window.requestAnimationFrame = callback => setTimeout(() => callback(performance.now()), 16);
+                window.cancelAnimationFrame = id => clearTimeout(id);
+                """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         // The deck's slide snapshots (no keys of their own) are not what the find bar searches.
         if captureKeys { find?.install(in: configuration) }
         if page.kind == "deck" {
@@ -105,7 +112,8 @@ struct ArtifactWebView {
         }
         let view: WKWebView
         #if os(iOS)
-        if page.kind == "deck" && captureKeys { view = DeckKeyboardWebView(frame: .zero, configuration: configuration) }
+        if thumbnail { view = WKWebView(frame: .zero, configuration: configuration) }
+        else if page.kind == "deck" && captureKeys { view = DeckKeyboardWebView(frame: .zero, configuration: configuration) }
         else { view = CommentMenuWebView(frame: .zero, configuration: configuration) }
         #else
         view = WKWebView(frame: .zero, configuration: configuration)
@@ -127,6 +135,8 @@ struct ArtifactWebView {
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKScriptMessageHandlerWithReply, WKDownloadDelegate {
         private var loadedPageKey: String?
         private var awaitingInitialLoad = false
+        private(set) var finishedLoad = false
+        private(set) var loadFailure: Error?
         private let openLink: (URL) -> Void
         var onSelection: ((PageSelection?) -> Void)?
         private var stateStore: ((ArtifactStateRequest) async throws -> String)?
@@ -228,7 +238,7 @@ struct ArtifactWebView {
             }
         }
 
-        fileprivate func update(_ host: ArtifactWebView, in view: WKWebView) {
+        func update(_ host: ArtifactWebView, in view: WKWebView) {
             self.host = host
             let page = host.page
             onSelection = host.onSelection
@@ -255,6 +265,8 @@ struct ArtifactWebView {
                 // The first state is already in the document. Later states stay in this web view.
                 if host.deckState?.version == host.deckHTMLVersion { state = host.deckState }
                 awaitingInitialLoad = true
+                finishedLoad = false
+                loadFailure = nil
                 view.loadHTMLString(page.html, baseURL: nil)
             }
             guard deckEnabled else { return }
@@ -432,6 +444,27 @@ struct ArtifactWebView {
         }
         #endif
 
+        /// The presentation reports its position before the images and fonts have necessarily painted.
+        func slidePainted(_ slide: String) async throws -> Bool {
+            guard position?.slide == slide, position?.mode == .present, outgoing == nil else { return false }
+            return try await withCheckedThrowingContinuation { continuation in
+                guard let view = webView else { continuation.resume(throwing: CancellationError()); return }
+                view.callAsyncJavaScript(
+                    """
+                    const canvas = document.querySelector(".deck-stage .deck-canvas");
+                    if (!canvas || canvas.querySelector(".deck-image-pending")) return false;
+                    await document.fonts.ready;
+                    await Promise.all([...canvas.querySelectorAll("img")].map(image => image.decode()));
+                    const stage = canvas.closest(".deck-stage");
+                    for (const fragment of canvas.querySelectorAll(".fragment"))
+                        stage.dispatchEvent(new KeyboardEvent("keydown", {key: "ArrowRight", bubbles: true}));
+                    return true;
+                    """, arguments: [:], in: nil, in: .page, completionHandler: { reply in
+                        continuation.resume(with: reply.map { $0 as? Bool == true })
+                    })
+            }
+        }
+
         private func snapshotSlide(in view: WKWebView) async throws -> DeckExport {
             guard var copy = host, var state, let position, state.order.contains(position.slide),
                   let parent = view.superview else { throw DeckRenderError.snapshot }
@@ -469,20 +502,7 @@ struct ArtifactWebView {
             let deadline = ContinuousClock.now + .seconds(10)
             var painted = false
             while ContinuousClock.now < deadline {
-                if coordinator.position?.slide == position.slide, coordinator.position?.mode == .present,
-                   coordinator.outgoing == nil,
-                   try await snapshotView.callAsyncJavaScript(
-                    """
-                    const canvas = document.querySelector(".deck-stage .deck-canvas");
-                    if (!canvas || canvas.querySelector(".deck-image-pending")) return false;
-                    await document.fonts.ready;
-                    await Promise.all([...canvas.querySelectorAll("img")].map(image => image.decode()));
-                    const stage = canvas.closest(".deck-stage");
-                    for (const fragment of canvas.querySelectorAll(".fragment"))
-                        stage.dispatchEvent(new KeyboardEvent("keydown", {key: "ArrowRight", bubbles: true}));
-                    return true;
-                    """, arguments: [:], in: nil, contentWorld: .page
-                   ) as? Bool == true {
+                if try await coordinator.slidePainted(position.slide) {
                     painted = true
                     break
                 }
@@ -809,15 +829,18 @@ struct ArtifactWebView {
         private func flush(in view: WKWebView) {
             guard ready, outgoing == nil else { return }
             outgoing = Task { [weak self, weak view] in
-                guard let self, let view else { return }
+                guard let self else { return }
                 defer { outgoing = nil }
                 while !Task.isCancelled, !messages.isEmpty {
                     let message = messages.removeFirst()
                     commandedSlide = message.jump?.slide
-                    _ = try? await view.callAsyncJavaScript(
-                        "window.shaftDeck.receive(message)", arguments: ["message": message.body],
-                        in: nil, contentWorld: .page
-                    )
+                    // A suspended WebKit reply must not keep an off-screen thumbnail alive.
+                    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                        guard let view else { continuation.resume(); return }
+                        view.callAsyncJavaScript(
+                            "window.shaftDeck.receive(message)", arguments: ["message": message.body],
+                            in: nil, in: .page, completionHandler: { _ in continuation.resume() })
+                    }
                     message.didSend?()
                     commandedSlide = nil
                 }
@@ -906,6 +929,18 @@ struct ArtifactWebView {
             view.configuration.userContentController.removeScriptMessageHandler(forName: ArtifactWebView.stateHandler,
                                                                                 contentWorld: .page)
             stateStore = nil
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            finishedLoad = true
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            loadFailure = error
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            loadFailure = error
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,

@@ -254,6 +254,31 @@ class StateRouteTest(test_app_api.AppTest):
         r = self.api("/app/v1/artifacts/wisp/state", "POST", {"slug": "wish", "op": "remove", "key": "ticked"})
         self.assertEqual(json.loads(r.body)["json"], "{}")
 
+    def test_listing_state_revision_changes_without_changing_page_version_or_seen(self):
+        def row():
+            return self.get("/app/v1/artifacts/wisp")["artifacts"][0]
+
+        before = row()
+        self.assertEqual(before["state_rev"], "")
+        self.assertEqual(self.api("/app/v1/artifacts/wisp/seen", "POST",
+                                  {"slug": "wish", "version": before["version"]}).status, 200)
+        before = row()
+        self.assertFalse(before["changed"])
+        for value in ("1", "2"):
+            answer = self.api("/app/v1/artifacts/wisp/state", "POST",
+                              {"slug": "wish", "op": "set", "key": "ticked", "json": value})
+            self.assertEqual(answer.status, 200, answer.body)
+            after = row()
+            self.assertTrue(after["state_rev"])
+            self.assertNotEqual(after["state_rev"], before["state_rev"])
+            self.assertEqual({k: v for k, v in after.items() if k != "state_rev"},
+                             {k: v for k, v in before.items() if k != "state_rev"})
+            self.assertEqual(row(), after)
+            before = after
+        (self.dir / "state.json").unlink()
+        self.assertEqual(row()["state_rev"], "")
+        self.assertEqual(row()["version"], before["version"])
+
     def test_refusals(self):
         self.error(self.api("/app/v1/artifacts/wisp/state?slug=../x"), 400, "bad_request")
         self.error(self.api("/app/v1/artifacts/wisp/state?slug=nope"), 404, "not_found")

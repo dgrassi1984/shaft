@@ -5,15 +5,18 @@ import Testing
 struct MeetingPresentationTests {
     private static func meeting(_ id: String, _ started: String, state: String = "ready",
                                 account: String? = nil, unnamedSpeakers: Int? = nil,
-                                expectedSize: Int? = nil, chunks: [Int] = []) throws -> Meeting {
+                                expectedSize: Int? = nil, chunks: [Int] = [], namesLeft: Bool? = nil,
+                                readyAt: String? = nil) throws -> Meeting {
         let countField = unnamedSpeakers.map { ", \"unnamed_speakers\": \($0)" } ?? ""
         let sizeField = expectedSize.map { ", \"expected_size\": \($0)" } ?? ""
+        let leftField = namesLeft.map { ", \"names_left\": \($0)" } ?? ""
+        let readyField = readyAt.map { ", \"ready_at\": \"\($0)\"" } ?? ""
         let json = """
         {"id": "\(id)", "title": "\(id)", "created": "\(started)", "started": "\(started)", "ended": null,
          "mode": "online", "device": "example", "account": \(account.map { "\"\($0)\"" } ?? "null"),
          "state": "\(state)", "error": null, "size": 10,
          "sha256": null, "ext": "m4a", "channels": null, "chunk_size": 4, "chunks_received": \(chunks),
-         "processed_with": null\(countField)\(sizeField)}
+         "processed_with": null\(countField)\(sizeField)\(leftField)\(readyField)}
         """
         return try SHAFTJSON.decoder().decode(Meeting.self, from: Data(json.utf8))
     }
@@ -60,6 +63,23 @@ struct MeetingPresentationTests {
         #expect(MeetingStatus(unknown) == nil)
         let unfiled = try Self.meeting("unfiled", "2026-12-01T10:00:00Z")
         #expect(MeetingStatus(unfiled) == .needsAccount)
+    }
+
+    @Test func leftVoicesDecodeAndHaveReadyStatusWithoutAWaitingLabel() throws {
+        let stamp = "2026-12-01T10:00:00Z"
+        let left = try Self.meeting("example", stamp, account: "example", unnamedSpeakers: 3,
+                                    namesLeft: true, readyAt: stamp)
+        #expect(left.namesLeft == true)
+        #expect(left.readyAt == SHAFTJSON.parseStamp(stamp))
+        #expect(MeetingStatus(left) == .ready)
+        #expect(MeetingStatus(left)?.label == "Ready")
+        #expect(MeetingStatus(left)?.explanation == "The meeting is filed and no voice is waiting for a name.")
+        #expect(MeetingPresentation.voicesToName(left) == nil)
+        #expect(MeetingPresentation.speakerSummary(unnamed: 3, namesLeft: true) == "3 left unnamed")
+        let old = try Self.meeting("example", stamp, account: "example", unnamedSpeakers: 3)
+        #expect(old.namesLeft == nil && old.readyAt == nil)
+        #expect(MeetingPresentation.voicesToName(old) == "3 voices to name")
+        #expect(MeetingPresentation.speakerSummary(unnamed: 3, namesLeft: false) == "3 unnamed")
     }
 
     @Test func voicesToNameUsesSingularAndPlural() {
