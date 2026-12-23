@@ -796,7 +796,8 @@ def _scoped_access(n: str, kind: str, items: list[dict], account_field: Html) ->
                      button("mail", "Read only" if g.get("draft") else "Allow drafts",
                             (f"Make {n}'s mail {g['account']}/{g['label']} read only?"
                              if g.get("draft") else
-                             f"Allow {n} to leave drafts for {g['account']}/{g['label']}? This never allows sending."),
+                             f"Allow {n} to find, read, create and change drafts for {g['account']}/{g['label']}? "
+                             "This never allows sending."),
                             {"name": n, "op": "revoke-draft" if g.get("draft") else "grant-draft",
                              "alias": g["account"], **_mail_scope(g["label"])}, cls="small")])),
               b=button(kind, "Revoke", f"revoke {n}'s {kind} grant {g['account']}/{g[what_label]}? From its next "
