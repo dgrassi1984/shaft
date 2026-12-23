@@ -416,7 +416,8 @@ enum ThreadGroupFolding {
     static let key = "chat.foldedThreadGroups"
     static func values(_ raw: String) -> [String: Bool] { SidebarDisclosure.values(raw) }
     static func folded(_ name: String, _ group: ThreadGroup, raw: String? = nil) -> Bool {
-        values(raw ?? UserDefaults.standard.string(forKey: key) ?? "")["\(name)/\(group.id)"] ?? group.foldedByDefault
+        guard group != .latest else { return false }
+        return values(raw ?? UserDefaults.standard.string(forKey: key) ?? "")["\(name)/\(group.id)"] ?? group.foldedByDefault
     }
     static func set(_ name: String, _ group: ThreadGroup, folded: Bool) {
         var values = values(UserDefaults.standard.string(forKey: key) ?? "")
@@ -482,6 +483,7 @@ struct InstancesList: View {
     @AppStorage(SidebarDisclosure.key) private var expanded = ""
     @AppStorage(ThreadGroupFolding.key) private var foldedRaw = ""
     @AppStorage(SidebarSections.storageKey) private var hiddenRaw = ""
+    @AppStorage(ThreadListStyle.storageKey) private var styleRaw = ThreadListStyle.groups.rawValue
     /// The sidebar's search: thread titles and last lines of every instance, and its archived threads.
     @State private var query = ""
     @State private var archived: [String: [ChatSummary]] = [:]
@@ -638,7 +640,7 @@ struct InstancesList: View {
 
     private var selectedPlace: SelectedPlace? {
         guard let selection, case .thread(let id) = selection.ref, let threads = store.threads(selection.instance),
-              let group = ThreadGroups.shown(threads, raw: hiddenRaw).home(of: id) else { return nil }
+              let group = ThreadGroups.shown(threads, raw: hiddenRaw, styleRaw: styleRaw).home(of: id) else { return nil }
         return SelectedPlace(instance: selection.instance, thread: id, group: group)
     }
 
@@ -814,8 +816,15 @@ struct InstancesList: View {
         .listRowBackground(rowFill(selected: place == .chat && selection == tag))
         .contextMenu {
             Button("New thread") { newThread(row.name) }.disabled(store.threads(row.name) == nil)
+            Toggle("Sort by Latest Message", isOn: Binding(
+                get: { ThreadListStyle.stored(styleRaw) == .latest },
+                set: { styleRaw = ($0 ? ThreadListStyle.latest : .groups).rawValue }
+            ))
             newGroupButton(row.name)
             moveInstanceMenu(row.name)
+        }
+        .accessibilityAction(named: "Sort by Latest Message") {
+            styleRaw = (ThreadListStyle.stored(styleRaw) == .latest ? ThreadListStyle.groups : .latest).rawValue
         }
         .accessibilityAction(named: "New thread") { newThread(row.name) }
         .accessibilityActions {
@@ -831,7 +840,9 @@ struct InstancesList: View {
     }
 
     @ViewBuilder private func newGroupButton(_ name: String) -> some View {
-        if store.supportsGroups(name) { Button("New Group…") { groupActions.askNew(name) } }
+        if ThreadListStyle.stored(styleRaw) == .groups, store.supportsGroups(name) {
+            Button("New Group…") { groupActions.askNew(name) }
+        }
     }
 
     /// New thread on a click, as ever; held down (or right-clicked), also New Group….
@@ -959,7 +970,7 @@ struct InstancesList: View {
     /// within it, or on the Mac onto the header of a group of his. A thread in two places (a meeting in a group, say)
     /// has its selectable row in its home (`ThreadGroups.home`): a List takes one row per selection.
     @ViewBuilder private func threadRows(_ name: String, _ threads: ThreadsResponse) -> some View {
-        let groups = ThreadGroups.shown(threads, raw: hiddenRaw)
+        let groups = ThreadGroups.shown(threads, raw: hiddenRaw, styleRaw: styleRaw)
         ForEach(groups.sections) { section in
             if let group = section.group.custom {
                 customHeader(name, group, section)
@@ -969,15 +980,16 @@ struct InstancesList: View {
             // A folded group still shows the thread on screen (chosen by a notification before the list came, or a
             // topic that went quiet into Older while open); that lone row is not dragged.
             let folded = groups.showsHeaders && ThreadGroupFolding.folded(name, section.group, raw: foldedRaw)
+            let canMove = !folded && section.group != .latest
             ForEach(folded ? section.threads.filter {
                 selection == ChatSelection(name, .thread($0.id)) && groups.home(of: $0.id) == section.group
             } : section.threads) { thread in
                 threadRow(name, thread, in: section.group, home: groups.home(of: thread.id) == section.group,
                           last: openArchived == nil && thread.id == section.threads.last?.id
                           && section.id == groups.sections.last?.id)
-                    .moveDisabled(folded || thread.movable != true || store.moving.contains(name))
+                    .moveDisabled(!canMove || thread.movable != true || store.moving.contains(name))
             }
-            .onMove(perform: folded ? nil : { source, destination in
+            .onMove(perform: !canMove ? nil : { source, destination in
                 guard source.count == 1, let index = source.first,
                       let move = groups.drop(in: section.group, from: index, to: destination) else { return }
                 Task { await store.moveThread(name, id: move.id, after: move.after) }
@@ -1086,7 +1098,10 @@ struct InstancesList: View {
     /// Search results: the open threads whose title or last line holds every word, by instance, then the archived ones.
     @ViewBuilder private var searchResults: some View {
         let open = store.instances.compactMap { row -> (String, [ThreadRow])? in
-            let hits = (store.threads(row.name)?.threads ?? []).filter { ThreadSearch.matches(query, $0.title, $0.line) }
+            guard let list = store.threads(row.name) else { return nil }
+            let threads = ThreadListStyle.stored(styleRaw) == .latest
+                ? ThreadGroups.shown(list, raw: hiddenRaw, styleRaw: styleRaw).sections.flatMap(\.threads) : list.threads
+            let hits = threads.filter { ThreadSearch.matches(query, $0.title, $0.line) }
             return hits.isEmpty ? nil : (row.name, hits)
         }
         let closed = store.instances.flatMap { row in
@@ -1102,7 +1117,8 @@ struct InstancesList: View {
             Section {
                 ForEach(hits) { thread in
                     let tag = ChatSelection(name, .thread(thread.id))
-                    ThreadRowView(thread: thread, selected: place == .chat && selection == tag, last: thread.id == hits.last?.id)
+                    ThreadRowView(thread: thread, selected: place == .chat && selection == tag, last: thread.id == hits.last?.id,
+                                  marksReminder: ThreadListStyle.stored(styleRaw) == .latest)
                         .tag(tag)
                         .help(thread.title)
                         .listRowInsets(SidebarMetrics.threadInsets)
@@ -1155,9 +1171,11 @@ struct InstancesList: View {
     private func threadRowBody(_ name: String, _ thread: ThreadRow, in group: ThreadGroup, last: Bool) -> some View {
         let tag = ChatSelection(name, .thread(thread.id))
         return ThreadRowView(thread: thread, selected: place == .chat && selection == tag, last: last,
-                             marksReminder: group.custom != nil || group == .other)
+                             marksReminder: group.custom != nil || group == .other || group == .latest)
             #if os(macOS)
-            .itemProvider { store.supportsGroups(name) ? ThreadDrag.provider(name, thread.id) : nil }
+            .itemProvider {
+                group != .latest && store.supportsGroups(name) ? ThreadDrag.provider(name, thread.id) : nil
+            }
             #endif
             .help(thread.title)
             .listRowInsets(SidebarMetrics.threadInsets)
@@ -1209,8 +1227,8 @@ struct InstancesList: View {
     /// Move to Top / Up / Down for an unpinned thread (not one of an upcoming event), and Sort by Last Update once the
     /// threads are in hand order.
     @ViewBuilder private func moveThreadMenu(_ name: String, _ thread: ThreadRow, in group: ThreadGroup) -> some View {
-        if let list = store.threads(name), !store.moving.contains(name) {
-            let groups = ThreadGroups.shown(list, raw: hiddenRaw)
+        if group != .latest, let list = store.threads(name), !store.moving.contains(name) {
+            let groups = ThreadGroups.shown(list, raw: hiddenRaw, styleRaw: styleRaw)
             if groups.move(thread.id, by: -1, in: group) != nil {
                 Button("Move to Top") { moveThread(name, groups.move(thread.id, by: nil, in: group)) }
                 Button("Move Up") { moveThread(name, groups.move(thread.id, by: -1, in: group)) }

@@ -13,6 +13,7 @@ struct MacCommands: Commands {
     @ObservedObject var menu: MacMenu
     @ObservedObject private var artifact = ArtifactMenu.shared
     @ObservedObject private var document = DocumentPrintMenu.shared
+    @AppStorage(ThreadListStyle.storageKey) private var styleRaw = ThreadListStyle.groups.rawValue
     private var finder: FindMenu { FindMenu.shared }
 
     private var screen: ChatScreenModel? { state.currentScreen }
@@ -126,6 +127,11 @@ struct MacCommands: Commands {
                 .disabled(!now.canMoveUp)
             Button("Sort Threads by Last Update") { state.sortThreadsByUpdate() }
                 .disabled(!now.canSortByUpdate)
+            Toggle("Threads by Latest Message", isOn: Binding(
+                get: { ThreadListStyle.stored(styleRaw) == .latest },
+                set: { styleRaw = ($0 ? ThreadListStyle.latest : .groups).rawValue }
+            ))
+            .disabled(!now.instances)
             Divider()
             Button("Reload") { state.reload() }
                 .keyboardShortcut("r")
@@ -222,7 +228,7 @@ final class MacMenu: ObservableObject {
     @Published private(set) var snapshot = Snapshot()
 
     /// The snapshot of the window's state now (read in a view's body, so the view follows each part of it).
-    static func snapshot(_ state: MacState, hasContacts: Bool = false) -> Snapshot {
+    static func snapshot(_ state: MacState, hasContacts: Bool = false, styleRaw: String? = nil) -> Snapshot {
         let screen = state.currentScreen
         let content = screen?.chat.content
         // The thread commands act on the thread on screen: none while Meetings or a pinned page covers the chat (they
@@ -232,7 +238,7 @@ final class MacMenu: ObservableObject {
         if case .thread(let id) = shown?.ref { selectedThread = id } else { selectedThread = nil }
         let list = shown.flatMap { state.store?.threads($0.instance) }
         let row = selectedThread.flatMap { id in list?.threads.first { $0.id == id } }
-        let sections = list.map { ThreadGroups.shown($0) }
+        let sections = list.map { ThreadGroups.shown($0, styleRaw: styleRaw) }
         let moving = state.shownSelection.map { state.store?.moving.contains($0.instance) == true } ?? false
         return Snapshot(chat: state.screen != nil, current: screen != nil, canStop: content?.canStop == true,
                         canEnd: content?.canEnd == true, canClear: content?.canClear == true,
@@ -247,7 +253,7 @@ final class MacMenu: ObservableObject {
                         canPin: !moving && row != nil, threadPinned: row?.isPinned == true,
                         canMoveUp: !moving && row.flatMap { sections?.move($0.id, by: -1) } != nil,
                         canMoveDown: !moving && row.flatMap { sections?.move($0.id, by: 1) } != nil,
-                        canSortByUpdate: !moving && list?.isHandOrdered == true,
+                        canSortByUpdate: ThreadListStyle.stored(styleRaw) == .groups && !moving && list?.isHandOrdered == true,
                         tabs: !state.tabs.model.tabs.isEmpty, tab: state.tabs.target != nil,
                         tabPinned: state.tabs.target?.pinned == true, split: state.tabs.splitShown,
                         canReopenTab: state.tabs.model.canReopen,
