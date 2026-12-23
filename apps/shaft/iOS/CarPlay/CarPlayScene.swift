@@ -127,11 +127,20 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                 }
                 return item
             }
-            if let route, let url = MapLinks.apple(route, road: route.road, stops: Set(route.stops.indices)) {
+            if let route, let url = MapLinks.apple(route, road: route.road, stops: Set(route.stops.indices), fromHere: true) {
                 let item = CPListItem(text: "Open route in Maps", detailText: route.title, image: UIImage(systemName: "map"))
                 item.handler = { @Sendable [weak self] _, done in
                     CarMain.run {
-                        if !route.isExpired { self?.scene?.open(url, options: nil, completionHandler: nil) }
+                        if !route.isExpired {
+                            self?.scene?.open(url, options: nil, completionHandler: { @Sendable success in
+                                if let shape = MapLinks.shape(url) {
+                                    let os = ProcessInfo.processInfo.operatingSystemVersion
+                                    let ios = "\(os.majorVersion).\(os.minorVersion)" + (os.patchVersion == 0 ? "" : ".\(os.patchVersion)")
+                                    let app = AppVersion.label(info: Bundle.main.infoDictionary) ?? "unknown"
+                                    NSLog("SHAFT Maps: carplay %@ opened=%@ ios=%@ app=%@", shape, success ? "yes" : "no", ios, app)
+                                }
+                            })
+                        }
                     }
                     done()
                 }

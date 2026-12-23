@@ -4,14 +4,18 @@ import Foundation
 @MainActor
 public final class MessageLocation {
     private let prepare: @MainActor (String) async throws -> Void
+    /// Replaceable so a test can hold the deadline.
+    private let wait: @MainActor (ContinuousClock.Instant) async throws -> Void
     private let limit: Duration
     private let giveUp: Duration
     private var tail: Task<Void, Never>?
 
     public init(limit: Duration = .seconds(2), giveUp: Duration = .seconds(15),
+                wait: @escaping @MainActor (ContinuousClock.Instant) async throws -> Void = { try await Task.sleep(until: $0, clock: ContinuousClock()) },
                 prepare: @escaping @MainActor (String) async throws -> Void) {
         self.limit = limit
         self.giveUp = giveUp
+        self.wait = wait
         self.prepare = prepare
     }
 
@@ -70,7 +74,7 @@ public final class MessageLocation {
         }
         let deadline = Task {
             do {
-                try await Task.sleep(until: end, clock: ContinuousClock())
+                try await wait(end)
             } catch { return }
             signal.finish()
             try? await Task.sleep(for: giveUp)

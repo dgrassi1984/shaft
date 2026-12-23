@@ -103,6 +103,7 @@ public struct VoiceTurn: Sendable {
 
     private var reply = Reply()
     private var chunker: any SpeechChunking
+    private var deliveryPrefix = SpokenDeliveryPrefix()
     /// Replies already over: a late event of one is ignored.
     private var doneReplies: Set<String> = []
     /// A reply is expected or running: from your turn's send (or a new reply's first event) to its end or a failure.
@@ -489,7 +490,7 @@ public struct VoiceTurn: Sendable {
         statusIds.removeAll()
         stopServerReply()
         latencyFrom = nil
-        chunker = makeChunker()
+        resetChunker()
         syncWorking(at: at)
         becomeVisible()
     }
@@ -696,8 +697,7 @@ public struct VoiceTurn: Sendable {
             let text = event.text ?? ""
             guard !text.isEmpty else { return }
             reply.drafts = true
-            textSinceSend = true
-            reply.stepHasText = true
+            textSinceSend = true               // the reply has started, even while its prefix is held
             quietAll()
             syncWorking(at: at)
             if talkingOver {
@@ -705,18 +705,20 @@ public struct VoiceTurn: Sendable {
                 return
             }
             guard !reply.dropStep else { return }
+            let body = deliveryPrefix.feed(text)
+            guard !body.isEmpty else { return }
+            reply.stepHasText = true
             draftAt = at
-            speakReply(chunker.feed(text), chunker.sources)
+            speakReply(chunker.feed(body), chunker.sources)
         case .stepEnd:
             reply.waiting = false
             if talkingOver || reply.dropStep {
                 reply.dropStep = false
             } else {
-                speakReply(chunker.finish(), chunker.sources)
+                finishStep()
             }
-            chunker = makeChunker()
+            resetChunker()
             reply.step += 1
-            reply.stepHasText = false
             syncWorking(at: at)
         case .status:
             reply.phase = event.phase ?? ""
@@ -745,7 +747,8 @@ public struct VoiceTurn: Sendable {
             // A stream with no drafts (a typed-only reply) is still spoken, from the answer the chat keeps.
             guard !reply.drafts, !talkingOver else { return }
             var fresh = makeChunker()
-            var sentences = fresh.feed(event.text ?? ""), sources = fresh.sources
+            var prefix = SpokenDeliveryPrefix()
+            var sentences = fresh.feed(prefix.feed(event.text ?? "", final: true)), sources = fresh.sources
             sentences += fresh.finish()
             sources += fresh.sources
             if sentences.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
@@ -764,7 +767,7 @@ public struct VoiceTurn: Sendable {
             additionOpen = false
         }
         reply = Reply(id: id)
-        chunker = makeChunker()
+        resetChunker()
         if dropUnseen {
             dropUnseen = false
             reply.dropped = true
@@ -791,9 +794,9 @@ public struct VoiceTurn: Sendable {
 
     private mutating func finishReply(at: TimeInterval, failure: String?, flush: Bool) {
         if flush && reply.running && !reply.dropStep && !talkingOver {
-            speakReply(chunker.finish(), chunker.sources)
+            finishStep()
         }
-        chunker = makeChunker()
+        resetChunker()
         if let id = reply.id {
             reply.ended = true
             doneReplies.insert(id)
@@ -802,6 +805,20 @@ public struct VoiceTurn: Sendable {
         syncWorking(at: at)
         if let failure, failure != "stopped by you" { out.append(.showStatus(failure)) }
         settle()
+    }
+
+    /// There will be no next character to resolve the held prefix.
+    private mutating func finishStep() {
+        let body = deliveryPrefix.feed("", final: true)
+        if !body.isEmpty { speakReply(chunker.feed(body), chunker.sources) }
+        speakReply(chunker.finish(), chunker.sources)
+    }
+
+    private mutating func resetChunker() {
+        chunker = makeChunker()
+        deliveryPrefix = SpokenDeliveryPrefix()
+        reply.stepHasText = false
+        draftAt = nil
     }
 
     /// The send or the stream failed: say so, and leave the reply it was following.

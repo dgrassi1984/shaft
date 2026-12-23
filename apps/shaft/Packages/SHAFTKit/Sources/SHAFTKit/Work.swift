@@ -108,8 +108,24 @@ public struct WorkNext: Codable, Sendable, Equatable {
     public var atRaw: String?
     public var text: String
 
+    public var isDateOnly: Bool { atRaw.map { Self.dateOnlyEnd($0) != nil } ?? false }
+
+    private static func dateOnlyEnd(_ text: String, calendar: Calendar = .current) -> Date? {
+        let parts = text.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.map(\.count) == [4, 2, 2], let year = Int(parts[0]),
+              let month = Int(parts[1]), let day = Int(parts[2]) else { return nil }
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
+        guard let date = gregorian.date(from: DateComponents(year: year, month: month, day: day)),
+              let interval = gregorian.dateInterval(of: .day, for: date) else { return nil }
+        let actual = gregorian.dateComponents([.year, .month, .day], from: date)
+        guard actual.year == year, actual.month == month, actual.day == day else { return nil }
+        // The whole day follows any timed deadline on that day.
+        return interval.end.addingTimeInterval(-0.000001)
+    }
+
     public init(at: Date? = nil, atRaw: String? = nil, text: String = "") {
-        self.at = at
+        self.at = at ?? atRaw.flatMap { Self.dateOnlyEnd($0) }
         self.atRaw = atRaw
         self.text = text
     }
@@ -119,16 +135,22 @@ public struct WorkNext: Codable, Sendable, Equatable {
     }
 
     public init(from decoder: any Decoder) throws {
+        try self.init(from: decoder, calendar: .current)
+    }
+
+    init(from decoder: any Decoder, calendar: Calendar) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let raw = WorkDecoding.optionalString(in: container, forKey: .at)
         atRaw = raw
-        at = WorkDecoding.date(in: container, forKey: .at)
+        at = raw.flatMap { Self.dateOnlyEnd($0, calendar: calendar) } ?? WorkDecoding.date(in: container, forKey: .at)
         text = WorkDecoding.string(in: container, forKey: .text)
     }
 
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        if let at {
+        if isDateOnly, let atRaw {
+            try container.encode(atRaw, forKey: .at)
+        } else if let at {
             try container.encode(at, forKey: .at)
         } else if let atRaw {
             try container.encode(atRaw, forKey: .at)
@@ -137,28 +159,31 @@ public struct WorkNext: Codable, Sendable, Equatable {
     }
 }
 
-/// What the instance is running right now (`now: {goal, since, work}|null`).
+/// What the instance is running right now (`now: {goal, since, work, paused}|null`).
 public struct WorkNow: Codable, Sendable, Equatable {
     public var goal: String
     public var since: Date?
     /// Work id if already filed to a work; nil while filing is still running in the background.
     public var work: String?
+    public var paused: Bool
     private var workRef: WorkRef?
 
-    public init(goal: String, since: Date? = nil, work: String? = nil) {
+    public init(goal: String, since: Date? = nil, work: String? = nil, paused: Bool = false) {
         self.goal = goal
         self.since = since
         self.work = work
+        self.paused = paused
     }
 
     enum CodingKeys: String, CodingKey {
-        case goal, since, work
+        case goal, since, work, paused
     }
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         goal = WorkDecoding.string(in: container, forKey: .goal)
         since = WorkDecoding.date(in: container, forKey: .since)
+        paused = (try? container.decodeIfPresent(Bool.self, forKey: .paused)) ?? false
         // Accept either a bare work id string or a `{id, title}` object.
         if let id = WorkDecoding.optionalString(in: container, forKey: .work) {
             work = id
@@ -173,6 +198,7 @@ public struct WorkNow: Codable, Sendable, Equatable {
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(goal, forKey: .goal)
+        try container.encode(paused, forKey: .paused)
         try container.encodeIfPresent(since, forKey: .since)
         if let workRef, workRef.id == work {
             try container.encode(workRef, forKey: .work)
@@ -291,14 +317,16 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
 /// Top-level payload of `GET /app/v1/work/<instance>`.
 public struct InstanceWork: Codable, Sendable, Equatable {
     public var now: WorkNow?
+    public var lastCycle: Date?
     public var works: [WorkRow]
     public var upkeep: WorkUpkeep
     public var unfiled: Int
     public var error: String
 
     public init(now: WorkNow? = nil, works: [WorkRow] = [], upkeep: WorkUpkeep = WorkUpkeep(),
-                unfiled: Int = 0, error: String = "") {
+                unfiled: Int = 0, error: String = "", lastCycle: Date? = nil) {
         self.now = now
+        self.lastCycle = lastCycle
         self.works = works
         self.upkeep = upkeep
         self.unfiled = unfiled
@@ -306,12 +334,13 @@ public struct InstanceWork: Codable, Sendable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case now, works, upkeep, unfiled, error
+        case now, works, upkeep, unfiled, error, lastCycle
     }
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         now = try? container.decodeIfPresent(WorkNow.self, forKey: .now)
+        lastCycle = WorkDecoding.date(in: container, forKey: .lastCycle)
         works = (try? container.decodeIfPresent([WorkRow].self, forKey: .works)) ?? []
         upkeep = (try? container.decodeIfPresent(WorkUpkeep.self, forKey: .upkeep)) ?? WorkUpkeep()
         unfiled = (try? container.decodeIfPresent(Int.self, forKey: .unfiled)) ?? 0
@@ -575,31 +604,36 @@ public struct WorkEntry: Identifiable, Equatable, Sendable {
     public var isLive: Bool
     public var liveGoal: String?
     public var liveSince: Date?
+    public var paused: Bool
 
     public var key: WorkKey { WorkKey(instance: instance, id: row.id) }
     public var id: String { key.rawID }
 
-    public init(instance: String, row: WorkRow, isLive: Bool = false, liveGoal: String? = nil, liveSince: Date? = nil) {
+    public init(instance: String, row: WorkRow, isLive: Bool = false, liveGoal: String? = nil, liveSince: Date? = nil,
+                paused: Bool = false) {
         self.instance = instance
         self.row = row
         self.isLive = isLive
         self.liveGoal = liveGoal
         self.liveSince = liveSince
+        self.paused = paused
     }
 }
 
-/// A live cycle whose goal has not yet been filed to a work (`now.work == nil`).
+/// A live cycle shown separately when its work is absent or belongs in Waiting for you.
 public struct WorkLiveItem: Identifiable, Equatable, Sendable {
     public var instance: String
     public var goal: String
     public var since: Date?
+    public var paused: Bool
 
     public var id: String { "live:\(instance)" }
 
-    public init(instance: String, goal: String, since: Date? = nil) {
+    public init(instance: String, goal: String, since: Date? = nil, paused: Bool = false) {
         self.instance = instance
         self.goal = goal
         self.since = since
+        self.paused = paused
     }
 }
 
@@ -644,11 +678,12 @@ public struct WorkUpkeepItem: Identifiable, Equatable, Sendable {
     }
 }
 
-/// The five ordered sections of the Work list.
+/// The six ordered sections of the Work list.
 public enum WorkSectionKind: String, CaseIterable, Hashable, Sendable {
     case waiting
     case inProgress
     case stuck
+    case open
     case scheduled
     case delivered
 }
@@ -677,11 +712,13 @@ public enum WorkWaitingRow: Identifiable, Equatable, Sendable {
 /// Grouped, filtered, and ordered rows for the Work screen.
 public struct WorkSections: Equatable, Sendable {
     public var waiting: [WorkWaitingRow]
-    /// Live cycles not yet matched to a work row; drawn first in "In progress" with a spinner.
+    /// Live cycles displayed separately from their work, including cycles on waiting works.
     public var liveUnfiled: [WorkLiveItem]
+    /// Live or working work rows.
     public var inProgress: [WorkEntry]
     public var stuckWorks: [WorkEntry]
     public var failingRoutines: [WorkJobItem]
+    public var open: [WorkEntry]
     public var scheduled: [WorkEntry]
     public var delivered: [WorkEntry]
     /// Promises shown only for instances whose server returned 404 for `/work`.
@@ -693,7 +730,7 @@ public struct WorkSections: Equatable, Sendable {
     public var changedCount: Int
 
     public var changedWorks: [WorkEntry] {
-        let entries = waiting.compactMap(\.linkedWork) + inProgress + stuckWorks + scheduled + delivered
+        let entries = waiting.compactMap(\.linkedWork) + inProgress + stuckWorks + open + scheduled + delivered
         var seen: Set<WorkKey> = []
         return entries.filter { $0.row.changed && seen.insert($0.key).inserted }
     }
@@ -703,7 +740,7 @@ public struct WorkSections: Equatable, Sendable {
 
     public var isEmpty: Bool {
         waiting.isEmpty && liveUnfiled.isEmpty && inProgress.isEmpty && stuckWorks.isEmpty
-            && failingRoutines.isEmpty && scheduled.isEmpty && delivered.isEmpty
+            && failingRoutines.isEmpty && open.isEmpty && scheduled.isEmpty && delivered.isEmpty
             && fallbackPromises.isEmpty && ownPromises.isEmpty && routines.isEmpty && upkeepCount == 0
     }
 }
@@ -759,7 +796,8 @@ public enum WorkPage {
 
         func workFields(_ entry: WorkEntry) -> [String] {
             [entry.instance, entry.row.title, entry.row.why, entry.row.change,
-             entry.row.next?.text ?? "", entry.liveGoal ?? "", entry.row.group?.name ?? ""]
+             entry.row.next?.text ?? "", entry.liveGoal == "" ? String(localized: "Choosing what to do") : entry.liveGoal ?? "",
+             entry.row.group?.name ?? ""]
         }
         let filteredWaitingItems: [WorkWaitingRow] = waiting.compactMap { item in
             guard item.instance == nil || keepsInstance(item.instance) else { return nil }
@@ -772,23 +810,37 @@ public enum WorkPage {
             return .item(item, work: linked)
         }
         let coveredWorkKeys = Set(filteredWaitingItems.compactMap { $0.linkedWork?.key })
-        let filteredWorks = works.filter { keepsInstance($0.instance) && matches(workFields($0)) }
+        let filteredWorks = works.filter {
+            keepsInstance($0.instance) && (coveredWorkKeys.contains($0.key) || matches(workFields($0)))
+        }
 
         var unmatchedWaiting: [WorkEntry] = []
         var inProgress: [WorkEntry] = []
         var stuck: [WorkEntry] = []
+        var open: [WorkEntry] = []
+        var unfiledByInstance: [String: WorkLiveItem] = [:]
         var scheduled: [WorkEntry] = []
         var delivered: [WorkEntry] = []
         let deliveredCutoff = now.addingTimeInterval(-Double(deliveredWindowDays) * 86_400)
 
         for entry in filteredWorks {
-            if coveredWorkKeys.contains(entry.key) { continue }
+            let isLive = entry.isLive || entry.row.knownState == .working
+            let covered = coveredWorkKeys.contains(entry.key)
+            if isLive && (covered || entry.row.knownState == .waiting),
+               unfiledByInstance[entry.instance] == nil || entry.liveGoal != nil {
+                unfiledByInstance[entry.instance] = WorkLiveItem(instance: entry.instance,
+                    goal: entry.liveGoal ?? entry.row.displayTitle, since: entry.liveSince, paused: entry.paused)
+            }
+            if covered { continue }
             switch entry.row.knownState {
             case .waiting:
                 unmatchedWaiting.append(entry)
-            case .working, .open, .quiet, nil:
-                // Unknown or missing states stay visible in In progress so a row is never hidden.
+            case .working:
                 inProgress.append(entry)
+            case _ where entry.isLive:
+                inProgress.append(entry)
+            case .open, .quiet, nil:
+                open.append(entry)
             case .stuck:
                 stuck.append(entry)
             case .scheduled:
@@ -802,13 +854,9 @@ public enum WorkPage {
         }
 
         unmatchedWaiting.sort(by: newestFirst)
-        inProgress.sort { lhs, rhs in
-            let lhsLive = lhs.isLive || lhs.row.knownState == .working
-            let rhsLive = rhs.isLive || rhs.row.knownState == .working
-            if lhsLive != rhsLive { return lhsLive }
-            return newestFirst(lhs, rhs)
-        }
+        inProgress.sort(by: newestFirst)
         stuck.sort(by: newestFirst)
+        open.sort(by: newestFirst)
         scheduled.sort { lhs, rhs in
             let lhsNext = lhs.row.next?.at
             let rhsNext = rhs.row.next?.at
@@ -830,9 +878,11 @@ public enum WorkPage {
             }
         }
 
-        let filteredLive = live.filter { item in
-            keepsInstance(item.instance) && matches([item.instance, item.goal])
-        }.sorted { lhs, rhs in
+        for item in live where keepsInstance(item.instance) && matches([item.instance,
+            item.goal.isEmpty ? String(localized: "Choosing what to do") : item.goal]) {
+            unfiledByInstance[item.instance] = item
+        }
+        let filteredLive = unfiledByInstance.values.sorted { lhs, rhs in
             switch (lhs.since, rhs.since) {
             case let (l?, r?) where l != r: return l > r
             default: return lhs.instance < rhs.instance
@@ -860,6 +910,7 @@ public enum WorkPage {
             inProgress: inProgress,
             stuckWorks: stuck,
             failingRoutines: failingRoutines,
+            open: open,
             scheduled: scheduled,
             delivered: delivered,
             fallbackPromises: fallbackPromises.filter(matchesPromise),
@@ -894,6 +945,7 @@ public enum WorkPage {
 public final class WorkStore {
     public private(set) var works: [WorkEntry] = []
     public private(set) var live: [WorkLiveItem] = []
+    public private(set) var lastCycles: [String: Date] = [:]
     public private(set) var waiting: [WaitingItem] = []
     public private(set) var routines: [WorkJobItem] = []
     public private(set) var fallbackPromises: [WorkPromiseItem] = []
@@ -1147,6 +1199,7 @@ public final class WorkStore {
     private func rebuildAggregates(instances: [String]) {
         var allWorks: [WorkEntry] = []
         var allLive: [WorkLiveItem] = []
+        var allLastCycles: [String: Date] = [:]
         var allRoutines: [WorkJobItem] = []
         var allPromises: [WorkPromiseItem] = []
         var allOwnPromises: [WorkPromiseItem] = []
@@ -1168,21 +1221,24 @@ public final class WorkStore {
                 if !lines.isEmpty { nextNotices[name] = lines }
             }
             if let page = lastWorkByInstance[name], !fallbackInstances.contains(name) {
+                allLastCycles[name] = page.lastCycle
                 let liveWorkID = page.now?.work
                 var matchedLive = false
                 for row in page.works {
-                    let isLive = (liveWorkID != nil && row.id == liveWorkID) || row.knownState == .working
-                    if liveWorkID != nil && row.id == liveWorkID { matchedLive = true }
+                    let matchesLive = liveWorkID != nil && row.id == liveWorkID
+                    let isLive = matchesLive || row.knownState == .working
+                    if matchesLive { matchedLive = true }
                     allWorks.append(WorkEntry(
                         instance: name,
                         row: row,
                         isLive: isLive,
-                        liveGoal: (liveWorkID != nil && row.id == liveWorkID) ? page.now?.goal : nil,
-                        liveSince: (liveWorkID != nil && row.id == liveWorkID) ? page.now?.since : nil
+                        liveGoal: matchesLive ? page.now?.goal : nil,
+                        liveSince: matchesLive ? page.now?.since : nil,
+                        paused: isLive && page.now?.paused == true
                     ))
                 }
-                if let now = page.now, !now.goal.isEmpty, !matchedLive {
-                    allLive.append(WorkLiveItem(instance: name, goal: now.goal, since: now.since))
+                if let now = page.now, !matchedLive {
+                    allLive.append(WorkLiveItem(instance: name, goal: now.goal, since: now.since, paused: now.paused))
                 }
                 totalUpkeep += page.upkeep.count
                 totalUnfiled += page.unfiled
@@ -1220,6 +1276,7 @@ public final class WorkStore {
         notices = nextNotices
         works = allWorks
         live = allLive
+        lastCycles = allLastCycles
         routines = allRoutines
         fallbackPromises = allPromises
         ownPromises = allOwnPromises

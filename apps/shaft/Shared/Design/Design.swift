@@ -123,6 +123,7 @@ extension ChatLink {
                 open(path)
                 return .handled
             case .outside:
+                if let shape = MapLinks.shape(url) { NSLog("SHAFT Maps: text %@", shape) }
                 return .systemAction
             case .discard:
                 return .discarded
@@ -501,6 +502,7 @@ extension ThreadGroup {
         case .reminders: String(localized: "Reminders")
         case .other: String(localized: "Other threads")
         case .older: String(localized: "Older")
+        case .latest: String(localized: "Latest message")
         }
     }
 }

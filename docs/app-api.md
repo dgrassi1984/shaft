@@ -138,7 +138,8 @@ No credential is ever in it.
   own time zone. Cycles (§16) is an exception: `days[].date` and `next` are server dates in `YYYY-MM-DD` form.
 - Cycles keeps raw timestamp ids in `id`, and sends stored `ts` fields as offset timestamps named `at`.
   `plan.now.since` is offset only when it contains a full date and time. A clock string such as `"12:34"` stays as given.
-  Commitment `due` and queue `due_at` keep plain dates as `YYYY-MM-DD`; values with a time receive an offset.
+  Commitment `due`, work `next.at` and queue `due_at` send date-only deadlines as `YYYY-MM-DD` (including
+  deadlines stored as local `23:59:59.999999`). Other values with a time receive an offset.
   Unparseable queue text goes in `due_at_text`, with `due_at: null`.
 
 ### 1.7 Keys
@@ -428,7 +429,12 @@ previous list on refusal, show the error and fetch the list again.
 Even one custom group makes the app show section headers. Under Settings → Appearance → Sidebar sections,
 the operator can hide Topics, Meetings and Reminders on this device. Threads of a hidden section appear under
 Other threads if ungrouped, or only in their custom group if grouped. Pinned and Older keep their sections.
-On the web, ungrouped threads appear under Other threads below the custom groups.
+The Thread list choice on the same device defaults to Groups. Latest message shows every open thread once in
+one list, with pins in the server's order and the rest by `updated`, falling back to `last` then `created`,
+newest first. Ties keep the server's order. Group headers, folding, moving threads and group commands are
+absent in this view. The server's hand order and group membership stay intact. The instance row's menu also
+has Sort by Latest Message. The web list is unchanged: ungrouped threads appear under Other threads below
+the custom groups.
 
 #### Group context
 
@@ -2423,7 +2429,8 @@ check with no findings.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `now` | object or null | Running cycle, if known. `{goal, since, work}` where `work` is `{id, title}` or null while unclassified. |
+| `now` | object or null | Live cycle, including while paused for a conversation. `{goal, since, work, paused}`. `goal` is empty before it is declared, `since` is the cycle start or null, and `work` is `{id, title}` or null while unclassified. `paused` is true while the cycle is stopped for a reply. |
+| `last_cycle` | timestamp or null | Newest finished live cycle's timestamp. |
 | `works` | list of Row | Newest record first. |
 | `upkeep` | object | `{count, rows: [{at, goal}]}` for the last 24 hours, at most 30 rows, newest first. |
 | `unfiled` | int | Records awaiting filing; 0 with filing switched off. |
@@ -2437,7 +2444,7 @@ Each Row has these fields.
 | `state` | str | First applicable of `waiting`, `working`, `stuck`, `scheduled`, `delivered`, `open`, `quiet`. |
 | `change` | str | Newest recorded change, empty if none. |
 | `at` | timestamp | Newest record time. |
-| `next` | object or null | Soonest future open promise, `{at, text}`. Date-only deadlines use local midnight. |
+| `next` | object or null | Soonest future open promise, `{at, text}`. Date-only deadlines use the end of the local day and are sent as plain dates. |
 | `changed` | bool | A change is newer than the shared seen mark. First backfill starts seen. |
 | `delivered_at` | timestamp or null | Latest delivery recorded by the supervisor. |
 | `group` | object or null | `{id, name}` of the group its newest grouped promise belongs to (§16.1a), else null. |
@@ -2445,10 +2452,10 @@ Each Row has these fields.
 
 A work is waiting while it has a waiting item, working while its cycle runs, stuck when its two newest cycles both
 ended badly and the newest is at most 24 hours old, or a linked promise is more than an hour overdue, scheduled
-with a future open promise, open while a linked promise is at most an hour overdue, delivered when
-a delivery is recorded and either the work is finished or its newest record contains a delivery, open when
-unfinished and touched within the last 24 hours, and quiet otherwise. At this last stage, finished work with no
-delivery is quiet.
+with a future open promise, open while a linked promise is at most an hour overdue, quiet when every record
+resolves to a kept promise, delivered when a delivery is recorded and either the work is finished or its newest
+record contains a delivery, open when unfinished and touched within the last 24 hours, and quiet otherwise. At this
+last stage, finished work with no delivery is quiet.
 A document alone is a result. Delivery requires a message or a verified reMarkable send.
 
 `GET /app/v1/work/<n>/<id>` returns the Row with these extra fields. A merged ID resolves to its destination.

@@ -105,7 +105,8 @@ def _granted(a: dict) -> list[str]:
     if a["web_search"]:
         lines.append("web search (the web_search tool)")
     lines += [(f"their whole Gmail mailbox ({g['account']})" if g["all"] else f"their Gmail label {g['label']} "
-               f"({g['account']})") + (", where you may leave drafts for them to send" if g["draft"] else "")
+               f"({g['account']})") + (", where you may find, read, create and change drafts for the operator to send"
+                                     if g["draft"] else "")
               for g in a["mail"]]
     for alias in sorted({w["account"] for w in a.get("mail_watch", [])}):
         chosen = ", ".join(w["label"] for w in a.get("mail_watch", []) if w["account"] == alias)

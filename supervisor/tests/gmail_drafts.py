@@ -15,6 +15,29 @@ from pathlib import Path
 from supervisor import google
 
 
+def full_message(message):
+    """Gmail's full format: MIME structure and attachment IDs instead of raw MIME bytes."""
+    msg = BytesParser(policy=policy.default).parsebytes(base64.urlsafe_b64decode(
+        message["raw"] + "=" * (-len(message["raw"]) % 4)))
+
+    def payload(part):
+        body = {}
+        if not part.is_multipart():
+            data = part.get_payload(decode=True) or b""
+            body = {"size": len(data)}
+            if part.get_filename():
+                body["attachmentId"] = "file"
+            else:
+                body["data"] = base64.urlsafe_b64encode(data).decode()
+        return {"mimeType": part.get_content_type(), "filename": part.get_filename() or "",
+                "headers": [{"name": k, "value": str(v)} for k, v in part.items()], "body": body,
+                "parts": [payload(p) for p in part.iter_parts()] if part.is_multipart() else []}
+
+    plain = msg.get_body(("plain",))
+    return {**{k: v for k, v in message.items() if k != "raw"},
+            "payload": payload(msg), "snippet": plain.get_content()[:200] if plain else ""}
+
+
 class GmailDrafts:
     def __init__(self, path: Path):
         self.path = Path(path)
@@ -34,7 +57,8 @@ class GmailDrafts:
         box["n"] += 1
         did = did or f"r{box['n']}"
         thread = thread or box["drafts"].get(did, {}).get("thread") or f"{box['n']:06x}"
-        box["drafts"][did] = {"id": f"m{box['n']}", "thread": thread, "raw": base64.b64encode(raw).decode()}
+        box["drafts"][did] = {"id": f"m{box['n']}", "thread": thread, "raw": base64.b64encode(raw).decode(),
+                              "labelIds": ["DRAFT"], "at": time.time()}
         self.save(box)
         return {"id": did, "message": {"id": f"m{box['n']}", "threadId": thread}}
 
@@ -81,14 +105,22 @@ class GmailDrafts:
             if self.fail_send:
                 raise self.fail_send
             return self.answer(answer)
+        if (method, path) == ("GET", "labels"):
+            return self.answer({"labels": [{"id": "Label_1", "name": "AssistantAccess"}]})
+        if (method, path) == ("GET", "drafts"):
+            return self.answer({"drafts": [{"id": did} for did in sorted(
+                box["drafts"], key=lambda d: box["drafts"][d].get("at", 0), reverse=True)]})
         if m := re.fullmatch(r"drafts/([\w-]+)", path):
             if m[1] not in box["drafts"]:
                 raise self.error(req, 404, "Requested entity was not found.")
             if method == "GET":
                 d = box["drafts"][m[1]]
-                full = urllib.parse.parse_qs(url.query)["format"] == ["raw"]
-                return self.answer({"id": m[1], "message": {"id": d["id"], "threadId": d["thread"], **(
-                    {"raw": base64.urlsafe_b64encode(base64.b64decode(d["raw"])).decode()} if full else {})}})
+                form = urllib.parse.parse_qs(url.query)["format"][0]
+                message = {"id": d["id"], "threadId": d["thread"], "labelIds": d.get("labelIds", []),
+                           "internalDate": str(int(d.get("at", 0) * 1000))}
+                if form in ("raw", "full"):
+                    message["raw"] = base64.urlsafe_b64encode(base64.b64decode(d["raw"])).decode()
+                return self.answer({"id": m[1], "message": full_message(message) if form == "full" else message})
         if path.startswith("drafts") and method in ("POST", "PUT"):
             head, raw = self.parts(req.data)
             thread = re.search(rb'"threadId": "(\w+)"', head)
@@ -104,6 +136,12 @@ class GmailDrafts:
             return self.answer({"id": s["id"], "labelIds": ["SENT"], "internalDate": str(int(s["at"] * 1000)), "payload": {
                 "headers": [{"name": k, "value": str(msg[k])} for k in ("To", "Subject") if msg[k]]}})
         if method == "POST" and path.endswith("/modify"):
+            for d in box["drafts"].values():
+                if d["id"] == path.split("/")[1]:
+                    changes = json.loads(req.data)
+                    d["labelIds"] = sorted((set(d.get("labelIds", [])) | set(changes["addLabelIds"]))
+                                           - set(changes["removeLabelIds"]))
+                    self.save(box)
             return self.answer({"id": path.split("/")[1]})
         raise AssertionError(f"{method} {req.full_url}")
 
