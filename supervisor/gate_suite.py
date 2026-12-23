@@ -267,23 +267,34 @@ def use_temp(folder: str) -> None:
 
 
 def remove_temp(folder: str) -> None:
-    """Remove a run's folder, with the unreadable and read-only folders its tests made."""
-    for path, _, _ in os.walk(folder, onerror=lambda e: None):
-        for d in [path, *(e.path for e in os.scandir(path) if e.is_dir(follow_symlinks=False))]:
-            try:
-                os.chmod(d, 0o700)
-            except OSError:
-                pass
+    """Remove a run's folder, with the unreadable and read-only folders its tests made. Never raises: a verdict or a
+    timeout may be on its way to the caller."""
+    nofollow = {"follow_symlinks": False} if os.chmod in os.supports_follow_symlinks else {}
+    try:
+        for path, dirs, _ in os.walk(folder, onerror=lambda e: None):      # top down: opened before it goes in
+            for d in dirs:
+                if not os.path.islink(sub := os.path.join(path, d)):
+                    try:
+                        os.chmod(sub, 0o700, **nofollow)
+                    except OSError:
+                        pass
+    except OSError:
+        pass
     shutil.rmtree(folder, ignore_errors=True)
 
 
-def _entries() -> set[str]:
-    return {n for n in os.listdir(tempfile.gettempdir()) if not n.startswith(OWN_FOLDERS)}
+def _entries() -> set[str] | None:
+    """What is in the temporary folder, or None: a test removed it or closed it, which is not the module's failure."""
+    try:
+        return {n for n in os.listdir(tempfile.gettempdir()) if not n.startswith(OWN_FOLDERS)}
+    except OSError:
+        return None
 
 
 def end_orphans(folder: str) -> list[str]:
     """End the processes this run's tests started in the background and nobody waits for, known by the run's folder in
-    their environment; their commands. One whose working folder was removed looks itself up by reading the whole
+    their environment; their commands. Only the run's owner calls it: a suite a test starts shares the outer run's folder
+    and must not end what the outer one still uses. Never raises. One whose working folder was removed looks itself up by reading the whole
     temporary folder, again and again: 34 of them slowed every program on the Mac (2026-12-23)."""
     import signal
     import subprocess
@@ -300,7 +311,7 @@ def end_orphans(folder: str) -> list[str]:
             continue
         try:
             os.kill(int(pid), signal.SIGKILL)
-        except OSError:
+        except (OSError, ValueError, OverflowError):
             continue
         words = command.split()     # the environment follows the command: never printed
         ended.append(" ".join(words[:next((i for i, w in enumerate(words) if re.match(r"[A-Za-z_]\w*=", w)), 1)])[:200])
@@ -339,9 +350,10 @@ def _run_module(name: str) -> dict:
     except BaseException:                                # SystemExit included: never a report a test chose
         run, ok, durations = 0, False, []
         text = out.getvalue() + traceback.format_exc() + f"gate_suite: {name} stopped before it finished, counted as failed\n"
+    after = _entries()
     return {"module": name, "tests_run": run, "ok": ok, "text": text, "seconds": round(time.monotonic() - t0, 3),
             "durations": durations, "tried": list(fence.tried[tried:]) if fence else [],
-            "left": sorted(_entries() - before)}
+            "left": sorted(after - before) if before is not None and after is not None else []}
 
 
 def _size(split: Split, name: str) -> int:
@@ -464,7 +476,9 @@ def main(argv: list[str]) -> int:
         print("gate_suite: the shared part does not run as root: root can read the folder that stands in for the "
               "instance", file=sys.stderr)
         return done(0, False)
-    given = os.environ.get(RUN_TEMP)      # the gate's: it removes it even when it ends this process on a timeout
+    given = os.environ.get(RUN_TEMP)      # the gate's: it removes it, and ends orphans, even after a timeout
+    if given and not os.path.isdir(given):
+        given = None
     temp = os.environ[RUN_TEMP] = given or new_run_temp()
     use_temp(temp)
     poison, run, tried = None, 0, []
@@ -483,9 +497,9 @@ def main(argv: list[str]) -> int:
         if poison:
             poison.chmod(0o700)
             shutil.rmtree(poison, ignore_errors=True)
-        for command in end_orphans(temp):
-            print(f"{LEFT}a process left running, ended: {command}", file=sys.stderr, flush=True)
         if not given:
+            for command in end_orphans(temp):
+                print(f"{LEFT}a process left running, ended: {command}", file=sys.stderr, flush=True)
             remove_temp(temp)
     if tried:
         ok = False

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import shutil
 import sys
 import tempfile
 import unittest
@@ -65,7 +66,9 @@ class EmptyAnswerTest(unittest.TestCase):
         from supervisor.tests.fakellm import FakeLLM
         fake = FakeLLM(replies)
         self.addCleanup(fake.close)
-        client = Client(fake.url, "m", "", 30, Path(tempfile.mkdtemp()) / "u.jsonl")
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        client = Client(fake.url, "m", "", 30, root / "u.jsonl")
         msgs = [{"role": "user", "content": "x"}]
         reply = client.stream(msgs, 100, "live") if stream else client.complete(msgs, 100, "live")
         return reply, fake
@@ -112,7 +115,9 @@ class FollowupBudgetTest(unittest.TestCase):
         from supervisor.tests.fakellm import FakeLLM
         fake = FakeLLM([{"content": "ok"}])
         self.addCleanup(fake.close)
-        Client(fake.url, "m", "", 30, Path(tempfile.mkdtemp()) / "u.jsonl", **client_kw).complete(messages, 100, "test")
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        Client(fake.url, "m", "", 30, root / "u.jsonl", **client_kw).complete(messages, 100, "test")
         return fake.requests[-1]
 
     def test_after_a_tool_result_the_budget_is_smaller(self):
@@ -147,6 +152,7 @@ class ReasoningEffortTest(unittest.TestCase):
         fake = FakeLLM([{"content": "ok"}, {"content": "ok"}])
         self.addCleanup(fake.close)
         root = Path(tempfile.mkdtemp(prefix="shaft-cfg-"))
+        self.addCleanup(shutil.rmtree, root, True)
         (root / "config.env").write_text(f'LLM_BASE_URL="{fake.url}"\nLLM_MODEL="m"\n')
         cfg = config.load(root, environ={})
         Client.from_config(cfg).complete([{"role": "user", "content": "x"}], 100, "test")
@@ -170,6 +176,7 @@ class RepeatGuardTest(unittest.TestCase):
         fake = FakeLLM(replies)
         self.addCleanup(fake.close)
         root = Path(tempfile.mkdtemp(prefix="shaft-steps-"))
+        self.addCleanup(shutil.rmtree, root, True)
         box = Toolbox(root)
         out = agent.run(Client(fake.url, "m", "", 30, root / "u.jsonl"), [{"role": "user", "content": "go"}], box,
                         max_tokens=100, purpose="test", max_steps=0)
@@ -208,6 +215,7 @@ class ReasoningAcrossStepsTest(unittest.TestCase):
                         {"content": "done"}])
         self.addCleanup(fake.close)
         root = Path(tempfile.mkdtemp(prefix="shaft-steps-"))
+        self.addCleanup(shutil.rmtree, root, True)
         client = Client(fake.url, "m", "", 30, root / "u.jsonl")
         agent.run(client, [{"role": "user", "content": "build something"}], Toolbox(root),
                   max_tokens=100, purpose="test", max_steps=0)
@@ -229,6 +237,8 @@ class CallLedgerTest(unittest.TestCase):
         fake = FakeLLM(replies)
         self.addCleanup(fake.close)
         root = box.root if box else Path(tempfile.mkdtemp(prefix="shaft-ledger-"))
+        if box is None:
+            self.addCleanup(shutil.rmtree, root, True)
         box = box or Toolbox(root)
         out = agent.run(Client(fake.url, "m", "", 30, root / "u.jsonl"), [{"role": "user", "content": "go"}], box,
                         max_tokens=100, purpose=purpose, max_steps=max_steps)
@@ -307,6 +317,7 @@ class CallLedgerTest(unittest.TestCase):
                         {"tool_calls": [("submit_answer", {"answer": "42"})]}])
         self.addCleanup(fake.close)
         root = Path(tempfile.mkdtemp(prefix="shaft-exam-"))
+        self.addCleanup(shutil.rmtree, root, True)
         cfg = config.load(root, environ={"LLM_BASE_URL": fake.url, "LLM_MODEL": "m"})
         out = exam.run(cfg, State(root), Client(fake.url, "m", "", 30, root / "u.jsonl"),
                        {"prompt": "What is 6 x 7?", "max_steps": 4})
@@ -323,6 +334,7 @@ class FileToolsTest(unittest.TestCase):
         import json as _json
         from shaft.tools import Toolbox
         root = Path(tempfile.mkdtemp(prefix="shaft-tools-"))
+        self.addCleanup(shutil.rmtree, root, True)
         t = Toolbox(root)
         call = lambda name, **a: t.run(name, _json.dumps(a))   # noqa: E731
         call("write_file", path="notes/trend.md", content="# Trend\n- 10-12 entry A\n")
@@ -343,6 +355,7 @@ class FileToolsTest(unittest.TestCase):
         import json as _json
         from shaft.tools import Toolbox
         root = Path(tempfile.mkdtemp(prefix="shaft-tools-"))
+        self.addCleanup(shutil.rmtree, root, True)
         t = Toolbox(root)
         call = lambda name, **a: t.run(name, _json.dumps(a))   # noqa: E731
         record = "# AI misalignment trend record\n" + "".join(f"- entry {i}\n" for i in range(2067))
@@ -370,6 +383,7 @@ class FileToolsTest(unittest.TestCase):
         import json as _json
         from shaft.tools import Toolbox
         root = Path(tempfile.mkdtemp(prefix="shaft-tools-"))
+        self.addCleanup(shutil.rmtree, root, True)
         t = Toolbox(root)
         call = lambda name, **a: t.run(name, _json.dumps(a))   # noqa: E731
         for path in ("plugins/p/main.py", "skills/s.md", "tests/test_p.py", "shaft/x.py"):
@@ -385,6 +399,7 @@ class FileToolsTest(unittest.TestCase):
         import json as _json
         from shaft.tools import Toolbox
         root = Path(tempfile.mkdtemp(prefix="shaft-tools-"))
+        self.addCleanup(shutil.rmtree, root, True)
         (root / "config.env").write_text('LLM_MODEL="bonsai"\n')
         t = Toolbox(root)
         for name, path in (("write_file", "config.env"), ("append_file", "config.env"),

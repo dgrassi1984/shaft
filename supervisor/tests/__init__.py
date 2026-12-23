@@ -9,7 +9,7 @@ for key in CALLER_ENV:
     os.environ.pop(key, None)
 
 # A direct unittest run gets its own temporary folder too, removed when it ends (gate_suite.RUN_TEMP says why).
-if RUN_TEMP not in os.environ:
+if not os.environ.get(RUN_TEMP):
     import atexit
 
     def _remove_temp(folder: str = new_run_temp(), owner: int = os.getpid()) -> None:

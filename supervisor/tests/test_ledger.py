@@ -2,6 +2,7 @@
 appended. Every web page paid ~1 s for spent_today re-parsing cloud_usage.jsonl 8 times an overview (2026-10-26)."""
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from datetime import date, datetime, timedelta
@@ -26,6 +27,7 @@ def whole_file(path: Path, instance: str, until: datetime | None = None) -> floa
 class LedgerTest(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, True)
         self.path = self.dir / "cloud_usage.jsonl"
         self.today = date.today().isoformat()
         self.patch = mock.patch.object(cloudllm, "USAGE", self.path)

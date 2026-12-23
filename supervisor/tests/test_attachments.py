@@ -186,6 +186,7 @@ class SameSecondTest(unittest.TestCase):
         from pathlib import Path
         from supervisor import messages
         root = Path(tempfile.mkdtemp(prefix="shaft-same-second-")).resolve()
+        self.addCleanup(shutil.rmtree, root, True)
         a = messages.store_attachments(root, "attachments/from-operator/t", [("image.png", b"first")])
         b = messages.store_attachments(root, "attachments/from-operator/t", [("image.png", b"second")])
         self.assertNotEqual(a[0]["rel"], b[0]["rel"])

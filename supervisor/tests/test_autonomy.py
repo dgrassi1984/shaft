@@ -3,6 +3,7 @@ that comes while the agent is already awake is skipped) and the nightly sleep â€
 silently skipped on 2026-10-13."""
 from __future__ import annotations
 
+import shutil
 import tempfile
 import unittest
 from datetime import datetime, timedelta
@@ -93,6 +94,7 @@ class WakeTest(unittest.TestCase):
 
     def test_an_update_out_of_time_is_queued_again_after_its_wait(self):
         sup = Path(tempfile.mkdtemp(prefix="shaft-update-retry-"))
+        self.addCleanup(shutil.rmtree, sup, True)
         with mock.patch.object(core, "SUP_DIR", sup):
             at = update_retry.wait("x", "abc", 1)
             self.assertEqual(update_retry.requeue(["x", "y"], at - 1), [])
@@ -113,6 +115,7 @@ class WakeTest(unittest.TestCase):
     def test_interval_from_config_env(self):
         def interval(value):
             root = Path(tempfile.mkdtemp(prefix="shaft-inst-"))
+            self.addCleanup(shutil.rmtree, root, True)
             (root / "config.env").write_text(f"WAKE_INTERVAL_MINUTES={value}\n" if value is not None else "")
             with mock.patch("supervisor.core.instance_root", return_value=root), mock.patch.object(autonomy, "log"):
                 return autonomy.wake_interval("x")

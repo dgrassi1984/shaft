@@ -61,9 +61,12 @@ class Tree:
         if under_test:
             env[VAR] = str(under_test)
         extra = (["--nonce-stdin"] if nonce is not None else []) + (["--workers", str(workers)] if workers else [])
-        return subprocess.run([sys.executable, "-E", "-s", "-m", "supervisor.gate_suite", part, *extra],
-                              cwd=self.root, env=env, input=f"{nonce}\n" if nonce is not None else "",
-                              capture_output=True, text=True, timeout=120)
+        with tempfile.TemporaryDirectory(dir=self.root) as temp:
+            if env.get(gate_suite.RUN_TEMP) and env[gate_suite.RUN_TEMP] == os.environ.get(gate_suite.RUN_TEMP):
+                env.update({gate_suite.RUN_TEMP: temp, "TMPDIR": temp})
+            return subprocess.run([sys.executable, "-E", "-s", "-m", "supervisor.gate_suite", part, *extra],
+                                  cwd=self.root, env=env, input=f"{nonce}\n" if nonce is not None else "",
+                                  capture_output=True, text=True, timeout=120)
 
     def close(self):
         shutil.rmtree(self.root, ignore_errors=True)
@@ -442,7 +445,7 @@ class OwnTemp(unittest.TestCase):
 
         def stage(name, argv, timeout_s, **kw):
             seen.update(kw["env"])
-            locked = Path(kw["env"]["TMPDIR"]) / "locked"
+            locked = Path(kw["env"][gate_suite.RUN_TEMP]) / "locked"
             (locked / "deep").mkdir(parents=True)
             locked.chmod(0)
             raise gate.StageTimedOut(name, timeout_s, "")
@@ -451,8 +454,37 @@ class OwnTemp(unittest.TestCase):
                 self.assertRaises(gate.StageTimedOut):
             gate._part("shared", PROJECT, {"KEPT": "1"}, 5, "test")
         self.assertEqual(seen["KEPT"], "1")
-        self.assertEqual(seen["TMPDIR"], seen[gate_suite.RUN_TEMP])
-        self.assertFalse(Path(seen["TMPDIR"]).exists())
+        self.assertNotIn("TMPDIR", seen)           # an older tree's tests expect the per-user folder
+        self.assertFalse(Path(seen[gate_suite.RUN_TEMP]).exists())
+
+    def test_a_suite_inside_another_run_leaves_that_run_s_folder_and_processes_alone(self):
+        import os
+        import signal
+        outer = gate_suite.new_run_temp()
+        self.addCleanup(gate_suite.remove_temp, outer)
+        t = self.tree({"test_leaves.py": self.LEAVES})
+        out = t.run("shared", env={**os.environ, gate_suite.RUN_TEMP: outer})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        pid = int(self.value(out.stdout, "PID"))
+        self.addCleanup(lambda: self.gone(pid) if os.kill(pid, signal.SIGKILL) is None else None)
+        os.kill(pid, 0)                              # still running: the outer run's to end
+        self.assertTrue(Path(self.value(out.stdout, "TEMP")).exists())
+
+    def test_a_module_that_removes_its_temporary_folder_still_passes(self):
+        t = self.tree({"test_wipes.py": "import shutil, tempfile, unittest\n\nclass W(unittest.TestCase):\n"
+                       "    def test_w(self):\n        shutil.rmtree(tempfile.gettempdir())\n"})
+        out = t.run("shared")
+        self.assertEqual(out.returncode, 0, out.stderr)
+
+    def test_removing_a_run_s_folder_never_follows_a_link_out_of_it(self):
+        outside = Path(tempfile.mkdtemp(prefix="shaft-outside-"))
+        self.addCleanup(shutil.rmtree, outside, True)
+        (outside / "kept").mkdir(mode=0o750)
+        run = gate_suite.new_run_temp()
+        (Path(run) / "link").symlink_to(outside)
+        gate_suite.remove_temp(run)
+        self.assertFalse(Path(run).exists())
+        self.assertEqual((outside / "kept").stat().st_mode & 0o777, 0o750)
 
     def test_a_live_cycle_in_a_test_starts_no_real_background_work(self):
         from unittest import mock
@@ -545,11 +577,13 @@ class Workers(unittest.TestCase):
         t = self.tree({})
         split = gate_suite.Split(t.tests(), t.root)
         seen = []
-        with mock.patch.dict(os.environ, {"SHAFT_SUPERVISOR_DIR": "/parent"}):
+        temp = t.root / "run-temp"
+        temp.mkdir()
+        with mock.patch.dict(os.environ, {"SHAFT_SUPERVISOR_DIR": "/parent", gate_suite.RUN_TEMP: str(temp)}), \
+                mock.patch.object(tempfile, "tempdir", str(temp)):
             for _ in range(3):
                 gate_suite._worker_start(split, "instance", None)          # no fence: nothing put on sys.meta_path
                 seen.append(os.environ["SHAFT_SUPERVISOR_DIR"])
-        self.addCleanup(lambda: [shutil.rmtree(d, ignore_errors=True) for d in seen])
         self.assertEqual(len(set(seen)), 3)
         self.assertNotIn("/parent", seen)
         self.assertTrue(all(Path(d).is_dir() for d in seen))

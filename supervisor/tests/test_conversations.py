@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,7 @@ TEMPLATE = Path(__file__).resolve().parents[2] / "template"
 class OpenConversationTest(unittest.TestCase):
     def setUp(self):
         self.sup = Path(tempfile.mkdtemp(prefix="shaft-sup-"))
+        self.addCleanup(shutil.rmtree, self.sup, True)
         for target, value in ((runner, "SUP_DIR"), (runner, "API_TALKS")):
             p = mock.patch.object(target, value, self.sup if value == "SUP_DIR" else self.sup / "api_talks.json")
             p.start()
@@ -119,6 +121,7 @@ class WriteUpTest(unittest.TestCase):
 
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="shaft-inst-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
         ep = self.root / "memory" / "episodes"
         ep.mkdir(parents=True)
         recs = [{"kind": "talk", "talk_id": "open1", "role": "user", "content": "hi", "ts": "2026-10-12T10:00"},
@@ -154,6 +157,7 @@ class SpeakerTest(unittest.TestCase):
                                     "Claude Code added a history tool."}])
         self.addCleanup(fake.close)
         root = Path(tempfile.mkdtemp(prefix="shaft-inst-"))
+        self.addCleanup(shutil.rmtree, root, True)
         (root / "memory" / "episodes").mkdir(parents=True)
         (root / "config.env").write_text(f'LLM_BASE_URL="{fake.url}"\nLLM_MODEL="m"\n')
         recs = [{"kind": "talk", "talk_id": "t1", "role": "user", "content": "I added a history tool for you.",
@@ -180,6 +184,7 @@ class JournalHeadingTest(unittest.TestCase):
                 "s.append_journal('Sleep', '### 2026-10-13T04:40 Sleep cycle\\n\\nConsolidated.')\n"
                 "print(s.journal.read_text())")
         root = Path(tempfile.mkdtemp(prefix="shaft-inst-"))
+        self.addCleanup(shutil.rmtree, root, True)
         r = subprocess.run([sys.executable, "-E", "-s", "-c", code], cwd=TEMPLATE, capture_output=True, text=True,
                            env={"PATH": "/usr/bin:/bin", "SHAFT_ROOT": str(root)})
         self.assertEqual(r.returncode, 0, r.stderr)

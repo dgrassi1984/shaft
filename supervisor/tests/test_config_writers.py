@@ -38,7 +38,10 @@ Path("tests/test_text_stats.py").write_text(sys.argv[1])
 with Path("memory/journal.md").open("a") as f:
     f.write("made text_stats\n")
 Path(".tmp/working").write_text("1")
+end = time.time() + 900
 while not Path(".tmp/done").exists():
+    if time.time() > end or not Path(".tmp/working").exists():     # the test is gone: never outlive it
+        sys.exit(1)
     time.sleep(0.05)
 """
 

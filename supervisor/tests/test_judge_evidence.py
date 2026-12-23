@@ -11,6 +11,7 @@ so an instance that cuts its own log again fails this invariant.
 from __future__ import annotations
 
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -61,6 +62,7 @@ globals().update(in_every_confidence_mode(FullEvidenceReachesTheJudge))
 class JudgeCase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="shaft-judge-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.root = self.tmp / "x"
         for rel, text in {"self/self.md": "# Self\nme\n", "self/personality.md": "## Core\n- calm\n",
                           "memory/facts.md": "# Facts\n- [2026-10-13 10:00] a fact\n",

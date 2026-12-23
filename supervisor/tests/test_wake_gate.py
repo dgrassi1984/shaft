@@ -642,8 +642,16 @@ class StderrTest(unittest.TestCase):
         self.assertTrue(autonomy.stderr_tail(proc).endswith("the end"))
 
     def test_a_grandchild_holding_the_pipe_never_blocks_the_loop(self):
-        proc = self.child("import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time; "
-                          "time.sleep(30)']); sys.stderr.write('boom'); sys.stderr.flush()")
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        done = folder / "done"
+        grandchild = ("import time; from pathlib import Path\n"
+                      f"done = Path({str(done)!r}); end = time.monotonic() + 30\n"
+                      "while not done.exists() and time.monotonic() < end: time.sleep(0.05)")
+        proc = self.child(f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {grandchild!r}]); "
+                          "sys.stderr.write('boom'); sys.stderr.flush()")
+        self.addCleanup(proc.stderr_reader.join, 5)
+        self.addCleanup(done.touch)
         proc.wait(timeout=20)
         t0 = time.monotonic()
         self.assertEqual(autonomy.stderr_tail(proc), "boom")

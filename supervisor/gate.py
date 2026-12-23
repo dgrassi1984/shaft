@@ -14,6 +14,7 @@ the commit, the change is held on the code the same way, its own checks run, and
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -553,9 +554,9 @@ def _python_id() -> str:
 
 def _test_env() -> dict[str, str]:
     """Keep the caller's tool search path and drop settings specific to how it launched SHAFT."""
-    from .gate_suite import CALLER_ENV, UNDER_TEST
+    from .gate_suite import CALLER_ENV, RUN_TEMP, UNDER_TEST
 
-    return {k: v for k, v in os.environ.items() if k not in CALLER_ENV and k != UNDER_TEST}
+    return {k: v for k, v in os.environ.items() if k not in CALLER_ENV and k not in (UNDER_TEST, RUN_TEMP)}
 
 
 def _env_id(env: dict) -> str:
@@ -721,12 +722,13 @@ def _part(part: str, tree: Path, env: dict, timeout_s: int, label: str) -> tuple
         p = _stage(f"supervisor invariants ({label}), {part} part",
                    [PYTHON, "-E", "-s", "-m", "supervisor.gate_suite", part, "--nonce-stdin", "--workers",
                     str(GATE_WORKERS)], timeout_s, input=nonce + "\n", cwd=tree,
-                   env={**env, "TMPDIR": temp, gate_suite.RUN_TEMP: temp})
+                   env={**env, gate_suite.RUN_TEMP: temp})   # its runner sets TMPDIR: an older tree's never does
     except StageTimedOut:
         _log_part(part, label, started, None, None, timeout_s)
         raise
     finally:
-        gate_suite.end_orphans(temp)
+        for command in gate_suite.end_orphans(temp):
+            _log(f"gate: {label}, {part} part: a process left running, ended: {command}")
         gate_suite.remove_temp(temp)
     seconds = time.monotonic() - t0
     r = gate_suite.report(p.stdout, nonce)
@@ -963,21 +965,26 @@ def _test_profile(instance_root: Path, home: Path, env_root: Path, data_root: Pa
     from . import pyenv
     fd, prof_name = tempfile.mkstemp(prefix="shaft-tests-", suffix=".sb")   # outside the instance
     prof = Path(prof_name)
-    with os.fdopen(fd, "w") as f:
-        if data_root is None:
-            f.write(sandbox.profile(instance_root, home, [], env_root=env_root))
-            # #86: tests may use scratch space, but cannot chmod, replace or rewrite the code they judge.
-            code_root = instance_root.resolve()
-            f.write(f"(deny file-write* (literal {sandbox._q(code_root)}))\n")
-        else:   # the instance's own sandbox, as at launch; the copy read-only but for its scratch space
-            f.write(sandbox.profile(data_root, home, [], env_root=env_root))
-            f.write(sandbox.protected_code(instance_root, home))
-            f.write(f"(allow file-write* (subpath {sandbox._q(instance_root.resolve() / '.tmp')}))\n")
-            code_root = Path(data_root).resolve()
-            for name in pyenv.ENV_DIRS:   # read in place, never changed (#86; Codex review of the fix)
+    try:
+        with os.fdopen(fd, "w") as f:
+            if data_root is None:
+                f.write(sandbox.profile(instance_root, home, [], env_root=env_root))
+                # #86: tests may use scratch space, but cannot chmod, replace or rewrite the code they judge.
+                code_root = instance_root.resolve()
+                f.write(f"(deny file-write* (literal {sandbox._q(code_root)}))\n")
+            else:   # the instance's own sandbox, as at launch; the copy read-only but for its scratch space
+                f.write(sandbox.profile(data_root, home, [], env_root=env_root))
+                f.write(sandbox.protected_code(instance_root, home))
+                f.write(f"(allow file-write* (subpath {sandbox._q(instance_root.resolve() / '.tmp')}))\n")
+                code_root = Path(data_root).resolve()
+                for name in pyenv.ENV_DIRS:   # read in place, never changed (#86; Codex review of the fix)
+                    f.write(f"(deny file-write* (subpath {sandbox._q(code_root / name)}))\n")
+            for name in CODE_PATHS:
                 f.write(f"(deny file-write* (subpath {sandbox._q(code_root / name)}))\n")
-        for name in CODE_PATHS:
-            f.write(f"(deny file-write* (subpath {sandbox._q(code_root / name)}))\n")
+    except BaseException:     # a refused sandbox: the caller never got the file to remove (543 left by 2026-12-23)
+        with contextlib.suppress(OSError):
+            prof.unlink(missing_ok=True)
+        raise
     return prof
 
 

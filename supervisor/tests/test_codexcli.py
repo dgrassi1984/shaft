@@ -196,7 +196,10 @@ def actions():
         if 'sleep' in action:
             time.sleep(action['sleep'])
         elif 'wait' in action:
+            end = time.monotonic() + 300
             while not Path(__file__).with_suffix('.release').exists():
+                if time.monotonic() > end or not Path(__file__).exists():   # the test is gone: never outlive it
+                    sys.exit(1)
                 time.sleep(0.02)
         elif 'text' in action:
             text = action['text']
