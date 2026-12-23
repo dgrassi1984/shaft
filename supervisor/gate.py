@@ -967,6 +967,8 @@ def instance_part_failures(instance_root: Path, timeout_s: int = GATE_TIMEOUT_S)
             return None
         ok, _, full, _, _ = _part("instance", tree, {**_test_env(), "SHAFT_UNDER_TEST": str(instance_root)},
                                   timeout_s, label)
+    except GaveWay:
+        raise
     except Exception as e:   # StageTimedOut included: no answer, never a guess
         _log(f"gate: the instance part on {instance_root} could not be run for comparison: {type(e).__name__}: {e}")
         return None
@@ -1007,6 +1009,14 @@ class Output(str):
         out = super().__new__(cls, text)
         out.cause, out.why, out.failing, out.recheck = cause, why, tuple(failing), tuple(recheck)
         return out
+
+
+def stopped(g: GaveWay) -> Output:
+    """The gate's output when it gave way: no verdict, whatever it had found."""
+    out = Output(f"== gate stopped ==\n{g}: stopped for a reply to the operator, no verdict", "baseline",
+                 "its checks were stopped for a reply to the operator")
+    out.waits = out.gave_way = True
+    return out
 
 
 def _names(names: list[str], most: int = 5) -> str:
@@ -1054,6 +1064,8 @@ def own_tests_failures(instance_root: Path, home: Path, env_root: Path, data_roo
         prof = _test_profile(instance_root, home, env_root, data_root)
         env = sandbox.agent_env(_test_env(), TMPDIR=str(tmp), SHAFT_PYTHON=py)
         passed, _, whole = _instance_tests(instance_root, prof, env, py, timeout_s, Path(data_root or env_root).name)
+    except GaveWay:
+        raise
     except Exception as e:   # StageTimedOut included: no answer, never a guess
         _log(f"gate: the instance's own tests on {instance_root} could not be run for comparison: "
              f"{type(e).__name__}: {e}")
@@ -1227,10 +1239,7 @@ def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
         out.refused = True
         return False, out
     except GaveWay as g:
-        out = Output(f"== gate stopped ==\n{g}: stopped for a reply to the operator, no verdict", "baseline",
-                     "its checks were stopped for a reply to the operator")
-        out.waits = out.gave_way = True
-        return False, out
+        return False, stopped(g)
     except StageTimedOut as t:
         _log(f"gate: {instance_root}: {t}")
         outputs.append(f"== {t.stage} ==\n" + (t.tail + "\n" if t.tail else "")

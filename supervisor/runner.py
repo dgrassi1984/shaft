@@ -1952,7 +1952,7 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
         after, too_big = None, str(e)
     touched = gate.changed(before["code"], after) if after is not None else []
     unchecked: list[dict] = []
-    if touched and not defer_code and regating is None:
+    if (touched or config_writes) and after is not None and not defer_code and regating is None:
         base, unchecked = _with_unchecked(name, before["code"])
         before = {**before, "code": base}
         touched = gate.changed(base, after)
@@ -1973,6 +1973,9 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
         _too_big_to_check(name, root, before["code"], config_writes, too_big)
     elif touched or configured:
         kept_reason = ""
+        # Plugins and tests run in processes of their own, so the next reply may start with them unchecked; shaft/ is
+        # the agent that answers it, and config lines are never held: those checks end first.
+        apart = not configured and not linked and all(p.startswith(("plugins/", "tests/")) for p in touched)
         if linked:   # fail closed, untested: code paths hold no links, hard links or pipes (gate.Link, gate.Invalid)
             ok, test_log = False, ("== links ==\nA link, a hard link or a pipe where code belongs is never kept, "
                                    "whatever it points to: " + ", ".join(
@@ -1983,9 +1986,6 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
                 config = safe_read_bytes(root, "config.env", b"")
                 copies = SUP_DIR / "protected" / name
                 with protected.copy(after, copies, name, config, instance=root) as tree:
-                    # Plugins and tests run in processes of their own, so the next reply may start with them unchecked;
-                    # shaft/ is the agent that answers it, and config lines are never held: those checks end first.
-                    apart = not configured and all(p.startswith(("plugins/", "tests/")) for p in touched)
                     with core.timed_phase("gate"), gate.giving_way(partial(waiting_replies, name), apart):
                         ok, test_log = gate.run_tests(tree, HOME, env_root=root, data_root=root)
             except Exception as e:   # a failed copy is a failed gate, never an unchecked change kept
@@ -1997,19 +1997,28 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
                     f"the gate's protected copy of my code failed ({type(e).__name__}: {e})")
         if getattr(test_log, "refused", False):
             raise RunRefused(test_log.why)   # keep code/config unsettled; no revert, hold attempt or probation
-        if not ok and getattr(test_log, "own_only", False) and test_log.own_signatures:
-            try:
-                if config_writes:
-                    config = gate.config_without(config.decode(), config_writes)[0].encode()
-                with protected.copy(before["code"], copies, name, config, instance=root) as base:
-                    old = gate.own_tests_failures(base, HOME, env_root=root, data_root=root)
-                if old and all(n in old and old[n].replace(str(base), str(tree)) == sig
-                               for n, sig in test_log.own_signatures.items()):
-                    kept_reason = ("kept: its only failures fail the same way before the change: "
-                                   + ", ".join(sorted(test_log.own_signatures)))
-                    ok = True
-            except Exception as e:  # no comparison: retain the original failed verdict
-                log(f"{name}: could not compare own tests with approved code: {type(e).__name__}: {e}")
+        verdict = None
+        try:   # the comparisons with the code before the change run tests too: they give way as the gate does
+            with gate.giving_way(partial(waiting_replies, name), apart):
+                if not ok and getattr(test_log, "own_only", False) and test_log.own_signatures:
+                    try:
+                        if config_writes:
+                            config = gate.config_without(config.decode(), config_writes)[0].encode()
+                        with protected.copy(before["code"], copies, name, config, instance=root) as base:
+                            old = gate.own_tests_failures(base, HOME, env_root=root, data_root=root)
+                        if old and all(n in old and old[n].replace(str(base), str(tree)) == sig
+                                       for n, sig in test_log.own_signatures.items()):
+                            kept_reason = ("kept: its only failures fail the same way before the change: "
+                                           + ", ".join(sorted(test_log.own_signatures)))
+                            ok = True
+                    except gate.GaveWay:
+                        raise
+                    except Exception as e:  # no comparison: retain the original failed verdict
+                        log(f"{name}: could not compare own tests with approved code: {type(e).__name__}: {e}")
+                if apart and not ok and not getattr(test_log, "waits", False):
+                    verdict = _cause(name, root, before["code"], test_log)
+        except gate.GaveWay as g:
+            ok, test_log = False, gate.stopped(g)
         files = touched + (["config.env"] if configured else [])
         if regating and getattr(test_log, "waits", False) and waiting_replies(name):
             test_log.gave_way = True             # its shared part stopped for the reply too: no try spent
@@ -2076,7 +2085,7 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
             undone = touched + ([f"config.env ({', '.join(back)})"] if back else [])
             names = gate.failing_tests(test_log)
             kept_at = next((l[len("full log: "):] for l in test_log.splitlines() if l.startswith("full log: ")), "")
-            cause, why = _cause(name, root, before["code"], test_log)   # after the put-back: nothing runs meanwhile
+            cause, why = verdict or _cause(name, root, before["code"], test_log)
             failing = list(getattr(test_log, "failing", ())) or names
             held, result = "", "candidate-failed"
             if cause == "baseline":
@@ -2142,6 +2151,7 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
         return False
     if kept:
         _retire_riders(name, root, after, regating)
+    _drop_unchecked(name, unchecked)             # replaced or undone by this change: their base is no longer true
     from . import metrics   # judged outcomes, calibration stats, probation of self-changes
     if kept:
         head = git_wt(root, "rev-parse", "HEAD").stdout.strip()
@@ -2183,6 +2193,8 @@ def _cause(name: str, root: Path, approved: dict | None, test_log: str) -> tuple
         with protected.copy(approved, SUP_DIR / "protected" / name, name, safe_read_bytes(root, "config.env", b""),
                             instance=root) as tree:
             base = gate.instance_part_failures(tree)
+    except gate.GaveWay:
+        raise
     except Exception as e:   # no answer: the gate's verdict stands as the change's
         log(f"{name}: the failing supervisor tests could not be run on its approved code: {type(e).__name__}: {e}")
         return cause, why
@@ -2235,6 +2247,8 @@ def _drop_unchecked(name: str, unchecked: list[dict]) -> None:
     """Their files went into the later change, held or put back whole with it: no longer held on their own."""
     from . import gate_held
     for meta in unchecked:
+        if meta["id"] not in {m["id"] for m in gate_held.pending(name)}:
+            continue
         gate_held.drop(name, meta["id"])
         log(f"{name}: held code change {meta['id']} joined to a later change")
 
@@ -2345,9 +2359,9 @@ def _regate_held(name: str) -> bool:
         with run_lock(name, wait=False, kind="re-gate"):
             # The unchecked one first: a failure of it would be blamed on another gated with it on the code.
             for meta in sorted(gate_held.pending(name), key=lambda m: not m.get("gave_way")):
-                if meta["id"] not in {m["id"] for m in gate_held.pending(name)}:
-                    continue   # kept as a rider of an earlier one's passing gate: its record is gone (Codex review)
                 approved = _reconcile(name, root)
+                if meta["id"] not in {m["id"] for m in gate_held.pending(name)}:
+                    continue   # kept as a rider of a passing gate (an earlier one's, _reconcile's): its record is gone
                 files = sorted(meta["files"])
                 when = meta.get("held_at", "?").replace("T", " ")
                 if meta.get("on_code") and not gate_held.on_code(meta, approved):

@@ -11,7 +11,7 @@ from unittest import mock
 from supervisor import alongside, autonomy, gate, gate_held, runner
 from supervisor.tests import test_gate as tg
 from supervisor.tests import test_run_transaction as trx
-from supervisor.tests.test_gate_held import EDITS, NEW, HeldCase
+from supervisor.tests.test_gate_held import EDITS, NEW, OTHER, HeldCase
 
 SLEEP = [sys.executable, "-c", "import time; time.sleep(60)"]
 EDITS_AGENT = "import pathlib\npathlib.Path('shaft/zz_own.py').write_text('X = 1\\n')\n"
@@ -144,6 +144,41 @@ class GivesWayTest(HeldCase):
                 self.assertEqual(self.code_status(), "")
                 self.regate()                                             # nothing is left of either
                 self.assertEqual((self.held(), self.plugin()), ([], NEW if kept else trx.COMMITTED))
+
+    def test_a_config_line_never_carries_it_in_unchecked(self):
+        self.give_way()
+        self.waiting = False
+        code = dict(gate.snapshot(self.root))
+        with self.patched():
+            base, unchecked = runner._with_unchecked("kiln", code)
+            self.assertEqual(base["plugins/text_stats/main.py"].decode(), trx.COMMITTED)
+            before = runner._snapshot(self.root, code)
+            self.verdict = "candidate"
+            runner._settle("kiln", self.root, "live", before, [], [{"key": "X", "old": None, "new": "1"}])
+        self.assertEqual((len(unchecked), self.plugin(), self.held()), (1, trx.COMMITTED, []))
+
+    def test_replaced_or_undone_it_is_no_longer_held(self):
+        for text in (OTHER, trx.COMMITTED):
+            with self.subTest(text=text):
+                self.give_way()
+                self.waiting = False
+                self.assertEqual(self.cycle("import pathlib\n"
+                                            f"pathlib.Path('plugins/text_stats/main.py').write_text({text!r})\n"), 0)
+                self.assertEqual((self.held(), self.plugin(), self.code_status()), ([], text, ""))
+
+    def test_it_cannot_be_withdrawn_unchecked(self):
+        held = self.give_way()
+        with self.patched(), self.assertRaisesRegex(ValueError, "put its files back"):
+            gate_held.withdraw("kiln", held["id"], "not wanted")
+        self.assertEqual(len(self.held()), 1)
+
+    def test_the_comparison_with_the_code_before_it_gives_way_too(self):
+        self.verdict = "candidate"
+        with mock.patch.object(runner, "_cause", side_effect=gate.GaveWay("instance part")):
+            self.assertEqual(self.cycle(EDITS), 0)
+        held, = self.held()
+        self.assertTrue(held["gave_way"])
+        self.assertEqual(self.plugin(), NEW)
 
     def test_one_held_off_the_code_goes_back_there(self):
         self.hold_one()

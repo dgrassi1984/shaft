@@ -230,6 +230,9 @@ def withdrawal(name: str, hid: str, reason: str, held: list[dict]) -> tuple[dict
     meta = next((m for m in held if m["id"] == hid), None)
     if meta is None:
         raise ValueError(f"no held change {hid!r}; your held ids: " + (", ".join(m["id"] for m in held) or "none"))
+    if meta.get("gave_way"):   # without its record it would be the next run's baseline, never checked
+        raise ValueError(f"{hid} is on your code and no test of it has finished yet: to give it up, put its files back "
+                         f"({', '.join(sorted(meta['files']))}); it is then no longer held")
     return meta, (f"withdrawn held change {hid}: {', '.join(sorted(meta['files']))}; {reason.strip()}"
                   + ("; it is still on my code, unapproved: my next run's gate checks it with its own changes"
                      if meta.get("on_code") else ""))
@@ -310,6 +313,7 @@ def describe(name: str, limit: int = 20, as_of: datetime | None = None) -> str:
                                                      if held else ""))
         for m in held:
             lines.append(f"  {m['id']} held {m.get('held_at', '?').replace('T', ' ')}"
-                         + (" (still on my code)" if m.get("on_code") else "")
+                         + (" (on my code, not checked yet)" if m.get("gave_way") else
+                            " (still on my code)" if m.get("on_code") else "")
                          + f", re-gated {m.get('tries', 0)} of {TRIES} times: {', '.join(m['files'])} — {m.get('why', '')}")
     return "\n".join(lines)
