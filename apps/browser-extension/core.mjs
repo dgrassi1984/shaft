@@ -231,27 +231,114 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething) {
     return style.display !== "none" && style.visibility === "visible" && !el.closest('[aria-hidden="true"]') &&
       (style.display === "contents" || el.getClientRects().length > 0);
   }
+  const under = ({ x, y }) => {
+    let top = document.elementFromPoint(x, y);
+    for (let inner; (inner = top?.shadowRoot?.elementFromPoint(x, y)) && inner !== top;) top = inner;
+    return top;
+  };
   if (mode === "hit") {
-    let top = document.elementFromPoint(arg.x, arg.y);
-    for (let inner; (inner = top?.shadowRoot?.elementFromPoint(arg.x, arg.y)) && inner !== top;) top = inner;
-    if (["iframe", "frame", "object", "embed"].includes(tag(top))) return false;
+    // The middle of its first box, and what is really there.
+    const box = this.getClientRects()[0];
+    const point = box && { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) };
+    const top = point && under(point);
+    const seen = { point, top: tag(top), view: [innerWidth, innerHeight], scroll: [Math.round(scrollX), Math.round(scrollY)] };
+    if (["iframe", "frame", "object", "embed"].includes(tag(top))) return { seen };
     for (let el = top; el; el = parent(el)) {
-      if (el === this) return true;
-      if (tag(el) === "label" && el.control === this) return true;
-      if (interactive(el)) return false;
+      if (el === this || tag(el) === "label" && el.control === this) return { point };
+      if (interactive(el)) break;
     }
-    return false;
+    return { seen };
   }
   if (mode === "active") return this.getRootNode().activeElement === this;
   if (mode === "connected") return this.isConnected && this.ownerDocument === document;
-  // Keys the page never got, and text the field did not take.
-  if (mode === "listen") {
-    globalThis.shaftHeard = false;
-    window.addEventListener("keydown", event => { if (event.isTrusted) globalThis.shaftHeard = true; }, { capture: true, once: true });
+  // The action happens inside the page, never through the browser's own mouse and keyboard: Vivaldi gives a background
+  // tab's keys to the tab the operator is in, and a click there takes their keyboard to the background tab.
+  const fire = (Kind, node, name, more = {}) => node.dispatchEvent(new Kind(name, {
+    bubbles: !/(enter|leave)$/.test(name), cancelable: !/(enter|leave)$/.test(name), composed: true, view: window, ...more }));
+  const pointer = ({ x, y }) => ({ clientX: x, clientY: y, screenX: x, screenY: y, pointerId: 1, pointerType: "mouse", isPrimary: true });
+  if (mode === "hover") {
+    const top = under(arg);
+    for (const [Kind, kind] of [[PointerEvent, "pointer"], [MouseEvent, "mouse"]]) {
+      for (const name of ["over", "enter", "move"]) fire(Kind, top, kind + name, pointer(arg));
+    }
     return true;
   }
-  if (mode === "heard") return globalThis.shaftHeard;
-  if (mode === "onStrip") return document.elementFromPoint(4, 4)?.id === "shaft-browser-signal";
+  if (mode === "click") {
+    const top = under(arg);
+    const down = { ...pointer(arg), button: 0, buttons: 1, detail: 1 };
+    const up = { ...down, buttons: 0 };
+    const mouse = fire(PointerEvent, top, "pointerdown", down);
+    if (mouse && fire(MouseEvent, top, "mousedown", down)) {
+      const target = above(top, "a[href], button, input, select, textarea, summary, [tabindex], [contenteditable]");
+      if (target) target.focus({ preventScroll: true });
+      else document.activeElement?.blur();
+    }
+    fire(PointerEvent, top, "pointerup", up);
+    if (mouse) fire(MouseEvent, top, "mouseup", up);
+    if (top.isConnected) fire(PointerEvent, top, "click", up);
+    return true;
+  }
+  if (mode === "insert") {
+    // The browser does not ask the page first here, as it does for a key; an editor that writes the text itself says no.
+    if (!fire(InputEvent, this, "beforeinput", { inputType: "insertText", data: arg })) return true;
+    return arg ? document.execCommand("insertText", false, arg) : document.execCommand("delete");
+  }
+  if (mode === "press") {
+    const { key } = arg;
+    const keys = { key, code: key, keyCode: arg.code, which: arg.code };
+    let go = fire(KeyboardEvent, this, "keydown", keys);
+    if (go && key === "Enter") go = fire(KeyboardEvent, this, "keypress", { ...keys, charCode: 13 });
+    if (go && this.isConnected) {
+      const field = editable(this);
+      const step = { ArrowLeft: ["backward", "character"], ArrowRight: ["forward", "character"], ArrowUp: ["backward", "line"],
+        ArrowDown: ["forward", "line"], Home: ["backward", "lineboundary"], End: ["forward", "lineboundary"] }[key];
+      if (key === "Enter") {
+        if (this.isContentEditable) document.execCommand("insertParagraph");
+        else if (tag(this) === "textarea") { if (field) document.execCommand("insertLineBreak"); }
+        else if (this.matches("a[href], button, summary") || ["submit", "button", "reset", "image"].includes(type(this))) this.click();
+        else if (tag(this) === "input" && this.form) {
+          const submit = Array.from(this.form.elements).concat(Array.from(this.form.querySelectorAll('input[type="image"]')))
+            .find(el => ["submit", "image"].includes(type(el)));
+          const single = Array.from(this.form.elements).filter(el => tag(el) === "input" && editable(el)).length < 2;
+          if (submit) submit.click();
+          else if (single) this.form.requestSubmit();
+        }
+      } else if (key === "Backspace") {
+        if (field) document.execCommand("delete");
+      } else if (key === "Escape") {
+        above(this, "dialog[open]")?.requestClose?.();
+      } else if (key === "Tab") {
+        const stops = below(document, 'a[href], button, input, select, textarea, summary, [tabindex], [contenteditable]')
+          .filter(el => el.tabIndex >= 0 && !disabled(el) && visible(el));
+        stops[stops.indexOf(this) + 1]?.focus();
+      } else if (field && step) {
+        getSelection().modify("move", ...step);
+      } else if (!["select", "input"].includes(tag(this))) {
+        scrollFrom(this, key);
+      }
+    }
+    if (this.isConnected) fire(KeyboardEvent, this, "keyup", keys);
+    return true;
+  }
+  if (mode === "scroll") {
+    const middle = under({ x: innerWidth / 2, y: innerHeight / 2 });
+    fire(WheelEvent, middle ?? document.documentElement, "wheel", { deltaY: innerHeight * (["up", "PageUp"].includes(arg) ? -1 : 1) });
+    scrollFrom(middle, arg);
+    return true;
+  }
+  function scrollFrom(from, how) {
+    const back = ["up", "PageUp", "ArrowUp", "ArrowLeft", "Home"].includes(how);
+    const across = ["ArrowLeft", "ArrowRight"].includes(how);
+    const page = document.scrollingElement ?? document.documentElement;
+    let box = page;
+    for (let el = from; el && el !== page && el !== document.body; el = parent(el)) {
+      const [size, room, at] = across ? [el.scrollWidth, el.clientWidth, el.scrollLeft] : [el.scrollHeight, el.clientHeight, el.scrollTop];
+      const overflow = getComputedStyle(el)[across ? "overflowX" : "overflowY"];
+      if (["auto", "scroll"].includes(overflow) && (back ? at > 0 : at + room < size - 1)) { box = el; break; }
+    }
+    const by = how.startsWith("Arrow") ? 40 : ["Home", "End"].includes(how) ? box.scrollHeight : innerHeight;
+    box.scrollBy({ [across ? "left" : "top"]: back ? -by : by, behavior: "instant" });
+  }
   if (mode === "holds") return clean(this.isContentEditable ? this.innerText : this.value) === clean(arg);
   if (mode === "choose") {
     const index = Array.from(this.options).findIndex(option => option.label === arg.text && option.value === arg.value);

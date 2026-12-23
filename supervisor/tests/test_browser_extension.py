@@ -210,6 +210,11 @@ class Site(BaseHTTPRequestHandler):
             "/frame-link": """<title>Frame link</title><a href="/story" aria-label="Story"
                 style="display:block;position:absolute;top:100px;left:0;width:400px;height:200px"><iframe
                 src="http://frame.example/clickable" style="width:400px;height:200px;border:0"></iframe></a>""",
+            "/front": """<title>Front</title><input autofocus onkeydown="fetch('/front-touched')" onblur="fetch('/front-touched')">
+                <script>document.querySelector("input").focus(); fetch("/front-ready")</script>""",
+            "/keys": """<title>Keys</title><form action="/keyed"><label>Find <input name="q"></label><button>Go</button></form>
+                <label>Notes <textarea></textarea></label><p id="heard"></p><div style="height:4000px"></div>
+                <script>document.addEventListener("keydown", e => heard.textContent += " " + e.key + e.keyCode)</script>""",
             "/stubborn": """<title>Stubborn</title><label>Message <input onbeforeinput="event.preventDefault()"></label>
                 <label>Code <input value="private-plain"></label>""",
             "/clickable": """<body onmousedown="fetch('/frame-clicked')" style="height:200px">x</body>""",
@@ -420,7 +425,7 @@ class ChromiumTest(unittest.TestCase):
         self.assertTrue(act("type", "Message", look, text="new\nvalue")["ok"])
         look = lookup()
         self.assertEqual(request("facts", action="click", ref=hidden_ref)["error"], "no-element")
-        self.assertIn("Trusted click", [row.get("name") for row in look["outline"]])
+        self.assertIn("Untrusted click", [row.get("name") for row in look["outline"]])
         self.assertIn("Trusted input newvalue", [row.get("text") for row in look["outline"]])
         self.assertEqual(next(row["value"] for row in look["outline"] if row.get("name") == "Message"), "newvalue")
         n += 1
@@ -535,6 +540,58 @@ class ChromiumTest(unittest.TestCase):
         self.assertEqual(self.said(lambda row: row.get("id") == second_id)["error"], "stopped")
         time.sleep(1)
         self.assertEqual(self.site.posts, [])
+
+    def test_the_operators_tab_keeps_its_keyboard(self):
+        """Vivaldi gives a background tab's keys to the selected tab, and a click there takes the keyboard to the
+        background tab: the operator's own typing would land in the instance's page. No browser input is used at all."""
+        for code in ("act.mjs", "core.mjs"):
+            self.assertNotIn('"Input.', (EXTENSION / code).read_text())
+        self.put()
+        self.start()
+        self.said(lambda row: row.get("hello"), 60)
+        subprocess.run([NODE, "-e", """
+            const [port, path] = require("fs").readFileSync(process.argv[1] + "/DevToolsActivePort", "utf8").split("\\n");
+            const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
+            socket.onopen = () => socket.send(JSON.stringify({ id: 1, method: "Target.createTarget",
+              params: { url: "http://mine.example/front" } }));
+            socket.onmessage = () => process.exit(0);""", str(self.dir / "profile")], check=True, timeout=60)
+        for _ in range(1200):
+            if ("mine.example", "/front-ready") in self.site.seen:
+                break
+            time.sleep(0.05)
+        time.sleep(1)
+        self.assertIn(("mine.example", "/front-ready"), self.site.seen)
+        self.site.seen.clear()
+        n = 1
+        tab = self.ask(n, "open", url="http://news.example/keys")["result"]["tab"]
+
+        def ask(op, **args):
+            nonlocal n
+            n += 1
+            answer = self.ask(n, op, tab=tab, run="keys", who="example", expires=int(time.time() * 1000) + 60_000, **args)
+            self.assertTrue(answer["ok"], answer)
+            return answer["result"]
+
+        def act(action, name="", approved=False, **args):
+            if name:
+                args["ref"] = next(row["ref"] for row in ask("look")["outline"] if row.get("name") == name)
+            ask("act", action=action, digest=ask("facts", action=action, **args)["digest"], approved=approved, **args)
+
+        def value(name):
+            return next(row.get("value") for row in ask("look")["outline"] if row.get("name") == name)
+        act("click", "Notes")
+        act("type", "Notes", text="one")
+        act("press", "Notes", key="Enter")
+        act("press", "Notes", key="Backspace")
+        act("press", "Notes", key="Backspace")
+        self.assertNotIn(("mine.example", "/front-touched"), self.site.seen)
+        self.assertEqual(value("Notes"), "on")
+        act("scroll", key="down")
+        self.assertIn("Enter13 Backspace8 Backspace8", str(ask("look")["outline"]))
+        act("type", "Find", text="shoes")
+        act("press", "Find", key="Enter", approved=True)
+        self.assertIn(("news.example", "/keyed?q=shoes"), self.site.seen)
+        self.assertNotIn(("mine.example", "/front-touched"), self.site.seen)
 
     def test_a_detach_that_fails_is_tried_again(self):
         self.put()

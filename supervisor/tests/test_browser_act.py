@@ -276,7 +276,7 @@ class EndToEndTest(ActCase):
         draft, = outbox._load("example")
         self.assertIn("hello there", draft["text"])
         self.assertEqual(self.browser.site.posts, [])
-        self.assertIn("done", browser_act.execute("example", draft, [0]))
+        self.assertIn("Browser action done", browser_act.execute("example", draft, [0]))
         self.assertEqual(self.posts(1), [("/letter-sent", b"message=hello+there")])
         browser_act.execute("example", draft, [0])
         # A harmless name that sends by script is stopped in the browser; the next try asks.

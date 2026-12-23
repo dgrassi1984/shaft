@@ -247,12 +247,21 @@ async function evaluate(state, page, expression, returnByValue = false) {
   return result;
 }
 
-async function call(state, objectId, fn, args, returnByValue = true) {
+async function call(state, objectId, fn, args, returnByValue = true, userGesture = false) {
   const { result, exceptionDetails } = await command(state, "Runtime.callFunctionOn", {
-    objectId, functionDeclaration: fn, arguments: args, returnByValue,
+    objectId, functionDeclaration: fn, arguments: args, returnByValue, userGesture,
   });
   if (exceptionDetails) fail("failed");
   return result;
+}
+
+// Vivaldi may leave a tab opened in the background 0 by 0 until it is first shown: nothing in it can be hit. The size
+// given here ends when the debugger lets go.
+async function giveSize(state, page) {
+  const empty = async () => (await evaluate(state, page, "!innerWidth || !innerHeight", true)).value;
+  if (!await empty()) return;
+  await command(state, "Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 0, mobile: false });
+  for (let tries = 0; tries < 20 && await empty(); tries += 1) await new Promise(resolve => setTimeout(resolve, 50));
 }
 
 async function resolve(state, page, ref) {
@@ -326,49 +335,16 @@ function allowed(state, data) {
 }
 
 async function hit(state, object) {
-  const { quads } = await command(state, "DOM.getContentQuads", { objectId: object });
-  const quad = quads[0];
-  if (!quad) fail("covered");
-  const x = Math.round((quad[0] + quad[2] + quad[4] + quad[6]) / 4);
-  const y = Math.round((quad[1] + quad[3] + quad[5] + quad[7]) / 4);
-  if (!(await call(state, object, inspection, [{ value: "hit" }, { value: { x, y } }])).value) fail("covered");
-  return { x, y };
+  const { point, seen } = (await call(state, object, inspection, [{ value: "hit" }, { value: null }])).value;
+  if (!point) throw new TabError("covered", JSON.stringify(seen));
+  return point;
 }
 
-async function key(state, key) {
-  const params = { key, code: key, windowsVirtualKeyCode: pressKeys[key] };
-  await command(state, "Input.dispatchKeyEvent", {
-    ...params, type: key === "Enter" ? "keyDown" : "rawKeyDown",
-    ...(key === "Enter" ? { text: "\r" } : {}),
-  }, true);
-  await command(state, "Input.dispatchKeyEvent", { ...params, type: "keyUp" }, true);
-}
-
-// Vivaldi gives a background tab no keys until it has had a mouse click. A Shift that does not arrive tells, and the
-// click goes to SHAFT's own strip, so nothing on the page is pressed.
-async function wake(state, object) {
-  const probe = async mode => (await call(state, object, inspection, [{ value: mode }, { value: null }])).value;
-  const shift = { key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 };
-  const hears = async () => {
-    await probe("listen");
-    await command(state, "Input.dispatchKeyEvent", { ...shift, type: "rawKeyDown", modifiers: 8 });
-    await command(state, "Input.dispatchKeyEvent", { ...shift, type: "keyUp" });
-    return probe("heard");
-  };
-  if (await hears()) return;
-  const touch = on => chrome.scripting.executeScript({ target: state.target, world: "ISOLATED", args: [on],
-    func: on => globalThis.shaftStrip?.style.setProperty("pointer-events", on ? "auto" : "none", "important") });
-  await touch(true);
-  try {
-    if (!await probe("onStrip")) fail("failed");
-    for (const type of ["mousePressed", "mouseReleased"]) {
-      await command(state, "Input.dispatchMouseEvent", { x: 4, y: 4, type, button: "left", clickCount: 1 });
-    }
-  } finally {
-    await touch(false).catch(() => {});
-  }
-  await command(state, "DOM.focus", { objectId: object });
-  if (!await hears()) fail("failed");
+// The page's own code runs inside this call: from here on the action may have happened.
+async function perform(state, object, mode, arg) {
+  check(state, !state.dispatched);
+  state.dispatched = true;
+  return (await call(state, object, inspection, [{ value: mode }, { value: arg }], true, true)).value;
 }
 
 async function prepareSubmit(state) {
@@ -419,7 +395,6 @@ async function act(state, page, object) {
   if (withRef.has(args.action)) {
     await command(state, "DOM.scrollIntoViewIfNeeded", { objectId: object });
     if (args.action !== "click") await command(state, "DOM.focus", { objectId: object });
-    if (args.action === "type" || args.action === "press") await wake(state, object);
   }
   const data = await facts(state, page, object);
   if (args.digest !== data.digest) fail("changed");
@@ -439,40 +414,34 @@ async function act(state, page, object) {
           await new Promise(resolve => setTimeout(resolve, 250));
         }
       }
-      await command(state, "Input.dispatchMouseEvent", { ...point, type: "mouseMoved" });
+      await call(state, object, inspection, [{ value: "hover" }, { value: point }]);
       // Moving the pointer runs the page's code: what is under it must still be what was approved.
       const afterMove = await hit(state, object);
       if (point.x !== afterMove.x || point.y !== afterMove.y || (await facts(state, page, object)).digest !== args.digest) fail("changed");
-      await command(state, "Input.dispatchMouseEvent", { ...point, type: "mousePressed", button: "left", clickCount: 1 }, true);
-      await command(state, "Input.dispatchMouseEvent", { ...point, type: "mouseReleased", button: "left", clickCount: 1 }, true);
+      await perform(state, object, "click", point);
       break;
     }
     case "type": {
       if (!(await call(state, object, inspection, [{ value: "selectAll" }, { value: null }])).value ||
           !(await call(state, object, inspection, [{ value: "active" }, { value: null }])).value) fail("changed");
       const text = data.facts.tag === "input" ? args.text.replace(/[\r\n]/g, "") : args.text;
-      await command(state, "Input.insertText", { text }, true);
+      await perform(state, object, "insert", text);
       state.differs = !(await call(state, object, inspection, [{ value: "holds" }, { value: text }])).value;
       break;
     }
     case "press":
       if (!(await call(state, object, inspection, [{ value: "active" }, { value: null }])).value) fail("changed");
-      await key(state, args.key);
+      await perform(state, object, "press", { key: args.key, code: pressKeys[args.key] });
       break;
     case "select": {
       // Not with the keyboard: on a Mac that opens a native menu over whatever the operator is using.
-      check(state, true);
-      state.dispatched = true;
-      if (!(await call(state, object, inspection, [{ value: "choose" }, { value: data.facts.select }])).value) fail("unknown");
+      if (!await perform(state, object, "choose", data.facts.select)) fail("unknown");
       break;
     }
     case "scroll": {
       const direction = args.key || args.text || args.option;
       if (!["up", "down", "PageUp", "PageDown"].includes(direction)) fail("not-allowed");
-      const viewport = await command(state, "Page.getLayoutMetrics");
-      const { clientWidth, clientHeight } = viewport.cssVisualViewport;
-      await command(state, "Input.dispatchMouseEvent", { type: "mouseWheel", x: Math.round(clientWidth / 2),
-        y: Math.round(clientHeight / 2), deltaX: 0, deltaY: clientHeight * (["up", "PageUp"].includes(direction) ? -1 : 1) }, true);
+      await perform(state, object, "scroll", direction);
       break;
     }
     case "back":
@@ -537,6 +506,7 @@ async function operation(state, op, getTab) {
     if (op === "act") await command(state, "Emulation.setFocusEmulationEnabled", { enabled: true });
     await signal(state, tab);
     const page = await world(state);
+    await giveSize(state, page);
     if (op === "look") {
       const result = await look(state, page);
       await signal(state, tab);
