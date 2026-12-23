@@ -184,7 +184,7 @@ struct GroupContextTests {
         await store.load()
         let first = Task { await store.addDecision("First") }
         defer { first.cancel() }
-        try #require(await eventually(within: .seconds(2)) { server.requests.count == 2 })
+        try #require(await eventually { server.requests.count == 2 })
         let second = Task { await store.setInstructions("Second") }
         defer { second.cancel() }
         try await Task.sleep(for: .milliseconds(100))
