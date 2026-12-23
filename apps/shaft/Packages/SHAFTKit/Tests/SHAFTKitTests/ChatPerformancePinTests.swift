@@ -42,10 +42,10 @@ struct ChatPerformancePinTests {
         #expect(feed.contains("end.follows && !end.landing && lastOnScreen != rows.last?.id"))
         // Moves in the same scroll view could change nothing for ten seconds, then left it blank (2026-12-23).
         #expect(feed.contains("guard rebuild.again() else { break }"))
-        // Only a blank feed is made anew (a row's unsent choice goes with it), and only a landing gives the tries back.
+        // Only a blank feed is made anew (a row's unsent choice goes with it), and only a landing or the reader gives the tries back.
         #expect(feed.contains("blanks = blank || pretend ? blanks + 1 : 0"))
         #expect(feed.contains("if rests >= 3 {\n            rescues = 0\n            rebuild.landed()"))
-        #expect(feed.components(separatedBy: "rebuild.landed()").count == 2)
+        #expect(feed.components(separatedBy: "rebuild.landed()").count == 3)
         #expect(feed.contains(".id(rebuild.count)"))
     }
 

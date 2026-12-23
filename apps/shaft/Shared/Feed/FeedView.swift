@@ -90,7 +90,10 @@ struct FeedView: View {
                                 ? bounds.maxY >= proxy.size.height : nil
                             drawn.withLock { $0[id] = seen }
                             return seen
-                        } action: { _ in }
+                        } action: { seen in
+                            // `lastOnScreen` can be set without its marker's report (`stranded`), which then never clears it.
+                            if seen != true, lastOnScreen == row.id { lastOnScreen = nil }
+                        }
                         .onDisappear { [drawn, id = row.id] in drawn.withLock { $0[id] = nil } }
                         .background(alignment: .bottom) {
                             if row.id == rows.last?.id {
@@ -131,7 +134,10 @@ struct FeedView: View {
         .onScrollPhaseChange { _, phase, context in
             switch phase {
             case .tracking: end.moving(touched: true)
-            case .interacting: end.moving(touched: false)
+            case .interacting:
+                end.moving(touched: false)
+                rescues = 0                                     // the reader's move ends what was tried before it
+                rebuild.landed()
             case .idle, .decelerating: if end.released(at: Self.distance(context.geometry)) { stickToBottom() }
             default: end.animating()
             }
@@ -171,7 +177,7 @@ struct FeedView: View {
             guard stranded else { return }
             try? await Task.sleep(for: .milliseconds(300))      // a row being measured shows in a frame or two
             guard !Task.isCancelled, stranded else { return }
-            if let last = rows.last?.id, lastDrawn {
+            if let last = rows.last?.id, lastDrawn, FeedEnd.Distance(latest.withLock({ $0 })) == .atEnd {
                 lastOnScreen = last                             // on screen, and the report was skipped
                 return
             }
@@ -249,10 +255,10 @@ struct FeedView: View {
         return drawn.withLock { $0[last] } == true
     }
 
-    /// Nothing of the feed is on screen.
+    /// No row lies on screen.
     private var blank: Bool { !rows.isEmpty && drawn.withLock { $0.isEmpty } }
 
-    /// Following its end with the last row not on screen: the lazy feed lies where it has built nothing and is blank. A
+    /// Following its end with the last row not reported on screen: the lazy feed may lie where it has built nothing. A
     /// resize or a panel opening can leave it there, with no move under way to see through.
     private var stranded: Bool {
         end.follows && !end.landing && lastOnScreen != rows.last?.id && !rows.isEmpty

@@ -29,6 +29,6 @@ public struct FeedRebuild: Equatable, Sendable {
         return true
     }
 
-    /// The feed stayed at its end. A last row seen for a moment is not enough: it would give the tries back without end.
+    /// The feed stayed at its end, or the reader moved it. A last row seen for a moment is not enough: it would give the tries back without end.
     public mutating func landed() { failures = 0 }
 }
