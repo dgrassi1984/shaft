@@ -59,7 +59,7 @@ OPERATOR_TOOLS = {
     'mail_draft': 'reversible', 'mail_draft_update': 'reversible',
     # a Chat or WhatsApp draft only puts a card in front of the operator; gchat_send posts as the operator
     'gchat_draft': 'reversible', 'whatsapp_draft': 'reversible', 'gchat_send': 'irreversible',
-    'mail_search': 'read', 'mail_read': 'read', 'mail_attachment': 'read',
+    'mail_drafts': 'read', 'mail_search': 'read', 'mail_read': 'read', 'mail_attachment': 'read',
     'calendar_events': 'read', 'calendar_event': 'read',
     'calendar_create': 'calendar', 'calendar_move': 'calendar', 'calendar_respond': 'staged',
     # a shortcut runs as the operator and may send or delete: what it does is not known here

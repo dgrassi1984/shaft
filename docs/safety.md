@@ -128,11 +128,16 @@ out of the run (and logged), and battery exams never get any.
 `shaft mail <name> grant <alias> <label>` enables `mail_search`, `mail_read`, and
 `mail_attachment` for a label (`*`: the whole mailbox, drafts, trash and spam still left out). The credential and the grant stay with
 the supervisor, which enforces the label on every call (see [integrations](integrations.md)).
-`shaft mail <name> grant-draft <alias> <label>` adds `mail_draft` and `mail_draft_update`: the instance picks which
-drafted account a draft is written from, and replies in a thread only on a label with the draft flag. An instance never sends one: a draft goes
+`shaft mail <name> grant-draft <alias> <label>` adds `mail_draft`, `mail_drafts` and `mail_draft_update`. It also lets the
+instance find and read unsent drafts in its reach, including drafts written by the operator. A draft grant on
+`*` opens all drafts on that account.
+A label grant opens drafts carrying the label, drafts in visible threads under that label, and the instance's own
+drafts outside a thread of that account. Changes to a version written by the operator require its current version
+from `mail_read`. An instance never sends one: a draft goes
 out only when you press Send on its card, exactly as the card shows it (`app_api._mail_answered`, `mail_card.send`, which
 checks the draft grant and Gmail's current version again).
-A draft can carry labels, only ones granted to the instance for drafts on that account.
+An instance can add only labels granted for drafts on that account, and remove labels it previously set.
+Existing labels on a draft are restored after an update.
 
 ### Drive grants
 
@@ -402,7 +407,7 @@ call allowance.
 |---|---|
 | Messages | 10 per run, plus `SHAFT_OPERATOR_PER_DAY` for operator messages when nonzero. |
 | New threads | 3 per run. A cycle opens none while 5 threads the instance opened wait for the operator's first message. |
-| Mail | 30 calls and 100 MiB of attachments per run; at most 5 of the calls are drafts. |
+| Mail | 30 calls and 100 MiB of attachments per run; at most 5 new drafts and 20 draft updates. |
 | Drive | 30 calls and 100 MiB of downloads per run. |
 | Google Chat | 30 calls and 100 MiB of downloads per run; 25,000,000 bytes per uploaded file. |
 | Calendar | 30 calls per run; `SHAFT_CALENDAR_WRITES_PER_DAY`, default 20, counts write attempts and proposals per day. |

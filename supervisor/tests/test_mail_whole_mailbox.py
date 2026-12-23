@@ -170,7 +170,8 @@ class WholeMailboxAccessTest(unittest.TestCase):
         self.assertEqual(got["mail"], [{"account": "work", "label": "*", "all": True, "draft": True},
                                        {"account": "work", "label": "Assist", "all": False, "draft": False}])
         lines = setup._granted(got)
-        self.assertIn("their whole Gmail mailbox (work), where you may leave drafts for them to send", lines)
+        self.assertIn("their whole Gmail mailbox (work), where you may find, read, create and change drafts "
+                      "for the operator to send", lines)
         self.assertIn("their Gmail label Assist (work)", lines)
 
 
