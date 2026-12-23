@@ -448,6 +448,7 @@ and release it to send, or tap once to start and again to send. A tap waits for 
 Releasing a hold before it is ready, or a pause or start failure that prevents listening, gives a short sound and a
 notice at the top of the screen. Press Talk again to retry a failed start.
 Co-work settings warn about shortcuts already assigned in System Settings → Keyboard → Keyboard Shortcuts.
+macOS still lists F12 and ⇧F12 for the removed Dashboard; the check does not count those, nor shortcuts that need fn.
 
 ### The Apple Watch app
 
