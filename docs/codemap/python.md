@@ -116,7 +116,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/listen_worker.py` | `Progress`, `Engines` | `hints`, `calendar_event`, `speaker_caps`, `recover`, `recorder_problems`, `process_next`, `main` |
 | `supervisor/localmodel.py` | — | `server_of`, `is_service`, `pinned_by`, `idle_exit_due`, `answers`, `plist`, `pack_problem`, `ensure`, `down_problem` |
 | `supervisor/location.py` | `Refused` | `check`, `record`, `forget`, `reports`, `state`, `text` |
-| `supervisor/mail.py` | `NotVisible`, `HistoryExpired` | `labels`, `label_id`, `visible`, `get_thread`, `row`, `search`, `history_now`, `history`, `header`, `attachments`, `body_text`, `sender_line`, `render`, `pick_attachment`, `attachment_bytes`, `reply_defaults`, `build_message`, `create_draft`, `update_draft`, `label_message`, `draft_message_id`, `read_draft`, `send_draft`, `find_sent`, `parse_addresses`, `draft_fields`, `draft_differences`, `edit_draft` |
+| `supervisor/mail.py` | `NotVisible`, `HistoryExpired` | `labels`, `label_id`, `visible`, `get_thread`, `row`, `search`, `history_now`, `history`, `header`, `attachments`, `body_text`, `sender_line`, `render`, `pick_attachment`, `attachment_bytes`, `reply_defaults`, `build_message`, `create_draft`, `update_draft`, `label_message`, `draft_message_id`, `draft_message`, `draft_full`, `draft_thread_has_mail`, `draft_pages`, `read_draft`, `send_draft`, `find_sent`, `parse_addresses`, `draft_fields`, `draft_differences`, `draft_reply`, `draft_attachment_parts`, `draft_attachment_data`, `draft_attachment_name`, `draft_attachment_index`, `recipient_list`, `edit_draft` |
 | `supervisor/mail_card.py` | `Changed`, `Unknown` | `card_text`, `register`, `post`, `replaced`, `refresh`, `validate`, `differs`, `send`, `sent_note`, `shown` |
 | `supervisor/mailbox.py` | — | `device_lock`, `read_key`, `key_for`, `rotate` |
 | `supervisor/maps.py` | `Refused`, `Missing`, `Tools` | `available`, `read`, `path`, `store`, `snapshot`, `public`, `shown`, `items`, `apple_link`, `save_usual`, `usual`, `forget` |
@@ -194,7 +194,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/contacts_relay.py` | `Mailbox` | — |
 | `supervisor/tests/contacts_worker.py` | — | `keep_worker` |
 | `supervisor/tests/fakellm.py` | `FakeLLM` | — |
-| `supervisor/tests/gmail_drafts.py` | `GmailDrafts` | — |
+| `supervisor/tests/gmail_drafts.py` | `GmailDrafts` | `full_message` |
 | `supervisor/tests/mindfix.py` | — | `commit_at`, `store_state` |
 | `supervisor/tests/node_helpers.py` | — | `requires_tool` |
 | `supervisor/tests/process_helpers.py` | — | `assert_process_gone` |

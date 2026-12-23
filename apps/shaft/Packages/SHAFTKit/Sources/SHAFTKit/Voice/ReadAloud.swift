@@ -486,14 +486,17 @@ public final class ReadAloudPlayer {
     /// that can't play (no audio device, a refused audio queue) may start and then never finish; the button must not
     /// say a message is being read when nothing is heard.
     private let stallTimeout: TimeInterval
+    private let wait: @MainActor (TimeInterval) async throws -> Void
     /// `stallTimeout` for this reading.
     @ObservationIgnored private var stall: TimeInterval
     @ObservationIgnored private var watchdog: Task<Void, Never>?
     private var generation = 0
 
-    public init(synth: any ReadAloudSynth = SystemReadAloudSynth(), stallTimeout: TimeInterval = 5) {
+    public init(synth: any ReadAloudSynth = SystemReadAloudSynth(), stallTimeout: TimeInterval = 5,
+                wait: @escaping @MainActor (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) {
         self.synth = synth
         self.stallTimeout = stallTimeout
+        self.wait = wait
         stall = stallTimeout
     }
 
@@ -587,8 +590,8 @@ public final class ReadAloudPlayer {
     /// (Re)start the stall countdown for `mine`: playback must make progress or finish before it expires.
     private func armWatchdog(for mine: Int, onStall: (@MainActor () -> Void)? = nil) {
         watchdog?.cancel()
-        watchdog = Task { [weak self, stall] in
-            do { try await Task.sleep(for: .seconds(stall)) } catch { return }
+        watchdog = Task { [weak self, stall, wait] in
+            do { try await wait(stall) } catch { return }
             guard !Task.isCancelled, let self, self.generation == mine else { return }
             self.stop()
             onStall?()

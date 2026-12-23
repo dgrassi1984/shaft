@@ -10,9 +10,8 @@ private final class FakeReadAloudSynth: ReadAloudSynth {
     var progress: [@MainActor () -> Void] = []
     var completions: [@MainActor () -> Void] = []
     var clips: [Data] = []
-    var clipDuration: TimeInterval?
+    var clipProgress: [@MainActor (TimeInterval) -> Void] = []
     var clipCompletions: [@MainActor (Bool) -> Void] = []
-    var startsImmediately = false
     var stops = 0
     var speed: Double = 1
 
@@ -23,7 +22,6 @@ private final class FakeReadAloudSynth: ReadAloudSynth {
         voices.append(voice)
         progress.append(onProgress)
         completions.append(onFinish)
-        if startsImmediately { onProgress() }
     }
 
     var servers: [ServerSpeech] = []
@@ -38,8 +36,8 @@ private final class FakeReadAloudSynth: ReadAloudSynth {
     func play(_ audio: Data, onProgress: @escaping @MainActor (TimeInterval) -> Void,
               onFinish: @escaping @MainActor (Bool) -> Void) {
         clips.append(audio)
+        clipProgress.append(onProgress)
         clipCompletions.append(onFinish)
-        if let clipDuration { onProgress(clipDuration) }
     }
 
     /// The latest batch speaks a word.
@@ -60,21 +58,47 @@ private final class FakeReadAloudSynth: ReadAloudSynth {
     }
 }
 
-@Suite @MainActor struct ReadAloudPlayerTests {
-    /// Waits for the stall timeout to act, up to 5 s. A fixed 0.2 s sleep failed when the full suite ran in parallel on
-    /// a loaded machine (2026-11-15): the main actor ran the timeout late, not never.
-    private func waitUntil(_ done: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !done(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+@MainActor
+private final class WatchdogWait {
+    private(set) var durations: [TimeInterval] = []
+    private var gates: [AsyncStream<Void>.Continuation] = []
+    private var completed: Set<Int> = []
+    private(set) var cancelled: Set<Int> = []
+
+    func wait(_ duration: TimeInterval) async throws {
+        let index = durations.count
+        let (events, gate) = AsyncStream<Void>.makeStream()
+        durations.append(duration)
+        gates.append(gate)
+        defer { completed.insert(index) }
+        for await _ in events {}
+        if Task.isCancelled { cancelled.insert(index) }
+        try Task.checkCancellation()
     }
 
+    func armed(_ index: Int, for duration: TimeInterval) async throws {
+        try #require(await eventually { self.durations.count > index })
+        #expect(durations[index] == duration)
+    }
+
+    func expire(_ index: Int) async throws {
+        gates[index].finish()
+        // The watchdog handles the wait's result on the same actor without another suspension.
+        try #require(await eventually { self.completed.contains(index) })
+    }
+}
+
+@Suite @MainActor struct ReadAloudPlayerTests {
     @Test func speechThatNeverStartsClearsPlayingAfterTheStallTimeout_20261114() async throws {
         let synth = FakeReadAloudSynth()
-        let player = ReadAloudPlayer(synth: synth, stallTimeout: 0.05)
+        let clock = WatchdogWait()
+        let player = ReadAloudPlayer(synth: synth, stallTimeout: 0.05, wait: clock.wait)
+        defer { player.stop() }
         player.toggle(id: "a", markdown: "First message.", voiceIdentifier: nil, language: .en)
         #expect(player.playing == "a")
         let before = synth.stops
-        try await waitUntil { player.playing == nil }
+        try await clock.armed(0, for: 0.05)
+        try await clock.expire(0)
         #expect(player.playing == nil)
         #expect(synth.stops == before + 1)
     }
@@ -83,56 +107,77 @@ private final class FakeReadAloudSynth: ReadAloudSynth {
     /// finished. The ■ stayed for good although nothing was heard.
     @Test func speechThatStartsThenGoesSilentClearsPlaying_20261114() async throws {
         let synth = FakeReadAloudSynth()
-        synth.startsImmediately = true
-        let player = ReadAloudPlayer(synth: synth, stallTimeout: 0.05)
+        let clock = WatchdogWait()
+        let player = ReadAloudPlayer(synth: synth, stallTimeout: 0.05, wait: clock.wait)
+        defer { player.stop() }
         player.toggle(id: "a", markdown: "First message.", voiceIdentifier: nil, language: .en)
         #expect(player.playing == "a")
         let before = synth.stops
-        try await waitUntil { player.playing == nil }
+        try await clock.armed(0, for: 0.05)
+        synth.speakAWord()
+        try await clock.armed(1, for: 0.05)
+        try await clock.expire(0)
+        #expect(clock.cancelled.contains(0))
+        #expect(player.playing == "a")
+        try await clock.expire(1)
         #expect(player.playing == nil, "no word for longer than the stall timeout: the reading is over")
         #expect(synth.stops == before + 1)
     }
 
     @Test func speechThatKeepsSpeakingIsNotStoppedByTheWatchdog() async throws {
         let synth = FakeReadAloudSynth()
-        synth.startsImmediately = true
-        let player = ReadAloudPlayer(synth: synth, stallTimeout: 0.1)
+        let clock = WatchdogWait()
+        let player = ReadAloudPlayer(synth: synth, stallTimeout: 0.1, wait: clock.wait)
+        defer { player.stop() }
         player.toggle(id: "a", markdown: "First message.", voiceIdentifier: nil, language: .en)
         let before = synth.stops
-        for _ in 0..<10 {                     // 0.3 s of speech, three times the stall timeout
-            try await Task.sleep(for: .seconds(0.03))
+        try await clock.armed(0, for: 0.1)
+        for index in 0..<10 {
             synth.speakAWord()
+            try await clock.armed(index + 1, for: 0.1)
+            try await clock.expire(index)
+            #expect(clock.cancelled.contains(index))
+            #expect(player.playing == "a")
+            #expect(synth.stops == before)
         }
-        #expect(player.playing == "a")
-        #expect(synth.stops == before)
     }
 
     @Test func staleWatchdogDoesNotStopANewerMessage() async throws {
         let synth = FakeReadAloudSynth()
-        let player = ReadAloudPlayer(synth: synth, stallTimeout: 0.1)
+        let clock = WatchdogWait()
+        let player = ReadAloudPlayer(synth: synth, stallTimeout: 0.1, wait: clock.wait)
+        defer { player.stop() }
         player.toggle(id: "a", markdown: "First message.", voiceIdentifier: nil, language: .en)
-        synth.startsImmediately = true
+        try await clock.armed(0, for: 0.1)
         player.toggle(id: "b", markdown: "Second message.", voiceIdentifier: nil, language: .en)
         let before = synth.stops
-        for _ in 0..<10 {
-            try await Task.sleep(for: .seconds(0.03))
-            synth.speakAWord()
-        }
+        try await clock.armed(1, for: 0.1)
+        synth.speakAWord()
+        try await clock.armed(2, for: 0.1)
+        try await clock.expire(0)
+        #expect(clock.cancelled.contains(0))
         #expect(player.playing == "b")
         #expect(synth.stops == before)
     }
 
     @Test func aWordFromAnEarlierReadingDoesNotKeepANewerOneAlive() async throws {
         let synth = FakeReadAloudSynth()
-        synth.startsImmediately = true
-        let player = ReadAloudPlayer(synth: synth, stallTimeout: 0.1)
+        let clock = WatchdogWait()
+        let player = ReadAloudPlayer(synth: synth, stallTimeout: 0.1, wait: clock.wait)
+        defer { player.stop() }
         player.toggle(id: "a", markdown: "First message.", voiceIdentifier: nil, language: .en)
+        try await clock.armed(0, for: 0.1)
+        synth.speakAWord()
+        try await clock.armed(1, for: 0.1)
         let first = try #require(synth.progress.last)
         player.toggle(id: "b", markdown: "Second message.", voiceIdentifier: nil, language: .en)
-        for _ in 0..<10 {
-            try await Task.sleep(for: .seconds(0.03))
-            first()                            // late words of the reading that was replaced
-        }
+        try await clock.armed(2, for: 0.1)
+        synth.speakAWord()
+        try await clock.armed(3, for: 0.1)
+        first()                                // a late word of the reading that was replaced
+        try await clock.expire(3)
+        #expect(!clock.cancelled.contains(3))
+        #expect(clock.durations.count == 4)
         #expect(player.playing == nil, "b spoke nothing: it stalled, whatever a said")
     }
 
@@ -248,15 +293,23 @@ private final class FakeReadAloudSynth: ReadAloudSynth {
 
     @Test func tenSecondSpeakerClipOutlastsSpeechStallTimeout_20261211() async throws {
         let synth = FakeReadAloudSynth()
-        synth.clipDuration = 10
-        let player = ReadAloudPlayer(synth: synth, stallTimeout: 0.05)
+        let clock = WatchdogWait()
+        let player = ReadAloudPlayer(synth: synth, stallTimeout: 0.05, wait: clock.wait)
+        defer { player.stop() }
         player.toggle(id: "clip/a", audio: Data(), onFailure: { Issue.record("The clip is still playing.") })
         let before = synth.stops
-        try await Task.sleep(for: .milliseconds(150))
+        try await clock.armed(0, for: 0.05)
+        synth.clipProgress[0](10)
+        try await clock.armed(1, for: 10.05)
+        try await clock.expire(0)
+        #expect(clock.cancelled.contains(0))
         #expect(player.playing == "clip/a")
         #expect(synth.stops == before)
         synth.clipCompletions[0](true)
         #expect(player.playing == nil)
+        try await clock.expire(1)
+        #expect(clock.cancelled.contains(1))
+        #expect(synth.stops == before)
     }
 
     @Test func speakerClipFailureIsReportedAndClearsPlaying_20261211() {

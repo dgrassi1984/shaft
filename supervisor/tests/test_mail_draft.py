@@ -5,11 +5,13 @@ import threading
 import urllib.parse
 from email import policy
 from email.parser import BytesParser
+from email.message import EmailMessage
 from pathlib import Path
 from unittest import mock
 
 from supervisor import actions, broker, core, google, mail
 from supervisor.tests import test_mail as read
+from supervisor.tests.gmail_drafts import full_message
 
 
 class DraftGmail(read.FakeGmail):
@@ -18,6 +20,9 @@ class DraftGmail(read.FakeGmail):
         self.urls, self.uploads, self.drafts = [], [], {}
         self.upload_accounts, self.modified, self.writes, self.refuse_modify = [], [], [], False
         self.read_backs, self.on_read_back = [], None
+        self.awaiting_read_back = set()
+        self.draft_list_calls = []
+        self.draft_page_size = 50
 
     def __call__(self, req, timeout=0):
         self.urls.append(req.full_url)
@@ -38,18 +43,33 @@ class DraftGmail(read.FakeGmail):
             if self.refuse_modify:
                 raise self._error(req.full_url, 400, {'error': {'code': 400, 'message': 'Invalid label'}})
             self.modified.append((mid, body['addLabelIds'], body['removeLabelIds']))
+            msg = next(d['message'] for d in self.drafts.values() if d['message']['id'] == mid)
+            msg['labelIds'] = sorted((set(msg.get('labelIds', [])) | set(body['addLabelIds']))
+                                     - set(body['removeLabelIds']))
             return self._answer({'id': mid})
         if '/drafts' not in path:
             return super().__call__(req, timeout)
         if req.get_method() == 'GET':
+            if path.endswith('/drafts'):
+                params = urllib.parse.parse_qs(urllib.parse.urlsplit(req.full_url).query, keep_blank_values=True)
+                self.draft_list_calls.append(params)
+                start = int(params.get('pageToken', ['0'])[0])
+                size = min(self.draft_page_size, int(params['maxResults'][0]))
+                ids = sorted(self.drafts, key=lambda d: int(self.drafts[d]["message"]["internalDate"]), reverse=True)
+                end = start + size
+                return self._answer({'drafts': [{'id': did} for did in ids[start:end]],
+                                     **({'nextPageToken': str(end)} if end < len(ids) else {})})
             did = path.rsplit('/', 1)[1]
-            if urllib.parse.parse_qs(urllib.parse.urlsplit(req.full_url).query).get('format') == ['raw']:
+            form = urllib.parse.parse_qs(urllib.parse.urlsplit(req.full_url).query)['format'][0]
+            if did in self.awaiting_read_back and form == 'raw':
+                self.awaiting_read_back.remove(did)
                 self.read_backs.append(did)
                 if self.on_read_back:
                     self.on_read_back(did)
             if did not in self.drafts:
                 raise self._error(req.full_url, 404, {})
-            return self._answer(self.drafts[did])
+            message = self.drafts[did]["message"]
+            return self._answer({"id": did, "message": full_message(message) if form == "full" else message})
         assert req.get_method() in ('POST', 'PUT')
         assert path.startswith('/upload/gmail/v1/users/me/drafts')
         assert urllib.parse.parse_qs(urllib.parse.urlsplit(req.full_url).query) == {'uploadType': ['multipart']}
@@ -61,8 +81,10 @@ class DraftGmail(read.FakeGmail):
         self.uploads.append((req.get_method(), json.loads(metadata.get_payload(decode=True)), message))
         did = path.rsplit('/', 1)[1] if req.get_method() == 'PUT' else f'd{len(self.uploads)}'
         answer = {'id': did, 'message': {'id': f'm{len(self.uploads)}'}}
+        self.awaiting_read_back.add(did)
         self.drafts[did] = {'id': did, 'message': {**answer['message'],
                             'threadId': self.uploads[-1][1]['message'].get('threadId', 'new-thread'),
+                            'labelIds': ['DRAFT'], 'internalDate': read.ms(10),
                             'raw': base64.urlsafe_b64encode(message.as_bytes()).decode()}}
         return self._answer(answer)
 
@@ -141,7 +163,6 @@ class DraftTest(read.MailCase):
 
         def changed(did):
             self.gmail.drafts[did]['message']['id'] = 'operator-edit'
-            self.gmail.drafts[did]['message']['raw'] = 'not parseable'
 
         for hook, expected in [(unavailable, 'not verified (RuntimeError)'), (changed, 'changed meanwhile'),
                                (self.gmail.drafts.pop, 'the draft is not there')]:
@@ -158,7 +179,7 @@ class DraftTest(read.MailCase):
                 self.assertEqual(len(self.gmail.uploads), before + 1)
                 self.assertEqual(len(self.gmail.read_backs), before + 1)
                 if hook == changed:
-                    self.assertIn('theirs now', self.refused(self.broker(), 'mail_draft_update',
+                    self.assertIn('operator changed or wrote this draft', self.refused(self.broker(), 'mail_draft_update',
                                                             {'id': f'work/draft/{did}', **self.update}))
                     self.assertEqual(len(self.gmail.uploads), before + 1)
 
@@ -313,39 +334,407 @@ class DraftTest(read.MailCase):
         self.assertEqual(msg.get_body().get_content().strip(), 'replacement')
         rows = json.loads((self.sup / 'mail-drafts/wisp.json').read_text())
         self.assertEqual(rows['d1']['message_id'], 'm2')
-        self.assertIn('unknown draft', self.refused(b, 'mail_draft_update', {'id': 'work/draft/no', 'body': 'x'}))
+        self.assertIn('is not visible to you', self.refused(b, 'mail_draft_update', {'id': 'work/draft/no', 'body': 'x'}))
         self.gmail.drafts['d1']['message']['id'] = 'operator-edit'
-        self.assertIn('theirs now', self.refused(b, 'mail_draft_update', {'id': 'work/draft/d1', 'body': 'x'}))
+        self.assertIn('operator changed or wrote this draft', self.refused(
+            b, 'mail_draft_update', {'id': 'work/draft/d1', 'body': 'x'}))
         del self.gmail.drafts['d1']
-        self.assertIn('theirs now', self.refused(b, 'mail_draft_update', {'id': 'work/draft/d1', 'body': 'x'}))
+        self.assertIn('sent or deleted', self.refused(b, 'mail_draft_update', {'id': 'work/draft/d1', 'body': 'x'}))
         self.assertEqual(json.loads((self.sup / 'mail-drafts/wisp.json').read_text()), {})
         self.assertEqual(len(self.gmail.uploads), 2)
 
-    def test_update_replaces_whole_draft_with_reply_defaults_not_old_content(self):
-        # an update with only a body: a reply's recipients and subject come back from the thread, never the old
-        # draft's explicit values; cc, bcc and attachments not given are gone
+    def test_update_preserves_omitted_fields(self):
         self.draft(reply_to='work/aaa111', body='first', to=['explicit@example.com'], cc=['copy@example.com'],
                    bcc=['blind@example.com'], subject='Explicit')
         self.ok(self.broker(), 'mail_draft_update', {'id': 'work/draft/d1', 'body': 'second'})
         method, metadata, msg = self.gmail.uploads[-1]
         self.assertEqual((method, metadata), ('PUT', {'message': {'threadId': 'aaa111'}}))
-        self.assertEqual(str(msg['To']), 'reply@example.com')
-        self.assertEqual(str(msg['Subject']), 'Re: Project notes')
+        self.assertEqual(str(msg['To']), 'explicit@example.com')
+        self.assertEqual(str(msg['Subject']), 'Explicit')
         self.assertEqual(str(msg['In-Reply-To']), '<last@example.com>')
-        self.assertIsNone(msg['Cc'])
-        self.assertIsNone(msg['Bcc'])
+        self.assertEqual(str(msg['Cc']), 'copy@example.com')
+        self.assertEqual(str(msg['Bcc']), 'blind@example.com')
         self.assertEqual(list(msg.iter_attachments()), [])
 
-    def test_update_of_new_message_needs_to_and_subject(self):
+    def test_update_of_new_message_can_omit_or_clear_recipients(self):
         self.draft()
-        self.refused(self.broker(), 'mail_draft_update', {'id': 'work/draft/d1', 'body': 'no subject',
-                                                          'to': ['a@example.com']})
-        self.refused(self.broker(), 'mail_draft_update', {'id': 'work/draft/d1', 'body': 'no recipients',
-                                                          'subject': 'S'})
-        self.assertEqual(len(self.gmail.uploads), 1)
-        self.ok(self.broker(), 'mail_draft_update', {'id': 'work/draft/d1', 'body': 'b', 'subject': 'S',
-                                                     'to': ['a@example.com']})
+        self.ok(self.broker(), 'mail_draft_update', {'id': 'work/draft/d1', 'body': 'new'})
+        self.assertEqual(str(self.gmail.uploads[-1][2]['Subject']), self.args['subject'])
+        self.ok(self.broker(), 'mail_draft_update', {'id': 'work/draft/d1', 'to': []})
+        self.assertIsNone(self.gmail.uploads[-1][2]['To'])
+
+    def operator_draft(self, did="operator", labels=(), thread="new-thread", date=10):
+        msg = EmailMessage(policy=policy.SMTP)
+        msg["From"] = "operator@work.example"
+        msg["To"] = "reader@example.com"
+        msg["Cc"] = "old@example.com"
+        msg["Bcc"] = "blind@example.com"
+        msg["Subject"] = "Original"
+        msg.set_content("The old price.\nSignature\nQuoted message")
+        msg.add_alternative("<div>The <b>old price</b>.</div><div>Signature</div>"
+                            "<blockquote>Quoted message</blockquote>", subtype="html")
+        msg.add_attachment(b"one", maintype="application", subtype="octet-stream", filename="résumé.pdf")
+        msg.add_attachment(b"two", maintype="text", subtype="plain", filename="other.txt")
+        if thread == "aaa111":
+            msg["In-Reply-To"] = "<last@example.com>"
+            msg["References"] = "<first@example.com> <last@example.com>"
+        self.gmail.drafts[did] = {"id": did, "message": {"id": "operator-version", "threadId": thread,
+            "raw": read.b64(msg.as_bytes()), "labelIds": ["DRAFT", *labels], "internalDate": read.ms(date)}}
+        return BytesParser(policy=policy.default).parsebytes(msg.as_bytes())
+
+    def test_operator_html_draft_read_version_cc_and_edits_preserve_message(self):
+        original = self.operator_draft(labels=[read.TAG, read.OTHER, "STARRED", "IMPORTANT"], thread="aaa111")
+        b = self.broker()
+        id = "work/draft/operator"
+        page = self.ok(b, "mail_read", {"id": id, "message": 99})
+        for item in ("operator-version", "Original", "Quoted message", "résumé.pdf", "work/aaa111", "Formatted: yes"):
+            self.assertIn(item, page)
+        with mock.patch.object(b, "_action_denied") as denied:
+            self.assertIn("ValueError: the operator changed", self.refused(b, "mail_draft_update",
+                                                                          {"id": id, "cc": []}))
+        denied.assert_not_called()
+        self.assertFalse(self.gmail.uploads)
+        with mock.patch.object(b, "_check_orders", return_value=(None, "")) as judge:
+            self.ok(b, "mail_draft_update", {"id": id, "cc": ["new@example.com"], "version": "operator-version"})
+        self.assertIn("The operator wrote or edited this draft. The instance changes only: cc.", judge.call_args.args[0])
+        first = self.gmail.uploads[-1][2]
+        self.assertEqual(self.gmail.uploads[-1][1], {"message": {"threadId": "aaa111"}})
+        self.assertEqual(str(first["Cc"]), "new@example.com")
+        for field in ("From", "To", "Bcc", "Subject", "In-Reply-To", "References"):
+            self.assertEqual(str(first[field]), str(original[field]))
+        self.assertEqual(first.get_body(("html",)).get_payload(decode=True),
+                         original.get_body(("html",)).get_payload(decode=True))
+        self.assertEqual([(a.get_filename(), a.get_payload(decode=True)) for a in first.iter_attachments()],
+                         [("résumé.pdf", b"one"), ("other.txt", b"two")])
+        self.assertEqual(self.gmail.modified[-1], ("m1", sorted([read.TAG, read.OTHER, "STARRED", "IMPORTANT"]), []))
+        self.ok(b, "mail_draft_update", {"id": id, "edits": [{"find": "old price", "replace": "new & price"}]})
+        second = self.gmail.uploads[-1][2]
+        self.assertIn("<b>new &amp; price</b>", second.get_body(("html",)).get_content())
+        self.assertIn("Signature", second.get_body(("html",)).get_content())
+        self.assertIn("<blockquote>Quoted message</blockquote>", second.get_body(("html",)).get_content())
+        self.assertIn("new & price", second.get_body(("plain",)).get_content())
+        self.assertEqual([(a.get_filename(), a.get_payload(decode=True)) for a in second.iter_attachments()],
+                         [("résumé.pdf", b"one"), ("other.txt", b"two")])
+        self.assertEqual(str(second["Cc"]), "new@example.com")
+        for find, reason in (("The new", "tag boundary"), ("missing", "0 times")):
+            self.assertIn(reason, self.refused(b, "mail_draft_update",
+                                              {"id": id, "edits": [{"find": find, "replace": "x"}]}))
         self.assertEqual(len(self.gmail.uploads), 2)
+        out = self.ok(b, "mail_draft_update", {"id": id, "body": "Plain"})
+        self.assertIn("The formatting, links and images of the text were lost.", out)
+        last = self.gmail.uploads[-1][2]
+        self.assertIsNone(last.get_body(("html",)))
+        self.assertEqual(last.get_body(("plain",)).get_content().strip(), "Plain")
+
+    def test_html_edit_keeps_plain_only_links_and_whitespace(self):
+        msg = self.operator_draft(labels=[read.TAG])
+        plain = msg.get_body(("plain",))
+        plain.set_content("The old\u00a0  price.\nLink <https://example.com/>\nSignature")
+        self.gmail.drafts["operator"]["message"]["raw"] = read.b64(msg.as_bytes())
+        self.ok(self.broker(), "mail_draft_update", {"id": "work/draft/operator", "version": "operator-version",
+                "edits": [{"find": "old price", "replace": "new price"}]})
+        text = self.gmail.uploads[-1][2].get_body(("plain",)).get_content()
+        self.assertEqual(text.replace("\r\n", "\n").strip(),
+                         "The new price.\nLink <https://example.com/>\nSignature")
+
+    def test_attachment_number_strings_can_be_names(self):
+        msg = EmailMessage()
+        msg.set_content("body")
+        for name in ("other", "1", "Case", "case", "99"):
+            msg.add_attachment(b"x", maintype="application", subtype="octet-stream", filename=name)
+        parts = mail.draft_attachment_parts(msg.as_bytes())
+        self.assertEqual(mail.draft_attachment_index(parts, 1), 0)
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            mail.draft_attachment_index(parts, "1")
+        self.assertEqual(mail.draft_attachment_index(parts, "Case"), 2)
+        self.assertEqual(mail.draft_attachment_index(parts, "99"), 4)
+        self.assertEqual(mail.draft_attachment_index(parts, "2"), 1)
+
+    def test_reply_defaults_are_frozen_after_judge(self):
+        self.draft()
+        b = self.broker()
+        id = "work/draft/d1"
+        def judge(content, *args):
+            for h in self.gmail.threads["aaa111"][0]["payload"]["headers"]:
+                if h["name"] == "Subject":
+                    h["value"] = "Changed subject"
+            for h in self.gmail.threads["aaa111"][-1]["payload"]["headers"]:
+                if h["name"] == "Message-ID":
+                    h["value"] = "<later@example.com>"
+                if h["name"] == "References":
+                    h["value"] = "<later-ref@example.com>"
+            return None, ""
+        with mock.patch.object(b, "_check_orders", side_effect=judge):
+            self.ok(b, "mail_draft_update", {"id": id, "reply_to": "work/aaa111", "labels": ["AssistantAccess"]})
+        msg = self.gmail.uploads[-1][2]
+        self.assertEqual(str(msg["In-Reply-To"]), "<last@example.com>")
+        self.assertEqual(str(msg["Subject"]), "Re: Project notes")
+        self.assertIn("<first@example.com>", str(msg["References"]))
+        self.assertNotIn("later", str(msg["References"]))
+    def test_judge_sees_labels_and_reply_requested(self):
+        self.draft()
+        b = self.broker()
+        id = "work/draft/d1"
+        with mock.patch.object(b, "_check_orders", return_value=(None, "")) as judge:
+            self.ok(b, "mail_draft_update", {"id": id, "reply_to": "work/aaa111", "labels": ["AssistantAccess"]})
+        self.assertIn("Labels: AssistantAccess", judge.call_args.args[0])
+        self.assertIn("Reply to: work/aaa111", judge.call_args.args[0])
+        with mock.patch.object(b, "_check_orders", return_value=(None, "")) as judge:
+            self.ok(b, "mail_draft_update", {"id": id, "reply_to": "none", "labels": []})
+        self.assertIn("Reply to: none", judge.call_args.args[0])
+        self.assertIn("Labels: none", judge.call_args.args[0])
+
+    def test_restored_labels_result_and_retry(self):
+        self.operator_draft(labels=[read.TAG, read.OTHER, "STARRED"])
+        id = "work/draft/operator"
+        b = self.broker()
+        self.gmail.refuse_modify = True
+        self.assertIn("labels were not set", self.refused(b, "mail_draft_update",
+                         {"id": id, "version": "operator-version", "labels": ["AssistantAccess"]}))
+        self.gmail.refuse_modify = False
+        out = self.ok(b, "mail_draft_update", {"id": id, "body": "next"})
+        self.assertIn("Labels: AssistantAccess and 2 other label(s) kept", out)
+        self.assertNotIn(read.OTHER, out)
+        self.assertEqual(self.gmail.modified[-1], ("m2", sorted([read.TAG, read.OTHER, "STARRED"]), []))
+
+    def test_draft_reads_release_registry_lock_before_fetch(self):
+        self.operator_draft(labels=[read.TAG])
+        b = self.broker()
+        original = b._draft_registry
+        import contextlib
+        held = False
+        @contextlib.contextmanager
+        def registry():
+            nonlocal held
+            with original() as rows:
+                held = True
+                try:
+                    yield rows
+                finally:
+                    held = False
+        def transport(req, timeout=0):
+            self.assertFalse(held, req.full_url)
+            return self.gmail(req, timeout)
+        with mock.patch.object(b, "_draft_registry", registry), mock.patch.object(google, "urlopen", transport):
+            self.ok(b, "mail_drafts", {"account": "work"})
+            self.ok(b, "mail_read", {"id": "work/draft/operator"})
+            self.ok(b, "mail_attachment", {"id": "work/draft/operator", "attachment": 1})
+
+    def test_bad_request_does_not_forget_registered_draft(self):
+        self.draft()
+        path = self.sup / "mail-drafts/wisp.json"
+        before = path.read_bytes()
+        def bad(req, timeout=0):
+            if "/drafts/d1" in req.full_url:
+                raise self.gmail._error(req.full_url, 400, {})
+            return self.gmail(req, timeout)
+        with mock.patch.object(google, "urlopen", bad):
+            self.assertEqual(self.refused(self.broker(), "mail_draft_update", {"id": "work/draft/d1", "body": "x"}),
+                             "NotVisible: work/draft/d1 is not visible to you")
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_cross_account_reply_update_omits_thread_id(self):
+        self.draft(account="home", reply_to="work/aaa111", body="reply")
+        self.ok(self.broker(), "mail_draft_update", {"id": "home/draft/d1", "body": "next"})
+        self.assertEqual(self.gmail.uploads[-1][1], {"message": {}})
+        self.assertEqual(str(self.gmail.uploads[-1][2]["In-Reply-To"]), "<last@example.com>")
+
+    def test_plain_edits_use_the_text_shown_by_read(self):
+        self.draft(body=" First line\nSecond line\n", account="work", to=["a@example.com"], subject="S")
+        b = self.broker()
+        id = "work/draft/d1"
+        page = self.ok(b, "mail_read", {"id": id})
+        self.assertIn("First line\nSecond line", page)
+        self.assertIn("0 times", self.refused(b, "mail_draft_update",
+                                             {"id": id, "edits": [{"find": " First", "replace": "x"}]}))
+        self.ok(b, "mail_draft_update", {"id": id,
+                                         "edits": [{"find": "First line\nSecond line", "replace": "Replacement"}]})
+        self.assertEqual(self.gmail.uploads[-1][2].get_content().strip(), "Replacement")
+
+    def test_draft_visibility_and_listing(self):
+        core.set_mail_grants("wisp", [{"account": "work", "label": "AssistantAccess", "draft": True},
+                                      {"account": "work", "label": "Other"},
+                                      {"account": "work", "label": "Deleted", "draft": True}])
+        self.operator_draft("labelled", [read.TAG], date=11)
+        self.operator_draft("in-thread", thread="aaa111")
+        self.operator_draft("read-only", [read.OTHER])
+        self.operator_draft("invisible")
+        b = self.broker()
+        listed = self.ok(b, "mail_drafts", {"account": "work"})
+        self.assertLess(listed.index("work/draft/labelled"), listed.index("work/draft/in-thread"))
+        self.assertNotIn("work/draft/read-only", listed)
+        self.assertNotIn("work/draft/invisible", listed)
+        for did in ("read-only", "invisible", "missing", "../send"):
+            self.assertEqual(self.refused(b, "mail_read", {"id": f"work/draft/{did}"}),
+                             f"NotVisible: work/draft/{did} is not visible to you")
+        self.assertIn("not visible", self.refused(b, "mail_attachment", {"id": "work/draft/read-only", "attachment": 1}))
+        self.assertIn("not visible", self.refused(b, "mail_draft_update", {"id": "work/draft/read-only",
+                                                                        "version": "operator-version", "body": "x"}))
+        self.assertFalse(self.gmail.uploads)
+        core.set_mail_grants("wisp", [{"account": "work", "label": "*"}])
+        self.assertNotIn("mail_drafts", {x["function"]["name"] for x in b.tool_specs()})
+        self.assertIn("no mail granted to you for drafts", self.refused(b, "mail_drafts", {}))
+        self.assertIn("not visible", self.refused(b, "mail_read", {"id": "work/draft/labelled"}))
+        core.set_mail_grants("wisp", [{"account": "work", "label": "*", "draft": True}])
+        self.assertIn("work/draft/invisible", self.ok(b, "mail_drafts", {"account": "work"}))
+
+    def test_own_draft_edited_into_hidden_thread_is_no_longer_covered(self):
+        self.draft()
+        msg = self.gmail.drafts["d1"]["message"]
+        raw = mail._b64(msg["raw"])
+        msg.update(id="operator-edit", threadId="bbb222", raw=read.b64(mail.edit_draft(
+            raw, {"In-Reply-To": "<hidden@example.com>", "References": "<hidden@example.com>"})))
+        for m in self.gmail.threads["bbb222"]:
+            m["labelIds"] = ["TRASH"]
+        b = self.broker()
+        self.assertIn("not visible", self.refused(b, "mail_read", {"id": "work/draft/d1"}))
+        self.assertIn("not visible", self.refused(b, "mail_draft_update", {"id": "work/draft/d1",
+                                                                        "version": "operator-edit", "body": "x"}))
+        self.assertEqual(len(self.gmail.uploads), 1)
+
+    def test_draft_list_bounds_pages_and_forwards_query(self):
+        for i in range(6):
+            self.operator_draft(f"d{i}", [read.TAG], date=i + 1)
+        self.gmail.draft_page_size = 1
+        b = self.broker()
+        result = self.ok(b, "mail_drafts", {"account": "work", "query": "subject:Original", "max": 2})
+        self.assertIn("work/draft/d5", result)
+        self.assertIn("work/draft/d4", result)
+        self.assertNotIn("work/draft/d3", result)
+        self.assertIn("there may be more drafts", result)
+        self.assertEqual(len(self.gmail.draft_list_calls), 2)
+        self.assertEqual([p["pageToken"][0] for p in self.gmail.draft_list_calls[1:]], ["1"])
+        gets = [u for u in self.gmail.urls if "/drafts/" in u]
+        self.assertEqual(len(gets), 2)
+        self.assertTrue(all("format=full" in u for u in gets))
+        self.assertTrue(all(p["q"] == ["subject:Original"] for p in self.gmail.draft_list_calls))
+
+    def test_draft_listing_still_bounds_pages_when_nothing_is_covered(self):
+        for i in range(6):
+            self.operator_draft(f"d{i}", date=i + 1)
+        self.gmail.draft_page_size = 1
+        result = self.ok(self.broker(), "mail_drafts", {"account": "work", "max": 2})
+        self.assertIn("0 draft(s)", result)
+        self.assertIn("stopped after 5 list pages", result)
+        self.assertEqual(len(self.gmail.draft_list_calls), 5)
+
+    def test_coverage_includes_non_reply_drafts_in_visible_threads(self):
+        self.operator_draft()
+        msg = self.gmail.drafts["operator"]["message"]
+        msg["threadId"] = "aaa111"
+        self.assertIn("work/draft/operator", self.ok(self.broker(), "mail_drafts", {"account": "work"}))
+        docs = Path(mail.__file__).resolve().parents[1] / "docs" / "integrations.md"
+        self.assertIn("any drafts in visible threads under that label", " ".join(docs.read_text().split()))
+
+    def test_draft_read_continuation_does_not_spend_mail_cap(self):
+        raw = mail.build_message("operator@work.example", ["a@example.com"], [], [], "Long", "x" * 8000, [])
+        self.operator_draft(labels=[read.TAG])
+        self.gmail.drafts["operator"]["message"]["raw"] = read.b64(raw)
+        b = self.broker()
+        with mock.patch.object(broker, "MAIL_CALLS_PER_RUN", 1):
+            first = self.ok(b, "mail_read", {"id": "work/draft/operator"})
+            self.assertLessEqual(len(first), mail.THREAD_CHARS)
+            offset = int(first.rsplit("offset=", 1)[1].split(")", 1)[0])
+            rest = self.ok(b, "mail_read", {"id": "work/draft/operator", "offset": offset})
+            self.assertIn("End of draft", rest)
+            self.assertIn("mail calls per run", self.refused(b, "mail_drafts", {"account": "work"}))
+
+    def test_html_edits_normalize_whitespace_and_keep_inline_images(self):
+        draft = EmailMessage(policy=policy.SMTP)
+        draft["From"] = "operator@work.example"
+        draft["To"] = "reader@example.com"
+        draft.set_content('<div><b>old&nbsp;  price</b><img src="cid:logo"></div>', subtype="html")
+        draft.add_related(b"logo bytes", maintype="image", subtype="png", cid="<logo>")
+        draft.add_attachment(b"one", maintype="application", subtype="octet-stream", filename="same.txt")
+        draft.add_attachment(b"two", maintype="application", subtype="octet-stream", filename="same.txt")
+        self.operator_draft(labels=[read.TAG])
+        self.gmail.drafts["operator"]["message"]["raw"] = read.b64(draft.as_bytes())
+        b = self.broker()
+        id = "work/draft/operator"
+        self.assertIn("ambiguous", self.refused(b, "mail_draft_update", {"id": id, "version": "operator-version",
+                                                                       "remove_attachments": ["same.txt"]}))
+        self.ok(b, "mail_draft_update", {"id": id, "version": "operator-version", "attachments": [],
+                                         "edits": [{"find": "old price", "replace": "new\n<price>"}]})
+        msg = self.gmail.uploads[-1][2]
+        self.assertIn("<b>new<br>&lt;price&gt;</b>", msg.get_body(("html",)).get_content())
+        self.assertIn("new\r\n<price>", msg.get_body(("plain",)).get_content())
+        self.assertEqual([p.get_payload(decode=True) for p in msg.walk() if p.get_content_type() == "image/png"],
+                         [b"logo bytes"])
+        self.assertFalse(mail.draft_fields(msg.as_bytes())["attachments"])
+
+    def test_replay_lists_and_reads_only_drafts_as_of(self):
+        self.operator_draft("old", [read.TAG], date=10)
+        self.operator_draft("future", [read.TAG], date=13)
+        state = self.project / "replay"
+        state.mkdir()
+        b = broker.ReplayBroker("wisp", self.project, self.secrets, self.sup / "broker.log", state_root=state,
+                                start_commit="0", as_of=read.T0.replace(hour=12), cache={}, cache_lock=threading.Lock(),
+                                billed="wisp@trial:t", tools_log=self.sup / "t.log")
+        listed = self.ok(b, "mail_drafts", {"account": "work"})
+        self.assertIn("work/draft/old", listed)
+        self.assertNotIn("work/draft/future", listed)
+        self.assertIn("Original", self.ok(b, "mail_read", {"id": "work/draft/old"}))
+        self.assertIn("not visible", self.refused(b, "mail_read", {"id": "work/draft/future"}))
+        self.ok(b, "mail_draft_update", {"id": "work/draft/old", "version": "operator-version", "subject": "Simulated"})
+        self.assertIn("Simulated", self.ok(b, "mail_read", {"id": "work/draft/old"}))
+        self.assertEqual(self.gmail.drafts["old"]["message"]["id"], "operator-version")
+        self.assertFalse(self.gmail.uploads)
+
+    def test_update_changes_during_judge_and_stale_version(self):
+        self.draft()
+        id = "work/draft/d1"
+        b = self.broker()
+        def operator_edit(*args):
+            self.gmail.drafts["d1"]["message"]["id"] = "operator-edit"
+            return None, ""
+        with (mock.patch.object(b, "_check_orders", side_effect=operator_edit),
+              mock.patch.object(b, "_action_denied") as denied):
+            self.assertIn("operator changed", self.refused(b, "mail_draft_update", {"id": id, "body": "new"}))
+            self.assertIn("operator changed", self.refused(b, "mail_draft_update",
+                                                           {"id": id, "version": "m1", "body": "new"}))
+        denied.assert_not_called()
+        self.assertEqual(len(self.gmail.uploads), 1)
+        self.ok(b, "mail_draft_update", {"id": id, "version": "operator-edit", "subject": "new"})
+        self.ok(b, "mail_draft_update", {"id": id, "bcc": ["new@example.com"]})
+        self.assertEqual(str(self.gmail.uploads[-1][2]["Subject"]), "new")
+
+    def test_draft_attachments_download_add_remove_and_replace(self):
+        self.operator_draft(labels=[read.TAG])
+        b = self.broker()
+        id = "work/draft/operator"
+        out = self.ok(b, "mail_attachment", {"id": id, "attachment": "résumé.pdf"})
+        self.assertIn("mail/work/draft-operator/", out)
+        self.assertEqual(next((self.root / "mail/work/draft-operator").iterdir()).read_bytes(), b"one")
+        (self.root / "new.txt").write_bytes(b"three")
+        for args in ({"remove_attachments": ["unknown"]}, {"attachments": [], "add_attachments": []},
+                     {"body": "x", "edits": []}, {"to": ["a@example.com,b@example.com"]}, {"subject": "x\ny"}):
+            self.refused(b, "mail_draft_update", {"id": id, "version": "operator-version", **args})
+        self.assertFalse(self.gmail.uploads)
+        self.ok(b, "mail_draft_update", {"id": id, "version": "operator-version",
+                                         "remove_attachments": [2], "add_attachments": ["new.txt"]})
+        self.assertEqual([(p.get_filename(), p.get_payload(decode=True))
+                          for p in self.gmail.uploads[-1][2].iter_attachments()],
+                         [("résumé.pdf", b"one"), ("new.txt", b"three")])
+        self.ok(b, "mail_draft_update", {"id": id, "attachments": []})
+        self.assertEqual(list(self.gmail.uploads[-1][2].iter_attachments()), [])
+
+    def test_update_joins_and_leaves_thread(self):
+        self.draft()
+        b = self.broker()
+        id = "work/draft/d1"
+        out = self.ok(b, "mail_draft_update", {"id": id, "reply_to": "work/aaa111"})
+        _, meta, msg = self.gmail.uploads[-1]
+        self.assertEqual(meta, {"message": {"threadId": "aaa111"}})
+        self.assertEqual(str(msg["Subject"]), "Re: Project notes")
+        self.assertEqual(str(msg["To"]), self.args["to"][0])
+        self.assertEqual(str(msg["In-Reply-To"]), "<last@example.com>")
+        self.assertIn("Subject set to", out)
+        self.ok(b, "mail_draft_update", {"id": id, "reply_to": "none"})
+        _, meta, msg = self.gmail.uploads[-1]
+        self.assertEqual(meta, {"message": {}})
+        self.assertIsNone(msg["In-Reply-To"])
+        self.assertIsNone(msg["References"])
+        self.assertEqual(str(msg["Subject"]), "Re: Project notes")
 
     def test_demoted_reversible_class_refuses_draft_instead_of_writing(self):
         # bug guard: _action_route's staged mode was ignored, so a demoted instance still drafted
@@ -358,14 +747,17 @@ class DraftTest(read.MailCase):
     def test_update_rechecks_draft_grant(self):
         self.draft()
         core.set_mail_grants('wisp', [self.grants[1]])
-        self.assertIn('allowed: home', self.refused(self.broker(), 'mail_draft_update',
+        self.assertIn('not visible to you', self.refused(self.broker(), 'mail_draft_update',
                                                   {'id': 'work/draft/d1', 'body': 'x'}))
 
     def test_limits_include_updates_and_mail_reads(self):
         b = self.broker()
         self.draft(b)
+        for _ in range(20):
+            self.ok(b, 'mail_draft_update', {'id': 'work/draft/d1', 'body': 'x'})
+        self.assertIn('at most 20', self.refused(b, 'mail_draft_update', {'id': 'work/draft/d1', 'body': 'x'}))
         for _ in range(4):
-            self.ok(b, 'mail_draft_update', {'id': 'work/draft/d1', 'body': 'x', 'to': ['a@example.com'], 'subject': 'S'})
+            self.draft(b)
         self.assertIn('at most 5', self.refused(b, 'mail_draft', self.args))
         b = self.broker()
         with mock.patch.object(broker, 'MAIL_CALLS_PER_RUN', 1):
@@ -408,6 +800,8 @@ class DraftTest(read.MailCase):
         self.assertIn('simulated: not drafted', b.trace[-1]['tags'])
         self.ok(b, 'mail_draft_update', {'id': 'work/draft/simulated-1', 'body': 'next', 'to': ['a@example.com']})
         self.assertIn('simulated: not drafted', b.trace[-1]['tags'])
+        self.assertIn('next', self.ok(b, 'mail_read', {'id': 'work/draft/simulated-1'}))
+        self.assertIn('work/draft/simulated-1', self.ok(b, 'mail_drafts', {'account': 'work'}))
         self.assertFalse(self.gmail.uploads)
         self.assertFalse((self.sup / 'mail-drafts').exists())
         self.assertTrue(b.cache)
@@ -447,32 +841,34 @@ class DraftTest(read.MailCase):
                                 start_commit='0', as_of=read.T0.replace(hour=12), cache={}, cache_lock=threading.Lock(),
                                 billed='wisp@trial:t', tools_log=self.sup / 't.log')
         self.gmail.drafts['d1']['message']['id'] = 'operator-edit'
-        self.assertIn('theirs now', self.refused(b, 'mail_draft_update',
+        self.assertIn('operator changed or wrote this draft', self.refused(b, 'mail_draft_update',
                                                {'id': 'work/draft/d1', 'body': 'x', 'to': ['a@example.com']}))
         del self.gmail.drafts['d1']
-        self.assertIn('theirs now', self.refused(b, 'mail_draft_update',
+        self.assertIn('sent or deleted', self.refused(b, 'mail_draft_update',
                                                {'id': 'work/draft/d1', 'body': 'x', 'to': ['a@example.com']}))
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual(len(self.gmail.uploads), 1)
 
-    def test_labels_go_on_the_draft_and_follow_the_whole_draft_rule(self):
+    def test_labels_go_on_the_draft_and_stay_unless_removed(self):
         b = self.broker()
         out = self.draft(b, **self.args, labels=['AssistantAccess'])
         self.assertIn('Labels: AssistantAccess', out)
         self.assertEqual(self.gmail.modified, [('m1', [read.TAG], [])])
         rows = json.loads((self.sup / 'mail-drafts/wisp.json').read_text())
         self.assertEqual(rows['d1']['labels'], {'AssistantAccess': read.TAG})
-        # an update that asks the label again puts it on the new message; one that omits it takes it off
+        # An omitted label list keeps the prior labels on the new version.
         self.ok(b, 'mail_draft_update', {'id': 'work/draft/d1', **self.update, 'labels': ['AssistantAccess']})
         self.assertEqual(self.gmail.modified[-1], ('m2', [read.TAG], []))
         out = self.ok(b, 'mail_draft_update', {'id': 'work/draft/d1', **self.update})
-        self.assertIn('Labels: none', out)
-        self.assertEqual(self.gmail.modified[-1], ('m3', [], [read.TAG]))
+        self.assertIn('Labels: AssistantAccess', out)
+        self.assertEqual(self.gmail.modified[-1], ('m3', [read.TAG], []))
+        self.ok(b, 'mail_draft_update', {'id': 'work/draft/d1', 'labels': []})
+        self.assertEqual(self.gmail.modified[-1], ('m4', [], [read.TAG]))
         self.assertNotIn('labels', json.loads((self.sup / 'mail-drafts/wisp.json').read_text())['d1'])
         self.ok(b, 'mail_draft_update', {'id': 'work/draft/d1', **self.update})
-        self.assertEqual(len(self.gmail.modified), 3)          # nothing to change: no label call at all
+        self.assertEqual(len(self.gmail.modified), 4)          # nothing to change: no label call at all
         self.assertIn('Labels: none', self.draft())             # a draft without labels makes none either
-        self.assertEqual(len(self.gmail.modified), 3)
+        self.assertEqual(len(self.gmail.modified), 4)
         self.assertIn('"labels": 1', (self.sup / 'broker.log').read_text())
         self.assertNotIn('AssistantAccess', (self.sup / 'broker.log').read_text().split('mail_draft', 1)[1])
 
@@ -514,9 +910,13 @@ class DraftTest(read.MailCase):
         self.assertIn('the draft is left as work/draft/d1, but its labels were not set', error)
         rows = json.loads((self.sup / 'mail-drafts/wisp.json').read_text())
         self.assertEqual(rows['d1']['message_id'], 'm1')        # still the instance's draft: it can set them again
-        self.assertNotIn('labels', rows['d1'])
+        self.assertEqual(rows['d1']['labels'], {'AssistantAccess': read.TAG})
+        self.assertEqual(rows['d1']['labels_owed'], [read.TAG])
         self.gmail.refuse_modify = False
-        self.ok(b, 'mail_draft_update', {'id': 'work/draft/d1', **self.update, 'labels': ['AssistantAccess']})
+        self.ok(b, 'mail_draft_update', {'id': 'work/draft/d1', **self.update})
+        rows = json.loads((self.sup / 'mail-drafts/wisp.json').read_text())
+        self.assertNotIn('labels_owed', rows['d1'])
+        self.assertEqual(rows['d1']['labels'], {'AssistantAccess': read.TAG})
         self.assertEqual(self.gmail.modified, [('m2', [read.TAG], [])])
 
     def test_replay_never_labels(self):

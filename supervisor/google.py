@@ -37,7 +37,7 @@ GMAIL = "https://www.googleapis.com/auth/gmail.readonly"
 CALENDAR = "https://www.googleapis.com/auth/calendar.readonly"
 # Labels on a draft an instance left (mail.label_message): Gmail changes a message's labels only through
 # messages.modify, which gmail.compose cannot call. modify can also trash and relabel any message: SHAFT's code only
-# ever changes labels on a draft it wrote (tests/test_mail_draft.py fails on any other write URL).
+# ever changes labels on a covered draft it writes or updates (tests/test_mail_draft.py fails on any other write URL).
 GMAIL_MODIFY = "https://www.googleapis.com/auth/gmail.modify"
 # Drafts in the operator's mailbox (mail.py). Gmail has no drafts-only scope: compose can also send. SHAFT sends only a
 # draft whose card the operator pressed Send on (mail_card.send, through Account.send_gmail_draft); nothing an instance
