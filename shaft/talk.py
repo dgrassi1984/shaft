@@ -602,6 +602,8 @@ def prepare(cfg, state: State, request: dict, held: dict, client: Client | None 
         if text:
             corrections.closest(state.root, text)
     ready["prepared"] = (ready["asked"], time.monotonic())
+    if request.get("changed") is True:
+        ready["open"] = None      # the open model session still holds the unheard answer
     if not text and client is not None:
         try:
             _open(cfg, client, toolbox, request, ready)
