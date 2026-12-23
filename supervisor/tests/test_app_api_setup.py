@@ -845,7 +845,7 @@ class AccessTest(SetupTest):
                                                    "all": False, "lists": []},
                                "remarkable": {"on": False, "paired": False,
                                               "connect_url": "https://my.remarkable.com/device/desktop/connect"},
-                               "browser_tabs": {"on": False, "alone": False, "never": [], "linked": []},
+                               "browser_tabs": {"on": False, "alone": False, "act": False, "never": [], "linked": []},
                                "screen": {"on": False, "alone": False, "never": [], "linked": []},
                                "messengers": [
                                    {"app": app, "name": name, "state": "needs-app", "all": False, "chats": [],
@@ -1081,7 +1081,7 @@ class AccessTest(SetupTest):
                                   ("browser_never", {"what": "Example.COM."})):
                 r = self.grant(grant=grant, action=action, **fields)
                 self.assertEqual(r.status, 200, r.body)
-            self.assertEqual(json.loads(r.body)["browser_tabs"], {"on": on, "alone": on, "never": never, "linked": []})
+            self.assertEqual(json.loads(r.body)["browser_tabs"], {"on": on, "alone": on, "act": False, "never": never, "linked": []})
         self.assertEqual(self.verbs(), [["tabs", "wisp", "on"], ["tabs", "wisp", "alone", "on"],
                                         ["tabs", "wisp", "never", "example.com"], ["tabs", "wisp", "off"],
                                         ["tabs", "wisp", "alone", "off"], ["tabs", "wisp", "allow", "example.com"]])

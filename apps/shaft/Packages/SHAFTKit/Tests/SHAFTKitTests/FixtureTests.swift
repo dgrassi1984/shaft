@@ -430,14 +430,29 @@ struct FixtureTests {
         let data = try DecodingTests.fixture("access")
         var access = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         access["browser_tabs"] = [
-            "on": true, "alone": false, "never": ["bank.example"],
-            "linked": [["browser": "Vivaldi", "version": "0.1.0", "all_sites": false, "seen": 1_800_000_000.25]],
+            "on": true, "alone": false, "act": true, "never": ["bank.example"],
+            "linked": [["browser": "Vivaldi", "version": "0.4.0", "all_sites": true, "seen": 1_800_000_000.25,
+                        "outdated": false, "can_act": true]],
         ]
         let decoder = SHAFTJSON.decoder()
         let current = try decoder.decode(AccessResponse.self, from: JSONSerialization.data(withJSONObject: access))
-        #expect(current.browserTabs == .init(on: true, alone: false, never: ["bank.example"], linked: [
+        #expect(current.browserTabs == .init(on: true, alone: false, act: true, never: ["bank.example"], linked: [
+            .init(browser: "Vivaldi", version: "0.4.0", allSites: true, seen: 1_800_000_000.25,
+                  outdated: false, canAct: true),
+        ]))
+
+        // Older servers omit `act` and `can_act`: `act` defaults to false and `canAct` stays nil.
+        access["browser_tabs"] = [
+            "on": true, "alone": false, "never": ["bank.example"],
+            "linked": [["browser": "Vivaldi", "version": "0.1.0", "all_sites": false, "seen": 1_800_000_000.25]],
+        ]
+        let withoutAct = try decoder.decode(AccessResponse.self, from: JSONSerialization.data(withJSONObject: access))
+        #expect(withoutAct.browserTabs == .init(on: true, alone: false, act: false, never: ["bank.example"], linked: [
             .init(browser: "Vivaldi", version: "0.1.0", allSites: false, seen: 1_800_000_000.25),
         ]))
+        #expect(withoutAct.browserTabs?.act == false)
+        #expect(withoutAct.browserTabs?.linked.first?.canAct == nil)
+
         access.removeValue(forKey: "browser_tabs")
         let older = try decoder.decode(AccessResponse.self, from: JSONSerialization.data(withJSONObject: access))
         #expect(older.browserTabs == nil)
@@ -452,6 +467,8 @@ struct FixtureTests {
             (.browserTabs(on: false), ["grant": "browser_tabs", "action": "revoke"]),
             (.browserTabsAlone(on: true), ["grant": "browser_tabs_alone", "action": "grant"]),
             (.browserTabsAlone(on: false), ["grant": "browser_tabs_alone", "action": "revoke"]),
+            (.browserAct(on: true), ["grant": "browser_act", "action": "grant"]),
+            (.browserAct(on: false), ["grant": "browser_act", "action": "revoke"]),
             (.browserNever("bank.example"), ["grant": "browser_never", "action": "grant", "what": "bank.example"]),
             (.browserNever("bank.example", action: "revoke"),
              ["grant": "browser_never", "action": "revoke", "what": "bank.example"]),
@@ -466,10 +483,13 @@ struct FixtureTests {
 
     @Test func linkedBrowserStatusUsesTheBrowserEndpoint() async throws {
         let server = StubServer { _ in
-            .json(200, #"{"browsers":[{"browser":"Vivaldi","version":"0.1.0","all_sites":true,"seen":1800000000,"outdated":true}]}"#)
+            .json(200, #"{"browsers":[{"browser":"Vivaldi","version":"0.1.0","all_sites":true,"seen":1800000000,"outdated":true},{"browser":"Chrome","version":"0.4.0","all_sites":true,"seen":1800000001,"outdated":false,"can_act":true}]}"#)
         }
         let browsers = try await server.client.linkedBrowsers()
-        #expect(browsers == [.init(browser: "Vivaldi", version: "0.1.0", allSites: true, seen: 1_800_000_000, outdated: true)])
+        #expect(browsers == [
+            .init(browser: "Vivaldi", version: "0.1.0", allSites: true, seen: 1_800_000_000, outdated: true, canAct: nil),
+            .init(browser: "Chrome", version: "0.4.0", allSites: true, seen: 1_800_000_001, outdated: false, canAct: true),
+        ])
         #expect(server.requests.map(\.method) == ["GET"])
         #expect(server.requests.map(\.path) == ["/app/v1/browser"])
     }

@@ -279,6 +279,26 @@ private to the supervisor and removes request and answer files after use. See
 [open browser tabs](integrations.md#the-operators-open-browser-tabs-shaft-tabs), `supervisor/tabs.py`, and
 `supervisor/broker.py`, `Broker._browser_problem`.
 
+Browser action access is a separate switch, off by default, and turning read access off also turns it off.
+The broker checks the grant, active reply, origin and tab ownership on each action. Page text cannot authorize
+actions. Unclear and consequential actions require a card. Approval claims an action once, checks the grant and
+facts again, and the extension refuses a changed digest. If the answer is lost after dispatch, the outcome is
+unknown and the action is never retried automatically.
+
+While an action runs, and for two seconds after, the browser itself refuses the never list, local addresses, file
+downloads and, without an approval, form requests, in the tab and in any tab the action opens. An approval covers the
+page's hidden form values too, though the card only counts them, and is checked again after the pointer has moved.
+
+Opening an address or following a plain link is a signed-in GET and can change something on a badly made site.
+A hostile page can dress a consequential script click as a harmless one, or send data by script without a form.
+It can also send a form by itself while an instance only looks, as it can with nobody there.
+Clicks, text and keys are made inside the page, never with the browser's own mouse and keyboard: Vivaldi sends a
+background tab's keys to the tab the operator is in. A site that accepts only real input, or opens a menu only under a
+real pointer, does not react. The signs are SHAFT's strip on the page and the badge on its button: Vivaldi shows no bar of its own.
+Labels and blocking form submissions reduce this risk. The approval card is a strong habit, not a proof.
+Cross-site frames, file uploads, downloads and canvas apps are outside this version. Dialogs are always dismissed.
+Banks and payment sites are read only, and the operator handles passwords, one-time codes and card fields himself.
+
 ### Contacts
 
 The paired app and the supervisor manage Contacts for the operator. The contact store stays under

@@ -26,6 +26,7 @@ import json
 import os
 import re
 import secrets
+import time
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
@@ -33,7 +34,7 @@ from urllib.parse import quote
 from . import core
 
 ID_RE = re.compile(r"d-[0-9a-f]{12}")
-APPS = ("gchat", "whatsapp", "gmail")
+APPS = ("gchat", "whatsapp", "gmail", "browser")
 SEND, DISCARD = "Send as me", "Don't send"      # the card's options: a label is what the answer carries back
 TEXT_MAX = 4_000
 KEEP = 200                                # drafts kept per instance: the oldest settled ones go first
@@ -70,7 +71,7 @@ def _load(name: str) -> list[dict]:
 
 
 def _save(name: str, drafts: list[dict]) -> None:
-    settled = [d for d in drafts if d.get("state") != "pending"]
+    settled = [d for d in drafts if d.get("state") not in ("pending", "running")]
     drop = {d["id"] for d in settled[:max(0, len(drafts) - KEEP)]}
     path = _path(name)
     tmp = path.with_suffix(".tmp")
@@ -79,7 +80,7 @@ def _save(name: str, drafts: list[dict]) -> None:
 
 
 def new(name: str, app: str, *, conversation: str, label: str, text: str, account: str = "", space: str = "",
-        talk: str | None = None, turn: str = "", mail: dict | None = None, now: datetime | None = None) -> dict:
+        talk: str | None = None, turn: str = "", mail: dict | None = None, act: dict | None = None, now: datetime | None = None) -> dict:
     """A pending draft. `conversation` is the instance's handle, `label` the conversation's name as the operator
     knows it; `talk`/`turn` say in which conversation and which reply of it the draft was made (sendable)."""
     if app not in APPS:
@@ -89,14 +90,28 @@ def new(name: str, app: str, *, conversation: str, label: str, text: str, accoun
         text = ""   # its text is in `mail`; an email may have none
     elif not text:
         raise Refused("a draft needs text")
-    if len(text) > TEXT_MAX:
+    if len(text) > (7000 if app == "browser" else TEXT_MAX):
         raise Refused(f"a draft is at most {TEXT_MAX:,} characters ({len(text):,} given)")
     draft = {"id": f"d-{secrets.token_hex(6)}", "app": app, "conversation": conversation, "label": label,
              "text": text, "state": "pending", "created": (now or datetime.now()).isoformat(timespec="seconds"),
              "talk": talk, "turn": turn, **({"account": account, "space": space} if app == "gchat" else {}),
              **({"account": account, "mail": mail} if app == "gmail" else {})}
+    if app == "browser":
+        draft["act"] = act
     with _locked(name):
-        _save(name, _load(name) + [draft])
+        rows = _load(name)
+        if app == "browser":
+            existing = next((d for d in rows if d["app"] == "browser" and d["state"] == "pending"
+                             and d["act"]["tab"] == act["tab"] and d["act"]["digest"] == act["digest"]), None)
+            if existing:
+                return existing
+        _save(name, rows + [draft])
+    return draft
+
+
+def _shown(draft):
+    if draft and draft["state"] == "running" and time.time() - draft["started"] > 90:
+        return {**draft, "state": "unknown", "outcome": "Outcome unknown. Check on the site."}
     return draft
 
 
@@ -105,7 +120,7 @@ def get(name: str, draft_id: str) -> dict:
     found = next((d for d in _load(name) if d["id"] == draft_id), None) if ID_RE.fullmatch(draft_id) else None
     if not found:
         raise Refused(f"no draft {draft_id[:40]!r} of yours")
-    return found
+    return _shown(found)
 
 
 _cards: dict[str, tuple[tuple, dict[str, dict]]] = {}
@@ -123,7 +138,7 @@ def of_card(name: str, card: str) -> dict | None:
     held = _cards.get(str(path))
     if held is None or held[0] != stamp:
         held = _cards[str(path)] = (stamp, {d["card"]: d for d in _load(name) if d.get("card")})
-    return held[1].get(card)
+    return _shown(held[1].get(card))
 
 
 def pending_mail(name: str, gmail_id: str) -> list[dict]:
@@ -140,6 +155,15 @@ def mail_of(name: str, message: dict) -> dict | None:
     m = re.fullmatch(r"draft (d-[0-9a-f]{12})", str(message.get("topic") or ""))
     return next((d for d in _load(name) if d["id"] == m[1] and d["app"] == "gmail" and not d.get("card")), None) \
         if m else None
+
+
+def browser_of(name: str, message: dict) -> dict | None:
+    """Find a browser card even during the push before its file is attached to the row."""
+    m = re.fullmatch(r"draft (d-[0-9a-f]{12})", str(message.get("topic") or ""))
+    if not m:
+        return None
+    return next((d for d in _load(name) if d["id"] == m[1] and d["app"] == "browser"
+                 and not d.get("card") and d["text"] == message.get("text", "").strip()), None)
 
 
 def mail_registry(name: str) -> dict:
