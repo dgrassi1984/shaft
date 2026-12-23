@@ -1,0 +1,12 @@
+# A Word file opened from its chip in the chat: it must show beside the chat as an artifact, with its own comment.
+# Runs behind other apps' windows, on tundra after `fixture_server.py act ... word tundra`.
+wait 5
+open tundra
+wait 4
+shot chat
+attachment 1 click
+wait 8
+shot opened
+websnap word
+webjs return document.body.innerText.slice(0, 400)
+quit

@@ -9,6 +9,75 @@ struct ArtifactsStoreTests {
     nonisolated private static let page = #"{"slug":"board","title":"Board","version":"v1","problems":[],"html":"<p>x</p>"}"#
     nonisolated private static let empty = #"{"dir":"notes/artifacts","can_delete":true,"artifacts":[]}"#
 
+    @Test func wordMetadataIsOptionalAndSurvivesDiskCache() async throws {
+        let decoder = SHAFTJSON.decoder()
+        let encoder = SHAFTJSON.encoder()
+        let list = try decoder.decode(ArtifactsList.self, from: Data(Self.list.utf8))
+        let page = try decoder.decode(ArtifactPage.self, from: Data(Self.page.utf8))
+        #expect(list.artifacts.first?.word == nil)
+        #expect(page.word == nil)
+
+        let wordList = try decoder.decode(ArtifactsList.self, from: Data(
+            Self.list.replacingOccurrences(of: #""title":"Board""#, with: #""title":"Plan","word":"Plan.docx""#).utf8))
+        let wordPage = try decoder.decode(ArtifactPage.self, from: Data(
+            Self.page.replacingOccurrences(of: #""title":"Board""#, with: #""title":"Plan","word":"Plan.docx""#).utf8))
+        #expect(wordList.artifacts.first?.word == "Plan.docx")
+        #expect(wordPage.word == "Plan.docx")
+        let folder = try temporaryFolder("word-artifact-cache")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = ResponseCache(directory: folder)
+        await cache.store(try encoder.encode(wordList), etag: "v1", for: "list")
+        await cache.store(try encoder.encode(wordPage), etag: nil, for: "page")
+        let reopened = ResponseCache(directory: folder)
+        let cachedList = await reopened.decoded("list", as: ArtifactsList.self)
+        let cachedPage = await reopened.decoded("page", as: ArtifactPage.self)
+        #expect(cachedList?.value.artifacts.first?.word == "Plan.docx")
+        #expect(cachedList?.value.artifacts.first?.kind == "page")
+        #expect(cachedPage?.value == wordPage)
+    }
+
+    @Test func wordArtifactRequestsKeepTheAttachmentAndDownloadOptions() async throws {
+        let original = Data([0x50, 0x4b, 0x00, 0xff])
+        let annotated = original + Data([1])
+        let server = StubServer { request in
+            if request.method == "POST" {
+                return .json(200, #"{"slug":"plan","title":"Plan"}"#)
+            }
+            let comments = request.query("comments") == "1"
+            return .init(status: 200, headers: [
+                "Content-Type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "Content-Disposition": comments ? "attachment; filename=\"Plan (comments).docx\""
+                                                : "attachment; filename=\"Plan.docx\"",
+                "X-Shaft-Unplaced": comments ? "2" : "0",
+            ], body: comments ? annotated : original)
+        }
+        let store = ArtifactsStore(client: server.client, instance: "example")
+        let attachment = "/app/v1/file/chat/cid/3/0"
+        let answer = try await store.openWord(attachment: attachment)
+        #expect(answer.slug == "plan")
+        #expect(answer.title == "Plan")
+        let plain = try await store.downloadWord(slug: answer.slug, comments: false)
+        let comments = try await store.downloadWord(slug: answer.slug, comments: true)
+        #expect(plain.file.data == original)
+        #expect(plain.file.filename == "Plan.docx")
+        #expect(plain.unplaced == 0)
+        #expect(comments.file.data == annotated)
+        #expect(comments.file.filename == "Plan (comments).docx")
+        #expect(comments.unplaced == 2)
+
+        let requests = server.requests
+        try #require(requests.count == 3)
+        #expect(requests.allSatisfy { $0.path == "/app/v1/artifacts/example/word" })
+        #expect(requests[0].method == "POST")
+        #expect(requests[0].json as? [String: String] == ["attachment": attachment])
+        #expect(requests[1].method == "GET")
+        #expect(requests[1].query("slug") == "plan")
+        #expect(requests[1].query("comments") == nil)
+        #expect(requests[2].method == "GET")
+        #expect(requests[2].query("slug") == "plan")
+        #expect(requests[2].query("comments") == "1")
+    }
+
     @Test func artifactStateClientKeepsJSONText() async throws {
         let server = StubServer { request in
             if request.json?["op"] as? String == "remove" {
