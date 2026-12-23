@@ -1,12 +1,39 @@
 """The operator's last seen artifact and document versions, shared by every device."""
 import json
+import threading
 import time
+from collections import OrderedDict
 from pathlib import Path
 
 from . import core, order
 
 _baseline_retry: dict[Path, float] = {}     # marks file -> when to try its baseline again (by file, not by name: two
                                              # stores in one process, as the tests have, never hold each other back)
+
+
+# Recently imported Word versions, for the reply's fallback snapshot comparison.
+_import_lock = threading.Lock()
+_imported: OrderedDict[tuple, None] = OrderedDict()
+MAX_IMPORTS = 256
+
+
+def record_import(name: str, slug: str, version: str) -> None:
+    key = (_path(name), slug, version)
+    with _import_lock:
+        _imported[key] = None
+        _imported.move_to_end(key)
+        while len(_imported) > MAX_IMPORTS:
+            _imported.popitem(last=False)
+
+
+def forget_import(name: str, slug: str, version: str) -> None:
+    with _import_lock:
+        _imported.pop((_path(name), slug, version), None)
+
+
+def imported(name: str, slug: str, version: str) -> bool:
+    with _import_lock:
+        return (_path(name), slug, version) in _imported
 
 
 class Missing(order.Missing):

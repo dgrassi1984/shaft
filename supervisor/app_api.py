@@ -2002,7 +2002,10 @@ def _artifact_word(req: Request, n: str) -> Response:
             if found is None:
                 raise Refusal(404, "not_found", "No such file (any more).")
             file, data = found
-            s = artifacts.create_word(n, file, data)
+            page_seen.baseline(n)
+            s, created = artifacts._create_word(n, file, data)
+            if created:
+                page_seen.operator_saved(n, "artifacts", s, artifacts._word_version(data))
             opened = artifacts.summary(n, s)
             if opened is None:
                 raise Refusal(404, "not_found", "The Word artifact is not there (any more).")

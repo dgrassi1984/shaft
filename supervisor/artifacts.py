@@ -46,6 +46,7 @@ import shutil
 import stat as stat_mod
 import threading
 import unicodedata
+import weakref
 from collections import OrderedDict
 from pathlib import Path
 
@@ -360,10 +361,12 @@ def _kb(n: int) -> str:
 _cache: dict[tuple[str, str], tuple[tuple, dict]] = {}     # (instance, slug) -> (its files' stats, its summary)
 
 
-# The listing reads the file's digest, never renders it. Pages and rendering refusals share a small LRU.
+# The listing reads the file's digest, never renders it. Pages and rendering refusals share a small LRU
+# keyed by file name and content version, including renders before the artifact is created.
 WORD_RENDERER_VERSION = b"1"
 _word_lock = threading.RLock()
-_word_render_lock = threading.Lock()
+# Locks live only while a render or a waiter holds them.
+_word_render_locks = weakref.WeakValueDictionary()
 _word_pages: OrderedDict[tuple, tuple[bytes, str]] = OrderedDict()
 WORD_CACHE_BYTES = 2 * MAX_TOTAL
 WORD_CACHE_COUNT = 8
@@ -414,8 +417,10 @@ def _word_remember(key: tuple, doc: bytes, problem: str = "") -> None:
 
 
 def _word_cached_render(key: tuple, raw: bytes, file: str) -> bytes:
-    # Serialize rendering, but let listing readers look at the cache while the renderer works.
-    with _word_render_lock:
+    # Serialize the same render, while other files and listing readers can proceed.
+    with _word_lock:
+        lock = _word_render_locks.setdefault(key, threading.Lock())
+    with lock:
         with _word_lock:
             cached = _word_pages.get(key)
             if cached is not None:
@@ -441,7 +446,7 @@ def _word_page(name: str, s: str, files: dict) -> tuple[bytes, str, str, list[st
     file = words[0]
     raw = _word_read(name, s, file)
     version = _word_version(raw)
-    key = (name, s, file, version)
+    key = (file, version)
     try:
         doc = _word_cached_render(key, raw, file)
     except Refused:
@@ -468,12 +473,11 @@ def _word_summary(name: str, s: str, files: dict, words: list[str]) -> dict:
                    "bytes": files[file].st_size, "version": version, "problems": problems,
                    "kind": "page", "source": file, "word": file}
             _cache[(name, s)] = (stamp, out)
-        if cached := _word_pages.get((name, s, file, out["version"])):
-            doc, problem = cached
+        if cached := _word_pages.get((file, out["version"])):
+            _, problem = cached
             if problem and problem not in out["problems"]:
                 out = {**out, "problems": out["problems"] + [problem]}
                 _cache[(name, s)] = (stamp, out)
-            return {**out, "bytes": len(doc)}
         return out
 
 
@@ -613,8 +617,6 @@ def delete(name: str, slug: str) -> dict:
         deck_history.log_error(f"{name}: could not forget the name of {target}: {e}")
     with _word_lock:
         _cache.pop((name, slug), None)
-        for key in [k for k in _word_pages if k[:2] == (name, slug)]:
-            _word_pages.pop(key, None)
     deck_history.log_error(f"{name}: {target} deleted by the operator")
     return {"slug": slug, "title": title}
 
@@ -744,29 +746,49 @@ def create(name: str, base: str, text: str) -> str:
     data = text.encode()
     if len(data) > MAX_PAGE:
         raise Refused(f"the page would be {_kb(len(data))}: at most {_kb(MAX_PAGE)}")
-    return _create(name, base, TEXT, data)
+    return _create(name, base, TEXT, data)[0]
 
 
-def _create(name: str, base: str, file: str, data: bytes, *, word: bool = False) -> str:
+def _reuse_word(fd: int, data: bytes) -> str | None:
+    from . import deck
+    # Scan all folders, including those past the listing cap.
+    with os.scandir(fd) as scan:
+        existing = sorted(e.name for e in scan if SLUG.fullmatch(e.name) and e.is_dir(follow_symlinks=False))
+    for candidate in existing:
+        try:
+            own = os.open(candidate, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            try:
+                files = _files(own)
+                words = [] if deck.is_deck(own) else _word_files(files)
+                if not words or files[words[0]].st_size != len(data):
+                    continue
+                with os.fdopen(os.open(words[0], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=own), "rb") as f:
+                    st = os.fstat(f.fileno())
+                    if not stat_mod.S_ISREG(st.st_mode) or st.st_size != len(data) or f.read(len(data) + 1) != data:
+                        continue
+                if os.path.samestat(os.fstat(own), os.lstat(candidate, dir_fd=fd)):
+                    os.utime(own)
+                    return candidate
+            finally:
+                os.close(own)
+        except OSError:
+            continue
+    return None
+
+
+def _create(name: str, base: str, file: str, data: bytes, *, word: bool = False) -> tuple[str, bool]:
+    from . import page_seen
     try:
+        version = _word_version(data) if word else ""
+        if word:
+            _word_cached_render((file, version), data, file)
         root = instance_root(name)
         fd = dir_beneath(root, Path(DIR).parts, make=True)
         try:
             if word:
                 fcntl.flock(fd, fcntl.LOCK_EX)
-                # Scan all folders, including those past the listing cap.
-                with os.scandir(fd) as scan:
-                    existing = sorted(e.name for e in scan if SLUG.fullmatch(e.name) and e.is_dir(follow_symlinks=False))
-                for candidate in existing:
-                    try:
-                        old_file, old_data = word_data(name, candidate)
-                    except Refused:
-                        continue
-                    if old_data == data:
-                        key = (name, candidate, old_file, _word_version(data))
-                        _word_cached_render(key, data, old_file)
-                        return candidate
-                doc = _word_render(data, file)
+                if candidate := _reuse_word(fd, data):
+                    return candidate, False
             for s in (slug(base), *(slug(f"{base}-{n}") for n in range(2, MAX_ARTIFACTS + 1))):
                 try:
                     os.mkdir(s, dir_fd=fd)
@@ -775,32 +797,43 @@ def _create(name: str, base: str, file: str, data: bytes, *, word: bool = False)
                     continue
             else:
                 raise Refused(f"{DIR}/ has too many artifacts named {base}")
-            # Through the folder's own descriptor: one the running instance puts in its place is never written or removed
             own = os.open(s, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            created = None
             try:
-                with os.fdopen(os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=own),
-                               "wb") as f:
+                out = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=own)
+                created = os.fstat(out)
+                with os.fdopen(out, "wb") as f:
+                    if word:
+                        # Record the version before a reply can observe the completed file.
+                        page_seen.record_import(name, s, version)
                     f.write(data)
             except BaseException:
+                if created is not None:
+                    with contextlib.suppress(OSError):
+                        if os.path.samestat(created, os.lstat(file, dir_fd=own)):
+                            os.unlink(file, dir_fd=own)
                 with contextlib.suppress(OSError):
-                    os.unlink(file, dir_fd=own)
-                with contextlib.suppress(OSError):
-                    os.rmdir(s, dir_fd=fd)                 # only an empty one
+                    if os.path.samestat(os.fstat(own), os.lstat(s, dir_fd=fd)):
+                        os.rmdir(s, dir_fd=fd)             # only an empty one
+                if word and created is not None:
+                    page_seen.forget_import(name, s, version)
                 raise
             finally:
                 os.close(own)
-            if word:
-                with _word_lock:
-                    _word_remember((name, s, file, _word_version(data)), doc)
         finally:
             os.close(fd)
     except (OSError, UnsafePath) as e:
         raise Refused(f"cannot make an artifact in {DIR}/ ({e})") from None
-    return s
+    return s, True
 
 
 def create_word(name: str, file_name: str, data: bytes) -> str:
     """Open a Word attachment, reusing an existing identical Word artifact."""
+    return _create_word(name, file_name, data)[0]
+
+
+def _create_word(name: str, file_name: str, data: bytes) -> tuple[str, bool]:
+    """The slug and whether this call created it."""
     if len(data) > wordfile.MAX_FILE:
         raise Refused(f"Word file is {_kb(len(data))}: at most {_kb(wordfile.MAX_FILE)}")
     stem = Path(file_name.replace("\\", "/")).stem
