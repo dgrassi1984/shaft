@@ -16,7 +16,7 @@ text to check and no bound on their number. Refusals are counted per order (viol
 The same check holds the instance's corrections (memory/corrections.jsonl, read as supervisor/corrections.py reads it):
 a correction is checked until the next SHAFT_CORRECTION_PASSES messages to the operator after it pass the check
 against its text, whatever the instance's own ledger says. That ledger is a file of the instance's: the supervisor keeps
-its own copy of each correction from the first time it sees it (SUP_DIR/orders/<name>-corrections.jsonl), so closing,
+its own copy of each correction from the first time it sees it (SUP_DIR/orders/corrections/<name>.jsonl), so closing,
 rewriting or deleting the row there lifts nothing. A message to the operator refused for
 going against it starts the count again; a message the judge could not check (no verdict, or one that does not fit
 CHECK_SCHEMA) does not count; a check of a draft, a calendar change or a message to an instance neither counts as a
@@ -79,7 +79,7 @@ def checks_path(name: str) -> Path:
 
 
 def copy_path(name: str) -> Path:
-    return _dir() / f"{name}-corrections.jsonl"
+    return _dir() / "corrections" / f"{name}.jsonl"
 
 
 def _at(value) -> datetime | None:
@@ -92,7 +92,7 @@ def _at(value) -> datetime | None:
 
 def _lines(p: Path) -> list[dict]:
     try:
-        text = p.read_text()
+        text = p.read_text(errors="replace")     # a torn write costs its own line
     except FileNotFoundError:
         return []
     out = []
@@ -292,64 +292,77 @@ def _passes(rows: list[dict], as_of: datetime | None = None) -> dict[str, int]:
     return out
 
 
-def _known(name: str, items: dict[str, dict], keep: bool) -> dict[str, dict]:
-    """Every correction the supervisor has seen in the instance's ledger, as it first saw it; with `keep`, the ones it had
-    not seen go in its copy. What was closed as not_accepted before there was a copy is left aside (`set_aside`): those rows
-    were settled under the rule of then. Afterwards that closing, like any other, is the instance's word only."""
+def _recorded(name: str, root: Path) -> dict[str, dict]:
+    """The corrections the instance's own ledger holds now. Raises when it cannot be read."""
+    from . import corrections as ledger, ledger_mirror
+    good, bad = ledger_mirror.parse(core.safe_read(root, ledger.FILE, ""))
+    if bad:      # a broken line costs only itself: it must not keep the corrections after it from being checked
+        core.log(f"{name}: {bad} unreadable line(s) in its corrections ledger left out of the check")
+    return ledger._fold("".join(json.dumps(row) + "\n" for row in good))
+
+
+def _merged(rows: list[dict], items: dict[str, dict]) -> tuple[dict[str, dict], list[dict]]:
+    """The supervisor's copy (`rows`) with what the instance's ledger has beyond it: (all by id, the new ones). The copy's
+    version of a correction stands. What was closed as not_accepted before there was a copy is left aside (`set_aside`):
+    those rows were settled under the rule of then. Afterwards that closing, like any other, is the instance's word only."""
+    known = {}
+    for row in rows:
+        if row.get("id"):
+            known.setdefault(row["id"], row)
+    new = [{k: it[k] for k in ("id", "what_was_wrong", "what_operator_said", "when", "conversation", "kind")}
+           | ({"set_aside": True} if not rows and it["closed_by"] == "not_accepted" else {})
+           for cid, it in items.items() if cid not in known]
+    return known | {row["id"]: row for row in new}, new
+
+
+def copy_corrections(name: str, root: Path) -> dict[str, dict]:
+    """Put the corrections the supervisor had not seen yet in its copy, and return them all. Raises when it cannot."""
     p = copy_path(name)
-
-    def merged(rows: list[dict]) -> tuple[dict[str, dict], list[dict]]:
-        seen = {}
-        for row in rows:
-            if row.get("id"):
-                seen.setdefault(row["id"], row)
-        new = [{k: it[k] for k in ("id", "what_was_wrong", "what_operator_said", "when", "conversation", "kind")}
-               | ({"set_aside": True} if not rows and it["closed_by"] == "not_accepted" else {})
-               for cid, it in items.items() if cid not in seen]
-        return seen | {row["id"]: row for row in new}, new
-
-    rows = _lines(p)
-    known, new = merged(rows)
-    if not keep or (rows and not new):
-        return known
-    try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        with p.open("a+") as f:
-            fcntl.flock(f, fcntl.LOCK_EX)
-            rows = _lines(p)     # another run may have added them meanwhile
-            known, new = merged(rows)
-            stamp = datetime.now().isoformat(timespec="seconds")
-            f.seek(0)
-            text = f.read()
-            f.write(("\n" if text and not text.endswith("\n") else "") + "".join(
-                json.dumps(row, ensure_ascii=False) + "\n"
-                for row in ([] if rows else [{"started": stamp}]) + [{**row, "seen_at": stamp} for row in new]))
-    except OSError as e:     # checked all the same, from what was read
-        core.log(f"{name}: the copy of its corrections could not be written ({type(e).__name__}: {e})")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with p.open("a+b") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)     # before the ledger is read: an older look must not follow a newer one
+        rows = _lines(p)
+        known, new = _merged(rows, _recorded(name, root))
+        if rows and not new:
+            return known
+        stamp = datetime.now().isoformat(timespec="seconds")
+        f.seek(0)
+        text = f.read()
+        f.write((b"\n" if text and not text.endswith(b"\n") else b"") + "".join(
+            json.dumps(row) + "\n"
+            for row in ([] if rows else [{"started": stamp}]) + [{**row, "seen_at": stamp} for row in new]).encode())
     return known
 
 
-def corrections(name: str, root: Path, as_of: datetime | None = None, extra=(), keep: bool = False) -> list[dict]:
+def corrections(name: str, root: Path, as_of: datetime | None = None, extra=(), keep: bool = False,
+                seen_by: datetime | None = None) -> list[dict]:
     """The instance's corrections still checked: recorded by `as_of`, with fewer than CORRECTION_PASSES messages passing by
-    `as_of`. Nothing in the instance's ledger ends one (_known). `extra`: check rows after the log's (a replay's own
-    checks, never written). `keep`: a live run, whose new corrections go in the supervisor's copy. A ledger that cannot
-    be read adds none to the copy and says so in the log."""
+    `as_of`. Nothing in the instance's ledger ends one (_merged). `extra`: check rows after the log's (a replay's own
+    checks, never written). `keep`: a live run, whose new corrections go in the supervisor's copy. `seen_by`: a replay's
+    cutoff: what the supervisor copied later counts only if the replayed ledger has it. A ledger or copy that fails is
+    said in the log; what the other holds is still checked."""
     if not CORRECTION_PASSES:
         return []
-    from . import corrections as ledger, ledger_mirror
-    try:
-        good, bad = ledger_mirror.parse(core.safe_read(root, ledger.FILE, ""))
-        if bad:      # a broken line costs only itself: it must not keep the corrections after it from being checked
-            core.log(f"{name}: {bad} unreadable line(s) in its corrections ledger left out of the check")
-        items = ledger._fold("".join(json.dumps(row) + "\n" for row in good))
-    except (OSError, ValueError, TypeError) as e:
-        core.log(f"{name}: corrections ledger unreadable, only the ones already copied are checked "
-                 f"({type(e).__name__}: {e})")
-        items = {}
-        keep = False      # a copy started from an unreadable ledger would later hold what was settled before it
+    items = None
+    if keep:
+        try:
+            items = copy_corrections(name, root)
+        except (OSError, ValueError, TypeError) as e:
+            core.log(f"{name}: its corrections could not be copied ({type(e).__name__}: {e})")
+    if items is None:
+        try:
+            now = _recorded(name, root)
+        except (OSError, ValueError, TypeError) as e:
+            core.log(f"{name}: corrections ledger unreadable, only the ones already copied are checked "
+                     f"({type(e).__name__}: {e})")
+            now = {}
+        items, _ = _merged(_lines(copy_path(name)), now)
+        if seen_by is not None:
+            items = {cid: it for cid, it in items.items()
+                     if cid in now or ((at := _at(it.get("seen_at"))) is not None and at <= seen_by)}
     passes = _passes(_lines(checks_path(name)) + list(extra), as_of)
     out = []
-    for it in _known(name, items, keep).values():
+    for it in items.values():
         when = _at(it["when"])
         if it.get("set_aside") or when is None or (as_of is not None and when > as_of):
             continue

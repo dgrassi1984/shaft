@@ -498,10 +498,50 @@ class OrdersTest(unittest.TestCase):
         with mock.patch.object(orders.Path, "mkdir", side_effect=OSError("disk full")), mock.patch.object(core, "log"):
             self.assertEqual([i for i, _ in self.held()], ["k1028-1100-1"])         # not copied, still checked
 
+    def test_a_replay_does_not_see_what_was_copied_after_its_cutoff(self):
+        self.held()
+        self.correction()
+        self.held()                                                                # copied now, long after NOW
+        replay = self.replay()
+        self.assertEqual([c["id"] for c in replay._corrections_held()], ["k1028-1100-1"])     # its ledger has it
+        self.ledger().write_text("")
+        self.assertEqual(replay._corrections_held(), [])
+        self.assertEqual([i for i, _ in self.held()], ["k1028-1100-1"])
+
+    def test_the_ledger_is_read_under_the_copys_lock(self):
+        """Codex review: a look that read first and wrote last kept the instance's rewrite instead of the first version."""
+        self.correction()
+        real, locked = orders._recorded, []
+
+        def recorded(name, root):
+            with orders.copy_path("m").open("a+b") as f:
+                try:
+                    orders.fcntl.flock(f, orders.fcntl.LOCK_EX | orders.fcntl.LOCK_NB)
+                    locked.append(False)
+                except BlockingIOError:
+                    locked.append(True)
+            return real(name, root)
+        with mock.patch.object(orders, "_recorded", side_effect=recorded):
+            self.held()
+        self.assertEqual(locked, [True])
+
+    def test_what_cannot_be_read_or_encoded_costs_only_itself(self):
+        self.correction()
+        good = self.ledger().read_text()
+        odd = json.loads(good) | {"id": "k1028-1100-2", "what_operator_said": "bad \ud800 text"}
+        far = json.loads(good) | {"id": "k1028-1100-3", "when": "0001-01-01T00:00:00+14:00"}
+        self.ledger().write_text("[" * 200000 + "\n" + json.dumps(far) + "\n" + json.dumps(odd) + "\n" + good)
+        self.assertEqual([i for i, _ in self.held()], ["k1028-1100-2", "k1028-1100-1"])
+        with orders.copy_path("m").open("ab") as f:
+            f.write(b'{"id": "k1028-1100-4", "what\xc3')                            # a torn write
+        self.assertEqual([i for i, _ in self.held()], ["k1028-1100-2", "k1028-1100-1"])
+
     def test_a_correction_taken_back_within_the_run_is_copied(self):
         self.held()
         self.correction()
         with mock.patch.object(self.b, "_observes_ledger", return_value=True, create=True):
+            with mock.patch.object(orders.Path, "mkdir", side_effect=OSError("disk full")):
+                self.b._observe_ledger()                                           # a failed look is made again
             self.b._observe_ledger()                                               # before each request it serves
         self.ledger().unlink()
         self.assertEqual([i for i, _ in self.held()], ["k1028-1100-1"])

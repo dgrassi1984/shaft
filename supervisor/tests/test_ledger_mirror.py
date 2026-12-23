@@ -311,6 +311,24 @@ class WithinARunTest(IsolatedCase):
         self.assertEqual([r["id"] for r in ledger_mirror.rows("ember", "commitments")],
                          ["c1111-1200-1", "c1111-1200-9"])
 
+    def test_a_first_correction_closed_within_the_first_run_is_held(self):
+        """The corrections copy starts with the run: before that, a first correction recorded and closed as not_accepted
+        between two looks was taken for one settled before there was a copy."""
+        from supervisor import corrections, ledger_mirror, orders
+        box = self.box()
+        box.egress = mock.Mock()
+        with mock.patch.object(ledger_mirror, "POLL_S", 3600), mock.patch("supervisor.browser.sweep"):
+            box.start()
+            try:
+                self.write(self.root / corrections.FILE, [
+                    {"event": "recorded", "id": "k1111-1200-1", "what_was_wrong": "w", "what_operator_said": "Never.",
+                     "when": "2026-11-11T12:00:00", "conversation": "api-1"},
+                    {"event": "closed", "id": "k1111-1200-1", "closed_by": "not_accepted", "evidence": "I disagree"}])
+            finally:
+                box.stop()                          # the run's last look
+        self.write(self.root / corrections.FILE, [])
+        self.assertEqual([c["id"] for c in orders.corrections("ember", self.root)], ["k1111-1200-1"])
+
     def test_the_broker_copies_on_each_request_and_between_requests(self):
         """Regression (#21) through the broker of a real run: a POST it serves (a model step, a tool call) and its
         poll each copy what the ledger holds; a trial replay and a battery copy never do."""

@@ -1859,6 +1859,12 @@ class Broker:
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self._run_event("start")   # before the first call can be served
+        if self._observes_ledger():   # the copy starts before the run can record a correction and close it
+            from . import orders
+            try:
+                orders.copy_corrections(self.name, self.root)
+            except Exception as e:
+                self._quiet_log(f"{self.name}: corrections copy not started: {type(e).__name__}: {e}")
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         if self._observes_ledger():
             self._ledger_stop = threading.Event()
@@ -2236,11 +2242,12 @@ class Broker:
 
     def _observe_ledger(self) -> None:
         """Copy what is new in the commitments and corrections ledgers into the supervisor's own copies
-        (ledger_mirror.observe, orders._known) when the file changed since the last look; never costs the request or the
+        (ledger_mirror.observe, orders.copy_corrections) when the file changed since the last look; never costs the request or the
         run."""
-        from . import commitments, corrections, ledger_mirror
+        from . import commitments, corrections, ledger_mirror, orders
         self._observe_file("commitments", commitments.FILE, lambda: ledger_mirror.observe(self.name, self.root))
-        self._observe_file("corrections", corrections.FILE, self._corrections_held)
+        self._observe_file("corrections", corrections.FILE,
+                           lambda: orders.copy_corrections(self.name, self.root))
 
     def _observe_file(self, what: str, FILE: str, copy) -> None:
         try:
@@ -6903,7 +6910,8 @@ class ReplayBroker(Broker):
 
     def _corrections_held(self) -> list[dict]:
         from . import orders
-        return orders.corrections(self.name, self.root, self.as_of, extra=self.sim_checks)
+        return orders.corrections(self.name, self.root, self.as_of, extra=self.sim_checks,
+                                  seen_by=getattr(self, "history_as_of", None) or self.as_of)
 
     def _log_check(self, row: dict) -> None:
         self.sim_checks.append({**row, "ts": self.as_of.isoformat(timespec="seconds")})   # counted as of the replay
