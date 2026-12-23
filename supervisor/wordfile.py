@@ -7,9 +7,12 @@ import io
 import posixpath
 import re
 import zipfile
+import unicodedata
 import zlib
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import datetime
+from functools import lru_cache
 from html import escape
 from urllib.parse import unquote
 from xml.parsers import expat
@@ -17,6 +20,7 @@ from xml.sax.saxutils import escape as xml_escape, quoteattr
 
 MAX_FILE = 20 * 1024 * 1024
 _MAX_UNPACKED = 100 * 1024 * 1024
+_MAX_HTML = 32 * 1024 * 1024
 _MAX_ENTRIES = 4096
 _MAX_DEPTH = 100
 _MAX_NODES = 250000
@@ -38,28 +42,28 @@ class Refused(Exception):
 CSS = """
 :root{color-scheme:light dark}
 body{margin:0;padding:0;max-width:none;background:#fff;color:#1d1d1b;font:1rem/1.55 -apple-system,system-ui,sans-serif}
-.word{max-width:65rem;margin:auto;padding:clamp(.65rem,3vw,2rem);line-height:1.55;overflow-wrap:anywhere}
+.word{max-width:54rem;margin:auto;padding:clamp(.65rem,3vw,2rem);line-height:1.55;overflow-wrap:anywhere}
 .word p,.word .word-para,.word h1,.word h2,.word h3,.word h4,.word h5,.word h6{white-space:pre-wrap;margin:.55em 0}
 .word h1,.word h2,.word h3,.word h4,.word h5,.word h6{line-height:1.25}
 .word a{color:#1768ba}.word img{max-width:100%;height:auto;object-fit:contain}
-.word .word-table{overflow-x:auto;margin:1em 0}.word table{border-collapse:collapse;min-width:100%;width:max-content;max-width:100%}
+.word .word-table{overflow-x:auto;max-width:100%;margin:1em 0}.word table{border-collapse:collapse;min-width:100%;width:max-content}
 .word td,.word th{border:1px solid #8886;padding:.35em .6em;vertical-align:top;min-width:2em;max-width:35rem}
-.word td p,.word th p{margin:.2em 0}.word th{font-weight:bold;background:#8882}
+.word td p,.word th p{margin:.2em 0}.word th{font-weight:bold}
 .word .word-label,.word aside,.word .word-note-label{user-select:none;-webkit-user-select:none}
 .word .word-label{display:inline-block;min-width:1.7em;margin-right:.35em}
-.word mark{background:#ffde7855;color:inherit}.word aside{border-inline-start:2px solid #b78c36;padding:.3em .7em;margin:.4em 0;font-size:.88em;background:#b78c3614;white-space:pre-wrap}
-.word .word-furniture{opacity:.72;font-size:.88em;border-block-end:1px solid #8884}
+.word mark{background:none;color:inherit;border-bottom:2px solid #b78c36}.word aside{border-inline-start:2px solid #b78c36;padding:.3em .7em;margin:.4em 0;font-size:.88em;background:#b78c3614;white-space:pre-wrap}
+.word .word-furniture{font-size:.88em;border-block-end:1px solid #8884}
 .word .word-page-break{display:block;border-top:1px dashed #8885;margin:1em 0}
 .word ins{color:#247a42}.word del{color:#a24545}.word .word-image-missing{font-style:italic;color:inherit}
-.word [style*="--word-ink"]{color:var(--word-ink)}
-.word [style*="--word-fill"]{background:var(--word-fill);color:var(--word-fill-ink)}
-.word [style*="--word-fill"][style*="--word-ink"]{color:var(--word-ink)}
+.word [style*="--word-fill:"]{background:var(--word-fill);color:var(--word-fill-ink)}
+.word [style*="--word-ink:"]{color:var(--word-ink)}
+.word [style*="--word-fill:"] :is(a,ins,del){color:inherit}
 @media screen and (prefers-color-scheme:dark){body{background:#1c1c1b;color:#ececea}.word a{color:#8abaff}.word ins{color:#8cd6a0}.word del{color:#f2a0a0}
-.word [style*="--word-ink"]{color:var(--word-dark-ink)}
-.word [style*="--word-fill"]{background:var(--word-dark-fill);color:#eee}
-.word [style*="--word-fill"][style*="--word-ink"]{color:var(--word-dark-ink)}}
+.word [style*="--word-ink:"]{color:inherit}
+.word [style*="--word-fill:"]{background:var(--word-dark-fill);color:var(--word-dark-fill-ink)}
+.word [style*="--word-dark-ink:"]{color:var(--word-dark-ink)}}
 @media print{body{color:#111;background:white}.word{max-width:none;padding:0;color:#111;background:white}.word .word-table{overflow:visible}
-.word [style*="--word-ink"]{color:var(--word-ink)}.word [style*="--word-fill"]{background:var(--word-fill);color:#111}
+.word [style*="--word-fill:"]{background:var(--word-fill);color:var(--word-fill-ink)}.word [style*="--word-ink:"]{color:var(--word-ink)}
 .word tr,.word img,.word aside{break-inside:avoid}.word thead{display:table-header-group}}
 """
 
@@ -107,6 +111,106 @@ def _children(node):
         choice = node.child("Choice") or node.child("Fallback")
         return [choice] if choice else []
     return node.children
+
+
+def _boxes(node):
+    """Descend into drawing wrappers, stopping at each outer text box."""
+    for child in _children(node):
+        if child.tag == "txbxContent":
+            yield child
+        else:
+            yield from _boxes(child)
+
+
+_SKIP = {"pPr", "rPr", "tblPr", "tblGrid", "trPr", "tcPr", "sdtPr", "smartTagPr",
+         "sectPr", "instrText", "delInstrText", "fldChar"}
+_NOTE_REFS = ("footnoteReference", "endnoteReference")
+_SYMBOL = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+                   "ΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖαβχδεφγηιϕκλμνοπθρστυϖωξψζ"))
+_SYMBOL.update({chr(k): v for k, v in {0xB7: "•", 0xAC: "←", 0xAD: "↑", 0xAE: "→", 0xAF: "↓",
+                                      0xD6: "√", 0xA5: "∞", 0xB4: "×", 0xB8: "÷"}.items()})
+_WINGDINGS = {0x6C: "●", 0x6D: "❍", 0x6E: "■", 0x6F: "□", 0x70: "□", 0xA8: "□",
+              0xB7: "•", 0xD8: "➢", 0xE0: "→", 0xE1: "←", 0xE2: "↑", 0xE3: "↓",
+              0xF3: "↔", 0xF4: "↕", 0xFB: "✗", 0xFC: "✓", 0xFD: "☒", 0xFE: "☑"}
+
+
+def _token_text(node):
+    """The visible characters of Word text and atomic run tokens."""
+    if node.name[0] != _W:
+        return None
+    if node.tag in ("t", "delText"):
+        return node.text
+    if node.tag == "noBreakHyphen":
+        return "‑"
+    if node.tag == "softHyphen":
+        return "­"
+    if node.tag != "sym":
+        return None
+    value = node.attr("char")
+    if not re.fullmatch(r"[0-9A-Fa-f]{1,6}", value):
+        return "□"
+    code = int(value, 16)
+    font = node.attr("font").casefold()
+    private = 0xE000 <= code <= 0xF8FF
+    if 0xF000 <= code <= 0xF0FF:
+        code -= 0xF000
+    elif code > 0xFF and not private:
+        if code <= 0x10FFFF and unicodedata.category(chr(code)) not in ("Cc", "Cs", "Co", "Cn"):
+            return chr(code)
+        return "□"
+    if font == "symbol":
+        return _SYMBOL.get(chr(code), "□")
+    if font == "wingdings":
+        return _WINGDINGS.get(code, "□")
+    if font == "wingdings 2":
+        return {0x50: "✓", 0x51: "✗", 0x52: "☑", 0x53: "☒"}.get(code, "□")
+    return chr(code) if not private and 0x20 <= code <= 0xFF and not font.startswith("wingdings") and unicodedata.category(chr(code)) != "Cc" else "□"
+
+
+def _table_children(parent, tag):
+    for child in _children(parent):
+        if child.name == (_W, tag):
+            yield child
+        elif child.tag not in ("tbl", "tr", "tc", "p", "tblPr", "trPr", "tcPr"):
+            yield from _table_children(child, tag)
+
+
+@dataclass
+class _Cell:
+    span: int
+    rowspan: int
+    fill: str
+    fragments: list[_Node]
+
+
+def _table_rows(node):
+    """Table geometry in the order of its displayed cells, including merged fragments."""
+    rows, active = [], {}
+    for row in _table_children(node, "tr"):
+        cells, next_active, col = [], {}, 0
+        header = _on(row.child("trPr").child("tblHeader")) if row.child("trPr") else False
+        for cell in _table_children(row, "tc"):
+            props = cell.child("tcPr")
+            span = _int(_val(props, "gridSpan"), 1, 1, 1000)
+            merge = props.child("vMerge") if props else None
+            prior = active.get(col) if merge is not None and merge.attr("val", "continue") == "continue" else None
+            if prior:
+                prior.rowspan += 1
+                prior.fragments.append(cell)
+                next_active[col] = prior
+            else:
+                shade = props.child("shd") if props else None
+                fill = shade.attr("fill") if shade else ""
+                if not _HEX.fullmatch(fill):
+                    fill = "E8E8E8" if header else ""
+                item = _Cell(span, 1, fill, [cell])
+                cells.append(item)
+                if merge is not None:
+                    next_active[col] = item
+            col += span
+        active = next_active
+        rows.append((header, cells))
+    return rows
 
 
 def _utf8(raw):
@@ -238,6 +342,7 @@ class _Package:
             raise Refused("This is an encrypted Word file or a legacy .doc, which cannot be read.")
         self.parts = {}
         self.xml = {}
+        self._relationships = {}
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
                 self.infos = archive.infolist()
@@ -266,6 +371,16 @@ class _Package:
                 remaining -= _validate_xml(content, remaining)
         self.main = next((target for kind, target, external in self.relationships("").values()
                           if kind == "officeDocument" and not external), "")
+        types = self.root("[Content_Types].xml")
+        if types:
+            mime = next((n.attr("ContentType", uri="") for n in types.all("Override")
+                         if _part("", n.attr("PartName", uri="")) == self.main), "")
+            if not mime:
+                extension = self.main.rsplit(".", 1)[-1].lower()
+                mime = next((n.attr("ContentType", uri="") for n in types.all("Default")
+                             if n.attr("Extension", uri="").lower() == extension), "")
+            if "macroenabled" in mime.lower():
+                raise Refused("Macro-enabled Word documents cannot be opened.")
         self.document = self.root(self.main)
         if not self.document or self.document.name != (_W, "document") or not self.document.child("body"):
             raise Refused("The Word file has no main document.")
@@ -278,6 +393,8 @@ class _Package:
         return self.xml[part][1]
 
     def relationships(self, part):
+        if part in self._relationships:
+            return self._relationships[part]
         root = self.root(_rels_path(part) if part else "_rels/.rels")
         result = {}
         for rel in root.children if root else []:
@@ -285,6 +402,7 @@ class _Package:
             target = rel.attr("Target", uri="")
             external = rel.attr("TargetMode", uri="").lower() == "external"
             result[rel.attr("Id", uri="")] = kind, target if external else _part(part, target), external
+        self._relationships[part] = result
         return result
 
     def related(self, part, kind):
@@ -318,18 +436,61 @@ def _props(*nodes):
     return {child.tag: child for node in nodes if node for child in node.children}
 
 
-def _color(value, fill=False):
+def _rgb(value):
+    return tuple(int(value[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def _luminance(rgb):
+    channels = [c / 255 for c in rgb]
+    return sum(weight * (c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4)
+               for weight, c in zip((.2126, .7152, .0722), channels))
+
+
+def _contrast(a, b):
+    lo, hi = sorted((_luminance(a), _luminance(b)))
+    return (hi + .05) / (lo + .05)
+
+
+def _fill_ink(background):
+    return max(((0, 0, 0), (255, 255, 255)), key=lambda ink: _contrast(ink, background))
+
+
+def _legible(ink, background, lighten=False):
+    if _contrast(ink, background) >= 4.5:
+        return ink
+    target = (255, 255, 255) if lighten else _fill_ink(background)
+    for step in range(1, 101):
+        candidate = tuple(round(c + (t - c) * step / 100) for c, t in zip(ink, target))
+        if _contrast(candidate, background) >= 4.5:
+            return candidate
+    return target
+
+
+def _dark_fill(rgb):
+    return tuple(round(c * .28) for c in rgb)
+
+
+def _hex(rgb):
+    return "#" + bytes(rgb).hex().upper()
+
+
+@lru_cache(maxsize=512)
+def _color(value, fill=False, background=""):
     if not _HEX.fullmatch(value):
         return ""
-    rgb = [int(value[i:i + 2], 16) for i in (0, 2, 4)]
-    luminance = sum(c * weight for c, weight in zip(rgb, (.2126, .7152, .0722)))
+    rgb = _rgb(value)
     if fill:
-        dark = [round(c * .28) for c in rgb]
-        ink = "#111" if luminance > 140 else "#fff"
-        return f"--word-fill:#{value};--word-dark-fill:#{bytes(dark).hex()};--word-fill-ink:{ink};"
-    light = [round(c * .55) for c in rgb] if luminance > 155 else rgb
-    dark = [round(c * .55 + 115) for c in rgb]
-    return f"--word-ink:#{bytes(light).hex().upper()};--word-dark-ink:#{bytes(dark).hex()};"
+        dark = _dark_fill(rgb)
+        return (f"--word-fill:#{value};--word-dark-fill:{_hex(dark)};"
+                f"--word-fill-ink:{_hex(_fill_ink(rgb))};--word-dark-fill-ink:{_hex(_fill_ink(dark))};")
+    light_bg = _rgb(background) if _HEX.fullmatch(background) else (255, 255, 255)
+    dark_bg = _dark_fill(light_bg) if background and _HEX.fullmatch(background) else (28, 28, 27)
+    css = f"--word-ink:{_hex(_legible(rgb, light_bg))};"
+    luminance = sum(c * weight for c, weight in zip(rgb, (.2126, .7152, .0722)))
+    saturation = (max(rgb) - min(rgb)) / max(rgb) if max(rgb) else 0
+    if saturation > .2 or luminance >= 110:
+        css += f"--word-dark-ink:{_hex(_legible(rgb, dark_bg, lighten=True))};"
+    return css
 
 
 def _style(css):
@@ -365,6 +526,31 @@ def _formatted(n, fmt):
     return value.lower() if fmt.startswith("lower") else value
 
 
+def _furniture(package, kind):
+    body = package.document.child("body")
+    section = next((n for n in body.walk() if n.name == (_W, "sectPr")), None)
+    if section:
+        refs = section.all(kind + "Reference")
+        preferred = "first" if _on(section.child("titlePg")) else "default"
+        ref = next((n for n in refs if n.attr("type") == preferred), refs[0] if refs else None)
+        if ref:
+            _, path, external = package.relationships(package.main).get(ref.attr("id", uri=_R), ("", "", True))
+            root = package.root(path) if not external else None
+            if root:
+                return path, root
+    return "", None
+
+
+def _note_parts(package, kind, ids):
+    path = package.related(package.main, kind + "s")
+    root = package.root(path)
+    if root and ids:
+        by_id = {_canonical_id(n.attr("id")): n for n in root.all(kind)}
+        for i, ident in enumerate(list(ids), 1):
+            if ident in by_id:
+                yield i, ident, path, by_id[ident]
+
+
 class _Renderer:
     def __init__(self, package):
         self.package = package
@@ -385,7 +571,7 @@ class _Renderer:
         self.levels = {}
         self.style_numbers = {}
         comments = package.root(package.related(self.part, "comments"))
-        self.comments = {n.attr("id"): n for n in comments.all("comment")} if comments else {}
+        self.comments = {_canonical_id(n.attr("id")): n for n in comments.all("comment")} if comments else {}
         self.replies = defaultdict(list)
         self.resolved = set()
         extended = package.root(package.related(self.part, "commentsExtended"))
@@ -409,10 +595,17 @@ class _Renderer:
         self.active = set()
         self.shown = set()
         self.par_comments = []
-        self.notes = {"footnote": [], "endnote": []}
-        self.image_bytes = 0
+        self.html_size = 0
+        self.cell_fill = ""
+        self.style_chains = {}
+        self.paragraph_styles = {}
+        self.run_styles = {}
+        self.notes = {"footnote": {}, "endnote": {}}
 
     def chain(self, style_id):
+        if style_id in self.style_chains:
+            return self.style_chains[style_id]
+        original = style_id
         seen, result = set(), []
         while style_id and style_id not in seen:
             seen.add(style_id)
@@ -421,7 +614,8 @@ class _Renderer:
                 break
             result.append(style)
             style_id = _val(style, "basedOn")
-        return result[::-1]
+        self.style_chains[original] = result[::-1]
+        return self.style_chains[original]
 
     def level(self, num, level):
         key = num, level
@@ -487,31 +681,40 @@ class _Renderer:
             label = "".join("•" if "\ue000" <= char <= "\uf8ff" else char for char in label)
         return re.sub(r"%([1-9])", number, label), level
 
-    def paragraph(self, node):
-        direct = node.child("pPr")
-        style_id = _val(direct, "pStyle", self.default)
+    def paragraph_style(self, style_id):
+        if style_id in self.paragraph_styles:
+            return self.paragraph_styles[style_id]
         chain = self.chain(style_id)
-        paragraph_props = [self.default_par, *(s.child("pPr") for s in chain), direct]
+        paragraph_props = [self.default_par, *(s.child("pPr") for s in chain)]
         props = _props(*paragraph_props)
         numprops = _props(*(p.child("numPr") for p in paragraph_props if p))
         rprops = _props(self.default_run, *(s.child("rPr") for s in chain))
+        style_ids = [style_id] + [s.attr("styleId") for s in reversed(chain)]
+        identifiers = [style_id]
+        for style in reversed(chain):
+            identifiers.extend((style.attr("styleId"), _val(style, "name"), _val(style, "basedOn")))
         tag = "p"
+        for ident in identifiers:
+            match = re.fullmatch(
+                r"(?:heading|überschrift|berschrift|titre|titolo|título|titulo|encabezado|"
+                r"nagłówek|kop|rubrik|overskrift|otsikko|nadpis|заголовок|标题|標題|見出し|제목)[ _-]*([1-9])",
+                ident, re.I)
+            if match or ident.casefold() in ("title", "titel", "titre", "titolo", "título", "titulo"):
+                tag = f"h{min(int(match[1]), 6) if match else 1}"
+                break
+        result = props, numprops, rprops, tag, style_ids
+        self.paragraph_styles[style_id] = result
+        return result
+
+    def paragraph(self, node):
+        direct = node.child("pPr")
+        style_id = _val(direct, "pStyle", self.default)
+        base_props, base_num, rprops, tag, style_ids = self.paragraph_style(style_id)
+        props = {**base_props, **_props(direct)}
+        numprops = {**base_num, **_props(direct.child("numPr") if direct else None)}
         if "outlineLvl" in props:
             level = _int(props["outlineLvl"].attr("val"), 9, 0, 9)
-            if level < 9:
-                tag = f"h{min(level + 1, 6)}"
-        else:
-            identifiers = [style_id]
-            for style in reversed(chain):
-                identifiers.extend((style.attr("styleId"), _val(style, "name"), _val(style, "basedOn")))
-            for ident in identifiers:
-                match = re.fullmatch(
-                    r"(?:heading|überschrift|berschrift|titre|titolo|título|titulo|encabezado|"
-                    r"nagłówek|kop|rubrik|overskrift|otsikko|nadpis|заголовок|标题|標題|見出し|제목)[ _-]*([1-9])",
-                    ident, re.I)
-                if match or ident.casefold() in ("title", "titel", "titre", "titolo", "título", "titulo"):
-                    tag = f"h{min(int(match[1]), 6) if match else 1}"
-                    break
+            tag = f"h{min(level + 1, 6)}" if level < 9 else "p"
         css = ""
         if val := props.get("jc"):
             align = {"both": "justify", "start": "left", "end": "right"}.get(val.attr("val"), val.attr("val"))
@@ -525,11 +728,11 @@ class _Renderer:
                 css += f"text-indent:{n / 20:g}pt;"
             elif n := _int(ind.attr("hanging"), 0, 0, 1440):
                 css += f"text-indent:-{n / 20:g}pt;"
-        label, level = self.label(numprops, [style_id] + [s.attr("styleId") for s in reversed(chain)])
+        label, level = self.label(numprops, style_ids)
         prefix = ""
         if label:
             css += f"padding-inline-start:min({level * 1.4:g}em,25%);"
-            prefix = f'<span class="word-label" style="user-select:none">{escape(label)}</span>'
+            prefix = f'<span class="word-label" style="user-select:none">{self.escaped(label)}</span>'
         previous, self.par_comments = self.par_comments, []
         body = "".join(self.node(child, rprops) for child in _children(node))
         asides = "".join(self.comment(cid) for cid in dict.fromkeys(self.par_comments))
@@ -541,22 +744,28 @@ class _Renderer:
         return f'{page}<{tag}{attrs}>{prefix}{body}</{tag}>{asides}'
 
     def comment(self, cid):
+        before = self.html_size
+        return self.account(before, self._comment(cid))
+
+    def _comment(self, cid):
         if cid in self.shown or cid not in self.comments:
             return ""
         self.shown.add(cid)
         comment = self.comments[cid]
-        body = "\n".join("".join(n.text if n.tag in ("t", "delText") else
-                                 "\t" if n.tag == "tab" else "\n" if n.tag in ("br", "cr") else ""
+        body = "\n".join("".join(_token_text(n) or
+                                 ("\t" if n.tag == "tab" else "\n" if n.tag in ("br", "cr") else "")
                                  for n in p.walk()) for p in comment.walk() if p.tag == "p")
         replies = "".join(self.comment(reply) for reply in self.replies[cid])
         status = " · Resolved" if cid in self.resolved else ""
-        return (f'<aside style="user-select:none"><b>{escape(comment.attr("author"))}</b> '
-                f'{escape(comment.attr("date"))}{status}<br>{escape(body)}{replies}</aside>')
+        return (f'<aside style="user-select:none"><b>{self.escaped(comment.attr("author"))}</b> '
+                f'{self.escaped(_date(comment.attr("date")))}{status}<br>{self.escaped(body)}{replies}</aside>')
 
     def run(self, node, inherited):
         direct = node.child("rPr")
-        chain = self.chain(_val(direct, "rStyle"))
-        props = {**inherited, **_props(*(s.child("rPr") for s in chain), direct)}
+        style_id = _val(direct, "rStyle")
+        if style_id not in self.run_styles:
+            self.run_styles[style_id] = _props(*(s.child("rPr") for s in self.chain(style_id)))
+        props = {**inherited, **self.run_styles[style_id], **_props(direct)}
         body = "".join(self.node(c, {}) for c in node.children)
         tags = [tag for prop, tag in (("b", "strong"), ("i", "em"), ("u", "u"), ("strike", "s")) if _on(props.get(prop))]
         vert = props.get("vertAlign")
@@ -565,14 +774,15 @@ class _Renderer:
         for tag in reversed(tags):
             body = f"<{tag}>{body}</{tag}>"
         css = ""
-        if val := props.get("color"):
-            css += _color(val.attr("val"))
+        highlight = ""
         if val := props.get("highlight"):
             colors = {"yellow": "FFFF00", "green": "00FF00", "cyan": "00FFFF", "magenta": "FF00FF",
                       "blue": "0000FF", "red": "FF0000", "darkBlue": "000080", "darkGreen": "008000",
                       "darkRed": "800000", "lightGray": "C0C0C0", "darkGray": "808080", "black": "000000"}
-            if color := colors.get(val.attr("val")):
-                css += _color(color, True)
+            if highlight := colors.get(val.attr("val"), ""):
+                css += _color(highlight, True)
+        if val := props.get("color"):
+            css += _color(val.attr("val"), background=highlight or self.cell_fill)
         if val := props.get("sz"):
             size = _int(val.attr("val"), self.base_size, 2, 400)
             if abs(size - self.base_size) >= 3:
@@ -580,55 +790,32 @@ class _Renderer:
         return f"<span{_style(css)}>{body}</span>" if css else body
 
     def table(self, node):
-        def children(parent, tag):
-            for child in _children(parent):
-                if child.name == (_W, tag):
-                    yield child
-                elif child.tag not in ("tbl", "tr", "tc", "p", "tblPr", "trPr", "tcPr"):
-                    yield from children(child, tag)
-
-        rows = []
-        active = {}
-        for row in children(node, "tr"):
-            cells, next_active, col = [], {}, 0
-            header = _on(row.child("trPr").child("tblHeader")) if row.child("trPr") else False
-            for cell in children(row, "tc"):
-                props = cell.child("tcPr")
-                span = _int(_val(props, "gridSpan"), 1, 1, 1000)
-                merge = props.child("vMerge") if props else None
-                content = "".join(self.node(c, {}) for c in cell.children)
-                if merge is not None and merge.attr("val", "continue") == "continue" and col in active:
-                    prior = active[col]
-                    prior[2] += 1
-                    prior[4] += content
-                    next_active[col] = prior
-                else:
-                    shade = props.child("shd") if props else None
-                    item = ["th" if header else "td", span, 1, _color(shade.attr("fill"), True) if shade else "", content]
-                    cells.append(item)
-                    if merge is not None:
-                        next_active[col] = item
-                col += span
-            active = next_active
-            rows.append((header, cells))
-        out = ['<div class="word-table"><table>']
+        rows = _table_rows(node)
+        out = [self.markup('<div class="word-table"><table>')]
         header_count = next((i for i, (header, _) in enumerate(rows) if not header), len(rows))
-        crosses_header = any(i + cell[2] > header_count for i, (_, cells) in enumerate(rows[:header_count])
+        crosses_header = any(i + cell.rowspan > header_count for i, (_, cells) in enumerate(rows[:header_count])
                              for cell in cells)
         in_head = bool(header_count and not crosses_header)
         if in_head:
-            out.append("<thead>")
+            out.append(self.markup("<thead>"))
         for header, cells in rows:
             if in_head and not header:
-                out.append("</thead>")
+                out.append(self.markup("</thead>"))
                 in_head = False
-            out.append("<tr>")
-            for tag, span, rowspan, css, body in cells:
-                out.append(f'<{tag} colspan="{span}" rowspan="{rowspan}"{_style(css)}>{body}</{tag}>')
-            out.append("</tr>")
+            out.append(self.markup("<tr>"))
+            tag = "th" if header else "td"
+            for cell in cells:
+                previous = self.cell_fill
+                self.cell_fill = cell.fill or previous
+                body = "".join(self.node(c, {}) for fragment in cell.fragments for c in fragment.children)
+                self.cell_fill = previous
+                css = _color(cell.fill, True)
+                opening = self.markup(f'<{tag} colspan="{cell.span}" rowspan="{cell.rowspan}"{_style(css)}>')
+                out.append(opening + body + self.markup(f"</{tag}>"))
+            out.append(self.markup("</tr>"))
         if in_head:
-            out.append("</thead>")
-        return "".join(out) + "</table></div>"
+            out.append(self.markup("</thead>"))
+        return "".join(out) + self.markup("</table></div>")
 
     def image(self, node):
         kinds = {"png": "png", "jpg": "jpeg", "jpeg": "jpeg", "gif": "gif", "webp": "webp"}
@@ -650,30 +837,56 @@ class _Renderer:
                         if width and height:
                             size = f' width="{max(1, round(width / 9525))}" height="{max(1, round(height / 9525))}"'
                     image = self.package.parts[target]
-                    self.image_bytes += len(image)
-                    if self.image_bytes > _MAX_UNPACKED:
-                        raise Refused("The images in the Word preview exceed 100 MB.")
+                    self.check_size(4 * ((len(image) + 2) // 3))
                     encoded = base64.b64encode(image).decode("ascii")
-                    return f'<img alt="{escape(description)}" src="data:image/{kinds[ext]};base64,{encoded}"{size}>'
+                    return f'<img alt="{self.escaped(description)}" src="data:image/{kinds[ext]};base64,{encoded}"{size}>'
                 description += f" ({ext.upper()} image)"
-        return f'<span class="word-image-missing">[{escape(description)}]</span>'
+        return f'<span class="word-image-missing">[{self.escaped(description)}]</span>'
+
+    def check_size(self, extra):
+        if self.html_size + extra > _MAX_HTML:
+            raise Refused("The Word preview exceeds 32 MB of HTML.")
+
+    def account(self, before, html):
+        self.html_size = before
+        size = len(html.encode("utf-8"))
+        self.check_size(size)
+        self.html_size += size
+        return html
+
+    def markup(self, html):
+        size = len(html.encode("utf-8"))
+        self.check_size(size)
+        self.html_size += size
+        return html
+
+    def escaped(self, value):
+        size = len(value.encode("utf-8")) + sum(value.count(c) * extra for c, extra in
+                                               (("&", 4), ("<", 3), (">", 3), ('"', 5), ("'", 5)))
+        self.check_size(size)
+        self.html_size += size
+        return escape(value)
 
     def node(self, node, inherited):
+        before = self.html_size
+        return self.account(before, self._node(node, inherited))
+
+    def _node(self, node, inherited):
         if node.name[0] != _W:
             if node.name == (_MC, "AlternateContent"):
                 return "".join(self.node(c, inherited) for c in _children(node))
             if node.text.strip() or not node.children:
-                return "".join(escape(c) if isinstance(c, str) else self.node(c, inherited) for c in node.content)
+                return "".join(self.escaped(c) if isinstance(c, str) else self.node(c, inherited) for c in node.content)
             return "".join(self.node(c, inherited) for c in node.children)
         tag = node.tag
-        if tag in ("pPr", "rPr", "tblPr", "tblGrid", "trPr", "tcPr", "sdtPr", "smartTagPr", "sectPr", "instrText", "delInstrText", "fldChar"):
+        if tag in _SKIP:
             return ""
         if tag == "p":
             return self.paragraph(node)
         if tag == "r" and node.name[0] == _W:
             return self.run(node, inherited)
-        if tag in ("t", "delText"):
-            text = escape(node.text)
+        if (token := _token_text(node)) is not None:
+            text = self.escaped(token)
             return f"<mark>{text}</mark>" if self.active else text
         if tag in ("tab", "ptab"):
             return "\t"
@@ -682,37 +895,36 @@ class _Renderer:
         if tag == "tbl":
             return self.table(node)
         if tag in ("drawing", "pict", "object"):
-            boxes = [n for n in node.walk() if n.tag == "txbxContent"]
+            boxes = list(_boxes(node))
             return "".join(self.node(n, inherited) for n in boxes) if boxes else self.image(node)
         if tag == "commentRangeStart":
-            self.active.add(node.attr("id"))
+            self.active.add(_canonical_id(node.attr("id")))
             return ""
         if tag == "commentRangeEnd":
-            cid = node.attr("id")
+            cid = _canonical_id(node.attr("id"))
             self.active.discard(cid)
             self.par_comments.append(cid)
             return ""
         if tag == "commentReference":
-            self.par_comments.append(node.attr("id"))
+            self.par_comments.append(_canonical_id(node.attr("id")))
             return ""
-        if tag in ("footnoteReference", "endnoteReference"):
+        if tag in _NOTE_REFS:
             kind = tag.removesuffix("Reference")
-            ident = node.attr("id")
+            ident = _canonical_id(node.attr("id"))
             refs = self.notes[kind]
-            if ident not in refs:
-                refs.append(ident)
-            return f'<sup class="word-note-label">{refs.index(ident) + 1}</sup>'
+            number = refs.setdefault(ident, len(refs) + 1)
+            return f'<sup class="word-note-label">{number}</sup>'
         if node.text.strip() and node.children:
-            body = "".join(escape(c) if isinstance(c, str) else self.node(c, inherited) for c in node.content)
+            body = "".join(self.escaped(c) if isinstance(c, str) else self.node(c, inherited) for c in node.content)
         else:
             body = "".join(self.node(c, inherited) for c in _children(node))
         if tag == "hyperlink":
             kind, url, external = self.rels.get(node.attr("id", uri=_R), ("", "", False))
             if kind == "hyperlink" and external and re.match(r"^(https?://|mailto:)", url, re.I):
-                return f'<a href="{escape(url)}" target="_blank" rel="noopener noreferrer">{body}</a>'
+                return f'<a href="{self.escaped(url)}" target="_blank" rel="noopener noreferrer">{body}</a>'
         if tag in ("ins", "del"):
-            return f'<{tag} title="{escape(node.attr("author"))}">{body}</{tag}>'
-        return body if node.children else escape(node.text)
+            return f'<{tag} title="{self.escaped(node.attr("author"))}">{body}</{tag}>'
+        return body if node.children else self.escaped(node.text)
 
     def part_body(self, path, node):
         saved = self.rels
@@ -723,36 +935,25 @@ class _Renderer:
 
     def render(self):
         body = self.package.document.child("body")
-        section = next((n for n in body.walk() if n.tag == "sectPr"), None)
+
         def furniture(kind):
-            if not section:
-                return ""
-            refs = section.all(kind + "Reference")
-            preferred = "first" if _on(section.child("titlePg")) else "default"
-            ref = next((n for n in refs if n.attr("type") == preferred), refs[0] if refs else None)
-            if ref:
-                _, path, external = self.rels.get(ref.attr("id", uri=_R), ("", "", True))
-                root = self.package.root(path) if not external else None
-                if root:
-                    return f'<div class="word-furniture">{self.part_body(path, root)}</div>'
-            return ""
+            path, root = _furniture(self.package, kind)
+            return f'<div class="word-furniture">{self.part_body(path, root)}</div>' if root else ""
 
         header = furniture("header")
         content = self.node(body, {})
         notes = []
         for kind, ids in self.notes.items():
-            path = self.package.related(self.part, kind + "s")
-            root = self.package.root(path)
-            if root and ids:
-                by_id = {n.attr("id"): n for n in root.all(kind)}
-                notes.append(f'<section><h2>{kind.title()}s</h2>')
-                for i, ident in enumerate(ids, 1):
-                    if ident in by_id:
-                        notes.append(f'<div><span class="word-note-label">{i}.</span>{self.part_body(path, by_id[ident])}</div>')
-                notes.append("</section>")
+            parts = list(_note_parts(self.package, kind, ids))
+            if parts:
+                notes.append(self.markup(f'<section><h2>{kind.title()}s</h2>'))
+                for i, _, path, note in parts:
+                    notes.append(self.markup(f'<div><span class="word-note-label">{i}.</span>')
+                                 + self.part_body(path, note) + self.markup("</div>"))
+                notes.append(self.markup("</section>"))
         footer = furniture("footer")
         trailing = "".join(self.comment(cid) for cid in self.comments)
-        return '<article class="word">' + header + content + "".join(notes) + footer + trailing + "</article>"
+        return self.account(0, '<article class="word">' + header + content + "".join(notes) + footer + trailing + "</article>")
 
 
 def render(data: bytes) -> str:
@@ -767,39 +968,123 @@ def _compact(text):
     return re.sub(r"\s+", "", text)
 
 
+@dataclass(eq=False)
+class _Segment:
+    kind: str
+    reference: _Node | None = None
+
+
 @dataclass
 class _Span:
-    node: _Node
-    run: _Node
+    node: _Node | None
+    run: _Node | None
+    text: str
     offset: int
     end: int
     deleted: bool
+    segment: _Segment
 
     def index(self, normalized_offset):
-        """Map an offset into whitespace-free text back to a character boundary."""
-        for i, match in enumerate(re.finditer(r"\S", self.node.text)):
+        for i, match in enumerate(re.finditer(r"\S", self.text)):
             if i == normalized_offset:
                 return match.start()
-        return len(self.node.text)
+        return len(self.text)
 
 
-def _spans(body):
-    spans, pieces = [], []
+def _visible(node):
+    """Text and boundaries in preview order; generated labels are excluded."""
+    if node.name[0] == _W:
+        tag = node.tag
+        if tag in _SKIP or tag in ("commentRangeStart", "commentRangeEnd", "commentReference"):
+            return
+        if _token_text(node) is not None or tag in _NOTE_REFS:
+            yield node
+            return
+        if tag in ("tab", "ptab", "br", "cr", "lastRenderedPageBreak"):
+            yield " "
+            return
+        if tag == "tbl":
+            yield " "
+            for _, cells in _table_rows(node):
+                for cell in cells:
+                    for fragment in cell.fragments:
+                        yield from _visible(fragment)
+                    yield " "
+                yield " "
+            return
+        if tag in ("drawing", "pict", "object"):
+            for box in _boxes(node):
+                yield from _visible(box)
+            return
+    boundary = node.name[0] == _W and node.tag in ("p", "tc", "tr")
+    if boundary:
+        yield " "
+    if node.name == (_MC, "AlternateContent"):
+        children = _children(node)
+    elif node.text.strip() or not node.children:
+        children = node.content
+    else:
+        children = node.children
+    for child in children:
+        if isinstance(child, str):
+            yield child
+        else:
+            yield from _visible(child)
+    if boundary:
+        yield " "
+
+
+def _spans(package):
+    spans, pieces, gaps, labels = [], [], [], []
     offset = 0
-    for node in body.walk():
-        if node.name not in ((_W, "t"), (_W, "delText")) or not node.parent or node.parent.name != (_W, "r"):
-            continue
-        run = node.parent
-        deleted = node.tag == "delText"
-        parent = run.parent
-        while parent:
-            deleted |= parent.tag == "del"
-            parent = parent.parent
-        if piece := _compact(node.text):
-            spans.append(_Span(node, run, offset, offset + len(piece), deleted))
-            pieces.append(piece)
-            offset += len(piece)
-    return "".join(pieces), spans
+    references = {"footnote": {}, "endnote": {}}
+    body_refs = {}
+
+    def add(root, segment, label=""):
+        nonlocal offset
+        if not root:
+            return
+        if label:
+            labels.append((offset, label))
+        for item in _visible(root):
+            node = item if isinstance(item, _Node) else None
+            if node and node.tag in _NOTE_REFS:
+                kind, ident = node.tag.removesuffix("Reference"), _canonical_id(node.attr("id"))
+                references[kind].setdefault(ident, None)
+                if segment.kind == "body" and node.parent and node.parent.name == (_W, "r"):
+                    body_refs.setdefault((kind, ident), node.parent)
+                continue
+            value = _token_text(node) if node else item
+            run = node.parent if node and node.parent and node.parent.name == (_W, "r") else None
+            deleted = bool(node and node.tag == "delText")
+            parent = run
+            while parent:
+                deleted |= parent.tag == "del"
+                parent = parent.parent
+            start = offset
+            for match in re.finditer(r"\s+|\S+", value):
+                piece = match[0]
+                if piece.isspace():
+                    if not gaps or gaps[-1] != offset:
+                        gaps.append(offset)
+                else:
+                    pieces.append(piece)
+                    offset += len(piece)
+            if offset > start:
+                spans.append(_Span(node, run, value, start, offset, deleted, segment))
+        if not gaps or gaps[-1] != offset:
+            gaps.append(offset)
+
+    _, header = _furniture(package, "header")
+    add(header, _Segment("header"))
+    add(package.document.child("body"), _Segment("body"))
+    for kind, ids in references.items():
+        for index, (number, ident, _, note) in enumerate(_note_parts(package, kind, ids)):
+            label = (kind.title() + "s" if index == 0 else "") + str(number) + "."
+            add(note, _Segment(kind, body_refs.get((kind, ident))), label)
+    _, footer = _furniture(package, "footer")
+    add(footer, _Segment("footer"))
+    return "".join(pieces), spans, gaps, labels
 
 
 def _context_score(before, after, prefix, suffix):
@@ -814,11 +1099,26 @@ def _context_score(before, after, prefix, suffix):
     return overlap(before, prefix) + overlap(after[::-1], suffix[::-1])
 
 
-def _locate(text, spans, ends, anchor):
-    needle = _compact(anchor.get("exact", ""))
+def _locate(text, spans, ends, gaps, labels, anchor):
+    selection = " ".join(anchor.get("exact", "").split())
+    needle = _compact(selection)
     if not needle:
         return None
+    wanted_gaps = tuple(m.start() - i for i, m in enumerate(re.finditer(" ", selection)))
     prefix, suffix = _compact(anchor.get("prefix", "")), _compact(anchor.get("suffix", ""))
+    # Note headings and note numbers are present in browser Range context but
+    # are not themselves searchable document text.
+    label_offsets = [offset for offset, _ in labels]
+
+    def context_slice(start, end):
+        lo, hi = bisect.bisect_left(label_offsets, start), bisect.bisect_right(label_offsets, end)
+        out, cursor = [], start
+        for offset, label in labels[lo:hi]:
+            out.extend((text[cursor:offset], label))
+            cursor = offset
+        out.append(text[cursor:end])
+        return "".join(out)
+
     best, result = None, None
     at = text.find(needle)
     while at >= 0:
@@ -826,16 +1126,42 @@ def _locate(text, spans, ends, anchor):
         first = bisect.bisect_right(ends, at)
         last = bisect.bisect_left(ends, end)
         a, b = spans[first], spans[last]
-        score = (_context_score(text[max(0, at - len(prefix)):at], text[end:end + len(suffix)], prefix, suffix),
-                 not any(s.deleted for s in spans[first:last + 1]),
-                 -abs(at - anchor.get("start", 0)))
-        if best is None or score > best:
-            best, result = score, (a, at - a.offset, b, end - b.offset - 1)
+        if a.segment is b.segment:
+            lo, hi = bisect.bisect_right(gaps, at), bisect.bisect_left(gaps, end)
+            real_gaps = tuple(g - at for g in gaps[lo:hi])
+            before = context_slice(max(0, at - len(prefix)), at)
+            after = context_slice(end, end + len(suffix))
+            context = _context_score(before, after, prefix, suffix)
+            position = at + lo - int(bool(gaps and gaps[0] == 0))
+            start = anchor.get("start", 0)
+            score = (real_gaps == wanted_gaps, context,
+                     start != 0 or not any(s.deleted for s in spans[first:last + 1]),
+                     -abs(position - start))
+            if best is None or score > best:
+                best, result = score, (a, at - a.offset, b, end - b.offset - 1)
         at = text.find(needle, at + 1)
     if result:
         a, ai, b, bi = result
         return a, a.index(ai), b, b.index(bi) + 1
     return None
+
+
+def _canonical_id(value):
+    value = value.strip()
+    if not re.fullmatch(r"[+-]?[0-9]+", value):
+        return value
+    digits = value.lstrip("+-").lstrip("0") or "0"
+    return "-" + digits if value.startswith("-") and digits != "0" else digits
+
+
+def _date(value, local=False):
+    try:
+        date = datetime.fromisoformat(value)
+        if local:
+            return date.astimezone().replace(tzinfo=None).isoformat(timespec="seconds") + "Z"
+        return date.replace(tzinfo=None).isoformat(timespec="minutes", sep=" ")
+    except (ValueError, TypeError, OverflowError, OSError):
+        return "" if local else value
 
 
 def _xml_text(text):
@@ -874,8 +1200,12 @@ def _comment(ident, post, quote, namespace):
     body = (f'Quoted passage: "{quote}"\n' if quote else "") + post.get("text", "")
     paragraphs = "".join(f'<w:p><w:r><w:t xml:space="preserve">{_xml_text(line)}</w:t></w:r></w:p>'
                          for line in body.split("\n"))
-    return (f'<w:comment xmlns:w="{namespace}" w:id="{ident}" w:author={_attr(post.get("by", ""))}'
-            f' w:date={_attr(post.get("ts", ""))}>{paragraphs}</w:comment>').encode()
+    author = post.get("by", "")
+    initials = "".join(part[0].upper() for part in author.split())
+    date = _date(post.get("ts", ""), local=True)
+    date_attr = f" w:date={_attr(date)}" if date else ""
+    return (f'<w:comment xmlns:w="{namespace}" w:id="{ident}" w:author={_attr(author)}'
+            f' w:initials={_attr(initials)}{date_attr}>{paragraphs}</w:comment>').encode()
 
 
 def _boundary(span, index, marker, insertions, splits):
@@ -884,7 +1214,7 @@ def _boundary(span, index, marker, insertions, splits):
     after = [n for n in run.children if n.start > node.start]
     if index == 0 and not before:
         insertions[run.start].append(marker)
-    elif index == len(node.text) and not after:
+    elif index == len(span.text) and not after:
         insertions[run.end].append(marker)
     else:
         splits[node][index].append(marker)
@@ -896,6 +1226,17 @@ def _edit_document(raw, insertions, splits, replacements):
         run = node.parent
         props = run.child("rPr")
         opening = _opening(raw, run) + (raw[props.start:props.end] if props else b"")
+        if node.tag not in ("t", "delText"):
+            # Atomic tokens have no text to rewrite. Split the surrounding run
+            # before and/or after the original element bytes.
+            pieces = []
+            if 0 in offsets:
+                pieces.extend((_closing(raw, run), b"".join(offsets[0]), opening))
+            pieces.append(raw[node.start:node.end])
+            if 1 in offsets:
+                pieces.extend((_closing(raw, run), b"".join(offsets[1]), opening))
+            edits.append((node.start, node.end, b"".join(pieces)))
+            continue
         text_open = _opening(raw, node)
         # Each split text node needs its leading/trailing whitespace preserved.
         if re.search(rb"\bxml:space\s*=", text_open):
@@ -960,6 +1301,44 @@ def _ensure_comments(package, changes, namespace):
     return comments_path
 
 
+def _signature_path(path):
+    return path.lower().rstrip("/") == "_xmlsignatures" or path.lower().startswith("_xmlsignatures/")
+
+
+def _remove_signatures(package, changes):
+    """Remove invalidated OPC signatures, keeping every unrelated byte."""
+    dropped = {path for path in package.parts if _signature_path(path)}
+    if not dropped:
+        return dropped
+
+    def remove(path, predicate):
+        original = changes.get(path, package.parts[path])
+        raw, root = _parse(original)
+        nodes = [node for node in root.children if predicate(node)]
+        if not nodes:
+            return
+        chunks, position = [], 0
+        for node in nodes:
+            chunks.append(raw[position:node.start])
+            position = node.end
+        chunks.append(raw[position:])
+        changes[path] = b"".join(chunks)
+
+    for path in package.parts:
+        if path in dropped:
+            continue
+        if path == "[Content_Types].xml":
+            remove(path, lambda n: _signature_path(_part("", n.attr("PartName", uri="")))
+                   or "digital-signature" in n.attr("ContentType", uri="").lower())
+        elif path.lower().endswith(".rels"):
+            owner = "" if path == "_rels/.rels" else posixpath.join(
+                posixpath.dirname(posixpath.dirname(path)), posixpath.basename(path)[:-5])
+            remove(path, lambda n: "digital-signature" in n.attr("Type", uri="").lower()
+                   or (n.attr("TargetMode", uri="").lower() != "external"
+                       and _signature_path(_part(owner, n.attr("Target", uri="")))))
+    return dropped
+
+
 def annotate(data: bytes, threads: list[dict]) -> tuple[bytes, int]:
     """Export open threads as Word comments while preserving the original package parts."""
     package = _Package(data)
@@ -975,11 +1354,12 @@ def annotate(data: bytes, threads: list[dict]) -> tuple[bytes, int]:
     comments = package.root(comments_path)
     id_nodes = comments.all("comment") if comments else []
     id_nodes.extend(n for n in body.walk() if n.tag in ("commentRangeStart", "commentRangeEnd", "commentReference"))
-    existing_ids = {int(n.attr("id")) for n in id_nodes if re.fullmatch(r"[+-]?[0-9]{1,10}", n.attr("id"))}
+    canonical = {_canonical_id(n.attr("id")) for n in id_nodes}
+    existing_ids = {int(value) for value in canonical if re.fullmatch(r"[0-9]{1,10}", value) and int(value) < 2**31}
     ident = max(existing_ids | {-1}) + 1
     if ident >= 2 ** 31:
         ident = 0
-    text, spans = _spans(body)
+    text, spans, gaps, labels = _spans(package)
     ends = [span.end for span in spans]
     unplaced = 0
     insertions = defaultdict(list)
@@ -988,20 +1368,28 @@ def annotate(data: bytes, threads: list[dict]) -> tuple[bytes, int]:
     empty_markers = []
     for thread in threads:
         anchor = thread.get("anchor")
-        found = _locate(text, spans, ends, anchor) if anchor else None
-        quote = anchor.get("exact", "") if anchor and not found else ""
-        if anchor and not found:
+        found = _locate(text, spans, ends, gaps, labels, anchor) if anchor else None
+        segment = found[0].segment if found else None
+        body_match = bool(found and segment.kind == "body" and found[0].run and found[2].run
+                          and found[0].node.start <= found[2].node.start)
+        note_run = segment.reference if segment and segment.kind in ("footnote", "endnote") else None
+        quote = anchor.get("exact", "") if anchor and not body_match else ""
+        if anchor and not body_match and not note_run:
             unplaced += len(thread["posts"])
         for post in thread["posts"]:
-            while ident in existing_ids:
-                ident += 1
+            while ident in existing_ids or ident >= 2**31:
+                ident = (ident + 1) % (2**31) if ident < 2**31 else 0
+            existing_ids.add(ident)
             additions.append(_comment(ident, post, quote, namespace))
             start = _marker("commentRangeStart", ident, namespace)
             end = _marker("commentRangeEnd", ident, namespace) + _reference(ident, namespace)
-            if found:
+            if body_match:
                 a, ai, b, bi = found
                 _boundary(a, ai, start, insertions, splits)
                 _boundary(b, bi, end, insertions, splits)
+            elif note_run:
+                insertions[note_run.start].append(start)
+                insertions[note_run.end].append(end)
             elif first is None or raw[first.opened - 2:first.opened] == b"/>":
                 empty_markers.extend((start, end))
             else:
@@ -1029,11 +1417,14 @@ def annotate(data: bytes, threads: list[dict]) -> tuple[bytes, int]:
         changes[comments_path] = _append_xml(package.xml[comments_path][0], comments, additions)
     else:
         changes[comments_path] = (f'<w:comments xmlns:w="{namespace}">'.encode() + additions + b"</w:comments>")
+    dropped = _remove_signatures(package, changes)
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.comment = package.comment
         for info in package.infos:
-            archive.writestr(info, changes.pop(info.filename, package.parts[info.filename]))
+            if info.filename not in dropped:
+                archive.writestr(info, changes.pop(info.filename, package.parts[info.filename]))
         for path, content in changes.items():
-            archive.writestr(path, content)
+            if path not in dropped:
+                archive.writestr(path, content)
     return out.getvalue(), unplaced

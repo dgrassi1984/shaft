@@ -1,5 +1,6 @@
 """Word artifact rendering and comment export, using small OOXML packages."""
 import io
+import datetime
 import re
 import unittest
 import zipfile
@@ -73,7 +74,7 @@ class WordFileTests(unittest.TestCase):
         styles = f'<w:styles xmlns:w="{W}"><w:style w:styleId="Custom"><w:basedOn w:val="Heading2"/></w:style></w:styles>'
         rels = f'<Relationship Id="s" Type="{R}/styles" Target="styles.xml"/><Relationship Id="good" Type="{R}/hyperlink" Target="https://example.com/?a=1&amp;b=2" TargetMode="External"/><Relationship Id="bad" Type="{R}/hyperlink" Target="javascript:alert(1)" TargetMode="External"/>'
         html = wordfile.render(package(body, {"word/styles.xml": styles}, rels))
-        for part in ("<h2", "text-align:center", "&lt;script&gt;", "<strong>", "<em>", "<u>", "<s>", "<sup>", "FF0000", "FFFF00", "font-size:20pt", "\t", "word-page-break", "<br", "choice", "content", "<ins", "<del", "https://example.com/?a=1&amp;b=2", "unsafe"):
+        for part in ("<h2", "text-align:center", "&lt;script&gt;", "<strong>", "<em>", "<u>", "<s>", "<sup>", "--word-ink:", "FFFF00", "font-size:20pt", "\t", "word-page-break", "<br", "choice", "content", "<ins", "<del", "https://example.com/?a=1&amp;b=2", "unsafe"):
             self.assertIn(part, html)
         for part in ("SECRET", "fallback", "javascript:", "<script>"):
             self.assertNotIn(part, html)
@@ -272,6 +273,208 @@ class WordFileTests(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(edited)) as z:
             self.assertIn(b'Target="comments.xml"', z.read("word/_rels/document.xml.rels"))
             self.assertEqual(len(ET.fromstring(z.read("word/comments.xml"))), 2)
+
+    def test_nested_textboxes_render_once_and_html_budget(self):
+        body = para("once")
+        for _ in range(8):
+            body = "<w:p><w:r><w:drawing><w:txbxContent>" + body + "</w:txbxContent></w:drawing></w:r></w:p>"
+        self.assertEqual(wordfile.render(package(body)).count("once"), 1)
+
+    def test_html_budget_includes_escaping_and_images(self):
+        self.assertEqual(wordfile._MAX_HTML, 32 * 1024 * 1024)
+        with patch.object(wordfile, "_MAX_HTML", 200):
+            with self.assertRaises(wordfile.Refused):
+                wordfile.render(package(para("&amp;" * 60)))
+            rel = f'<Relationship Id="im" Type="{R}/image" Target="media/image.png"/>'
+            body = '<w:p><w:r><w:drawing><x:blip r:embed="im"/></w:drawing></w:r></w:p>'
+            with self.assertRaises(wordfile.Refused):
+                wordfile.render(package(body, {"word/media/image.png": b"x" * 100}, rel))
+
+    def test_html_budget_stops_repeated_image_encoding(self):
+        rel = f'<Relationship Id="im" Type="{R}/image" Target="media/image.png"/>'
+        drawing = '<w:drawing><x:blip r:embed="im"/></w:drawing>'
+        body = '<w:p><w:r>' + drawing * 50 + '</w:r></w:p>'
+        data = package(body, {"word/media/image.png": b"x" * 100}, rel)
+        with patch.object(wordfile, "_MAX_HTML", 1000), patch.object(
+                wordfile.base64, "b64encode", wraps=wordfile.base64.b64encode) as encode:
+            with self.assertRaises(wordfile.Refused):
+                wordfile.render(data)
+            self.assertLess(encode.call_count, 10)
+
+    def test_whitespace_match_precedes_context_and_start(self):
+        doc = package(para("ab wrong") + para("a b right") + para("ab exact"))
+        result, unplaced = wordfile.annotate(doc, [thread("a b", suffix="wrong"), thread("ab", suffix="right")])
+        self.assertEqual(unplaced, 0)
+        with zipfile.ZipFile(io.BytesIO(result)) as z:
+            p = ET.fromstring(z.read("word/document.xml")).findall(".//w:p", NS)
+            self.assertEqual(commented_text(p[1]), {"0": "a b"})
+            self.assertNotIn("1", commented_text(p[1]))
+        doc = package(para("ab") + '<w:p><w:r><w:t>a</w:t><w:tab/><w:t>b</w:t></w:r></w:p>')
+        result, _ = wordfile.annotate(doc, [thread("a b")])
+        with zipfile.ZipFile(io.BytesIO(result)) as z:
+            p = ET.fromstring(z.read("word/document.xml")).findall(".//w:p", NS)
+            self.assertIsNotNone(p[1].find("w:commentRangeStart", NS))
+
+    def test_selection_in_furniture_and_notes(self):
+        body = (para("First") + para("body term only") +
+                '<w:p><w:r><w:footnoteReference w:id="2"/></w:r><w:r><w:endnoteReference w:id="3"/></w:r></w:p>'
+                '<w:sectPr><w:headerReference w:type="default" r:id="h"/><w:footerReference w:type="default" r:id="f"/></w:sectPr>')
+        rels = "".join(f'<Relationship Id="{ident}" Type="{R}/{kind}" Target="{path}"/>'
+                       for ident, kind, path in (("h", "header", "header.xml"), ("f", "footer", "footer.xml"),
+                                                  ("fn", "footnotes", "footnotes.xml"), ("en", "endnotes", "endnotes.xml")))
+        extras = {"word/header.xml": f'<w:hdr xmlns:w="{W}">{para("header term here")}</w:hdr>',
+                  "word/footer.xml": f'<w:ftr xmlns:w="{W}">{para("footer term here")}</w:ftr>',
+                  "word/footnotes.xml": f'<w:footnotes xmlns:w="{W}"><w:footnote w:id="2">{para("foot term here")}</w:footnote></w:footnotes>',
+                  "word/endnotes.xml": f'<w:endnotes xmlns:w="{W}"><w:endnote w:id="3">{para("end term here")}</w:endnote></w:endnotes>'}
+        data = package(body, extras, rels)
+        result, unplaced = wordfile.annotate(data, [thread("term", "foot "), thread("term", "end "),
+                                                  thread("term", "header "), thread("term", "footer ")])
+        self.assertEqual(unplaced, 2)
+        with zipfile.ZipFile(io.BytesIO(result)) as z:
+            root = ET.fromstring(z.read("word/document.xml"))
+            p = root.findall(".//w:p", NS)
+            self.assertEqual(commented_text(p[0]), {"2": "First", "3": "First"})
+            self.assertEqual(commented_text(p[1]), {})
+            self.assertEqual(commented_text(p[2]), {"0": "", "1": ""})
+            comments = ET.fromstring(z.read("word/comments.xml"))
+            self.assertTrue(all(c.find(".//w:t", NS).text.startswith('Quoted passage: "term"') for c in comments))
+            for name in extras:
+                self.assertEqual(z.read(name), extras[name].encode())
+
+    def test_note_label_disambiguates_identical_body_text(self):
+        body = para("same") + '<w:p><w:r><w:footnoteReference w:id="1"/></w:r></w:p>'
+        notes = f'<w:footnotes xmlns:w="{W}"><w:footnote w:id="1">{para("same")}</w:footnote></w:footnotes>'
+        rels = f'<Relationship Id="fn" Type="{R}/footnotes" Target="footnotes.xml"/>'
+        edited, unplaced = wordfile.annotate(package(body, {"word/footnotes.xml": notes}, rels),
+                                             [thread("same", "Footnotes1.")])
+        self.assertEqual(unplaced, 0)
+        with zipfile.ZipFile(io.BytesIO(edited)) as z:
+            p = ET.fromstring(z.read("word/document.xml")).findall(".//w:p", NS)
+            self.assertEqual(commented_text(p[0]), {})
+            self.assertEqual(commented_text(p[1]), {"0": ""})
+
+    def test_style_and_relationship_resolution_cached(self):
+        styles = f'<w:styles xmlns:w="{W}">' + "".join(
+            f'<w:style w:styleId="s{i}"><w:basedOn w:val="s{i-1}"/></w:style>' for i in range(100)) + '</w:styles>'
+        body = '<w:p><w:pPr><w:pStyle w:val="s99"/></w:pPr><w:r><w:t>text</w:t></w:r></w:p>' * 100
+        rels = f'<Relationship Id="s" Type="{R}/styles" Target="styles.xml"/>'
+        with patch.object(wordfile, "_val", wraps=wordfile._val) as val, patch.object(wordfile, "_part", wraps=wordfile._part) as part:
+            self.assertEqual(wordfile.render(package(body, {"word/styles.xml": styles}, rels)).count("text"), 100)
+            self.assertLess(sum(c.args[1] == "basedOn" for c in val.call_args_list), 400)
+            self.assertLessEqual(part.call_count, 2)
+
+    def test_large_merged_cell(self):
+        row = lambda merge: '<w:tr><w:tc><w:tcPr><w:vMerge' + merge + '/></w:tcPr>' + para("cell") + '</w:tc></w:tr>'
+        data = package('<w:tbl>' + row(' w:val="restart"') + row("") * 4999 + '</w:tbl>')
+        html = wordfile.render(data)
+        self.assertEqual(html.count(">cell</p>"), 5000)
+        self.assertIn('rowspan="5000"', html)
+
+    def test_macro_main_content_type(self):
+        for mime in ("application/vnd.ms-word.document.macroEnabled.main+xml", "application/vnd.ms-word.template.macroEnabledTemplate.main+xml"):
+            with self.subTest(mime=mime):
+                types = f'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="{mime}"/></Types>'
+                data = package(para("text"), {"[Content_Types].xml": types})
+                with self.assertRaises(wordfile.Refused):
+                    wordfile.render(data)
+                with self.assertRaises(wordfile.Refused):
+                    wordfile.annotate(data, [thread("text")])
+        for mime in ("application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+                     "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml", "unknown/type"):
+            types = f'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="{mime}"/></Types>'
+            for namespace in (W, "http://purl.oclc.org/ooxml/wordprocessingml/main"):
+                self.assertIn("text", wordfile.render(package(para("text"), {"[Content_Types].xml": types},
+                                                              namespace=namespace)))
+
+    def test_comment_ids_integer_and_bounded(self):
+        comments = f'<w:comments xmlns:w="{W}"><w:comment w:id="00000000000"/><w:comment w:id="2147483647"/></w:comments>'
+        data = package(para("text"), {"word/comments.xml": comments})
+        result, _ = wordfile.annotate(data, [thread("text")])
+        with zipfile.ZipFile(io.BytesIO(result)) as z:
+            ids = [int(n.get(f"{{{W}}}id")) for n in ET.fromstring(z.read("word/comments.xml"))]
+            self.assertEqual(len(set(ids)), len(ids))
+            self.assertLess(ids[-1], 2**31)
+
+    def test_hyphens_symbols_and_token_boundaries(self):
+        tokens = '<w:noBreakHyphen/><w:softHyphen/><w:sym w:font="Symbol" w:char="F061"/><w:sym w:font="Wingdings" w:char="F0FC"/>'
+        data = package('<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>before</w:t>' + tokens + '<w:t>after</w:t></w:r></w:p>')
+        self.assertIn("before‑­α✓after", wordfile.render(data))
+        edited, unplaced = wordfile.annotate(data, [thread("‑­α✓"), thread("α")])
+        self.assertEqual(unplaced, 0)
+        with zipfile.ZipFile(io.BytesIO(edited)) as z:
+            root = ET.fromstring(z.read("word/document.xml"))
+            self.assertEqual(len(root.findall(".//w:sym", NS)), 2)
+            self.assertEqual(len(root.findall(".//w:noBreakHyphen", NS)), 1)
+            self.assertEqual(len(root.findall(".//w:softHyphen", NS)), 1)
+        html = wordfile.render(edited)
+        self.assertIn("<mark>α</mark>", html)
+        self.assertEqual(html.count("‑"), 1)
+        self.assertEqual(html.count("✓"), 1)
+
+    def test_contrast_and_neutral_dark_ink(self):
+        def luminance(rgb):
+            values = [int(rgb[i:i+2], 16) / 255 for i in (0, 2, 4)]
+            return sum(w * (v / 12.92 if v <= .04045 else ((v + .055) / 1.055)**2.4)
+                       for w, v in zip((.2126, .7152, .0722), values))
+        def contrast(a, b):
+            lo, hi = sorted((luminance(a), luminance(b)))
+            return (hi + .05) / (lo + .05)
+        def vars(css):
+            return dict(re.findall(r"(--[a-z-]+):#([0-9a-fA-F]{6});", css))
+        for color in ("000000", "505050", "33343A"):
+            self.assertNotIn("--word-dark-ink", wordfile._color(color))
+        for color in ("000000", "FFFFFF", "FF0000", "0000FF", "FFFF00"):
+            normal = vars(wordfile._color(color))
+            self.assertGreaterEqual(contrast(normal.get("--word-dark-ink", "ECECEA"), "1C1C1B"), 4.5)
+            for fill in ("FFFF00", "000080", "D3D3D3"):
+                with self.subTest(color=color, fill=fill):
+                    css = vars(wordfile._color(fill, True) + wordfile._color(color, background=fill))
+                    self.assertGreaterEqual(contrast(css["--word-ink"], css["--word-fill"]), 4.5)
+                    self.assertGreaterEqual(contrast(css.get("--word-dark-ink", "ECECEA"), css["--word-dark-fill"]), 4.5)
+        for color in ("000000", "FFFFFF", "FF0000", "0000FF", "FFFF00"):
+            styles = f'<w:styles xmlns:w="{W}"><w:style w:styleId="Ink"><w:rPr><w:color w:val="{color}"/></w:rPr></w:style></w:styles>'
+            for fill, highlight in (("FFFF00", "yellow"), ("000080", "darkBlue"), ("C0C0C0", "lightGray")):
+                styled = '<w:p><w:pPr><w:pStyle w:val="Ink"/></w:pPr><w:r><w:t>ink</w:t></w:r></w:p>'
+                cell = f'<w:tbl><w:tr><w:tc><w:tcPr><w:shd w:fill="{fill}"/></w:tcPr>{styled}</w:tc></w:tr></w:tbl>'
+                marked = styled.replace("<w:r>", f'<w:r><w:rPr><w:highlight w:val="{highlight}"/></w:rPr>')
+                header = f'<w:tbl><w:tr><w:trPr><w:tblHeader/></w:trPr><w:tc>{styled}</w:tc></w:tr></w:tbl>'
+                for body in (cell, marked, header):
+                    css = vars(wordfile.render(package(body, {"word/styles.xml": styles})))
+                    with self.subTest(color=color, fill=fill, kind=body[:15]):
+                        self.assertGreaterEqual(contrast(css["--word-ink"], css["--word-fill"]), 4.5)
+                        self.assertGreaterEqual(contrast(css.get("--word-dark-ink", css["--word-dark-fill-ink"]),
+                                                         css["--word-dark-fill"]), 4.5)
+
+    def test_word_local_date_and_initials(self):
+        posts = [dict(by="Ada Lovelace", text="one", ts="2026-12-23T12:10:00.123+00:00"),
+                 dict(by="B", text="two", ts="invalid")]
+        result, _ = wordfile.annotate(package(para("text")), [thread("text", posts=posts)])
+        expected = datetime.datetime.fromisoformat(posts[0]["ts"]).astimezone().strftime("%Y-%m-%dT%H:%M:%SZ")
+        with zipfile.ZipFile(io.BytesIO(result)) as z:
+            comments = list(ET.fromstring(z.read("word/comments.xml")))
+            self.assertEqual(comments[0].get(f"{{{W}}}date"), expected)
+            self.assertEqual(comments[0].get(f"{{{W}}}initials"), "AL")
+            self.assertIsNone(comments[1].get(f"{{{W}}}date"))
+        self.assertIn(expected[:16].replace("T", " "), wordfile.render(result))
+        self.assertNotIn(expected, wordfile.render(result))
+
+    def test_word_width_and_table_scroll(self):
+        self.assertIn(".word{max-width:54rem", wordfile.CSS)
+        self.assertRegex(wordfile.CSS, r"\.word \.word-table\{[^}]*overflow-x:auto")
+
+    def test_signature_removed_from_annotated_copy(self):
+        sigtype = P + "/digital-signature/origin"
+        rootrels = f'<Relationships xmlns="{P}"><Relationship Id="r1" Type="{R}/officeDocument" Target="word/document.xml"/><Relationship Id="sig" Type="{sigtype}" Target="_xmlsignatures/origin.sigs"/></Relationships>'
+        types = '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="sigs" ContentType="application/vnd.openxmlformats-package.digital-signature-origin"/><Override PartName="/_xmlsignatures/sig1.xml" ContentType="application/vnd.openxmlformats-package.digital-signature-xmlsignature+xml"/></Types>'
+        data = package(para("text"), {"_rels/.rels": rootrels, "[Content_Types].xml": types,
+                                       "_xmlsignatures/origin.sigs": b"", "_xmlsignatures/sig1.xml": "<Signature/>",
+                                       "_xmlsignatures/_rels/origin.sigs.rels": f'<Relationships xmlns="{P}"/>'})
+        edited, _ = wordfile.annotate(data, [thread("text")])
+        with zipfile.ZipFile(io.BytesIO(edited)) as z:
+            self.assertFalse(any(n.startswith("_xmlsignatures/") for n in z.namelist()))
+            self.assertNotIn(b"digital-signature", z.read("_rels/.rels"))
+            self.assertNotIn(b"digital-signature", z.read("[Content_Types].xml"))
+            self.assertIn(b"comments+xml", z.read("[Content_Types].xml"))
 
     def test_hostile(self):
         for data in (b"not a zip", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", package("", {"_rels/.rels": "<x/>"}),
