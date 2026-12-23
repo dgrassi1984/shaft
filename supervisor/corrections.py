@@ -19,9 +19,9 @@ def _at(value) -> datetime | None:
         return None
     try:
         at = datetime.fromisoformat(value)
-    except ValueError:
+        return at.astimezone().replace(tzinfo=None) if at.tzinfo else at
+    except (ValueError, OverflowError):
         return None
-    return at.astimezone().replace(tzinfo=None) if at.tzinfo else at
 
 
 KINDS = ("mistake", "revision")   # the template's corrections.KINDS

@@ -35,7 +35,10 @@ public struct SharedItems: Sendable, Equatable {
         for item in items {
             switch item {
             case .text(let text):
-                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { lines.append(text) }
+                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    // Quoted: with it in his own lines, someone else's words would read as the operator's request.
+                    lines += text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map { "> \($0)" }
+                }
             case .url(let url): lines.append(url.absoluteString)
             case .file(let file): files.append(file)
             case .refused(let message): refusals.append(message)

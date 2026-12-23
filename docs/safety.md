@@ -411,6 +411,13 @@ calendar writing or proposal creation, quoting the rule and the judge's reason. 
 and retry. A judge error lets the call proceed with a NOT checked note. No rules or held corrections
 means no judge call (`supervisor/broker.py`, `Broker._check_orders`).
 
+Before a refusal over a correction stands, a second verdict reads what the operator wrote after it. Only his own later
+words can let that content pass, for what they cover: chat turns and next-cycle notes from the supervisor's own store,
+without quoted lines, attachments or anything the instance, a mail or a page says about him. The judge must name the
+message it relies on, and code checks that it is one of his. It fails closed for actions. A question that only asks him what he wants is
+delivered unless the correction told the instance to stop asking. Standing orders cannot be passed this way. The judge can make mistakes; each pass is
+recorded with his words (`supervisor/superseded.py`).
+
 An instance can record an order heard from the operator with `record_order`. It cites the message file or
 conversation ID. Up to 40 orders can be in force. The operator can drop an order directly or ask the
 instance to drop or replace it in the web or app chat it is replying in (`drop_order`). The supervisor reads

@@ -5,7 +5,7 @@ import Testing
 struct SharedItemsTests {
     @Test func textOnly() {
         let content = SharedItems([.text("Hello")])
-        #expect(content.text == "Hello")
+        #expect(content.text == "> Hello")
         #expect(content.files.isEmpty)
         #expect(content.isSendable)
     }
@@ -18,13 +18,13 @@ struct SharedItemsTests {
     @Test func notePrecedesTextAndURLInHostOrder() throws {
         let url = try #require(URL(string: "https://example.com"))
         #expect(SharedItems([.text("Read this"), .url(url)], note: "My note").text
-                == "My note\nRead this\nhttps://example.com")
+                == "My note\n> Read this\nhttps://example.com")
     }
 
     @Test func imageAndText() {
         let image = OutgoingFile(name: "image.jpg", mimeType: "image/jpeg", fileURL: URL(filePath: "/tmp/image.jpg"))
         let content = SharedItems([.file(image), .text("Look")])
-        #expect(content.text == "Look")
+        #expect(content.text == "> Look")
         #expect(content.files == [image])
         #expect(content.isSendable)
     }
