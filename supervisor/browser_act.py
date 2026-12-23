@@ -140,6 +140,15 @@ def decide(facts, action, args, never):
     return "ask", "The operator needs to approve this action."
 
 
+def refused_text(result):
+    text = ""
+    if result.get("blocked"):
+        text += " The browser refused what the site then tried: a form request, a download or a file picker."
+    if result.get("downloaded"):
+        text += " The page made a file, which the browser may have saved in the operator's downloads."
+    return text
+
+
 def outline_text(row):
     """A page's outline as short lines: `#12 button "Search"`, with text and headings as they come."""
     lines = [f"Title: {row.get('title', '')}", f"Address: {row['url']}", ""]
@@ -260,8 +269,7 @@ def execute(name, draft, picked, other=None):
         if result.get("dialog"):
             outcome += (" The site opened a dialog which was dismissed. The operator must handle it himself. "
                         "Dialog written by the site: " + json.dumps(result["dialog"], ensure_ascii=False))
-        if result.get("blocked"):
-            outcome += " The browser blocked a form request."
+        outcome += refused_text(result)
     except tabs.ActionError as e:
         state = "unknown" if e.code == "unknown" else "failed"
         outcome = "Outcome unknown. Check on the site." if state == "unknown" else f"Nothing done. {e} Look again."

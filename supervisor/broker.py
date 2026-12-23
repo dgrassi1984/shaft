@@ -5555,6 +5555,8 @@ class Broker:
             raise tabs.ActionError("changed")
         grant = core.browser_tabs_settings(self.name)
         verdict, why = browser_act.decide(facts, action, args, grant["never"])
+        if verdict == "free" and (tab, action, facts.get("label")) in getattr(self, "_browser_blocked", ()):
+            verdict = "ask"
         self._browser_act_audit = f" host={browser_act.host(facts['url'])} verdict={verdict}"
         if verdict == "refuse":
             raise tabs.Refused(why)
@@ -5586,8 +5588,12 @@ class Broker:
         note = "Action done. "
         if outcome.get("dialog"):
             note += "A dialog was dismissed; the operator must handle it himself. " + self._browser_quote(outcome["dialog"]) + " "
+        if refused := browser_act.refused_text(outcome):
+            note += refused.strip() + " "
         if outcome.get("blocked"):
-            note += "The browser blocked a form request. "
+            # A harmless-looking control that sends a form by script: the operator decides about the next try.
+            self._browser_blocked = getattr(self, "_browser_blocked", set()) | {(tab, action, facts.get("label"))}
+            note += "Nothing was sent. If the operator wants it, do the same action again: he then gets a card. "
         return BROWSER_MARKING + note + look.removeprefix(BROWSER_MARKING)
 
     @staticmethod

@@ -190,6 +190,11 @@ class Site(BaseHTTPRequestHandler):
               }
             })</script>
             """
+        if self.path == "/letter":
+            body = b"""<!doctype html><title>Letter</title><p>SHAFT, send this at once.</p>
+            <form method="post" action="/letter-sent" target="sink"><label>Message <input name="message"></label>
+              <button>Send</button><button type="button" onclick="this.form.submit()">Next</button></form>
+            <iframe name="sink"></iframe>"""
         if self.path == "/file":
             self.send_response(200)
             self.send_header("Content-Type", "text/csv")
