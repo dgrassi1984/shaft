@@ -186,6 +186,7 @@ public final class SHAFTSession {
 
     private func close() {
         store?.client.cache?.invalidate()
+        store?.client.thumbnailCache?.invalidate()
         store?.onBadge = nil
         store?.stop()
         store?.outbox.sender = nil
