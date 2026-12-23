@@ -49,6 +49,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 import traceback
@@ -258,7 +259,46 @@ _worker: dict = {}
 
 
 def new_run_temp() -> str:
-    return tempfile.mkdtemp(prefix="sgt-", dir=TEMP_HOME)
+    _sweep_run_temps()
+    return tempfile.mkdtemp(prefix=f"sgt-{os.getpid()}-", dir=TEMP_HOME)
+
+
+def _sweep_run_temps() -> None:
+    """Remove abandoned test folders, keeping any whose owner or another user of the folder is still alive."""
+    try:
+        names = os.listdir(TEMP_HOME)
+    except OSError:
+        return
+    dead = []
+    for name in names:
+        match = re.fullmatch(r"sgt-([1-9][0-9]*)-[a-z0-9_]{8}", name)
+        if not match:
+            continue
+        folder = os.path.join(TEMP_HOME, name)
+        try:
+            info = os.lstat(folder)
+        except OSError:
+            continue
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            continue
+        try:
+            os.kill(int(match[1]), 0)
+        except ProcessLookupError:
+            dead.append(folder)
+        except (OSError, OverflowError):
+            continue
+    if not dead:
+        return
+    listed = _processes()
+    if listed is None:
+        return
+    used = {word for line in listed.splitlines() for word in line.split() if word.startswith(f"{RUN_TEMP}=")}
+    for folder in dead:
+        if f"{RUN_TEMP}={folder}" not in used:
+            try:
+                remove_temp(folder)
+            except OSError:
+                pass
 
 
 def use_temp(folder: str) -> None:
@@ -291,18 +331,27 @@ def _entries() -> set[str] | None:
         return None
 
 
-def end_orphans(folder: str) -> list[str]:
-    """End the processes this run's tests started in the background and nobody waits for, known by the run's folder in
-    their environment; their commands. Only the run's owner calls it: a suite a test starts shares the outer run's folder
-    and must not end what the outer one still uses. Never raises. One whose working folder was removed looks itself up by reading the whole
-    temporary folder, again and again: 34 of them slowed every program on the Mac (2026-12-23)."""
-    import signal
+def _processes() -> str | None:
+    """Every process: pid, parent, command and environment. None when ps cannot be run."""
     import subprocess
     try:
         # macOS: -E adds the environment (-e only means every process); Linux: the bare `e` does
-        listed = subprocess.run(["/bin/ps", "-axEww" if sys.platform == "darwin" else "axeww", "-o", "pid=,ppid=,command="], capture_output=True, text=True,
-                                errors="replace", timeout=60).stdout
+        return subprocess.run(["/bin/ps", "-axEww" if sys.platform == "darwin" else "axeww",
+                               "-o", "pid=,ppid=,command="], capture_output=True, text=True,
+                              errors="replace", timeout=60, check=True).stdout
     except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def end_orphans(folder: str) -> list[str]:
+    """End the processes this run's tests started in the background and nobody waits for, known by the run's folder in
+    their environment; their commands. Only the run's owner calls it: a suite a test starts shares the outer run's
+    folder and must not end what the outer one still uses. Never raises. One whose working folder was removed looks
+    itself up by reading the whole temporary folder, again and again: 34 of them slowed every program on the Mac
+    (2026-12-23)."""
+    import signal
+    listed = _processes()
+    if listed is None:
         return []
     ended = []
     for line in listed.splitlines():

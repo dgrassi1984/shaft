@@ -43,7 +43,8 @@ def finish(ident, reason='end_turn'):
   'cachedReadTokens':3,'reasoningTokens':1,'costUsdTicks':12300000}}}})
 def prompt(ident):
  mode=scenario.get('mode','text') if has_tools else 'text'
- if mode=='hang': return
+ if mode=='hang':
+  note('agent_message_chunk',content={'type':'text','text':''}); return
  if mode=='die': os._exit(3)
  if mode=='permission': permission(scenario['name']); return
  if mode=='native':
@@ -169,9 +170,21 @@ class ChannelTest(unittest.TestCase):
 
     def test_step_timeout_is_marked_for_one_retry_241(self):
         self.scenario(mode='hang')
-        with mock.patch.object(grok, 'TIMEOUT_S', .3):
+        dispatch = self.channel._dispatch
+        received = threading.Event()
+
+        def shorten_after_prompt(message):
+            dispatch(message)
+            if message.get('params', {}).get('update', {}).get('sessionUpdate') == 'agent_message_chunk':
+                grok.TIMEOUT_S = .3
+                received.set()
+
+        # Start-up keeps the usual limit: on a loaded Mac it ran out first (2026-12-23). The patch puts it back.
+        with mock.patch.object(grok, 'TIMEOUT_S', grok.TIMEOUT_S), \
+                mock.patch.object(self.channel, '_dispatch', side_effect=shorten_after_prompt):
             with self.assertRaisesRegex(planchannel.ChannelFailure, 'Grok step timeout') as caught:
                 self.channel.complete(body())
+        self.assertTrue(received.is_set())
         self.assertIs(caught.exception.step_timeout, True)
         self.assertFalse(planchannel.ChannelFailure('offline').step_timeout)   # other failures are not retried
 
