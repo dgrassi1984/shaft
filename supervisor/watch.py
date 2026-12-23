@@ -196,6 +196,8 @@ def _mail_watched(name: str) -> list[dict]:
 
 # -- one grant: its changes since the cursor, and the cursor after them ----------------------------------------------
 def _mail(name: str, g: dict, acct, st: dict, labels: dict, now: datetime) -> tuple[list[dict], dict]:
+    from email.utils import parseaddr
+    from html import unescape
     from . import mail
     alias, where = g["account"], _where("mail", g)
     if alias not in labels:
@@ -221,7 +223,12 @@ def _mail(name: str, g: dict, acct, st: dict, labels: dict, now: datetime) -> tu
                  and not (lid == mail.ALL and "SENT" in (m.get("labelIds") or []))]   # whole mailbox: not their own
         if not added:
             continue
+        incoming = [m for m in added if "SENT" not in (m.get("labelIds") or [])
+                    and parseaddr(mail.header(m, "from"))[1].casefold() != acct.address.casefold()]
+        match = [" ".join((mail.header(m, "from"), mail.header(m, "subject"), unescape(str(m.get("snippet") or ""))))
+                 for m in incoming]
         rows.append({"handle": f"{alias}/{tid}", "at": int(added[-1].get("internalDate") or 0),
+                     "match": match,
                      "text": f"{alias}/{tid} · from {_short(mail.header(added[-1], 'from')) or '?'} · "
                              f"{_short(mail.header(msgs[0], 'subject')) or '(no subject)'}"})
     rows.sort(key=lambda r: r["at"])
@@ -298,9 +305,11 @@ def _gchat(name: str, g: dict, acct, st: dict, labels: dict, now: datetime) -> t
                 continue
             who, text = m.get("sender") or {}, str(m.get("text") or "")
             own = bool(me_id) and who.get("name") == me_id
+            match = " ".join((conversation, str(who.get("displayName") or who.get("name") or ""), text))
             if len(text) > CHAT_TEXT_CHARS:
                 text = text[:CHAT_TEXT_CHARS - 1] + "…"
             rows.append({"handle": f"{alias}/{sid}/{mid}", "conversation": conversation, "own": own, "text": text,
+                         "match": [match],
                          "sender": "you" if own else who.get("displayName") or who.get("name") or "unknown sender",
                          "at": gchat.time_key(m["createTime"]),
                          "line": gchat._lines([{**m, "text": text}], me_id)})   # the line gchat_read shows for it
@@ -343,7 +352,9 @@ def _messenger(name: str, g: dict, acct, st: dict, labels: dict, now: datetime) 
     for m in msgs:
         text = m.text if len(m.text) <= CHAT_TEXT_CHARS else m.text[:CHAT_TEXT_CHARS - 1] + "…"
         rows.append({"handle": f"{app}/{m.conversation}/{m.id}", "app": app, "conversation": names[m.conversation].name,
-                     "own": m.own, "text": text, "sender": m.sender, "at": m.at, "line": messengers.line(replace(m, text=text)),
+                     "own": m.own, "text": text, "sender": m.sender,
+                     "match": [" ".join((names[m.conversation].name, m.sender, m.text))], "at": m.at,
+                     "line": messengers.line(replace(m, text=text)),
                      "key": names[m.conversation].key})
     return rows, {"account": app, "mark": top, "chats": sorted(g["chats"])}
 
@@ -460,11 +471,12 @@ _KIND = {
 }
 
 
-def _deliver(name: str, kind: str, rows: list[dict], how: str, now: datetime) -> str:
+def _deliver(name: str, kind: str, rows: list[dict], how: str, now: datetime, urgent=()) -> str:
     """One message into the instance's inbox; its file name."""
     from . import messages
     k = _KIND[kind]
     lines = k.body(name, rows) + [k.tail, f"(Your {CONFIG_KEYS[kind]} is {how}: off, inbox or wake, set with set_config.)"]
+    lines.extend(urgent)
     body = "\n".join(lines)
     sender = f"supervisor ({kind} watch)"
     path = core.safe_write(core.instance_root(name), f"inbox/{now:%Y%m%d-%H%M%S-%f}-from-supervisor-{kind}-watch.md",
@@ -550,9 +562,26 @@ def _one(name: str, modes: dict[str, str], now: datetime, secrets: dict) -> None
             with core.messenger_lock(name) if kind == "messenger" and rows else contextlib.nullcontext():
                 rows = _messenger_still(name, rows) if kind == "messenger" else rows
                 if rows:
-                    file = _deliver(name, kind, rows, modes[kind], now)
-                    # D9: the operator's own Chat messages are listed, never a reason to wake (nor kept for a later wake).
-                    if modes[kind] == "wake" and not all(r.get("own") for r in rows):
+                    from . import jobs, urgent_alerts
+                    matched = []
+                    if kind in ("mail", "gchat", "messenger"):
+                        try:
+                            matched = urgent_alerts.matches(urgent_alerts.listing(name), rows)
+                        except Exception as e:
+                            core.log(f"watch: {name}: urgent alerts unreadable ({type(e).__name__}: {e})")
+                    lines = [f'Matches your urgent alert {a["id"]} ({a["event"]}): {", ".join(handles)}. '
+                             f'If it is news of it, tell him now: send_message(..., urgent_alert="{a["id"]}").'
+                             for a, handles in matched]
+                    file = _deliver(name, kind, rows, modes[kind], now, lines)
+                    if lines:
+                        try:
+                            urgent_alerts.note(name, "\n".join(lines))
+                        except Exception as e:
+                            core.log(f"watch: {name}: urgent alert note failed ({type(e).__name__}: {e})")
+                        jobs.request_wake(name, f"watch-{kind}-urgent")
+                    handles = {h for _, group in matched for h in group}
+                    # Own messages never wake; urgent matches do not change the ordinary wake window.
+                    if modes[kind] == "wake" and any(not r.get("own") and r["handle"] not in handles for r in rows):
                         new.append((kind, file))
             for commit in commits:   # only now: a crash before this repeats the line next pass, never loses it
                 commit()

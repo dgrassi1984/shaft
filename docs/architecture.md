@@ -260,7 +260,10 @@ in a background thread without a model. `WATCH_MAIL`, `WATCH_CALENDAR`, `WATCH_G
 Each pass rechecks the operator's grants. Cursor updates follow inbox delivery, so a crash
 can repeat a notice rather than lose it. Wake requests use the scheduler's existing idle
 and pause checks. `WATCH_MEETINGS` uses the same modes and delivers the first page when a granted meeting
-becomes ready or is filed. [Meeting access](meetings.md#instance-access).
+becomes ready or is filed. An urgent alert can wake an instance immediately on a matching incoming mail or message,
+even in inbox mode. The watch records matching handles in the inbox and in an append-only notes file
+(`urgent_alerts.note`). The broker appends each new note once to a live cycle's next successful text tool result.
+The ordinary wake window and its pending changes are independent of urgent wakes. [Meeting access](meetings.md#instance-access).
 
 ## Conversations and delivery
 
@@ -343,7 +346,8 @@ The broker's `nothing_to_do` records an exit in `SUP_DIR/idle_exits/<name>.jsonl
 is the run's start time as the supervisor stamped it (`SHAFT_RUN_STARTED`, which the episode carries as
 `run_started`). It counts only when `run_kind="live"` and no tool in `idle.PRIOR` has been called: `send_message`,
 `mail_draft`, `mail_draft_update`, `calendar_create`, `calendar_move`, `calendar_respond`, `delegate_coding`,
-`set_config`, `secret_set`, `secret_delete`, `trial`, `record_order`, `drop_order`, `job_fixed`, `shortcut_run` and `doc_suggestion`.
+`set_config`, `secret_set`, `secret_delete`, `trial`, `record_order`, `drop_order`, `urgent_alert`, `urgent_alert_end`,
+`job_fixed`, `shortcut_run` and `doc_suggestion`.
 Attempted calls count too.
 `run`, `http_request` and file tools before it do not prevent it. Other run kinds or a prior such call return a
 not-counted answer.
@@ -773,6 +777,22 @@ after successful outward writes; a logging failure does not turn a completed act
 Old rows without a tool name count as operator messages. Refusals count per order across all checked tools.
 Trial replays respect their cutoff and keep additions, drops and checks in memory. They write no order state.
 Calendar writes remain unavailable in replays.
+
+### Urgent alerts
+
+`supervisor/urgent_alerts.py` holds append-only rows in `.supervisor/urgent-alerts/<name>.jsonl`.
+The last row of each id records the event, matching phrases, operator request, conversation, creation, expiry,
+ending and sent texts. Up to five alerts are in force, each for at most 14 days (default three). Expiry is computed.
+`Broker._urgent_alert` shares the chat authorization checks with `Broker._drop_order`. A separate judge checks that the
+operator asked to be told at once about the specific event and that its scope and expiry fit the request.
+The event, phrases, expiry and sent history summary appear in the tool description each run.
+`send_message(urgent_alert="u1")` checks whether it reports a new development about the event, alongside the
+standing orders check. A positive verdict claims the development under a lock before delivery. A failed delivery
+releases the claim. The message log records the id and Time Sensitive decision. For available web push,
+`web_alerts.event` and `webpush.apns_payload` use the title `Urgent from <name>` and the Time Sensitive interruption level.
+An unavailable judge leaves an ordinary urgent message. The operator can cancel an alert in the app or CLI,
+and the instance can end it. Replays cannot arm, end or send using an urgent alert.
+
 
 ### Self-knowledge and commitments
 

@@ -642,6 +642,42 @@ struct DemoTests {
         #expect(restored.orders.last?.text == initial.dropped[0].text)
     }
 
+    @Test func demoUrgentAlertsListCancelAndValidate() async throws {
+        let (session, root) = try session()
+        defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
+        let client = try #require(session.store?.client)
+
+        let initial = try await client.urgentAlerts("tundra")
+        #expect(initial.alerts.map(\.id) == ["u4", "u5"])
+        #expect(initial.alerts[0].sentCount == 1 && initial.alerts[0].lastSentAt != nil)
+        #expect(initial.alerts[1].sentCount == 0 && initial.alerts[1].lastSentAt == nil)
+        #expect(initial.ended.map(\.id) == ["u3", "u2", "u1"])
+        #expect(initial.ended.map(\.endedBy) == ["expired", "instance", "operator"])
+        #expect(initial.devices.contains { $0.platform == "ios" && $0.timeSensitive == "enabled" })
+        #expect(try await client.urgentAlerts("ada").alerts.isEmpty)
+
+        let cancelled = try await client.cancelUrgentAlert("tundra", id: "u5")
+        #expect(cancelled.alerts.map(\.id) == ["u4"])
+        #expect(cancelled.ended.first?.id == "u5")
+        #expect(cancelled.ended.first?.endedBy == "operator")
+        #expect(cancelled.ended.first?.endedAt != nil)
+
+        let alreadyEnded = await #expect(throws: APIError.self) {
+            _ = try await client.cancelUrgentAlert("tundra", id: "u5")
+        }
+        #expect(alreadyEnded?.status == 409 && alreadyEnded?.code == "refused")
+
+        let missing = await #expect(throws: APIError.self) {
+            _ = try await client.cancelUrgentAlert("tundra", id: "u999")
+        }
+        #expect(missing?.status == 404 && missing?.code == "not_found")
+
+        let badID = await #expect(throws: APIError.self) {
+            _ = try await client.cancelUrgentAlert("tundra", id: "invalid")
+        }
+        #expect(badID?.status == 400 && badID?.code == "bad_request")
+    }
+
 }
 
 /// The reply stays running until the test has inspected it, even when requests take a long time.

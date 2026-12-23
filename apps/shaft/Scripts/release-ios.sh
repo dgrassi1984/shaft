@@ -105,7 +105,7 @@ app, team, decoded, fixtures = sys.argv[1:]
 
 def restricted(key):
     return key in ('aps-environment', 'com.apple.developer.aps-environment') or key.startswith(
-        ('com.apple.developer.icloud-', 'com.apple.developer.carplay'))
+        ('com.apple.developer.icloud-', 'com.apple.developer.carplay', 'com.apple.developer.usernotifications.'))
 
 def archived_bundles(bundle):
     with (bundle / 'Info.plist').open('rb') as stream:
@@ -279,8 +279,10 @@ cloud = {
 }
 push = {'aps-environment': 'production'}
 carplay = {'com.apple.developer.carplay-voice-based-conversation': True}
+time_sensitive = {'com.apple.developer.usernotifications.time-sensitive': True}
+app_entitlements = push | carplay | time_sensitive
 archived_push = {'aps-environment': 'development'}     # as Xcode archives it (2026-12-10: no profile matched)
-required = [archived_push | carplay, {}, cloud | archived_push, {}]
+required = [archived_push | carplay | time_sensitive, {}, cloud | archived_push, {}]
 for (bundle, bundle_id), entitlements in zip(bundles.items(), required):
     bundle.mkdir(parents=True)
     (bundle / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': bundle_id}))
@@ -291,18 +293,19 @@ def profile(name, year, identifier='TEAM.example.shaft', entitlements=None, **fl
                 Name=name, ExpirationDate=datetime(year, 1, 1), **flags)
     (root / 'profiles' / f'{name}.plist').write_bytes(plistlib.dumps(data))
 
-profile('Earlier', 2098, entitlements=push | carplay)
-profile('Latest', 2099, entitlements=push | carplay | {'get-task-allow': False}, IsXcodeManaged=False)
-profile('Missing CarPlay', 2100, entitlements=push)
-profile('Missing Push', 2100, entitlements=carplay)
-profile('Development Push', 2100, entitlements=carplay | {'aps-environment': 'development'})
+profile('Earlier', 2098, entitlements=app_entitlements)
+profile('Latest', 2099, entitlements=app_entitlements | {'get-task-allow': False}, IsXcodeManaged=False)
+profile('Missing CarPlay', 2100, entitlements=push | time_sensitive)
+profile('Missing Time Sensitive', 2100, entitlements=push | carplay)
+profile('Missing Push', 2100, entitlements=carplay | time_sensitive)
+profile('Development Push', 2100, entitlements=carplay | time_sensitive | {'aps-environment': 'development'})
 profile('Expired', 2000, 'TEAM.example.shaft.widgets')
-profile('Devices', 2100, entitlements=push | carplay, ProvisionedDevices=['example-device'])
-profile('Debuggable', 2100, entitlements=push | carplay | {'get-task-allow': True})
-profile('Enterprise', 2100, entitlements=push | carplay, ProvisionsAllDevices=True)
-profile('Xcode managed', 2100, entitlements=push | carplay, IsXcodeManaged=True)
-profile('Wildcard', 2100, 'TEAM.example.shaft.*', entitlements=push | carplay)
-profile('Other team', 2100, 'OTHER.example.shaft', entitlements=push | carplay)
+profile('Devices', 2100, entitlements=app_entitlements, ProvisionedDevices=['example-device'])
+profile('Debuggable', 2100, entitlements=app_entitlements | {'get-task-allow': True})
+profile('Enterprise', 2100, entitlements=app_entitlements, ProvisionsAllDevices=True)
+profile('Xcode managed', 2100, entitlements=app_entitlements, IsXcodeManaged=True)
+profile('Wildcard', 2100, 'TEAM.example.shaft.*', entitlements=app_entitlements)
+profile('Other team', 2100, 'OTHER.example.shaft', entitlements=app_entitlements)
 profile('Widgets', 2099, 'TEAM.example.shaft.widgets')
 profile('Watch', 2099, 'TEAM.example.shaft.watch',
         entitlements=cloud | push | {'com.apple.developer.icloud-services': '*',
@@ -323,6 +326,9 @@ PYCODE
     cat "$t/check.log"
     fails=$((fails + 1))
   fi
+  mv "$t/profiles/Latest.plist" "$t/profiles/Earlier.plist" "$t/"
+  expect_status 'fail when only profiles without time-sensitive remain' 1 pick_profiles "$t/archive/SHAFT.app" TEAM "$t/profiles" fixtures
+  mv "$t/Latest.plist" "$t/Earlier.plist" "$t/profiles/"
   rm "$t/profiles/Watch.plist"
   expect_status 'fail when only profiles without the required iCloud entitlements remain' 1 pick_profiles "$t/archive/SHAFT.app" TEAM "$t/profiles" fixtures
   rm "$t/profiles/Widgets.plist" "$t/profiles/Watch extension.plist"

@@ -377,6 +377,12 @@ if __name__ == "__main__":
 class MeetingPayloadTest(unittest.TestCase):
     """A meeting push names its meeting for the apps' tap (and no instance); any other push names none."""
 
+    def test_only_authorized_time_sensitive_event_has_an_interruption_level(self):
+        event = {"title": "wisp says", "url": "/i/wisp/chat", "urgent": True}
+        self.assertNotIn("interruption-level", webpush.apns_payload(event, 0)["aps"])
+        event["time_sensitive"] = True
+        self.assertEqual(webpush.apns_payload(event, 0)["aps"]["interruption-level"], "time-sensitive")
+
     def test_meeting_url_puts_the_meeting_in_the_payload(self):
         from supervisor import webpush
         event = {"title": "Meeting ready: Example", "url": webpush.meeting_url("m-20260101-1200-abcd"), "cid": None}

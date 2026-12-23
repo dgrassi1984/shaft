@@ -24,7 +24,8 @@ class ReviewFollowupsTest(unittest.TestCase):
         self.assertTrue(attention.matches("jobs", touched))
 
     def test_exam_disables_withdrawal_and_standing_orders_on_live_instance(self):
-        self.assertTrue({"withdraw_held", "record_order", "drop_order", "job_fixed"} <= battery.EXAM_OFF)
+        self.assertTrue({"withdraw_held", "record_order", "drop_order", "urgent_alert", "urgent_alert_end",
+                         "job_fixed"} <= battery.EXAM_OFF)
 
     def test_withdrawal_is_inward_in_supervisor_mirror(self):
         self.assertTrue(surprise.inward({"observed": "withdraw_held accepted the request"}))

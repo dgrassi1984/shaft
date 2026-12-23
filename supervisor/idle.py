@@ -31,7 +31,7 @@ REASON_MAX = 300
 OUTWARD = ("send_message", "mail_draft", "mail_draft_update", "calendar_create", "calendar_move", "calendar_respond",
            "shortcut_run", "doc_suggestion")
 PRIOR = OUTWARD + ("delegate_coding", "set_config", "secret_set", "secret_delete", "trial", "record_order", "drop_order",
-                   "job_fixed")
+                   "urgent_alert", "urgent_alert_end", "job_fixed")
 QUIET = ("nothing_to_do", "record")   # what may still be called after the exit without withdrawing it
 WINDOW_DAYS = 14
 MAX_RUN = timedelta(hours=6)   # far longer than any cycle; a match further apart is not that run

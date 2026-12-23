@@ -23,6 +23,10 @@ public final class SHAFTSession {
     @ObservationIgnored private let drafts: DraftStore
     @ObservationIgnored private let session: URLSession
     @ObservationIgnored private var deviceToken: Data?
+    @ObservationIgnored private var pushTimeSensitive: String?
+    @ObservationIgnored private var registeredTimeSensitive: String?
+    @ObservationIgnored private var registeringTimeSensitive: String?
+    @ObservationIgnored var makePushRegistrar: (APIClient) throws -> PushRegistrar = { try PushRegistrar(client: $0) }
     @ObservationIgnored private var demoRun: (id: String, session: URLSession)?
     /// The throwaway storage for this run, removed on leave.
     public private(set) var demoDirectory: URL?
@@ -156,12 +160,17 @@ public final class SHAFTSession {
 
     /// Hand the APNs token over (`didRegisterForRemoteNotificationsWithDeviceToken`). Kept, and sent again after a
     /// pairing, since it may come before one.
-    public func registerPush(token: Data) async {
+    public func registerPush(token: Data, timeSensitive: String? = nil) async {
         deviceToken = token
+        if let timeSensitive { pushTimeSensitive = timeSensitive }
         guard !isDemo else { pushStatus = "Not used in the demo"; return }
         guard let store else { return }
+        let reported = pushTimeSensitive
+        registeringTimeSensitive = reported
+        defer { if registeringTimeSensitive == reported { registeringTimeSensitive = nil } }
         do {
-            let answer = try await PushRegistrar(client: store.client).register(token: token)
+            let answer = try await makePushRegistrar(store.client).register(token: token, timeSensitive: reported)
+            registeredTimeSensitive = reported
             pushStatus = answer.push.on ? "Notifications on (\(answer.push.env ?? "?"))" : answer.push.reason
         } catch {
             guard let error = APIError.from(error) else { return }
@@ -169,11 +178,22 @@ public final class SHAFTSession {
         }
     }
 
+    /// Re-register the kept APNs token when this device's Time Sensitive setting changed since the last registration.
+    public func reregisterPushIfChanged(timeSensitive: String) async {
+        pushTimeSensitive = timeSensitive
+        guard !isDemo, let deviceToken, store != nil,
+              registeredTimeSensitive != timeSensitive,
+              registeringTimeSensitive != timeSensitive else { return }
+        await registerPush(token: deviceToken, timeSensitive: timeSensitive)
+    }
+
     private func open(_ credential: ServerCredential) throws {
         let outbox = try Outbox(directory: LocalFiles.namespaced(self.outbox.directory, origin: credential.baseURL))
         let drafts = try DraftStore(directory: LocalFiles.namespaced(self.drafts.directory, origin: credential.baseURL))
         store?.onBadge = nil
         store?.stop()
+        registeredTimeSensitive = nil
+        registeringTimeSensitive = nil
         self.credential = credential
         let store = InstancesStore(client: APIClient(credential: credential, session: session,
                                                       cache: try? ResponseCache.standard(origin: credential.baseURL)), outbox: outbox,
@@ -192,6 +212,8 @@ public final class SHAFTSession {
         store?.outbox.sender = nil
         store = nil
         credential = nil
+        registeredTimeSensitive = nil
+        registeringTimeSensitive = nil
         onBadge?(0)
     }
 

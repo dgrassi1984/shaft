@@ -56,6 +56,8 @@ def event(m: dict) -> dict:
     out = {"title": f"{name} {'asks' if m.get('kind') == 'question' else 'says'}", "body": first[:160],
             "url": f"/i/{name}/chat" if cid == "from" else f"/i/{name}/chat?id={cid}",
             "cid": cid, "tag": f"{name}-{m['file']}"}   # its own: a second never replaces it
+    if m.get("time_sensitive") is True:
+        out.update(title=f"Urgent from {name}", time_sensitive=True)
     # An email is never sent from a notification's button, which shows only its first line: the card is opened.
     if m.get("kind") == "question" and m.get("choices") and not outbox.mail_of(name, m):
         out["question"] = {"file": m["file"], "cid": cid, "choices": m["choices"]}

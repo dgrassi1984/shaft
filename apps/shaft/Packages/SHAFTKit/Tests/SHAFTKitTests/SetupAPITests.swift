@@ -569,4 +569,106 @@ struct SetupAPITests {
         #expect(requests[1].json as? [String: String] == ["text": "Line one\nLine two"])
         #expect(requests[3].json as? [String: String] == ["id": "o1"])
     }
+
+    @Test func urgentAlertsListAndCancelUseExpectedPathsAndErrors() async throws {
+        let activeJSON = #"""
+        {
+          "alerts": [
+            {
+              "id": "u1",
+              "event": "Parcel courier announces delivery window",
+              "words": ["courier", "delivery window"],
+              "asked": "Tell me at once when the courier sends the delivery window.",
+              "created_at": "2026-12-23T08:00:00+01:00",
+              "expires_at": "2026-12-26T08:00:00+01:00",
+              "ended_at": null,
+              "ended_by": null,
+              "sent_count": 1,
+              "last_sent_at": "2026-12-23T10:15:00+01:00"
+            }
+          ],
+          "ended": [],
+          "devices": [
+            {"device": "dev-1", "name": "iphone-app", "platform": "ios", "time_sensitive": "enabled"}
+          ]
+        }
+        """#
+        let cancelledJSON = #"""
+        {
+          "alerts": [],
+          "ended": [
+            {
+              "id": "u1",
+              "event": "Parcel courier announces delivery window",
+              "words": ["courier", "delivery window"],
+              "asked": "Tell me at once when the courier sends the delivery window.",
+              "created_at": "2026-12-23T08:00:00+01:00",
+              "expires_at": "2026-12-26T08:00:00+01:00",
+              "ended_at": "2026-12-23T11:00:00+01:00",
+              "ended_by": "operator",
+              "sent_count": 1,
+              "last_sent_at": "2026-12-23T10:15:00+01:00"
+            }
+          ],
+          "devices": [
+            {"device": "dev-1", "name": "iphone-app", "platform": "ios", "time_sensitive": "enabled"}
+          ]
+        }
+        """#
+        let server = StubServer { request in
+            switch (request.method, request.path) {
+            case ("GET", "/app/v1/urgent-alerts/wisp"):
+                return .json(200, activeJSON)
+            case ("POST", "/app/v1/urgent-alerts/wisp/cancel"):
+                switch request.json?["id"] as? String {
+                case "bad":
+                    return .json(400, #"{"error":{"code":"bad_request","message":"Invalid urgent alert id."}}"#)
+                case "u99":
+                    return .json(404, #"{"error":{"code":"not_found","message":"No urgent alert u99."}}"#)
+                case "u2":
+                    return .json(409, #"{"error":{"code":"refused","message":"Urgent alert u2 has already ended."}}"#)
+                default:
+                    return .json(200, cancelledJSON)
+                }
+            default:
+                return .json(404, #"{"error":{"code":"not_found","message":"no"}}"#)
+            }
+        }
+
+        let listed = try await server.client.urgentAlerts("wisp")
+        #expect(listed.alerts.map(\.id) == ["u1"])
+        #expect(listed.alerts[0].words == ["courier", "delivery window"])
+        #expect(listed.alerts[0].sentCount == 1)
+        #expect(listed.devices == [.init(device: "dev-1", name: "iphone-app", platform: "ios", timeSensitive: "enabled")])
+
+        let cancelled = try await server.client.cancelUrgentAlert("wisp", id: "u1")
+        #expect(cancelled.alerts.isEmpty)
+        #expect(cancelled.ended.map(\.id) == ["u1"])
+        #expect(cancelled.ended[0].endedBy == "operator")
+
+        let bad = await #expect(throws: APIError.self) {
+            _ = try await server.client.cancelUrgentAlert("wisp", id: "bad")
+        }
+        #expect(bad?.status == 400 && bad?.code == "bad_request")
+
+        let missing = await #expect(throws: APIError.self) {
+            _ = try await server.client.cancelUrgentAlert("wisp", id: "u99")
+        }
+        #expect(missing?.status == 404 && missing?.code == "not_found")
+
+        let already = await #expect(throws: APIError.self) {
+            _ = try await server.client.cancelUrgentAlert("wisp", id: "u2")
+        }
+        #expect(already?.status == 409 && already?.code == "refused")
+
+        let requests = server.requests
+        #expect(requests.map { "\($0.method) \($0.path)" } == [
+            "GET /app/v1/urgent-alerts/wisp",
+            "POST /app/v1/urgent-alerts/wisp/cancel",
+            "POST /app/v1/urgent-alerts/wisp/cancel",
+            "POST /app/v1/urgent-alerts/wisp/cancel",
+            "POST /app/v1/urgent-alerts/wisp/cancel",
+        ])
+        #expect(requests[1].json as? [String: String] == ["id": "u1"])
+    }
 }
