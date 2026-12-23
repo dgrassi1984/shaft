@@ -65,7 +65,7 @@ private enum WorkSelection: Hashable {
     case history
 }
 
-/// Work: one view of what every instance is doing on its own — Waiting for you, In progress, Stuck, Scheduled,
+/// Work: one view of what every instance is doing on its own — Waiting for you, In progress, Stuck, Open, Scheduled,
 /// Delivered (7 days), plus quiet links to Routines and Own upkeep.
 /// Falls back cleanly to waiting items, open promises, and routines against servers without `/work`.
 struct WorkScreen: View {
@@ -132,6 +132,19 @@ struct WorkScreen: View {
         #else
         UIDevice.current.userInterfaceIdiom != .phone && paneWidth >= 700
         #endif
+    }
+
+    private var lastCycleLine: String? {
+        let cycles = instanceNames.compactMap { name -> (String, Date)? in
+            guard (activeInstance == nil || activeInstance == name), let date = store.lastCycles[name] else { return nil }
+            return (name, date)
+        }
+        guard let first = cycles.first else { return nil }
+        if showInstance {
+            let stamps = cycles.map { "\($0.0) \(SidebarStamp.text($0.1))" }.joined(separator: " · ")
+            return String(localized: "Last cycle: \(stamps)")
+        }
+        return String(localized: "Last cycle \(SidebarStamp.text(first.1))")
     }
 
     private var filteredNotices: [(instance: String, message: String)] {
@@ -341,6 +354,14 @@ struct WorkScreen: View {
     private func listColumn(_ sections: WorkSections) -> some View {
         VStack(spacing: 0) {
             headerBar(sections)
+            if let lastCycleLine {
+                Text(lastCycleLine)
+                    .font(.footnote)
+                    .foregroundStyle(Color.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Design.Space.gutter)
+                    .padding(.top, Design.Space.s8)
+            }
             if let error = store.groupError {
                 WorkGroupErrorRow(error: error, dismiss: store.dismissGroupError)
                     .padding(.horizontal, Design.Space.gutter)
@@ -557,6 +578,24 @@ struct WorkScreen: View {
                     sectionHeader("Stuck", count: sections.stuckCount)
                 }
             }
+            if !sections.open.isEmpty {
+                let shown = capped(sections.open, section: .open)
+                Section {
+                    ForEach(shown) { entry in
+                        workRowView(entry, kind: .open)
+                            .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                    if sections.open.count > shown.count {
+                        showAllButton(total: sections.open.count, section: .open)
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                } header: {
+                    sectionHeader("Open", count: sections.open.count)
+                }
+            }
             if !sections.scheduled.isEmpty {
                 let shown = capped(sections.scheduled, section: .scheduled)
                 Section {
@@ -686,6 +725,15 @@ struct WorkScreen: View {
                         }
                     }
                 }
+                if !sections.open.isEmpty {
+                    let shown = capped(sections.open, section: .open)
+                    macSection("Open", count: sections.open.count) {
+                        ForEach(shown) { entry in workRowView(entry, kind: .open) }
+                        if sections.open.count > shown.count {
+                            showAllButton(total: sections.open.count, section: .open)
+                        }
+                    }
+                }
                 if !sections.scheduled.isEmpty {
                     let shown = capped(sections.scheduled, section: .scheduled)
                     macSection("Scheduled", count: sections.scheduled.count) {
@@ -794,16 +842,18 @@ struct WorkScreen: View {
     }
 
     private func liveUnfiledRow(_ live: WorkLiveItem) -> some View {
-        Button {
+        let goal = live.goal.isEmpty ? String(localized: "Choosing what to do") : live.goal
+        let stamp = live.paused ? String(localized: "paused") : String(localized: "now")
+        let status = live.paused ? String(localized: "in progress, paused") : String(localized: "in progress now")
+        return Button {
             openThread(ChatSelection(live.instance, .from))
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
-                ProgressView()
-                    .controlSize(.mini)
+                workGlyph(kind: .inProgress, paused: live.paused)
                     .frame(width: iconWidth)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: live.goal)
+                    Text(verbatim: goal)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Color.textPrimary)
                         .lineLimit(1)
@@ -815,7 +865,7 @@ struct WorkScreen: View {
                     }
                 }
                 Spacer(minLength: Design.Space.s8)
-                Text("now")
+                Text(stamp)
                     .font(Design.Text.metadata)
                     .foregroundStyle(Color.textSecondary)
                     .fixedSize()
@@ -826,15 +876,14 @@ struct WorkScreen: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(live.goal), in progress now\(showInstance ? ", \(live.instance)" : "")")
+        .accessibilityLabel("\(goal), \(status)\(showInstance ? ", \(live.instance)" : "")")
         .accessibilityHint("Opens the chat")
     }
 
     private func workRowView(_ entry: WorkEntry, kind: WorkSectionKind) -> some View {
         let isSelected = selection == .work(entry.key)
-        let isLive = entry.isLive || entry.row.knownState == .working
         let subtitle = workSubtitle(entry, kind: kind)
-        let stamp = workStamp(entry, kind: kind, isLive: isLive)
+        let stamp = workStamp(entry, kind: kind)
         let a11y = [
             entry.row.displayTitle,
             subtitle,
@@ -846,7 +895,7 @@ struct WorkScreen: View {
             selectWork(entry)
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
-                workGlyph(kind: kind, isLive: isLive)
+                workGlyph(kind: kind, paused: entry.paused)
                     .frame(width: iconWidth, alignment: .center)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
@@ -893,20 +942,22 @@ struct WorkScreen: View {
     }
 
     @ViewBuilder
-    private func workGlyph(kind: WorkSectionKind, isLive: Bool) -> some View {
+    private func workGlyph(kind: WorkSectionKind, paused: Bool) -> some View {
         switch kind {
         case .waiting:
             Circle().fill(Color.warning).frame(width: 7, height: 7)
         case .inProgress:
-            if isLive {
-                ProgressView().controlSize(.mini)
+            if paused {
+                Image(systemName: "pause.fill").font(.caption).foregroundStyle(Color.textSecondary)
             } else {
-                Circle().fill(Color.brand).frame(width: 7, height: 7)
+                ProgressView().controlSize(.mini)
             }
         case .stuck:
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.caption)
                 .foregroundStyle(Color.danger)
+        case .open:
+            Circle().strokeBorder(Color.textSecondary, lineWidth: 1).frame(width: 7, height: 7)
         case .scheduled:
             Image(systemName: "clock")
                 .font(.caption)
@@ -920,9 +971,14 @@ struct WorkScreen: View {
 
     private func workSubtitle(_ entry: WorkEntry, kind: WorkSectionKind) -> String {
         var parts: [String] = []
+        if kind == .open, let at = entry.row.at {
+            parts.append(String(localized: "last update \(SidebarStamp.text(at))"))
+        }
         if showInstance { parts.append(entry.instance) }
         if let group = entry.row.group { parts.append(group.name) }
-        if !entry.row.change.isEmpty {
+        if kind == .inProgress, entry.liveGoal == "" {
+            parts.append(String(localized: "Choosing what to do"))
+        } else if !entry.row.change.isEmpty {
             parts.append(entry.row.change)
         } else if let goal = entry.liveGoal, !goal.isEmpty {
             parts.append(goal)
@@ -932,8 +988,9 @@ struct WorkScreen: View {
         return parts.joined(separator: " · ")
     }
 
-    private func workStamp(_ entry: WorkEntry, kind: WorkSectionKind, isLive: Bool) -> String? {
-        if kind == .inProgress && isLive { return String(localized: "now") }
+    private func workStamp(_ entry: WorkEntry, kind: WorkSectionKind) -> String? {
+        if kind == .inProgress { return entry.paused ? String(localized: "paused") : String(localized: "now") }
+        if kind == .open { return nil }
         if kind == .scheduled, let next = entry.row.next, let when = WorkStamp.upcoming(next) { return when }
         if kind == .delivered, let at = entry.row.deliveredAt ?? entry.row.at { return SidebarStamp.text(at) }
         if let at = entry.row.at { return SidebarStamp.text(at) }
@@ -1166,7 +1223,7 @@ struct WorkScreen: View {
         case .index(let oneBased):
             let ordered: [WorkEntry] =
                 sections.waiting.compactMap(\.linkedWork)
-                + sections.inProgress + sections.stuckWorks + sections.scheduled + sections.delivered
+                + sections.inProgress + sections.stuckWorks + sections.open + sections.scheduled + sections.delivered
             let idx = oneBased - 1
             if ordered.indices.contains(idx) {
                 selectWork(ordered[idx])

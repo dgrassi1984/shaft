@@ -193,6 +193,24 @@ private final class WatchdogWait {
         #expect(player.playing == "example/a1")
     }
 
+    @Test(arguments: ["[voice]", "[voce]", "[done]", "[fatto]", "[note]", "[nota]", "**[VoIcE]**", "[FaTtO]"])
+    func savedAnswerHidesDeliveryTag_451(tag: String) {
+        let synth = FakeReadAloudSynth()
+        let player = ReadAloudPlayer(synth: synth)
+        player.toggle(id: "a", markdown: tag + " \nFirst words stay.", voiceIdentifier: nil, language: .en)
+        #expect(synth.batches == [["First words stay."]])
+    }
+
+    @Test func savedAnswerKeepsALeadingLinkAndOrdinaryWords_451() {
+        let synth = FakeReadAloudSynth()
+        let player = ReadAloudPlayer(synth: synth)
+        player.toggle(id: "a", markdown: "[voice](https://example.com) control works.", voiceIdentifier: nil, language: .en)
+        player.toggle(id: "b", markdown: "Voice control works.", voiceIdentifier: nil, language: .en)
+        player.toggle(id: "c", markdown: "[done]", voiceIdentifier: nil, language: .en)
+        #expect(synth.batches == [["voice control works."], ["Voice control works."]])
+        #expect(player.playing == nil)
+    }
+
     @Test(.enabled(if: !AVSpeechSynthesisVoice.speechVoices().isEmpty, "No speech voices are installed on this device."))
     func installedIdentifierIsUsed() throws {
         let installed = try #require(AVSpeechSynthesisVoice.speechVoices().first)

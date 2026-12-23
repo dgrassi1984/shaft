@@ -530,6 +530,9 @@ The view derives delivery from the messages log and matching served call fingerp
 results come from successful writes in episodes and files that still exist. The supervisor computes the current state
 from waiting items, live cycles, the commitments ledger and these facts. Reading the view starts background
 filing as needed. Gmail draft status refreshes outside requests. Trials and battery exams do not file work.
+The live cycle's own scratch status survives replies to the operator. The view tracks its start and goal across
+pauses and reports whether it is paused for a reply. It also reports the newest finished live episode's time.
+Work made up only of kept promise records becomes quiet once it has no higher-priority state.
 Model usage goes to `work_usage.jsonl` and the Costs panel. Deletion removes the instance's work store and locks.
 
 Episode selection for judges and conversation audits uses `.supervisor/episode-index/<name>/<day>.json`.

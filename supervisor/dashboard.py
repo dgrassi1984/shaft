@@ -14,8 +14,8 @@ from datetime import date, datetime
 from pathlib import Path
 
 from . import messages
-from .core import (jsonl_lines, SUP_DIR, disabled_tools, instance_config, instance_names, instance_root, list_beneath, paused,
-                   safe_read)
+from .core import (jsonl_lines, SUP_DIR, disabled_tools, instance_config, instance_names, instance_root, file_stamp,
+                   list_beneath, paused, safe_read)
 
 SERVICES = ("model", "embed", "listen", "api", "scheduler", "telegram", "web")
 NOISE = ('api "GET', 'api "POST', "background journal write-up started")   # feed lines that say nothing new
@@ -56,6 +56,26 @@ def activity(root: Path) -> dict:
     if not isinstance(a, dict):
         return {}
     return a if _alive(int(a.get("pid", 0))) else {}
+
+
+def running_cycle(root: Path) -> dict | None:
+    """The live cycle's own status, which survives replies to the operator."""
+    try:
+        cycle = json.loads(safe_read(root, ".tmp/cycle.json", "{}", errors="replace"))
+        pid = cycle.get("pid") if isinstance(cycle, dict) else None
+        if type(pid) is not int or pid <= 0 or not _alive(pid):
+            return None
+    except (ValueError, OverflowError, RecursionError):
+        return None
+    goal = cycle.get("goal")
+    started = cycle.get("started")
+    try:
+        since = (datetime.fromtimestamp(started).isoformat(timespec="seconds")
+                 if type(started) in (int, float) else None)
+    except (ValueError, OverflowError, OSError):
+        since = None
+    return {"goal": goal.strip() if isinstance(goal, str) else "", "started": since,
+            "paused": file_stamp(root, f".tmp/paused-{pid}") is not None}
 
 
 def _today_usage(root: Path) -> tuple[int, int]:
@@ -165,8 +185,11 @@ def live_activity(name: str, now: float | None = None) -> dict:
         elif act.get("phase") == "paused":
             doing = "paused"
         doing = f"{doing} · {since:.0f}s" if doing else ""
+    goal = act.get("goal", "")
+    if state == "in a cycle" and (not isinstance(goal, str) or not goal.strip()):
+        goal = (running_cycle(root) or {}).get("goal", "")
     return {"name": name, "state": state, "since": busy.partition(" since ")[2], "doing": doing,
-            "goal": act.get("goal", "") if act else "", "conversations": len(convs)}
+            "goal": goal, "conversations": len(convs)}
 
 
 def live_state(name: str, now: float | None = None) -> dict:

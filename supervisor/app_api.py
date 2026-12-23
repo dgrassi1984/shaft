@@ -503,7 +503,9 @@ def _heartbeat(req: Request) -> Response:
 def _due_stamp(value: str | None) -> str | None:
     """Keep a valid plain date; offset a timestamp; leave unparseable text out of date fields."""
     parsed = stamp(value)
-    return value if parsed and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) else parsed
+    if parsed and re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:T23:59:59\.999999)?", value):
+        return value[:10]
+    return parsed
 
 
 def _brief(n: str, live: dict) -> dict:
@@ -556,7 +558,8 @@ def _commitments(req: Request, n: str) -> Response:
 
 def _work_stamps(value):
     if isinstance(value, dict):
-        return {k: _due_stamp(v) if k == "due" else stamp(v) if k in ("at", "since", "delivered_at")
+        return {k: _due_stamp(v) if k == "due" else stamp(v) if k in ("at", "since", "delivered_at", "last_cycle")
+                else {**v, "at": _due_stamp(v["at"])} if k == "next" and v is not None
                 else _work_stamps(v) for k, v in value.items()}
     if isinstance(value, list):
         return [_work_stamps(v) for v in value]

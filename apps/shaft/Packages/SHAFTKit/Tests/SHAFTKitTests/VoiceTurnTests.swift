@@ -788,6 +788,109 @@ struct VoiceTurnTests {
 
     // MARK: The stream
 
+    @Test(arguments: ["[voice]", "[voce]", "[done]", "[fatto]", "[note]", "[nota]", "**[VoIcE]**", "[FaTtO]"])
+    func deliveryTagsAreHiddenAcrossEveryDraftSplit_451(tag: String) {
+        let text = tag + " \nFirst words stay."
+        for split in 0...text.count {
+            var turn = thinkingTurn()
+            let first = turn.handle(draft(String(text.prefix(split)), 3.0))
+            if split <= tag.count { #expect(first.isEmpty) }
+            let second = turn.handle(draft(String(text.dropFirst(split)), 3.1))
+            #expect(first + second == [.speak(id: 1, text: "First words stay.", isStatus: false)], "split \(split)")
+            #expect(turn.handle(stepEnd(answer: true, 3.2)) == [])
+        }
+        var turn = thinkingTurn()
+        var actions: [VoiceAction] = []
+        for character in text { actions += turn.handle(draft(String(character), 3.0)) }
+        #expect(actions == [.speak(id: 1, text: "First words stay.", isStatus: false)])
+    }
+
+    @Test func eachStepAndNewReplyCanStartWithADeliveryTag_451() {
+        var turn = thinkingTurn()
+        #expect(turn.run(draft("[vo", 3.0), draft("ce] Let me look", 3.1), stepEnd(answer: false, 3.2)) == [
+            .speak(id: 1, text: "Let me look", isStatus: false)])
+        #expect(turn.run(draft("**[done]**", 4.0), draft("Here it is.", 4.1), stepEnd(answer: true, 4.2),
+                         answer("[done] Here it is.", 4.3), end(nil, 4.4)) == [
+            .speak(id: 2, text: "Here it is.", isStatus: false)])
+        #expect(turn.handle(draft("[no", 4.5, r2)) == [])
+        #expect(turn.handle(draft("te] And more.", 4.6, r2)) == [.speak(id: 3, text: "And more.", isStatus: false)])
+
+        var fresh = thinkingTurn()
+        #expect(fresh.run(draft("[voi", 3.0), draft("[done] Here it is.", 3.1, r2)) == [
+            .speak(id: 1, text: "Here it is.", isStatus: false)])
+    }
+
+    @Test func deliveryPrefixKeepsLinksOrdinaryWordsAndLaterTags_451() {
+        var turn = thinkingTurn()
+        #expect(turn.run(draft("[voice]", 3.0), tick(3.5)) == [])
+        #expect(turn.handle(draft("(https://example/path) works.", 3.6)) == [
+            .speak(id: 1, text: "[voice](https://example/path) works.", isStatus: false)])
+        #expect(turn.run(stepEnd(answer: false, 3.7), draft("Voice control works.", 3.8)) == [
+            .speak(id: 2, text: "Voice control works.", isStatus: false)])
+        #expect(turn.run(stepEnd(answer: false, 3.9), draft("[voi", 4.0), draft("cemail] x.", 4.1)) == [
+            .speak(id: 3, text: "[voicemail] x.", isStatus: false)])
+        #expect(turn.handle(draft("Use a [voice] later.", 4.2)) == [
+            .speak(id: 4, text: "Use a [voice] later.", isStatus: false)])
+    }
+
+    @Test func unresolvedDeliveryPrefixIsLiteralAtStepOrReplyEnd_451() {
+        var turn = thinkingTurn()
+        #expect(turn.run(draft("[voi", 3.0), tick(3.5), stepEnd(answer: false, 3.6)) == [
+            .speak(id: 1, text: "[voi", isStatus: false)])
+        #expect(turn.run(draft("[no", 4.0), end(nil, 4.1)) == [
+            .speak(id: 2, text: "[no", isStatus: false)])
+    }
+
+    @Test func interruptedDeliveryPrefixIsDropped_451() {
+        var turn = thinkingTurn()
+        #expect(turn.handle(draft("[voi", 3.0)) == [])
+        #expect(turn.handle(vol("hold on", 3.1)).contains(.stopReply))
+        #expect(turn.run(draft("ce] Old reply.", 3.2), stepEnd(answer: true, 3.3), end(nil, 3.4)) == [])
+        _ = turn.run(fin("Hold on.", 3.5), .submit(at: 4.5))
+        #expect(turn.handle(draft("[done] New reply.", 4.6, r2)) == [
+            .speak(id: 1, text: "New reply.", isStatus: false)])
+    }
+
+    @Test func bareDeliveryTagReturnsToListening_451() {
+        for stepEnds in [true, false] {
+            var turn = thinkingTurn()
+            #expect(turn.run(draft("[done]", 3.0), tick(3.5)) == [])
+            if stepEnds { #expect(turn.handle(stepEnd(answer: true, 3.6)) == []) }
+            #expect(turn.run(answer("[done]", 3.7), end(nil, 3.8)) == [.state(.listening)])
+            #expect(turn.state == .listening)
+        }
+    }
+
+    @Test func answerWithoutDraftsHidesDeliveryTag_451() {
+        var turn = thinkingTurn()
+        #expect(turn.handle(answer("**[NoTa]** First words stay. And more", 3.0)) == [
+            .speak(id: 1, text: "First words stay.", isStatus: false),
+            .speak(id: 2, text: "And more", isStatus: false)])
+        var empty = thinkingTurn()
+        #expect(empty.run(answer("[done]", 3.0), end(nil, 3.1)) == [.state(.listening)])
+    }
+
+    @Test func deliveryPrefixDoesNotDelayARestingSentenceOrRestartAfterIt_451() {
+        var turn = VoiceTurn(tuning: testTuning, language: .en, instanceName: "Tundra",
+                             chunker: { SpeechChunker(language: .en) })
+        _ = turn.handle(.start(at: 0))
+        #expect(turn.run(draft("[voice]", 1), tick(1.5)) == [.state(.thinking)])
+        #expect(turn.handle(draft(" First words stay.", 2)) == [])
+        #expect(turn.handle(tick(2.5)) == [.speak(id: 1, text: "First words stay.", isStatus: false)])
+        #expect(turn.run(draft("[note] is a later tag.", 3), stepEnd(answer: true, 3.1)) == [
+            .speak(id: 2, text: "note is a later tag.", isStatus: false)])
+    }
+
+    @Test func heardSourcesExcludeDeliveryTags_451() {
+        var turn = VoiceTurn(tuning: testTuning, language: .en, instanceName: "Tundra",
+                             chunker: { SpeechChunker(language: .en) })
+        _ = turn.run(.start(at: 0), draft("[voice] Let me look.", 1), stepEnd(answer: false, 1.1),
+                     started(1, 2), finished(1, 3), draft("**[FATTO]** First **words** stay. And more.", 4),
+                     stepEnd(answer: true, 4.1))
+        #expect(turn.takeCutAtEnd(position: SpeechPosition(id: 3, fraction: nil)) == [
+            HeardReply(reply: r1, why: .end, before: "Let me look.", heard: "First **words** stay.", cut: " And more.")])
+    }
+
     @Test func draftsAreSpokenSentenceBySentenceAndTheReplyEndsAfterTheLastQueuedUtterance() {
         var turn = thinkingTurn()
         #expect(turn.handle(draft("It is sun", 3.0)) == [])
