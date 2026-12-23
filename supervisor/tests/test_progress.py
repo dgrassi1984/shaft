@@ -56,6 +56,8 @@ class ProgressTest(AppTest):
         self.assertIn('docs "plan.md": opened at its current version.', self.note())
 
     def test_all_signals_in_digest_and_warm_request(self):
+        self.chat_record["turns"].insert(3, turn("assistant", "2026-11-03T14:01:00", "Third answer"))
+        web_chat.save(self.chat_record)
         web_seen._advance(self.name, CID, {"last": "2026-11-03T14:01:00", "last_count": 1})
         page_seen.mark(self.name, "docs", "plan.md", docs.digest(self.name, "plan.md"))
         page_seen.mark(self.name, "artifacts", "board", artifacts.summary(self.name, "board")["version"])
@@ -77,6 +79,7 @@ class ProgressTest(AppTest):
 
 Progress signals from the operator's SHAFT apps only. Shown does not mean read. Opened does not mean read or approved. Anything not listed is unknown.
 - Answer at 2026-11-03T14:01:00 (turn 2): no device has shown it yet.
+- Answer at 2026-11-03T14:01:00 (turn 3): no device has shown it yet.
 - docs "plan.md": opened at its current version.
 - artifacts "board": changed since it was last opened.
 - Question "Choose a plan": explicitly answered: "Second", "Friday".
@@ -90,6 +93,19 @@ Progress signals from the operator's SHAFT apps only. Shown does not mean read. 
         self.assertIn({"role": "system", "content": expected}, post.call_args.args[2]["messages"])
         (self.inst / self.name / "config.env").write_text("READING_PROGRESS=off\n")
         self.assertEqual(self.note(), "")
+
+    def test_suggestions_from_cleared_and_retried_turns_do_not_reappear(self):
+        self.chat_record["turns"][2]["retried"] = True
+        self.chat_record["turns"].append(turn("assistant", "2026-11-03T14:03:00", "Updated plan",
+                                              docs=[{"path": "plan.md"}]))
+        self.chat_record["clears"] = [{"at": "2026-11-03T14:01:00", "turn": 2}]
+        for i, old in zip((1, 2, 4), ("Alpha", "Beta", "Gamma")):
+            doc_comments.parse_answer(self.name, f'### comment on notes/docs/plan.md: "{old}"\n'
+                                      f'```suggestion\n<<<<<<<\n{old}\n=======\nNew {old}\n>>>>>>>\n```',
+                                      [], chat_turn_ref=f"{CID}#{i}")
+        self.assertNotIn("Suggested edit c1", self.note())
+        self.assertNotIn("Suggested edit c2", self.note())
+        self.assertIn("Suggested edit c3", self.note())
 
     def test_an_answer_heard_aloud_is_not_told_as_never_shown(self):
         """In the car no screen draws the answer: it was heard all the same."""

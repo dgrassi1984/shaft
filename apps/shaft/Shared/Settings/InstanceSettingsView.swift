@@ -347,8 +347,21 @@ struct InstanceSettingsView: View {
             Text("While a conversation is open, messages arrive there anyway.").foregroundStyle(Color.textSecondary)
         }
         .listRowBackground(Color.elevated)
-        Section("You") {
+        Section {
             SettingTextRow(store: store, field: .operatorName, label: "Your name")
+            if settings.readingProgress != nil {
+                savingRow(.readingProgress) {
+                    Toggle("Tell \(store.instance) what you have opened", isOn: Binding(
+                        get: { store.settings?.readingProgress?.value == "on" },
+                        set: { on in Task { await store.save(.readingProgress, value: .string(on ? "on" : "off")) } }
+                    ))
+                }
+            }
+        } header: { Text("You") } footer: {
+            if settings.readingProgress != nil {
+                Text("Which answers reached a screen, which documents you opened, which proposals you answered. Never taken as read or approved.")
+                    .foregroundStyle(Color.textSecondary)
+            }
         }
         .listRowBackground(Color.elevated)
         if !usualRoads.isEmpty {
@@ -1701,17 +1714,6 @@ private struct VoiceSettingsSection: View {
                 if let language = picking {
                     VoicePicker(client: client, instance: store.instance, language: language) { model.voices = $0 }
                         .sheetFrame()
-                }
-            }
-            if settings.readingProgress != nil {
-                VStack(alignment: .leading, spacing: Design.Space.s4) {
-                    Toggle("Tell \(store.instance) what you have opened", isOn: Binding(
-                        get: { store.settings?.readingProgress?.value == "on" },
-                        set: { save(.readingProgress, value: $0 ? "on" : "off") }
-                    ))
-                    Text("Which answers reached a screen, which documents you opened, which proposals you answered. Never taken as read or approved.")
-                        .font(.footnote).foregroundStyle(Color.textSecondary)
-                    errorRow(SettingField.readingProgress.rawValue)
                 }
             }
             VStack(alignment: .leading, spacing: Design.Space.s4) {

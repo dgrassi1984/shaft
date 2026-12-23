@@ -9,10 +9,13 @@ struct SpokenTimeline: Sendable {
     private struct Utterance: Sendable {
         var id: Int
         var text: String
-        var words: [(text: String, at: Double)]          // `at`: characters said before it
+        /// `at`: characters said before it; `held`: how long the speech was held before it was played.
+        var words: [(text: String, at: Double, held: TimeInterval)]
         var length: Double
         var start: TimeInterval
         var end: TimeInterval?
+        /// How long it was held in all.
+        var held: TimeInterval = 0
     }
 
     struct Match: Equatable {
@@ -20,6 +23,8 @@ struct SpokenTimeline: Sendable {
         var words = 0, matched = 0
         /// How many of the first words heard are its own, in a row: yours may follow.
         var leading = 0
+        /// The first word alone is known closely enough to be its own (`loneSpread`).
+        var leadsForSure = false
         /// The last word heard is not one that was playing, and is a command ("stop", "add").
         var endsInCommand = false
         /// From a word being played to being heard, in the middle of the matched ones.
@@ -55,9 +60,9 @@ struct SpokenTimeline: Sendable {
     mutating func started(_ id: Int, text: String, at: TimeInterval) {
         utterances.removeAll { ($0.end ?? at) < at - Self.kept }
         var said = 0.0
-        var words: [(String, Double)] = []
+        var words: [(String, Double, TimeInterval)] = []
         for token in text.split(whereSeparator: \.isWhitespace) {
-            for word in VoiceTurn.normalized(String(token)).split(separator: " ") { words.append((String(word), said)) }
+            for word in VoiceTurn.normalized(String(token)).split(separator: " ") { words.append((String(word), said, 0)) }
             said += Double(token.count + 1)
         }
         utterances.append(Utterance(id: id, text: text, words: words, length: max(said, 1), start: at))
@@ -67,7 +72,7 @@ struct SpokenTimeline: Sendable {
         guard let index = utterances.firstIndex(where: { $0.id == id && $0.end == nil }) else { return }
         utterances[index].end = at
         let whole = utterances[index]
-        let taken = (at - whole.start) / whole.length
+        let taken = (at - whole.start - whole.held) / whole.length
         if whole.length >= 20, Self.paces.contains(taken) { pace = taken }
     }
 
@@ -76,7 +81,13 @@ struct SpokenTimeline: Sendable {
         if on { heldAt = heldAt ?? at; return }
         guard let since = heldAt else { return }
         heldAt = nil
-        for index in utterances.indices where utterances[index].end == nil { utterances[index].start += at - since }
+        for index in utterances.indices where utterances[index].end == nil {
+            let said = (since - utterances[index].start - utterances[index].held) / (pace ?? Self.usualPace)
+            for word in utterances[index].words.indices where utterances[index].words[word].at > said {
+                utterances[index].words[word].held += at - since
+            }
+            utterances[index].held += at - since
+        }
     }
 
     /// The speech was cut: what was playing stopped there.
@@ -86,9 +97,10 @@ struct SpokenTimeline: Sendable {
         for index in utterances.indices where utterances[index].end == nil {
             // Its words up to here were played at the pace, not squeezed into the time it had.
             let pace = pace ?? Self.usualPace
-            let reached = (at - utterances[index].start) / pace * Self.unknownSpread
+            let spoken = at - utterances[index].start - utterances[index].held
+            let reached = spoken / pace * Self.unknownSpread
             utterances[index].words.removeAll { $0.at > reached }
-            utterances[index].length = max(1, (at - utterances[index].start) / pace)
+            utterances[index].length = max(1, spoken / pace)
             utterances[index].end = at
         }
     }
@@ -135,6 +147,9 @@ struct SpokenTimeline: Sendable {
         while match.leading < heard.count, best[match.leading + 1][played.count].count == match.leading + 1 {
             match.leading += 1
         }
+        match.leadsForSure = match.leading > 0 && played.indices.contains {
+            canBe(0, played[$0]) && played[$0].to - played[$0].from <= Self.loneSpread
+        }
         if heard.count > 1, best[heard.count - 1][played.count].count == found.count {
             match.endsInCommand = VoiceTurn.isStopWord(heard[heard.count - 1]) || VoiceTurn.addsToReply(heard[heard.count - 1]) == true
         }
@@ -146,12 +161,13 @@ struct SpokenTimeline: Sendable {
     private func played(_ utterance: Utterance) -> [(text: String, from: TimeInterval, to: TimeInterval)] {
         utterance.words.map { word in
             if let end = utterance.end {
-                let at = utterance.start + (end - utterance.start) * min(1, word.at / utterance.length)
+                let at = utterance.start + word.held
+                    + (end - utterance.start - utterance.held) * min(1, word.at / utterance.length)
                 return (word.text, at, at)
             }
             let spread = pace == nil ? Self.unknownSpread : Self.knownSpread
             let after = word.at * (pace ?? Self.usualPace)
-            return (word.text, utterance.start + after / spread, utterance.start + after * spread)
+            return (word.text, utterance.start + word.held + after / spread, utterance.start + word.held + after * spread)
         }
     }
 }

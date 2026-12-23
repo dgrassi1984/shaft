@@ -3,9 +3,9 @@ import Foundation
 /// How much of a spoken reply was heard when it was cut (docs/app-api.md §6.5): the server keeps it with the answer, so
 /// the instance knows what the operator heard and what is only written in the chat.
 public struct HeardReply: Sendable, Equatable {
-    public enum Why: String, Sendable, Codable { case speech, stop, end }
+    public enum Why: String, Sendable, Codable { case speech, stop, end, sound }
 
-    /// The reply, by its stream's `reply` id.
+    /// `sound`: nobody cut it, the sound broke off. The reply, by its stream's `reply` id.
     public var reply: String
     public var why: Why
     /// The markdown of the earlier steps' sentences played to their end, a blank line between steps.
@@ -48,6 +48,13 @@ struct SpokenRecord: Sendable {
             pieces.removeAll { !unheard.contains($0.reply) }
         }
         pieces.append(Piece(id: id, reply: reply, step: step, source: source))
+    }
+
+    /// The replies with a sentence in `lost`, all of them over: told once.
+    mutating func lost(_ lost: Set<Int>) -> [HeardReply] {
+        let replies = Set(pieces.filter { lost.contains($0.id) }.map(\.reply))
+        guard !replies.isEmpty, pieces.allSatisfy(\.played), let last = pieces.last else { return [] }
+        return cut(why: .sound, position: SpeechPosition(id: last.id, fraction: nil, lost: lost), running: nil)
     }
 
     mutating func started(_ id: Int) { playing = id }

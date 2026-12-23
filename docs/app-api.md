@@ -1183,19 +1183,21 @@ Send before `/stop` (§7.2), or on its own if the reply has already finished. Vo
   `reply` is the stream's reply id (§6.1). `before` is the Markdown source of earlier steps played to the end,
   joined with blank lines. `heard` is the source prefix of the current step already played. `cut` is the source of
   the sentence interrupted, or `""` between sentences. `cut_heard` is its estimated source prefix played (empty when
-  unknown or nothing played). `why` is `"speech"`, `"stop"` or `"end"`.
+  unknown or nothing played). `why` is `"speech"`, `"stop"`, `"end"` or `"sound"` (playback broke off on its own).
 - **Response 200:** `{"kept": true}`. The first report for a reply wins, even when it reports the whole answer heard.
-- **Errors:** `400 bad_request` for invalid fields or strings over 100000 characters, `404 not_found` if the reply
-  is neither running nor saved in the chat.
+- **Errors:** `400 bad_request` for invalid fields, strings that cannot be encoded as UTF-8 or strings over 100000
+  characters, `404 not_found` if the reply is neither running nor saved in the chat.
 
 The written answer stays readable in the feed, with a `spoken` field (§4.4) when playback was interrupted. When
 Stop left no saved answer, the text heard aloud becomes its content. The instance reads the heard text and an
-interruption marker. For `why: "speech"` or `"stop"`, requests omit the remaining written text if at least one
-subsequent operator turn exists and every such turn is spoken. A voice warm-up before the next operator turn also
-omits it. Hidden and retried turns do not count. Otherwise requests include the remainder below
+interruption marker. For `why: "speech"`, `"stop"` or `"sound"`, requests omit the remaining written text if at least one
+subsequent operator turn exists and every message in those turns was spoken. A voice warm-up before the next
+operator turn also omits it. Hidden and retried turns do not count. Otherwise requests include the remainder below
 `[Written in the chat, not heard aloud:]`, as `read_thread` always does. The boundary matches whitespace runs and
-ignores the Co-work tag. An unmatched prefix has `chars: null`. When the chat is idle, the server prepares a fresh
-model session in the background with the updated conversation, except for `why: "end"`.
+ignores the Co-work tag. An unmatched prefix has `chars: null`. The marker notes when code blocks or tables were
+only announced aloud. For `"sound"`, the marker says the sound broke off without an operator interruption.
+When the chat is idle, the server prepares a fresh model session in the background with the updated conversation,
+except for `why: "end"`, cleared or retried turns, or if Talk has since closed.
 
 ### 6.6 `POST /app/v1/chat/<n>/voice/log` — audio observations
 
@@ -1203,9 +1205,10 @@ model session in the background with the updated conversation, except for `why: 
 - **Body:** `{"cid": str, "rows": [object]}`, at most 50 rows. Each row requires `kind` (`"barge"`, `"echo"`,
   `"stop"` or `"add"`). Other retained fields are `state`, `heard`, `playing`, `route`, `words`, `matched`, `lag_s`,
   `level_db`, `volume` and `at_s`. Strings are cut to 300 characters and numbers must be finite. Unknown keys are dropped.
-- **Response 200:** `{"kept": n}` with the number of rows saved. The server keeps the latest 5000 rows in
+- **Response 200:** `{"kept": n}` with the number of rows saved. The server periodically trims to the latest 5000 rows in
   `voice_audio.jsonl` under the supervisor's state directory, with `ts`, `instance` and `chat` on each row.
-- **Errors:** `400 bad_request` for an invalid body or row.
+- **Errors:** `400 bad_request` for an invalid body or row, including strings that cannot be encoded as UTF-8.
+  `404 not_found` if the chat does not belong to this instance.
 
 ## 7. Chat actions
 

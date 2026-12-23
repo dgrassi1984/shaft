@@ -204,6 +204,7 @@ class SpeechTest(unittest.TestCase):
                 self.assertEqual(response.headers["X-Shaft-Sample-Rate"], "24000")
                 self.assertEqual(response.headers["Connection"], "close")
                 self.assertIsNone(response.headers["Content-Length"])
+                self.assertEqual(response.headers["Transfer-Encoding"], "chunked")
                 self.assertEqual(response.read(2), CHUNK)
                 (self.root / "release").touch()
                 self.assertEqual(response.read(), b"\x02\x00")
@@ -246,19 +247,34 @@ class SpeechTest(unittest.TestCase):
         self.wait_for(lambda: child.poll() is not None)
         self.assertNotIn("server", voices.available())
         self.assertEqual(next(response.stream), CHUNK)
-        self.assertEqual(list(response.stream), [])
+        with self.assertRaises(speech.Unavailable):
+            next(response.stream)
 
     def test_crash_before_audio_returns_json_and_next_request_restarts(self):
         self.errors(self.post("crash before audio"), 503, "unavailable")
         self.assertIsNone(self.pocket.proc)
         self.assertEqual(list(self.post().stream), [CHUNK])
 
-    def test_crash_mid_audio_ends_body_without_json_and_next_request_restarts(self):
+    def test_crash_mid_audio_aborts_stream_and_next_request_restarts(self):
         response = self.post("crash mid audio")
         self.assertEqual(response.status, 200)
-        self.assertEqual(list(response.stream), [CHUNK])
+        self.assertEqual(next(response.stream), CHUNK)
+        with self.assertRaises(speech.Unavailable):
+            next(response.stream)
         self.assertIsNone(self.pocket.proc)
         self.assertEqual(list(self.post().stream), [CHUNK])
+
+    def test_a_broken_pcm_stream_ends_in_a_chunk_no_client_accepts(self):
+        """URLSession takes a stream that only lacks its last chunk for a whole one (measured 2026-12-23): half a sentence
+        was then counted as heard."""
+        with mock.patch.object(web, "LOCAL", True):
+            conn = connect_http(web.Handler)
+            self.addCleanup(conn.close)
+            conn.request("POST", "/app/v1/speech", json.dumps({"voice": POCKET, "text": "crash mid audio"}))
+            with conn.getresponse() as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.headers["Transfer-Encoding"], "chunked")
+                self.assertEqual(response.fp.read(), f"{len(CHUNK):x}\r\n".encode() + CHUNK + b"\r\n!\r\n")
 
     def test_worker_hung_without_audio_is_killed(self):
         self.assertEqual((speech.STALL_S, speech.LOAD_S), (20, 120))

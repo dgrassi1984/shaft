@@ -1472,7 +1472,7 @@ def _voice_warm(req: Request, n: str) -> Response:
         why = "there is no open chat"
         log(f"{n}: voice session not warmed ({why})")
         return _json(200, {"warming": False, "why": why})
-    threading.Thread(target=web_chat.warm_voice, args=(chat, text, over), daemon=True).start()
+    web_chat.schedule_voice_warm(chat, text, over)
     return _json(202, {"warming": not over})
 
 
@@ -1506,8 +1506,10 @@ def _voice_position(req: Request, n: str) -> Response:
     position = {k: _str(body, k) for k in ("cid", "reply", "before", "heard", "cut", "cut_heard", "why")}
     if any(len(s) > 100000 for s in position.values()):
         raise Refusal(400, "bad_request", "Voice position strings are at most 100000 characters each.")
-    if position["why"] not in ("speech", "stop", "end"):
-        raise Refusal(400, "bad_request", "why is speech, stop or end.")
+    for value in position.values():
+        _voice_utf8(value)
+    if position["why"] not in ("speech", "stop", "end", "sound"):
+        raise Refusal(400, "bad_request", "why is speech, stop, end or sound.")
     try:
         chat = web_chat.target(n, position["cid"], writing=False)
     except web_chat.Refused:
@@ -1517,6 +1519,13 @@ def _voice_position(req: Request, n: str) -> Response:
     return _json(200, {"kept": True})
 
 
+def _voice_utf8(value: str) -> None:
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise Refusal(400, "bad_request", "Voice strings must be valid UTF-8.") from None
+
+
 VOICE_LOG_FIELDS = ("kind", "state", "heard", "playing", "route", "words", "matched", "lag_s", "level_db", "volume", "at_s")
 
 
@@ -1524,6 +1533,13 @@ def _voice_log(req: Request, n: str) -> Response:
     from . import web_chat
     body = _body(req)
     cid, rows = _str(body, "cid"), body.get("rows")
+    _voice_utf8(cid)
+    try:
+        chat = web_chat.target(n, cid, writing=False)
+    except web_chat.Refused:
+        chat = None
+    if not chat:
+        raise Refusal(404, "not_found", "There is no such chat.")
     if not isinstance(rows, list) or len(rows) > 50:
         raise Refusal(400, "bad_request", "rows is a list of at most 50 audio observations.")
     kept = []
@@ -1536,6 +1552,7 @@ def _voice_log(req: Request, n: str) -> Response:
                 continue
             value = row[k]
             if isinstance(value, str):
+                _voice_utf8(value)
                 value = value[:300]
             elif isinstance(value, float) and not math.isfinite(value):
                 raise Refusal(400, "bad_request", "Audio observation numbers must be finite.")
@@ -1543,7 +1560,7 @@ def _voice_log(req: Request, n: str) -> Response:
                 raise Refusal(400, "bad_request", "Audio observation fields must be scalar values.")
             clean[k] = value
         kept.append(clean)
-    web_chat.voice_log(n, cid, kept)
+    web_chat.voice_log(n, chat["id"], kept)
     return _json(200, {"kept": len(kept)})
 
 

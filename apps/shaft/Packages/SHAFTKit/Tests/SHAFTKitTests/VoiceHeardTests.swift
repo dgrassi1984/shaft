@@ -136,6 +136,16 @@ struct VoiceHeardTests {
             HeardReply(reply: reply, why: .end, heard: "Uno due.", cut: " Tre quattro.")])
     }
 
+    /// Nobody talked over it, but its sound broke off: said before the next turn, once.
+    @Test func aReplyWhoseSoundBrokeOffIsToldBeforeTheNextTurn() {
+        var turn = asked()
+        _ = turn.run(draft("Uno due. Tre quattro.", 2), stepEnd(2.1), ended(2.2), .speechStarted(id: 1, at: 3),
+                     .speechFinished(id: 1, at: 4), .speechStarted(id: 2, at: 4), .speechFinished(id: 2, at: 5))
+        #expect(turn.takeLost([]).isEmpty)
+        #expect(turn.takeLost([2]) == [HeardReply(reply: reply, why: .sound, heard: "Uno due.", cut: " Tre quattro.")])
+        #expect(turn.takeLost([2]).isEmpty)
+    }
+
     /// Cut after what it said before a tool, with the answer queued and not begun: nothing of the answer was heard.
     @Test func aStepNotBegunIsNotHeard() {
         var turn = asked()
@@ -243,6 +253,31 @@ struct VoiceEchoTests {
         let actions = turn.run(heard("Aggiungo la nota no aspetta", 3...5))
         #expect(actions.contains(.stopSpeaking))
         #expect(!actions.contains(.holdSpeaking(true)))
+    }
+
+    /// One word of its own, then yours: "aggiungo" is not your command, and "basta" is.
+    @Test func oneWordOfItsOwnBeforeYoursIsLeftOut() {
+        var turn = asked()
+        _ = turn.run(draft("Aggiungo la nota al documento di oggi.", 2), stepEnd(2.1), .speechStarted(id: 1, at: 3))
+        let actions = turn.run(heard("Aggiungo no aspetta", 3...4.2))
+        #expect(actions.contains(.stopSpeaking) && !actions.contains(.holdSpeaking(true)))
+        var stopped = asked()
+        _ = stopped.run(draft("Riunione domani alle nove con tutti.", 2), stepEnd(2.1), .speechStarted(id: 1, at: 3))
+        _ = stopped.run(heard("riunione basta", 3...4, final: true))
+        #expect(stopped.state == .listening)
+    }
+
+    /// What it said before the hold was played before it, however late the transcriber tells.
+    @Test func wordsPlayedBeforeAHoldKeepTheirTime() {
+        var timeline = SpokenTimeline()
+        timeline.started(1, text: sentence, at: 3)
+        timeline.hold(true, at: 5)
+        timeline.hold(false, at: 10)
+        let event = { (text: String, audio: ClosedRange<TimeInterval>) in
+            TranscriptEvent(text: text, isFinal: true, at: audio.upperBound, audio: audio) }
+        #expect(timeline.match(event("hai la riunione", 3.4...4.5), text: "hai la riunione").isEcho)
+        #expect(timeline.match(event("il pranzo con", 11.6...12.8), text: "il pranzo con").isEcho)
+        #expect(!timeline.match(event("il pranzo con", 6...7.5), text: "il pranzo con").isEcho)
     }
 
     /// The speech held for something you add goes on later: its words are still its own.

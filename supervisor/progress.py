@@ -78,14 +78,14 @@ def _question_lines(rows: list[dict]) -> list[str]:
     return lines
 
 
-def _suggestion_lines(name: str, chat: dict, pages: list[tuple[str, str]]) -> list[str]:
+def _suggestion_lines(name: str, eligible: set[str], pages: list[tuple[str, str]]) -> list[str]:
     documents = {item for kind, item in pages if kind == "docs"}
     lines = []
     for thread in doc_comments.threads(name) if documents else []:
         if thread["doc"] not in documents:
             continue
         for post in thread["posts"]:
-            if post["by"] != name or not (post.get("turn") or "").startswith(chat["id"] + "#"):
+            if post["by"] != name or post.get("turn") not in eligible:
                 continue
             for n, suggestion in enumerate(post.get("suggestions") or []):
                 state = {"open": "waiting for a decision", "accepted": "explicitly accepted",
@@ -110,10 +110,11 @@ def block(name: str, chat: dict) -> str:
             return asked.get("via") == "voice"
         mark = web_seen.shared_mark(name, "from" if web_chat.is_from(chat) else chat["id"]) if replies else None
         pages = _pages(replies)
+        eligible = {f"{chat['id']}#{t['k']}" for t in replies if not t.get("retried")}
         rows = [m for m in web_chat.sent_during(name, chat, chat.get("state") == "ended")
                 if m.get("to") == "operator" and (not clear or web_chat._after(m, clear))]
         lines = (_answer_lines(turns, rows, mark, aloud) + _page_lines(name, pages) + _question_lines(rows)
-                 + _suggestion_lines(name, chat, pages))
+                 + _suggestion_lines(name, eligible, pages))
         return "\n".join([HEADER, *lines]) if lines else ""
     except (Exception, SystemExit) as e:
         try:

@@ -194,6 +194,10 @@ public struct VoiceTurn: Sendable {
         return spoken.cut(why: .end, position: position, running: replyOpen && reply.running ? reply.id : nil)
     }
 
+    /// Before your next turn: what was heard of the replies whose sound broke off (`lost`, SpeechPosition) though nobody
+    /// talked over them.
+    mutating func takeLost(_ lost: Set<Int>) -> [HeardReply] { spoken.lost(lost) }
+
     /// What the microphone heard over the speech since the last call.
     mutating func takeSoundRows() -> [VoiceSoundRow] {
         defer { soundRows = [] }
@@ -387,7 +391,13 @@ public struct VoiceTurn: Sendable {
             return
         }
         // Its words and then yours, in one result: yours alone count, for a command as for the turn.
-        if match.leading >= 2, match.leading < match.words { text = Self.dropping(match.leading, wordsOf: text) }
+        // One word of its own is left out only where it would make a command of yours, or hide one: you may be repeating it.
+        if match.leading > 0, match.leading < match.words {
+            let yours = Self.dropping(match.leading, wordsOf: text)
+            let first = String(text.prefix { !$0.isWhitespace })
+            if match.leading >= 2 || match.leadsForSure
+                && (Self.isStopWord(yours) || Self.isStopWord(first) || Self.addsToReply(first) == true) { text = yours }
+        }
         // A final result for a short echo can arrive after the speech has finished.
         if !heard.visible, queued.isEmpty, let speechEndedAt, let audio = event.audio,
            Self.wordCount(text) < tuning.bargeWords, !isPastSpeech(text, audio: audio, endedAt: speechEndedAt) { return }

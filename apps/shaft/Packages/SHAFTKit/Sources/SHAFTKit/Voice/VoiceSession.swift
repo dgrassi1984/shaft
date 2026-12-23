@@ -514,6 +514,7 @@ public final class VoiceSession {
                 if s == .listening || s == .ended { speaking = nil }
                 sounds.earcon(s)
             case .send(let text):
+                if let lost = speech.position?.lost, !lost.isEmpty { tellHeard(turn.takeLost(lost)) }
                 send(text)
             case .sendAddition(let text):
                 send(text, adding: true)
