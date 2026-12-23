@@ -25,10 +25,22 @@ enum SidebarSections {
     }
 }
 
+/// How this device lists an instance's threads.
+enum ThreadListStyle: String, CaseIterable {
+    case groups, latest
+
+    static let storageKey = "appearance.threadList"
+
+    static func stored(_ raw: String? = nil) -> ThreadListStyle {
+        ThreadListStyle(rawValue: raw ?? UserDefaults.standard.string(forKey: storageKey) ?? "") ?? .groups
+    }
+}
+
 extension ThreadGroups {
-    /// The sections as this device shows them. `raw`: the stored choice, when a view already observes it.
-    static func shown(_ answer: ThreadsResponse, raw: String? = nil) -> ThreadGroups {
-        ThreadGroups(answer, hidden: SidebarSections.hidden(
+    /// The sections as this device shows them. A view can pass the stored choices it already observes.
+    static func shown(_ answer: ThreadsResponse, raw: String? = nil, styleRaw: String? = nil) -> ThreadGroups {
+        if ThreadListStyle.stored(styleRaw) == .latest { return .latest(answer) }
+        return ThreadGroups(answer, hidden: SidebarSections.hidden(
             raw ?? UserDefaults.standard.string(forKey: SidebarSections.storageKey) ?? ""))
     }
 }

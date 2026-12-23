@@ -1218,8 +1218,13 @@ set by `SHAFT_APP_API_FIXTURES`.
   two weeks and neither unread, replying nor failed, folded until opened (the thread on screen stays shown). Headers show when there is more than one section or at least one custom group.
   Under **Settings → Appearance → Sidebar sections**, the operator can hide Topics, Meetings and Reminders on this device.
   Threads of a hidden section appear under **Other threads** if ungrouped, or only in their custom group if grouped.
-  Pinned and Older keep their sections.
-  moves (drag, Move Up/Down/to Top) stay within a group. Each instance ends with an **Archived threads** row: its archived threads,
+  Pinned and Older keep their sections. Moves (drag, Move Up/Down/to Top) stay within a group.
+  **Thread list** in the same settings defaults to **Groups**. Choose **Latest message** for one list with pinned
+  threads first, then every other thread by latest message, including meetings, reminders and older topics.
+  The choice is remembered on this device. The instance row's menu has **Sort by Latest Message**, and the Mac's
+  Chat menu has **Threads by Latest Message**. In this view the group headers and commands and the hand-order
+  commands are hidden or disabled. Switching back to Groups restores the hand order and group folding.
+  The web list is unchanged. Each instance ends with an **Archived threads** row: its archived threads,
   searchable, read-only until reopened. **Search threads** at the top of the sidebar finds open threads by title or last line across
   instances, and archived ones by title or first line. Reminder threads archive themselves once done and quiet; meeting
   threads 12 hours after the event when nobody wrote in them, else once the event is over and they have been quiet a week ([app-api.md §3.1](app-api.md)).
