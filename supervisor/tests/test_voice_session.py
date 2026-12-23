@@ -386,8 +386,9 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
         return urllib.request.urlopen(urllib.request.Request(self.base + path, data=json.dumps(body).encode(),
                                                              headers=headers), timeout=30)
 
-    def turn(self, messages: list[dict], voice=True, cid="chat-1") -> list:
-        body = {"model": self.name, "stream": True, "messages": messages, **({"voice": True} if voice else {})}
+    def turn(self, messages: list[dict], voice=True, cid="chat-1", **more) -> list:
+        body = {"model": self.name, "stream": True, "messages": messages, **more,
+                **({"voice": True} if voice else {})}
         with self.post("/chat/completions", body, cid) as r:
             raw = r.read().decode()
         out = []
@@ -512,6 +513,25 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
         self.assertEqual(runner.replying(self.name), [])
         warm(text="che impegni ho")
         self.assertTrue(runner.replying(self.name))
+
+    def test_a_spoken_turn_is_a_conversation_aloud_until_it_is_answered(self):
+        """Bug guarded (2026-12-23): Co-work let go of the conversation as its request was sent, so the cycle paused and
+        settled before the reply instead of going on beside it: 133 s of waiting. The same with no Talk open."""
+        for cowork in (True, False):
+            with self.subTest(cowork=cowork):
+                seen, enter = [], runner.Presence.__enter__
+
+                def entered(reply):
+                    out = enter(reply)
+                    if reply.reply_of:
+                        seen.append(sorted(r.split("-")[0] for r in runner.replying(self.name)))
+                    return out
+                with mock.patch.object(runner.Presence, "__enter__", entered):
+                    self.content(self.turn([{"role": "user", "content": "hello"}], cowork=cowork))
+                self.assertIn("api", seen[-1])
+                self.assertTrue(all("talking" in now for now in seen), seen)   # never a reply alone
+                self.assertTrue(wait_for(lambda: not runner.replying(self.name), 10))
+                self.assertEqual(api.Handler.holds.ids(), set())
 
     def test_the_next_turn_is_prepared_while_the_answer_is_heard(self):
         """Bug guarded: what an answer changed in the prompt was read only after the operator had spoken again."""
