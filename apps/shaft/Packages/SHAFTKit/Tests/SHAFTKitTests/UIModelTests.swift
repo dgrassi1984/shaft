@@ -370,10 +370,7 @@ struct DocumentsStoreTests {
             if load { await store.load("plan.md") }
             else { await store.followDocument("plan.md") }
         }
-        let deadline = ContinuousClock.now + .seconds(2)
-        while pending.load(ordering: .relaxed) < 2, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try #require(await eventually { pending.load(ordering: .relaxed) >= 2 })
         try #require(pending.load(ordering: .relaxed) == 2)
         #expect(await store.rename("plan.md", title: "Plan"))
         release.continuation.finish()
@@ -425,10 +422,7 @@ struct DocumentsStoreTests {
         let store = DocumentsStore(client: server.client, instance: "example")
         await store.refresh()
         let pending = Task { await store.setFavorite(path: "reports/october.md", on: true) }
-        for _ in 0..<200 {
-            if server.requests.last?.method == "POST" { break }
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try #require(await eventually { server.requests.last?.method == "POST" })
         let request = try #require(server.requests.last)
         #expect(request.path == "/app/v1/docs/example/favorite")
         #expect(request.method == "POST")
@@ -893,7 +887,7 @@ struct NotificationPolicyTests {
 }
 
 @MainActor
-func waitUntil(timeout: Duration = .seconds(5), _ condition: @MainActor () -> Bool) async throws {
+func waitUntil(timeout: Duration = .seconds(60), _ condition: @MainActor () -> Bool) async throws {
     let clock = ContinuousClock()
     let deadline = clock.now + timeout
     while !condition() {
@@ -939,9 +933,14 @@ struct ReconnectTests {
         await store.refreshThreads("tundra")
         let chat = store.chat("tundra", .from)
         chat.start()
+        defer { chat.stop() }
         // Long enough into the backoff that the next try is seconds away.
         try await waitUntil(timeout: .seconds(20)) {
             if case .retrying(_, let at) = chat.connection { at.timeIntervalSinceNow > 2.5 } else { false }
+        }
+        guard case .retrying(_, let retryAt) = chat.connection else {
+            Issue.record("expected a pending retry")
+            return
         }
         // The server is back: the send gets through, and the feed is asked for now, not after the backoff.
         server.setAnswer { request in
@@ -950,7 +949,7 @@ struct ReconnectTests {
         }
         chat.draft.text = "back online"
         _ = await chat.send()
-        try await waitUntil(timeout: .seconds(1)) { chat.connection == .live }
-        chat.stop()
+        try #require(await eventually { chat.connection == .live })
+        #expect(Date() < retryAt)
     }
 }

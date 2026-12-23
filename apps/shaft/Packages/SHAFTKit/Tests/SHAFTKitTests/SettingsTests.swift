@@ -598,23 +598,27 @@ struct SettingsTests {
     @Test func overlappingSaveReturnsFalseSoTheSecondDraftIsNotDropped() async throws {
         let folder = try temporaryFolder("settings-overlapping-save")
         defer { try? FileManager.default.removeItem(at: folder) }
-        let entered = AsyncStream<Void>.makeStream()
-        defer { entered.continuation.finish() }
-        let release = DispatchSemaphore(value: 0)
+        let entered = Flag()
+        let release = AsyncStream<Void>.makeStream()
+        defer { release.continuation.finish() }
         let server = StubServer { request in
             if request.method == "GET" { return .json(200, settingsExample) }
-            entered.continuation.yield(())
-            _ = release.wait(timeout: .now() + 3)
-            return .json(200, #"{"settings":\#(settingsExample),"applies":"now"}"#)
+            var answer = StubServer.Response.json(200, #"{"settings":\#(settingsExample),"applies":"now"}"#)
+            if request.json?["value"] as? String == "First" {
+                answer.beforeReply = {
+                    entered.value = true
+                    for await _ in release.stream {}
+                }
+            }
+            return answer
         }
         let store = try makeOwner(server, folder: folder).settings("wisp")
         await store.load()
         let first = Task { await store.save(.operatorName, value: .string("First")) }
-        var iterator = entered.stream.makeAsyncIterator()
-        _ = await iterator.next()
+        try #require(await eventually { entered.value })
         let second = await store.save(.operatorName, value: .string("Second"))
         #expect(!second)
-        release.signal()
+        release.continuation.finish()
         #expect(await first.value)
         #expect(server.requests.filter { $0.method == "POST" }.count == 1)
     }

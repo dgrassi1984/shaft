@@ -139,15 +139,15 @@ struct PhoneAccessTests {
         #expect(shaft.calls.last?[0] == "web" && shaft.calls.last?[1] == "pair")
     }
 
-    @Test func leavingTheSessionWhileReconnectingEndsTheRun() async {
+    @Test func leavingTheSessionWhileReconnectingEndsTheRun() async throws {
         let service = Service()
         let shaft = ScriptedShaft([Self.okLine, Self.okLine, Self.linkLine])
         // the wait never ends by itself: a sleep that only a cancel breaks
         let phone = access(shaft, reachable: { false }, sleep: { _ in try await Task.sleep(for: .seconds(60)) })
         phone.start()
-        for _ in 0..<400 where shaft.calls.count < 2 { try? await Task.sleep(for: .milliseconds(5)) }
-        for _ in 0..<400 where phone.state != .working("Reconnecting…") { try? await Task.sleep(for: .milliseconds(5)) }
-        #expect(phone.state == .working("Reconnecting…"))
+        defer { phone.stop() }
+        try #require(await eventually { shaft.calls.count >= 2 })
+        try #require(await eventually { phone.state == .working("Reconnecting…") })
         phone.stop()
         #expect(phone.state == .idle)
         await phone.finished()

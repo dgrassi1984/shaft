@@ -37,7 +37,7 @@ final class StubServer: @unchecked Sendable {
         var beforePiece: (@Sendable (Int) async -> Void)?
         /// After the body and its pieces, the connection drops (`URLError.networkConnectionLost`) instead of closing,
         /// once the test has seen the last event sent before it (`saw`, as the `collect`/`drain` helpers report each
-        /// event; 5 s at most): as a network drop comes, after the bytes before it were read. A drop after a fixed delay
+        /// event; 60 s at most): as a network drop comes, after the bytes before it were read. A drop after a fixed delay
         /// raced URLSession, which drops the bytes it had not handed over yet when a failure follows them, and the test
         /// flaked under load (M3).
         var dropsAtEnd = false
@@ -105,7 +105,7 @@ final class StubServer: @unchecked Sendable {
 
     func saw(_ seq: Int) { lock.withLock { _ = seen.insert(seq) } }
 
-    func waitUntilSeen(_ seq: Int, atMost limit: Duration = .seconds(5)) async {
+    func waitUntilSeen(_ seq: Int, atMost limit: Duration = .seconds(60)) async {
         let deadline = ContinuousClock.now + limit
         while !lock.withLock({ seen.contains(seq) }), ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(5))
