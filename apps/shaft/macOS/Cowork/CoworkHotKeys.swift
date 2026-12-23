@@ -20,14 +20,15 @@ final class CoworkShortcuts {
     func checkSymbolicHotKeys() {
         var array: Unmanaged<CFArray>?
         guard CopySymbolicHotKeys(&array) == noErr, let entries = array?.takeRetainedValue() as? [[String: Any]] else { return }
+        let hotKeys = entries.compactMap { entry -> CoworkSymbolicHotKey? in
+            guard let code = entry["kHISymbolicHotKeyCode"] as? UInt32,
+                  let modifiers = entry["kHISymbolicHotKeyModifiers"] as? UInt32,
+                  let enabled = entry["kHISymbolicHotKeyEnabled"] as? Bool else { return nil }
+            return CoworkSymbolicHotKey(keyCode: code, modifiers: modifiers, enabled: enabled)
+        }
         var conflicts: [CoworkShortcutAction: String] = [:]
         for action in CoworkShortcutAction.allCases {
-            if entries.contains(where: { entry in
-                guard let code = entry["kHISymbolicHotKeyCode"] as? UInt32,
-                      let modifiers = entry["kHISymbolicHotKeyModifiers"] as? UInt32,
-                      let enabled = entry["kHISymbolicHotKeyEnabled"] as? Bool else { return false }
-                return current[action].matchesSymbolicHotKey(keyCode: code, modifiers: modifiers, enabled: enabled)
-            }) {
+            if current[action].isUsedByMacOS(symbolicHotKeys: hotKeys) {
                 conflicts[action] = "macOS already uses this shortcut. Choose another, or turn it off in System Settings → Keyboard → Keyboard Shortcuts."
             }
         }
