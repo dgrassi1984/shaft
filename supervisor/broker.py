@@ -275,6 +275,8 @@ SPECS = {
                            "urgent": {"type": "boolean", "default": False,
                                       "description": "time-critical things only. Bypasses quiet hours, push budget, "
                                                      "and topic folding."},
+                           "urgent_alert": {"type": "string", "default": "", "description":
+                                            "Urgent alert id authorized by the operator; only for new developments."},
                            "topic": {"type": "string", "description":
                                      "A short stable key for what this is about. Use the same topic for the same "
                                      "meeting, thread, or task. The operator is notified once per topic within "
@@ -332,6 +334,13 @@ SPECS = {
                         {"id": {"type": "string", "description": "the standing order id"},
                          "replacement": {"type": "string", "description": "the new order as he asked, or empty to drop"}},
                         ["id"]),
+    "urgent_alert": _spec("urgent_alert", "Arm an urgent alert only when the operator asks in this chat to be told "
+                          "at once about a specific event. Tell him the event, matching phrases, expiry and how to cancel.",
+                          {"event": S, "words": {"type": "array", "items": S},
+                           "until": {"type": "string", "description": "timezone-aware ISO timestamp; default 3 days"}},
+                          ["event", "words"]),
+    "urgent_alert_end": _spec("urgent_alert_end", "End an urgent alert when the operator asks or the event is over.",
+                              {"id": S}, ["id"]),
     "nothing_to_do": _spec("nothing_to_do", "End this autonomous cycle as 'nothing worth a cycle': you looked and "
                            "nothing you could do now is worth doing. The supervisor records it as its own kind of "
                            "cycle: it is not judged and never counts as a failure, and you need not invent a goal. "
@@ -1456,6 +1465,7 @@ class Broker:
         self.unavailable: dict[str, str] = {}   # tool -> why it is refused in this kind of run (a scheduled job's)
         self.run_kind = None
         self.run_started = None
+        self._urgent_notes_lock = threading.Lock()
         self.idle_declared = False             # nothing_to_do was honoured in this run (idle.py)
         self.talk_id: str | None = None         # the conversation this run replies in (runner._conversation)
         self.turn = secrets.token_hex(8)        # this reply: a warm session draws a new one per reply (gchat_send)
@@ -2181,6 +2191,7 @@ class Broker:
         action = self._current_action
         classified = f" class={action['class']} action={action['id']} mode={action['mode']}" if action else ""
         self._log(f"{self.name} {tool} {brief}{classified} -> {status} ({(time.monotonic() - started) * 1000:.0f} ms)")
+        self._urgent_notes(result)
         if result["ok"] and self._keeps_record():
             from . import served   # a fingerprint of what was served, never the text (#8): what citations are checked on
             try:
@@ -2371,8 +2382,13 @@ class Broker:
 
     def _send_message(self, to: str, text: str, kind: str = "note", attachments: list | None = None,
                       urgent: bool = False, conversation: str = "", choices: dict | None = None, *,
-                      topic: str = "", new_thread: str = "", own_thread: str = "", vetted: object = None) -> str:
-        from . import messages
+                      topic: str = "", new_thread: str = "", own_thread: str = "", vetted: object = None,
+                      urgent_alert: str = "") -> str:
+        from . import messages, urgent_alerts
+        if not isinstance(urgent_alert, str):
+            raise ValueError("urgent_alert must be text")
+        if urgent_alert and (to != "operator" or self.as_of is not None):
+            raise ValueError("urgent alerts are only for live messages to the operator")
         if choices is not None:
             from .questions import validate_choices
             if to != "operator" or kind != "question":
@@ -2418,7 +2434,26 @@ class Broker:
                 self._new_thread_allowed(new_thread)
             seen = f"New thread titled: {new_thread}\n\n{text}" if new_thread else text     # the title is shown too
             # refused here when it goes against one; `vetted`: its content was checked as an outward action just now
-            check, checked = (None, "") if vetted is _VETTED else self._check_orders(seen, f"{stem}.md", stamp)
+            alert = urgent_alerts.get(self.name, urgent_alert) if urgent_alert else None
+            sensitive, urgent_status = False, ""
+            if alert:
+                from concurrent.futures import ThreadPoolExecutor
+                from . import metrics
+                urgent = True
+                with ThreadPoolExecutor(2) as pool:
+                    pending = pool.submit(urgent_alerts.check, self.name, alert, seen, metrics.own_models(self.name))
+                    check, checked = (None, "") if vetted is _VETTED else self._check_orders(seen, f"{stem}.md", stamp)
+                    try:
+                        verdict = pending.result()
+                    except Exception:
+                        urgent_status = "; judge gave no urgent alert verdict; sent as ordinary urgent (no Time Sensitive level)"
+                    else:
+                        if not (verdict["about"] is True and verdict["new"] is True):
+                            raise ValueError(f"urgent alert refused: {verdict['reason']!r}")
+                        sensitive = True
+                urgent_alerts.get(self.name, urgent_alert)
+            else:
+                check, checked = (None, "") if vetted is _VETTED else self._check_orders(seen, f"{stem}.md", stamp)
             if conversation:   # the orders check can take seconds: what the operator did in the thread meanwhile counts
                 thread, re_, where = self._conversation_target(conversation, own_thread=own_thread)
             thread_ids = ""
@@ -2427,15 +2462,31 @@ class Broker:
                 if chat := web_chat.load(thread):
                     talks = chat.get("talks") or []
                     thread_ids = "; thread_ids " + " ".join(dict.fromkeys([thread, conversation, *talks]))
-            atts = self._store(self.project / ".supervisor" / "operator-inbox", f"attachments/{stem}", files)
-            body = text.strip() + messages.attachment_lines(atts, "path")
-            if new_thread:   # just before its message: one refused or not stored leaves no empty thread
-                thread = self._open_thread(new_thread)
-                where, thread_ids = f" as the first message of the new thread «{new_thread}»", f"; thread_ids {thread}"
-            held = self._deliver("operator", f"{stem}.md",
-                                 f"From: {self.name}\nTo: operator\nKind: {kind}\nDate: {stamp:%Y-%m-%d %H:%M}\n\n{body}\n",
-                                 kind, stamp, body, atts, urgent=urgent, thread=thread, re_=re_, choices=choices,
-                                 topic=topic)
+            claimed = urgent_alerts.claim(self.name, alert, seen) if sensitive else None
+            try:
+                atts = self._store(self.project / ".supervisor" / "operator-inbox", f"attachments/{stem}", files)
+                body = text.strip() + messages.attachment_lines(atts, "path")
+                if new_thread:   # just before its message: one refused or not stored leaves no empty thread
+                    thread = self._open_thread(new_thread)
+                    where, thread_ids = f" as the first message of the new thread «{new_thread}»", f"; thread_ids {thread}"
+                held = self._deliver("operator", f"{stem}.md",
+                                     f"From: {self.name}\nTo: operator\nKind: {kind}\nDate: {stamp:%Y-%m-%d %H:%M}\n\n{body}\n",
+                                     kind, stamp, body, atts, urgent=urgent, thread=thread, re_=re_, choices=choices,
+                                     topic=topic, **({"urgent_alert": urgent_alert} if sensitive else {}))
+            except Exception:
+                if claimed:
+                    urgent_alerts.unclaim(self.name, urgent_alert, claimed)
+                raise
+            if alert:
+                try:
+                    if sensitive:
+                        from . import channel
+                        urgent_status = ("; queued to be sent to Apple as Time Sensitive for " + alert["event"]
+                                         if not channel.can_alert(self.name, "web") else
+                                         "; Time Sensitive authorized but web push unavailable")
+                    urgent_status += "; " + urgent_alerts.device_line()
+                except Exception:
+                    urgent_status += "; device status unavailable"
             if check:
                 try:
                     self._log_check(check)
@@ -2464,7 +2515,7 @@ class Broker:
                     + (f"; pushes to the operator today: {push['today']} of budget {push['budget']}" if push else "")
                     + notice
                     + (f"; should_have_waited=yes in your judged push cycles of the last 7 days: {waited}"
-                       if waited else "") + checked)
+                       if waited else "") + checked + urgent_status)
         check, checked = self._check_orders(text, f"to-{to}", stamp, "message to another instance")
         atts = self._store(self.project / "instances" / to, f"attachments/from-{self.name}/{stamp:%Y%m%d-%H%M%S-%f}",
                            files)
@@ -2618,6 +2669,14 @@ class Broker:
                 # the standing orders, verbatim, in every run (review I2): on record_order, else where it is still seen
                 if tool == ("send_message" if "record_order" in self.disabled else "record_order"):
                     spec["function"]["description"] += self._orders_line()
+            if tool == ("send_message" if "urgent_alert" in self.disabled else "urgent_alert") and self.as_of is None:
+                from . import urgent_alerts
+                spec = json.loads(json.dumps(spec))
+                try:
+                    spec["function"]["description"] += "".join("\n" + urgent_alerts.line(r)
+                                                               for r in urgent_alerts.listing(self.name))
+                except (OSError, ValueError, KeyError) as e:
+                    spec["function"]["description"] += f" Urgent alerts could not be read: {e}"
             out.append(spec)
         return out
 
@@ -2972,9 +3031,112 @@ class Broker:
             ": shown every run and conversation; messages, mail drafts and calendar changes are checked against it; "
             "it ends only when the operator drops it or asks you in chat (drop_order)")
 
+    @staticmethod
+    def _request_his(t: dict) -> bool:
+        return t["role"] == "user" and not t.get("hidden") and not t.get("retried")
+
+    @staticmethod
+    def _request_lines(t: dict, quoted: bool) -> str:
+        return "\n".join(line for line in t["shown"].splitlines()
+                         if line.lstrip().startswith(">") == quoted).strip()
+
+    def _request_turns(self, tool):
+        from . import web_chat
+        if self.run_kind in ("live", "sleep") or not self.talk_id or not (cid := self._own_thread()):
+            raise PermissionError(f"{tool} requires the chat you are replying in")
+        chat = web_chat.load(cid)
+        if not chat or chat.get("instance") != self.name or not chat.get("reply"):
+            raise PermissionError("this is not an active reply in your chat")
+        turns = chat.get("turns") or []
+        clear = (chat.get("clears") or [{}])[-1].get("turn", 0)
+        last = max((i for i, t in enumerate(turns) if t["role"] == "assistant"), default=-1)
+        # A message this reply answers can sit before the last answer in the store (one that answer did not hear).
+        answered = (chat["reply"].get("asked") or [])
+
+        own = [t for i, t in enumerate(turns) if i >= clear and self._request_his(t) and isinstance(t.get("shown"), str)
+               and (i > last or (i in answered and t.get("after") == last)) and self._request_lines(t, False)]
+        if not own:
+            raise PermissionError("the operator has written no words of his own in this reply")
+        return cid, chat, own
+
+    def _request_context(self, chat, since):
+        turns = chat.get("turns") or []
+        clear = (chat.get("clears") or [{}])[-1].get("turn", 0)
+        asked = "\n\n".join(self._request_lines(t, False) for t in since)
+        quoted = "\n".join(q for t in since if (q := self._request_lines(t, True)))
+        context = [{"role": "operator" if t["role"] == "user" else "instance",
+                    "text": ((t.get("shown") if t["role"] == "user" else t.get("content")) or "")[:1500]}
+                   for t in turns[clear:] if not any(t is x for x in since)
+                   and (self._request_his(t) or t["role"] == "assistant" and not t.get("retried"))][-8:]
+        return asked, quoted, context
+
+    def _request_unchanged(self, cid, chat, *, strict=False):
+        from . import web_chat
+        current = web_chat.load(cid)
+
+        def words(c: dict) -> list:     # what the verdict rests on; a voice turn's timing (`heard`) may be saved meanwhile
+            return [[t.get(k) for k in ("role", "shown", "hidden", "retried", "after")] for t in c.get("turns") or []]
+        if (not current or not current.get("reply") or words(current) != words(chat) or
+                current["reply"].get("started") != chat["reply"].get("started")):
+            raise PermissionError("the conversation changed while the request was checked; try again")
+        if strict and (current.get("instance") != chat.get("instance") or current.get("clears") != chat.get("clears")
+                       or current["reply"].get("asked") != chat["reply"].get("asked")
+                       or [t.get("content") for t in current["turns"] if t["role"] == "assistant"] !=
+                       [t.get("content") for t in chat["turns"] if t["role"] == "assistant"]):
+            raise PermissionError("the conversation changed while the request was checked; try again")
+
+    def _urgent_alert(self, event: str, words: list, until: str = "") -> str:
+        from . import metrics, orders, urgent_alerts, watch
+        if self.as_of is not None or self.run_kind not in ("talk", "api"):
+            raise PermissionError("urgent_alert requires the chat you are replying in")
+        cid, chat, own = self._request_turns("urgent_alert")
+        asked, quoted, context = self._request_context(chat, own)
+        event, words, expires = urgent_alerts.clean(event, words, until, urgent_alerts.now_at())
+        prior = urgent_alerts.authorization_state(self.name)
+        times = [at for t in own if (at := orders._at(t.get("sent_at", t.get("ts"))))]
+        asked_at = max(times).astimezone() if times else datetime.fromisoformat(chat["reply"]["started"]).astimezone()
+        try:
+            verdict = urgent_alerts.requested(self.name, event, words, expires, context, asked, quoted,
+                                              exclude=metrics.own_models(self.name), prior=prior, asked_at=asked_at)
+        except Exception as e:
+            raise PermissionError(f"the request could not be checked ({type(e).__name__}: {e}); try again") from None
+        if verdict["allowed"] is not True:
+            raise PermissionError(f"not armed: {verdict['reason']}")
+        off = [watch.CONFIG_KEYS[k] for k in ("mail", "gchat", "messenger") if watch.mode(self.name, k) == "off"]
+        devices = urgent_alerts.device_line()
+        self._request_unchanged(cid, chat, strict=True)
+        row = urgent_alerts.add(self.name, event, words, expires, asked, self.talk_id, expected=prior, asked_at=asked_at)
+        return (f"Armed {urgent_alerts.line(row)}. Cancel in the SHAFT app: chat's ⋯ menu → Settings for "
+                f"{self.name} → Urgent alerts. Tell him these in your reply. "
+                + ("Watches off (cannot wake you): " + ", ".join(off) + ". " if off else "All three watches on. ")
+                + devices)
+
+    def _urgent_alert_end(self, id: str) -> str:
+        from . import urgent_alerts
+        if self.as_of is not None:
+            raise PermissionError("urgent_alert_end is unavailable in a trial replay")
+        row = urgent_alerts.end(self.name, id, "instance")
+        return f"Ended {row['id']}: {row['event']}"
+
+    def _urgent_notes(self, result):
+        from . import urgent_alerts
+        if (self.as_of is not None or getattr(self, "run_kind", None) != "live" or not getattr(self, "run_started", None)
+                or not result["ok"] or not isinstance(result["result"], str)
+                or result["result"].lstrip().startswith(("{", "["))):
+            return
+        try:
+            with getattr(self, "_urgent_notes_lock", threading.Lock()):
+                seen = getattr(self, "_urgent_notes_seen", 0)
+                rows = urgent_alerts.notes(self.name, self.run_started)
+                if len(rows) > seen:
+                    result["result"] += "\n\n" + "\n".join(r["text"] for r in rows[seen:])
+                    self._urgent_notes_seen = len(rows)
+        except Exception as e:
+            self._quiet_log(f"{self.name}: urgent alert notes unreadable: {e}")
+
     def _drop_order(self, id: str, replacement: str = "") -> str:
         """Only the supervisor's copy of this reply's operator messages can authorize a drop."""
-        from . import core, metrics, orders, web_chat
+        from . import core, metrics, orders
         help_ = (f" In the SHAFT app: chat's ⋯ menu → Settings for {self.name} → Standing orders; in the web UI: ⋯ → Config → "
                  f"Standing orders; or shaft orders {self.name} drop {id}. He can also ask in chat.")
         if self.as_of is not None:
@@ -2982,27 +3144,7 @@ class Broker:
         row = {"ts": datetime.now().isoformat(timespec="seconds"), "tool": "drop_order", "order_id": id,
                "source": self.talk_id}
         try:
-            if self.run_kind in ("live", "sleep") or not self.talk_id or not (cid := self._own_thread()):
-                raise PermissionError("drop_order requires the chat you are replying in")
-            chat = web_chat.load(cid)
-            if not chat or chat.get("instance") != self.name or not chat.get("reply"):
-                raise PermissionError("this is not an active reply in your chat")
-            turns = chat.get("turns") or []
-            clear = (chat.get("clears") or [{}])[-1].get("turn", 0)
-            last = max((i for i, t in enumerate(turns) if t["role"] == "assistant"), default=-1)
-            # A message this reply answers can sit before the last answer in the store (one that answer did not hear).
-            answered = (chat["reply"].get("asked") or [])
-
-            def his(t: dict) -> bool:       # `refused` ones count: the API refused the interjection, a reply answers it
-                return t["role"] == "user" and not t.get("hidden") and not t.get("retried")
-
-            def lines(t: dict, quoted: bool) -> str:
-                return "\n".join(line for line in t["shown"].splitlines()
-                                 if line.lstrip().startswith(">") == quoted).strip()
-            own = [t for i, t in enumerate(turns) if i >= clear and his(t) and isinstance(t.get("shown"), str)
-                   and (i > last or (i in answered and t.get("after") == last)) and lines(t, False)]
-            if not own:
-                raise PermissionError("the operator has written no words of his own in this reply")
+            cid, chat, own = self._request_turns("drop_order")
             every = orders.listing(self.name, dropped=True)
             order = next((o for o in every if o["id"] == id), None)
             if order is None:
@@ -3016,18 +3158,13 @@ class Broker:
                      and at.replace(microsecond=0) >= added.replace(microsecond=0)]
             if not since:
                 raise PermissionError("the order was added after the operator's message, or its time is unknown")
-            asked = "\n\n".join(lines(t, False) for t in since)
-            quoted = "\n".join(q for t in since if (q := lines(t, True)))
+            asked, quoted, context = self._request_context(chat, since)
             row["request"] = asked[:orders.ASKED_MAX]
             if not isinstance(replacement, str):
                 raise ValueError("replacement must be text")
             replacement = orders.clean(replacement) if replacement else ""
             if replacement and replacement.casefold() == order["text"].casefold():
                 raise ValueError("the replacement is the same as the order")
-            context = [{"role": "operator" if t["role"] == "user" else "instance",
-                        "text": ((t.get("shown") if t["role"] == "user" else t.get("content")) or "")[:1500]}
-                       for t in turns[clear:] if not any(t is x for x in since)
-                       and (his(t) or t["role"] == "assistant" and not t.get("retried"))][-8:]
             try:
                 verdict = orders.requested(self.name, order, replacement, active, context, asked, quoted,
                                            exclude=metrics.own_models(self.name))
@@ -3039,13 +3176,7 @@ class Broker:
                 raise PermissionError(
                     f"not {'replaced' if replacement else 'dropped'}: {verdict['reason']} If he changed only a part, pass "
                     "the whole new order as replacement; if you are not sure what he wants, ask him plainly")
-            current = web_chat.load(cid)
-
-            def words(c: dict) -> list:     # what the verdict rests on; a voice turn's timing (`heard`) may be saved meanwhile
-                return [[t.get(k) for k in ("role", "shown", "hidden", "retried", "after")] for t in c.get("turns") or []]
-            if (not current or not current.get("reply") or words(current) != words(chat) or
-                    current["reply"].get("started") != chat["reply"].get("started")):
-                raise PermissionError("the conversation changed while the request was checked; try again")
+            self._request_unchanged(cid, chat)
             dropped = orders.drop(self.name, id, by="instance", source=self.talk_id, asked=asked,
                                   replacement=replacement, expected=order)
             row["dropped"] = True
@@ -3148,7 +3279,8 @@ class Broker:
 
     def _deliver(self, to: str, rel: str, content: str, kind: str, stamp: datetime, text: str,
                  attachments: list[dict] | None = None, urgent: bool = False, thread: str | None = None,
-                 re_: str | None = None, choices: dict | None = None, *, topic: str = "") -> tuple[str, str] | None:
+                 re_: str | None = None, choices: dict | None = None, *, topic: str = "",
+                 urgent_alert: str = "") -> tuple[str, str] | None:
         """Put a message where its recipient reads it — the operator's inbox (with a notification), or another
         instance's inbox/ — and in the message log. Returns (when, why) when its notification waits for the digest.
         `thread`/`re_`: the open thread it is part of, or the ended one it answers (_conversation_target)."""
@@ -3161,12 +3293,16 @@ class Broker:
             from . import channel
             from .core import log
             try:
-                alert = channel.route(self.name)
+                if urgent_alert and not channel.can_alert(self.name, "web"):
+                    alert = ("web", "operator-authorized Time Sensitive alert")
+                else:
+                    alert = channel.route(self.name)
             except Exception as e:             # the message is in the inbox already: alert on the web, say why
                 alert = ("web", f"the channel could not be chosen ({type(e).__name__}: {e})")
                 log(f"{self.name}: message to the operator: {alert[1]}")
             messages.record(self.project / ".supervisor", path, self.name, "operator", kind, stamp, text, attachments,
-                            alert, urgent=urgent, talk=self.talk_id, thread=thread, re_=re_, choices=choices, topic=topic)
+                            alert, urgent=urgent, talk=self.talk_id, thread=thread, re_=re_, choices=choices, topic=topic,
+                            urgent_alert=urgent_alert)
             from . import pushes
             row = next((r for r in pushes.records(self.project / ".supervisor") if r["file"] == path.name), {})
             held = (row["push_due"], row.get("push_held") or "held") if row.get("push_due") else None

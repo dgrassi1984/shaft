@@ -282,6 +282,56 @@ class MailWatchTest(WatchCase):
         self.run_pass(40)
         self.assertEqual(self.wakes(), {})                # once
 
+    def test_urgent_mail_wakes_inside_window_without_resetting_pending(self):
+        from supervisor import urgent_alerts
+        self.config(WATCH_MAIL="wake")
+        self.run_pass(0)
+        urgent_alerts.add("wisp", "Parcel arrives", ["delivery confirmed"],
+                          (urgent_alerts.now_at() + timedelta(days=1)).isoformat(), "Tell me at once", "api-example")
+        self.g.add("m1", "aaa111", [TAG], "sender@example.com", "First")
+        self.run_pass(1)
+        jobs.take_wake("wisp")
+        self.g.add("m2", "bbb222", [TAG], "sender@example.com", "Second")
+        self.run_pass(5)
+        self.assertEqual(self.wakes(), {})
+        self.g.add("m3", "ccc333", [TAG], "sender@example.com", "Parcel", "DELIVERY   confirmed")
+        self.run_pass(6)
+        self.assertEqual(self.wakes()["wisp"]["by"], ["watch-mail-urgent"])
+        self.assertIn('Matches your urgent alert u1 (Parcel arrives): work/ccc333.', self.inbox()[-1])
+        jobs.take_wake("wisp")
+        self.run_pass(15)
+        self.assertEqual(self.wakes(), {})
+        self.run_pass(16)
+        self.assertEqual(self.wakes()["wisp"]["by"], ["watch-mail"])
+        self.assertEqual(len(urgent_alerts.notes("wisp", T0.isoformat())), 1)
+
+    def test_urgent_mail_wakes_in_inbox_mode_but_own_mail_does_not(self):
+        from supervisor import urgent_alerts
+        self.config(WATCH_MAIL="inbox")
+        self.run_pass(0)
+        urgent_alerts.add("wisp", "Parcel arrives", ["delivery confirmed"],
+                          (urgent_alerts.now_at() + timedelta(days=1)).isoformat(), "Tell me at once", "api-example")
+        self.g.add("m1", "aaa111", [TAG, "SENT"], ME, "Delivery confirmed")
+        self.run_pass(1)
+        self.assertEqual(self.wakes(), {})
+        self.g.add("m2", "bbb222", [TAG], "sender@example.com", "Delivery confirmed")
+        self.run_pass(2)
+        self.assertEqual(self.wakes()["wisp"]["by"], ["watch-mail-urgent"])
+        jobs.take_wake("wisp")
+        urgent_alerts.end("wisp", "u1", "operator")
+        self.g.add("m3", "ccc333", [TAG], "sender@example.com", "Delivery confirmed")
+        self.run_pass(3)
+        self.assertEqual(self.wakes(), {})
+
+    def test_alert_read_failure_keeps_ordinary_watch(self):
+        self.config(WATCH_MAIL="wake")
+        self.run_pass(0)
+        self.g.add("m1", "aaa111", [TAG], "sender@example.com", "First")
+        with mock.patch("supervisor.urgent_alerts.listing", side_effect=OSError("unreadable")):
+            self.run_pass(1)
+        self.assertEqual(self.wakes()["wisp"]["by"], ["watch-mail"])
+        self.assertIn("urgent alerts unreadable", self.logged())
+
     def test_a_kept_wake_is_dropped_once_the_instance_has_read_the_line(self):
         self.config(WATCH_MAIL="wake")
         self.run_pass(0)

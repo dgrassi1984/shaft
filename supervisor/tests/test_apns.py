@@ -410,7 +410,8 @@ class APNsTest(unittest.TestCase):
 
     def test_register_validation_status_and_unregister(self):
         self.assertIsNone(apns.configured())
-        self.assertEqual(apns.status("phone"), {"on": False, "env": None, "reason": "device has no APNs token"})
+        self.assertEqual(apns.status("phone"), {"on": False, "env": None, "reason": "device has no APNs token",
+                                              "time_sensitive": "unknown"})
         for token, env, topic, platform in (("", "sandbox", TOPIC, "ios"), ("xyz", "sandbox", TOPIC, "ios"),
                 ("a", "sandbox", TOPIC, "ios"), ("ab cd", "sandbox", TOPIC, "ios"),
                 (TOKEN, "dev", TOPIC, "ios"), (TOKEN, "sandbox", "other", "ios"),
@@ -422,7 +423,7 @@ class APNsTest(unittest.TestCase):
         self.assertEqual(apns.devices()["phone"]["token"], TOKEN)
         self.assertIn("registered", apns.devices()["phone"])
         self.assertEqual(apns._path().stat().st_mode & 0o777, 0o600)
-        self.assertEqual(apns.status("phone"), {"on": True, "env": "sandbox", "reason": ""})
+        self.assertEqual(apns.status("phone"), {"on": True, "env": "sandbox", "reason": "", "time_sensitive": "unknown"})
         self.assertTrue(apns.unregister("phone"))
         self.assertFalse(apns.unregister("phone"))
 

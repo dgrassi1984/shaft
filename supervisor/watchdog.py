@@ -52,11 +52,11 @@ def _deploying(now: float) -> bool:
     return False
 
 
-def _push(title: str, body: str = "", *, urgent: bool = False) -> bool:
+def _push(title: str, body: str = "") -> bool:
     """True if at least one device took it: an alert that reached none is tried again at the next check."""
     from . import apns, web
 
-    event = {"title": title, "body": body, "url": "/overview", "standalone": True, "urgent": urgent}
+    event = {"title": title, "body": body, "url": "/overview", "standalone": True}
     sent = False
     for device, sub in apns.devices().items():
         if device in web.devices():
@@ -122,7 +122,7 @@ def _check_scheduler() -> None:
 
     down = datetime.fromtimestamp(state.get("last") or state["since"])
     what = "not running" if not autonomy.running("scheduler") else "running but not ticking"
-    if _push("SHAFT is stopped", f"The scheduler is {what}; last seen {down:%Y-%m-%d %H:%M}.", urgent=True):
+    if _push("SHAFT is stopped", f"The scheduler is {what}; last seen {down:%Y-%m-%d %H:%M}."):
         state["alerted"] = True
         autonomy._write_json(path, state)
 

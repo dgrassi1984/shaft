@@ -48,17 +48,18 @@ class StubApns:
     def configured(self):
         return self.problem
 
-    def register(self, device, token, env, topic, platform):
+    def register(self, device, token, env, topic, platform, time_sensitive="unknown"):
         if not re.fullmatch(r"[0-9a-f]{16,200}", token) or env not in ("sandbox", "production"):
             raise ValueError(f"not an APNs token or env: {token!r} {env!r}")
-        self.tokens[device] = {"token": token, "env": env, "topic": topic, "platform": platform}
+        self.tokens[device] = {"token": token, "env": env, "topic": topic, "platform": platform, "time_sensitive": time_sensitive}
 
     def unregister(self, device):
         return self.tokens.pop(device, None) is not None
 
     def status(self, device):
         t = self.tokens.get(device)
-        return {"on": bool(t), "env": t["env"] if t else None, "reason": "" if t else "no APNs token from this device"}
+        return {"on": bool(t), "env": t["env"] if t else None, "reason": "" if t else "no APNs token from this device",
+                "time_sensitive": t["time_sensitive"] if t else "unknown"}
 
     def devices(self):
         return dict(self.tokens)
@@ -2278,8 +2279,8 @@ class PushTest(AppTest):
     def test_register_status_and_unregister(self):
         data = {"token": "ab" * 32, "env": "sandbox", "topic": "io.github.dgrassi1984.shaft", "platform": "ios"}
         self.assertEqual(self.get("/app/v1/push/register", method="POST", data=data),
-                         {"push": {"on": True, "env": "sandbox", "reason": ""}})
-        self.assertEqual(self.get("/app/v1/push/status"), {"on": True, "env": "sandbox", "reason": "", "problem": None})
+                         {"push": {"on": True, "env": "sandbox", "reason": "", "time_sensitive": "unknown"}})
+        self.assertEqual(self.get("/app/v1/push/status"), {"on": True, "env": "sandbox", "reason": "", "problem": None, "time_sensitive": "unknown"})
         self.error(self.api("/app/v1/push/register", "POST", {**data, "token": "not hex"}), 400, "bad_request")
         self.assertEqual(self.get("/app/v1/push/register", method="DELETE"), {"removed": True})
         self.assertEqual(self.get("/app/v1/push/register", method="DELETE"), {"removed": False})
@@ -2287,6 +2288,39 @@ class PushTest(AppTest):
         err = self.error(self.api("/app/v1/push/register", "POST", data), 503, "push_off")
         self.assertEqual(err["message"], self.apns.problem)
         self.assertEqual(self.get("/app/v1/push/status")["problem"], self.apns.problem)
+
+    def test_time_sensitive_registration_and_alert_cancel(self):
+        import io
+        from contextlib import redirect_stdout
+        from supervisor import __main__ as cli
+        from supervisor import urgent_alerts
+
+        data = {"token": "ab" * 32, "env": "sandbox", "topic": apns.TOPIC, "platform": "ios"}
+        path = "/app/v1/push/register"
+        self.error(self.api(path, "POST", {**data, "time_sensitive": "unknown"}), 400, "bad_request")
+        for state in ("disabled", "enabled", "unsupported"):
+            self.assertEqual(self.get(path, method="POST", data={**data, "time_sensitive": state})
+                             ["push"]["time_sensitive"], state)
+        urgent_alerts.add("wisp", "Parcel arrives", ["parcel arrives"],
+                          (urgent_alerts.now_at() + timedelta(days=1)).isoformat(), "Tell me at once", "api-example")
+
+        def run_json(args, **kw):
+            with redirect_stdout(io.StringIO()) as out:
+                code = cli.main(args)
+            return code, [json.loads(line) for line in out.getvalue().splitlines()]
+
+        route = "/app/v1/urgent-alerts/wisp"
+        with mock.patch("supervisor.actions.run_json", side_effect=run_json), \
+                mock.patch.object(cli, "instance_root", return_value=self.inst / "wisp"):
+            before = self.get(route)
+            self.assertEqual(before["alerts"][0]["id"], "u1")
+            self.assertEqual(before["devices"][0]["time_sensitive"], "unsupported")
+            self.error(self.api(route + "/cancel", "POST", {"id": "bad"}), 400, "bad_request")
+            self.error(self.api(route + "/cancel", "POST", {"id": "u9"}), 404, "not_found")
+            after = self.get(route + "/cancel", method="POST", data={"id": "u1"})
+            self.assertEqual(after["alerts"], [])
+            self.assertEqual(after["ended"][0]["ended_by"], "operator")
+            self.error(self.api(route + "/cancel", "POST", {"id": "u1"}), 409, "refused")
 
     def test_widget_registration_routes_and_refusals(self):
         path = "/app/v1/push/widgets"

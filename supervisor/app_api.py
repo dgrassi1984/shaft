@@ -2229,10 +2229,13 @@ def _comment(req: Request, n: str, act: str | None = None) -> Response:
 # -- push (§11) -------------------------------------------------------------------------------------------------------
 def _register(req: Request) -> Response:
     data = _body(req)
+    if "time_sensitive" in data and data["time_sensitive"] not in ("enabled", "disabled", "unsupported"):
+        raise Refusal(400, "bad_request", "Invalid time_sensitive setting.")
     if problem := apns.configured():
         raise Refusal(503, "push_off", problem)
     try:
-        apns.register(req.device, *(_str(data, k) for k in ("token", "env", "topic", "platform")))
+        apns.register(req.device, *(_str(data, k) for k in ("token", "env", "topic", "platform")),
+                      time_sensitive=data.get("time_sensitive", "unknown"))
     except ValueError as e:
         raise Refusal(400, "bad_request", str(e)) from None
     return _json(200, {"push": apns.status(req.device)})
@@ -3901,6 +3904,30 @@ def _orders_verb(req: Request, n: str, action: str, *values: str) -> Response:
     return _json(200, {k: last[k] for k in ("orders", "dropped", "max_text", "max_orders")})
 
 
+def _alerts_verb(req: Request, n: str, action: str, *values: str) -> Response:
+    from . import actions
+    code, rows = actions.run_json(["alerts", "--json", n, action, *values], who=_who(req))
+    last = rows[-1] if rows else {}
+    if code != 0 or not last.get("ok"):
+        kind = last.get("code")
+        status = {"bad_request": 400, "not_found": 404}.get(kind, 409)
+        raise Refusal(status, kind if kind in ("bad_request", "not_found") else "refused", _verb_said(rows))
+    return _json(200, {k: last[k] for k in ("alerts", "ended", "devices")})
+
+
+def _get_alerts(req: Request, n: str) -> Response:
+    return _alerts_verb(req, n, "list")
+
+
+def _cancel_alert(req: Request, n: str) -> Response:
+    from . import urgent_alerts
+    data = _body(req)
+    oid = data.get("id")
+    if set(data) != {"id"} or not isinstance(oid, str) or not urgent_alerts.ID.fullmatch(oid):
+        raise Refusal(400, "bad_request", "A valid urgent alert id is required.")
+    return _alerts_verb(req, n, "cancel", oid)
+
+
 def _get_orders(req: Request, n: str) -> Response:
     return _orders_verb(req, n, "list")
 
@@ -4273,6 +4300,8 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/access/{N}", {"GET": _get_access, "POST": _set_access}),
     (rf"/keys/{N}", {"GET": _get_keys, "POST": _set_key}),
     (rf"/keys/{N}/delete", {"POST": _delete_key}),
+    (rf"/urgent-alerts/{N}", {"GET": _get_alerts}),
+    (rf"/urgent-alerts/{N}/cancel", {"POST": _cancel_alert}),
     (rf"/orders/{N}", {"GET": _get_orders, "POST": _add_order}),
     (rf"/orders/{N}/drop", {"POST": _drop_order}),
     (r"/messengers/(?P<app>signal|whatsapp)/chats", {"GET": _messenger_chats}),
