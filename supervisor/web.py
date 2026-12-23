@@ -2003,7 +2003,7 @@ def _artifact(name: str, qs: dict, dest: str) -> Response:
     try:
         page = artifacts._page(name, qs.get("a", ""), expected)
         policy = (deck.header_policy() if page["kind"] == "deck" else
-                  TEXT_ARTIFACT_CSP if page["source"] == artifacts.TEXT else ARTIFACT_CSP)
+                  TEXT_ARTIFACT_CSP if page["source"] == artifacts.TEXT or page.get("word") else ARTIFACT_CSP)
     except (artifacts.KindChanged, deck.Missing):
         if not download:
             return _artifact_kind_changed()
@@ -2222,11 +2222,14 @@ def _sent_during(name: str, chat: dict | None, archived: bool = False) -> list[d
 def _chat_file(cid: str, k: int, j: int) -> Response | None:
     from . import web_chat
     chat = web_chat.load(cid)
+    a = _chat_attachment(chat, k, j)
+    return _serve_attachment(a, f"chat {cid} turn {k}") if a is not None else None
+
+
+def _chat_attachment(chat: dict | None, k: int, j: int) -> dict | None:
     turns = (chat or {}).get("turns") or []
     atts = turns[k].get("attachments") or [] if 0 <= k < len(turns) else []
-    if not 0 <= j < len(atts):
-        return None
-    return _serve_attachment(atts[j], f"chat {cid} turn {k}")
+    return atts[j] if 0 <= j < len(atts) else None
 
 
 def _config_history(name: str) -> list[str]:
@@ -2453,13 +2456,16 @@ def _image_type(data: bytes) -> str | None:
 
 def _file(file: str, k: int) -> Response | None:
     m = _message(file)
+    a = _message_attachment(m, k)
+    return _serve_attachment(a, f"message {file}") if a is not None else None
+
+
+def _message_attachment(m: dict | None, k: int) -> dict | None:
     atts = (m or {}).get("attachments") or []
-    if not 0 <= k < len(atts):
-        return None
-    return _serve_attachment(atts[k], f"message {file}")
+    return atts[k] if 0 <= k < len(atts) else None
 
 
-def _serve_attachment(a: dict, where: str) -> Response | None:
+def _read_attachment(a: dict, where: str, limit: int | None = None) -> tuple[str, bytes] | None:
     path = attachment_path(a)
     if path is None:
         log(f"web refused to serve an attachment of {where}: {a.get('path')!r} is not a plain file in an instance's "
@@ -2467,11 +2473,18 @@ def _serve_attachment(a: dict, where: str) -> Response | None:
         return None
     root, rest = _attachment_root(path)
     try:                                          # opened with no link followed: nothing swapped in after the check
-        data = read_beneath(root, rest.parts)
+        data = read_beneath(root, rest.parts, limit)
     except (UnsafePath, OSError) as e:
         log(f"web refused to serve an attachment of {where}: {e}")
         return None
-    name = a.get("name") or path.name
+    return a.get("name") or path.name, data
+
+
+def _serve_attachment(a: dict, where: str) -> Response | None:
+    found = _read_attachment(a, where)
+    if found is None:
+        return None
+    name, data = found
     disposition = "attachment; filename*=UTF-8''" + urllib.parse.quote(name, safe="")
     if ctype := _image_type(data):
         return Response(200, data, {"Content-Type": ctype, "Content-Disposition": disposition.replace(
