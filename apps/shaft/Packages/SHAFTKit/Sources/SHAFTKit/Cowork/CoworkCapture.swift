@@ -121,7 +121,38 @@ public struct CoworkManualDraft {
     }
 }
 
+/// Actual playback of an utterance, on the same clock as the transcript.
+public enum CoworkPlaybackEvent: Sendable {
+    case started(id: Int, text: String, at: TimeInterval)
+    case finished(id: Int, at: TimeInterval)
+}
+
+/// Playback history shared by consecutive sentences and late transcript results.
+public struct CoworkOwnVoice {
+    private var timeline = SpokenTimeline()
+
+    public init() {}
+
+    public mutating func started(_ id: Int, text: String, at: TimeInterval) {
+        timeline.started(id, text: text, at: at)
+    }
+
+    public mutating func finished(_ id: Int, at: TimeInterval) { timeline.finished(id, at: at) }
+    public mutating func cut(at: TimeInterval) { timeline.cut(at: at) }
+    /// Heard after its speech. A last word that is not its own may be the operator's, answering at once.
+    public func isOwn(_ event: TranscriptEvent) -> Bool {
+        let match = self.match(event)
+        return match.isEcho && match.otherIndices.last != match.words - 1
+    }
+
+    fileprivate func match(_ event: TranscriptEvent) -> SpokenTimeline.Match {
+        timeline.match(event, text: event.text)
+    }
+}
+
 public struct CoworkSpeechInterruption {
+    // Without echo cancellation the transcriber can mishear a few of the reply's own words.
+    private static let mixedInterruptionWords = 3
     private let playbackStartedAt: TimeInterval
     private var speech: ClosedRange<TimeInterval>?
 
@@ -129,14 +160,35 @@ public struct CoworkSpeechInterruption {
         self.playbackStartedAt = playbackStartedAt
     }
 
-    public mutating func shouldStop(for event: TranscriptEvent, name: String) -> Bool {
+    public mutating func shouldStop(for event: TranscriptEvent, name: String,
+                                    ownVoice: CoworkOwnVoice = CoworkOwnVoice()) -> Bool {
         let audio = event.audio ?? event.at...event.at
         guard audio.upperBound >= playbackStartedAt,
               event.text.contains(where: { $0.isLetter || $0.isNumber }) else { return false }
-        let command = audio.lowerBound >= playbackStartedAt ? event.text
-            : event.words.filter { $0.said.lowerBound >= playbackStartedAt }.map(\.text).joined()
-        if CoworkCapture.stopsSpeech(command, name: name) { return true }
+        let match = ownVoice.match(event)
+        // The words that are not its own, said since this sentence began (one before it may be its last one's, misheard).
+        var others = Array(zip(match.otherIndices, match.others)), timed = true
+        if audio.lowerBound < playbackStartedAt {
+            let times = event.words.flatMap { word in
+                VoiceTurn.normalized(word.text).split(separator: " ").map { _ in word.said.lowerBound }
+            }
+            timed = times.count == match.words
+            others = timed ? others.filter { times[$0.0] >= playbackStartedAt } : []
+        }
+        // A command among them counts even if the rest is a close match.
+        if CoworkCapture.stopsSpeech(others.map(\.1).joined(separator: " "), name: name) { return true }
+        if match.isEcho { return false }
         let start = max(audio.lowerBound, playbackStartedAt)
+        if match.matched > 0 {
+            guard timed else { return match.longestOther >= Self.mixedInterruptionWords && audio.upperBound - start >= 1 }
+            var run = 0, last = -2
+            for (index, _) in others {
+                run = index == last + 1 ? run + 1 : 1
+                last = index
+                if run >= Self.mixedInterruptionWords { return true }
+            }
+            return false
+        }
         if let previous = speech, start <= previous.upperBound + 0.5 {
             speech = min(previous.lowerBound, start)...max(previous.upperBound, audio.upperBound)
         } else {
