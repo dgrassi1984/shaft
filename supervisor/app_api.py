@@ -1805,6 +1805,7 @@ def _artifacts(req: Request, n: str) -> Response:
     return _json(200, {"dir": artifacts.DIR, "can_delete": True, "can_rename": True, "artifacts": [
         {"slug": a["slug"], "title": a["title"], "mtime": stamp(a["mtime"]), "bytes": a["bytes"],
          "version": a["version"], "changed": a["changed"], "problems": a["problems"], "kind": a["kind"],
+         "state_rev": artifacts.state_revision(n, a["slug"]) if a["kind"] == "page" else "",
          "open_comments": counts.get(f"{artifacts.DIR}/{a['slug']}/", 0),
          "comments_rev": revs.get(f"{artifacts.DIR}/{a['slug']}/", ""), "pinned": a["slug"] in pins} for a in listing]})
 
