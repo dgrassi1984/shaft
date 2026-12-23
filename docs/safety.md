@@ -288,7 +288,6 @@ unknown and the action is never retried automatically.
 While an action runs, and for two seconds after, the browser itself refuses the never list, local addresses, file
 downloads and, without an approval, form requests, in the tab and in any tab the action opens. An approval covers the
 page's hidden form values too, though the card only counts them, and is checked again after the pointer has moved.
-What stays open: a site can call a consequential button something harmless, and its scripts can send data without a form.
 
 Opening an address or following a plain link is a signed-in GET and can change something on a badly made site.
 A hostile page can dress a consequential script click as a harmless one, or send data by script without a form.
