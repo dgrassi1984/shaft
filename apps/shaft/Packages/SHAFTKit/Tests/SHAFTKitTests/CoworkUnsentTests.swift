@@ -89,13 +89,12 @@ struct CoworkUnsentTests {
                                           device: "d-1", secret: "s", name: "mac", login: "local")
         let store = CoworkUnsent(file: file)
         var item = CoworkUnsent.Item(text: "first words", instance: "example", language: .en, credential: credential)
+        // No disk read between the two: the second must fall within a second of the first write, which is checked below.
         store.put(item)
-        #expect(CoworkUnsent(file: file).items == [item])
         item.text = "last words"
         store.put(item)
         #expect(CoworkUnsent(file: file).items.first?.text == "first words")
-        try await Task.sleep(for: .milliseconds(1200))
-        #expect(CoworkUnsent(file: file).items == [item])
+        #expect(await eventually { [item] in CoworkUnsent(file: file).items == [item] })
         let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
         #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
         var other = credential

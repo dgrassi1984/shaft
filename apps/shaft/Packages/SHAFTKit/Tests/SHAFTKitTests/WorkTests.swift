@@ -321,7 +321,7 @@ struct WorkTests {
         }
         let refresh = Task { await store.refresh(instances: []) }
         defer { refresh.cancel(); Task { await gate.release() } }
-        try #require(await eventually(within: .seconds(2)) { await gate.entered })
+        try #require(await eventually { await gate.entered })
         server.setAnswer { request in
             if request.method == "POST" {
                 return .json(409, #"{"error":{"code":"refused","message":"Group refused."}}"#)
@@ -354,7 +354,7 @@ struct WorkTests {
         }
         let action = Task { await store.setGroup(item, group: "grp-example", instances: ["example"]) }
         defer { action.cancel(); Task { await actionGate.release() } }
-        try #require(await eventually(within: .seconds(2)) { await actionGate.entered })
+        try #require(await eventually { await actionGate.entered })
         server.setAnswer { _ in
             var response = StubServer.Response.json(200, CommitmentsTests.page)
             response.beforeReply = { await refreshGate.hold() }
@@ -362,7 +362,7 @@ struct WorkTests {
         }
         let refresh = Task { await store.refresh(instances: ["example"]) }
         defer { refresh.cancel(); Task { await refreshGate.release() } }
-        try #require(await eventually(within: .seconds(2)) { await refreshGate.entered })
+        try #require(await eventually { await refreshGate.entered })
         await actionGate.release()
         await action.value
         #expect(store.groupError?.message == "Group refused.")
@@ -452,7 +452,7 @@ struct WorkTests {
         let store = WorkStore(client: server.client)
         let old = Task { await store.loadDetail(WorkKey(instance: "one", id: "shared")) }
         defer { old.cancel(); Task { await gate.release() } }
-        try #require(await eventually(within: .seconds(2)) { await gate.entered })
+        try #require(await eventually { await gate.entered })
         await store.loadDetail(WorkKey(instance: "two", id: "shared"))
         await gate.release()
         await old.value
@@ -476,7 +476,7 @@ struct WorkTests {
         }
         let mutation = Task { await store.ignoreWaiting(.questions(["q"])) }
         defer { mutation.cancel(); Task { await gate.release() } }
-        try #require(await eventually(within: .seconds(2)) { await gate.entered })
+        try #require(await eventually { await gate.entered })
         await store.refresh(instances: [])
         #expect(store.waiting.isEmpty)
         server.setAnswer { _ in .json(200, #"{"items":[]}"#) }
@@ -498,7 +498,7 @@ struct WorkTests {
         }
         let stale = Task { await store.refresh(instances: []) }
         defer { stale.cancel(); Task { await gate.release() } }
-        try #require(await eventually(within: .seconds(2)) { await gate.entered })
+        try #require(await eventually { await gate.entered })
         server.setAnswer { request in
             request.method == "POST"
                 ? .json(200, #"{"ignored":1,"skipped":[]}"#)
@@ -580,7 +580,7 @@ struct WorkTests {
         await store.loadDetail(WorkKey(instance: "example", id: "a"))
         let refresh = Task { await store.refresh(instances: ["example"]) }
         defer { refresh.cancel(); Task { await gate.release() } }
-        try #require(await eventually(within: .seconds(2)) {
+        try #require(await eventually {
             await gate.entered && store.works.count == 1 && store.waiting.count == 1
         })
         await gate.release()
