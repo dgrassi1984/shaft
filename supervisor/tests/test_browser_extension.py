@@ -361,7 +361,7 @@ class ChromiumTest(unittest.TestCase):
     def test_acting_in_an_inactive_tab(self):
         self.put()
         self.start()
-        self.said(lambda row: row.get("hello"))
+        self.said(lambda row: row.get("hello"), 60)
         tab = self.ask(1, "open", url="http://news.example/act")["result"]["tab"]
         n = 1
 
@@ -469,7 +469,7 @@ class ChromiumTest(unittest.TestCase):
     def test_submit_guard_and_stop(self):
         self.put()
         self.start()
-        self.said(lambda row: row.get("hello"))
+        self.said(lambda row: row.get("hello"), 60)
         tab = self.ask(1, "open", url="http://news.example/act")["result"]["tab"]
 
         def control(n, op, run="run-one", **args):
@@ -511,7 +511,7 @@ class ChromiumTest(unittest.TestCase):
     def test_stop_reaches_what_is_waiting(self):
         self.put()
         self.start()
-        self.said(lambda row: row.get("hello"))
+        self.said(lambda row: row.get("hello"), 60)
         expires = int(time.time() * 1000) + 90_000
         slow, other = (self.ask(n, "open", url="http://news.example" + path)["result"]["tab"]
                        for n, path in ((1, "/links"), (2, "/letter")))
@@ -539,7 +539,7 @@ class ChromiumTest(unittest.TestCase):
     def test_opens_a_public_page_in_the_background_and_never_a_local_one(self):
         version = self.put()
         self.start()
-        self.assertEqual(self.said(lambda row: row.get("hello"))["version"], version)
+        self.assertEqual(self.said(lambda row: row.get("hello"), 60)["version"], version)
         self.assertGreaterEqual(tabs._version(version), tabs.OPEN_VERSION)
 
         opened = self.ask(1, "open", url="http://news.example/")

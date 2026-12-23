@@ -374,6 +374,8 @@ async function goBack(state) {
 
 async function settled(state) {
   const end = Date.now() + 4000;
+  // What the action sets off, or the browser refuses, comes a moment later, and later still on a busy Mac.
+  await new Promise(resolve => setTimeout(resolve, 600));
   let tab, loading;
   do {
     await new Promise(resolve => setTimeout(resolve, 200));

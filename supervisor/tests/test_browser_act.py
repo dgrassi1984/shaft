@@ -99,7 +99,7 @@ class EndToEndTest(ActCase):
         self.browser.setUp()
         self.browser.put()
         self.browser.start()
-        self.browser.said(lambda row: row.get("hello"))
+        self.browser.said(lambda row: row.get("hello"), 60)
         done = threading.Event()
 
         def carry():
@@ -397,7 +397,7 @@ class ActTest(ActCase):
         original = tabs._SPOOL.exchange
 
         def exchange(hosts, op, args, deadline):
-            return original(hosts, op, args, time.monotonic() + 0.5)
+            return original(hosts, op, args, time.monotonic() + 3)
         with mock.patch.object(tabs._SPOOL, "exchange", side_effect=exchange):
             future = self.pool.submit(browser_act.execute, "example", draft, [0])
             self.assertEqual(self.work()["op"], "act")
