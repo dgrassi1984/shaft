@@ -2,17 +2,25 @@ import SHAFTKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// A message's files: pictures as thumbnails (space kept while they load), the rest as chips. A tap opens the file: Markdown as a page, the rest in the file preview sheet on macOS or Quick Look on iOS.
+/// A message's files: pictures as thumbnails (space kept while they load), the rest as chips. Word files open as
+/// artifacts in a chat; other files open as Markdown pages or in the file preview.
 struct AttachmentsView: View {
     let attachments: [Attachment]
     @Environment(InstancesStore.self) private var store
     @Environment(FilePreview.self) private var preview
+    @Environment(ChatScreenModel.self) private var screen: ChatScreenModel?
 
     var body: some View {
         if !attachments.isEmpty {
             VStack(alignment: .leading, spacing: Design.Space.s8) {
                 ForEach(Array(attachments.enumerated()), id: \.offset) { _, attachment in
-                    let open = { preview.open(attachment, client: store.client) }
+                    let open = {
+                        if let screen, (attachment.name as NSString).pathExtension.lowercased() == "docx" {
+                            preview.openWord(attachment, client: store.client, screen: screen)
+                        } else {
+                            preview.open(attachment, client: store.client)
+                        }
+                    }
                     if attachment.image {
                         Button(action: open) {
                             Thumbnail(attachment: attachment)

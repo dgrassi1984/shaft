@@ -113,11 +113,14 @@ public final class APIClient: Sendable {
     public let credential: ServerCredential
     let session: URLSession
     public let cache: ResponseCache?
+    public let thumbnailCache: ThumbnailCache?
+    public let thumbnailSessionID = UUID()
     /// Each instance's last voices answer from this server (§17), from any voice route: what voice mode speaks with.
     let knownVoices: KnownVoices
 
     public init(credential: ServerCredential, session: URLSession = .shared, cache: ResponseCache? = nil) {
         self.cache = cache
+        thumbnailCache = cache == nil ? nil : try? ThumbnailCache.standard(origin: credential.baseURL)
         self.credential = credential
         self.session = session
         knownVoices = KnownVoices(server: credential.baseURL)
@@ -687,6 +690,22 @@ public final class APIClient: Sendable {
 
     public func artifactPage(_ instance: String, slug: String) async throws -> ArtifactPage {
         try await get("/app/v1/artifacts/\(instance)/page", query: [URLQueryItem(name: "slug", value: slug)])
+    }
+
+    public func openWord(_ instance: String, attachment: String) async throws -> WordArtifact {
+        try await post("/app/v1/artifacts/\(instance)/word", json: ["attachment": attachment])
+    }
+
+    public func downloadWord(_ instance: String, slug: String, comments: Bool) async throws
+        -> (file: DownloadedFile, unplaced: Int) {
+        let route = "/app/v1/artifacts/\(instance)/word"
+        var query = [URLQueryItem(name: "slug", value: slug)]
+        if comments { query.append(URLQueryItem(name: "comments", value: "1")) }
+        let request = makeRequest("GET", route, query: query)
+        let (data, response) = try await send(request, path: route)
+        let file = DownloadedFile(data: data, filename: Self.filename(response), mimeType: response.mimeType)
+        let unplaced = Int(response.value(forHTTPHeaderField: "X-Shaft-Unplaced") ?? "") ?? 0
+        return (file, unplaced)
     }
 
     public func artifactState(_ instance: String, slug: String) async throws -> ArtifactState {

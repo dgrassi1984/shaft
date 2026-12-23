@@ -23,8 +23,6 @@ class ServicePriorityTest(unittest.TestCase):
                 plist = autonomy._plist(name)
                 if name in ("web", "api"):
                     self.assertEqual(plist["ProcessType"], "Interactive")
-                elif name == "listen":
-                    self.assertEqual(plist["ProcessType"], "Background")
                 else:
                     self.assertNotIn("ProcessType", plist)
 

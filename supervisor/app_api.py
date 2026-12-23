@@ -361,10 +361,13 @@ def _instances(req: Request) -> Response:
     from . import calendar_proposals, reminders
     side = order.sidebar(names)
     waiting_items = waiting.items(names + paused_names, history=history)
+    meeting_counts = meetings.counts()
+    # Use the same snapshot for both badges if a meeting changed between the two reads.
+    meeting_counts["waiting"] = sum(item["kind"] == "meeting" for item in waiting_items)
     return _etagged(req, {"instances": rows, "paused": paused, "instances_rev": order.instance_rev(),
                           "badge": sum(unread.values()), "pins": order.artifact_pins(side), "sidebar_pins": side,
                           "reminders": {**reminders.counts(), "enabled": any(core.reminders_enabled(n) for n in names)},
-                          "meetings": meetings.counts(), "approvals": calendar_proposals.counts(),
+                          "meetings": meeting_counts, "approvals": calendar_proposals.counts(),
                           "waiting": waiting.count_items(waiting_items)})
 
 
@@ -1802,6 +1805,8 @@ def _artifacts(req: Request, n: str) -> Response:
     return _json(200, {"dir": artifacts.DIR, "can_delete": True, "can_rename": True, "artifacts": [
         {"slug": a["slug"], "title": a["title"], "mtime": stamp(a["mtime"]), "bytes": a["bytes"],
          "version": a["version"], "changed": a["changed"], "problems": a["problems"], "kind": a["kind"],
+         **({"word": a["word"]} if "word" in a else {}),
+         "state_rev": artifacts.state_revision(n, a["slug"]) if a["kind"] == "page" and "word" not in a else "",
          "open_comments": counts.get(f"{artifacts.DIR}/{a['slug']}/", 0),
          "comments_rev": revs.get(f"{artifacts.DIR}/{a['slug']}/", ""), "pinned": a["slug"] in pins} for a in listing]})
 
@@ -1959,6 +1964,82 @@ def _artifact_page(req: Request, n: str) -> Response:
         threads, rev = [], ""
     return _json(200, {**page, "target": target, "comments_rev": rev,
                        "threads": [_thread(t, page["version"]) for t in threads]})
+
+
+def _word_attachment(url: str, n: str) -> dict:
+    """Only a canonical file URL of a chat or message belonging to this instance."""
+    from . import web_chat
+    chat = re.fullmatch(rf"{PREFIX}/file/chat/{CID}/([0-9]+)/([0-9]+)", url)
+    message = re.fullmatch(rf"{PREFIX}/file/message/([^/?#\s]+)/([0-9]+)", url)
+    match = chat or message
+    if match is None:
+        raise Refusal(400, "bad_request", "Send a chat or message attachment URL.")
+    try:
+        indices = tuple(map(int, match.groups()[1:]))
+    except ValueError:
+        raise Refusal(404, "not_found", "No such file (any more).") from None
+    if chat:
+        row = web_chat.load(chat["cid"])
+        a = web._chat_attachment(row, *indices) if row and row.get("instance") == n else None
+    else:
+        if re.search(r"%(?![0-9a-fA-F]{2})", message[1]):
+            raise Refusal(400, "bad_request", "Invalid attachment URL.")
+        try:
+            file = urllib.parse.unquote(message[1], errors="strict")
+        except UnicodeError:
+            raise Refusal(400, "bad_request", "Invalid attachment URL.") from None
+        if file in (".", "..") or any(c in "/\\" or ord(c) < 32 or ord(c) == 127 for c in file):
+            raise Refusal(400, "bad_request", "Invalid attachment URL.")
+        row = web._message(file)
+        a = web._message_attachment(row, *indices) if row and n in (row.get("from"), row.get("to")) else None
+    if a is None:
+        raise Refusal(404, "not_found", "No such file (any more).")
+    return a
+
+
+def _artifact_word(req: Request, n: str) -> Response:
+    from . import artifacts, core, doc_comments, docexport, wordfile
+    if req.method == "POST":
+        a = _word_attachment(_str(_body(req), "attachment"), n)
+        try:
+            found = web._read_attachment(a, "Word artifact", wordfile.MAX_FILE)
+            if found is None:
+                raise Refusal(404, "not_found", "No such file (any more).")
+            file, data = found
+            page_seen.baseline(n)
+            s, created = artifacts._create_word(n, file, data)
+            if created:
+                page_seen.operator_saved(n, "artifacts", s, artifacts._word_version(data))
+            opened = artifacts.summary(n, s)
+            if opened is None:
+                raise Refusal(404, "not_found", "The Word artifact is not there (any more).")
+            return _json(200, {"slug": s, "title": opened["title"]})
+        except (core.TooBig, artifacts.Refused) as e:
+            raise Refusal(409, "refused", str(e)) from None
+    s = req.query.get("slug", "")
+    comments = req.query.get("comments", "")
+    if not artifacts.SLUG.fullmatch(s) or comments not in ("", "1"):
+        raise Refusal(400, "bad_request", "Send an artifact slug and optional comments=1.")
+    try:
+        file, data = artifacts.word_data(n, s)
+        headers = {}
+        if comments == "1":
+            operator = core.instance_config(n).get("OPERATOR_NAME", "").strip() or "Operator"
+            threads = [{"anchor": t["anchor"], "posts": [
+                {"by": operator if p["by"] == "operator" else p["by"],
+                 "text": p["text"] + "".join("\n\n" + doc_comments._suggestion_fence(one)
+                                              for one in p.get("suggestions") or []), "ts": p["ts"]}
+                for p in t["posts"]]} for t in doc_comments.threads(n, f"{artifacts.DIR}/{s}/") if t["state"] == "open"]
+            data, unplaced = wordfile.annotate(data, threads)
+            file = file.rsplit(".", 1)[0] + " (comments).docx"
+            headers["X-Shaft-Unplaced"] = str(unplaced)
+    except artifacts.Missing as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except (artifacts.Refused, doc_comments.Refused, wordfile.Refused) as e:
+        raise Refusal(409, "refused", str(e)) from None
+    headers.update({"Content-Type": docexport.DOCX, "Content-Disposition":
+                    "attachment; filename*=UTF-8''" + urllib.parse.quote(file, safe="")})
+    return Response(200, data, headers)
 
 
 def artifact_state(n: str, method: str, query: dict, data: dict) -> dict:
@@ -3943,7 +4024,8 @@ def _meeting_metadata(row: dict) -> dict:
     public = {key: value for key, value in row.items() if key not in private}
     return {**public, "has_transcript": meetings.has_transcript(row),
             "unnamed_speakers": meetings.unnamed_speakers(row),
-            **{key: stamp(row[key]) for key in ("created", "started", "ended", "audio_deleted") if key in row}}
+            **{key: stamp(row[key]) for key in ("created", "started", "ended", "audio_deleted", "ready_at")
+               if key in row}}
 
 
 def _create_meeting(req: Request) -> Response:
@@ -3989,7 +4071,11 @@ def _show_meeting(req: Request, meeting_id: str) -> Response:
 
 
 def _update_meeting(req: Request, meeting_id: str) -> Response:
-    return _json(200, _meeting_metadata(_meeting_call(meetings.update, meeting_id, _body(req))))
+    changes = _body(req)
+    row = _meeting_call(meetings.update, meeting_id, changes)
+    if changes.keys() & {"account", "leave_unnamed"}:
+        apns.refresh_widgets()
+    return _json(200, _meeting_metadata(row))
 
 
 def _meeting_proposals(req: Request) -> Response:
@@ -4000,7 +4086,10 @@ def _meeting_proposals(req: Request) -> Response:
 def _decide_meeting_proposal(req: Request) -> Response:
     from . import meeting_proposals
     data = _body(req)
-    return _json(200, _meeting_call(meeting_proposals.decide, data.get("id"), data.get("approve")))
+    row = _meeting_call(meeting_proposals.decide, data.get("id"), data.get("approve"))
+    if data.get("approve"):
+        apns.refresh_widgets()
+    return _json(200, row)
 
 
 def _upcoming_meetings(req: Request) -> Response:
@@ -4015,13 +4104,17 @@ def _upcoming_meetings(req: Request) -> Response:
 
 
 def _reprocess_meeting(req: Request, meeting_id: str) -> Response:
-    return _json(200, _meeting_metadata(_meeting_call(meetings.reprocess, meeting_id)))
+    row = _meeting_call(meetings.reprocess, meeting_id)
+    apns.refresh_widgets()
+    return _json(200, _meeting_metadata(row))
 
 
 def _delete_meeting(req: Request, meeting_id: str) -> Response:
     from . import meetings_delete
     forget = _meeting_flag(req, "forget_voices")
-    return _json(200, _meeting_call(meetings_delete.delete, meeting_id, forget_voices=forget))
+    row = _meeting_call(meetings_delete.delete, meeting_id, forget_voices=forget)
+    apns.refresh_widgets()
+    return _json(200, row)
 
 
 def _delete_meeting_audio(req: Request, meeting_id: str) -> Response:
@@ -4074,7 +4167,9 @@ def _meeting_speaker(req: Request, meeting_id: str) -> Response:
         raise Refusal(400, "bad_request", "Supply either name or merge_into.")
     operation, value = ((speakers.name_label, body["name"]) if "name" in body
                         else (speakers.merge_labels, body["merge_into"]))
-    return _json(200, _meeting_call(operation, meeting_id, body.get("label"), value))
+    row = _meeting_call(operation, meeting_id, body.get("label"), value)
+    apns.refresh_widgets()
+    return _json(200, row)
 
 
 def _list_speakers(req: Request) -> Response:
@@ -4193,6 +4288,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/docs/{N}/comment(?:/(?P<act>edit|delete|send|state))?", {"POST": _comment}),
     (rf"/artifacts/{N}", {"GET": _artifacts}),
     (rf"/artifacts/{N}/page", {"GET": _artifact_page}),
+    (rf"/artifacts/{N}/word", {"GET": _artifact_word, "POST": _artifact_word}),
     (rf"/artifacts/{N}/state", {"GET": _artifact_state, "POST": _artifact_state}),
     (rf"/artifacts/{N}/deck", {"GET": deck_route, "POST": deck_route}),
     (rf"/artifacts/{N}/deck/(?P<action>versions|version)", {"GET": deck_route}),

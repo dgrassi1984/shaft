@@ -275,7 +275,8 @@ private struct ArtifactRow: View {
     var body: some View {
         let large = typeSize.isAccessibilitySize
         HStack(alignment: large ? .firstTextBaseline : .center, spacing: Design.Space.s12) {
-            Image(systemName: entry.kind == "deck" ? "rectangle.on.rectangle.angled" : "chart.bar.doc.horizontal")
+            Image(systemName: entry.word != nil ? "doc.richtext" :
+                  entry.kind == "deck" ? "rectangle.on.rectangle.angled" : "chart.bar.doc.horizontal")
                 .foregroundStyle(Color.brand)
                 .frame(width: iconWidth)
                 .accessibilityHidden(true)
@@ -294,9 +295,7 @@ private struct ArtifactRow: View {
                             .accessibilityLabel("pinned to the sidebar")
                     }
                 }
-                Text(entry.kind == "deck"
-                     ? "\(String(localized: "Slides", table: "Deck")) · \(Stamp.short(entry.mtime)) · \(DocsTree.size(entry.bytes))"
-                     : "\(Stamp.short(entry.mtime)) · \(DocsTree.size(entry.bytes))")
+                Text(metadata)
                     .font(Design.Text.metadata)
                     .foregroundStyle(Color.textSecondary)
                 if large { problemCount }
@@ -307,6 +306,13 @@ private struct ArtifactRow: View {
         .frame(minHeight: 44)
         .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + iconWidth + Design.Space.s12 }
         .accessibilityElement(children: .combine)
+    }
+
+    private var metadata: String {
+        let details = "\(Stamp.short(entry.mtime)) · \(DocsTree.size(entry.bytes))"
+        if entry.word != nil { return "\(String(localized: "Word file", table: "Deck")) · \(details)" }
+        if entry.kind == "deck" { return "\(String(localized: "Slides", table: "Deck")) · \(details)" }
+        return details
     }
 
     @ViewBuilder

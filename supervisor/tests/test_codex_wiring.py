@@ -485,6 +485,14 @@ class BrokerTest(Case):
         self.assertEqual(json.loads(h.wfile.getvalue())["model"], LABEL)
         self.phone.assert_called_once()
 
+    def test_provider_failure_with_push_recipient_has_no_desktop_banner(self):
+        """Bug: provider failures duplicated the phone push with a Mac banner."""
+        with mock.patch("supervisor.webpush.can_wake", return_value=True):
+            self.b._channel_report(codexcli.CodexFailure("offline"))
+        self.phone.assert_called_once_with({"title": "Codex unavailable", "body": "offline",
+                                           "url": "/overview", "tag": "provider:codex"})
+        self.desktop.assert_not_called()
+
     def test_fallback_uses_normal_cloud_policy_pricing_and_daily_cap(self):
         self.channel.complete.side_effect = codexcli.CodexFailure("offline")
         self.b.secrets = {"OPENROUTER_API_KEY": "test-key"}

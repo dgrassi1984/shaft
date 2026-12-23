@@ -222,7 +222,7 @@ app offers Resume from Settings. Pause-all hides nothing.
   | `approvals` | object | `{pending, by_instance}`. Counts proposals awaiting a decision before expiry. `by_instance` maps instance names to nonzero pending counts. Reading the counts does not lock or change the approval journal. |
   | `waiting` | object | `{count, by_instance}` from [Waiting for you](#241-waiting-for-you), including individually paused instances. |
   | `reminders` | object | `{due, open, undated_open, kept, enabled}`. `due` counts active reminders at or past their fire time. `open` counts active reminders with a fire time. `undated_open` counts active reminders without one. `kept` counts every reminder the server still keeps, including those finished in the last 30 days. `enabled` is true when at least one instance has the Reminders grant. The apps show Reminders when `enabled` or `kept` is set. |
-  | `meetings` | object | `{processing, unfiled}`: meetings queued for or in transcription, and transcribed (`ready`) meetings no account holds yet. Uploading and failed meetings count for neither. The apps mark the Meetings row with a spinner and a count to file (absent from a server before them). |
+  | `meetings` | object | `{processing, unfiled, waiting}`. `processing` counts meetings queued for or in transcription. `unfiled` counts ready meetings without an account. `waiting` counts ready meetings that need an account or voices named (§24.1). The apps mark the Meetings row with a spinner and the waiting count. |
 
   The entries of `sidebar_pins` are `{"kind": "artifact", "instance", "slug", "title", "version", "changed"}` or
   `{"kind": "document", "instance", "path", "title", "version", "changed"}` (a document's title is the operator's name, else its file
@@ -1722,7 +1722,10 @@ the document meanwhile: read it again.
 
 The instance's artifacts live under `notes/artifacts/<slug>/`. Each folder contains a page (`index.html`, or
 `index.md` for a page of text) or a
-[slide deck](decks.md) (`deck.json`). The last changed first, at most 100, and any pinned one (§10.9) past those.
+[slide deck](decks.md) (`deck.json`), or a Word file (`.docx`). A Word file is shown when neither page nor deck is
+there. Temporary Word files starting with `~$` and hidden files are ignored. If several Word files are present,
+the alphabetically first is shown and the others are reported in `problems`. The last changed first, at most 100,
+and any pinned one (§10.9) past those.
 
 | Field | Type | |
 |---|---|---|
@@ -1731,11 +1734,13 @@ The instance's artifacts live under `notes/artifacts/<slug>/`. Each folder conta
 | `can_rename` | bool | `true` when the server supports renaming artifacts (§10.9.2). Offer Rename only when this is true. |
 | `artifacts` | list | `{slug, title, kind, mtime, bytes, version, problems, open_comments, comments_rev, pinned, changed}` |
 | `slug` | str | its folder: lowercase letters, digits, `-`, `_` |
-| `title` | str | The name the operator gave it (§10.9.2), else the page's `<title>` (an `index.md`'s first `# ` heading) or the deck's title. Falls back to the slug. |
+| `title` | str | The name the operator gave it (§10.9.2), else the page's `<title>` (an `index.md`'s first `# ` heading), the deck's title, or the Word file's name without its extension. Falls back to the slug. |
 | `kind` | str | `page` or `deck` |
+| `word` | str | Word file name, including `.docx`; absent for all other artifacts. |
 | `mtime` | timestamp | its newest file |
-| `bytes` | int | the assembled page's size (0 when it cannot be assembled) |
+| `bytes` | int | the assembled page's size (0 when it cannot be assembled); for a Word file whose preview is not cached, the file size. |
 | `version` | str | Changes when a displayed file changes, including deck images. Poll this list for version changes. |
+| `state_rev` | str | Changes when the page's saved state (§10.8.1) changes. `""` when absent or a deck. For thumbnail refreshes; never changes the page's version, time or seen mark. |
 | `changed` | bool | the current version has not been seen by the operator on any device (§10.13) |
 | `problems` | list of str | what the page lacks or wants from the network, an invalid `data.json`, a size over the limits: shown above the page |
 | `open_comments` | int | Number of open comment threads on the artifact |
@@ -1743,7 +1748,8 @@ The instance's artifacts live under `notes/artifacts/<slug>/`. Each folder conta
 | `pinned` | bool | pinned to the sidebar (§10.9); absent from a server before pins, which offers no Pin |
 
 `500 internal` "artifacts not readable: …" when the folder cannot be read (no folder yet is an empty list). One
-artifact that cannot be assembled is listed with why in `problems`, never dropping the others.
+artifact that cannot be assembled is listed with why in `problems`, never dropping the others. The listing does
+not render Word files. A renderer refusal is reported after a preview is attempted.
 
 ### 10.8 `GET /app/v1/artifacts/<n>/page?slug=<slug>`
 
@@ -1752,7 +1758,11 @@ The response has `{slug, title, kind, version, problems, html, target, comments_
 `anchor` is null for a whole-artifact comment and holds the selected text and its context for a selection comment.
 `doc_changed` compares the saved version with the current artifact version.
 
-The `html` field holds a single self-contained document. For `kind: "page"`, its scripts and styles
+A Word artifact also has `word` (its file name). Its preview is rendered by the supervisor from the file, with
+selection and print scripts. It has no instance script or saved page state. The original file can be downloaded
+with or without comments (§10.8.2).
+
+The `html` field holds a single self-contained document. For an HTML page, its scripts and styles
 are inlined, `data.json` is `window.SHAFT_DATA`, and its first element is a Content-Security-Policy `<meta>` that
 lets it load nothing (no network, no forms, no frames). It is the instance's code: the app shows it in a web view
 with no persistent storage and a rule list that blocks every load, loads it as a string with no base URL (never from
@@ -1778,7 +1788,7 @@ What a page keeps with `SHAFT.state` (a ticked box, a filter): one JSON object p
 supervisor in `notes/artifacts/<slug>/state.json`, where the instance reads it with its own file tools. It is not part
 of the page: writing it moves neither `version` nor the artifact's time. Every device reads the same state.
 
-The supervisor's script in every `kind: "page"` document defines `SHAFT.state.get(key)` (the value, or `null`),
+The supervisor's script in HTML and Markdown pages defines `SHAFT.state.get(key)` (the value, or `null`),
 `SHAFT.state.get()` (the whole object), `SHAFT.state.set(key, value)` and `SHAFT.state.remove(key)`, each a promise.
 The page names no artifact and reaches nothing itself: in the apps it calls the one reply handler `shaftState` (main
 frame only) with `{shaft: "state", op: "get" | "set" | "remove", key, json}`, where `json` is the value as JSON text;
@@ -1789,8 +1799,24 @@ an `id`, to its frame parent, which answers `{shaft: "state-reply", id, json}` o
 `GET ?slug=<slug>` answers `{slug, json}`. `POST {"slug", "op": "set", "key", "json"}` keeps the value; `POST {"slug",
 "op": "remove", "key"}` drops the key; both answer the state after it, as `GET` does. A key is 1–128 characters with no
 control characters; at most 256 keys and 256 KB in all. `400 bad_request` for a bad slug, op, key or value, or a state
-over the limits; `404 not_found` when there is no such artifact; `409 refused` for a deck, or a `state.json` that is not
+over the limits; `404 not_found` when there is no such artifact; `409 refused` for a deck, a Word artifact, or a `state.json` that is not
 one JSON object (the instance can write it too: it is never read as empty and overwritten).
+
+### 10.8.2 `POST|GET /app/v1/artifacts/<n>/word`
+
+Open a Word attachment with `POST {"attachment": "<url>"}`. The URL must be one of the file URLs in §8 for a
+chat or message of this instance. The server validates the Word file and copies it into an artifact folder.
+Opening identical bytes again reuses the existing artifact, including its comments. The response is `{slug, title}`.
+Limits are 20 MB for the Word file and 32 MB for its preview. `400 bad_request` for an invalid URL or body,
+`404 not_found` for an absent file or a message belonging to another instance, `409 refused` for a Word file
+that cannot be read or rendered.
+
+`GET ?slug=<slug>` downloads the original `.docx` byte for byte as an attachment, with its file name in
+`Content-Disposition` (`filename*=UTF-8''…`). With `&comments=1`, it downloads a copy named `<stem> (comments).docx`
+with the open SHAFT comment threads as Word comments. `X-Shaft-Unplaced` counts comments whose quoted text could
+not be found and that were attached to the first paragraph with the quoted text included. The original file and
+document text are never changed. `400 bad_request` for an invalid slug or comments parameter, `404 not_found` for
+an absent Word artifact, `409 refused` when the file cannot be read or annotated.
 
 ### 10.9 `POST /app/v1/artifacts/<n>/pin`
 
@@ -3001,7 +3027,7 @@ See [meeting storage and CLI](meetings.md).
 | POST | `/meetings/<id>/finish` | `{size, sha256, chunks}` | 200, meeting metadata (§20.3) |
 | GET | `/meetings` | | 200, `{meetings: [metadata]}`, newest first (§20.4) |
 | GET | `/meetings/<id>` | | 200, meeting metadata (§20.4) |
-| POST | `/meetings/<id>` | Meeting changes or `{"dismiss_account_suggestion": true}` | 200, updated meeting metadata (§20.4) |
+| POST | `/meetings/<id>` | Meeting changes, `{"dismiss_account_suggestion": true}`, or `{"leave_unnamed": bool}` | 200, updated meeting metadata (§20.4) |
 | GET | `/meetings/proposals` | | 200, `{proposals: [...]}` (§20.6) |
 | GET | `/meetings/upcoming` | `?until=today` (optional) | 200, `{events: [{key, title, start, end, account, join_url}]}`, with `until` for the day window (§20.7) |
 | POST | `/meetings/proposals` | `{id, approve}` | 200, decided proposal (§20.6) |
@@ -3064,11 +3090,15 @@ the account by hand clears `account_auto`.
 While `processing`, the metadata can carry `progress`: `{stage, fraction, eta_seconds, updated}`. `stage` is
 `decoding`, `speakers` (diarisation), `transcribing` or `finishing`; `fraction` runs from 0 to 1 and never goes back
 within one attempt; `eta_seconds` is `null` until the worker can estimate it. The worker estimates both from the
-step durations it measured on recent meetings, per second of audio. `progress.updated` is the worker's offset
+step durations it measured on recent meetings, per second of audio, and from the current step's measured pace when it
+is slower. Once a minute of expected work after decoding is done, the worker adjusts the future steps by the measured
+post-decode pace. `progress.updated` is the worker's offset
 timestamp and can include fractional seconds. `progress` is absent in every other state.
 `has_transcript` says whether a published transcript is saved.
 `unnamed_speakers` counts speakers without names in that transcript. It is `null` if the transcript is unpublished,
 missing, unreadable, or has invalid speaker data.
+`ready_at` is the offset timestamp of the last successful transcription, when recorded. Older meetings may lack it.
+`names_left: true` means the operator chose to leave the remaining voices unnamed. Otherwise the field is absent.
 
 `GET /meetings/<id>/transcript.md` returns the whole saved transcript as one Markdown document (title, date,
 duration, mode, account, speakers, then one paragraph per turn with its time and speaker name, and any gaps).
@@ -3097,9 +3127,14 @@ metadata, or `409` if there is no suggestion. Filing under any account clears th
 setting it turns `title_auto` off, so the calendar never replaces it.
 Changing the account on a ready meeting sends a watch note to eligible instances that have yet to receive it.
 
+Send `{"leave_unnamed": true}` alone to leave the remaining voices unnamed. A meeting that is not ready or has no
+unnamed voices returns `409 refused`. Send `{"leave_unnamed": false}` alone to clear that choice and allow the
+voices to appear again in Waiting for you (§24.1). A non-boolean value or other fields in the same request return
+`400 bad_request`. Both successful requests return updated metadata.
+
 `POST /meetings/<id>/reprocess` queues a ready or failed meeting and clears its error and crash count.
 Other states return `409 refused`. The last published transcript stays available while the meeting is queued or
-processing, and after a failed attempt. A successful attempt replaces it.
+processing, and after a failed attempt. A successful attempt replaces it, updates `ready_at`, and clears `names_left`.
 
 Delete removes the meeting, including its audio or any saved chunks. Use `forget_voices=1` to also remove
 gallery samples learned from it. The flag defaults to `0`. It also takes back what reached instances (docs/meetings.md): the watch notes it
@@ -3313,13 +3348,14 @@ including state `failed` if submission to Google fails. An already decided or ex
 #### `GET /app/v1/waiting`
 
 Returns an ETagged `{items, count, by_instance}` object. It includes listed and individually paused
-instances, plus due reminders that have no instance. Items appear in this order.
+instances, plus due reminders that have no instance and waiting meetings. Items appear in this order.
 
 1. Pending calendar approvals before expiry.
 2. Unread questions with no recorded answer.
 3. Active reminders at or past their fire time.
 4. Contacts with messages waiting, using the same waiting count as §25.
-5. Questions found in delivered messages (`ask`) and unsent Gmail drafts (`draft`).
+5. Ready meetings that need an account or voices named (`meeting`).
+6. Questions found in delivered messages (`ask`) and unsent Gmail drafts (`draft`).
 
 Open questions leave this list on their own without being archived or modified in two cases:
 
@@ -3334,18 +3370,22 @@ leaves the list immediately, using the card record. Its `cid` opens the card's c
 A background refresh checks other drafts at most every two minutes. Unknown draft status is hidden.
 Reading the list never waits for Gmail.
 
+A ready meeting waits when `account` is null, at any age, or when it has unnamed speakers, `names_left` is not true,
+and it became ready at most `SHAFT_WAITING_QUESTION_DAYS` days ago (default `7`). The time is `ready_at`, falling
+back to `ended` and then `created` for older meetings. A meeting with both reasons contributes one item.
+
 Within each kind, items appear oldest first, with unknown times last. `count` is the number of items.
-`by_instance` maps instance names to their nonzero counts. A reminder without an instance contributes only
+`by_instance` maps instance names to their nonzero counts. A reminder without an instance and a meeting each contribute only
 to `count`.
 
 | Item field | Type | Meaning |
 |---|---|---|
-| `kind` | str | `approval`, `question`, `reminder`, `contact`, `ask`, or `draft` |
-| `id` | str | Unique within the kind. A question uses its feed key, an ask its message filename, a draft its draft ID. |
-| `instance` | str or null | The associated instance, if any. |
-| `title` | str | One line, up to 120 characters plus an ellipsis when cut. |
-| `detail` | str or null | The proposed event time, the reminder body's first line, or the number of messages waiting for a contact, when available. |
-| `at` | timestamp or null | When the item started waiting, or the contact's latest message time. |
+| `kind` | str | `approval`, `question`, `reminder`, `contact`, `meeting`, `ask`, or `draft` |
+| `id` | str | Unique within the kind. A question uses its feed key, an ask its message filename, a draft its draft ID, a meeting its meeting ID. |
+| `instance` | str or null | The associated instance, if any. Always null for a meeting. |
+| `title` | str | One line, up to 120 characters plus an ellipsis when cut. A meeting uses its title or `Untitled meeting` when blank. |
+| `detail` | str or null | The proposed event time, the reminder body's first line, or the number of messages waiting for a contact, when available. For a meeting, `Needs an account`, `1 voice to name` or `3 voices to name`, joined with ` · ` when both apply. |
+| `at` | timestamp or null | When the item started waiting, the contact's latest message time, or the time the meeting became ready. |
 | `until` | timestamp or null | The approval expiry, if any. |
 | `cid` | str or null | The app thread ID or `from` for Main, when the item opens a chat. |
 | `key` | str or null | The feed item key for a question. |
@@ -3354,6 +3394,7 @@ to `count`.
 | `text` | str or null | The question text with surrounding whitespace removed, up to 2000 characters plus `…` when cut. |
 | `work` | object or null | `{id, title}` of the associated work, when filed. |
 | `rev` | int or null | A reminder's revision: sent as `expect_rev`, it completes the reminder as it was shown. |
+| `voices` | int or null | Voices still waiting to be named in a meeting under the rule above. `0` if only filing is needed, null for other kinds. |
 
 Timestamps use §1.6.
 
@@ -3367,7 +3408,9 @@ Send a JSON object with one of these fields:
 - `{"questions": ["<key>", ...]}`: feed keys as returned by `GET /app/v1/waiting` (`"s"` plus the URL-encoded plain
   filename). Keys that are malformed, path-like, already archived, not questions, unknown, or from an unlisted
   instance are skipped and returned in `skipped`.
-- `{"items": ["ask:<id>", "draft:<id>"]}`: dismiss open asks or drafts without archiving a message or sending a draft.
+- `{"items": ["ask:<id>", "draft:<id>", "meeting:<id>"]}`: dismiss open asks or drafts without archiving a message
+  or sending a draft. For meetings, leave the voices unnamed. Meetings that are unknown or have no voices waiting
+  to be named are returned in `skipped`, including meetings that need only filing.
 - `{"older_than_days": N}`: a non-negative integer `N`. Archives every open question to the operator from listed and
   individually paused instances sent more than `N` days ago. `0` archives all open questions, including those hidden
   from `GET /app/v1/waiting` by `SHAFT_WAITING_QUESTION_DAYS` or a later operator turn.

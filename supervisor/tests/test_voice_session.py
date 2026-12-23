@@ -415,7 +415,8 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
             return json.load(r)
 
     def test_preparing_reuses_one_process_and_the_same_system_prompt_for_the_first_turn(self):
-        """Bug guarded: starting cold on the first spoken turn, or warming the wrong prompt."""
+        """Bug guarded: starting cold on the first spoken turn, or warming the wrong prompt. Gate flake
+        (2026-12-23): the next-turn preparation could already have written its request when this test read the file."""
         system = [{"role": "system", "content": "Open threads"}, {"role": "system", "content": "Main"}]
         self.assertEqual(self.prepare(system), {"warming": True})
         pid = self.session().proc.pid
@@ -426,11 +427,17 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
         self.assertFalse(runner.is_busy(self.name))
         spoken = self.content(self.turn([*system, {"role": "user", "content": "hello"}]))
         self.assertEqual(spoken, f"pid {pid} turn 2: hello")
-        self.assertEqual(len(self.launched), 1)
-        warm, turn = [json.loads(line) for line in (self.root / ".tmp/requests.jsonl").read_text().splitlines()]
+        requests = self.root / ".tmp/requests.jsonl"
+        self.assertTrue(wait_for(lambda: len(requests.read_text().splitlines()) >= 3, 15))
+        warm, turn, again = [json.loads(line) for line in requests.read_text().splitlines()]
         self.assertEqual(warm, {"type": "warm", "messages": [*system, {"role": "system", "content": api.LAST_STEP_NOTE}],
                                 "talk_id": turn["talk_id"], "voice": True, "client": turn["client"]})
         self.assertEqual(warm["messages"], [m for m in turn["messages"] if m["role"] == "system"])
+        self.assertNotIn("type", turn)
+        self.assertEqual(again["type"], "warm")
+        self.assertIs(again["again"], True)
+        self.assertEqual(again["talk_id"], turn["talk_id"])
+        self.assertEqual(len(self.launched), 1)
 
     def test_an_open_spoken_conversation_pauses_the_cycle_and_prepares_once_it_has(self):
         """Bug guarded (2026-12-19): a preparation that met a cycle was skipped, and an instance that wakes every few

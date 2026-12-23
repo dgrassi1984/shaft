@@ -381,9 +381,10 @@ struct WidgetSnapshotTests {
     @Test func highlightsShowOneOfEachKindBeforeASecondADueReminderFirst() {
         let snapshot = WidgetSnapshot(fetchedAt: Self.now, waiting: [
             Self.item("approval"), Self.item("approval", id: "a2"), Self.item("question"), Self.item("reminder"),
+            Self.item("meeting", id: "m-example"), Self.item("contact"),
         ], instances: [])
         #expect(snapshot.highlights(2).map(\.kind) == ["reminder", "approval"])
-        #expect(snapshot.highlights(9).map(\.kind) == ["reminder", "approval", "question", "approval"])
+        #expect(snapshot.highlights(9).map(\.kind) == ["reminder", "approval", "question", "contact", "meeting", "approval"])
         #expect(snapshot.highlights(0).isEmpty)
     }
 
@@ -396,6 +397,9 @@ struct WidgetSnapshotTests {
     }
 
     @Test func destinationsRoundTripThroughLinks() {
+        let meeting = AppLinks.link(to: Self.item("meeting", id: "m-example"))
+        #expect(meeting.absoluteString == "shaft://meeting/m-example")
+        #expect(AppLinks.destination(in: meeting) == .meeting("m-example"))
         #expect(AppLinks.destination(in: AppLinks.waiting) == .waiting)
         #expect(AppLinks.destination(in: AppLinks.link(to: Self.item("approval"))) == .approval("a1"))
         #expect(AppLinks.destination(in: AppLinks.link(to: Self.item("reminder", id: Self.reminderID))) == .reminder(Self.reminderID))

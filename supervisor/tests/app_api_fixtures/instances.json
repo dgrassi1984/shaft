@@ -38,7 +38,8 @@
   },
   "meetings": {
     "processing": 0,
-    "unfiled": 0
+    "unfiled": 0,
+    "waiting": 0
   },
   "approvals": {
     "pending": 0,

@@ -12,14 +12,16 @@ from .app_api import stamp
 
 
 def _item(kind, ident, instance, title, *, detail=None, at=None, until=None, cid=None, key=None,
-          file=None, choices=None, text=None, rev=None):
+          file=None, choices=None, text=None, rev=None, voices=None):
     # one plain line: the list shows it as text, so Markdown emphasis and code marks would show as symbols
-    title = re.sub(r"(\*\*|__|`)", "", " ".join(title.splitlines())).strip()
+    title = " ".join(title.splitlines()).strip()
+    if kind != "meeting":
+        title = re.sub(r"(\*\*|__|`)", "", title).strip()
     if len(title) > 120:
         title = title[:120] + "…"
     return {"kind": kind, "id": ident, "instance": instance, "title": title, "detail": detail,
             "at": at, "until": until, "cid": cid, "key": key, "file": file, "choices": choices, "text": text,
-            "rev": rev, "work": None}
+            "rev": rev, "work": None, "voices": voices}
 
 
 def _approvals(names):
@@ -155,16 +157,25 @@ def _work_items(names, history, question_files, stores):
 
 
 def ignore_items(names, ids):
-    from . import work
+    from . import meetings, work
 
-    rows = {f'{r["kind"]}:{r["id"]}': r["instance"] for r in items(names) if r["kind"] in ("ask", "draft")}
+    rows = {f'{r["kind"]}:{r["id"]}': r for r in items(names)
+            if r["kind"] in ("ask", "draft") or (r["kind"] == "meeting" and r["voices"])}
     ignored, skipped = 0, []
     for ident in ids:
-        if (name := rows.pop(ident, None)) is None:
+        row = rows.pop(ident, None)
+        if row is None:
             skipped.append(ident)
+            continue
+        if row["kind"] == "meeting":
+            try:
+                meetings.update(row["id"], {"leave_unnamed": True})
+            except (meetings.Missing, meetings.Conflict):
+                skipped.append(ident)
+                continue
         else:
-            work.dismiss(name, [ident])
-            ignored += 1
+            work.dismiss(row["instance"], [ident])
+        ignored += 1
     return ignored, skipped
 
 
@@ -255,6 +266,17 @@ def _contacts(names):
             yield _item("contact", ident, name, contact["name"], detail=detail, at=summary.get("last_at"))
 
 
+def _meetings():
+    from . import meetings
+
+    for row in meetings.waiting_meetings():
+        voices = row["voices"]
+        parts = ["Needs an account"] if row["unfiled"] else []
+        if voices:
+            parts.append(f"{voices} voice{'s' if voices != 1 else ''} to name")
+        yield _item("meeting", row["id"], None, row["title"], detail=" · ".join(parts), at=row["at"], voices=voices)
+
+
 def _started(item):
     at = item["at"]
     try:
@@ -282,6 +304,7 @@ def _items(names, *, history=None, stores=None):
         ("question", _questions(included, history)),
         ("reminder", _reminders(included)),
         ("contact", _contacts(included)),
+        ("meeting", _meetings()),
     ):
         group = []
         try:

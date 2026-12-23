@@ -17,6 +17,13 @@ public struct ArtifactsLibraryItem: Identifiable, Equatable, Sendable {
     public var problems: [String]
     /// What opening the row shows, also used to pin it to the sidebar.
     public var pin: SidebarPin
+    public var word: String? = nil
+    public var stateRev: String = ""
+    /// The thumbnail also depends on saved page state, which does not change the pin or the seen mark.
+    public var thumbnailVersion: String {
+        let version = pin.version.isEmpty ? String(mtime.timeIntervalSince1970) : pin.version
+        return stateRev.isEmpty ? version : "\(version)\n\(stateRev)"
+    }
     public var id: String { pin.id }
     public var isArtifact: Bool { kind != .document }
 }
@@ -30,7 +37,7 @@ public enum ArtifactsLibrary {
             ArtifactsLibraryItem(kind: entry.kind == "deck" ? .deck : .page, instance: instance, title: entry.title,
                         folder: "", mtime: entry.mtime, changed: entry.changed, openComments: entry.openComments,
                         problems: entry.problems, pin: SidebarPin(instance: instance, slug: entry.slug,
-                                                                  title: entry.title, version: entry.version))
+                                                                  title: entry.title, version: entry.version), word: entry.word, stateRev: entry.stateRev)
         }
         let documents = (docs?.docs ?? []).map { entry in
             var pin = SidebarPin(instance: instance, document: entry.path)

@@ -1283,18 +1283,31 @@ MAX_COMMANDS_PER_RUN = 40
 # 100 MB until 2026-10-18, which killed `uv pip install playwright` (its bundled node is 122 MB) with SIGXFSZ, exit
 # 153 and no message — and with it any package shipping a bigger file (torch's libraries).
 RUN_MAX_FILE_BYTES = 1024 ** 3
+OSASCRIPT = "/usr/bin/osascript"
 
 
 def notify(title: str, text: str) -> None:
-    """macOS notification; never fails the call that triggered it."""
+    """Last-resort macOS notification when no other channel can reach the operator. Best effort."""
     def q(s: str) -> str:
         return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
     body = " ".join(text.split())[:220]
     try:
-        subprocess.run(["osascript", "-e", f"display notification {q(body)} with title {q(title)} sound name \"Glass\""],
+        subprocess.run([OSASCRIPT, "-e", f"display notification {q(body)} with title {q(title)} sound name \"Glass\""],
                        capture_output=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         pass
+
+
+def _needs_desktop_notification(channel: str = "web", name: str = "") -> bool:
+    """Check the routed channel (web for provider alerts). Push recipients count even during a web restart."""
+    from .core import log
+    try:
+        from . import telegram, webpush
+        return not telegram.reachable(name) if channel == "telegram" else not webpush.can_wake()
+    except Exception as e:
+        with contextlib.suppress(OSError):
+            log(f"Could not check notification recipients: {type(e).__name__}: {e}")
+        return True
 
 
 class BlockedAddress(Exception):
@@ -1539,10 +1552,13 @@ class Broker:
 
     def _channel_notify(self, title: str, text: str, provider="codex") -> None:
         # Either device path may fail independently; model replies must still reach the instance.
+        def desktop():
+            if _needs_desktop_notification():
+                notify(title, text)
         def phone():
             from . import webpush
             webpush.notify({"title": title, "body": text, "url": "/overview", "tag": f"provider:{provider}"})
-        for send in (lambda: notify(title, text), phone):
+        for send in (desktop, phone):
             try:
                 send()
             except Exception as e:
@@ -1859,6 +1875,12 @@ class Broker:
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self._run_event("start")   # before the first call can be served
+        if self._observes_ledger():   # the copy starts before the run can record a correction and close it
+            from . import orders
+            try:
+                orders.copy_corrections(self.name, self.root)
+            except Exception as e:
+                self._quiet_log(f"{self.name}: corrections copy not started: {type(e).__name__}: {e}")
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         if self._observes_ledger():
             self._ledger_stop = threading.Event()
@@ -2235,13 +2257,18 @@ class Broker:
                 and root == (core.INSTANCES / self.name).resolve())
 
     def _observe_ledger(self) -> None:
-        """Copy the commitments ledger's new rows into the supervisor's add-only copy (ledger_mirror.observe) when
-        the file changed since the last look; never costs the request or the run."""
+        """Copy what is new in the commitments and corrections ledgers into the supervisor's own copies
+        (ledger_mirror.observe, orders.copy_corrections) when the file changed since the last look; never costs the request or the
+        run."""
+        from . import commitments, corrections, ledger_mirror, orders
+        self._observe_file("commitments", commitments.FILE, lambda: ledger_mirror.observe(self.name, self.root))
+        self._observe_file("corrections", corrections.FILE,
+                           lambda: orders.copy_corrections(self.name, self.root))
+
+    def _observe_file(self, what: str, FILE: str, copy) -> None:
         try:
             if not self._observes_ledger():
                 return
-            from . import ledger_mirror
-            from .commitments import FILE
             try:
                 st = os.lstat(self.root / FILE)
                 sig = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_mode)   # ctime: a restored mtime
@@ -2249,12 +2276,13 @@ class Broker:
                 return
             lock = self.__dict__.setdefault("_ledger_lock", threading.Lock())
             with lock:
-                if sig == getattr(self, "_ledger_sig", None):
+                sigs = self.__dict__.setdefault("_ledger_sigs", {})
+                if sig == sigs.get(what):
                     return
-                ledger_mirror.observe(self.name, self.root)   # the copy the run's mind commit syncs (core.commit_state)
-                self._ledger_sig = sig   # stat before the read: a change while copying is seen at the next look
+                copy()   # of commitments, the copy the run's mind commit syncs (core.commit_state)
+                sigs[what] = sig   # stat before the read: a change while copying is seen at the next look
         except Exception as e:
-            self._quiet_log(f"{self.name}: commitments copy not updated during the run: {type(e).__name__}: {e}")
+            self._quiet_log(f"{self.name}: {what} copy not updated during the run: {type(e).__name__}: {e}")
 
     def _watch_ledger(self, stop: threading.Event) -> None:
         """Between requests: a plugin or a long tool step can write and take back a row with no request between."""
@@ -2920,8 +2948,9 @@ class Broker:
 
     def _check_orders(self, text: str, ref: str, stamp: datetime, what="message to the operator") -> tuple[dict | None, str]:
         """Check outgoing content before writing; refusals are logged here, other verdicts after success.
-        Held corrections bind every checked tool, but only operator messages affect their pass count."""
-        from . import metrics, orders
+        Held corrections bind every checked tool, but only operator messages affect their pass count. Before a refusal
+        stands, what the operator wrote since is looked at (superseded.py); all verdicts share CHECK_TIMEOUT_S."""
+        from . import metrics, orders, superseded
         from .core import log
         active, held = self._orders_in_force(), self._corrections_held()
         if not active and not held:
@@ -2931,17 +2960,63 @@ class Broker:
         row["tool"] = ("send_message" if what.startswith("message") else ref)
         if row["tool"] == "send_message":
             row["to"] = "operator" if what == "message to the operator" else "instance"
-        try:
-            verdict = orders.check(self.name, f"## {what}\n{text}", active, held, exclude=metrics.own_models(self.name))
-        except Exception as e:                 # no verdict: the action proceeds unchecked, and the instance is told
-            row["error"] = f"{type(e).__name__}: {e}"[:300]
-            log(f"{self.name}: {what} not checked against its standing orders: {row['error']}")
-            return row, f"; NOT checked against your standing orders (the judge gave no verdict: {row['error']})"
-        row.update(verdict)
-        if verdict["violates"]:
+        content, own = f"## {what}\n{text}", metrics.own_models(self.name)
+        settled: dict[str, tuple] = {}         # what it went against and may go against: (rule, his words since, verdict)
+        as_of = getattr(self, "history_as_of", None) or self.as_of    # a trial's clock moves on, his real words do not
+
+        def log_refused(**more):
+            for k in ("superseded", "asked"):              # nothing passed after all
+                row.pop(k, None)
+            row.update(more)
             self._log_check(row)
-            raise PermissionError(orders.refusal(verdict, active, held, what))
-        return row, "; checked against your standing orders: it keeps to them"
+
+        def refuse(verdict: dict, since: dict):
+            log_refused(**verdict, since={k: since[k] for k in ("reason", "not_covered", "judge", "error") if k in since})
+            raise PermissionError(orders.refusal(verdict, rules, corrected, what, since["reason"]))
+        rules, corrected = active, held
+        to_operator, end, said = what == "message to the operator", time.monotonic() + orders.CHECK_TIMEOUT_S, ""
+        while True:
+            try:
+                verdict = orders.check(self.name, content, active, held, exclude=own, timeout=end - time.monotonic())
+            except Exception as e:             # no verdict: the action proceeds unchecked, and the instance is told
+                row["error"] = f"{type(e).__name__}: {e}"[:300]
+                log(f"{self.name}: {what} not checked against its standing orders: {row['error']}")
+                if settled:                    # it went against one of them already: not done with the rest unknown
+                    log_refused()
+                    raise PermissionError(f"not done: this {what} is allowed over {', '.join(settled)}, but it could not be "
+                                          "checked against your other orders and corrections "
+                                          f"({row['error']}). Retry.") from None
+                return row, f"; NOT checked against your standing orders (the judge gave no verdict: {row['error']})"
+            if not verdict["violates"]:
+                row.update(verdict)
+                break
+            rid = verdict["order_id"]
+            rule = next(r for r in (*active, *held) if r["id"] == rid)
+            try:
+                words = superseded.words_since(self.name, rule, as_of)
+                since = superseded.look(self.name, rule, content, words, to_operator, own, end - time.monotonic())
+            except Exception as e:             # nobody could say his later words allow it: the refusal stands
+                since = {"verdict": "stands", "error": f"{type(e).__name__}: {e}"[:300],
+                         "reason": f"not known, they could not be checked ({type(e).__name__}); retry."}
+                log(f"{self.name}: {what}: his words after {rid} not checked: {since['error']}")
+            if since["verdict"] == "stands":
+                refuse(verdict, since)
+            # This rule is settled for this content: neither a pass nor a refusal of it. The others are checked again.
+            settled[rid] = (rule, words, verdict)
+            active, held = [o for o in active if o["id"] != rid], [c for c in held if c["id"] != rid]
+            row["corrections"] = [c for c in row["corrections"] if c != rid]
+            row.setdefault("superseded" if since["verdict"] == "superseded" else "asked", []).append(
+                {"id": rid, "against": verdict["reason"], **{k: v for k, v in since.items() if k != "verdict"}})
+            if since["verdict"] == "superseded":
+                said += (f"; correction {rid} does not hold for this: he wrote on {since['said_at'][:16].replace('T', ' ')} "
+                         f"«{since['words'][:200]}». It still holds for anything his words do not cover")
+            if not active and not held:
+                row.update(violates=False, order_id="", reason="")
+                break
+        for rule, words, verdict in settled.values():       # the verdicts took seconds: he may have taken it back
+            if superseded.words_since(self.name, rule, as_of) != words:
+                refuse(verdict, {"reason": "he wrote again while this was checked: read it and retry."})
+        return row, said + "; checked against your standing orders: it keeps to them"
 
     def _orders_in_force(self) -> list[dict]:
         from . import orders
@@ -2949,7 +3024,7 @@ class Broker:
 
     def _corrections_held(self) -> list[dict]:
         from . import orders
-        return orders.corrections(self.name, self.root, self.as_of)
+        return orders.corrections(self.name, self.root, self.as_of, keep=self.as_of is None)
 
     def _log_check(self, row: dict) -> None:
         from . import orders
@@ -2974,7 +3049,7 @@ class Broker:
 
     def _drop_order(self, id: str, replacement: str = "") -> str:
         """Only the supervisor's copy of this reply's operator messages can authorize a drop."""
-        from . import core, metrics, orders, web_chat
+        from . import core, metrics, orders, superseded, web_chat
         help_ = (f" In the SHAFT app: chat's ⋯ menu → Settings for {self.name} → Standing orders; in the web UI: ⋯ → Config → "
                  f"Standing orders; or shaft orders {self.name} drop {id}. He can also ask in chat.")
         if self.as_of is not None:
@@ -2993,13 +3068,11 @@ class Broker:
             # A message this reply answers can sit before the last answer in the store (one that answer did not hear).
             answered = (chat["reply"].get("asked") or [])
 
-            def his(t: dict) -> bool:       # `refused` ones count: the API refused the interjection, a reply answers it
-                return t["role"] == "user" and not t.get("hidden") and not t.get("retried")
+            his = superseded.is_his
 
             def lines(t: dict, quoted: bool) -> str:
-                return "\n".join(line for line in t["shown"].splitlines()
-                                 if line.lstrip().startswith(">") == quoted).strip()
-            own = [t for i, t in enumerate(turns) if i >= clear and his(t) and isinstance(t.get("shown"), str)
+                return superseded.lines(t["shown"], quoted)
+            own = [t for i, t in enumerate(turns) if i >= clear and his(t)
                    and (i > last or (i in answered and t.get("after") == last)) and lines(t, False)]
             if not own:
                 raise PermissionError("the operator has written no words of his own in this reply")
@@ -3170,7 +3243,7 @@ class Broker:
             from . import pushes
             row = next((r for r in pushes.records(self.project / ".supervisor") if r["file"] == path.name), {})
             held = (row["push_due"], row.get("push_held") or "held") if row.get("push_due") else None
-            if not held:
+            if not held and _needs_desktop_notification(alert[0], self.name):
                 shown = messages.text_without_attachments({"text": text, "attachments": attachments})
                 notify(f"SHAFT · {self.name} {'asks' if kind == 'question' else 'says'}", shown or "(a file)")
             self._answer_comments(path.name, text)
@@ -6853,7 +6926,8 @@ class ReplayBroker(Broker):
 
     def _corrections_held(self) -> list[dict]:
         from . import orders
-        return orders.corrections(self.name, self.root, self.as_of, extra=self.sim_checks)
+        return orders.corrections(self.name, self.root, self.as_of, extra=self.sim_checks,
+                                  seen_by=getattr(self, "history_as_of", None) or self.as_of)
 
     def _log_check(self, row: dict) -> None:
         self.sim_checks.append({**row, "ts": self.as_of.isoformat(timespec="seconds")})   # counted as of the replay
