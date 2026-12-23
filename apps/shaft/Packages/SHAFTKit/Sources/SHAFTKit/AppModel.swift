@@ -147,19 +147,11 @@ public final class AppModel {
                                                             setting: UNNotificationSetting?,
                                                             alreadyOffered: Bool,
                                                             isDemo: Bool) -> Bool {
-        guard !alreadyOffered, !isDemo, let authorization else { return false }
-        let allowed: Bool
-        switch authorization {
-        case .authorized, .provisional:
-            allowed = true
+        var allowed = authorization == .authorized || authorization == .provisional
         #if os(iOS)
-        case .ephemeral:
-            allowed = true
+        allowed = allowed || authorization == .ephemeral
         #endif
-        default:
-            allowed = false
-        }
-        return allowed && setting == .disabled
+        return allowed && setting == .disabled && !alreadyOffered && !isDemo
     }
 
     /// Settings' Allow Notifications: ask, and register for a push token when allowed.

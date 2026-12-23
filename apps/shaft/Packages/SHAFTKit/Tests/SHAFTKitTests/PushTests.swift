@@ -86,22 +86,18 @@ struct PushTests {
 
     @MainActor
     @Test func timeSensitiveOnboardingOfferOnlyShowsWhenAuthorizedAndDisabled() {
-        #expect(AppModel.shouldOfferTimeSensitive(authorization: .authorized, setting: .disabled,
-                                                  alreadyOffered: false, isDemo: false))
-        #expect(AppModel.shouldOfferTimeSensitive(authorization: .provisional, setting: .disabled,
-                                                  alreadyOffered: false, isDemo: false))
-        #expect(!AppModel.shouldOfferTimeSensitive(authorization: .authorized, setting: .enabled,
-                                                   alreadyOffered: false, isDemo: false))
-        #expect(!AppModel.shouldOfferTimeSensitive(authorization: .authorized, setting: .notSupported,
-                                                   alreadyOffered: false, isDemo: false))
-        #expect(!AppModel.shouldOfferTimeSensitive(authorization: .denied, setting: .disabled,
-                                                   alreadyOffered: false, isDemo: false))
-        #expect(!AppModel.shouldOfferTimeSensitive(authorization: .notDetermined, setting: .disabled,
-                                                   alreadyOffered: false, isDemo: false))
-        #expect(!AppModel.shouldOfferTimeSensitive(authorization: .authorized, setting: .disabled,
-                                                   alreadyOffered: true, isDemo: false))
-        #expect(!AppModel.shouldOfferTimeSensitive(authorization: .authorized, setting: .disabled,
-                                                   alreadyOffered: false, isDemo: true))
+        // Called outside #expect: with implicit members inside `!call(…)` the macro reported true for a call that returns false.
+        func offers(_ authorization: UNAuthorizationStatus?, _ setting: UNNotificationSetting?, offered: Bool = false,
+                    demo: Bool = false) -> Bool {
+            AppModel.shouldOfferTimeSensitive(authorization: authorization, setting: setting, alreadyOffered: offered,
+                                              isDemo: demo)
+        }
+        let shown = [offers(.authorized, .disabled), offers(.provisional, .disabled)]
+        let hidden = [offers(.authorized, .enabled), offers(.authorized, .notSupported), offers(.authorized, nil),
+                      offers(.denied, .disabled), offers(.notDetermined, .disabled), offers(nil, .disabled),
+                      offers(.authorized, .disabled, offered: true), offers(.authorized, .disabled, demo: true)]
+        #expect(shown == [true, true])
+        #expect(hidden == Array(repeating: false, count: hidden.count))
     }
 
     @Test func pushOffComesBackWithWhatIsMissing() async throws {
