@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import SHAFTKit
@@ -34,10 +35,12 @@ struct PartialMarkdownTests {
     /// It runs on every refresh of a streaming reply: a long reply must stay cheap.
     @Test func aLongReplyStaysCheap() {
         let text = String(repeating: "A line of **bold** and `code` and more words here.\n\n", count: 4_000)
-        let start = ContinuousClock.now
+        // Thread CPU time excludes time spent waiting for the scheduler.
+        let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         for _ in 0..<10 { _ = PartialMarkdown.closed(text) }
-        print("PartialMarkdown: \(text.utf8.count) bytes, 10 runs in \(ContinuousClock.now - start)")
-        #expect(ContinuousClock.now - start < .seconds(2))
+        let elapsed = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start
+        print("PartialMarkdown: \(text.utf8.count) bytes, 10 runs in \(elapsed) ns CPU")
+        #expect(elapsed < 2_000_000_000)
     }
 
     @Test func balancedTextIsLeftAlone() {

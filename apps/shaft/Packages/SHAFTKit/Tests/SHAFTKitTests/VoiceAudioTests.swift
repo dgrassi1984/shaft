@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 @testable import SHAFTKit
+import Synchronization
 import XCTest
 
 // The voice audio (M2 lane D), run on a silent graph: the main mixer's output volume is 0, the input node is never
@@ -40,10 +41,14 @@ private func rms(_ samples: ArraySlice<Float>) -> Float {
     return (samples.reduce(0) { $0 + $1 * $1 } / Float(samples.count)).squareRoot()
 }
 
+private let sayHung = Mutex(false)
+
 /// English test speech in a temporary AIFF, made with `say` (written to the file, never played).
-/// Each attempt is bounded because a hung `say` once blocked the whole suite.
-private func spokenFile(_ text: String) throws -> URL {
+/// Each attempt is bounded because a hung `say` once blocked the whole suite. Once it has hung, the tests after skip at
+/// once: a minute each would add up to a quarter of an hour.
+func spokenFile(_ text: String) throws -> URL {
     #if os(macOS)
+    if sayHung.withLock({ $0 }) { throw XCTSkip("/usr/bin/say hung in an earlier test") }
     let url = FileManager.default.temporaryDirectory
         .appendingPathComponent("shaft-voice-\(UUID().uuidString).aiff")
     var timedOut = false
@@ -59,14 +64,15 @@ private func spokenFile(_ text: String) throws -> URL {
             process.terminate()
             if exited.wait(timeout: .now() + 2) == .timedOut, process.isRunning {
                 kill(process.processIdentifier, SIGKILL)
+                _ = exited.wait(timeout: .now() + 2)
             }
-            process.waitUntilExit()
             try? FileManager.default.removeItem(at: url)
             continue
         }
         process.waitUntilExit()
         if process.terminationStatus == 0, FileManager.default.fileExists(atPath: url.path) { return url }
     }
+    if timedOut { sayHung.withLock { $0 = true } }
     throw XCTSkip(timedOut
         ? "/usr/bin/say timed out after 30 s writing test speech"
         : "/usr/bin/say could not write test speech")

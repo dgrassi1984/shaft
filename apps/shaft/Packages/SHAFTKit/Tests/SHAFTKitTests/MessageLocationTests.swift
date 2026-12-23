@@ -97,25 +97,38 @@ struct MessageLocationTests {
     @Test func missingFixDoesNotHoldMessage() async throws {
         // The fix provider ignores cancellation until its callback finally arrives.
         let (completed, done) = AsyncStream<Void>.makeStream()
+        let (held, holding) = AsyncStream<Void>.makeStream()
         var callback: CheckedContinuation<LocationReport?, Never>?
+        defer {
+            holding.finish()
+            callback?.resume(returning: nil)
+        }
         var posted = 0
         var sent = 0
-        let location = MessageLocation(limit: .milliseconds(100)) { _ in
+        let location = MessageLocation(giveUp: .seconds(60), wait: { _ in
+            for await _ in held {}
+        }) { _ in
             defer { done.finish() }
             try await MessageLocation.reportIfEligible(eligible: { true }, fix: {
-                await withCheckedContinuation { callback = $0 }
+                await withCheckedContinuation {
+                    callback = $0
+                    holding.finish()
+                }
             }, post: { _ in posted += 1 })
         }
-        let answer = try await location.send(to: "example") {
-            sent += 1
-            return sent
+        let send = Task {
+            try await location.send(to: "example") {
+                sent += 1
+                return sent
+            }
         }
-        #expect(callback != nil)
-        if let callback {
-            callback.resume(returning: freshFix())
-            var reader = completed.makeAsyncIterator()
-            _ = await reader.next()
-        }
+        try #require(await eventually { sent != 0 })
+        let answer = try await send.value
+        let arrival = try #require(callback)
+        callback = nil
+        arrival.resume(returning: freshFix())
+        var reader = completed.makeAsyncIterator()
+        _ = await reader.next()
         #expect(answer == 1)
         #expect(sent == 1)
         #expect(posted == 1)   // late, and still useful to the reply being written
@@ -189,19 +202,29 @@ struct MessageLocationTests {
 
     @Test func slowPostStillSendsOnce() async throws {
         let (posts, callback) = AsyncStream<Void>.makeStream()
+        let (held, holding) = AsyncStream<Void>.makeStream()
+        defer { callback.finish(); holding.finish() }
         var events: [String] = []
-        let location = MessageLocation(limit: .milliseconds(100)) { _ in
+        // Keep the post held beyond the test's wait for the send.
+        let location = MessageLocation(giveUp: .seconds(120), wait: { _ in
+            for await _ in held {}
+        }) { _ in
             try await MessageLocation.reportIfEligible(eligible: { true }, fix: {
                 freshFix()
             }, post: { _ in
                 events.append("post")
+                holding.finish()
                 for await _ in posts {}
             })
         }
-        _ = try await location.send(to: "example") {
-            events.append("send")
-            return true
+        let send = Task {
+            try await location.send(to: "example") {
+                events.append("send")
+                return true
+            }
         }
+        try #require(await eventually { events.contains("send") })
+        _ = try await send.value
         callback.finish()
         #expect(events == ["post", "send"])
     }

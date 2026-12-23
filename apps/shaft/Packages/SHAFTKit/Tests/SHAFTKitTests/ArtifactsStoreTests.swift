@@ -184,10 +184,7 @@ struct ArtifactsStoreTests {
         hold.store(true, ordering: .relaxed)
         let listPoll = Task { await store.follow() }
         let pinsPoll = Task { await instances.refresh() }
-        let deadline = ContinuousClock.now + .seconds(2)
-        while pending.load(ordering: .relaxed) < 2, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try #require(await eventually { pending.load(ordering: .relaxed) >= 2 })
         try #require(pending.load(ordering: .relaxed) == 2)
 
         #expect(await store.delete("board", updating: instances))
@@ -224,11 +221,7 @@ struct ArtifactsStoreTests {
         #expect(store.open == nil)
         #expect(store.list?.artifacts.isEmpty == true)
         #expect(store.error == nil)
-        let deadline = ContinuousClock.now + .seconds(2)
-        while store.list?.canDelete == false, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(store.list?.canDelete == true)
+        #expect(await eventually { store.list?.canDelete == true })
     }
 
     @Test func aRefusedDeletionKeepsTheListAndPage() async {

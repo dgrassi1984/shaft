@@ -144,12 +144,7 @@ struct DeckTests {
         version.store(2, ordering: .relaxed)
         let first = Task { await store.follow() }
         defer { release.continuation.finish() }
-        let deadline = ContinuousClock.now + .seconds(2)
-        while !started.load(ordering: .relaxed), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let didStart = started.load(ordering: .relaxed)
-        try #require(didStart)
+        try #require(await eventually { started.load(ordering: .relaxed) })
 
         version.store(3, ordering: .relaxed)
         var secondEntered = false
@@ -207,12 +202,7 @@ struct DeckTests {
         await store.load("ledger-board")
         version.store(2, ordering: .relaxed)
         let poll = Task { await store.follow() }
-        let deadline = ContinuousClock.now + .seconds(2)
-        while !started.load(ordering: .relaxed), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let didStart = started.load(ordering: .relaxed)
-        try #require(didStart)
+        try #require(await eventually { started.load(ordering: .relaxed) })
         let edit = try JSONDecoder().decode(DeckEdit.self, from: Data(
             #"{"base":{"deck":"manifest","slides":{"costs":"slide"}},"slides":{"costs":null}}"#.utf8))
         let saved = try await store.editDeck(slug: "ledger-board", edit: edit)
@@ -265,11 +255,7 @@ struct DeckTests {
         let edit = try JSONDecoder().decode(DeckEdit.self, from: Data(
             #"{"base":{"deck":"manifest","slides":{"costs":"slide"}},"slides":{"costs":null}}"#.utf8))
         let save = Task { try await store.editDeck(slug: "ledger-board", edit: edit) }
-        let deadline = ContinuousClock.now + .seconds(2)
-        while !server.requests.contains(where: { $0.path == Self.route + "/deck" }), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        try #require(server.requests.contains { $0.path == Self.route + "/deck" })
+        try #require(await eventually { server.requests.contains { $0.path == Self.route + "/deck" } })
 
         #expect(await store.delete("ledger-board"))
         release.continuation.finish()

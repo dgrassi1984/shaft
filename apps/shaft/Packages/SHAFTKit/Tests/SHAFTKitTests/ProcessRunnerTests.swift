@@ -6,21 +6,30 @@ import Testing
 
 struct ProcessRunnerTests {
     @Test func streamsStdoutBeforeThePipeCloses() async throws {
-        let arrivals = Mutex<[(line: String, elapsed: Duration)]>([])
-        let started = ContinuousClock.now
+        let folder = try temporaryFolder("process-line")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let receivedFirst = folder.appending(path: "received-first")
+        let arrivals = Mutex<[String]>([])
         let result = try await ProcessRunner().run(
-            URL(fileURLWithPath: "/bin/sh"), ["-c", "echo first; sleep 3; echo second"],
+            URL(fileURLWithPath: "/bin/sh"), ["-c", """
+                echo first
+                remaining=60
+                while [ "$remaining" -gt 0 ]; do
+                    if [ -f "$1" ]; then echo second; exit 0; fi
+                    sleep 1
+                    remaining=$((remaining - 1))
+                done
+                exit 1
+                """, "sh", receivedFirst.path],
             env: ["PATH": "/bin"], stdin: nil,
             onLine: { line in
-                let elapsed = ContinuousClock.now - started
-                arrivals.withLock { $0.append((line, elapsed)) }
+                arrivals.withLock { $0.append(line) }
+                if line == "first" { _ = FileManager.default.createFile(atPath: receivedFirst.path, contents: nil) }
             }
         )
 
-        let received = arrivals.withLock { $0 }
-        #expect(received.map(\.line) == ["first", "second"])
-        let first = try #require(received.first)
-        #expect(first.elapsed < .milliseconds(1500))
+        #expect(arrivals.withLock { $0 } == ["first", "second"])
+        #expect(result.status == 0)
         #expect(result.stdout == Data("first\nsecond\n".utf8))
     }
 

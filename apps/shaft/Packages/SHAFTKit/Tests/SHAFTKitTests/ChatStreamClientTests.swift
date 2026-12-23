@@ -197,16 +197,12 @@ struct ChatStreamClientTests {
 
     @Test func eventsArriveAsTheyComeNotWhenTheBodyEnds() async throws {
         // The rest of the body is held until the test has the first event. A client that waited for the whole body
-        // would get nothing until the hold gave up after 5 s: `releasedByTest` would be false.
+        // would get nothing until the hold gave up after 60 s: `releasedByTest` would be false.
         let gotFirst = Flag(), releasedByTest = Flag()
         let server = StubServer { _ in
             .events(": reply \(Self.reply)\n\n" + Self.draft(1, "First."),
                     pieces: [": keepalive\n\n" + Self.draft(2, "Second.") + Self.end(3)]) { _ in
-                for _ in 0..<500 {
-                    if gotFirst.value { break }
-                    try? await Task.sleep(for: .milliseconds(10))
-                }
-                releasedByTest.value = gotFirst.value
+                releasedByTest.value = await eventually { gotFirst.value }
             }
         }
         var events = [ChatStreamEvent]()
@@ -505,18 +501,24 @@ struct ChatStreamClientTests {
     }
 
     @Test("CarPlay spoke en-US instead of the instance's en-GB voice (2026-12-02). A slow voice list lookup times out")
-    func boundedVoiceLookupTimesOut() async {
+    func boundedVoiceLookupTimesOut() async throws {
+        let release = AsyncStream<Void>.makeStream()
+        defer { release.continuation.finish() }
         let server = StubServer { _ in
             var slow = StubServer.Response.json(200, Self.voicesBody)
-            slow.beforeReply = { try? await Task.sleep(for: .seconds(4)) }
+            slow.beforeReply = { for await _ in release.stream {} }
             return slow
         }
         let client = server.client
-        let start = ContinuousClock.now
-        let answer = await client.voices("tundra", within: .milliseconds(500))
-        let elapsed = start.duration(to: .now)
-        #expect(answer == nil)
-        #expect(elapsed < .seconds(2))
+        let finished = Flag()
+        let lookup = Task {
+            defer { finished.value = true }
+            return await client.voices("tundra", within: .milliseconds(500))
+        }
+        defer { lookup.cancel() }
+        // Bound a failed test before URLSession can time out the held request.
+        try #require(await eventually(within: .seconds(30)) { finished.value })
+        #expect(await lookup.value == nil)
         #expect(server.requests.map(\.path) == ["/app/v1/voices/tundra"])
     }
 

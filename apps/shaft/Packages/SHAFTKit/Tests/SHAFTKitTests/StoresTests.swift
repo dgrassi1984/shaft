@@ -252,21 +252,27 @@ struct StoresTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         let server = StubServer { _ in throw StubServer.NetworkDown() }
         let steps = Steps()
-        let sleeping = AsyncStream<Void>.makeStream()
-        defer { sleeping.continuation.finish() }
+        let release = AsyncStream<Void>.makeStream()
+        defer { release.continuation.finish() }
         let store = InstancesStore(client: server.client,
                                    outbox: try Outbox(directory: folder.appending(path: "outbox")),
                                    drafts: DraftStore(directory: folder.appending(path: "drafts")),
                                    sleep: { duration in
                                        steps.sleep(duration)
-                                       sleeping.continuation.yield(())
-                                       try await Task.sleep(for: duration)
+                                       for await _ in release.stream {}
+                                       try Task.checkCancellation()
                                    })
         let chat = store.chat("wisp")
         chat.apply(.feed(try SHAFTJSON.decoder().decode(Feed.self, from: APIClientTests.idle)))
-        let task = Task { await chat.markSeenUntilDone() }
-        for await _ in sleeping.stream { break }
+        let finished = Flag()
+        let task = Task {
+            defer { finished.value = true }
+            return await chat.markSeenUntilDone()
+        }
+        defer { task.cancel() }
+        try #require(await eventually { !steps.sleeps.isEmpty })
         task.cancel()
+        try #require(await eventually { finished.value })
 
         #expect(await task.value == false)
         #expect(steps.sleeps == [.seconds(2)])
@@ -587,12 +593,7 @@ struct CyclesStoresTests {
         }
         let store = CyclesStore(client: server.client, instance: "wisp")
         let refresh = Task { await store.refresh() }
-        var waited = 0
-        while store.days.isEmpty && waited < 500 {
-            try await Task.sleep(for: .milliseconds(10))
-            waited += 1
-        }
-        #expect(!store.days.isEmpty)
+        try #require(await eventually { !store.days.isEmpty })
         #expect(store.plan == nil)
         #expect(!store.pageLoading)          // the panel's spinner waits on the page only
         #expect(store.pageLoaded)
