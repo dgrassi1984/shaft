@@ -12,12 +12,12 @@ public struct FeedRebuild: Equatable, Sendable {
     public private(set) var count = 0
     /// Every row is built. It stays so while the chat is shown: going back would make the feed anew under the reader.
     public private(set) var eager = false
-    /// Made anew since the feed was last seen to stay at its end.
+    /// Made anew since the feed last stayed at its end, or the reader last moved one that showed something.
     private var failures = 0
 
     public init() {}
 
-    /// Nothing is left to try until the feed lands.
+    /// Nothing is left to try until `landed`.
     public var exhausted: Bool { failures >= 2 }
 
     /// The feed is blank. True when it is made anew.
@@ -29,7 +29,7 @@ public struct FeedRebuild: Equatable, Sendable {
         return true
     }
 
-    /// The feed stayed at its end, or the reader moved it. A last row seen for a moment is not enough: it would give the
+    /// The feed stayed at its end, or the reader moved one that shows something. A last row seen for a moment is not enough: it would give the
     /// tries back without end.
     public mutating func landed() { failures = 0 }
 }

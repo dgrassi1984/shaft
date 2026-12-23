@@ -13,7 +13,7 @@ struct FeedRebuildTests {
         #expect(second && rebuild.count == 2 && rebuild.eager)
     }
 
-    @Test func itIsNeverMadeAnewWithoutEnd() {
+    @Test func itIsMadeAnewTwiceAtMostUntilItLands() {
         var rebuild = FeedRebuild()
         let made = (0..<10).filter { _ in rebuild.again() }.count
         #expect(made == 2 && rebuild.count == 2 && rebuild.exhausted)

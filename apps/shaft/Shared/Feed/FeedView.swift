@@ -29,13 +29,13 @@ struct FeedView: View {
     /// Which row's end is on screen. Keyed by row, so a report from the row that was newest cannot speak for the new one,
     /// whichever order the two arrive in.
     @State private var endOnScreen: String?
-    /// The last row whose end is on screen: at the feed's end it must be the last one, else the lazy feed is at an
-    /// estimated end where nothing is built (a blank chat).
+    /// The last row whose end is on screen: at the feed's end it must be the last one, else the lazy feed may be at
+    /// an estimated end where nothing is built (a blank chat).
     @State private var lastOnScreen: String?
     /// The rows built and on screen, and whether each one's end is, kept as SwiftUI works them out (`latest`'s reason).
     /// None while the feed has rows is a blank chat.
     @State private var drawn = OSAllocatedUnfairLock(initialState: [String: Bool]())
-    /// Landings made for a feed left without its last row, since one was last seen to stay at its end.
+    /// Landings made for a feed left without its last row, since one last stayed at its end or the reader last moved it.
     @State private var rescues = 0
     /// The scroll view shown, made anew when it is blank and moves do not change that (`FeedRebuild`).
     @State private var rebuild = FeedRebuild()
@@ -82,8 +82,10 @@ struct FeedView: View {
             case .tracking: end.moving(touched: true)
             case .interacting:
                 end.moving(touched: false)
-                rescues = 0                                     // the reader's move ends what was tried before it
-                rebuild.landed()
+                if !blank {                                     // the reader's move ends what was tried before it
+                    rescues = 0
+                    rebuild.landed()
+                }
             case .idle, .decelerating: if end.released(at: Self.distance(context.geometry)) { stickToBottom() }
             default: end.animating()
             }
@@ -242,7 +244,10 @@ struct FeedView: View {
                     // `lastOnScreen` can be set without its marker's report (`stranded`), which then never clears it.
                     if seen != true, lastOnScreen == row.id { lastOnScreen = nil }
                 }
-                .onDisappear { [drawn, id = row.id] in drawn.withLock { $0[id] = nil } }
+                .onDisappear { [drawn, id = row.id] in
+                    drawn.withLock { $0[id] = nil }
+                    if lastOnScreen == id { lastOnScreen = nil }
+                }
                 .background(alignment: .bottom) {
                     if row.id == rows.last?.id {
                         Color.clear.frame(height: 1)

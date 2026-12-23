@@ -128,7 +128,7 @@ import WebKit
 ///                                   draws anything (a chat that opens blank until scrolled draws nothing)
 ///     feedwatch <seconds>           sample the feed's scroll position and height a frame apart; log whether they settle
 ///     feedblank <n>                 go to the feed's end and take its next <n> scroll views for blank ones: it is made anew
-///                                   (1: lazy again, 2: then with every row built)
+///                                   with every row built, twice at most
 ///     latest                        what a click on "↓ Latest" or "↓ New below" does
 ///     dictation                     log the dictation last started (the composer's, a Reply card's, a comment's), else the
 ///                                   composer's: idle, starting, listening, downloading; and the draft

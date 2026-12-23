@@ -47,6 +47,8 @@ struct ChatPerformancePinTests {
         #expect(feed.contains("blanks = blank || pretend ? blanks + 1 : 0"))
         #expect(feed.contains("if rests >= 3 {\n            rescues = 0\n            rebuild.landed()"))
         #expect(feed.components(separatedBy: "rebuild.landed()").count == 3)
+        // A blank feed the reader keeps wheeling at is not made anew without end.
+        #expect(feed.contains("if !blank {"))
         #expect(feed.contains(".id(rebuild.count)"))
     }
 
