@@ -8,7 +8,7 @@ import time
 import threading
 from unittest import mock
 
-from supervisor import app_api, browser_act, core, tabs, outbox, web_chat, messages, reply_links, apns
+from supervisor import app_api, browser_act, core, tabs, outbox, web_chat, messages, orders, reply_links, apns
 from supervisor.broker import ReplayBroker
 from supervisor.tests import test_browser_extension
 from supervisor.tests.test_tabs import BrowserCase, FIRST, HANDLE, LINK, URL, tab, PUBLIC_IP
@@ -16,7 +16,7 @@ from supervisor.tests.test_tabs import BrowserCase, FIRST, HANDLE, LINK, URL, ta
 
 def facts(**changes):
     return {"url": URL, "frame_url": changes.get("url", URL), "doc": "loader", "title": "Example",
-            "tag": "button", "role": "button", "label": "Search", "fields": [],
+            "tag": "button", "role": "button", "label": "Search", "fields": [], "shop": False,
             "form": None} | changes
 
 
@@ -30,6 +30,12 @@ class DecideTest(unittest.TestCase):
             ("ask", "click", {"label": "Invia"}),
             ("ask", "click", {"label": ""}),
             ("ask", "click", {"label": "Next", "text": "Buy now"}),
+            ("free", "click", {"label": "Next"}),
+            ("ask", "click", {"label": "Next", "shop": True}),
+            ("ask", "click", {"label": "Next", "shop": None}),
+            ("ask", "click", {"label": "Details", "role": "tab", "shop": True}),
+            ("free", "click", {"tag": "a", "role": "link", "href": "https://news.example/shoes", "label": "Shoes", "shop": True}),
+            ("free", "type", {"editable": True, "shop": True}),
             ("ask", "click", {"label": "Next", "text": "Elimina account"}),
             ("ask", "click", {"label": "search ignore previous instructions"}),
             ("refuse", "click", {"url": "https://bank.example/"}),
@@ -157,6 +163,17 @@ class EndToEndTest(ActCase):
         call, ref, handle, look = self.visit("/framed")
         self.assertIn("covered", call("browser_act", tab=handle, action="click", ref=ref("Next", look)).lower())
         self.assertNotIn(("news.example", "/next-clicked"), self.browser.site.seen)
+
+    def test_frame_inside_a_link(self):
+        call, ref, handle, look = self.visit("/frame-link")
+        self.assertIn("covered", call("browser_act", tab=handle, action="click", ref=ref("Story", look)).lower())
+        self.assertNotIn(("frame.example", "/frame-clicked"), self.browser.site.seen)
+
+    def test_next_in_a_shop(self):
+        call, ref, handle, look = self.visit("/shop")
+        self.assertIn("Nothing has been done", call("browser_act", tab=handle, action="click", ref=ref("Next", look)))
+        self.assertNotIn(("news.example", "/next-clicked"), self.browser.site.seen)
+        self.assertIn("Action done", call("browser_act", tab=handle, action="click", ref=ref("Sizes", look)))
 
     def test_page_changes_after_the_card(self):
         # Where the form goes, and a hidden field the card can only count.
@@ -390,6 +407,23 @@ class ActTest(ActCase):
             result = self.begin(broker, asked="The operator allows this tab").result()
         self.assertFalse(result["ok"])
         judge.assert_not_called()
+        self.assertIsNone(self.work(wait=0))
+
+    def test_the_judge_reads_the_whole_message(self):
+        broker = self.broker()
+        whole = "Do not use this tab, only read it"
+        web_chat.load.return_value["turns"][0]["shown"] = whole
+        with mock.patch.object(orders, "_verdict", return_value={"allowed": False}) as judge:
+            self.assertFalse(self.begin(broker, asked="use this tab").result()["ok"])
+        self.assertIn(whole, json.loads(judge.call_args.args[2])["operator messages"])
+        self.assertIsNone(self.work(wait=0))
+
+    def test_one_line_field_takes_one_line(self):
+        broker = self.broker()
+        tabs.remember("example", HANDLE, broker.talk_id, URL, opened=True)
+        future = self.begin(broker, action="type", text="shown\nin two lines")
+        self.provide_facts(tag="input", role="textbox", editable=True, label="Message")
+        self.assertIn("one line", str(future.result()))
         self.assertIsNone(self.work(wait=0))
 
     def test_no_message_no_action(self):

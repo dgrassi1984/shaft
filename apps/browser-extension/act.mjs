@@ -1,4 +1,4 @@
-import { actRules, actionDigest, cutFacts, inspectPage, localPatterns, pressKeys, sensitiveField } from "./core.mjs";
+import { actRules, actionDigest, cutFacts, inspectPage, localPatterns, pressKeys, sellsSomething, sensitiveField } from "./core.mjs";
 import { changeGuard, changeSubmit, clearSubmitRules, refuseDuringAction } from "./rules.mjs";
 
 export class TabError extends Error {
@@ -193,7 +193,7 @@ async function world(state) {
   return { doc: frame.loaderId, context: executionContextId, frame: frame.id };
 }
 
-const inspection = `function(mode, arg) { return (${inspectPage.toString()}).call(this, mode, arg, ${sensitiveField.toString()}); }`;
+const inspection = `function(mode, arg) { return (${inspectPage.toString()}).call(this, mode, arg, ${sensitiveField.toString()}, ${sellsSomething.toString()}); }`;
 
 async function evaluate(state, page, expression, returnByValue = false) {
   const { result, exceptionDetails } = await command(state, "Runtime.evaluate", {

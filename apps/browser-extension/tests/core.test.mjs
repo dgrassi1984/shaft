@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { codeVersion, googleExport, guardRules, isHTML, localPatterns, truncate, actionDigest, canonicalJSON, cutFacts, sensitiveField, submitRule } from "../core.mjs";
+import { codeVersion, googleExport, guardRules, isHTML, localPatterns, truncate, actionDigest, canonicalJSON, cutFacts, sellsSomething, sensitiveField, submitRule } from "../core.mjs";
 
 test("the manifest uses the contracted identity and permissions", async () => {
   const manifest = JSON.parse(await readFile(new URL("../manifest.json", import.meta.url), "utf8"));
@@ -16,6 +16,14 @@ test("the manifest uses the contracted identity and permissions", async () => {
   assert.deepEqual(manifest.optional_host_permissions, ["<all_urls>"]);
   assert.equal(manifest.externally_connectable, undefined);
   assert.equal(manifest.content_scripts, undefined);
+});
+
+test("a page that sells is told from one that does not", () => {
+  for (const [address, text] of [["/a", "Total 1.299,00 €"], ["/a", "$ 12"], ["/a", "EUR 40"], ["/a", "da 30 euro"], ["/a", "Aggiungi al carrello"],
+    ["/checkout/step2", ""], ["/booking", ""], ["/a", "Add to cart"]]) assert.equal(sellsSomething(address, text), true, address + text);
+  for (const [address, text] of [["/news/12", "In 2026 the European team won 3 races"], ["/payload", "neuro 5"], ["/a", "5 europei"]]) {
+    assert.equal(sellsSomething(address, text), false, address + text);
+  }
 });
 
 test("Google export keeps account, format and the active sheet", () => {

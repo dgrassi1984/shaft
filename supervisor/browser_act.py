@@ -125,6 +125,9 @@ def decide(facts, action, args, never):
             or submitting and consequential(urlsplit(form.get("action") or "").path):
         return "ask", "This may change something on the site."
     search = facts.get("search")
+    # Where something is sold, only looking around is free: following a link, searching, filling in.
+    if facts.get("shop") is not False and action == "click" and not link and not (facts.get("submits") and search):
+        return "ask", "This page sells something: even a harmless name may be a step of buying."
     rules = (
         (action == "press" and args.get("key") != "Enter", "Navigation key."),
         (action == "press" and search, "Search."),

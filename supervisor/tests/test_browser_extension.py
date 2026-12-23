@@ -207,6 +207,13 @@ class Site(BaseHTTPRequestHandler):
             "/framed": """<title>Framed</title><button style="position:absolute;top:200px;left:50px"
                 onclick="fetch('/next-clicked')">Next</button>
                 <iframe src="http://frame.example/inner" style="position:absolute;top:150px;left:0;width:400px;height:200px;opacity:.01"></iframe>""",
+            "/frame-link": """<title>Frame link</title><a href="/story" aria-label="Story"
+                style="display:block;position:absolute;top:100px;left:0;width:400px;height:200px"><iframe
+                src="http://frame.example/clickable" style="width:400px;height:200px;border:0"></iframe></a>""",
+            "/clickable": """<body onmousedown="fetch('/frame-clicked')" style="height:200px">x</body>""",
+            "/shop": """<title>Shoes</title><p>Red shoes, 49,90 &euro;</p><button onclick="fetch('/next-clicked')">Next</button>
+                <a href="/sizes">Sizes</a>""",
+            "/sizes": "<title>Sizes</title><p>Sizes</p>",
             "/swap": """<title>Swap</title><form method="post" action="/first"><input name="a" value="1"><button>Send</button></form>
                 <script>const timer = setInterval(async () => { if (await (await fetch("/go")).text() === "go") {
                   clearInterval(timer); document.forms[0].action = "/second"; await fetch("/swapped"); } }, 100)</script>""",
@@ -494,6 +501,35 @@ class ChromiumTest(unittest.TestCase):
         self.assertEqual(control(9, "facts", action="click", ref=ident).get("error"), "stopped")
         self.assertEqual(control(10, "act", action="click", ref=ident, digest=digest, approved=True).get("error"), "stopped")
         self.assertTrue(control(11, "look", run="run-two")["ok"])
+
+    @unittest.skipUnless(NODE, "node")
+    def test_stop_reaches_what_is_waiting(self):
+        self.put()
+        self.start()
+        self.said(lambda row: row.get("hello"))
+        expires = int(time.time() * 1000) + 90_000
+        slow, other = (self.ask(n, "open", url="http://news.example" + path)["result"]["tab"]
+                       for n, path in ((1, "/links"), (2, "/letter")))
+
+        def prepare(n, tab, name, run):
+            args = {"tab": tab, "run": run, "who": "example", "expires": expires}
+            look = self.ask(n, "look", **args)["result"]
+            args |= {"action": "click", "ref": next(row["ref"] for row in look["outline"] if row.get("name") == name)}
+            return args | {"digest": self.ask(n + 1, "facts", **args)["result"]["digest"]}
+        first, second = prepare(3, slow, "Slow", "reply"), prepare(5, other, "Send", "another-reply")
+        # As an approved card does: a run the browser has not shown anywhere yet.
+        second["run"] = "approved-card"
+        first_id = self.send(7, "act", **first, approved=False)
+        until = time.monotonic() + 10
+        while ("news.example", "/slow") not in self.site.seen and time.monotonic() < until:
+            time.sleep(0.02)
+        second_id = self.send(8, "act", **second, approved=True)
+        r = subprocess.run([NODE, "-e", STOP, str(self.dir / "profile")], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.stdout.strip(), "stopped", r.stderr)
+        self.assertEqual(self.said(lambda row: row.get("id") == first_id)["error"], "unknown")
+        self.assertEqual(self.said(lambda row: row.get("id") == second_id)["error"], "stopped")
+        time.sleep(1)
+        self.assertEqual(self.site.posts, [])
 
     def test_opens_a_public_page_in_the_background_and_never_a_local_one(self):
         version = self.put()

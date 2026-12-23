@@ -142,8 +142,18 @@ export const pressKeys = {
   PageUp: 33, PageDown: 34, Home: 36, End: 35,
 };
 
+// A cart, a price or a payment anywhere on the page: there even "Next" may be a step of buying.
+export function sellsSomething(address, text) {
+  const words = address.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().split(/[^\p{L}]+/u);
+  const steps = ["cart", "basket", "checkout", "payment", "payments", "pay", "billing", "booking", "carrello", "cassa", "pagamento",
+    "pagamenti", "prenotazione", "panier", "paiement", "warenkorb", "kasse", "carrito", "pago"];
+  return words.some(word => steps.includes(word)) ||
+    /[€$£¥]\s?\d|\d\s?[€$£¥]|(?<!\p{L})(?:eur|euro|usd|gbp|chf)\s?\d|\d\s?(?:eur|euro|usd|gbp|chf)(?!\p{L})/iu.test(text) ||
+    /(?<!\p{L})(?:add to (?:cart|basket)|your cart|shopping cart|check ?out|carrello|panier|warenkorb|carrito)(?!\p{L})/iu.test(text);
+}
+
 // This function runs in a CDP isolated world. Values are masked before crossing that boundary.
-export function inspectPage(mode, arg, sensitiveField) {
+export function inspectPage(mode, arg, sensitiveField, sellsSomething) {
   const interactiveRoles = new Set(["button", "link", "textbox", "searchbox", "checkbox", "radio",
     "switch", "combobox", "listbox", "option", "tab", "menuitem", "menuitemcheckbox", "menuitemradio",
     "slider", "spinbutton", "treeitem"]);
@@ -349,6 +359,8 @@ export function inspectPage(mode, arg, sensitiveField) {
     form: form ? { method, action: destination, sensitive: candidates.some(field => !!sensitive(field)) } : null,
     fields, fields_more: fields.length > 40,
     hidden_fields: candidates.filter(field => type(field) === "hidden").length,
+    shop: sellsSomething(`${location.pathname} ${location.search} ${document.title}`,
+      [document.body?.innerText ?? "", ...below(document, "*").map(node => node.shadowRoot?.textContent ?? "")].join(" ")),
     page_sensitive_card: below(document, "input, textarea, select, [contenteditable]").some(field => sensitive(field) === "card"),
     select: selected ? { value: sensitive(el) ? "(hidden)" : selected.value, text: sensitive(el) ? "(hidden)" : selected.label } : null,
   };
