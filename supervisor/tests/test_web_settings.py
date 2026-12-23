@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import re
+import shutil
 import tempfile
 import urllib.parse
 from pathlib import Path
@@ -16,15 +17,16 @@ from supervisor.tests.test_web_actions import ActionsTest
 
 def fields(file_text: str = "") -> list[dict]:
     """The real listing (every registered knob), with a settings file holding `file_text`."""
-    d = Path(tempfile.mkdtemp(prefix="shaft-web-settings-"))
-    (d / "settings.env").write_text(file_text)
-    with mock.patch.object(core, "SETTINGS_FILE", d / "settings.env"), \
-            mock.patch.object(settings, "not_live", return_value={}):
-        core._file_cache.update(stamp=None, values={})
-        try:
-            return settings.listing()
-        finally:
+    with tempfile.TemporaryDirectory(prefix="shaft-web-settings-") as folder:
+        d = Path(folder)
+        (d / "settings.env").write_text(file_text)
+        with mock.patch.object(core, "SETTINGS_FILE", d / "settings.env"), \
+                mock.patch.object(settings, "not_live", return_value={}):
             core._file_cache.update(stamp=None, values={})
+            try:
+                return settings.listing()
+            finally:
+                core._file_cache.update(stamp=None, values={})
 
 
 FS = fields("SHAFT_JUDGE_MODELS=claude-sonnet-5-5,openrouter/some/new-model\n")
@@ -144,6 +146,8 @@ class SettingsActionsTest(ActionsTest):
 
     def test_the_cli_refuses_what_the_web_may_not_set(self):
         """--from-web is what keeps ports terminal-only: checked against the real CLI, not a mock."""
-        with mock.patch.object(core, "SETTINGS_FILE", Path(tempfile.mkdtemp()) / "settings.env"):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        with mock.patch.object(core, "SETTINGS_FILE", folder / "settings.env"):
             with self.assertRaises(settings.Refused):
                 settings.set_values({"SHAFT_WEB_PORT": "8790"}, from_web=True)

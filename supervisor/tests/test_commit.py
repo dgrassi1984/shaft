@@ -21,14 +21,12 @@ def git(cwd, *args):
 class CommitStateTest(unittest.TestCase):
     def setUp(self):
         self.project = Path(tempfile.mkdtemp(prefix="shaft-commit-")).resolve()
+        self.addCleanup(shutil.rmtree, self.project, True)
         git(self.project, "init", "-q")
         git(self.project, "commit", "-q", "--allow-empty", "-m", "main")
         self.root = self.project / "instances" / "x"
         git(self.project, "worktree", "add", "-q", "--orphan", "-b", "instance/x", str(self.root))
         mind.init("x", self.project)
-
-    def tearDown(self):
-        shutil.rmtree(self.project, ignore_errors=True)
 
     def store_files(self) -> list[str]:
         return sorted(mind.git("x", "ls-tree", "-r", "--name-only", "mind", project=self.project).stdout.split())
@@ -343,8 +341,10 @@ class UpdateCase(unittest.TestCase):
         from unittest import mock
         from supervisor import __main__ as cli, core
         self.cli = cli
-        self.project = Path(tempfile.mkdtemp(prefix="shaft-upd-")).resolve()
-        self.addCleanup(shutil.rmtree, self.project, True)
+        folder = Path(tempfile.mkdtemp(prefix="shaft-upd-")).resolve()
+        self.addCleanup(shutil.rmtree, folder, True)
+        self.project = folder / "project"
+        self.project.mkdir()
         git(self.project, "init", "-q")
         git(self.project, "commit", "-q", "--allow-empty", "-m", "main")
         self.tpl = self.project / "template"

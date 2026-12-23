@@ -23,6 +23,7 @@ from supervisor.tests.mindfix import IGNORE_MIND
 
 OPERATOR = 'LLM_MODEL="claude-opus-5-5"   # the operator, 2026-10-13'
 CONFIG = 'LLM_BASE_URL="broker"\nLLM_MODEL="bonsai"\nWAKE_INTERVAL_MINUTES=120\n'
+WAIT_S = 300
 FAILING = "import unittest\n\nclass T(unittest.TestCase):\n    def test_x(self):\n        self.fail('broken')\n"
 PASSING = "import unittest\n\nclass T(unittest.TestCase):\n    def test_x(self):\n        self.assertTrue(True)\n"
 
@@ -37,8 +38,10 @@ Path("tests/test_text_stats.py").write_text(sys.argv[1])
 with Path("memory/journal.md").open("a") as f:
     f.write("made text_stats\n")
 Path(".tmp/working").write_text("1")
-end = time.time() + 30
-while not Path(".tmp/done").exists() and time.time() < end:
+end = time.time() + 900
+while not Path(".tmp/done").exists():
+    if time.time() > end or not Path(".tmp/working").exists():     # the test is gone: never outlive it
+        sys.exit(1)
     time.sleep(0.05)
 """
 
@@ -104,6 +107,20 @@ class ConfigWritersTest(unittest.TestCase):
         cmd = [sys.executable, "-c", CYCLE, test_file]
         env = {"SHAFT_DEADLINE": f"{time.time() + 600:.0f}"}
         result = {}
+        finished = threading.Event()
+
+        def run():
+            try:
+                result["code"] = runner.run_agent("kiln", "live", ["live"], False)
+            except BaseException as exc:
+                result["error"] = exc
+            finally:
+                finished.set()
+
+        def check_error():
+            if "error" in result:
+                raise result["error"]
+
         with mock.patch.object(runner, "SUP_DIR", sup), mock.patch.object(core, "SUP_DIR", sup), \
              mock.patch.object(runner, "API_TALKS", sup / "api.json"), \
              mock.patch.object(runner, "PROJECT", self.project), mock.patch.object(core, "PROJECT", self.project), \
@@ -113,17 +130,26 @@ class ConfigWritersTest(unittest.TestCase):
              mock.patch.object(gate, "run_tests", side_effect=gate_tests), \
              mock.patch.object(runner, "log"), mock.patch("supervisor.metrics.after_cycle"), \
              mock.patch("supervisor.metrics.start_probation") as probation:
-            t = threading.Thread(target=lambda: result.update(code=runner.run_agent("kiln", "live", ["live"], False)))
+            t = threading.Thread(target=run)
             t.start()
-            for _ in range(200):
-                if (self.root / ".tmp" / "working").exists():
-                    break
-                time.sleep(0.05)
-            self.assertTrue((self.root / ".tmp" / "working").exists(), "the fake cycle never started")
-            during(broker)
-            (self.root / ".tmp" / "done").write_text("1")
-            t.join(timeout=60)
-        self.assertEqual(result.get("code"), 0)
+            try:
+                deadline = time.monotonic() + WAIT_S
+                while not (self.root / ".tmp" / "working").exists():
+                    if finished.wait(0.05):
+                        check_error()
+                        self.fail(f"the fake cycle ended before starting: {result}")
+                    self.assertLess(time.monotonic(), deadline, "the fake cycle never started")
+                self.assertFalse(finished.is_set(), f"the fake cycle already ended: {result}")
+                during(broker)
+            finally:
+                try:
+                    (self.root / ".tmp" / "done").write_text("1")
+                    t.join(timeout=WAIT_S)
+                    self.assertFalse(t.is_alive(), "the fake cycle did not finish")
+                finally:
+                    t.join()
+                    check_error()
+            self.assertEqual(result.get("code"), 0)
         self.probation = probation
         return broker
 
@@ -249,12 +275,34 @@ class ConfigWritersTest(unittest.TestCase):
         (self.root / "shaft" / "plugin_runner.py").write_text("")                # its plugins' check passes
         git(self.root, "add", "-A")
         git(self.root, "commit", "-q", "-m", "kiln: plugin runner")
-        hangs = ("import sys, time, unittest\n\nclass T(unittest.TestCase):\n    def test_x(self):\n"
-                 "        sys.stderr.write('test_x started\\n'); sys.stderr.flush(); time.sleep(120)\n")
-        with mock.patch.object(gate, "committed_tree", return_value=(tree, "tree")):
+        hangs = ("import sys, threading, unittest\nfrom pathlib import Path\n\nclass T(unittest.TestCase):\n    def test_x(self):\n"
+                 "        sys.stderr.write('test_x started\\n'); sys.stderr.flush()\n"
+                 "        Path('.tmp/test-started').touch(); threading.Event().wait()\n")
+        stage = gate._stage
+        communicate = subprocess.Popen.communicate
+
+        def timeout_instance(name, argv, timeout_s, **kw):
+            if name != "instance tests":
+                return stage(name, argv, timeout_s, **kw)
+            started = kw["cwd"] / ".tmp" / "test-started"
+
+            def after_start(proc, input=None, timeout=None):
+                if proc.args == argv and timeout == 5:
+                    deadline = time.monotonic() + WAIT_S
+                    while not started.exists() and proc.poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                    self.assertTrue(started.exists(), "the hanging test never started")
+                return communicate(proc, input=input, timeout=timeout)
+
+            # Time out the running test, even when Python itself starts slowly.
+            with mock.patch.object(subprocess.Popen, "communicate", after_start):
+                return stage(name, argv, 5, **kw)
+
+        with mock.patch.object(gate, "committed_tree", return_value=(tree, "tree")), \
+             mock.patch.object(gate, "_stage", side_effect=timeout_instance):
             self.cycle(hangs, lambda broker: None,
                        lambda root, home, env_root=None, data_root=None:
-                       REAL_RUN_TESTS(root, home, timeout_s=5, env_root=env_root, data_root=data_root))
+                       REAL_RUN_TESTS(root, home, timeout_s=WAIT_S, env_root=env_root, data_root=data_root))
         self.assertFalse((self.root / "plugins" / "text_stats" / "main.py").exists())   # reverted, not left on disk
         self.assertFalse((self.root / "tests" / "test_text_stats.py").exists())
         unsettled = git(self.root, "status", "--porcelain", "--untracked-files=all", "--", *gate.CODE_PATHS)

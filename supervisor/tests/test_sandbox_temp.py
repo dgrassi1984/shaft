@@ -101,7 +101,7 @@ class UserFolderTest(unittest.TestCase):
 
     def test_an_instance_in_a_temp_folder_still_uses_its_own_files(self):
         # The closing rule comes first: an instance folder inside the per-user folder (every test's) keeps working.
-        inside = Path(tempfile.mkdtemp(prefix="shaft-sbx-in-")).resolve()
+        inside = Path(tempfile.mkdtemp(prefix="shaft-sbx-in-", dir=sandbox.user_folder() / "T")).resolve()
         self.addCleanup(shutil.rmtree, inside, True)
         self.assertIn(sandbox.user_folder(), inside.parents)
         (inside / "notes").mkdir()

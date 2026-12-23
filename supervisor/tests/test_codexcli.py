@@ -16,6 +16,8 @@ from unittest import mock
 
 from supervisor import codexcli as codex, planchannel
 
+WAIT_S = 60
+
 
 class CodexDiscoveryTest(unittest.TestCase):
     def setUp(self):
@@ -91,12 +93,12 @@ class CodexDiscoveryTest(unittest.TestCase):
             self.assertEqual(codex.bin_error(codex.find_bin()), f"no Codex CLI at {missing} (SHAFT_CODEX_BIN)")
 
     def test_hanging_login_shell_is_bounded(self):
-        self.executable(self.shell, "#!/bin/sh\nif read -r line; then exit 2; fi\nexec /bin/sleep 30\n")
+        self.executable(self.shell, f"#!/bin/sh\nif read -r line; then exit 2; fi\nexec /bin/sleep {3 * WAIT_S}\n")
         start = time.monotonic()
         self.assertEqual(codex.LOGIN_SHELL_TIMEOUT_S, 10)
         with mock.patch.object(codex, "LOGIN_SHELL_TIMEOUT_S", 0.1):
             self.assertIsNone(codex.find_bin())
-        self.assertLess(time.monotonic() - start, 2)
+        self.assertLess(time.monotonic() - start, WAIT_S)
 
     def test_seatbelt_allows_only_read_access_to_npm_package_and_node_version(self):
         prefix = self.home / ".nvm/versions/node/v22.10.0"
@@ -193,6 +195,12 @@ def actions():
     for action in group:
         if 'sleep' in action:
             time.sleep(action['sleep'])
+        elif 'wait' in action:
+            end = time.monotonic() + 300
+            while not Path(__file__).with_suffix('.release').exists():
+                if time.monotonic() > end or not Path(__file__).exists():   # the test is gone: never outlive it
+                    sys.exit(1)
+                time.sleep(0.02)
         elif 'text' in action:
             text = action['text']
             for delta in action.get('deltas', [text]):
@@ -258,7 +266,7 @@ for line in sys.stdin:
         note('turn/completed', dict(threadId=thread, turn=dict(id=turn, status='interrupted')))
     elif method == 'turn/start':
         if scenario.get('hold_turn_start'):
-            time.sleep(10)
+            sys.stdin.read()
         calls.clear()
         if 'rpc_result' in scenario:
             send(dict(id=value['id'], result=scenario['rpc_result']))
@@ -346,7 +354,7 @@ class CodexLogRetentionTest(unittest.TestCase):
         result = subprocess.run([sys.executable, "-B", "-c",
             "from pathlib import Path; from supervisor import codexcli; "
             "import sys; codexcli._prune_logs(Path(sys.argv[1]))", str(self.home)],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, timeout=WAIT_S,
             env={**os.environ, "SHAFT_SUPERVISOR_DIR": str(self.home)})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(db.execute("SELECT COUNT(*) FROM logs").fetchone(), (2,))
@@ -383,7 +391,7 @@ class CodexLogRetentionTest(unittest.TestCase):
             self.assertIn("wal_checkpoint(TRUNCATE) busy", logs.output[0])
             self.assertEqual(db.execute("SELECT feedback_log_body FROM logs").fetchall(), [("recent",)])
         finally:
-            child.communicate("release\n", timeout=10)
+            child.communicate("release\n", timeout=WAIT_S)
         stamp = self.home / "logs-pruned.stamp"
         os.utime(stamp, (self.now - 601, self.now - 601))
         codex._prune_logs(self.home)
@@ -436,7 +444,7 @@ class ChannelTest(unittest.TestCase):
         self.logs = []
         for patch in (mock.patch.object(codex, "HOME", self.home),
                       mock.patch.object(codex, "find_bin", return_value=str(self.binary)),
-                      mock.patch.object(codex, "TIMEOUT_S", 3),
+                      mock.patch.object(codex, "TIMEOUT_S", WAIT_S),
                       mock.patch.object(planchannel, "SUP_DIR", self.root),
                       mock.patch.object(codex.STATE, "rate", None),
                       mock.patch.object(codex, "_seatbelt", side_effect=lambda argv, *args: argv),
@@ -566,11 +574,12 @@ class ChannelTest(unittest.TestCase):
         self.assertLess(rows.index(answers[1]), rows.index(steer))
 
     def test_repeat_during_running_reuses_step_and_after_finish(self):
-        self.use([[{"sleep": 0.3}, {"text": "once"}, {"usage": 7}]])
+        self.use([[{"wait": True}, {"text": "once"}, {"usage": 7}]])
         request = body()
         step = self.channel._select(request)
         self.assertFalse(step.event.is_set())
         self.assertIs(self.channel._select(request), step)
+        self.binary.with_suffix(".release").touch()
         first = self.channel.complete(request)
         self.assertEqual(self.channel.complete(request), first)
         self.assertEqual(len(self.requests("turn/start")), 1)
@@ -630,7 +639,7 @@ class ChannelTest(unittest.TestCase):
         self.assertFalse(any(r.get("id") == 1001 for r in self.rows()))
 
     def test_rebuild_interrupts_a_running_turn_and_releases_its_waiters(self):
-        self.use([[{"sleep": 0.2}, {"text": "old"}], [{"text": "new"}]])
+        self.use([[], [{"text": "new"}, {"finish": "completed"}]], hang=True)
         old = self.channel._select(body())
         final = self.channel.complete(body(tools=[]))
         self.assertTrue(old.event.is_set())
@@ -818,7 +827,7 @@ class ChannelTest(unittest.TestCase):
         self.use([[{"request": "item/commandExecution/requestApproval"}, {"sleep": 0.1}]], hang=True)
         with self.assertRaises(codex.CodexSecurity):
             self.channel.complete(body())
-        deadline = time.monotonic() + 1
+        deadline = time.monotonic() + WAIT_S
         while not any(r.get("id") == 2000 for r in self.rows()) and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertIn({"id": 2000, "result": {"decision": "decline"}}, self.rows())
@@ -827,7 +836,7 @@ class ChannelTest(unittest.TestCase):
         self.use([[{"request": "item/fileChange/requestApproval"}, {"sleep": 0.1}]], hang=True)
         with self.assertRaises(codex.CodexSecurity):
             self.channel.complete(body())
-        deadline = time.monotonic() + 1
+        deadline = time.monotonic() + WAIT_S
         while not any(r.get("id") == 2000 for r in self.rows()) and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertIn({"id": 2000, "result": {"decision": "decline"}}, self.rows())
@@ -995,20 +1004,40 @@ class ChannelTest(unittest.TestCase):
     def test_step_timeout_kills_child(self):
         self.use([[{"sleep": 10}]], hang=True)
         self.start_server()
-        with mock.patch.object(codex, "TIMEOUT_S", 0.2):
+        start_turn = self.channel._start_turn
+
+        def start_then_timeout(*args):
+            turn = start_turn(*args)
+            codex.TIMEOUT_S = 0.2
+            return turn
+
+        with mock.patch.object(codex, "TIMEOUT_S", WAIT_S), \
+             mock.patch.object(self.channel, "_start_turn", side_effect=start_then_timeout):
             with self.assertRaisesRegex(codex.CodexFailure, "timeout") as caught:
                 self.channel.complete(body())
         self.assertIs(caught.exception.step_timeout, True)   # #241: the broker retries only a step marked so
-        self.channel._process.wait(timeout=1)
+        self.channel._process.wait(timeout=WAIT_S)
 
     def test_held_call_has_no_timeout_and_late_usage_is_recorded(self):
-        self.use([[{"call": 1}, {"sleep": 0.25}, {"usage": 10}], [{"text": "done"}]])
+        self.use([[{"call": 1}, {"wait": True}, {"usage": 10}], [{"text": "done"}]])
         self.start_server()
-        with mock.patch.object(codex, "TIMEOUT_S", 0.2):
+        dispatch = self.channel._dispatch
+
+        def short_timeout_after_call(message):
+            dispatch(message)
+            if message.get("method") == "item/tool/call":
+                codex.TIMEOUT_S = 0.2
+
+        with mock.patch.object(codex, "TIMEOUT_S", WAIT_S), \
+             mock.patch.object(self.channel, "_dispatch", side_effect=short_timeout_after_call):
             first = self.channel.complete(body())
+            self.binary.with_suffix(".release").touch()
+            with self.channel._cv:
+                self.assertTrue(self.channel._cv.wait_for(lambda: self.channel._step.usage["prompt_tokens"] == 10,
+                                                          timeout=WAIT_S))
             time.sleep(0.3)
             self.assertIsNone(self.channel._fatal)
-            self.channel.complete(self.extend(body(), first, [("call-1", "ok")]))
+        self.channel.complete(self.extend(body(), first, [("call-1", "ok")]))
         self.assertEqual(self.record.call_args_list[0].args[2:4], (10, 2))
 
     def test_zero_usage_reply_waits_for_usage_300ms_after_call(self):
@@ -1026,19 +1055,20 @@ class ChannelTest(unittest.TestCase):
         self.assertGreaterEqual(time.monotonic() - started, 1.0)
 
     def test_model_polling_usage_during_hold_stays_on_held_step(self):
-        self.use([[{"call": 1}, {"usage": 10}, {"sleep": 0.3}, {"usage": 20},
-                   {"sleep": 0.1}, {"usage": 30}], [{"text": "done"}, {"usage": 40}]])
+        self.use([[{"call": 1}, {"usage": 10}, {"wait": True}, {"usage": 20},
+                   {"usage": 30}], [{"text": "done"}, {"usage": 40}]])
         first = self.channel.complete(body())
         held = self.channel._step
+        self.binary.with_suffix(".release").touch()
         with self.channel._cv:
-            self.assertTrue(self.channel._cv.wait_for(lambda: held.usage["prompt_tokens"] == 60, timeout=2))
+            self.assertTrue(self.channel._cv.wait_for(lambda: held.usage["prompt_tokens"] == 60, timeout=WAIT_S))
         self.assertEqual(self.record.call_count, 0)
         self.channel.complete(self.extend(body(), first, [("call-1", "ok")]))
         self.assertEqual([c.args[2:4] for c in self.record.call_args_list], [(60, 6), (40, 2)])
         self.assertEqual(self.channel.stats["tokens"], 108)
 
     def test_late_agent_text_cannot_mutate_reply_or_repeat_and_turn_still_ends(self):
-        self.use([[{"call": 1}, {"usage": 10}, {"sleep": 0.3}, {"text": "final text"},
+        self.use([[{"call": 1}, {"usage": 10}, {"wait": True}, {"text": "final text"},
                    {"finish": "completed", "items": [{"type": "agentMessage", "id": "final",
                                                        "text": " from completion"}]}],
                   [{"text": "continued"}, {"usage": 20}]])
@@ -1046,8 +1076,9 @@ class ChannelTest(unittest.TestCase):
         first = self.channel.complete(request)
         saved = copy.deepcopy(first)
         held = self.channel._step
+        self.binary.with_suffix(".release").touch()
         with self.channel._cv:
-            self.assertTrue(self.channel._cv.wait_for(lambda: held.turn_ended, timeout=2))
+            self.assertTrue(self.channel._cv.wait_for(lambda: held.turn_ended, timeout=WAIT_S))
         self.assertEqual(held.text, "")
         self.assertEqual(first, saved)
         self.assertEqual(self.channel.complete(request), saved)
@@ -1062,10 +1093,11 @@ class ChannelTest(unittest.TestCase):
                          delta["messages"][-2:])
 
     def test_late_tool_call_is_rejected_without_killing_channel(self):
-        self.use([[{"call": 1}, {"usage": 10}, {"sleep": 0.3}, {"call": 2}], [{"text": "done"}]])
+        self.use([[{"call": 1}, {"usage": 10}, {"wait": True}, {"call": 2}], [{"text": "done"}]])
         first = self.channel.complete(body())
+        self.binary.with_suffix(".release").touch()
         with self.channel._cv:
-            self.assertTrue(self.channel._cv.wait_for(lambda: self.channel.stats["late_calls"] == 1, timeout=2))
+            self.assertTrue(self.channel._cv.wait_for(lambda: self.channel.stats["late_calls"] == 1, timeout=WAIT_S))
         reply = self.channel.complete(self.extend(body(), first, [("call-1", "ok")]))
         self.assertEqual(assistant(reply)["content"], "done")
         self.assertIsNone(self.channel._fatal)
@@ -1123,13 +1155,21 @@ class ChannelTest(unittest.TestCase):
                 self.channel.complete(body())
             except Exception as exc:
                 errors.append(exc)
-        with mock.patch.object(self.channel, "_send", side_effect=track):
+        # Close must wake the RPC well before its own deadline.
+        with mock.patch.object(self.channel, "_send", side_effect=track), \
+             mock.patch.object(codex, "TIMEOUT_S", 3 * WAIT_S):
             worker = threading.Thread(target=complete)
             worker.start()
-            self.assertTrue(sent.wait(2), "turn/start was not requested")
-            self.channel.close()
-            worker.join(timeout=1)
-        self.assertFalse(worker.is_alive(), "close left the RPC waiting for its timeout")
+            try:
+                self.assertTrue(sent.wait(WAIT_S), "turn/start was not requested")
+                self.channel.close()
+                worker.join(timeout=WAIT_S)
+                self.assertFalse(worker.is_alive(), "close left the RPC waiting for its timeout")
+            finally:
+                self.channel.close()
+                with self.channel._cv:
+                    self.channel._cv.notify_all()
+                worker.join()
         self.assertEqual(len(errors), 1)
         self.assertIsInstance(errors[0], codex.CodexClosed)
         # A pipe error from a worker finishing after close must not turn shutdown into an outage.

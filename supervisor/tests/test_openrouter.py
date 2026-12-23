@@ -3,6 +3,7 @@ enforced on every request, the cost is OpenRouter's own figure, and failures say
 from __future__ import annotations
 
 import json
+import shutil
 import tempfile
 import threading
 import unittest
@@ -73,7 +74,9 @@ class FakeOpenRouter:
 
 class _Base(unittest.TestCase):
     def setUp(self):
-        self.usage = Path(tempfile.mkdtemp(prefix="shaft-cloud-")) / "cloud_usage.jsonl"
+        folder = Path(tempfile.mkdtemp(prefix="shaft-cloud-"))
+        self.addCleanup(shutil.rmtree, folder, True)
+        self.usage = folder / "cloud_usage.jsonl"
         for p in (mock.patch.object(cloudllm, "USAGE", self.usage),
                   mock.patch.object(cloudllm, "CLOUD_MODELS", ["openrouter/xiaomi/mimo-v2.6-pro"])):
             p.start()
@@ -181,6 +184,7 @@ class OpenRouterTest(_Base):
         from supervisor.broker import Broker
         self.fake()
         root = Path(tempfile.mkdtemp(prefix="shaft-proj-"))
+        self.addCleanup(shutil.rmtree, root, True)
         b = Broker("shaft", root, {"OPENROUTER_API_KEY": "k"}, root / "broker.log")
         base = b.start()
         self.addCleanup(b.stop)
@@ -200,6 +204,7 @@ class StreamingTest(_Base):
         from supervisor.broker import Broker
         f = self.fake()
         root = Path(tempfile.mkdtemp(prefix="shaft-proj-"))
+        self.addCleanup(shutil.rmtree, root, True)
         b = Broker("wisp", root, {"OPENROUTER_API_KEY": "k"}, root / "broker.log")
         base = b.start()
         self.addCleanup(b.stop)
@@ -226,6 +231,7 @@ class StreamingTest(_Base):
         f = self.fake()
         f.paused.set()
         root = Path(tempfile.mkdtemp(prefix="shaft-proj-"))
+        self.addCleanup(shutil.rmtree, root, True)
         b = Broker("wisp", root, {"OPENROUTER_API_KEY": "k"}, root / "broker.log")
         base = b.start()
         self.addCleanup(b.stop)

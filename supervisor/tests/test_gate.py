@@ -252,7 +252,7 @@ class SharedFixtureCase(FakeProjectCase):
     def record(self) -> Path:
         """The record of a gate run with this process's settings."""
         tree, _ = gate.committed_tree(self.project)
-        return gate.record_path(tree, gate.shared_key(tree, {**os.environ, UNDER_TEST: str(self.inst)}))
+        return gate.record_path(tree, gate.shared_key(tree, {**gate._test_env(), UNDER_TEST: str(self.inst)}))
 
 
 class SharedRecordTest(SharedFixtureCase):
