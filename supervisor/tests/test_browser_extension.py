@@ -225,10 +225,15 @@ class Site(BaseHTTPRequestHandler):
                 <input type="image" alt="Go" formaction="/by-image"><button formaction="/by-button">Second</button></form>
                 <form method="get" action="/off"><input name="b" aria-label="Off"><button disabled>No</button><button>Yes</button></form>
                 <form method="get" action="/two"><input name="c" aria-label="Two"><input name="d" type="date"></form>
+                <form method="get" action="/plain"><input name="e" aria-label="Component"><span id="host"></span>
+                  <button formaction="/real">Real</button></form>
+                <script>host.attachShadow({mode: "open"}).innerHTML = `<button onclick="fetch('/in-shadow')">Inner</button>`;
+                  const active = () => fetch(navigator.userActivation.isActive ? "/activated" : "/quiet");</script>
+                <label>List <select onchange="active()"><option>One</option><option>Two</option></select></label>
                 <label>Pick <select><option>One</option><option>Two</option></select></label>
                 <input tabindex="2" aria-label="T2"><input tabindex="1" aria-label="T1" onkeyup="fetch('/up1')"
                   onfocus="fetch('/focus1')"><input tabindex="3" aria-label="T3" onfocus="fetch('/focus3')">
-                <div style="height:3000px" onwheel="event.preventDefault()"></div><p id="at"></p>""",
+                <div style="height:3000px"></div><script>addEventListener("wheel", active)</script><p id="at"></p>""",
             "/keys": """<title>Keys</title><form action="/keyed"><label>Find <input name="q"></label><button>Go</button></form>
                 <label>Notes <textarea></textarea></label><p id="heard"></p><div style="height:4000px"></div>
                 <script>document.addEventListener("keydown", e => heard.textContent += " " + e.key + e.keyCode)</script>""",
@@ -655,6 +660,11 @@ class ChromiumTest(unittest.TestCase):
         self.assertTrue(any(path.startswith("/by-image") for path in seen), seen)
         self.assertEqual(act("press", "Off", key="Enter"), (None, set()))
         self.assertEqual(act("press", "Two", key="Enter"), (None, set()))
+        error, seen = act("press", "Component", key="Enter")
+        self.assertTrue(any(path.startswith("/real") for path in seen) and "/in-shadow" not in seen, (error, seen))
+        # Neither a wheel nor a choice in a list gives the page a user's gesture, which opens windows and payment sheets.
+        self.assertEqual(act("select", "List", option="Two"), (None, {"/quiet"}))
+        self.assertEqual(act("scroll", key="down"), (None, {"/quiet"}))
         self.assertEqual(act("press", "Pick", key="ArrowDown"), ("not-allowed", set()))
         self.assertEqual(act("press", "T1", key="Tab"), (None, {"/focus1"}))
         self.assertEqual(act("press", "T2", key="Tab"), (None, {"/focus3"}))

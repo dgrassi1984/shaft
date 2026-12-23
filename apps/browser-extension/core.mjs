@@ -264,7 +264,7 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonical
     const candidates = form ? below(document, controlSelector)
       .filter(field => (field.form ?? above(field, "form")) === form) :
       below((el && above(el, 'dialog, [role="dialog"]')) ?? document, controlSelector);
-    const submitter = submits ? el : arg.action === "press" && arg.key === "Enter" ? candidates.find(isSubmitter) : null;
+    const submitter = submits ? el : arg.action === "press" && arg.key === "Enter" ? candidates.find(field => field.form === form && isSubmitter(field)) : null;
     const override = name => submitter?.hasAttribute("form" + name) ?
       submitter["form" + name[0].toUpperCase() + name.slice(1)] : formProperty(name);
     const method = form ? override("method") : "";

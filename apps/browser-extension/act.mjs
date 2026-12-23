@@ -350,7 +350,7 @@ async function perform(state, object, mode, arg, data) {
   check(state, !state.dispatched);
   state.dispatched = true;
   const { value } = await call(state, object, inspection, [{ value: mode }, { value: { ...arg, ...(data &&
-    { args: data.args, expected: data.expected }) } }], true, true);
+    { args: data.args, expected: data.expected }) } }], true, mode === "click" || mode === "press");   // as with real input
   if (value === "changed") {
     state.dispatched = false;
     fail("changed");
