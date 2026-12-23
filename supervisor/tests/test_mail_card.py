@@ -102,6 +102,19 @@ class MailCardTest(MailCardCase):
                           "Ciao Anna,\n\necco l'offerta.", False))
         self.assertIn("compose=m1", shown["url"])
 
+    def test_mismatch_card_uses_the_saved_bytes(self):
+        put = self.gmail.put
+
+        def changed(raw, did, thread):
+            return put(mail.edit_draft(raw, {"text": "Changed by Gmail"}), did, thread)
+
+        with mock.patch.object(self.gmail, "put", side_effect=changed):
+            self.write()
+        self.assertIn("it differs in text", self.said)
+        self.assertEqual(self.draft()["mail"]["text"], "Changed by Gmail")
+        self.assertIn("> Changed by Gmail", self.cards[0]["text"])
+        self.assertEqual(self.gmail.writes, ["POST drafts"])
+
     def test_send_unchanged_sends_the_gmail_draft_as_it_is(self):
         self.write(bcc=["hidden@example.com"])
         before = self.gmail.raw("r1")
