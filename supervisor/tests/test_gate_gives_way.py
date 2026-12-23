@@ -60,6 +60,12 @@ class GateTest(tg.SharedFixtureCase):
         self.assertTrue(out.gave_way and out.waits, out)
         self.assertEqual((out.cause, self.runs()), ("baseline", 0))
 
+    def test_a_shared_part_stopped_for_a_reply_says_so(self):
+        with mock.patch("supervisor.core.log"), gate.giving_way(lambda: True, False):
+            ok, out = self.gate()
+        self.assertEqual((ok, out.waits, out.for_reply, out.gave_way, self.runs()), (False, True, True, False, 0))
+        self.assertIn("-- instance part: 1 tests --", out)
+
 
 class WaitingRepliesTest(HeldCase):
     def test_a_reply_waits_until_it_has_the_instance_and_talk_itself_never_does(self):
@@ -121,6 +127,24 @@ class GivesWayTest(HeldCase):
         self.assertEqual((self.held(), self.code_status(), self.plugin()), ([], "", NEW))
         self.assertIn("re-gated: kept", self.told()[-1])
 
+    def test_a_failed_commit_leaves_it_unchecked(self):
+        self.give_way()
+        with mock.patch.object(runner, "commit_state", return_value=False):
+            self.regate()
+        held, = self.held()
+        self.assertTrue(held["gave_way"])
+
+    def test_what_an_interrupted_run_left_is_gated_first_when_it_gives_way(self):
+        self.hold_one()                                                   # one held off the code, before it
+        (self.root / "tests").mkdir(exist_ok=True)
+        (self.root / "tests/test_zz.py").write_text("# left\n")
+        self.waiting = True
+        self.regate()                                                     # both stop for the reply, the new one first
+        old, new = self.held()
+        self.assertEqual((old["tries"], old["on_code"], new["gave_way"]), (0, False, True))
+        self.assertEqual(len([c for c in self.logs().splitlines() if "re-gating held" in c]), 1)
+        self.assertIn(new["id"], self.logs())
+
     def test_a_failing_change_is_put_back_at_its_re_gate(self):
         self.give_way()
         self.waiting, self.verdict = False, "candidate"
@@ -170,6 +194,7 @@ class GivesWayTest(HeldCase):
         held = self.give_way()
         with self.patched(), self.assertRaisesRegex(ValueError, "put its files back"):
             gate_held.withdraw("kiln", held["id"], "not wanted")
+        self.assertTrue(self.rows()[-1]["gave_way"])                      # what a trial replay answers from
         self.assertEqual(len(self.held()), 1)
 
     def test_the_comparison_with_the_code_before_it_gives_way_too(self):

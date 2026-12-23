@@ -2020,7 +2020,7 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
         except gate.GaveWay as g:
             ok, test_log = False, gate.stopped(g)
         files = touched + (["config.env"] if configured else [])
-        if regating and getattr(test_log, "waits", False) and waiting_replies(name):
+        if regating and not configured and getattr(test_log, "waits", False) and getattr(test_log, "for_reply", False):
             test_log.gave_way = True             # its shared part stopped for the reply too: no try spent
         gave_way = getattr(test_log, "gave_way", False)
         held_on, held_result = ("", "") if ok or configured or linked or not getattr(test_log, "waits", False) \
@@ -2051,7 +2051,7 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
                 f" — {why}{'' if gave_way else '; every check of the change passed'}")
             if not (gave_way and regating):
                 gate_held.log_run(name, "re-gated" if regating else "held", files, why, [], test_log, held_on,
-                                  held_result if regating else "")
+                                  held_result if regating else "", gave_way=gave_way)
             _drop_unchecked(name, unchecked)
             if outcome is not None:
                 outcome.update(result=held_result, why=why, failing=[], mine="", gave_way=gave_way)
@@ -2250,6 +2250,8 @@ def _drop_unchecked(name: str, unchecked: list[dict]) -> None:
         if meta["id"] not in {m["id"] for m in gate_held.pending(name)}:
             continue
         gate_held.drop(name, meta["id"])
+        gate_held.log_run(name, "re-gated", sorted(meta["files"]), "joined to a later change of mine",
+                          held=meta["id"], result="dropped")
         log(f"{name}: held code change {meta['id']} joined to a later change")
 
 
@@ -2357,6 +2359,7 @@ def _regate_held(name: str) -> bool:
     root = instance_root(name)
     try:
         with run_lock(name, wait=False, kind="re-gate"):
+            _reconcile(name, root)   # what an interrupted run left may itself be held, unchecked: before they are listed
             # The unchecked one first: a failure of it would be blamed on another gated with it on the code.
             for meta in sorted(gate_held.pending(name), key=lambda m: not m.get("gave_way")):
                 approved = _reconcile(name, root)
@@ -2377,10 +2380,11 @@ def _regate_held(name: str) -> bool:
                     before = _snapshot(root, gate_held.base_code(name, meta, approved))
                     log(f"{name}: re-gating held code change {meta['id']} where it stands on its code: {files}")
                     out = {}
-                    if not _settle(name, root, "re-gate", before, [], (), regating=meta, outcome=out):
-                        _commit_failed_at_regate(name, root, meta, files)
+                    settled = _settle(name, root, "re-gate", before, [], (), regating=meta, outcome=out)
+                    if out.get("gave_way"):          # whatever its commit did: still held, and still unchecked
                         break
-                    if out.get("gave_way"):
+                    if not settled:
+                        _commit_failed_at_regate(name, root, meta, files)
                         break
                     result, held_text = out.get("result", ""), _regate_text(meta, files, when, out)
                     if result in ("kept", "candidate-failed", "dropped") or not result:
@@ -2405,10 +2409,11 @@ def _regate_held(name: str) -> bool:
                 gate_held.apply(name, root, meta)
                 log(f"{name}: re-gating held code change {meta['id']}: {files}")
                 out: dict = {}
-                if not _settle(name, root, "re-gate", before, [], (), regating=meta, outcome=out):
-                    _commit_failed_at_regate(name, root, meta, files)
-                    break
+                settled = _settle(name, root, "re-gate", before, [], (), regating=meta, outcome=out)
                 if out.get("gave_way"):              # a reply to the operator came: all of them again when idle
+                    break
+                if not settled:
+                    _commit_failed_at_regate(name, root, meta, files)
                     break
                 result = out.get("result", "")
                 failing = "".join(f"\n- {n}" for n in out.get("failing") or [])

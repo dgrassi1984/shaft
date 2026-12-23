@@ -399,10 +399,12 @@ class _SharedLockTimedOut(StageTimedOut):
 
 class SharedDeferred(_SharedLockTimedOut):
     """The shared part was not run: a settle before a reply to the operator (shared_deferred) found no pass recorded on
-    the commit. Taken as its clock running out (#243): it never reads the change, so the change is held on the code."""
+    the commit. Taken as its clock running out (#243): it never reads the change, so the change is held on the code.
+    `for_reply`: it was stopped for a waiting reply (giving_way)."""
 
-    def __init__(self, stage: str):
+    def __init__(self, stage: str, for_reply: bool = False):
         super().__init__(stage, 0)
+        self.for_reply = for_reply
         self.args = (f"{stage}: not run before the reply to the operator (no pass recorded on this commit); the change "
                      "is gated whole after the next shared pass",)
 
@@ -452,7 +454,7 @@ def _wanted(shared: bool = False) -> bool:
 
 def _gave_way(stage: str) -> Exception:
     """What a stage raises for it: the whole gate stops, or only its shared part, taken as deferred."""
-    return GaveWay(stage) if _GIVE_WAY.get()[1] else SharedDeferred(stage)
+    return GaveWay(stage) if _GIVE_WAY.get()[1] else SharedDeferred(stage, for_reply=True)
 
 
 STOP_GRACE_S = 2   # how long a timed-out stage has to exit on SIGTERM before its whole process group is killed
@@ -993,6 +995,7 @@ class Output(str):
     Only the operator's template update uses it. `failed_checks`: all failed checks, for the update's report."""
     refused = False   # profile infrastructure unavailable: leave the change unsettled, never a failed check
     waits = False     # only the shared part's clock failed: hold the change on the code (#243)
+    for_reply = False # only its shared part stopped for a reply to the operator (`waits`): not a try of a re-gate
     gave_way = False  # stopped for a reply to the operator: no verdict, held on the code and gated again when idle
     shared_only = False
     late = False      # a check of the change ran out of time and no check failed: no verdict (a template update retries)
@@ -1169,6 +1172,7 @@ def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
     full: list[str] = []   # each stage uncut, in step with outputs, kept in a file when the gate fails (keep_log)
     baseline: list[str] = []      # the supervisor's side failed: why, one line each
     stage_late = False            # a stage reading the change ran out of time: the checks after it did not run
+    for_reply = False             # its shared part stopped for a waiting reply (giving_way)
     shared_late = False           # the shared part ran out of its limit (#243)
     shared_only = False           # the shared part alone failed, and the instance part passed
     candidate: list[str] = []     # a check that reads the change failed: which
@@ -1205,6 +1209,7 @@ def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
                             "left for after the reply to the operator)" if isinstance(late, SharedDeferred) else
                             f"the shared supervisor tests ran out of time ({late.seconds} s)")
             shared_late = True
+            for_reply = getattr(late, "for_reply", False)
             ok = False
         if shared_bad is not None:   # they never read the instance (the cache's guards): never the change's
             baseline.append("the shared supervisor tests fail" + (f": {_names(shared_bad)}" if shared_bad else ""))
@@ -1274,6 +1279,7 @@ def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
     out = Output("\n".join(outputs), cause, "; ".join(candidate or baseline), list(dict.fromkeys(failing)),
                  recheck if only_recheck else ())
     out.waits = shared_late and len(baseline) == 1 and not candidate
+    out.for_reply = for_reply
     # One baseline line is the shared part's own: an error of the gate after it adds another, a failed check of the
     # instance a candidate.
     out.shared_only = shared_only and len(baseline) == 1 and not candidate

@@ -259,12 +259,12 @@ def withdraw(name: str, hid: str, reason: str) -> str:
 
 
 def log_run(name: str, outcome: str, files: list[str], why: str = "", failing: list[str] | tuple = (),
-            output: str = "", held: str = "", result: str = "") -> None:
+            output: str = "", held: str = "", result: str = "", gave_way: bool = False) -> None:
     """One row of the instance's gate record. `outcome`: kept, candidate-failed, baseline-failed (nothing to hold),
     held, or re-gated (`result` says how it ended). Best effort: a record that cannot be written never stops a
     settle (it is logged)."""
     row = {"ts": datetime.now().isoformat(timespec="seconds"), "outcome": outcome, "files": files}
-    row.update({k: v for k, v in (("result", result), ("held", held), ("why", why), ("failing", list(failing)),
+    row.update({k: v for k, v in (("result", result), ("gave_way", gave_way), ("held", held), ("why", why), ("failing", list(failing)),
                                   ("output", output[-TAIL_CHARS:] if outcome != "kept" else "")) if v})
     try:
         d = _sup() / RUNS
