@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { codeVersion, googleExport, guardRules, isHTML, localPatterns, truncate } from "../core.mjs";
+import { codeVersion, googleExport, guardRules, isHTML, localPatterns, truncate, actionDigest, canonicalJSON, cutFacts, sensitiveField, submitRule } from "../core.mjs";
 
 test("the manifest uses the contracted identity and permissions", async () => {
   const manifest = JSON.parse(await readFile(new URL("../manifest.json", import.meta.url), "utf8"));
@@ -12,7 +12,7 @@ test("the manifest uses the contracted identity and permissions", async () => {
   assert.equal(manifest.manifest_version, 3);
   assert.equal(codeVersion, manifest.version);
   assert.equal(manifest.incognito, "not_allowed");
-  assert.deepEqual(manifest.permissions, ["tabs", "scripting", "nativeMessaging", "storage", "declarativeNetRequest"]);
+  assert.deepEqual(manifest.permissions, ["tabs", "scripting", "nativeMessaging", "storage", "declarativeNetRequest", "debugger"]);
   assert.deepEqual(manifest.optional_host_permissions, ["<all_urls>"]);
   assert.equal(manifest.externally_connectable, undefined);
   assert.equal(manifest.content_scripts, undefined);
@@ -72,4 +72,57 @@ test("one set of guard rules covers every tab", () => {
   assert.equal(new Set(rules.map(rule => rule.id)).size, rules.length);
   for (const rule of rules) assert.deepEqual(rule.condition.tabIds, [7, 1570090239]);
   assert.deepEqual(guardRules([]), []);
+});
+
+test("sensitive fields are classified before returning values", () => {
+  assert.equal(sensitiveField("password", "", "", ""), "password");
+  assert.equal(sensitiveField("text", "one-time-code", "", ""), "code");
+  assert.equal(sensitiveField("text", "", "creditCardNumber", ""), "card");
+  assert.equal(sensitiveField("text", "cc-csc", "", ""), "card");
+  assert.equal(sensitiveField("text", "email", "email", "Email"), "");
+});
+
+test("digest is canonical and includes all uncut fields and action arguments", async () => {
+  const full = { fields: [{ label: "Message", value: "x".repeat(4001), cut: false }] };
+  const args = { action: "type", ref: 1, text: "hello" };
+  assert.equal(canonicalJSON({ b: 2, a: 1 }), '{"a":1,"b":2}');
+  const digest = await actionDigest(full, args);
+  assert.match(digest, /^[a-f0-9]{64}$/);
+  assert.notEqual(digest, await actionDigest(full, { ...args, text: "bye" }));
+  assert.notEqual(digest, await actionDigest(cutFacts(full), args));
+  assert.equal(cutFacts(full).fields[0].value.length, 4000);
+  assert.equal(cutFacts(full).fields[0].cut, true);
+});
+
+test("submit rules do not overlap the local guard", () => {
+  const rule = submitRule(101, 2);
+  assert.equal(rule.id, 101);
+  assert.deepEqual(rule.condition.tabIds, [2]);
+  assert.deepEqual(rule.condition.requestMethods, ["post", "put", "patch", "delete"]);
+  assert.deepEqual(rule.condition.resourceTypes, ["main_frame", "sub_frame"]);
+  assert.ok(guardRules([2]).every(rule => rule.id < 100));
+});
+
+test("guard and submit changes share a queue and preserve each other's rules", async () => {
+  let rules = [];
+  globalThis.chrome = { declarativeNetRequest: {
+    getSessionRules: async () => structuredClone(rules),
+    updateSessionRules: async ({ removeRuleIds, addRules }) => {
+      rules = rules.filter(rule => !removeRuleIds.includes(rule.id)).concat(addRules);
+    },
+  } };
+  try {
+    const { changeGuard, changeSubmit, clearSubmitRules } = await import("../rules.mjs");
+    await Promise.all([
+      changeGuard(() => [10]),
+      changeSubmit(10, true),
+      changeGuard(tabs => [...tabs, 20]),
+    ]);
+    assert.deepEqual(rules.find(rule => rule.id === 101), submitRule(101, 10));
+    assert.deepEqual(rules.filter(rule => rule.id < 100), guardRules([10, 20]));
+    await clearSubmitRules();
+    assert.deepEqual(rules, guardRules([10, 20]));
+  } finally {
+    delete globalThis.chrome;
+  }
 });
