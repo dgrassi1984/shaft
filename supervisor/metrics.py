@@ -3285,6 +3285,7 @@ def after_cycle(name: str, yielding=None) -> None:
     """Judge, write the stats, check probation — each in its own try: measurement must never break the schedule, and a
     failure in one step (a judge down, a file the instance planted) must never skip the next. check_probation reverts
     a self-change that made things worse; nothing the instance can do to its folder may switch it off.
+    While the operator still talks with it (alongside.py), the last step is left to the next cycle's measurement.
     `yielding` (runner._YieldToReplies): started once the judges have read the cycle's files into their cases, before
     any judge is asked, so a reply to the operator may have the instance during the judge calls (70–406 s on
     2026-12-03) and the slow steps after them (write_stats ran 22 minutes on 2026-12-02); taken back right before
@@ -3327,6 +3328,9 @@ def after_cycle(name: str, yielding=None) -> None:
                 yielding.start()
             elif label == "check_probation":
                 yielding.take_back()
+                if yielding.away:
+                    log(f"{name}: probation checked after the next cycle: the operator is still talking with it")
+                    continue
         t0 = time.monotonic()
         try:
             done[label] = step(name)

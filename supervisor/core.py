@@ -2183,8 +2183,9 @@ def journal_note(root: Path, title: str, body: str) -> None:
     """Supervisor's own minimal journal append (deliberately not the agent's code). A journal the instance swapped
     for a link (or whose folder it did) gets no note — never one written through the link — and the log says so."""
     try:
-        safe_write(root, "memory/journal.md",
-                   f"\n---\n## {datetime.now():%Y-%m-%d %H:%M} — {title}\n\n{body.strip()}\n", append=True)
+        with mind_writes(root):          # an agent may be writing it, or a scrub rewriting it, beside this one
+            safe_write(root, "memory/journal.md",
+                       f"\n---\n## {datetime.now():%Y-%m-%d %H:%M} — {title}\n\n{body.strip()}\n", append=True)
     except UnsafePath as e:
         log(f"{Path(root).name}: journal note {title!r} NOT written: {e}")
 

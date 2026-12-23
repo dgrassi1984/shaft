@@ -39,7 +39,7 @@ duplicate tests. The default gate timeout is 300 seconds.
 - The supervisor never imports agent code. Instances never see secrets.
 - The API is reachable on the tailnet only, or on loopback for the native app on
   the same Mac with a paired device's bearer (`/app/v1` only, never the web pages).
-- Conversations hold the instance only while it replies. While Talk is open its cycles also wait (`TalkHolds`). Keep open conversations
+- Conversations hold the instance only while it replies. While Talk is open its cycles never hold it: they go on beside the talk (`alongside.py`) or wait. Keep open conversations
   registered. Never write them up while they are still going on.
 - Apple Reminders go only through broker tools and the signed SHAFT reader. Check list grants on every call and write.
 - Trial replays never settle, commit, deliver, or send. Record simulated writes.

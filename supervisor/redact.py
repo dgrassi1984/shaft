@@ -134,8 +134,11 @@ def scrub_mind(name: str, root: Path, since: datetime, marks: dict[str, int] | N
             continue
         start = max(0, marks[rel] - OVERLAP) if rel in marks and marks[rel] <= len(data) else 0
         clean, n = scrub(data[start:].decode("utf-8", errors="surrogateescape"), values)
-        if n:
-            _write_fresh(root, rel, data[:start] + clean.encode("utf-8", errors="surrogateescape"))
+        if n:   # read again under the mind's write lock: a run beside this one may have appended meanwhile (#419)
+            with core.mind_writes(root):
+                data = core.read_beneath(root, Path(rel).parts)
+                clean, n = scrub(data[start:].decode("utf-8", errors="surrogateescape"), values)
+                _write_fresh(root, rel, data[:start] + clean.encode("utf-8", errors="surrogateescape"))
             count += n
     if count:
         core.log(f"{name}: redacted {count} secret value(s) in its mind files")

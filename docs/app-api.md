@@ -1126,8 +1126,9 @@ Call it again while the operator is speaking, with `text`: the process starts if
 up to date, and memory is searched for those words, so the reply does not wait for any of it. At most one such call
 every few seconds helps; one made while the last still prepares is skipped.
 
-From the first call until voice mode is closed, the instance's cycles wait: a running one pauses, and none starts, so no
-turn waits for a cycle. Call with `over` when voice mode closes. Without it the cycles go on `SHAFT_TALK_HOLD_S` (120)
+From the first call until voice mode is closed, no cycle holds the instance, so no turn waits for one: a cycle on a cloud
+model goes on beside the conversation, any other pauses. Call with `over` when voice mode closes. Without it the
+conversation counts as closed `SHAFT_TALK_HOLD_S` (120)
 seconds after the last call or answer. In a Co-work thread only a call with `text` does this, for 30 seconds.
 
 - **Body:** `{"cid": str, "text": str, "over": bool}`, all optional. Omit `cid` for Main. `text` is what was heard so

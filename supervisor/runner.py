@@ -35,7 +35,7 @@ from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
 
-from . import core, gate, localmodel, protected, sandbox
+from . import alongside, core, gate, localmodel, protected, sandbox
 from .broker import Broker
 from .core import (API_TALKS, BROKER_MAX_CALLS, err_text, DOCS_COPY, EMBED_PORT, CORE_MIN_HOURS, CYCLE_TIMEOUT_S, HOME, INSTANCES,
                    LLM_PORTS, PROJECT, PYTHON, SLEEP_TIMEOUT_S, SUP_DIR, TreeTooBig, UnsafePath,
@@ -116,6 +116,10 @@ def _leave_unsettled(name: str, root: Path, held) -> None:
 def _settle_shared(name: str, held, settle, writes: list[dict]) -> bool:
     """Settle one of the API's replies that may run beside others; under settling(name). `settle`: _settle with what
     the reply did. While another still runs, the code and config lines are left for the last one to check."""
+    if _unsettled.get(name, 0) <= 1 and alongside.active(name):      # the last reply, but a cycle goes on beside it
+        writes = _deferred_config.pop(name, []) + writes
+        _settled_reply(name, held)
+        return _settle_beside_cycle(name, settle, writes)
     defer, carried = _unsettled.get(name, 0) > 1, []
     if defer:
         _reply_group[name]["deferred"] = True
@@ -131,6 +135,17 @@ def _settle_shared(name: str, held, settle, writes: list[dict]) -> bool:
         if carried:      # not gated: kept for the next reply's settle rather than lost
             _deferred_config.setdefault(name, [])[:0] = carried
         raise
+
+
+def _settle_beside_cycle(name: str, settle, writes: list[dict]) -> bool:
+    """Settle a reply's turn while a cycle goes on beside the conversation (alongside.py): the code, the journal, the
+    core and the config lines are left to the cycle's own settle, which checks them whole. When the cycle is settling
+    or committing right now, the reply's mind is left to its next commit too: the operator's next turn never waits."""
+    alongside.leave_config(name, writes)
+    if not alongside.settle_free(name):
+        log(f"{name}: the cycle beside this reply is being settled; the reply's changes go with its next commit")
+        return True
+    return settle([], defer_code=True)
 
 
 def settling(name: str) -> threading.Lock:
@@ -245,7 +260,7 @@ def _take_run_lock(name: str, wait: bool, kind: str = ""):
         except BlockingIOError:
             f.close()
             raise Busy(name) from None
-        if _replies_here.get(name) or not _measuring_elsewhere(name):
+        if _replies_here.get(name) or not (_measuring_elsewhere(name) or alongside.elsewhere(name)):
             break
         fcntl.flock(f, fcntl.LOCK_UN)
         f.close()
@@ -283,7 +298,7 @@ def busy_with(name: str) -> str | None:
         _, kind, since = (SUP_DIR / "locks" / f"{name}.lock").read_text().split()
         return f"{kind} since {since}"
     except (OSError, ValueError):
-        return "a run"
+        return alongside.busy(name) or "a run"
 
 
 def judge_ok() -> bool:
@@ -623,6 +638,9 @@ def run_agent(name: str, kind: str, agent_args: list[str], interactive: bool, wa
     root = instance_root(name)
     held = _Held(name, kind, shared=shared)
     held.acquire(wait_lock)
+    if kind == "live" and not interactive and not driver:
+        held.along = alongside.Alongside(name, held)
+        held.along.enter()         # the operator is talking: the instance is his again before this cycle prepares
     try:
         run = partial(_run_begun, name, held, partial(_run, name, root, kind, agent_args, interactive, output, driver,
                                                       held=held, talk_id=talk_id, **({"model": model} if model else {})))
@@ -634,6 +652,8 @@ def run_agent(name: str, kind: str, agent_args: list[str], interactive: bool, wa
             if getattr(held, "unsettled", False):   # ended before its settle: the others no longer wait for it
                 _leave_unsettled(name, root, held)
         finally:
+            if held.along is not None:
+                held.along.leave()
             held.release()
         if kind == "live":
             _second_judge_later()
@@ -720,11 +740,12 @@ class _Held:
         self.name, self.kind, self.stack, self.shared = name, kind, None, shared
         self.unsettled = False      # a shared reply started and not settled yet (_unsettled)
         self.writes = None          # () -> the config lines it set, once its agent was launched (_leave_unsettled)
+        self.along = None           # a live cycle's going on beside a conversation (alongside.Alongside)
 
     def acquire(self, wait: bool) -> None:
         stack = ExitStack()
         stack.enter_context(run_lock(self.name, wait=wait, kind=self.kind, shared=self.shared,
-                                     join_if=lambda: _code_clean(self.name, instance_root(self.name))))
+                                     join_if=lambda: _may_join(self.name, instance_root(self.name))))
         self.stack = stack
 
     def relabel(self, kind: str) -> None:
@@ -746,7 +767,7 @@ class _Held:
             self.stack = None
 
 
-CONTROL = re.compile(r"^(pause|paused|pausable|deadline)-(\d+)$")
+CONTROL = re.compile(r"^(pause|paused|pausable|deadline|notes)-(\d+)(?:\.jsonl)?$")
 
 
 def _clean_tmp(root: Path) -> None:
@@ -855,11 +876,16 @@ def _pause(name: str, root: Path, kind: str, proc, held: _Held, run: dict, broke
                 hold.__exit__(None, None, None)
             raise
     _pause_took(name, kind, acked - t0, time.monotonic() - acked, preparing)
+    beside = False
     try:
         held.release()
         while replying(name):
+            if held.along is not None and held.along.enter():    # the operator began to talk aloud meanwhile (#419)
+                beside = True
+                break
             time.sleep(1)
-        held.acquire(wait=True)
+        if not beside:
+            held.acquire(wait=True)
         # a preparing run waits only from its acknowledgement on, as the agent wrote it, not as late as it was seen
         waited_from = _acked_at(ack) if preparing else t0
     finally:
@@ -867,9 +893,13 @@ def _pause(name: str, root: Path, kind: str, proc, held: _Held, run: dict, broke
             hold.__exit__(None, None, None)
     if preparing and core.paused(name):   # the operator paused the instance meanwhile: it does not start (#200)
         raise _NotBegun
+    if beside:
+        held.along.hold_ledger()
     # The conversation's changes are not mine.
-    approved = _reconcile(name, root)
+    approved = _reconcile(name, root, **({"settle": False} if beside else {}))
     run["before"] = _snapshot(root, approved)
+    if held.along is not None:
+        held.along.started_from(run["before"])
     run["seen"], run["cseen"] = len(broker.handoffs), len(broker.config_writes)
     paused = time.monotonic() - waited_from if waited_from is not None else 0.0
     if run.get("deadline"):
@@ -914,6 +944,7 @@ class _YieldToReplies:
         self.mu, self.stop = threading.Lock(), threading.Event()
         self.given_at: float | None = None
         self.thread = self.marker = None
+        self.along = held.along if held is not None else None
 
     def __enter__(self):
         return self
@@ -963,8 +994,14 @@ class _YieldToReplies:
                 log(f"{self.name}: {self.kind} measurement gave the instance to a reply to the operator")
                 return
 
+    @property
+    def away(self) -> bool:
+        """The operator is still talking and has the instance: what changes its code waits for the next cycle."""
+        return self.along is not None and self.along.on
+
     def take_back(self) -> None:
-        """Idempotent. Stops the watcher; if it gave the instance away, waits for the replies, then takes it back."""
+        """Idempotent. Stops the watcher; if it gave the instance away, waits for the replies, then takes it back. Not
+        for a conversation aloud (#419): the measurement then ends beside it, so that the next cycle may start."""
         self.stop.set()
         if self.thread is not None:
             self.thread.join()
@@ -972,8 +1009,13 @@ class _YieldToReplies:
         with self.mu:
             given, self.given_at = self.given_at, None
         if given is None:
+            if self.along is not None:
+                self.along.come_back()
             return
         while replying(self.name):
+            if self.along is not None and self.along.enter():
+                self._unlend()
+                return
             time.sleep(1)
         try:
             self.held.acquire(wait=True)
@@ -1007,8 +1049,12 @@ def _scrub_mind(name: str, root: Path, before: dict) -> None:
     """Secret values and credential fields out of what the run wrote to its mind, before it is committed (#104). A
     failure is logged, never the run's end."""
     from . import redact
+    since, marks = before.get("started") or datetime.now(), before.get("marks")
+    if (cycle := alongside.baseline(name)) is not None:      # what the cycle beside it wrote is committed with this
+        since = min(since, cycle[0])
+        marks = {p: min(n, cycle[1][p]) for p, n in (marks or {}).items() if p in cycle[1]}
     try:
-        redact.scrub_mind(name, root, before.get("started") or datetime.now(), before.get("marks"))
+        redact.scrub_mind(name, root, since, marks)
     except Exception as e:
         log(f"{name}: secrets NOT scrubbed from its mind files — {type(e).__name__}: {e}")
 
@@ -1055,6 +1101,11 @@ def _in_progress(root: Path) -> str | None:
     if len(paths) != len(IN_PROGRESS) or not all(os.path.isabs(p) for p in paths):
         raise RunRefused(f"cannot tell whether a merge is in progress in {root}: git said {paths!r}")
     return next((n for n, p in zip(IN_PROGRESS, paths) if os.path.lexists(p)), None)
+
+
+def _may_join(name: str, root: Path) -> bool:
+    """Whether a reply may join the replies running: always beside a cycle, whose settle checks the code (alongside.py)."""
+    return alongside.active(name) or _code_clean(name, root)
 
 
 def _code_clean(name: str, root: Path) -> bool:
@@ -1527,13 +1578,16 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
         metrics.stats_before_sleep(name)
     shared = held is not None and held.shared
     with settling(name):     # never beside another reply's start, launch or settle (run_lock shared)
-        others = shared and _unsettled.get(name, 0) > 0
+        along = held.along if held is not None else None
+        others = shared and (_unsettled.get(name, 0) > 0 or alongside.active(name)) or along is not None and along.on
         if not others:
             _clean_tmp(root)
         run = {"before": _snapshot(root, _reconcile(name, root, **({"settle": False} if others else {}))),
                "seen": 0, "cseen": 0}
         if shared:
             _unsettled_reply(name, held, run["before"])
+    if along is not None:
+        along.started_from(run["before"])
     # A terminal talk is a whole conversation and has no budget. A driven reply (kind "api": one turn of a chat) does:
     # it holds the instance's run lock, and one that never ended held it from 13:12 to 22:27 (2026-11-24, #102), so
     # every wake of the instance, the due promises' among them, was skipped for nine hours.
@@ -1599,7 +1653,14 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
                         pass
                     if ends is not None and time.monotonic() > ends:
                         raise subprocess.TimeoutExpired(cmd, budget)
+                    if along is not None and along.on:
+                        if not along.come_back():     # a conversation still going on: it goes on beside it
+                            along.hold_ledger()
+                        continue
                     if pausable and replying(name):
+                        if along is not None and along.enter():
+                            along.hold_ledger()
+                            continue
                         preparing = _unbegun(proc, via_broker, broker)
                         if preparing and not _refreshes(root, proc.pid):
                             raise _NotBegun
@@ -1660,10 +1721,13 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
         why = "".join(err_tail).strip()[-1200:] or "(it printed nothing)"
         journal_note(root, f"Supervisor: {kind} failed", f"My {kind} run ended with an error (exit {code}), so it "
                      f"did not complete. What it printed last:\n\n```\n{why}\n```")
+    writes = list(broker.config_writes[run["cseen"]:])
+    beside = along is not None and along.on and not _back_to_settle(name, root, along, run["before"], writes)
     with settling(name), core.timed_phases(f"{name}: settling its {kind}"):
         settle = partial(_settle, name, root, kind, run["before"], broker.handoffs[run["seen"]:])
-        writes = list(broker.config_writes[run["cseen"]:])
-        settled = _settle_shared(name, held, settle, writes) if shared else settle(writes)
+        if along is not None:
+            along.let_ledger_go()                   # its episode is written: its promises are judged with this commit
+        settled = _settle_shared(name, held, settle, writes) if shared else settle(writes, defer_code=beside)
     if deck_before is not None:
         web_chat._artifacts_made(name, deck_before)
     if kind == "live":
@@ -1679,9 +1743,31 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
             held.relabel(MEASURING)   # a waiting reply is told it waits for the measurement, not a cycle to pause
         with _YieldToReplies(name, kind, held) as yielding:
             metrics.after_cycle(name, yielding=yielding)
-    _scrub_mind(name, root, run["before"])
-    commit_state(name, "measurement", [])
+    with alongside.settling(name):
+        _scrub_mind(name, root, run["before"])
+        commit_state(name, "measurement", [])
     return code
+
+
+def _back_to_settle(name: str, root: Path, along, before: dict, writes: list[dict]) -> bool:
+    """A cycle beside a conversation has ended: True once it has the instance back for its settle, False when it may
+    settle at once beside it. Only its mind is settled then, so it may not have changed code or config, nor a reply."""
+    try:
+        now = gate.changed(before["code"], gate.snapshot(root)) if before["code"] is not None else ["its code"]
+        clean = (not now and _code_clean(name, root) and _core(root) == before["core"]
+                 and safe_read(root, JOURNAL, "", errors="replace").startswith(before["journal"]))
+    except Exception:                # too big, unreadable: the whole settle says so
+        clean, now = False, []
+    said = False
+    while not along.come_back():
+        if clean and not writes and not alongside.left_config(name) and alongside.talking(name):
+            return False
+        if not said:
+            said = True
+            log(f"{name}: its cycle has ended; its changes ({', '.join(now) or 'config, journal or core'}) are checked when the "
+                "conversation is over")
+        time.sleep(0.5)
+    return True
 
 
 def _tell_broken(name: str, broker: Broker) -> None:
@@ -1715,6 +1801,22 @@ def _tell_broken(name: str, broker: Broker) -> None:
 def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict],
             config_writes: list[dict] = (), rejected_to: Path | None = None, regating: dict | None = None,
             outcome: dict | None = None, defer_code: bool = False) -> bool:
+    """_settle_now, one at a time for the instance in any process (a cycle beside a conversation, alongside.py). A
+    settle that gates also takes the config lines the replies beside it left."""
+    with alongside.settling(name):
+        if defer_code:
+            return _settle_now(name, root, kind, before, handoffs, config_writes, rejected_to, regating, outcome, True)
+        left = alongside.left_config(name)
+        settled = _settle_now(name, root, kind, before, handoffs, left + list(config_writes), rejected_to, regating,
+                              outcome)
+        if left:
+            alongside.config_settled(name)
+        return settled
+
+
+def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[dict],
+                config_writes: list[dict] = (), rejected_to: Path | None = None, regating: dict | None = None,
+                outcome: dict | None = None, defer_code: bool = False) -> bool:
     """Everything enforced after the instance acted: append-only journal, core-personality pace, the
     test gate on code and on the config.env lines it set (revert on failure), the commit, probation and
     the personality check. Returns False if the commit failed.
@@ -1923,7 +2025,8 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
                              f"(lost {tried['L']}, won {tried['W']}, tied {tried['T']} replayed cycles). It is on "
                              f"probation and will be reverted on any drop in my judged success.")
     pers = _personality(root)
-    if pers and pers != before["personality"] and judge_ok():
+    # Beside a cycle (alongside.py) it is the cycle's settle that judges it: a spoken turn never waits for a judge.
+    if pers and pers != before["personality"] and not alongside.elsewhere(name) and judge_ok():
         try:
             with core.timed_phase("personality check"):
                 metrics.check_personality(name)
@@ -2407,7 +2510,7 @@ class Turn:
             return
         stack = ExitStack()
         lock = partial(run_lock, self.name, kind=self.kind, shared=self.shared,
-                       join_if=lambda: _code_clean(self.name, self.root))
+                       join_if=lambda: _may_join(self.name, self.root))
         stack.enter_context(Reply(self.name, self.kind))   # a running cycle pauses for it, and resumes after it
         try:
             try:
@@ -2443,7 +2546,7 @@ class Turn:
     def _begin_held(self, stack: ExitStack) -> None:
         try:
             with settling(self.name) if self.shared else nullcontext():   # as _run: never beside another's settle
-                others = self.shared and _unsettled.get(self.name, 0) > 0
+                others = self.shared and _unsettled.get(self.name, 0) > 0 or alongside.active(self.name)
                 approved = _reconcile(self.name, self.root, **({"settle": False} if others else {}))
                 self.before = _snapshot(self.root, approved)
                 if self.shared:
@@ -2474,6 +2577,9 @@ class Turn:
                 with settling(self.name):
                     _settle_shared(self.name, self, partial(_settle, self.name, self.root, self.kind, self.before,
                                                             handoffs), configured)
+            elif alongside.active(self.name):
+                _settle_beside_cycle(self.name, partial(_settle, self.name, self.root, self.kind, self.before, handoffs),
+                                     configured)
             else:
                 _settle(self.name, self.root, self.kind, self.before, handoffs, configured)
         finally:

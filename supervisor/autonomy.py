@@ -374,6 +374,9 @@ class WakeFacts:
     queued_waiting: int = 0  # unread queued work that has already had six chances to wake the instance
 
 
+NO_CYCLE = "no cycle for"      # the idle wake's reason
+
+
 def wake_gate(now: datetime, since: datetime | None, until: datetime, idle_after: timedelta, facts) -> tuple[bool, str]:
     """(wake?, why) for a due timed wake (review C15/G1/G4). Pure and model-free: an unread message, a commitment
     due before `until` (the next check), a job result since `since` (its last cycle), a standing reason (a project
@@ -382,7 +385,7 @@ def wake_gate(now: datetime, since: datetime | None, until: datetime, idle_after
     if since is None:
         return True, "no cycle on record"
     if now - since >= idle_after:
-        return True, f"no cycle for {int((now - since).total_seconds() // 60)} min"
+        return True, f"{NO_CYCLE} {int((now - since).total_seconds() // 60)} min"
     f = facts()
     if f.error:
         return True, f"what it has to do could not be read ({f.error})"
@@ -548,6 +551,9 @@ def update_ended(name: str, returncode: int, request: str | None = None) -> None
             f"run `shaft update {name}` to see why")
 
 
+REPLY_WAITS = "a reply to the operator is waiting for it"
+
+
 def _awake(name: str) -> str:
     """Why the instance counts as awake right now ('' if it does not). An open conversation waiting for the
     operator does not: a cycle starts, and pauses only while a reply is being written."""
@@ -555,8 +561,16 @@ def _awake(name: str) -> str:
     if (b := busy_with(name)):
         return b
     if replying(name):
-        return "a reply to the operator is waiting for it"
+        return REPLY_WAITS
     return ""
+
+
+def _awake_for_cycle(name: str) -> str:
+    """_awake, for starting a cycle: while the operator talks with the instance aloud one may start between two turns
+    and goes on beside the conversation (alongside.py)."""
+    from . import alongside
+    why = _awake(name)
+    return "" if why == REPLY_WAITS and alongside.between_turns(name) else why
 
 
 def _scheduler_heartbeat(first: bool = False) -> None:
@@ -649,7 +663,7 @@ def serve(poll_s: int = 30) -> int:
             names = [n for n in instance_names() if not paused(n) and not updating(n, children)]   # not skipped:
             # a wake due during an update starts right after it
             start, skip = decide_wakes(now, st, names, wake_interval,
-                                       lambda n: "waking already" if f"wake {n}" in children else _awake(n),
+                                       lambda n: "waking already" if f"wake {n}" in children else _awake_for_cycle(n),
                                        wake_facts, timedelta(minutes=IDLE_WAKE_MIN))
             for name, why in skip.items():
                 why = why if why.startswith(NOTHING_TO_DO) else f"already awake ({why})"
@@ -660,6 +674,8 @@ def serve(poll_s: int = 30) -> int:
                     log(f"{name}: wake skipped — {why}")
                     wake_skips[name] = reason, now
             for name, why in start.items():
+                if why.startswith(NO_CYCLE) and _awake(name):   # nothing asked for it, and the operator is talking
+                    continue
                 record("wake", name)
                 log(f"scheduler: waking {name} — {why}")
                 try:   # a project or order that just woken it has had its turn for a day (wakereasons.PACE)
@@ -672,7 +688,7 @@ def serve(poll_s: int = 30) -> int:
             from . import jobs   # the instances' own plugins on their timers, and the wakes those jobs asked for
             jobs.tick(children, now, _start, instance_names(),
                       lambda n: "waking already" if f"wake {n}" in children else
-                      "being updated" if updating(n, children) else _awake(n))
+                      "being updated" if updating(n, children) else _awake_for_cycle(n))
             try:   # new mail and calendar changes for instances that opted in (a background pass, no model)
                 from . import watch
                 watch.tick(children, now, names)
@@ -1222,7 +1238,8 @@ def wake(name: str) -> int:
     one keeps the last cycle's stamp and its shown skip reason."""
     record("wake", name)
     try:
-        return run_agent(name, "live", ["live"], interactive=False, wait_lock=False)
+        from . import alongside    # while he talks aloud, it waits for the turn being answered, then starts beside it
+        return run_agent(name, "live", ["live"], interactive=False, wait_lock=alongside.talking(name))
     except Busy:
         log(f"{name}: wake skipped — it is already awake ({_awake(name) or 'another run'})")
         return 0
@@ -1234,7 +1251,7 @@ def start_wake(name: str) -> str:
     the reason, an instance that is paused or already awake."""
     if paused(name):
         raise RuntimeError(f"{name} is paused (shaft resume {name})")
-    if (why := _awake(name)):
+    if (why := _awake_for_cycle(name)):
         raise RuntimeError(f"{name} is already awake ({why})")
     log(f"operator started a cycle for {name} (by hand: shaft top, the web UI or shaft cycle)")
     with (SUP_DIR / f"manual-wake-{name}.log").open("a") as out:
