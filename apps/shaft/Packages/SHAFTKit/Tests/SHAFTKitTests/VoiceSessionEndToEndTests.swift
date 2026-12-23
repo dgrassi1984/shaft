@@ -127,18 +127,6 @@ private final class RecordingSounds: VoiceSounds, @unchecked Sendable {
     func earcon(_ state: VoiceState) { log.add("state \(state.rawValue)"); inner.earcon(state) }
 }
 
-/// English test speech in a temporary AIFF, made with `say` (written to the file, never played).
-private func spoken(_ text: String) throws -> URL {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("shaft-e2e-\(UUID().uuidString).aiff")
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/say")
-    process.arguments = ["-v", "Samantha", "-o", url.path, text]
-    try process.run()
-    process.waitUntilExit()
-    guard process.terminationStatus == 0 else { throw XCTSkip("/usr/bin/say could not write test speech") }
-    return url
-}
-
 @MainActor
 final class VoiceSessionEndToEndTests: XCTestCase {
     private var server: FixtureServer?
@@ -191,7 +179,7 @@ final class VoiceSessionEndToEndTests: XCTestCase {
     /// (one on, one off) and stops before the answer is spoken; the reply's words never reach the transcript.
     func testASpokenTurnWithToolsIsSentSpokenAndTheWorkingSoundBridgesBothTools() async throws {
         let log = Log()
-        let (session, client) = try await session([(try spoken("Please use a tool to check the garden."), at: 0.5)],
+        let (session, client) = try await session([(try spokenFile("Please use a tool to check the garden."), at: 0.5)],
                                                   log: log)
         defer { Task { await session.end() } }
         try await wait(40, "the reply to be spoken") { log.first("start The lantern is beside the door.") != nil }
@@ -229,7 +217,7 @@ final class VoiceSessionEndToEndTests: XCTestCase {
     /// spoken.
     func testALongThinkPlaysTheWaitingSoundAndSaysNothing() async throws {
         let log = Log()
-        let (session, _) = try await session([(try spoken("Take it slow and tell me about the garden."), at: 0.5)],
+        let (session, _) = try await session([(try spokenFile("Take it slow and tell me about the garden."), at: 0.5)],
                                              log: log)
         defer { Task { await session.end() } }
         try await wait(40, "the answer to be spoken") { log.first("start The garden gate is open.") != nil }
@@ -255,8 +243,8 @@ final class VoiceSessionEndToEndTests: XCTestCase {
     func testTalkingWhileItThinksStopsTheReplyAndOnlyTheAnswerToYourNewTurnIsSpoken() async throws {
         let log = Log()
         let (session, client) = try await session([
-            (try spoken("Tell me slowly about the garden."), at: 0.5),
-            (try spoken("Wait, what about the lantern by the door?"), at: 5.0),
+            (try spokenFile("Tell me slowly about the garden."), at: 0.5),
+            (try spokenFile("Wait, what about the lantern by the door?"), at: 5.0),
         ], log: log)
         defer { Task { await session.end() } }
         try await wait(60, "the answer to the second turn to be spoken") {
@@ -279,8 +267,8 @@ final class VoiceSessionEndToEndTests: XCTestCase {
     func testABargeInStopsTheReplySendsYourTurnAndItsAnswerIsSpoken() async throws {
         let log = Log()
         let (session, client) = try await session([
-            (try spoken("Tell me the long story now."), at: 0.5),
-            (try spoken("Wait, what about the lantern by the door?"), at: 10),
+            (try spokenFile("Tell me the long story now."), at: 0.5),
+            (try spokenFile("Wait, what about the lantern by the door?"), at: 10),
         ], log: log)
         defer { Task { await session.end() } }
         try await wait(60, "the answer to the interjection to be spoken") {
@@ -317,8 +305,8 @@ final class VoiceSessionEndToEndTests: XCTestCase {
     func testAddingWhileItSpeaksHoldsTheSpeechAndGoesOn() async throws {
         let log = Log()
         let (session, client) = try await session([
-            (try spoken("Tell me the long story now."), at: 0.5),
-            (try spoken("Add that the lantern is by the door."), at: 10),
+            (try spokenFile("Tell me the long story now."), at: 0.5),
+            (try spokenFile("Add that the lantern is by the door."), at: 10),
         ], log: log)
         defer { Task { await session.end() } }
         try await wait(90, "the whole story spoken, then the answer to what was added") {
@@ -346,7 +334,7 @@ final class VoiceSessionEndToEndTests: XCTestCase {
     /// audio it asks for, by the text it was sent, is made in that tone for that sentence only.
     func testASentenceWithAToneIsSpokenInItAndItsMarkIsNeverSeen() async throws {
         let log = Log()
-        let (session, client) = try await session([(try spoken("Tell me about the garden."), at: 0.5)], log: log,
+        let (session, client) = try await session([(try spokenFile("Tell me about the garden."), at: 0.5)], log: log,
                                                   voice: "server:zonos:rupert")
         defer { Task { await session.end() } }
         try await wait(40, "the answer to be spoken") { log.first("finish The lantern is beside the door.") != nil }
