@@ -15,6 +15,10 @@ enum WaitingLabels {
         }
     }
 
+    static func ignoreActionTitle(_ item: WaitingItem) -> String {
+        item.knownKind == .meeting ? String(localized: "Leave Unnamed") : String(localized: "Ignore")
+    }
+
     static func primaryActionTitle(_ item: WaitingItem) -> String {
         switch item.knownKind {
         case .approval: String(localized: "Review…")
@@ -23,6 +27,7 @@ enum WaitingLabels {
         case .draft: String(localized: "Open in Gmail")
         case .reminder: String(localized: "Open Reminder")
         case .contact: String(localized: "Open Contacts")
+        case .meeting: (item.voices ?? 0) > 0 ? String(localized: "Name Voices") : String(localized: "File Meeting")
         case nil: String(localized: "Open")
         }
     }
@@ -35,6 +40,7 @@ enum WaitingLabels {
         case .draft: "envelope"
         case .reminder: "bell.badge"
         case .contact: "person.2"
+        case .meeting: (item.voices ?? 0) > 0 ? "person.crop.circle.badge.questionmark" : "tray.and.arrow.down"
         case nil: "arrow.up.right"
         }
     }
@@ -193,7 +199,7 @@ struct WaitingItemRow: View {
                 Button("Complete", systemImage: "checkmark.circle", action: complete)
             }
             if let ignore = actions.ignore {
-                Button("Ignore", systemImage: "xmark.circle", role: .destructive, action: ignore)
+                Button(WaitingLabels.ignoreActionTitle(item), systemImage: "xmark.circle", role: .destructive, action: ignore)
             }
         }
         .accessibilityActions {
@@ -204,7 +210,7 @@ struct WaitingItemRow: View {
                 Button("Complete", action: complete)
             }
             if let ignore = actions.ignore {
-                Button("Ignore", action: ignore)
+                Button(WaitingLabels.ignoreActionTitle(item), action: ignore)
             }
         }
     }
@@ -248,8 +254,9 @@ struct WaitingItemRow: View {
             .opacity(hovering ? 1 : 0)
             .allowsHitTesting(hovering)
             .accessibilityHidden(!hovering)
-            .accessibilityLabel("Ignore \(title)")
-            .help(item.knownKind == .question ? "Ignore this question: it leaves this list and its chat" : "Ignore this item")
+            .accessibilityLabel("\(WaitingLabels.ignoreActionTitle(item)) \(title)")
+            .help(item.knownKind == .meeting ? WaitingLabels.ignoreActionTitle(item) :
+                  (item.knownKind == .question ? "Ignore this question: it leaves this list and its chat" : "Ignore this item"))
         }
         #endif
     }

@@ -59,6 +59,7 @@ public final class AppModel {
         case .waiting: openWaiting = true
         case .reminder(let id): openReminder = id
         case .approval(let id): openApproval = id
+        case .meeting(let id): openMeeting = id
         }
     }
     /// The chat on screen while the app is in front (its thread's `cid`, `"from"`, or nil for the current chat), nil

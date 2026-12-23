@@ -40,6 +40,20 @@ struct WaitingTests {
         #expect(answer.items[3].chat == nil)   // a reminder opens Reminders, not a chat
     }
 
+    @Test func meetingsDecodeVoicesLeniently() throws {
+        let decoder = SHAFTJSON.decoder()
+        let rows = try decoder.decode([WaitingItem].self, from: Data(#"""
+        [{"kind":"meeting","id":"m-example","title":"Planning","instance":null,"voices":3},
+         {"kind":"meeting","id":"m-file","title":"Planning","voices":0},
+         {"kind":"question","id":"q","title":"Question"},
+         {"kind":"meeting","id":"m-old","title":"Planning","voices":"invalid"}]
+        """#.utf8))
+        #expect(rows[0].knownKind == .meeting)
+        #expect(rows[0].id == "meeting:m-example")
+        #expect(rows[0].instance == nil && rows[0].chat == nil)
+        #expect(rows.map(\.voices) == [3, 0, nil, nil])
+    }
+
     @Test func instanceCountsAreOptional() throws {
         let response = #"{"instances":[],"badge":0,"waiting":{"count":2,"by_instance":{"my_agent":2}}}"#
         let counts = try #require(SHAFTJSON.decoder().decode(InstancesResponse.self, from: Data(response.utf8)).waiting)

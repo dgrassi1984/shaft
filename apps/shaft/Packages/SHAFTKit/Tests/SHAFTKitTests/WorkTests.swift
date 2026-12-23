@@ -646,7 +646,7 @@ struct WorkTests {
         await store.refresh(instances: ["tundra", "wisp", "ada"])
         #expect(store.loaded && store.fallbackInstances.isEmpty && store.failures.isEmpty)
         let sections = store.sections(instance: nil, query: "")
-        #expect(sections.waiting.count == 3)
+        #expect(sections.waiting.count == 4)
         #expect(!sections.inProgress.isEmpty)
         #expect(!sections.stuckWorks.isEmpty)
         #expect(!sections.failingRoutines.isEmpty)
@@ -704,6 +704,37 @@ struct WorkTests {
         #expect(store.detail?.chats.count == 1)
 
     }
+
+    @Test func demoMeetingIgnoreAndNamingUpdateWaitingAndSidebarCounts() async throws {
+        let run = DemoServer.start(replyNow: { Date() })
+        defer { DemoServer.finish(run.id) }
+        let client = APIClient(credential: .init(baseURL: DemoServer.baseURL, device: "demo", secret: "demo",
+                                                 name: "demo", login: "demo"), session: run.session)
+        let store = WorkStore(client: client)
+        await store.refresh(instances: ["tundra", "wisp", "ada"])
+        let meeting = try #require(store.waiting.first { $0.knownKind == .meeting })
+        #expect(meeting.voices == 1 && meeting.instance == nil)
+        #expect(await store.ignoreWaiting(.items([meeting.id])))
+        #expect(!store.waiting.contains { $0.id == meeting.id })
+        #expect(try await client.meeting(meeting.itemID).namesLeft == true)
+        guard case .value(let left, _) = try await client.instances() else {
+            Issue.record("Demo instances missing")
+            return
+        }
+        #expect(left.meetings?.waiting == 0)
+        _ = try await client.leaveMeetingUnnamed(meeting.itemID, leave: false)
+        await store.refresh(instances: ["tundra", "wisp", "ada"])
+        #expect(store.waiting.contains { $0.id == meeting.id })
+        _ = try await client.nameMeetingSpeaker(meeting.itemID, label: "S1", name: "Guest")
+        await store.refresh(instances: ["tundra", "wisp", "ada"])
+        #expect(!store.waiting.contains { $0.id == meeting.id })
+        guard case .value(let named, _) = try await client.instances() else {
+            Issue.record("Demo instances missing")
+            return
+        }
+        #expect(named.meetings?.waiting == 0)
+    }
+
 }
 
 

@@ -102,7 +102,7 @@ struct SHAFTApp: App {
         // One meeting in a window of its own: its tab dragged out.
         WindowGroup("Meeting", id: MeetingPage.windowID, for: String.self) { $id in
             if let id, let store = delegate.model.session?.store {
-                MeetingPage(client: store.client, id: id)
+                MeetingPage(client: store.client, id: id, instances: store)
                     .docksAsTab(delegate.state) { $0.openTab(.meeting(id: id)) }
                     .id(ObjectIdentifier(store.client))
                     .modifier(MacAppearance())
