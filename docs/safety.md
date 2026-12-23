@@ -274,6 +274,18 @@ private to the supervisor and removes request and answer files after use. See
 [open browser tabs](integrations.md#the-operators-open-browser-tabs-shaft-tabs), `supervisor/tabs.py`, and
 `supervisor/broker.py`, `Broker._browser_problem`.
 
+Browser action access is a separate switch, off by default, and turning read access off also turns it off.
+The broker checks the grant, active reply, origin and tab ownership on each action. Page text cannot authorize
+actions. Unclear and consequential actions require a card. Approval claims an action once, checks the grant and
+facts again, and the extension refuses a changed digest. If the answer is lost after dispatch, the outcome is
+unknown and the action is never retried automatically.
+
+Opening an address or following a plain link is a signed-in GET and can change something on a badly made site.
+A hostile page can dress a consequential script click as a harmless one, or send data by script without a form.
+Labels and blocking form submissions reduce this risk. The approval card is a strong habit, not a proof.
+Cross-site frames, file uploads, downloads and canvas apps are outside this version. Dialogs are always dismissed.
+Banks and payment sites are read only, and the operator handles passwords, one-time codes and card fields himself.
+
 ### Contacts
 
 The paired app and the supervisor manage Contacts for the operator. The contact store stays under

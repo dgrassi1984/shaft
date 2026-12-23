@@ -1374,6 +1374,7 @@ def _browser_tabs_settings(raw) -> dict:
     raw = raw if isinstance(raw, dict) else {}
     never = raw.get("never")
     return {"on": raw.get("on") is True, "alone": raw.get("alone") is True,
+            "act": raw.get("on") is True and raw.get("act") is True,
             "never": [host for host in never if isinstance(host, str)] if isinstance(never, list) else []}
 
 
@@ -1386,15 +1387,19 @@ def set_browser_tabs(name: str, action: str, value: str = "") -> None:
 
     if action in ("never", "allow"):
         value = hostname(value)
-    elif not ((action in ("on", "off") and not value) or (action == "alone" and value in ("on", "off"))):
-        raise ValueError("Use on, off, alone on|off, never <host> or allow <host>.")
+    elif not ((action in ("on", "off") and not value) or (action in ("alone", "act") and value in ("on", "off"))):
+        raise ValueError("Use on, off, alone on|off, act on|off, never <host> or allow <host>.")
 
     def change(data: dict) -> None:
         grant = _browser_tabs_settings(data.get("browser_tabs"))
         if action in ("on", "off"):
             grant["on"] = action == "on"
-        elif action == "alone":
-            grant["alone"] = value == "on"
+            if not grant["on"]:
+                grant["act"] = False
+        elif action in ("alone", "act"):
+            if action == "act" and value == "on" and not grant["on"]:
+                raise ValueError("Turn on browser tab access first.")
+            grant[action] = value == "on"
         else:
             never = set(grant["never"])
             if action == "never":

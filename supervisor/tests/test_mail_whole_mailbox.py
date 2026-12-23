@@ -160,7 +160,7 @@ class WholeMailboxAccessTest(unittest.TestCase):
                 "event_threads": False, "event_threads_quiet": False, "location": False, "printing": False,
                 "printers": [], "printers_problem": None, "remarkable": {"on": False, "paired": False},
                 "apple_reminders": {"state": "ready", "all": False, "lists": []}, "messengers": [],
-                "browser_tabs": {"on": False, "alone": False, "never": [], "linked": []},
+                "browser_tabs": {"on": False, "alone": False, "act": False, "never": [], "linked": []},
                 "screen": {"on": False, "alone": False, "never": [], "linked": []},
                 "shortcuts": [], "shortcuts_available": [], "shortcuts_problem": None, "google_accounts": {}}
         with mock.patch("supervisor.web_config.access", lambda n: fake), \

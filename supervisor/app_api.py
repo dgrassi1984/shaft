@@ -1150,15 +1150,17 @@ def _answer_question(n: str, login: str, data: dict, *, client: str) -> dict:
     with (SUP_DIR / "question-answers.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         stored = dict(questions.answers())
-        draft = outbox.of_card(n, file) or outbox.mail_of(n, question)
-        if draft and draft.get("app") not in ("gchat", "gmail"):
+        draft = outbox.of_card(n, file) or outbox.mail_of(n, question) or outbox.browser_of(n, question)
+        if draft and draft.get("app") not in ("gchat", "gmail", "browser"):
             draft = None
         if data.get("mail") is not None and not (draft and draft["app"] == "gmail"):
             raise Refusal(400, "bad_answer", "mail is only accepted on an email draft.")
         if data.get("text") is not None and not (draft and draft["app"] == "gchat"):
             raise Refusal(400, "bad_answer", "text is only accepted on a Google Chat draft.")
+        if draft and draft["app"] == "browser" and data.get("picked") == [0] and data.get("other"):
+            raise Refusal(400, "bad_answer", "Do it cannot include extra text.")
         if old := stored.get(file):
-            if old["mid"] == mid:
+            if old["mid"] == mid or draft and draft["app"] == "browser":
                 return {"said": old["said"], "answer": {**old["answer"], "ts": stamp(old["answer"]["ts"])}}
             # An "answered" Send shows as sent: not when it carries changes that did not go out (another device's, or
             # made after an answer lost on its way back).
@@ -1198,6 +1200,8 @@ def _answer_question(n: str, login: str, data: dict, *, client: str) -> dict:
         except BaseException as e:
             if isinstance(e, web_chat.Refused) and draft and draft["app"] == "gmail" and answer["picked"] == [0]:
                 said = f"The email was sent. {n} was not told: {e}"   # nothing is left to press: the card closes
+            elif isinstance(e, web_chat.Refused) and draft and draft["app"] == "browser":
+                said = outbox.get(n, draft["id"])["outcome"] + f" The instance was not told: {e}"
             else:
                 stored.pop(file)
                 questions.save_answers(stored)
@@ -1207,9 +1211,13 @@ def _answer_question(n: str, login: str, data: dict, *, client: str) -> dict:
         try:
             messages._archive(messages.OPERATOR_INBOX / file, "reply")
         except FileNotFoundError:   # a words-send may already have archived the card
-            if not (draft and outbox.get(n, draft["id"])["state"] == "sent"):
+            if not (draft and (outbox.get(n, draft["id"])["state"] == "sent" or draft["app"] == "browser")):
                 raise
         reply_links.record(n, file, f"send:{n}:{mid}", client=client)
+        if draft and draft["app"] == "browser":
+            outcome = outbox.get(n, draft["id"]).get("outcome", "")
+            if outcome and not said.startswith(outcome):
+                said = outcome
         stored[file] = {"mid": mid, "said": said, "answer": answer}
         questions.save_answers(stored)
         apns.refresh_widgets()
@@ -1225,6 +1233,9 @@ def _draft_answered(n: str, draft: dict | None, answer: dict, text=None) -> str:
     from .dashboard import clean
     if not draft:
         return ""
+    if draft["app"] == "browser":
+        from . import browser_act
+        return "\n\n" + browser_act.execute(n, draft, answer["picked"], answer["other"])
 
     def edited_note(sent: dict) -> str:
         if note := outbox.edited_note(n, sent):
@@ -3606,7 +3617,7 @@ GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", 
                 "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "chat": {"alias", "writable", "signed"},
                 "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
                 "messenger": {"app", "what", "all"}, "reminders": set(), "event_threads": set(),
-                "event_threads_quiet": set(), "location": set(), "printing": set(), "printer": {"what"}, "apple_reminders": {"what", "all"}, "remarkable": set(), "browser_tabs": set(), "browser_tabs_alone": set(),
+                "event_threads_quiet": set(), "location": set(), "printing": set(), "printer": {"what"}, "apple_reminders": {"what", "all"}, "remarkable": set(), "browser_tabs": set(), "browser_tabs_alone": set(), "browser_act": set(),
                 "browser_never": {"what"}, "screen": set(), "screen_alone": set(), "screen_never": {"what"}, "tailnet": {"what"}}
 GRANT_VERBS = {"mail": "mail", "mail_watch": "mail", "calendar": "calendar", "drive": "gdrive", "chat": "gchat", "meetings": "meetings"}
 
@@ -3642,8 +3653,8 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
     if grant in ("event_threads", "event_threads_quiet"):
         return [["event-threads", n, *(["quiet"] if grant == "event_threads_quiet" else []),
                  "on" if action == "grant" else "off"]]
-    if grant in ("browser_tabs", "browser_tabs_alone"):
-        return [["tabs", n, *(["alone"] if grant == "browser_tabs_alone" else []),
+    if grant in ("browser_tabs", "browser_tabs_alone", "browser_act"):
+        return [["tabs", n, *(["alone"] if grant == "browser_tabs_alone" else ["act"] if grant == "browser_act" else []),
                  "on" if action == "grant" else "off"]]
     if grant == "browser_never":
         try:
