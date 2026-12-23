@@ -56,61 +56,7 @@ struct FeedView: View {
 
     var body: some View {
         let newest = FeedRows.newestKey(feed)
-        ScrollView {
-            // Lazy: a chat opens with only the rows on screen built (each message's text is rendered and measured as
-            // it is built: 80 turns of real answers held the main thread 650 ms per switch when all were built).
-            stack {
-                if let fork = feed.content?.chat?.forked {
-                    forkQuote(fork)
-                        .frame(maxWidth: style.measure, alignment: .leading)
-                        .frame(maxWidth: .infinity)
-                        .padding(.horizontal, Design.Space.gutter)
-                } else if !screen.archived && rows.allSatisfy({ if case .day = $0 { true } else { false } }) {
-                    EmptyChat(instance: feed.instance, main: screen.chat.ref.isFrom).padding(.horizontal, Design.Space.gutter)
-                }
-                ForEach(rows) { row in
-                    // Each row keeps its own margins, capped and centred on the column (spec §5).
-                    FeedRowView(row: row, archived: screen.archived)
-                        .frame(maxWidth: style.measure, alignment: .leading)
-                        .frame(maxWidth: .infinity)
-                        .padding(.horizontal, Design.Space.gutter)
-                        .id(row.id)
-                        .background(alignment: .bottom) {
-                            if let newest, row.id == newest {
-                                Color.clear.frame(height: 1)
-                                    .id(newest)
-                                    .onScrollVisibilityChange { visible in
-                                        if visible { endOnScreen = newest } else if endOnScreen == newest { endOnScreen = nil }
-                                    }
-                            }
-                        }
-                        .onGeometryChange(for: Bool?.self) { [drawn, id = row.id] proxy in
-                            let bounds = proxy.bounds(of: .scrollView) ?? .null
-                            let seen = bounds.intersects(CGRect(origin: .zero, size: proxy.size))
-                                ? bounds.maxY >= proxy.size.height : nil
-                            drawn.withLock { $0[id] = seen }
-                            return seen
-                        } action: { seen in
-                            // `lastOnScreen` can be set without its marker's report (`stranded`), which then never clears it.
-                            if seen != true, lastOnScreen == row.id { lastOnScreen = nil }
-                        }
-                        .onDisappear { [drawn, id = row.id] in drawn.withLock { $0[id] = nil } }
-                        .background(alignment: .bottom) {
-                            if row.id == rows.last?.id {
-                                Color.clear.frame(height: 1)
-                                    .onScrollVisibilityChange { visible in
-                                        if visible { lastOnScreen = row.id } else if lastOnScreen == row.id { lastOnScreen = nil }
-                                    }
-                            }
-                        }
-                }
-                // The foot: the feed's end is this view's end, so scrolling to it by id lands on the very end. At rest at
-                // either end nothing lies in the fades (`feedEdges`): the turn's spacing above counts towards the foot.
-                Color.clear.frame(height: max(metrics.fade - style.spacing.turn + 1, 1)).id(Self.bottomID)
-            }
-            .padding(.top, metrics.fade)
-            .scrollTargetLayout()
-        }
+        scroll { feedRows(newest: newest) }
         .readingTextSize()
         .foregroundStyle(Color.textPrimary)
         .background(Color.canvas)
@@ -239,14 +185,76 @@ struct FeedView: View {
         FeedEnd.Distance(points(geometry))
     }
 
-    /// The rows' stack: lazy, except after two lazy ones were blank (`FeedRebuild`).
+    /// The scroll view: lazy, until a lazy one was blank (`FeedRebuild`). The choice is between whole scroll views, never
+    /// inside one: with the `if` around the stack alone, 12 of 48 long chats opened blank, against 5 without it (2026-12-23).
     @ViewBuilder
-    private func stack(@ViewBuilder _ content: () -> some View) -> some View {
+    private func scroll(@ViewBuilder _ content: () -> some View) -> some View {
         if rebuild.eager {
-            VStack(alignment: .leading, spacing: style.spacing.turn, content: content)
+            ScrollView {
+                VStack(alignment: .leading, spacing: style.spacing.turn, content: content)
+                    .padding(.top, metrics.fade)
+                    .scrollTargetLayout()
+            }
         } else {
-            LazyVStack(alignment: .leading, spacing: style.spacing.turn, content: content)
+            ScrollView {
+                // Lazy: a chat opens with only the rows on screen built (each message's text is rendered and measured as
+                // it is built: 80 turns of real answers held the main thread 650 ms per switch when all were built).
+                LazyVStack(alignment: .leading, spacing: style.spacing.turn, content: content)
+                    .padding(.top, metrics.fade)
+                    .scrollTargetLayout()
+            }
         }
+    }
+
+    @ViewBuilder
+    private func feedRows(newest: String?) -> some View {
+        if let fork = feed.content?.chat?.forked {
+            forkQuote(fork)
+                .frame(maxWidth: style.measure, alignment: .leading)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, Design.Space.gutter)
+        } else if !screen.archived && rows.allSatisfy({ if case .day = $0 { true } else { false } }) {
+            EmptyChat(instance: feed.instance, main: screen.chat.ref.isFrom).padding(.horizontal, Design.Space.gutter)
+        }
+        ForEach(rows) { row in
+            // Each row keeps its own margins, capped and centred on the column (spec §5).
+            FeedRowView(row: row, archived: screen.archived)
+                .frame(maxWidth: style.measure, alignment: .leading)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, Design.Space.gutter)
+                .id(row.id)
+                .background(alignment: .bottom) {
+                    if let newest, row.id == newest {
+                        Color.clear.frame(height: 1)
+                            .id(newest)
+                            .onScrollVisibilityChange { visible in
+                                if visible { endOnScreen = newest } else if endOnScreen == newest { endOnScreen = nil }
+                            }
+                    }
+                }
+                .onGeometryChange(for: Bool?.self) { [drawn, id = row.id] proxy in
+                    let bounds = proxy.bounds(of: .scrollView) ?? .null
+                    let seen = bounds.intersects(CGRect(origin: .zero, size: proxy.size))
+                        ? bounds.maxY >= proxy.size.height : nil
+                    drawn.withLock { $0[id] = seen }
+                    return seen
+                } action: { seen in
+                    // `lastOnScreen` can be set without its marker's report (`stranded`), which then never clears it.
+                    if seen != true, lastOnScreen == row.id { lastOnScreen = nil }
+                }
+                .onDisappear { [drawn, id = row.id] in drawn.withLock { $0[id] = nil } }
+                .background(alignment: .bottom) {
+                    if row.id == rows.last?.id {
+                        Color.clear.frame(height: 1)
+                            .onScrollVisibilityChange { visible in
+                                if visible { lastOnScreen = row.id } else if lastOnScreen == row.id { lastOnScreen = nil }
+                            }
+                    }
+                }
+        }
+        // The foot: the feed's end is this view's end, so scrolling to it by id lands on the very end. At rest at
+        // either end nothing lies in the fades (`feedEdges`): the turn's spacing above counts towards the foot.
+        Color.clear.frame(height: max(metrics.fade - style.spacing.turn + 1, 1)).id(Self.bottomID)
     }
 
     /// The last row is built and its end on screen.

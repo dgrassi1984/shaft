@@ -21,8 +21,9 @@ struct ChatPerformancePinTests {
     @Test func theFeedBuildsOnlyTheRowsOnScreen() throws {
         let feed = try source("Shared/Feed/FeedView.swift")
         #expect(feed.contains("LazyVStack(alignment: .leading, spacing: style.spacing.turn, content: content)"))
-        // Every row is built only after two lazy scroll views were blank (`FeedRebuild`).
-        #expect(feed.contains("if rebuild.eager {\n            VStack(alignment: .leading, spacing: style.spacing.turn, content: content)"))
+        // Every row is built only after a lazy scroll view was blank (`FeedRebuild`), and the choice is between whole
+        // scroll views: an `if` around the stack inside one made long chats open blank more often (2026-12-23).
+        #expect(feed.contains("if rebuild.eager {\n            ScrollView {\n                VStack(alignment: .leading, spacing: style.spacing.turn, content: content)"))
         #expect(feed.components(separatedBy: " VStack(alignment: .leading, spacing: style.spacing.turn").count == 2)
     }
 
