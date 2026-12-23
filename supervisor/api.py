@@ -44,6 +44,7 @@ rate-limited per instance: SHAFT_INBOX_PER_HOUR messages, SHAFT_INBOX_WAKES_PER_
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import subprocess
@@ -1175,20 +1176,30 @@ class Handler(BaseHTTPRequestHandler):
         # A running cycle of this instance pauses for this reply, then resumes. Registered before the message is
         # accepted: a restart of the services sees it, or the client is told to try again.
         reply = Reply(model, "api")
+        # A turn said aloud is a conversation aloud until it is answered, whether or not Talk holds one: a cycle goes on
+        # beside it. Co-work let go of it as the request was sent, and its replies waited up to 133 s for the cycle's
+        # settle (2026-12-23, #419). A registration of its own: the holds are the conversation's, not one turn's.
+        aloud = Reply(model, alongside.TALKING) if voice else contextlib.nullcontext()
         try:
             with core.admitting():
-                reply.__enter__()
+                aloud.__enter__()                # before the reply: a cycle that sees one alone pauses
+                try:
+                    reply.__enter__()
+                except BaseException:
+                    aloud.__exit__(None, None, None)
+                    raise
         except BaseException as e:
             self.live.end(live)
             if isinstance(e, core.Restarting):
                 return self._error(503, str(e), "server_error")
             raise
         if cowork:
-            self.holds.end(talk_id)              # the request is said: its reply is what the cycles wait for now
+            self.holds.end(talk_id)              # the request is said: what holds from here on is its reply
         try:
             ticket = self.reply_queue.join(model, title, talk_id)
         except BaseException:
             reply.__exit__(None, None, None)
+            aloud.__exit__(None, None, None)
             self.live.end(live)
             raise
         served = threading.Event()               # the handler is done: the answer is kept (rid) and sent
@@ -1268,6 +1279,7 @@ class Handler(BaseHTTPRequestHandler):
                             served.wait(SERVED_WAIT_S)
                         finally:
                             reply.__exit__(None, None, None)
+                            aloud.__exit__(None, None, None)
                             if warm and not cowork and request.get("answer"):
                                 self._get_ready_again(model, talk_id, request, pick)
 
@@ -1275,6 +1287,7 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=work, daemon=True).start()
         except BaseException:                    # no thread to let go of them
             reply.__exit__(None, None, None)
+            aloud.__exit__(None, None, None)
             self.reply_queue.leave(model, ticket)
             self.live.end(live)
             raise
