@@ -113,11 +113,14 @@ public final class APIClient: Sendable {
     public let credential: ServerCredential
     let session: URLSession
     public let cache: ResponseCache?
+    public let thumbnailCache: ThumbnailCache?
+    public let thumbnailSessionID = UUID()
     /// Each instance's last voices answer from this server (§17), from any voice route: what voice mode speaks with.
     let knownVoices: KnownVoices
 
     public init(credential: ServerCredential, session: URLSession = .shared, cache: ResponseCache? = nil) {
         self.cache = cache
+        thumbnailCache = cache == nil ? nil : try? ThumbnailCache.standard(origin: credential.baseURL)
         self.credential = credential
         self.session = session
         knownVoices = KnownVoices(server: credential.baseURL)

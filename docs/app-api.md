@@ -1740,6 +1740,7 @@ and any pinned one (§10.9) past those.
 | `mtime` | timestamp | its newest file |
 | `bytes` | int | the assembled page's size (0 when it cannot be assembled); for a Word file whose preview is not cached, the file size. |
 | `version` | str | Changes when a displayed file changes, including deck images. Poll this list for version changes. |
+| `state_rev` | str | Changes when the page's saved state (§10.8.1) changes. `""` when absent or a deck. For thumbnail refreshes; never changes the page's version, time or seen mark. |
 | `changed` | bool | the current version has not been seen by the operator on any device (§10.13) |
 | `problems` | list of str | what the page lacks or wants from the network, an invalid `data.json`, a size over the limits: shown above the page |
 | `open_comments` | int | Number of open comment threads on the artifact |

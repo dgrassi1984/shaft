@@ -1353,6 +1353,8 @@ public struct ArtifactEntry: Codable, Sendable, Equatable, Identifiable {
     public var mtime: Date
     public var bytes: Int
     public var version: String
+    /// What the page saved with SHAFT.state, independently of its displayed files.
+    public var stateRev: String
     public var problems: [String]
     /// Open comment threads on it (servers before 0.90 send none).
     public var openComments: Int
@@ -1370,7 +1372,7 @@ public struct ArtifactEntry: Codable, Sendable, Equatable, Identifiable {
     public var id: String { slug }
 
     private enum CodingKeys: String, CodingKey {
-        case slug, title, kind, word, mtime, bytes, version, problems, openComments, commentsRev, pinned
+        case slug, title, kind, word, mtime, bytes, version, stateRev, problems, openComments, commentsRev, pinned
         case changedValue = "changed"
     }
 
@@ -1383,6 +1385,7 @@ public struct ArtifactEntry: Codable, Sendable, Equatable, Identifiable {
         mtime = try c.decode(Date.self, forKey: .mtime)
         bytes = try c.decode(Int.self, forKey: .bytes)
         version = try c.decode(String.self, forKey: .version)
+        stateRev = try c.decodeIfPresent(String.self, forKey: .stateRev) ?? ""
         problems = try c.decode([String].self, forKey: .problems)
         openComments = try c.decodeIfPresent(Int.self, forKey: .openComments) ?? 0
         commentsRev = try c.decodeIfPresent(String.self, forKey: .commentsRev) ?? ""

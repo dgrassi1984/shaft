@@ -7,7 +7,7 @@ struct ArtifactsLibraryTests {
     nonisolated private static let artifacts = #"""
     {"dir":"notes/artifacts","artifacts":[
       {"slug":"board","title":"Board 10","kind":"report","mtime":"2026-12-19T12:00:00Z","bytes":10,
-       "version":"v1","problems":["Missing link"],"open_comments":2,"changed":true},
+       "version":"v1","state_rev":"state1","problems":["Missing link"],"open_comments":2,"changed":true},
       {"slug":"slides","title":"Board 2","kind":"deck","mtime":"2026-12-19T12:00:00Z","bytes":20,
        "version":"v2","problems":[],"open_comments":1,"changed":false}]}
     """#
@@ -45,6 +45,12 @@ struct ArtifactsLibraryTests {
                                       "2026-12-20T12:00:00Z", "2026-12-18T12:00:00Z"].compactMap(SHAFTJSON.parseStamp))
         #expect(items.map(\.pin.kind) == [.artifact, .artifact, .document, .document])
         #expect(items.map(\.pin.version) == ["v1", "v2", "sha1", "sha2"])
+        #expect(items.map(\.stateRev) == ["state1", "", "", ""])
+        #expect(items.map(\.thumbnailVersion) == ["v1\nstate1", "v2", "sha1", "sha2"])
+        var updated = items[0]
+        updated.stateRev = "state2"
+        #expect(updated.thumbnailVersion != items[0].thumbnailVersion)
+        #expect(updated.pin == items[0].pin && updated.changed == items[0].changed)
         #expect(items.map(\.pin.title) == items.map(\.title))
         #expect(ArtifactsLibrary.items(instance: "example", artifacts: nil, docs: nil).isEmpty)
     }
