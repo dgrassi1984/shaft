@@ -376,6 +376,8 @@ final class ArtifactThumbnails {
         let view: WKWebView
         #if os(macOS)
         private let window: NSWindow
+        #else
+        private let cover: UIView
         #endif
 
         init(_ view: WKWebView, size: CGSize, scheme: ColorScheme) throws {
@@ -398,11 +400,20 @@ final class ArtifactThumbnails {
             view.underPageBackgroundColor = UIColor(Color.canvas)
             view.backgroundColor = UIColor(Color.canvas)
             view.isOpaque = true
+            // At the window's edges the page would otherwise be moved by the safe area, and faded and blurred there.
+            let scroll = view.scrollView
+            scroll.contentInsetAdjustmentBehavior = .never
+            for edge in [scroll.topEdgeEffect, scroll.leftEdgeEffect, scroll.bottomEdgeEffect, scroll.rightEdgeEffect] {
+                edge.isHidden = true
+            }
             view.frame = CGRect(origin: .zero, size: size)
-            view.alpha = 0.01
-            view.isUserInteractionEnabled = false
-            view.accessibilityElementsHidden = true
-            window.insertSubview(view, at: 0)
+            // The cover is what cannot be seen: a snapshot keeps the web view's own alpha and would come out black.
+            cover = UIView(frame: view.frame)
+            cover.alpha = 0.01
+            cover.isUserInteractionEnabled = false
+            cover.accessibilityElementsHidden = true
+            cover.addSubview(view)
+            window.insertSubview(cover, at: 0)
             #endif
         }
 
@@ -412,6 +423,7 @@ final class ArtifactThumbnails {
             window.close()
             #else
             view.removeFromSuperview()
+            cover.removeFromSuperview()
             #endif
         }
     }

@@ -391,7 +391,7 @@ private struct LibraryCard: View {
             HStack(alignment: .top, spacing: Design.Space.s4) {
                 Group {
                     if let titleLines {
-                        Text(item.title).lineLimit(titleLines, reservesSpace: true)
+                        Text(item.title).lineLimit(titleLines)
                     } else {
                         Text(item.title).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
                     }
