@@ -472,6 +472,8 @@ def remove_source(name, gid, sid):
 
 
 def _origin(name, gid, cid, *, proposal=False):
+    """Read before `_edit`, under the instance lock: it takes the groups' lock, which a group's deletion (forget) holds
+    while it waits for this module's. Inside `_edit`, a deletion in another instance would deadlock both."""
     if cid is None:
         return None
     try:
@@ -538,8 +540,11 @@ def _add_person(row, name, note, origin):
 
 
 def add_person(name, gid, person, note="", cid=None):
-    with _edit(name, gid) as row:
-        _add_person(row, person, note, _origin(name, gid, cid))
+    with web_chat._inst_lock(name):
+        _group(name, gid)
+        origin = _origin(name, gid, cid)
+        with _edit(name, gid) as row:
+            _add_person(row, person, note, origin)
 
 
 def edit_person(name, gid, ident, person, note=""):
@@ -558,8 +563,11 @@ def _add_question(row, text, origin):
 
 
 def add_question(name, gid, text, cid=None):
-    with _edit(name, gid) as row:
-        _add_question(row, text, _origin(name, gid, cid))
+    with web_chat._inst_lock(name):
+        _group(name, gid)
+        origin = _origin(name, gid, cid)
+        with _edit(name, gid) as row:
+            _add_question(row, text, origin)
 
 
 def edit_question(name, gid, ident, text):
@@ -590,20 +598,22 @@ def propose(name, gid, kind, text, person="", about=None, cid=None):
     _entry(kind, text, person)
     if about is not None and kind != "decision":
         raise Refused("Only a decision can replace a decision or answer a question.")
-    with _edit(name, gid) as row:
+    with web_chat._inst_lock(name):
+        _group(name, gid)
         origin = _origin(name, gid, cid, proposal=True)
-        _about(row, about)
-        _room(row, "proposals", _NEW_LISTS["proposals"])
-        comparison = _comparison(kind, text, person)
-        existing = row.get(_KINDS[kind], [])
-        if (any(_comparison(kind, item.get("text", ""), item.get("name", "")) == comparison for item in existing)
-                or any(_comparison(p["kind"], p["text"], p["name"]) == comparison for p in row.get("proposals", []))):
-            raise Refused("That entry is already in the group or waiting for confirmation.")
-        if comparison in row.get("dismissed", []):
-            raise Refused("The operator dismissed that proposal before.")
-        row.setdefault("proposals", []).append({"id": "pro-" + secrets.token_hex(8), "kind": kind, "text": text,
-                                               "name": person, "about": about, "proposed": web_chat._now(),
-                                               "from": origin})
+        with _edit(name, gid) as row:
+            _about(row, about)
+            _room(row, "proposals", _NEW_LISTS["proposals"])
+            comparison = _comparison(kind, text, person)
+            existing = row.get(_KINDS[kind], [])
+            if (any(_comparison(kind, item.get("text", ""), item.get("name", "")) == comparison for item in existing)
+                    or any(_comparison(p["kind"], p["text"], p["name"]) == comparison for p in row.get("proposals", []))):
+                raise Refused("That entry is already in the group or waiting for confirmation.")
+            if comparison in row.get("dismissed", []):
+                raise Refused("The operator dismissed that proposal before.")
+            row.setdefault("proposals", []).append({"id": "pro-" + secrets.token_hex(8), "kind": kind, "text": text,
+                                                   "name": person, "about": about, "proposed": web_chat._now(),
+                                                   "from": origin})
 
 
 def accept_proposal(name, gid, ident, text=None, person=None):

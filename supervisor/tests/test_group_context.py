@@ -467,6 +467,23 @@ class GroupContextTest(app.AppTest):
         context.propose(self.name, self.gid, "question", "Dismiss 0")
         context.propose(self.name, other, "question", "Dismiss 1")
 
+    def test_thread_groups_are_never_read_while_the_context_is_locked(self):
+        # A deletion in another instance holds the groups' lock and waits for the context's: the other order deadlocks.
+        chat = self.chat([], cid="web-a")
+        groups.assign(self.name, chat["id"], self.gid)
+        read = groups._read
+
+        def checked(*args, **kwargs):
+            self.assertFalse(context._lock._is_owned())
+            return read(*args, **kwargs)
+
+        with mock.patch.object(groups, "_read", side_effect=checked):
+            context.add_person(self.name, self.gid, "Eva", cid="web-a")
+            context.add_question(self.name, self.gid, "When?", cid="web-a")
+            context.add_decision(self.name, self.gid, "In March", cid="web-a")
+            context.propose(self.name, self.gid, "question", "Who?", cid="web-a")
+            context.accept_proposal(self.name, self.gid, context.get(self.name, self.gid)["proposals"][0]["id"])
+
     def test_two_processes_write_without_losing_context(self):
         writers = [subprocess.Popen([sys.executable, "-c", WRITER, str(self.sup), str(self.inst), self.name, self.gid, who],
                                     cwd=core.PROJECT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
