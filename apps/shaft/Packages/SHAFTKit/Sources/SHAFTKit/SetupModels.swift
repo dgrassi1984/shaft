@@ -239,8 +239,31 @@ public struct AccessResponse: Codable, Sendable, Equatable {
     public struct BrowserTabs: Codable, Sendable, Equatable {
         public var on: Bool
         public var alone: Bool
+        /// Whether the instance may act in browser tabs; false from an older server.
+        public var act: Bool
         public var never: [String]
         public var linked: [LinkedBrowser]
+
+        public init(on: Bool, alone: Bool, act: Bool = false, never: [String], linked: [LinkedBrowser]) {
+            self.on = on
+            self.alone = alone
+            self.act = act
+            self.never = never
+            self.linked = linked
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case on, alone, act, never, linked
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            on = try fields.decode(Bool.self, forKey: .on)
+            alone = try fields.decode(Bool.self, forKey: .alone)
+            act = try fields.decodeIfPresent(Bool.self, forKey: .act) ?? false
+            never = try fields.decode([String].self, forKey: .never)
+            linked = try fields.decode([LinkedBrowser].self, forKey: .linked)
+        }
 
         public struct LinkedBrowser: Codable, Sendable, Equatable {
             public var browser: String
@@ -249,6 +272,8 @@ public struct AccessResponse: Codable, Sendable, Equatable {
             public var seen: Double
             /// The extension running there is too old to open pages; nil from an older server.
             public var outdated: Bool?
+            /// Whether the extension running there can act in tabs; nil from an older server.
+            public var canAct: Bool?
         }
     }
 
@@ -405,6 +430,10 @@ public struct AccessGrant: Codable, Sendable, Equatable {
 
     public static func browserTabsAlone(on: Bool) -> AccessGrant {
         AccessGrant(grant: "browser_tabs_alone", action: on ? "grant" : "revoke")
+    }
+
+    public static func browserAct(on: Bool) -> AccessGrant {
+        AccessGrant(grant: "browser_act", action: on ? "grant" : "revoke")
     }
 
     public static func browserNever(_ host: String, action: String = "grant") -> AccessGrant {
