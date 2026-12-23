@@ -804,6 +804,13 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   `POST /artifacts/<name>/state` with the page's CSRF token. Each named file is put in once; inlined, a script runs where its tag stands (`defer` and `async` mean
   nothing there, and are listed as problems). Limits: `index.html` 4 MB, `data.json` 1 MB, each `.js` or `.css`
   8 MB, the page 32 MB, 16 files; the 100 most recently changed folders are read, and any pinned one past them.
+  A Word artifact is a folder with a `.docx` and no `index.html`, `index.md` or deck. Its file name without the
+  extension is its title. Keep one Word file in each folder: the alphabetically first is shown if there are several.
+  Hidden and temporary Word files are ignored. The supervisor renders the file as a page (20 MB file limit, 32 MB
+  preview limit), with the same comments, pins, rename, delete, pop-outs and print as other artifacts. The app can
+  open a Word attachment in an instance's chat as a new artifact, reusing an artifact with identical bytes. It can
+  download the original file or a copy with the open comment threads as Word comments. Nothing edits the original
+  document text. Word artifacts have no `SHAFT.state`.
   The tab and drawer share a picker ordered by latest change. The tab opens the newest artifact by default and
   accepts `?a=<slug>`. In chat, switch between **Documents** and **Artifacts**, or open the artifact card on a
   reply that created or changed one. The chat address keeps the chosen artifact in `?art=<slug>`.

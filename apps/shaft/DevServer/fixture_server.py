@@ -2281,6 +2281,21 @@ def _act_work(base: Path, name: str, *, now=None) -> None:
     work_groups.link(name, "promise:" + pid, group["id"], "operator")
 
 
+def _word_brief(base: Path, name: str) -> dict:
+    """An invented Word file among the instance's attachments, with one comment in it; its entry in a message."""
+    from supervisor import docexport, wordfile
+    data, _ = wordfile.annotate(docexport.docx(
+        "The supplier **delivers within 30 days** of the order.\n\n1. Prices are fixed\n2. Payment at 60 days\n\n"
+        "| Item | Price |\n| --- | ---: |\n| Bolts | 120.00 |\n| Panels | 3,050.00 |\n\n"
+        "Either side may end it in writing.\n", "Supply brief"),
+        [{"anchor": {"exact": "Payment at 60 days", "prefix": "", "suffix": "", "start": 0},
+          "posts": [{"by": "Sam Reed", "text": "Can we make it 30?", "ts": "2026-10-14T09:30:00+02:00"}]}])
+    path = f"instances/{name}/attachments/Supply brief.docx"
+    (base / path).parent.mkdir(parents=True, exist_ok=True)
+    (base / path).write_bytes(data)
+    return {"name": "Supply brief.docx", "path": path, "bytes": len(data)}
+
+
 def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]) -> None:
     name = args[0] if args else "tundra"
     text = " ".join(args[1:])
@@ -2319,14 +2334,18 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
             _write_json(path, {"error": text or "The fixture restart failed."})
         else:
             raise SystemExit("server-restart needs fail [message], missing, or nothing")
-    elif what in ("message", "question", "choice", "choices"):
+    elif what in ("message", "word", "question", "choice", "choices"):
         file = f"{datetime.now():%Y%m%d-%H%M%S-%f}-from-{name}.md"
         text = text or {"question": "Should I archive the September notes?",
                         "choice": "When should I run the October reconciliation?",
-                        "choices": "Which accounts go in the weekly summary?"}.get(what, "The nightly report is ready.")
+                        "choices": "Which accounts go in the weekly summary?",
+                        "word": "The brief, as a Word file:"}.get(what, "The nightly report is ready.")
         # a message from a cycle, as the broker records one: `talk` null (no conversation), so it shows in From
-        row = {"ts": now, "from": name, "to": "operator", "kind": "message" if what == "message" else "question",
+        row = {"ts": now, "from": name, "to": "operator", "kind": "message" if what in ("message", "word") else "question",
                "file": file, "text": text, "talk": None}
+        if what == "word":                             # with a .docx that already holds a comment
+            row["attachments"] = [_word_brief(base, name)]
+            row["text"] = text = text + messages.attachment_lines(row["attachments"], "path")
         if what in ("choice", "choices"):              # as send_message's choices records them (supervisor/questions.py)
             from supervisor import questions
             row["choices"] = questions.validate_choices(

@@ -55,6 +55,18 @@ struct ArtifactsLibraryTests {
         #expect(ArtifactsLibrary.items(instance: "example", artifacts: nil, docs: nil).isEmpty)
     }
 
+    @Test func wordArtifactsKeepTheirFilenameAndArtifactPin() throws {
+        var list = try SHAFTJSON.decoder().decode(ArtifactsList.self, from: Data(Self.artifacts.utf8))
+        list.artifacts[0].word = "Board.docx"
+        list.artifacts[0].kind = "page"
+        let items = ArtifactsLibrary.items(instance: "example", artifacts: list, docs: nil)
+        #expect(items[0].word == "Board.docx")
+        #expect(items[0].kind == .page)
+        #expect(items[0].isArtifact)
+        #expect(items[0].pin.kind == .artifact)
+        #expect(items[1].word == nil)
+    }
+
     @Test func mergedOrdersByNewestThenNaturalTitleThenID() throws {
         let merged = try ArtifactsLibrary.merged([rows("second"), rows("first")])
         #expect(merged.map(\.id) == ["first/doc:Plans/Été/summary.md", "second/doc:Plans/Été/summary.md",
