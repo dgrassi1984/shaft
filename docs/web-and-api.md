@@ -298,7 +298,7 @@ meanwhile at its next step, and `background_work` in the conversation shows, cha
 every cycle with `SHAFT_CYCLES_WHILE_TALKING=off`. The conversation ends with `over`, which the app
 also sends after a minute with nobody talking (it says so first, `VoiceTurn.silenceS`), or `SHAFT_TALK_HOLD_S` (120) after
 the last sign of life, for an app that went away. What each pause cost goes to `.supervisor/pause_timings.jsonl`. The run lock is still held only by the replies and their preparation. A Co-work request
-does the same only while it is being said. Source: `supervisor/api.py` `VoiceSessions`,
+does the same only while it is being said and answered, and so does a spoken turn that comes with no Talk open. Source: `supervisor/api.py` `VoiceSessions`,
 `supervisor/runner.py` `Warm`, `template/shaft/talk.py` `answer_loop`.
 
 | Header | Meaning |
