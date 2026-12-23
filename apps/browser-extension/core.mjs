@@ -154,7 +154,7 @@ export function sellsSomething(address, text) {
 }
 
 // This function runs in a CDP isolated world. Values are masked before crossing that boundary.
-export function inspectPage(mode, arg, sensitiveField, sellsSomething) {
+export function inspectPage(mode, arg, sensitiveField, sellsSomething, canonicalJSON) {
   const interactiveRoles = new Set(["button", "link", "textbox", "searchbox", "checkbox", "radio",
     "switch", "combobox", "listbox", "option", "tab", "menuitem", "menuitemcheckbox", "menuitemradio",
     "slider", "spinbutton", "treeitem"]);
@@ -251,6 +251,61 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething) {
   }
   if (mode === "active") return this.getRootNode().activeElement === this;
   if (mode === "connected") return this.isConnected && this.ownerDocument === document;
+  const gather = arg => {
+    const el = this instanceof Element ? this : null;
+    const form = el?.form ?? (el ? above(el, "form") : null);
+    const kind = type(el);
+    const isSubmitter = field => tag(field) === "button" && type(field) === "submit" ||
+      tag(field) === "input" && ["submit", "image"].includes(type(field));
+    const submits = !!form && isSubmitter(el);
+    // Named form controls can shadow the form's own properties.
+    const formProperty = name => Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, name).get.call(form);
+    const controlSelector = 'input, textarea, select, button, [contenteditable], [role]';
+    const candidates = form ? below(document, controlSelector)
+      .filter(field => (field.form ?? above(field, "form")) === form) :
+      below((el && above(el, 'dialog, [role="dialog"]')) ?? document, controlSelector);
+    const submitter = submits ? el : arg.action === "press" && arg.key === "Enter" ? candidates.find(isSubmitter) : null;
+    const override = name => submitter?.hasAttribute("form" + name) ?
+      submitter["form" + name[0].toUpperCase() + name.slice(1)] : formProperty(name);
+    const method = form ? override("method") : "";
+    const destination = form ? override("action") : "";
+    const target = tag(el) === "a" ? attr(el, "target") : form ? override("target") : attr(el, "target");
+    const allFields = candidates.filter(field => editable(field) || tag(field) === "select" || toggle(field) ||
+      type(field) !== "hidden" && !!sensitive(field));
+    const fields = allFields.filter(field => toggle(field) ? checked(field) :
+      tag(field) === "select" ? field.selectedOptions.length > 0 :
+      sensitive(field) ? Boolean(field.value ?? field.innerText) : Boolean(value(field)))
+      .map(field => ({ label: label(field), value: value(field), cut: false }));
+    const matches = arg.action === "select" && tag(el) === "select" ?
+      Array.from(el.options).filter(option => option.label === arg.option) : [];
+    const selected = matches.length === 1 ? matches[0] : null;
+    const facts = {
+      url: location.href, doc: arg.doc, frame_url: location.href, title: document.title,
+      tag: tag(el), type: kind, role: role(el), label: label(el),
+      text: el && !editable(el) && tag(el) !== "select" ? clean(labelText(el)).slice(0, 300) : "",
+      href: tag(el) === "a" ? String(el.href?.baseVal ?? el.href ?? "") : "", download: !!el?.hasAttribute("download"), target,
+      editable: editable(el), autocomplete: attr(el, "autocomplete"), name_id: nameId(el), disabled: disabled(el),
+      submits, toggle: toggle(el), popup: !!el && (el.hasAttribute("aria-haspopup") || el.hasAttribute("aria-expanded")),
+      search: kind === "search" || role(el) === "searchbox" || form && method === "get" &&
+        !!form.closest('[role="search"]') || false,
+      sensitive: sensitive(el), in_form: !!form,
+      form: form ? { method, action: destination, sensitive: candidates.some(field => !!sensitive(field)),
+        files: candidates.some(field => type(field) === "file" && field.files.length > 0) } : null,
+      fields, fields_more: fields.length > 40,
+      hidden_fields: candidates.filter(field => type(field) === "hidden").length,
+      shop: sellsSomething(`${location.pathname} ${location.search} ${document.title}`,
+        [document.body?.innerText ?? "", ...below(document, "*").map(node => node.shadowRoot?.textContent ?? "")].join(" ")),
+      page_sensitive_card: below(document, "input, textarea, select, [contenteditable]").some(field => sensitive(field) === "card"),
+      select: selected ? { value: sensitive(el) ? "(hidden)" : selected.value, text: sensitive(el) ? "(hidden)" : selected.label } : null,
+    };
+    const kept = form ? [submitter ? [submitter.name, submitter.value] : null,
+      ...Array.from(formProperty("elements"), field => [field.name, String(field.value ?? ""), !!field.checked])] : null;
+    return { facts, kept, submitter, selectValid: !!selected && !selected.disabled && !selected.parentElement?.disabled };
+  };
+  // The page's own code runs at every event: what was approved must still be there at the next step.
+  const same = () => { const { facts, kept } = gather(arg.args); return canonicalJSON(JSON.parse(JSON.stringify([facts, kept]))) === arg.expected; };
+  const active = () => this.getRootNode().activeElement === this;
+  if (arg?.expected && !same()) return "changed";
   // The action happens inside the page, never through the browser's own mouse and keyboard: Vivaldi gives a background
   // tab's keys to the tab the operator is in, and a click there takes their keyboard to the background tab.
   const fire = (Kind, node, name, more = {}) => node.dispatchEvent(new Kind(name, {
@@ -264,8 +319,8 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething) {
     return true;
   }
   if (mode === "click") {
-    const top = under(arg);
-    const down = { ...pointer(arg), button: 0, buttons: 1, detail: 1 };
+    const top = under(arg.point);
+    const down = { ...pointer(arg.point), button: 0, buttons: 1, detail: 1 };
     const up = { ...down, buttons: 0 };
     const mouse = fire(PointerEvent, top, "pointerdown", down);
     if (mouse && fire(MouseEvent, top, "mousedown", down)) {
@@ -275,41 +330,47 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething) {
     }
     fire(PointerEvent, top, "pointerup", up);
     if (mouse) fire(MouseEvent, top, "mouseup", up);
-    if (top.isConnected) fire(PointerEvent, top, "click", up);
-    return true;
+    if (!same()) return "altered";
+    // A menu that opened at the press has the pointer now, as with a real mouse.
+    if (under(arg.point) === top) fire(PointerEvent, top, "click", up);
+    return "done";
   }
   if (mode === "insert") {
     // The browser does not ask the page first here, as it does for a key; an editor that writes the text itself says no.
-    if (!fire(InputEvent, this, "beforeinput", { inputType: "insertText", data: arg })) return true;
-    return arg ? document.execCommand("insertText", false, arg) : document.execCommand("delete");
+    if (!fire(InputEvent, this, "beforeinput", { inputType: "insertText", data: arg.text })) return "done";
+    if (!active() || !same()) return "altered";
+    if (arg.text) document.execCommand("insertText", false, arg.text);
+    else document.execCommand("delete");
+    return "done";
   }
   if (mode === "press") {
     const { key } = arg;
     const keys = { key, code: key, keyCode: arg.code, which: arg.code };
     let go = fire(KeyboardEvent, this, "keydown", keys);
     if (go && key === "Enter") go = fire(KeyboardEvent, this, "keypress", { ...keys, charCode: 13 });
-    if (go && this.isConnected) {
+    if (go) {
+      if (!active() || !same()) return "altered";
       const field = editable(this);
       const step = { ArrowLeft: ["backward", "character"], ArrowRight: ["forward", "character"], ArrowUp: ["backward", "line"],
         ArrowDown: ["forward", "line"], Home: ["backward", "lineboundary"], End: ["forward", "lineboundary"] }[key];
       if (key === "Enter") {
+        const { submitter } = gather(arg.args);
         if (this.isContentEditable) document.execCommand("insertParagraph");
         else if (tag(this) === "textarea") { if (field) document.execCommand("insertLineBreak"); }
         else if (this.matches("a[href], button, summary") || ["submit", "button", "reset", "image"].includes(type(this))) this.click();
-        else if (tag(this) === "input" && this.form) {
-          const submit = Array.from(this.form.elements).concat(Array.from(this.form.querySelectorAll('input[type="image"]')))
-            .find(el => ["submit", "image"].includes(type(el)));
-          const single = Array.from(this.form.elements).filter(el => tag(el) === "input" && editable(el)).length < 2;
-          if (submit) submit.click();
-          else if (single) this.form.requestSubmit();
-        }
+        else if (tag(this) === "input" && this.form && submitter) submitter.click();   // a disabled one does nothing
+        else if (tag(this) === "input" && this.form && below(document, "input").filter(el => el.form === this.form &&
+          ["text", "search", "tel", "url", "email", "password", "date", "month", "week", "time", "datetime-local", "number"]
+            .includes(type(el))).length < 2) HTMLFormElement.prototype.requestSubmit.call(this.form);
       } else if (key === "Backspace") {
         if (field) document.execCommand("delete");
       } else if (key === "Escape") {
         above(this, "dialog[open]")?.requestClose?.();
       } else if (key === "Tab") {
-        const stops = below(document, 'a[href], button, input, select, textarea, summary, [tabindex], [contenteditable]')
-          .filter(el => el.tabIndex >= 0 && !disabled(el) && visible(el));
+        const order = el => el.tabIndex || Infinity;
+        const stops = below(document, "a[href], button, input, select, textarea, summary, [tabindex], [contenteditable]")
+          .filter(el => el === this || el.tabIndex >= 0 && !disabled(el) && visible(el))
+          .sort((a, b) => order(a) === order(b) ? 0 : order(a) - order(b));
         stops[stops.indexOf(this) + 1]?.focus();
       } else if (field && step) {
         getSelection().modify("move", ...step);
@@ -317,14 +378,16 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething) {
         scrollFrom(this, key);
       }
     }
-    if (this.isConnected) fire(KeyboardEvent, this, "keyup", keys);
-    return true;
+    let focused = document.activeElement;
+    while (focused?.shadowRoot?.activeElement) focused = focused.shadowRoot.activeElement;
+    fire(KeyboardEvent, focused ?? document.body ?? document.documentElement, "keyup", keys);
+    return "done";
   }
   if (mode === "scroll") {
     const middle = under({ x: innerWidth / 2, y: innerHeight / 2 });
-    fire(WheelEvent, middle ?? document.documentElement, "wheel", { deltaY: innerHeight * (["up", "PageUp"].includes(arg) ? -1 : 1) });
-    scrollFrom(middle, arg);
-    return true;
+    const by = innerHeight * (["up", "PageUp"].includes(arg.direction) ? -1 : 1);
+    if (fire(WheelEvent, middle ?? document.documentElement, "wheel", { deltaY: by })) scrollFrom(middle, arg.direction);
+    return "done";
   }
   function scrollFrom(from, how) {
     const back = ["up", "PageUp", "ArrowUp", "ArrowLeft", "Home"].includes(how);
@@ -341,13 +404,13 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething) {
   }
   if (mode === "holds") return clean(this.isContentEditable ? this.innerText : this.value) === clean(arg);
   if (mode === "choose") {
-    const index = Array.from(this.options).findIndex(option => option.label === arg.text && option.value === arg.value);
-    if (index < 0) return false;
-    if (this.selectedIndex === index && this.selectedOptions.length === 1) return true;
+    const index = Array.from(this.options).findIndex(option => option.label === arg.select.text && option.value === arg.select.value);
+    if (index < 0) return "altered";
+    if (this.selectedIndex === index && this.selectedOptions.length === 1) return "done";
     this.selectedIndex = index;
     this.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
     this.dispatchEvent(new Event("change", { bubbles: true }));
-    return this.selectedIndex === index;
+    return this.selectedIndex === index ? "done" : "altered";
   }
   if (mode === "selectAll") {
     if (this.getRootNode().activeElement !== this) return false;
@@ -416,55 +479,8 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething) {
     return { url: location.href, title: document.title, outline, nodes, truncated };
   }
 
-  const el = this instanceof Element ? this : null;
-  const form = el?.form ?? (el ? above(el, "form") : null);
-  const kind = type(el);
-  const isSubmitter = field => tag(field) === "button" && type(field) === "submit" ||
-    tag(field) === "input" && ["submit", "image"].includes(type(field));
-  const submits = !!form && isSubmitter(el);
-  // Named form controls can shadow the form's own properties.
-  const formProperty = name => Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, name).get.call(form);
-  const controlSelector = 'input, textarea, select, button, [contenteditable], [role]';
-  const candidates = form ? below(document, controlSelector)
-    .filter(field => (field.form ?? above(field, "form")) === form) :
-    below((el && above(el, 'dialog, [role="dialog"]')) ?? document, controlSelector);
-  const submitter = submits ? el : arg.action === "press" && arg.key === "Enter" ? candidates.find(isSubmitter) : null;
-  const override = name => submitter?.hasAttribute("form" + name) ?
-    submitter["form" + name[0].toUpperCase() + name.slice(1)] : formProperty(name);
-  const method = form ? override("method") : "";
-  const destination = form ? override("action") : "";
-  const target = tag(el) === "a" ? attr(el, "target") : form ? override("target") : attr(el, "target");
-  const allFields = candidates.filter(field => editable(field) || tag(field) === "select" || toggle(field) ||
-    type(field) !== "hidden" && !!sensitive(field));
-  const fields = allFields.filter(field => toggle(field) ? checked(field) :
-    tag(field) === "select" ? field.selectedOptions.length > 0 :
-    sensitive(field) ? Boolean(field.value ?? field.innerText) : Boolean(value(field)))
-    .map(field => ({ label: label(field), value: value(field), cut: false }));
-  const matches = arg.action === "select" && tag(el) === "select" ?
-    Array.from(el.options).filter(option => option.label === arg.option) : [];
-  const selected = matches.length === 1 ? matches[0] : null;
-  const facts = {
-    url: location.href, doc: arg.doc, frame_url: location.href, title: document.title,
-    tag: tag(el), type: kind, role: role(el), label: label(el),
-    text: el && !editable(el) && tag(el) !== "select" ? clean(labelText(el)).slice(0, 300) : "",
-    href: tag(el) === "a" ? String(el.href?.baseVal ?? el.href ?? "") : "", download: !!el?.hasAttribute("download"), target,
-    editable: editable(el), autocomplete: attr(el, "autocomplete"), name_id: nameId(el), disabled: disabled(el),
-    submits, toggle: toggle(el), popup: !!el && (el.hasAttribute("aria-haspopup") || el.hasAttribute("aria-expanded")),
-    search: kind === "search" || role(el) === "searchbox" || form && method === "get" &&
-      !!form.closest('[role="search"]') || false,
-    sensitive: sensitive(el), in_form: !!form,
-    form: form ? { method, action: destination, sensitive: candidates.some(field => !!sensitive(field)),
-      files: candidates.some(field => type(field) === "file" && field.files.length > 0) } : null,
-    fields, fields_more: fields.length > 40,
-    hidden_fields: candidates.filter(field => type(field) === "hidden").length,
-    shop: sellsSomething(`${location.pathname} ${location.search} ${document.title}`,
-      [document.body?.innerText ?? "", ...below(document, "*").map(node => node.shadowRoot?.textContent ?? "")].join(" ")),
-    page_sensitive_card: below(document, "input, textarea, select, [contenteditable]").some(field => sensitive(field) === "card"),
-    select: selected ? { value: sensitive(el) ? "(hidden)" : selected.value, text: sensitive(el) ? "(hidden)" : selected.label } : null,
-  };
-  const kept = form ? [submitter ? [submitter.name, submitter.value] : null,
-    ...Array.from(formProperty("elements"), field => [field.name, String(field.value ?? ""), !!field.checked])] : null;
-  return { facts, kept, selectValid: !!selected && !selected.disabled && !selected.parentElement?.disabled };
+  const { submitter: _, ...found } = gather(arg);
+  return found;
 }
 
 export function cutFacts(facts) {

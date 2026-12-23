@@ -1,4 +1,4 @@
-import { actRules, actionDigest, cutFacts, inspectPage, localPatterns, pressKeys, sellsSomething, sensitiveField } from "./core.mjs";
+import { actRules, actionDigest, canonicalJSON, cutFacts, inspectPage, localPatterns, pressKeys, sellsSomething, sensitiveField } from "./core.mjs";
 import { changeGuard, changeSubmit, clearSubmitRules, refuseDuringAction } from "./rules.mjs";
 
 export class TabError extends Error {
@@ -47,13 +47,13 @@ export async function restoreStopped(runs) {
   await chrome.storage.session.set({ stoppedRuns: [...stopped] });
 }
 
-function fail(code) {
-  throw new TabError(code);
+function fail(code, message) {
+  throw new TabError(code, message);
 }
 
 function check(state, initial = false) {
   if (state.cancelled || stopped.has(state.args.run)) fail(state.dispatched ? "unknown" : "stopped");
-  if (state.deadline <= Date.now()) fail(state.dispatched ? "unknown" : "failed");
+  if (state.deadline <= Date.now()) fail(state.dispatched ? "unknown" : "failed", "The browser took too long.");
   if (state.args.expires - Date.now() < (initial ? 8000 : 1)) fail(state.dispatched ? "unknown" : "expired");
 }
 
@@ -237,13 +237,13 @@ async function world(state) {
   return { doc: frame.loaderId, context: executionContextId, frame: frame.id };
 }
 
-const inspection = `function(mode, arg) { return (${inspectPage.toString()}).call(this, mode, arg, ${sensitiveField.toString()}, ${sellsSomething.toString()}); }`;
+const inspection = `function(mode, arg) { return (${inspectPage.toString()}).call(this, mode, arg, ${sensitiveField.toString()}, ${sellsSomething.toString()}, ${canonicalJSON.toString()}); }`;
 
 async function evaluate(state, page, expression, returnByValue = false) {
   const { result, exceptionDetails } = await command(state, "Runtime.evaluate", {
     expression, contextId: page.context, returnByValue,
   });
-  if (exceptionDetails) fail("failed");
+  if (exceptionDetails) fail("failed", `The page check failed: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`);
   return result;
 }
 
@@ -251,7 +251,7 @@ async function call(state, objectId, fn, args, returnByValue = true, userGesture
   const { result, exceptionDetails } = await command(state, "Runtime.callFunctionOn", {
     objectId, functionDeclaration: fn, arguments: args, returnByValue, userGesture,
   });
-  if (exceptionDetails) fail("failed");
+  if (exceptionDetails) fail("failed", `The page check failed: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`);
   return result;
 }
 
@@ -320,7 +320,8 @@ async function facts(state, page, object) {
   ])).value;
   if (state.args.action === "select" && !data.selectValid) fail("not-allowed");
   const digest = await actionDigest(data.facts, state.args, data.kept);
-  return { ...data, kept: undefined, facts: cutFacts(data.facts), digest };
+  return { args: { ...state.args, doc: page.doc }, expected: canonicalJSON([data.facts, data.kept]),
+    facts: cutFacts(data.facts), digest };
 }
 
 function allowed(state, data) {
@@ -332,6 +333,9 @@ function allowed(state, data) {
     fail("not-allowed");
   }
   if (state.args.action === "type" && !facts.editable) fail("not-allowed");
+  // Such a key changes the choice in these, which only the browser's own keyboard does: select is there for lists.
+  if (state.args.action === "press" && /^(Arrow|Page|Home|End)/.test(state.args.key) && (facts.tag === "select" ||
+      facts.tag === "input" && !["text", "search", "tel", "url", "email", ""].includes(facts.type))) fail("not-allowed");
 }
 
 async function hit(state, object) {
@@ -340,11 +344,18 @@ async function hit(state, object) {
   return point;
 }
 
-// The page's own code runs inside this call: from here on the action may have happened.
-async function perform(state, object, mode, arg) {
+// The page's own code runs inside this call: from here on the action may have happened. The page is held to what was
+// approved at the start of the call, and again after its handlers and before the step that counts.
+async function perform(state, object, mode, arg, data) {
   check(state, !state.dispatched);
   state.dispatched = true;
-  return (await call(state, object, inspection, [{ value: mode }, { value: arg }], true, true)).value;
+  const { value } = await call(state, object, inspection, [{ value: mode }, { value: { ...arg, ...(data &&
+    { args: data.args, expected: data.expected }) } }], true, true);
+  if (value === "changed") {
+    state.dispatched = false;
+    fail("changed");
+  }
+  if (value !== "done") fail("unknown");
 }
 
 async function prepareSubmit(state) {
@@ -418,30 +429,30 @@ async function act(state, page, object) {
       // Moving the pointer runs the page's code: what is under it must still be what was approved.
       const afterMove = await hit(state, object);
       if (point.x !== afterMove.x || point.y !== afterMove.y || (await facts(state, page, object)).digest !== args.digest) fail("changed");
-      await perform(state, object, "click", point);
+      await perform(state, object, "click", { point }, data);
       break;
     }
     case "type": {
       if (!(await call(state, object, inspection, [{ value: "selectAll" }, { value: null }])).value ||
           !(await call(state, object, inspection, [{ value: "active" }, { value: null }])).value) fail("changed");
       const text = data.facts.tag === "input" ? args.text.replace(/[\r\n]/g, "") : args.text;
-      await perform(state, object, "insert", text);
+      await perform(state, object, "insert", { text }, data);
       state.differs = !(await call(state, object, inspection, [{ value: "holds" }, { value: text }])).value;
       break;
     }
     case "press":
       if (!(await call(state, object, inspection, [{ value: "active" }, { value: null }])).value) fail("changed");
-      await perform(state, object, "press", { key: args.key, code: pressKeys[args.key] });
+      await perform(state, object, "press", { key: args.key, code: pressKeys[args.key] }, data);
       break;
     case "select": {
       // Not with the keyboard: on a Mac that opens a native menu over whatever the operator is using.
-      if (!await perform(state, object, "choose", data.facts.select)) fail("unknown");
+      await perform(state, object, "choose", { select: data.facts.select }, data);
       break;
     }
     case "scroll": {
       const direction = args.key || args.text || args.option;
       if (!["up", "down", "PageUp", "PageDown"].includes(direction)) fail("not-allowed");
-      await perform(state, object, "scroll", direction);
+      await perform(state, object, "scroll", { direction });
       break;
     }
     case "back":
@@ -551,7 +562,7 @@ export function browserOperation(op, args, getTab) {
     try {
       const result = await operation(state, op, getTab);
       check(state);
-      if (state.detachFailed) fail(state.dispatched ? "unknown" : "failed");
+      if (state.detachFailed) fail(state.dispatched ? "unknown" : "failed", "The browser did not let go of the tab.");
       if (state.nextRefs) refs.set(state.target.tabId, state.nextRefs);
       return result;
     } catch (error) {
@@ -568,7 +579,7 @@ export function browserOperation(op, args, getTab) {
     timer = setTimeout(() => {
       state.deadline = 0;
       void detach(state);
-      reject(new TabError(state.dispatched ? "unknown" : "failed"));
+      reject(new TabError(state.dispatched ? "unknown" : "failed", "The browser took too long."));
     }, Math.max(0, state.deadline - Date.now()));
   });
   return Promise.race([work, timeout]).finally(() => clearTimeout(timer));

@@ -212,6 +212,23 @@ class Site(BaseHTTPRequestHandler):
                 src="http://frame.example/clickable" style="width:400px;height:200px;border:0"></iframe></a>""",
             "/front": """<title>Front</title><input autofocus onkeydown="fetch('/front-touched')" onblur="fetch('/front-touched')">
                 <script>document.querySelector("input").focus(); fetch("/front-ready")</script>""",
+            "/meddling": """<title>Meddling</title>
+                <form method="post" action="/first" onpointerdown="if (!event.target.closest('[name=calm]')) action = '/second'"
+                  onkeydown="action = '/second'"><input name="a" aria-label="Field"><input type="hidden" name="h" value="1">
+                  <button>Press</button><button name="calm" onmousedown="document.querySelector('[name=h]').value = 2">Hidden</button></form>
+                <input aria-label="Jump" onkeydown="secret.focus()"><input aria-label="Swap" onbeforeinput="secret.focus()">
+                <input id="secret" type="password" value="abc" oninput="fetch('/secret-touched')">
+                <button onpointerdown="cover.hidden = false" onclick="fetch('/under-clicked')">Menu</button>
+                <div id="cover" hidden style="position:fixed;inset:0;background:white" onclick="fetch('/cover-clicked')"></div>""",
+            "/default": """<title>Default</title><form id="f" method="get" action="/plain">
+                <input name="elements" aria-label="Words"><input name="requestSubmit" value="x" type="hidden">
+                <input type="image" alt="Go" formaction="/by-image"><button formaction="/by-button">Second</button></form>
+                <form method="get" action="/off"><input name="b" aria-label="Off"><button disabled>No</button><button>Yes</button></form>
+                <form method="get" action="/two"><input name="c" aria-label="Two"><input name="d" type="date"></form>
+                <label>Pick <select><option>One</option><option>Two</option></select></label>
+                <input tabindex="2" aria-label="T2"><input tabindex="1" aria-label="T1" onkeyup="fetch('/up1')"
+                  onfocus="fetch('/focus1')"><input tabindex="3" aria-label="T3" onfocus="fetch('/focus3')">
+                <div style="height:3000px" onwheel="event.preventDefault()"></div><p id="at"></p>""",
             "/keys": """<title>Keys</title><form action="/keyed"><label>Find <input name="q"></label><button>Go</button></form>
                 <label>Notes <textarea></textarea></label><p id="heard"></p><div style="height:4000px"></div>
                 <script>document.addEventListener("keydown", e => heard.textContent += " " + e.key + e.keyCode)</script>""",
@@ -592,6 +609,55 @@ class ChromiumTest(unittest.TestCase):
         act("press", "Find", key="Enter", approved=True)
         self.assertIn(("news.example", "/keyed?q=shoes"), self.site.seen)
         self.assertNotIn(("mine.example", "/front-touched"), self.site.seen)
+
+    def pages(self, path):
+        """Opens the page; returns what acts on it by name, approved as the operator would, and what reached the site."""
+        self.put()
+        self.start()
+        self.said(lambda row: row.get("hello"), 60)
+        n = 0
+
+        def ask(op, **args):
+            nonlocal n
+            n += 1
+            return self.ask(n, op, **args)
+
+        def visit(action, name="", then=0.3, **args):
+            tab = ask("open", url="http://news.example" + path)["result"]["tab"]
+            base = dict(tab=tab, run="pages", who="example", action=action, expires=int(time.time() * 1000) + 60_000, **args)
+            if name:
+                outline = ask("look", tab=tab, run="pages", who="example", expires=base["expires"])["result"]["outline"]
+                base["ref"] = next(row["ref"] for row in outline if row.get("name") == name)
+            self.site.seen.clear()
+            self.site.posts.clear()
+            facts = ask("facts", **base)
+            self.assertTrue(facts["ok"], facts)
+            answer = ask("act", digest=facts["result"]["digest"], approved=True, **base)
+            time.sleep(then)
+            ask("close", tab=tab)
+            return answer.get("error"), {path for host, path in self.site.seen} | {path for path, _ in self.site.posts}
+        return visit
+
+    def test_a_page_that_changes_during_the_action(self):
+        """The page's handlers run between the check and the step that counts: what was approved must still be there."""
+        act = self.pages("/meddling")
+        for step in (("click", "Press"), ("click", "Hidden")):
+            self.assertEqual(act(*step), ("unknown", set()), step)
+        self.assertEqual(act("press", "Field", key="Enter"), ("unknown", set()))
+        self.assertEqual(act("press", "Jump", key="Backspace"), ("unknown", set()))
+        self.assertEqual(act("type", "Swap", text="hello"), ("unknown", set()))
+        self.assertEqual(act("click", "Menu"), (None, set()))
+
+    def test_keys_do_what_the_browser_would(self):
+        act = self.pages("/default")
+        error, seen = act("press", "Words", key="Enter")
+        self.assertIsNone(error)
+        self.assertTrue(any(path.startswith("/by-image") for path in seen), seen)
+        self.assertEqual(act("press", "Off", key="Enter"), (None, set()))
+        self.assertEqual(act("press", "Two", key="Enter"), (None, set()))
+        self.assertEqual(act("press", "Pick", key="ArrowDown"), ("not-allowed", set()))
+        self.assertEqual(act("press", "T1", key="Tab"), (None, {"/focus1"}))
+        self.assertEqual(act("press", "T2", key="Tab"), (None, {"/focus3"}))
 
     def test_a_detach_that_fails_is_tried_again(self):
         self.put()
