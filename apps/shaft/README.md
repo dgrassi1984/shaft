@@ -447,6 +447,9 @@ The global Talk shortcut works while Co-work is on. Wait for the listening sound
 and release it to send, or tap once to start and again to send. A tap waits for the microphone to become ready.
 Releasing a hold before it is ready, or a pause or start failure that prevents listening, gives a short sound and a
 notice at the top of the screen. Press Talk again to retry a failed start.
+Co-work ignores its own voice while a reply is spoken. To interrupt a reply, press Talk or say a short phrase over it. A
+single word over it ("stop", the name) works only where the transcriber catches it, which over continuous speech it
+seldom does.
 Co-work settings warn about shortcuts already assigned in System Settings → Keyboard → Keyboard Shortcuts.
 macOS still lists F12 and ⇧F12 for the removed Dashboard; the check does not count those, nor shortcuts that need fn.
 

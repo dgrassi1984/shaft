@@ -23,6 +23,7 @@ protocol CoworkSystem: AnyObject {
     func speakSentence(id: String, body: String, voice: String?, speed: Double, language: VoiceLanguage,
                        client: APIClient, waitToPlay: @escaping @MainActor () async -> Bool,
                        onFinish: @escaping @MainActor (Bool, Bool) -> Void)
+    var onUtterance: (@MainActor (CoworkPlaybackEvent) -> Void)? { get set }
     var sentenceWasHeard: Bool { get }
     func followReply(client: APIClient, target: ChatTarget) -> AsyncThrowingStream<ChatStreamEvent, Error>
     func stopOutput()
@@ -285,7 +286,9 @@ final class CoworkSession {
     private var segmentChangedAt: TimeInterval?
     private var manualDraft = CoworkManualDraft()
     private var lastHeard: TimeInterval = 0
-    /// Its own speech ended then: results for audio before it are its voice.
+    /// What the replies say aloud and when: the microphone has no echo cancellation, so it hears them.
+    private var ownVoice = CoworkOwnVoice()
+    /// Its own speech ended then: results for audio before it are its voice, misheard ones too.
     private var ownVoiceUntil: TimeInterval = 0
     /// When each request's last word was said and when it was sent, until its answer is heard.
     private var waits: [String: (lastWord: TimeInterval, sent: TimeInterval)] = [:]
@@ -365,6 +368,13 @@ final class CoworkSession {
         shortcuts = CoworkShortcuts(defaults: defaults)
         pauseUntil = defaults.object(forKey: "cowork.pauseUntil") as? Date
         devOverride = dev
+        system.onUtterance = { [weak self] event in
+            guard let self, self.speechInterruption != nil else { return }
+            switch event {
+            case .started(let id, let text, let at): self.ownVoice.started(id, text: text, at: at)
+            case .finished(let id, let at): self.ownVoice.finished(id, at: at)
+            }
+        }
     }
 
     private func notifyUnsentIfNeeded() {
@@ -808,21 +818,20 @@ final class CoworkSession {
         guard id == captureID, canCapture else { return }
         if mode == .hold, !holding, releasing == nil { return }   // between holds nothing is heard
         let now = VoiceClock.now()
-        // Its own voice, let through by the echo cancellation, is not the operator's: counted, it held back every next
-        // sentence of an answer by two seconds.
-        let own = speechInterruption != nil || event.audio.map { $0.upperBound <= ownVoiceUntil } == true
-        if !own, event.text.contains(where: { $0.isLetter || $0.isNumber }) {
-            lastHeard = now
-        }
         if speechInterruption != nil {
             let name = livePlayback.flatMap { liveReplies[$0.id]?.target.instance } ?? deliveries.first?.target.instance ?? instance
-            if speechInterruption?.shouldStop(for: event, name: name) == true {
+            if speechInterruption?.shouldStop(for: event, name: name, ownVoice: ownVoice) == true {
                 lastHeard = now
                 interruptDelivery()
                 routeDelivery(at: now)
             }
             return
         }
+        // A late echo must not start a follow-up or delay the next sentence.
+        if capture.text.isEmpty, !holding, releasing == nil, ownVoice.isOwn(event) { return }
+        // Counted, its own voice held back every next sentence of an answer by two seconds.
+        let own = event.audio.map { $0.upperBound <= ownVoiceUntil } == true
+        if !own, event.text.contains(where: { $0.isLetter || $0.isNumber }) { lastHeard = now }
         if mode == .manual { expireManualDraft(at: now) }
         if capture.apply(event) {
             segmentChangedAt = now
@@ -1293,6 +1302,7 @@ final class CoworkSession {
             if admitted {                        // what it said itself is not the start of a request
                 let now = VoiceClock.now()
                 ownVoiceUntil = now
+                ownVoice.cut(at: now)
                 capture.discard(before: now)
                 segmentAudio.discard(before: now)
             }
@@ -1462,6 +1472,7 @@ final class CoworkSession {
             livePlayback = nil
             playing = false
             speechInterruption = nil
+            ownVoice.cut(at: VoiceClock.now())
             system.stopOutput()
             if playback.admitted {
                 let now = VoiceClock.now()
@@ -1481,12 +1492,14 @@ final class CoworkSession {
             speechInterruption = nil
             playing = false
             playingCue = false
+            ownVoice.cut(at: VoiceClock.now())
             system.stopOutput()
             deliveries[0].kind = .note
         }
     }
 
     private func finishDelivery(spoken: Bool = false) {
+        ownVoice.cut(at: VoiceClock.now())
         playing = false
         playingCue = false
         speechInterruption = nil
@@ -1512,6 +1525,7 @@ final class CoworkSession {
         manualDraft = CoworkManualDraft()
         restartCapture()
         interruptDelivery()
+        ownVoice = CoworkOwnVoice()
         submitting?.cancel()
         submitting = nil
         for item in pendingSubmissions {

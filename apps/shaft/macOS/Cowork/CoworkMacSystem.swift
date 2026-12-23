@@ -9,6 +9,11 @@ import UserNotifications
 final class CoworkMacSystem: NSObject, CoworkSystem, NSSoundDelegate {
     private lazy var synth = SystemReadAloudSynth(coworkPlayback: true)
     private lazy var player = ReadAloudPlayer(synth: synth, stallTimeout: 30)
+    var onUtterance: (@MainActor (CoworkPlaybackEvent) -> Void)? {
+        get { synth.onCoworkUtterance }
+        set { synth.onCoworkUtterance = newValue }
+    }
+    private var reading = UUID()
     nonisolated static let notificationPrefix = "cowork-"
     private let requests = UNUserNotificationCenter.current()
     private let isRecording: () -> Bool
@@ -108,14 +113,20 @@ final class CoworkMacSystem: NSObject, CoworkSystem, NSSoundDelegate {
     func speak(id: String, body: String, voice: String?, speed: Double, language: VoiceLanguage, client: APIClient,
                waitToPlay: @escaping @MainActor () async -> Bool, onFinish: @escaping @MainActor (Bool) -> Void) {
         spoken.append(id)
+        let token = UUID()
+        reading = token
         guard !silent else { onFinish(false); return }
         synth.coworkPlaybackGate = waitToPlay
+        synth.resetCoworkResult()
         player.toggle(id: id, markdown: body, voiceIdentifier: voice, language: language, speed: speed, client: client)
         if player.playing == nil { onFinish(false); return }
         withObservationTracking {
             _ = player.playing
         } onChange: { [weak self] in
-            Task { @MainActor in onFinish(self?.synth.coworkSpoke == true) }
+            Task { @MainActor in
+                guard let self, self.reading == token else { return }
+                onFinish(self.synth.coworkSpoke)
+            }
         }
     }
 
@@ -123,9 +134,12 @@ final class CoworkMacSystem: NSObject, CoworkSystem, NSSoundDelegate {
                        client: APIClient, waitToPlay: @escaping @MainActor () async -> Bool,
                        onFinish: @escaping @MainActor (Bool, Bool) -> Void) {
         spoken.append(id)
+        let token = UUID()
+        reading = token
         guard !silent else {                     // a dev run: all but the sound, so its driver sees the whole way
             Task {
                 let admitted = await waitToPlay()
+                guard reading == token else { return }
                 if admitted { sentences.append(body) }
                 onFinish(admitted, admitted)
             }
@@ -139,7 +153,8 @@ final class CoworkMacSystem: NSObject, CoworkSystem, NSSoundDelegate {
             _ = player.playing
         } onChange: { [weak self] in
             Task { @MainActor in
-                onFinish(self?.synth.coworkSpoke == true, self?.synth.coworkCompleted == true)
+                guard let self, self.reading == token else { return }
+                onFinish(self.synth.coworkSpoke, self.synth.coworkCompleted)
             }
         }
     }
@@ -151,6 +166,7 @@ final class CoworkMacSystem: NSObject, CoworkSystem, NSSoundDelegate {
     }
 
     func stopOutput() {
+        reading = UUID()
         cue?.delegate = nil
         cue?.stop()
         cue = nil

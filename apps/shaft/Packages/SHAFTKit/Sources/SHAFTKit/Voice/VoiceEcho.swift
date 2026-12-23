@@ -29,6 +29,10 @@ struct SpokenTimeline: Sendable {
         var endsInCommand = false
         /// From a word being played to being heard, in the middle of the matched ones.
         var lag: TimeInterval?
+        /// Words outside the matched subsequence, and the longest consecutive run of them.
+        var others: [String] = []
+        var longestOther = 0
+        var otherIndices: [Int] = []
 
         /// Its own voice: every word was playing, one wrong allowed in four or more (a leak is faint, and misheard).
         var isEcho: Bool { matched > 0 && !endsInCommand && words - matched <= (words >= 4 ? 1 : 0) }
@@ -109,7 +113,12 @@ struct SpokenTimeline: Sendable {
     func match(_ event: TranscriptEvent, text: String) -> Match {
         let heard = VoiceTurn.normalized(text).split(separator: " ").map(String.init)
         var match = Match(words: heard.count)
-        guard !heard.isEmpty, !utterances.isEmpty else { return match }
+        guard !heard.isEmpty, !utterances.isEmpty else {
+            match.others = heard
+            match.longestOther = heard.count
+            match.otherIndices = Array(heard.indices)
+            return match
+        }
         // A volatile result's range may begin with a silence: its words take half a second each at most, and come up
         // to a second late.
         let until = event.audio?.upperBound ?? event.at
@@ -143,6 +152,25 @@ struct SpokenTimeline: Sendable {
         }
         let found = best[heard.count][played.count]
         match.matched = found.count
+        // Follow the same choices as the table to find which heard words were left out.
+        var i = heard.count, j = played.count, run = 0
+        while i > 0 {
+            if j > 0, canBe(i - 1, played[j - 1]) {
+                i -= 1
+                j -= 1
+                run = 0
+            } else if j == 0 || best[i - 1][j].count >= best[i][j - 1].count {
+                i -= 1
+                match.others.append(heard[i])
+                match.otherIndices.append(i)
+                run += 1
+                match.longestOther = max(match.longestOther, run)
+            } else {
+                j -= 1
+            }
+        }
+        match.others.reverse()
+        match.otherIndices.reverse()
         // Every one of the first words found, up to the first that is not.
         while match.leading < heard.count, best[match.leading + 1][played.count].count == match.leading + 1 {
             match.leading += 1
