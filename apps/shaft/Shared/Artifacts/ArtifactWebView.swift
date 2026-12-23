@@ -57,7 +57,7 @@ struct ArtifactWebView {
         )
     }
 
-    nonisolated static func embedding(_ state: DeckState, in page: ArtifactPage) -> ArtifactPage? {
+    static func embedding(_ state: DeckState, in page: ArtifactPage) -> ArtifactPage? {
         let marker = #"<script type="application/json" id="shaft-deck">"#
         guard page.kind == "deck", let start = page.html.range(of: marker)?.upperBound,
               let end = page.html.range(of: "</script>", range: start..<page.html.endIndex)?.lowerBound,
@@ -445,20 +445,24 @@ struct ArtifactWebView {
         #endif
 
         /// The presentation reports its position before the images and fonts have necessarily painted.
-        func slidePainted(_ slide: String, in view: WKWebView) async throws -> Bool {
+        func slidePainted(_ slide: String) async throws -> Bool {
             guard position?.slide == slide, position?.mode == .present, outgoing == nil else { return false }
-            return try await view.callAsyncJavaScript(
-                """
-                const canvas = document.querySelector(".deck-stage .deck-canvas");
-                if (!canvas || canvas.querySelector(".deck-image-pending")) return false;
-                await document.fonts.ready;
-                await Promise.all([...canvas.querySelectorAll("img")].map(image => image.decode()));
-                const stage = canvas.closest(".deck-stage");
-                for (const fragment of canvas.querySelectorAll(".fragment"))
-                    stage.dispatchEvent(new KeyboardEvent("keydown", {key: "ArrowRight", bubbles: true}));
-                return true;
-                """, arguments: [:], in: nil, contentWorld: .page
-            ) as? Bool == true
+            return try await withCheckedThrowingContinuation { continuation in
+                guard let view = webView else { continuation.resume(throwing: CancellationError()); return }
+                view.callAsyncJavaScript(
+                    """
+                    const canvas = document.querySelector(".deck-stage .deck-canvas");
+                    if (!canvas || canvas.querySelector(".deck-image-pending")) return false;
+                    await document.fonts.ready;
+                    await Promise.all([...canvas.querySelectorAll("img")].map(image => image.decode()));
+                    const stage = canvas.closest(".deck-stage");
+                    for (const fragment of canvas.querySelectorAll(".fragment"))
+                        stage.dispatchEvent(new KeyboardEvent("keydown", {key: "ArrowRight", bubbles: true}));
+                    return true;
+                    """, arguments: [:], in: nil, in: .page, completionHandler: { reply in
+                        continuation.resume(with: reply.map { $0 as? Bool == true })
+                    })
+            }
         }
 
         private func snapshotSlide(in view: WKWebView) async throws -> DeckExport {
@@ -498,7 +502,7 @@ struct ArtifactWebView {
             let deadline = ContinuousClock.now + .seconds(10)
             var painted = false
             while ContinuousClock.now < deadline {
-                if try await coordinator.slidePainted(position.slide, in: snapshotView) {
+                if try await coordinator.slidePainted(position.slide) {
                     painted = true
                     break
                 }
@@ -825,15 +829,18 @@ struct ArtifactWebView {
         private func flush(in view: WKWebView) {
             guard ready, outgoing == nil else { return }
             outgoing = Task { [weak self, weak view] in
-                guard let self, let view else { return }
+                guard let self else { return }
                 defer { outgoing = nil }
                 while !Task.isCancelled, !messages.isEmpty {
                     let message = messages.removeFirst()
                     commandedSlide = message.jump?.slide
-                    _ = try? await view.callAsyncJavaScript(
-                        "window.shaftDeck.receive(message)", arguments: ["message": message.body],
-                        in: nil, contentWorld: .page
-                    )
+                    // A suspended WebKit reply must not keep an off-screen thumbnail alive.
+                    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                        guard let view else { continuation.resume(); return }
+                        view.callAsyncJavaScript(
+                            "window.shaftDeck.receive(message)", arguments: ["message": message.body],
+                            in: nil, in: .page, completionHandler: { _ in continuation.resume() })
+                    }
                     message.didSend?()
                     commandedSlide = nil
                 }
@@ -934,10 +941,6 @@ struct ArtifactWebView {
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             loadFailure = error
-        }
-
-        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            loadFailure = ArtifactPrintError.failed
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,

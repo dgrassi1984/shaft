@@ -337,6 +337,7 @@ private struct LibraryCard: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var preview: CGImage?
     @State private var previewKey: ArtifactThumbnails.Key?
 
@@ -348,11 +349,12 @@ private struct LibraryCard: View {
         return parts.joined(separator: " · ")
     }
 
-    private var titleLines: Int {
+    private var titleLines: Int? {
+        if dynamicTypeSize.isAccessibilitySize { return nil }
         #if os(iOS)
-        UIDevice.current.userInterfaceIdiom == .phone ? 2 : 1
+        return UIDevice.current.userInterfaceIdiom == .phone ? 2 : 1
         #else
-        1
+        return 1
         #endif
     }
 
@@ -387,10 +389,15 @@ private struct LibraryCard: View {
                 }
                 .accessibilityHidden(true)
             HStack(alignment: .top, spacing: Design.Space.s4) {
-                Text(item.title)
-                    .foregroundStyle(Color.textPrimary)
-                    .lineLimit(titleLines, reservesSpace: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                Group {
+                    if let titleLines {
+                        Text(item.title).lineLimit(titleLines, reservesSpace: true)
+                    } else {
+                        Text(item.title).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .foregroundStyle(Color.textPrimary)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 if changed {
                     Circle().fill(Color.brand)
                         .frame(width: Design.Space.s8, height: Design.Space.s8)
@@ -409,7 +416,8 @@ private struct LibraryCard: View {
             HStack(spacing: Design.Space.s4) {
                 Image(systemName: item.kind.symbol)
                 Text(subtitle)
-                    .lineLimit(1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
                     .truncationMode(.middle)
             }
             .font(Design.Text.metadata)

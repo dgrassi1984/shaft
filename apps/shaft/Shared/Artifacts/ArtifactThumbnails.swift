@@ -25,7 +25,7 @@ final class ArtifactThumbnails {
         init(client: APIClient, item: ArtifactsLibraryItem, scheme: ColorScheme) {
             session = client.thumbnailSessionID
             id = item.id
-            version = item.pin.version.isEmpty ? String(item.mtime.timeIntervalSince1970) : item.pin.version
+            version = item.thumbnailVersion
             dark = scheme == .dark
         }
 
@@ -52,7 +52,7 @@ final class ArtifactThumbnails {
     }
 
     private let memory = NSCache<NSString, CGImage>()
-    private var failed: Set<Key> = []
+    private var failed: [Key: ContinuousClock.Instant] = [:]
     private var jobs: [Job] = []
     private var active: Job?
     private var worker: Task<Void, Never>?
@@ -61,13 +61,19 @@ final class ArtifactThumbnails {
         memory.totalCostLimit = 12_000_000
     }
 
+    private func recentlyFailed(_ key: Key) -> Bool {
+        let now = ContinuousClock.now
+        failed = failed.filter { now - $0.value < .seconds(600) }
+        return failed[key] != nil
+    }
+
     func load(key: Key, item: ArtifactsLibraryItem, client: APIClient, show: (CGImage?) -> Void) async {
         guard !Task.isCancelled, client.thumbnailCache?.isValid != false else { return }
         if let image = memory.object(forKey: key.memoryKey) {
             show(image)
             return
         }
-        if failed.contains(key) { show(nil); return }
+        if recentlyFailed(key) { show(nil); return }
         if let cached = await client.thumbnailCache?.load(id: key.id, version: key.version, dark: key.dark),
            let image = await Self.decode(cached.data) {
             guard !Task.isCancelled, client.thumbnailCache?.isValid != false else { return }
@@ -80,7 +86,7 @@ final class ArtifactThumbnails {
         guard !Task.isCancelled, client.thumbnailCache?.isValid != false else { return }
         // Another card may have finished while this one decoded its disk copy.
         if let image = memory.object(forKey: key.memoryKey) { show(image); return }
-        if failed.contains(key) { show(nil); return }
+        if recentlyFailed(key) { show(nil); return }
         let stream = subscribe(key: key, item: item, client: client)
         for await image in stream {
             guard !Task.isCancelled, client.thumbnailCache?.isValid != false else { return }
@@ -145,9 +151,10 @@ final class ArtifactThumbnails {
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
                 Self.log.error("Thumbnail failed: \(String(describing: error), privacy: .private)")
-                // A failed read can be tried when the card returns; broken rendering waits for a new version.
-                if !(error is APIError), (error as? RenderError) != .incompleteRead {
-                    failed.insert(job.key)
+                // Failed reads and a missing window can be tried on reentry; broken rendering waits ten minutes.
+                if !(error is APIError), (error as? RenderError) != .incompleteRead,
+                   (error as? RenderError) != .unavailable {
+                    failed[job.key] = ContinuousClock.now
                     for subscriber in job.subscribers.values { subscriber.yield(nil) }
                 }
             }
@@ -253,29 +260,15 @@ final class ArtifactThumbnails {
             let state = try await client.deck(item.instance, slug: item.pin.slug)
             try Task.checkCancellation()
             guard state.version == page.version else { throw CancellationError() }
-            guard let slide = state.order.first(where: { !state.skipped.contains($0) }),
-                  let embedded = await Task.detached(priority: .utility, operation: {
-                      ArtifactWebView.embedding(state, in: page)
-                  }).value else { throw RenderError.unavailable }
-            try Task.checkCancellation()
-            host.page = embedded
+            guard let slide = state.order.first(where: { !state.skipped.contains($0) }) else {
+                throw RenderError.snapshot
+            }
+            // The page already embeds its images. The separate deck state has the presentation order but no bytes.
+            host.page.threads = []
             host.deckState = state
             host.deckHTMLVersion = state.version
             host.deckMode = .present
             host.deckJump = DeckJump(slide: slide)
-            host.fetchDeckImage = { path in
-                pendingReads += 1
-                defer { pendingReads -= 1 }
-                do {
-                    let image = try await client.deckImage(item.instance, slug: item.pin.slug, path: path)
-                    guard image.path == path, image.sha == state.images[path]?.sha,
-                          image.data.hasPrefix("data:image/") else { throw RenderError.snapshot }
-                    return image
-                } catch {
-                    readFailure = error
-                    throw error
-                }
-            }
         }
         guard client.thumbnailCache?.isValid != false else { throw CancellationError() }
         return try await snapshot(host, scheme: scheme, readFailure: {
@@ -298,33 +291,45 @@ final class ArtifactThumbnails {
         }
         coordinator.update(artifact, in: view)
         let (results, result) = AsyncThrowingStream<CGImage, Error>.makeStream()
-        let render = Task {
+        let render = Task { [weak view] in
             do {
                 while !coordinator.finishedLoad {
                     if let failure = coordinator.loadFailure { throw failure }
                     try await Task.sleep(for: .milliseconds(50))
                 }
                 if let slide = artifact.deckJump?.slide {
-                    while !(try await coordinator.slidePainted(slide, in: view)) {
+                    while !(try await coordinator.slidePainted(slide)) {
                         try await Task.sleep(for: .milliseconds(50))
                     }
                 } else {
-                    _ = try await view.callAsyncJavaScript(
-                        "await document.fonts.ready; window.scrollTo(0, 0); return true;",
-                        arguments: [:], in: nil, contentWorld: .page)
+                    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                        guard let view else { continuation.resume(throwing: CancellationError()); return }
+                        view.callAsyncJavaScript(
+                            "await document.fonts.ready; window.scrollTo(0, 0); return true;",
+                            arguments: [:], in: nil, in: .page,
+                            completionHandler: { reply in
+                                continuation.resume(with: reply.map { _ in () })
+                            })
+                    }
                 }
                 try await Task.sleep(for: .milliseconds(700))
-                let configuration = WKSnapshotConfiguration()
-                configuration.rect = view.bounds
-                configuration.snapshotWidth = 640
-                let snapshot = try await view.takeSnapshot(configuration: configuration)
+                let image = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<CGImage, Error>) in
+                    guard let view else { continuation.resume(throwing: CancellationError()); return }
+                    let configuration = WKSnapshotConfiguration()
+                    configuration.rect = view.bounds
+                    configuration.snapshotWidth = 640
+                    view.takeSnapshot(with: configuration) { snapshot, error in
+                        if let error { continuation.resume(throwing: error); return }
+                        #if os(macOS)
+                        let image = snapshot?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                        #else
+                        let image = snapshot?.cgImage
+                        #endif
+                        guard let image else { continuation.resume(throwing: RenderError.snapshot); return }
+                        continuation.resume(returning: image)
+                    }
+                }
                 try Task.checkCancellation()
-                #if os(macOS)
-                let image = snapshot.cgImage(forProposedRect: nil, context: nil, hints: nil)
-                #else
-                let image = snapshot.cgImage
-                #endif
-                guard let image else { throw RenderError.snapshot }
                 result.yield(image)
                 result.finish()
             } catch { result.finish(throwing: error) }
@@ -367,8 +372,10 @@ final class ArtifactThumbnails {
             view.frame = window.contentLayoutRect
             window.contentView = view
             #else
-            guard let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-                .flatMap(\.windows).first(where: \.isKeyWindow) else { throw RenderError.unavailable }
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            guard let window = scenes.filter({ $0.activationState == .foregroundActive })
+                .flatMap(\.windows).first(where: \.isKeyWindow)
+                ?? scenes.flatMap(\.windows).first(where: \.isKeyWindow) else { throw RenderError.unavailable }
             view.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
             view.underPageBackgroundColor = UIColor(Color.canvas)
             view.backgroundColor = UIColor(Color.canvas)
@@ -376,6 +383,7 @@ final class ArtifactThumbnails {
             view.frame = CGRect(x: 0, y: 0, width: 1024, height: 640)
             view.alpha = 0.01
             view.isUserInteractionEnabled = false
+            view.accessibilityElementsHidden = true
             window.insertSubview(view, at: 0)
             #endif
         }
