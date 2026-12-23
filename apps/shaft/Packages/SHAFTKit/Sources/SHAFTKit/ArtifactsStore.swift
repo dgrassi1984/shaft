@@ -375,6 +375,14 @@ public final class ArtifactsStore: CommentWriting {
         stale = nil
     }
 
+    public func openWord(attachment: String) async throws -> WordArtifact {
+        try await client.openWord(instance, attachment: attachment)
+    }
+
+    public func downloadWord(slug: String, comments: Bool) async throws -> (file: DownloadedFile, unplaced: Int) {
+        try await client.downloadWord(instance, slug: slug, comments: comments)
+    }
+
     public func downloadHTML(slug: String) async -> String? {
         guard let page = open, page.slug == slug else { return nil }
         guard page.kind == "deck", page.version != deckHTMLVersion else { return page.html }

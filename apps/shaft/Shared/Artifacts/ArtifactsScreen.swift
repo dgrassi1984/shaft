@@ -312,7 +312,7 @@ struct ArtifactsScreen: View {
     }
 
     private func rowAccessibilityLabel(_ item: ArtifactsLibraryItem, changed: Bool, pinned: Bool) -> String {
-        var parts = [item.title, item.kind.spoken, item.instance]
+        var parts = [item.title, item.word != nil ? String(localized: "Word file", table: "Deck") : item.kind.spoken, item.instance]
         if !item.isArtifact, !item.folder.isEmpty { parts.append(item.folder) }
         if changed { parts.append(String(localized: "changed since you looked")) }
         if item.openComments > 0 {
@@ -377,7 +377,7 @@ private struct LibraryCard: View {
                             .scaledToFill()
                             .transition(.opacity)
                     } else {
-                        Image(systemName: item.kind.symbol)
+                        Image(systemName: item.word != nil ? "doc.richtext" : item.kind.symbol)
                             .font(.largeTitle)
                             .foregroundStyle(Color.textTertiary)
                     }
@@ -414,7 +414,7 @@ private struct LibraryCard: View {
                 }
             }
             HStack(spacing: Design.Space.s4) {
-                Image(systemName: item.kind.symbol)
+                Image(systemName: item.word != nil ? "doc.richtext" : item.kind.symbol)
                 Text(subtitle)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)

@@ -1340,10 +1340,16 @@ public struct ArtifactRename: Codable, Sendable, Equatable {
     public var sidebarPins: [SidebarPin]? = nil
 }
 
+public struct WordArtifact: Codable, Sendable, Equatable {
+    public var slug: String
+    public var title: String
+}
+
 public struct ArtifactEntry: Codable, Sendable, Equatable, Identifiable {
     public var slug: String
     public var title: String
     public var kind: String
+    public var word: String?
     public var mtime: Date
     public var bytes: Int
     public var version: String
@@ -1366,7 +1372,7 @@ public struct ArtifactEntry: Codable, Sendable, Equatable, Identifiable {
     public var id: String { slug }
 
     private enum CodingKeys: String, CodingKey {
-        case slug, title, kind, mtime, bytes, version, stateRev, problems, openComments, commentsRev, pinned
+        case slug, title, kind, word, mtime, bytes, version, stateRev, problems, openComments, commentsRev, pinned
         case changedValue = "changed"
     }
 
@@ -1375,6 +1381,7 @@ public struct ArtifactEntry: Codable, Sendable, Equatable, Identifiable {
         slug = try c.decode(String.self, forKey: .slug)
         title = try c.decode(String.self, forKey: .title)
         kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "page"
+        word = try c.decodeIfPresent(String.self, forKey: .word)
         mtime = try c.decode(Date.self, forKey: .mtime)
         bytes = try c.decode(Int.self, forKey: .bytes)
         version = try c.decode(String.self, forKey: .version)
@@ -1391,6 +1398,7 @@ public struct ArtifactPage: Codable, Sendable, Equatable {
     public var slug: String
     public var title: String
     public var kind: String
+    public var word: String?
     public var version: String
     public var problems: [String]
     public var html: String
@@ -1400,13 +1408,14 @@ public struct ArtifactPage: Codable, Sendable, Equatable {
     /// As ArtifactEntry's: the threads' revision when this page was read.
     public var commentsRev: String
 
-    private enum CodingKeys: String, CodingKey { case slug, title, kind, version, problems, html, threads, target, commentsRev }
+    private enum CodingKeys: String, CodingKey { case slug, title, kind, word, version, problems, html, threads, target, commentsRev }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         slug = try c.decode(String.self, forKey: .slug)
         title = try c.decode(String.self, forKey: .title)
         kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "page"
+        word = try c.decodeIfPresent(String.self, forKey: .word)
         version = try c.decode(String.self, forKey: .version)
         problems = try c.decode([String].self, forKey: .problems)
         html = try c.decode(String.self, forKey: .html)
