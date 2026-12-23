@@ -36,6 +36,8 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
     @State private var singleListAnswered = false
     /// The meeting pushed over the list (`.stack`).
     @State private var pushed: String?
+    /// A requested meeting scrolls to its speakers once its detail has loaded.
+    @State private var speakerFocus: String?
     @State private var columns = NavigationSplitViewVisibility.all
     @State private var aliases: [String]?
     @State private var accountError: String?
@@ -77,8 +79,8 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
     }
 
     init(client: APIClient, layout: MeetingsLayout, refreshID: RefreshID, clipPlaybackAllowed: Bool = true,
-         requested: String? = nil, opened: ((String) -> Void)? = nil, stopRecording: (() -> Void)? = nil,
-         openInTab: ((Meeting) -> Void)? = nil, titled: ((String) -> Void)? = nil,
+         instances: InstancesStore? = nil, requested: String? = nil, opened: ((String) -> Void)? = nil,
+         stopRecording: (() -> Void)? = nil, openInTab: ((Meeting) -> Void)? = nil, titled: ((String) -> Void)? = nil,
          @ViewBuilder controls: @escaping () -> Controls) {
         self.client = client
         self.layout = layout
@@ -90,7 +92,9 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
         self.openInTab = openInTab
         self.titled = titled
         self.controls = controls
-        _store = State(initialValue: MeetingsStore(client: client))
+        let store = MeetingsStore(client: client)
+        store.didMutate = { await instances?.refresh() }
+        _store = State(initialValue: store)
         if case .single(let id) = layout { _selection = State(initialValue: [id]) }
     }
 
@@ -155,17 +159,20 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
                 if active { await loadAccounts() }
             }
             .task(id: active ? refreshID : nil) {
-                if active { await refresh() }
+                if active, requested == nil { await refresh() }
             }
             .task(id: active && store.needsPolling) {
                 if active { await store.poll() }
             }
             .task(id: active ? requested : nil) {
-                if case .single = layout { return }
                 guard active, let requested else { return }
+                if case .single(let id) = layout, id != requested { return }
                 await store.refresh()
                 guard !Task.isCancelled, store.listError == nil else { return }
-                if store.meetings.contains(where: { $0.id == requested }) {
+                if case .single = layout { singleListAnswered = true }
+                if let meeting = store.meetings.first(where: { $0.id == requested }) {
+                    speakerFocus = meeting.state == "ready" && meeting.namesLeft != true
+                        && (meeting.unnamedSpeakers ?? 1) > 0 ? requested : nil
                     open(requested)
                     await store.loadProposals()          // a proposal's tap: the meeting may already be on screen
                 }
@@ -358,7 +365,7 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
         return store.meetings.filter { meeting in
             [meeting.displayTitle, meeting.account ?? (meeting.needsAccount ? "Needs an account" : "Unfiled"),
              meeting.state == "ready" ? "" : meeting.state, MeetingStatus(meeting)?.label ?? "",
-             voicesToName(meeting).map { "\(MeetingStatus.unnamedVoices.label) \($0)" } ?? ""]
+             MeetingPresentation.voicesToName(meeting).map { "\(MeetingStatus.unnamedVoices.label) \($0)" } ?? ""]
                 .contains { $0.localizedCaseInsensitiveContains(query) }
         }
     }
@@ -407,6 +414,12 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
                             }
                             .disabled(alias == meeting.account)
                         }
+                    }
+                    .disabled(store.mutating)
+                }
+                if meeting.state == "ready", (meeting.unnamedSpeakers ?? 0) > 0 {
+                    Button(meeting.namesLeft == true ? "Ask Me Again" : "Leave Unnamed") {
+                        Task { await store.leaveUnnamed(meeting.id, leave: meeting.namesLeft != true) }
                     }
                     .disabled(store.mutating)
                 }
@@ -598,7 +611,7 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
     private func detail(_ id: String) -> some View {
         MeetingDetailLookup(id: id, store: store, saver: saver, aliases: aliases, accountError: accountError,
                             clipPlaybackAllowed: clipPlaybackAllowed, usesPageActions: usesPageActions,
-                            delete: { askDelete([id]) })
+                            speakerFocus: $speakerFocus, delete: { askDelete([id]) })
     }
 
     /// Show `id`: beside the list, or pushed over it on a phone.
@@ -644,11 +657,6 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
             .padding(Design.Space.s12)
     }
 
-    private func voicesToName(_ meeting: Meeting) -> String? {
-        guard meeting.state == "ready", let count = meeting.unnamedSpeakers, count > 0 else { return nil }
-        return MeetingPresentation.voicesToName(count)
-    }
-
     private func statusColor(_ status: MeetingStatus) -> Color {
         switch status {
         case .failed: .danger
@@ -679,7 +687,7 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
     }
 
     private func meetingRow(_ meeting: Meeting) -> some View {
-        let voices = voicesToName(meeting)
+        let voices = MeetingPresentation.voicesToName(meeting)
         let status = MeetingStatus(meeting)
         return HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
             // Keep the text aligned even when the server does not supply enough information for an icon.
@@ -806,12 +814,14 @@ private struct MeetingDetailLookup: View {
     let accountError: String?
     let clipPlaybackAllowed: Bool
     let usesPageActions: Bool
+    @Binding var speakerFocus: String?
     let delete: () -> Void
 
     var body: some View {
         if let meeting = store.meetings.first(where: { $0.id == id }) {
             MeetingDetail(meeting: meeting, store: store, saver: saver, aliases: aliases, accountError: accountError,
-                          clipPlaybackAllowed: clipPlaybackAllowed, usesPageActions: usesPageActions, delete: delete)
+                          clipPlaybackAllowed: clipPlaybackAllowed, usesPageActions: usesPageActions,
+                          speakerFocus: $speakerFocus, delete: delete)
                 .id(meeting.id)
         } else {
             ContentUnavailableView("This meeting is no longer here", systemImage: "waveform")
@@ -830,6 +840,7 @@ private struct MeetingDetail: View {
     let accountError: String?
     let clipPlaybackAllowed: Bool
     let usesPageActions: Bool
+    @Binding var speakerFocus: String?
     #if os(macOS)
     @Environment(\.pageChrome) private var chrome
     #endif
@@ -856,24 +867,40 @@ private struct MeetingDetail: View {
         return store.detail?.transcript
     }
 
+    private var focusReady: Bool {
+        active && speakerFocus == meeting.id && transcript != nil && !store.loadingDetail
+    }
+
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: Design.Space.s16) {
-                header
-                notices
-                if let transcript {
-                    if meeting.state == "ready" {
-                        speakers(transcript)
-                            .padding(.top, Design.Space.s8)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: Design.Space.s16) {
+                    header
+                    notices
+                    if let transcript {
+                        if meeting.state == "ready" {
+                            speakers(transcript)
+                                .padding(.top, Design.Space.s8)
+                                .id("speakers")
+                        }
+                        transcriptSection(transcript)
+                    } else if store.loadingDetail {
+                        ProgressView().frame(maxWidth: .infinity)
                     }
-                    transcriptSection(transcript)
-                } else if store.loadingDetail {
-                    ProgressView().frame(maxWidth: .infinity)
                 }
+                .frame(maxWidth: Design.measure, alignment: .leading)
+                .padding(Design.Space.gutter)
+                .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: Design.measure, alignment: .leading)
-            .padding(Design.Space.gutter)
-            .frame(maxWidth: .infinity)
+            .onChange(of: focusReady, initial: true) { _, ready in
+                guard ready else { return }
+                // Consume the request even if all voices were named in the meantime.
+                if meeting.state == "ready", meeting.namesLeft != true,
+                   transcript?.speakers.values.contains(where: { $0.name == nil }) == true {
+                    proxy.scrollTo("speakers", anchor: .top)
+                }
+                speakerFocus = nil
+            }
         }
         .background(Color.canvas)
         .toolbar {
@@ -1097,9 +1124,16 @@ private struct MeetingDetail: View {
         return VStack(alignment: .leading, spacing: Design.Space.s8) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Speakers").font(.headline)
-                Text(unnamed == 0 ? "All named" : "\(unnamed) unnamed")
+                Text(MeetingPresentation.speakerSummary(unnamed: unnamed, namesLeft: meeting.namesLeft == true))
                     .font(.subheadline)
                     .foregroundStyle(Color.textSecondary)
+                if unnamed > 0 {
+                    Button(meeting.namesLeft == true ? "Ask Me Again" : "Leave Unnamed") {
+                        Task { await store.leaveUnnamed(meeting.id, leave: meeting.namesLeft != true) }
+                    }
+                    .controlSize(.small)
+                    .disabled(store.mutating)
+                }
             }
             if let error = store.peopleError {
                 MeetingNotice(icon: "exclamationmark.circle.fill", tint: .danger, text: error, actionTitle: "Retry") {

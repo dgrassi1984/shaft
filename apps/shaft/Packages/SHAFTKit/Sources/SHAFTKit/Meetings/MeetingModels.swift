@@ -31,6 +31,8 @@ public struct Meeting: Decodable, Sendable, Equatable, Identifiable {
     public let others: Int?
     public let hasTranscript: Bool?
     public let unnamedSpeakers: Int?
+    public let namesLeft: Bool?
+    public let readyAt: Date?
     public let transcript: MeetingTranscript?
 
     /// The sidebar's "to file" count predicate. Keep in step with counts() in supervisor/meetings.py.
@@ -301,14 +303,21 @@ public enum MeetingJSONValue: Codable, Sendable, Equatable {
     }
 }
 
-/// The sidebar's Meetings marks, from the chat list (§3): meetings waiting for or in transcription, and transcribed
-/// meetings no account holds yet (to be filed).
+/// The sidebar's Meetings marks, from the chat list (§3): meetings waiting for or in transcription,
+/// meetings to file, and meetings waiting for the operator (nil from an older server).
 public struct MeetingCounts: Codable, Sendable, Equatable {
     public var processing: Int
     public var unfiled: Int
 
+    public var waiting: Int?
+
     public init(processing: Int, unfiled: Int) {
+        self.init(processing: processing, unfiled: unfiled, waiting: nil)
+    }
+
+    public init(processing: Int, unfiled: Int, waiting: Int?) {
         self.processing = processing
         self.unfiled = unfiled
+        self.waiting = waiting
     }
 }

@@ -110,6 +110,57 @@ struct MeetingsStoreTests {
         #expect(unfiled.chatReference(timeZone: utc) == nil)
     }
 
+    @Test func leaveUnnamedUpdatesListAndDetailAndCanBeReversed() async throws {
+        let original = Self.metadata("ready", unnamedSpeakers: 1)
+        let left = String(original.dropLast()) + #", "names_left": true}"#
+        let leaving = Mutex(false)
+        let server = StubServer { request in
+            switch (request.method, request.path) {
+            case ("GET", Self.base):
+                return .json(200, "{\"meetings\":[\(original)]}")
+            case ("GET", Self.detail):
+                return .json(200, leaving.withLock { $0 } ? left : original)
+            case ("POST", Self.detail):
+                guard let fields = request.json as? [String: Bool], fields.count == 1,
+                      let leave = fields["leave_unnamed"] else { return Self.unexpected }
+                leaving.withLock { $0 = leave }
+                return .json(200, leave ? left : original)
+            default: return Self.unexpected
+            }
+        }
+        let store = MeetingsStore(client: server.client)
+        await store.refresh()
+        await store.load(Self.id)
+        await store.leaveUnnamed(Self.id, leave: true)
+        #expect(store.meetings.first?.namesLeft == true)
+        #expect(store.detail?.namesLeft == true)
+        #expect(store.actionError == nil)
+        await store.leaveUnnamed(Self.id, leave: false)
+        #expect(store.meetings.first?.namesLeft == nil)
+        #expect(store.detail?.namesLeft == nil)
+        #expect(store.actionError == nil)
+    }
+
+    @Test func refusedLeaveUnnamedKeepsMeetingAndReportsError() async throws {
+        let original = Self.metadata("ready", unnamedSpeakers: 0)
+        let server = StubServer { request in
+            switch (request.method, request.path) {
+            case ("GET", Self.base):
+                return .json(200, "{\"meetings\":[\(original)]}")
+            case ("POST", Self.detail):
+                return .json(409, #"{"error":{"code":"refused","message":"No unnamed voices."}}"#)
+            default: return Self.unexpected
+            }
+        }
+        let store = MeetingsStore(client: server.client)
+        await store.refresh()
+        let before = store.meetings
+        await store.leaveUnnamed(Self.id, leave: true)
+        #expect(store.meetings == before)
+        #expect(store.actionError == "No unnamed voices.")
+        #expect(!store.mutating)
+    }
+
     @Test func dismissingAccountSuggestionClearsItFromListAndDetail() async throws {
         let without = Self.metadata("ready")
         let with = String(without.dropLast()) + """

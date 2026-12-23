@@ -17,8 +17,7 @@ struct MeetingsWindow: View {
 
     var body: some View {
         MeetingsBrowser(client: client, layout: layout, refreshID: recorder.phase,
-                        requested: layout == .pane ? model.openMeeting : nil,
-                        opened: { id in if model.openMeeting == id { model.openMeeting = nil } },
+                        instances: model.session?.store,
                         openInTab: openInTab) {
             MeetingRecordStatus(recorder: recorder)
         }

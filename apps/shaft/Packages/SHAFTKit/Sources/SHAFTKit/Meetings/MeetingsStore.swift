@@ -21,6 +21,9 @@ public final class MeetingsStore {
     public private(set) var peopleError: String?
     public private(set) var actionError: String?
 
+    /// The app refreshes its sidebar counts after a successful change.
+    @ObservationIgnored public var didMutate: (@MainActor () async -> Void)?
+
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored private var listGeneration = 0
     @ObservationIgnored private var detailGeneration = 0
@@ -239,6 +242,13 @@ public final class MeetingsStore {
         }
     }
 
+    public func leaveUnnamed(_ id: String, leave: Bool) async {
+        await mutate {
+            let updated = try await client.leaveMeetingUnnamed(id, leave: leave)
+            await applyMetadataUpdate(updated, to: id)
+        }
+    }
+
     public func dismissAccountSuggestion(_ id: String) async {
         await mutate {
             let updated = try await client.dismissMeetingAccountSuggestion(id)
@@ -372,6 +382,7 @@ public final class MeetingsStore {
         defer { mutating = false }
         do {
             try await action()
+            await didMutate?()
         } catch {
             actionError = APIError.from(error)?.message
         }
