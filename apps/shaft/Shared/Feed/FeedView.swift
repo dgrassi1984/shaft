@@ -268,8 +268,13 @@ struct FeedView: View {
         return drawn.withLock { $0[last] } == true
     }
 
-    /// No row lies on screen.
-    private var blank: Bool { !rows.isEmpty && drawn.withLock { $0.isEmpty } }
+    /// No row lies on screen, or the feed is at its end and its last row does not. An earlier row can be recorded there with
+    /// nothing drawn: one of 144 long chats stayed blank that way (2026-12-23).
+    private var blank: Bool {
+        guard let last = rows.last?.id else { return false }
+        let atEnd = FeedEnd.Distance(latest.withLock { $0 }) == .atEnd
+        return drawn.withLock { $0.isEmpty || (atEnd && $0[last] == nil) }
+    }
 
     /// Following its end with the last row not reported on screen: the lazy feed may lie where it has built nothing. A
     /// resize or a panel opening can leave it there, with no move under way to see through.
