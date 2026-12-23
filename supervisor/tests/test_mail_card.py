@@ -208,6 +208,17 @@ class MailCardTest(MailCardCase):
                 self.assertEqual((item["open"], item["mail_draft"]["state"]), (False, state))
         self.assertEqual(self.item(0)["mail_draft"]["how"], "gmail")
 
+    def test_raw_bad_request_does_not_close_card(self):
+        self.write()
+        self.gmail.put(html_draft("changed"), "r1")
+        def bad(req, timeout=0):
+            if "format=raw" in req.full_url:
+                raise self.gmail.error(req, 400, "bad request")
+            return self.gmail(req, timeout)
+        with mock.patch.object(google, "urlopen", bad):
+            self.assertEqual(self.refresh()[0], 502)
+        self.assertTrue(self.item()["open"])
+
     def test_opening_the_card_shows_what_happened_in_gmail(self):
         d = self.write()
         writes = list(self.gmail.writes)
@@ -309,6 +320,17 @@ class MailCardTest(MailCardCase):
         self.assertEqual(self.item()["mail_draft"]["text"], "seconda")
         self.assertEqual(self.press(mail=self.fields(), i=0)[0], 409)
         self.assertEqual(self.press(mail=self.fields())[0], 200)
+
+    def test_update_of_operator_version_replaces_card_without_registry_entry(self):
+        self.write()
+        core.set_mail_grants("wisp", [{"account": "work", "label": "*", "draft": True}])
+        (self.sup / "mail-drafts" / "wisp.json").write_text("{}")
+        self.gmail.put(mail.edit_draft(self.gmail.raw("r1"), {"text": "operator edit"}), "r1")
+        self.b._mail_draft_update(id="work/draft/r1", cc=["copy@example.com"], version="m2")
+        self.assertEqual(self.item(0)["mail_draft"]["state"], "replaced")
+        self.assertEqual(self.item()["mail_draft"]["text"], "operator edit")
+        self.assertEqual(self.item()["mail_draft"]["cc"], "copy@example.com")
+        self.assertEqual(self.gmail.writes, ["POST drafts", "PUT drafts/r1"])
 
     def test_the_labels_stay_when_the_draft_is_edited(self):
         self.write()
