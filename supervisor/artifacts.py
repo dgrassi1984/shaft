@@ -767,6 +767,22 @@ def _insert_head(text: str, head: str) -> str:
     return "<!doctype html>" + head + text
 
 
+def state_revision(name: str, s: str) -> str:
+    """A cheap thumbnail revision, read separately from the cached page summary."""
+    try:
+        fd = _dir_fd(name, slug(s))
+        try:
+            st = os.stat(STATE, dir_fd=fd, follow_symlinks=False)
+        finally:
+            os.close(fd)
+    except (UnsafePath, OSError):
+        return ""
+    if not stat_mod.S_ISREG(st.st_mode):
+        return ""
+    stamp = (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+    return hashlib.sha256(repr(stamp).encode()).hexdigest()[:16]
+
+
 def _state_dir(name: str, s: str) -> int:
     """notes/artifacts/<s>/ of a page (index.html or index.md), opened as `_dir_fd`: a deck keeps its own state."""
     found = _summary(name, slug(s))
