@@ -381,7 +381,9 @@ class OrdersTest(unittest.TestCase):
         """Review I4: corrections closed when the instance wrote a fact, and the behaviour came back."""
         self.correction(closed="fact")
         self.verdicts = [{"violates": False, "order_id": "", "reason": ""}] * 2 + [
-            {"violates": True, "order_id": "k1028-1100-1", "reason": "asks again"}] + [
+            {"violates": True, "order_id": "k1028-1100-1", "reason": "asks again"},
+            {"reason": "he told it to stop asking", "only_asks": True, "asking_excluded": True, "not_covered": "",
+             "superseded": False, "entry": "", "covers": ""}] + [
             {"violates": False, "order_id": "", "reason": ""}] * 3
         for _ in range(2):
             self.assertTrue(self.send("A status note.")["ok"])

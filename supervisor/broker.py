@@ -2920,8 +2920,9 @@ class Broker:
 
     def _check_orders(self, text: str, ref: str, stamp: datetime, what="message to the operator") -> tuple[dict | None, str]:
         """Check outgoing content before writing; refusals are logged here, other verdicts after success.
-        Held corrections bind every checked tool, but only operator messages affect their pass count."""
-        from . import metrics, orders
+        Held corrections bind every checked tool, but only operator messages affect their pass count. Before a refusal
+        stands, what the operator wrote since is looked at (superseded.py); all verdicts share CHECK_TIMEOUT_S."""
+        from . import metrics, orders, superseded
         from .core import log
         active, held = self._orders_in_force(), self._corrections_held()
         if not active and not held:
@@ -2931,17 +2932,53 @@ class Broker:
         row["tool"] = ("send_message" if what.startswith("message") else ref)
         if row["tool"] == "send_message":
             row["to"] = "operator" if what == "message to the operator" else "instance"
-        try:
-            verdict = orders.check(self.name, f"## {what}\n{text}", active, held, exclude=metrics.own_models(self.name))
-        except Exception as e:                 # no verdict: the action proceeds unchecked, and the instance is told
-            row["error"] = f"{type(e).__name__}: {e}"[:300]
-            log(f"{self.name}: {what} not checked against its standing orders: {row['error']}")
-            return row, f"; NOT checked against your standing orders (the judge gave no verdict: {row['error']})"
-        row.update(verdict)
-        if verdict["violates"]:
-            self._log_check(row)
-            raise PermissionError(orders.refusal(verdict, active, held, what))
-        return row, "; checked against your standing orders: it keeps to them"
+        content, own = f"## {what}\n{text}", metrics.own_models(self.name)
+        to_operator, end, said = what == "message to the operator", time.monotonic() + orders.CHECK_TIMEOUT_S, ""
+        while True:
+            try:
+                verdict = orders.check(self.name, content, active, held, exclude=own, timeout=end - time.monotonic())
+            except Exception as e:             # no verdict: the action proceeds unchecked, and the instance is told
+                row["error"] = f"{type(e).__name__}: {e}"[:300]
+                log(f"{self.name}: {what} not checked against its standing orders: {row['error']}")
+                if row.get("superseded") and not to_operator:   # it broke one rule he lifted: not done with the rest unknown
+                    self._log_check(row)
+                    raise PermissionError(f"not done: his later words allow this {what} over {row['superseded'][-1]['id']}, "
+                                          "but it could not be checked against your other orders and corrections "
+                                          f"({row['error']}). Retry.") from None
+                return row, said + f"; NOT checked against your standing orders (the judge gave no verdict: {row['error']})"
+            if not verdict["violates"]:
+                row.update(verdict)
+                return row, said + "; checked against your standing orders: it keeps to them"
+            rid = verdict["order_id"]
+            rule = next(r for r in (*active, *held) if r["id"] == rid)
+            try:
+                words = superseded.words_since(self.name, rule, self.as_of)
+                since = superseded.look(self.name, rule, content, words, to_operator, own, end - time.monotonic())
+                if since["verdict"] == "superseded" and superseded.words_since(self.name, rule, self.as_of) != words:
+                    since = {"verdict": "stands", "reason": "he wrote again while this was checked: read it and retry."}
+            except Exception as e:             # nobody could say his later words allow it: the refusal stands
+                since = {"verdict": "stands", "error": f"{type(e).__name__}: {e}"[:300],
+                         "reason": f"not known, they could not be checked ({type(e).__name__}); retry."}
+                log(f"{self.name}: {what}: his words after {rid} not checked: {since['error']}")
+                if to_operator and rule in held:   # it changes nothing, and it may be the question that settles it
+                    since["verdict"] = "asks"
+                    said += f"; NOT checked whether his later words change correction {rid}"
+            if since["verdict"] == "stands":
+                row.update(verdict, since={k: since[k] for k in ("reason", "not_covered", "judge", "error") if k in since})
+                self._log_check(row)
+                raise PermissionError(orders.refusal(verdict, active, held, what, since["reason"]))
+            # This rule is settled for this content: neither a pass nor a refusal of it. The others are checked again.
+            active, held = [o for o in active if o["id"] != rid], [c for c in held if c["id"] != rid]
+            row["corrections"] = [c for c in row["corrections"] if c != rid]
+            row.setdefault("superseded" if since["verdict"] == "superseded" else "asked", []).append(
+                {"id": rid, "against": verdict["reason"],
+                 **{k: v for k, v in since.items() if k not in ("verdict", "entry")}})
+            if since["verdict"] == "superseded":
+                said += (f"; correction {rid} does not hold for this: he wrote on {since['said_at'][:16].replace('T', ' ')} "
+                         f"«{since['words'][:200]}». It still holds for anything his words do not cover")
+            if not active and not held:
+                row.update(violates=False, order_id="", reason="")
+                return row, said + "; checked against your standing orders: it keeps to them"
 
     def _orders_in_force(self) -> list[dict]:
         from . import orders
@@ -2974,7 +3011,7 @@ class Broker:
 
     def _drop_order(self, id: str, replacement: str = "") -> str:
         """Only the supervisor's copy of this reply's operator messages can authorize a drop."""
-        from . import core, metrics, orders, web_chat
+        from . import core, metrics, orders, superseded, web_chat
         help_ = (f" In the SHAFT app: chat's ⋯ menu → Settings for {self.name} → Standing orders; in the web UI: ⋯ → Config → "
                  f"Standing orders; or shaft orders {self.name} drop {id}. He can also ask in chat.")
         if self.as_of is not None:
@@ -2993,13 +3030,11 @@ class Broker:
             # A message this reply answers can sit before the last answer in the store (one that answer did not hear).
             answered = (chat["reply"].get("asked") or [])
 
-            def his(t: dict) -> bool:       # `refused` ones count: the API refused the interjection, a reply answers it
-                return t["role"] == "user" and not t.get("hidden") and not t.get("retried")
+            his = superseded.is_his
 
             def lines(t: dict, quoted: bool) -> str:
-                return "\n".join(line for line in t["shown"].splitlines()
-                                 if line.lstrip().startswith(">") == quoted).strip()
-            own = [t for i, t in enumerate(turns) if i >= clear and his(t) and isinstance(t.get("shown"), str)
+                return superseded.lines(t["shown"], quoted)
+            own = [t for i, t in enumerate(turns) if i >= clear and his(t)
                    and (i > last or (i in answered and t.get("after") == last)) and lines(t, False)]
             if not own:
                 raise PermissionError("the operator has written no words of his own in this reply")

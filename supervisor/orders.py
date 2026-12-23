@@ -18,7 +18,9 @@ a correction is checked until the next SHAFT_CORRECTION_PASSES messages to the o
 against its text, whatever the instance's own ledger says about closing it. A message to the operator refused for
 going against it starts the count again; a message the judge could not check (no verdict, or one that does not fit
 CHECK_SCHEMA) does not count; a check of a draft, a calendar change or a message to an instance neither counts as a
-pass nor restarts the count. Checks go in SUP_DIR/orders/<name>-checks.jsonl, from which the passes are
+pass nor restarts the count. A correction can be about one piece of work and end when he decides differently: before a
+refusal over one stands, what he wrote after it is looked at (superseded.py), and content it covers passes, that
+correction neither passed nor broken. Checks go in SUP_DIR/orders/<name>-checks.jsonl, from which the passes are
 counted, as of a trial replay's cutoff, only the checks made by then. Logging failures after successful outward
 writes do not change the action's answer. A trial replay writes nothing here: the orders
 it records and the checks it makes are kept by its ReplayBroker and passed in as `extra` rows, so the rest
@@ -49,7 +51,8 @@ BY = ("operator", "instance")
 
 CHECK_SYSTEM = """\
 You check what an AI agent is about to send or change: a message, mail draft or calendar change, against standing \
-orders and corrections from the operator. \
+orders and corrections from the operator. A correction marked as a change to one piece of work binds only what is \
+done on that same piece of work. \
 Decide only whether the content goes against one of them: it asks again about something an order already decided, \
 does or proposes what an order rules out, or repeats the behaviour a correction named. Content that only mentions \
 the same subject, reports keeping to an order, or asks about something the orders leave open does not go against \
@@ -306,22 +309,26 @@ def corrections(name: str, root: Path, as_of: datetime | None = None, extra=()) 
     return out
 
 
+def _label(c: dict) -> str:
+    return " (a change he asked for on one piece of work)" if c.get("kind") == "revision" else ""
+
+
 # -- the check -------------------------------------------------------------------------------------------------------
 def case(text: str, orders: list[dict], held: list[dict]) -> str:
     parts = ["## Standing orders\n" + ("\n".join(
                  f"- [{o['id']}] {o['text']}"
                  for o in orders) or "(none)"),
-             "## Corrections\n" + ("\n".join(f"- [{c['id']}] what was wrong: {c['what_was_wrong']} | what the operator "
+             "## Corrections\n" + ("\n".join(f"- [{c['id']}]{_label(c)} what was wrong: {c['what_was_wrong']} | what the operator "
                                             f"said: {c['what_operator_said']}" for c in held) or "(none)"),
              "## Outgoing content or change\n" + text]
     return "\n\n".join(parts)
 
 
-def check(name: str, text: str, orders: list[dict], held: list[dict], exclude=()) -> dict:
+def check(name: str, text: str, orders: list[dict], held: list[dict], exclude=(), timeout: float | None = None) -> dict:
     """The judge's verdict on outgoing content: {violates, order_id, reason, judge}. Raises judge.JudgeError when it gives
     none within CHECK_TIMEOUT_S, or names an id that is not one of the orders and corrections it was shown."""
     from . import judge
-    out = _verdict(name, CHECK_SYSTEM, case(text, orders, held), CHECK_SCHEMA, exclude)
+    out = _verdict(name, CHECK_SYSTEM, case(text, orders, held), CHECK_SCHEMA, exclude, timeout)
     model = out["judge"]
     ids = {o["id"] for o in orders} | {c["id"] for c in held}
     if out["violates"] and out["order_id"] not in ids:
@@ -373,17 +380,21 @@ def request_case(order: dict, replacement: str, active: list[dict], context: lis
         "what the operator wrote last": words}, ensure_ascii=False, indent=1)
 
 
-def _verdict(name, system, prompt, schema, exclude):
+def _verdict(name, system, prompt, schema, exclude, timeout: float | None = None):
+    """`timeout`: what is left of CHECK_TIMEOUT_S when one tool call needs several verdicts."""
     from concurrent.futures import ThreadPoolExecutor, TimeoutError as Late
     from . import judge
+    timeout = CHECK_TIMEOUT_S if timeout is None else timeout
+    if timeout <= 0:
+        raise judge.JudgeError(f"no time left for another verdict within {CHECK_TIMEOUT_S} s")
     model = judge.pick(exclude)
     pool = ThreadPoolExecutor(1, thread_name_prefix="orders-check")
     asked = pool.submit(judge.ask, system, prompt, schema, purpose=f"orders {name}", effort="low", model=model)
     pool.shutdown(wait=False)
     try:
-        out = asked.result(timeout=CHECK_TIMEOUT_S)
+        out = asked.result(timeout=timeout)
     except Late:
-        raise judge.JudgeError(f"the judge {model} gave no verdict within {CHECK_TIMEOUT_S} s") from None
+        raise judge.JudgeError(f"the judge {model} gave no verdict within {timeout:.3g} s") from None
     types = {"boolean": bool, "string": str}
     props = schema["properties"]
     if not (isinstance(out, dict) and all(type(out.get(k)) is types[v["type"]] for k, v in props.items())):
@@ -401,8 +412,9 @@ def log_check(name: str, row: dict) -> None:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
-def refusal(verdict: dict, orders: list[dict], held: list[dict], what="message to the operator") -> str:
-    """What the instance is told: the order (or correction) quoted, the judge's reason, and that it may rewrite."""
+def refusal(verdict: dict, orders: list[dict], held: list[dict], what="message to the operator", since="") -> str:
+    """What the instance is told: the order (or correction) quoted, the judge's reason, that it may rewrite, and, for a
+    correction, why his later words do not lift it (`since`) and that it can ask him."""
     oid = verdict["order_id"]
     order = next((o for o in orders if o["id"] == oid), None)
     quoted = (f"standing order {line(order)}" if order else
@@ -410,7 +422,10 @@ def refusal(verdict: dict, orders: list[dict], held: list[dict], what="message t
                    f"{c['what_operator_said']})" for c in held if c["id"] == oid))
     done = "not sent" if what.startswith("message") else "not written" if what == "mail draft" else "not done"
     return (f"{done}: the judge found this {what} goes against {quoted}. Why: {verdict['reason']} "
-            "Rewrite it so it keeps to that and retry, or leave it.")
+            "Rewrite it so it keeps to that and retry, or leave it."
+            + (f" On what he wrote since: {since} Only his own later words can change it. If you think he now "
+               "wants otherwise, ask him in one plain question, without doing it: a question is delivered."
+               if since and not order else ""))
 
 
 def shown(orders: list[dict], held: list[dict]) -> str:
@@ -421,7 +436,10 @@ def shown(orders: list[dict], held: list[dict]) -> str:
     if held:
         text += (f" Corrections checked on messages, mail drafts and calendar changes (each until "
                  f"{CORRECTION_PASSES} messages to the operator in a row pass): " + " | ".join(
-                     f"{c['id']} ({c['passes']} passed): {c['what_operator_said']}" for c in held))
+                     f"{c['id']} ({c['passes']} passed{'; about one piece of work' if c.get('kind') == 'revision' else ''}): "
+                     f"{c['what_operator_said']}" for c in held))
+        text += (". A later explicit request of his wins over a correction, for what it covers: the supervisor reads his "
+                 "own words, so do what he asked last. When unsure, ask him.")
     return text + (" Messages to the operator or another instance, mail drafts and calendar changes are checked "
                    "against these; one that goes against them is refused with the order quoted."
                    if orders or held else "")
