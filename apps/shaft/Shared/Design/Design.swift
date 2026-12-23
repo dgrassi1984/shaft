@@ -501,6 +501,7 @@ extension ThreadGroup {
         case .reminders: String(localized: "Reminders")
         case .other: String(localized: "Other threads")
         case .older: String(localized: "Older")
+        case .latest: String(localized: "Latest message")
         }
     }
 }

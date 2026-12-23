@@ -429,7 +429,12 @@ previous list on refusal, show the error and fetch the list again.
 Even one custom group makes the app show section headers. Under Settings → Appearance → Sidebar sections,
 the operator can hide Topics, Meetings and Reminders on this device. Threads of a hidden section appear under
 Other threads if ungrouped, or only in their custom group if grouped. Pinned and Older keep their sections.
-On the web, ungrouped threads appear under Other threads below the custom groups.
+The Thread list choice on the same device defaults to Groups. Latest message shows every open thread once in
+one list, with pins in the server's order and the rest by `updated`, falling back to `last` then `created`,
+newest first. Ties keep the server's order. Group headers, folding, moving threads and group commands are
+absent in this view. The server's hand order and group membership stay intact. The instance row's menu also
+has Sort by Latest Message. The web list is unchanged: ungrouped threads appear under Other threads below
+the custom groups.
 
 #### Group context
 
