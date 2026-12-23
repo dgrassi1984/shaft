@@ -209,6 +209,34 @@ private final class DemoState: @unchecked Sendable {
         }
     }
 
+    private struct DemoUrgentAlert {
+        var id: String
+        var event: String
+        var words: [String]
+        var asked: String
+        var createdAt: String
+        var expiresAt: String
+        var endedAt: String?
+        var endedBy: String?
+        var sentCount: Int
+        var lastSentAt: String?
+
+        var json: [String: Any] {
+            [
+                "id": id,
+                "event": event,
+                "words": words,
+                "asked": asked,
+                "created_at": createdAt,
+                "expires_at": expiresAt,
+                "ended_at": endedAt as Any? ?? NSNull(),
+                "ended_by": endedBy as Any? ?? NSNull(),
+                "sent_count": sentCount,
+                "last_sent_at": lastSentAt as Any? ?? NSNull(),
+            ]
+        }
+    }
+
     private struct DemoWork {
         var id: String
         var instance: String
@@ -304,6 +332,8 @@ private final class DemoState: @unchecked Sendable {
     private var activeOrders: [String: [DemoOrder]] = [:]
     private var droppedOrders: [String: [DemoOrder]] = [:]
     private var nextOrderNumber: [String: Int] = [:]
+    private var activeUrgentAlerts: [String: [DemoUrgentAlert]] = [:]
+    private var endedUrgentAlerts: [String: [DemoUrgentAlert]] = [:]
     private var demoWorks: [String: [DemoWork]] = [:]
     private var demoWaiting: [DemoWaiting] = []
     private let demoMeetingID = "m-example-planning"
@@ -435,6 +465,50 @@ private final class DemoState: @unchecked Sendable {
                       droppedBy: "operator", asked: "", replacedBy: "o31"),
         ]
         nextOrderNumber["tundra"] = 32
+        activeUrgentAlerts["tundra"] = [
+            DemoUrgentAlert(id: "u4",
+                            event: "Parcel courier announces delivery window for the studio equipment",
+                            words: ["courier", "delivery window", "tracking #4091"],
+                            asked: "Tell me at once when the courier sends the delivery window for the studio gear.",
+                            createdAt: DemoData.stamp(now.addingTimeInterval(-6 * 3600)),
+                            expiresAt: DemoData.stamp(now.addingTimeInterval(2 * 86_400)),
+                            endedAt: nil, endedBy: nil, sentCount: 1,
+                            lastSentAt: DemoData.stamp(now.addingTimeInterval(-2 * 3600))),
+            DemoUrgentAlert(id: "u5",
+                            event: "Greenhouse workshop confirms Saturday booking",
+                            words: ["greenhouse", "saturday booking", "bench slot"],
+                            asked: "Let me know urgently as soon as the greenhouse workshop confirms Saturday.",
+                            createdAt: DemoData.stamp(now.addingTimeInterval(-3600)),
+                            expiresAt: DemoData.stamp(now.addingTimeInterval(3 * 86_400)),
+                            endedAt: nil, endedBy: nil, sentCount: 0, lastSentAt: nil),
+        ]
+        endedUrgentAlerts["tundra"] = [
+            DemoUrgentAlert(id: "u3",
+                            event: "Train line disruption between Bologna and Porretta",
+                            words: ["bologna", "porretta", "line disruption"],
+                            asked: "Tell me at once if there is any disruption on the Porretta line today.",
+                            createdAt: DemoData.stamp(now.addingTimeInterval(-2 * 86_400)),
+                            expiresAt: DemoData.stamp(now.addingTimeInterval(-86_400)),
+                            endedAt: DemoData.stamp(now.addingTimeInterval(-86_400)),
+                            endedBy: "expired", sentCount: 0, lastSentAt: nil),
+            DemoUrgentAlert(id: "u2",
+                            event: "Printer technician confirms arrival time",
+                            words: ["technician", "arrival", "service visit"],
+                            asked: "Ping me urgently as soon as the technician confirms when they are coming.",
+                            createdAt: DemoData.stamp(now.addingTimeInterval(-5 * 86_400)),
+                            expiresAt: DemoData.stamp(now.addingTimeInterval(-2 * 86_400)),
+                            endedAt: DemoData.stamp(now.addingTimeInterval(-4 * 86_400)),
+                            endedBy: "instance", sentCount: 1,
+                            lastSentAt: DemoData.stamp(now.addingTimeInterval(-4 * 86_400))),
+            DemoUrgentAlert(id: "u1",
+                            event: "Mountain hut replies about winter room availability",
+                            words: ["mountain hut", "room availability"],
+                            asked: "Alert me immediately if the mountain hut writes back about a room.",
+                            createdAt: DemoData.stamp(now.addingTimeInterval(-9 * 86_400)),
+                            expiresAt: DemoData.stamp(now.addingTimeInterval(-6 * 86_400)),
+                            endedAt: DemoData.stamp(now.addingTimeInterval(-8 * 86_400)),
+                            endedBy: "operator", sentCount: 0, lastSentAt: nil),
+        ]
         seedWork()
     }
 
@@ -1541,6 +1615,41 @@ private final class DemoState: @unchecked Sendable {
         return .error(404, code: "not_found", message: "No standing order \(orderID).")
     }
 
+    private func urgentAlertsJSON(_ instance: String) -> [String: Any] {
+        [
+            "alerts": activeUrgentAlerts[instance, default: []].map(\.json),
+            "ended": Array(endedUrgentAlerts[instance, default: []].prefix(20)).map(\.json),
+            "devices": [
+                ["device": "demo-iphone", "name": "iphone-app", "platform": "ios", "time_sensitive": "enabled"],
+            ],
+        ]
+    }
+
+    private func cancelDemoUrgentAlert(_ instance: String, json: [String: Any]) -> DemoResponse {
+        guard Set(json.keys).isSubset(of: ["id"]) else {
+            return .error(400, code: "bad_request", message: "Only id may be sent.")
+        }
+        guard let alertID = json["id"] as? String,
+              alertID.range(of: "^u[1-9][0-9]*$", options: .regularExpression) != nil else {
+            return .error(400, code: "bad_request", message: "Invalid urgent alert id.")
+        }
+        var active = activeUrgentAlerts[instance, default: []]
+        if let index = active.firstIndex(where: { $0.id == alertID }) {
+            var alert = active.remove(at: index)
+            alert.endedAt = DemoData.stamp(Date())
+            alert.endedBy = "operator"
+            activeUrgentAlerts[instance] = active
+            var ended = endedUrgentAlerts[instance, default: []]
+            ended.insert(alert, at: 0)
+            endedUrgentAlerts[instance] = ended
+            return .json(urgentAlertsJSON(instance))
+        }
+        if endedUrgentAlerts[instance, default: []].contains(where: { $0.id == alertID }) {
+            return .error(409, code: "refused", message: "Urgent alert \(alertID) has already ended.")
+        }
+        return .error(404, code: "not_found", message: "No urgent alert \(alertID).")
+    }
+
     private func supervisorSettingsJSON() -> [String: Any] {
         let settings: [[String: Any]] = [
             ["name": "SHAFT_JUDGE_MODELS", "value": "example", "source": "default", "default": "example",
@@ -1967,6 +2076,10 @@ private final class DemoState: @unchecked Sendable {
                 return addDemoOrder(name, json: json)
             case ("POST", "orders") where parts.count == 3 && action == "drop":
                 return dropDemoOrder(name, json: json)
+            case ("GET", "urgent-alerts") where parts.count == 2:
+                return .json(urgentAlertsJSON(name))
+            case ("POST", "urgent-alerts") where parts.count == 3 && action == "cancel":
+                return cancelDemoUrgentAlert(name, json: json)
             case ("POST", "access") where parts.count == 2 && json["grant"] as? String == "event_threads":
                 switch json["action"] as? String {
                 case "grant": eventThreadsEnabled.insert(name)

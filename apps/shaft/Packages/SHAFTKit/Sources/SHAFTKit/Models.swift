@@ -1900,6 +1900,16 @@ public struct PushRegisterRequest: Codable, Sendable, Equatable {
     public var env: String
     public var topic: String
     public var platform: String
+    /// `"enabled"`, `"disabled"` or `"unsupported"`; nil when omitted.
+    public var timeSensitive: String?
+
+    public init(token: String, env: String, topic: String, platform: String, timeSensitive: String? = nil) {
+        self.token = token
+        self.env = env
+        self.topic = topic
+        self.platform = platform
+        self.timeSensitive = timeSensitive
+    }
 }
 
 public struct PushRegisterResponse: Codable, Sendable, Equatable {
@@ -1910,6 +1920,7 @@ public struct PushState: Codable, Sendable, Equatable {
     public var on: Bool
     public var env: String?
     public var reason: String
+    public var timeSensitive: String? = nil
 }
 
 public struct PushStatus: Codable, Sendable, Equatable {
@@ -1917,6 +1928,7 @@ public struct PushStatus: Codable, Sendable, Equatable {
     public var env: String?
     public var reason: String
     public var problem: String?
+    public var timeSensitive: String? = nil
 
     /// What Settings says about push beside its Push row, each thing once and nothing the row says already: with the
     /// server out of reach the status and the registration fail in the same words.
@@ -1962,6 +1974,7 @@ public struct PushEvent: Codable, Sendable, Equatable {
     /// The firing of that reminder it shows: its buttons act on that one only (a reminder moved since is refused).
     public var reminderAt: String? = nil
     public var approval: String? = nil
+    public var timeSensitive: Bool? = nil
 }
 
 // MARK: - Errors (§1.5)

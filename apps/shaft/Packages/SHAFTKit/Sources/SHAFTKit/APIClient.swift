@@ -1294,6 +1294,16 @@ public final class APIClient: Sendable {
         try await post("/app/v1/orders/\(instance)/drop", json: ["id": id])
     }
 
+    /// An instance's urgent alerts, in force and ended recently, with paired devices' Time Sensitive status.
+    public func urgentAlerts(_ instance: String) async throws -> UrgentAlerts {
+        try await get("/app/v1/urgent-alerts/\(instance)")
+    }
+
+    /// Cancel one urgent alert of an instance by id.
+    public func cancelUrgentAlert(_ instance: String, id: String) async throws -> UrgentAlerts {
+        try await post("/app/v1/urgent-alerts/\(instance)/cancel", json: ["id": id])
+    }
+
     /// The Gmail labels of the operator's Google account `alias`, read live from Google (§18.7): what a mail grant
     /// may name.
     public func googleLabels(_ alias: String) async throws -> GoogleLabels {

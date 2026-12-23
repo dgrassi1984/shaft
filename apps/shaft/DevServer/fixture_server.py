@@ -807,6 +807,118 @@ def setup(base: Path, port: int):
                 raise app_api.Refusal(409, "refused", f"Standing order {oid} was already dropped.")
             raise app_api.Refusal(404, "not_found", f"No standing order {oid}.")
 
+    urgent_alert_id_re = re.compile(r"^u[1-9][0-9]*$")
+    urgent_alerts_lock = threading.Lock()
+    urgent_alert_devices = [
+        {"device": "fixture-iphone", "name": "iphone-app", "platform": "ios", "time_sensitive": "enabled"},
+    ]
+    urgent_alerts_store: dict[str, dict] = {
+        "tundra": {
+            "alerts": [
+                {
+                    "id": "u4",
+                    "event": "Parcel courier announces delivery window for the studio equipment",
+                    "words": ["courier", "delivery window", "tracking #4091"],
+                    "asked": "Tell me at once when the courier sends the delivery window for the studio gear.",
+                    "created_at": app_api.stamp((started - timedelta(hours=6)).timestamp()),
+                    "expires_at": app_api.stamp((started + timedelta(days=2)).timestamp()),
+                    "ended_at": None,
+                    "ended_by": None,
+                    "sent_count": 1,
+                    "last_sent_at": app_api.stamp((started - timedelta(hours=2)).timestamp()),
+                },
+                {
+                    "id": "u5",
+                    "event": "Greenhouse workshop confirms Saturday booking",
+                    "words": ["greenhouse", "saturday booking", "bench slot"],
+                    "asked": "Let me know urgently as soon as the greenhouse workshop confirms Saturday.",
+                    "created_at": app_api.stamp((started - timedelta(hours=1)).timestamp()),
+                    "expires_at": app_api.stamp((started + timedelta(days=3)).timestamp()),
+                    "ended_at": None,
+                    "ended_by": None,
+                    "sent_count": 0,
+                    "last_sent_at": None,
+                },
+            ],
+            "ended": [
+                {
+                    "id": "u3",
+                    "event": "Train line disruption between Bologna and Porretta",
+                    "words": ["bologna", "porretta", "line disruption"],
+                    "asked": "Tell me at once if there is any disruption on the Porretta line today.",
+                    "created_at": app_api.stamp((started - timedelta(days=2)).timestamp()),
+                    "expires_at": app_api.stamp((started - timedelta(days=1)).timestamp()),
+                    "ended_at": app_api.stamp((started - timedelta(days=1)).timestamp()),
+                    "ended_by": "expired",
+                    "sent_count": 0,
+                    "last_sent_at": None,
+                },
+                {
+                    "id": "u2",
+                    "event": "Printer technician confirms arrival time",
+                    "words": ["technician", "arrival", "service visit"],
+                    "asked": "Ping me urgently as soon as the technician confirms when they are coming.",
+                    "created_at": app_api.stamp((started - timedelta(days=5)).timestamp()),
+                    "expires_at": app_api.stamp((started - timedelta(days=2)).timestamp()),
+                    "ended_at": app_api.stamp((started - timedelta(days=4)).timestamp()),
+                    "ended_by": "instance",
+                    "sent_count": 1,
+                    "last_sent_at": app_api.stamp((started - timedelta(days=4)).timestamp()),
+                },
+                {
+                    "id": "u1",
+                    "event": "Mountain hut replies about winter room availability",
+                    "words": ["mountain hut", "room availability"],
+                    "asked": "Alert me immediately if the mountain hut writes back about a room.",
+                    "created_at": app_api.stamp((started - timedelta(days=9)).timestamp()),
+                    "expires_at": app_api.stamp((started - timedelta(days=6)).timestamp()),
+                    "ended_at": app_api.stamp((started - timedelta(days=8)).timestamp()),
+                    "ended_by": "operator",
+                    "sent_count": 0,
+                    "last_sent_at": None,
+                },
+            ],
+        },
+    }
+
+    def urgent_alerts_bucket(n: str) -> dict:
+        return urgent_alerts_store.setdefault(n, {"alerts": [], "ended": []})
+
+    def urgent_alerts_payload(n: str) -> dict:
+        bucket = urgent_alerts_store.get(n)
+        active = [dict(row) for row in bucket["alerts"]] if bucket else []
+        ended = [dict(row) for row in bucket["ended"][:20]] if bucket else []
+        return {
+            "alerts": active,
+            "ended": ended,
+            "devices": [dict(d) for d in urgent_alert_devices],
+        }
+
+    def instance_urgent_alerts_route(req, n):
+        with urgent_alerts_lock:
+            return app_api._json(200, urgent_alerts_payload(n))
+
+    def cancel_instance_urgent_alert_route(req, n):
+        body = app_api._body(req)
+        unknown = set(body) - {"id"}
+        if unknown:
+            raise app_api.Refusal(400, "bad_request", "Only id may be sent.")
+        uid = body.get("id")
+        if not isinstance(uid, str) or not urgent_alert_id_re.match(uid):
+            raise app_api.Refusal(400, "bad_request", "Invalid urgent alert id.")
+        with urgent_alerts_lock:
+            bucket = urgent_alerts_bucket(n)
+            for index, row in enumerate(bucket["alerts"]):
+                if row["id"] == uid:
+                    ended = dict(bucket["alerts"].pop(index))
+                    ended["ended_at"] = app_api.stamp(time.time())
+                    ended["ended_by"] = "operator"
+                    bucket["ended"].insert(0, ended)
+                    return app_api._json(200, urgent_alerts_payload(n))
+            if any(row["id"] == uid for row in bucket["ended"]):
+                raise app_api.Refusal(409, "refused", f"Urgent alert {uid} has already ended.")
+            raise app_api.Refusal(404, "not_found", f"No urgent alert {uid}.")
+
     def chat_model_menu(name):
         own, effort = chatmodel._own(name)
         models = ("codex/gpt-6.2-sol", "claudecode/claude-opus-5-5")
@@ -824,7 +936,8 @@ def setup(base: Path, port: int):
     }
     key_patterns = {rf"/keys/{app_api.N}", rf"/keys/{app_api.N}/delete"}
     order_patterns = {rf"/orders/{app_api.N}", rf"/orders/{app_api.N}/drop"}
-    overridden_patterns = key_patterns | order_patterns
+    urgent_alert_patterns = {rf"/urgent-alerts/{app_api.N}", rf"/urgent-alerts/{app_api.N}/cancel"}
+    overridden_patterns = key_patterns | order_patterns | urgent_alert_patterns
     routes = [(pattern, fixture_routes.get(pattern, methods))
               for pattern, methods in app_api.ROUTES
               if pattern != r"/heartbeat" and pattern not in overridden_patterns]
@@ -835,6 +948,8 @@ def setup(base: Path, port: int):
         (rf"/keys/{app_api.N}/delete", {"POST": delete_instance_key_route}),
         (rf"/orders/{app_api.N}", {"GET": instance_orders_route, "POST": instance_orders_route}),
         (rf"/orders/{app_api.N}/drop", {"POST": drop_instance_order_route}),
+        (rf"/urgent-alerts/{app_api.N}", {"GET": instance_urgent_alerts_route}),
+        (rf"/urgent-alerts/{app_api.N}/cancel", {"POST": cancel_instance_urgent_alert_route}),
         (r"/heartbeat", {"GET": heartbeat}),
         *routes,
     ]

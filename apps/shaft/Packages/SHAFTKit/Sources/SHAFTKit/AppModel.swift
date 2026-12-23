@@ -120,11 +120,46 @@ public final class AppModel {
     /// Whether the system lets SHAFT notify (nil until read): Settings offers Allow when undecided and the system's
     /// notification settings when denied (2026-11-27: a refusal at first launch left push off for good, unsaid).
     public private(set) var notificationAuthorization: UNAuthorizationStatus?
+    /// This device's Time Sensitive Notifications setting (nil until read).
+    public private(set) var timeSensitiveSetting: UNNotificationSetting?
     /// Registers for remote notifications on this platform; set by the app delegate.
     public var registerForRemoteNotifications: (@MainActor () -> Void)?
 
+    private nonisolated static func readNotificationSettings() async -> (UNAuthorizationStatus, UNNotificationSetting) {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        return (settings.authorizationStatus, settings.timeSensitiveSetting)
+    }
+
     public func refreshNotificationAuthorization() async {
-        notificationAuthorization = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        let (authorization, timeSensitive) = await Self.readNotificationSettings()
+        notificationAuthorization = authorization
+        timeSensitiveSetting = timeSensitive
+        #if os(macOS)
+        await session?.reregisterPushIfChanged(timeSensitive: "unsupported")
+        #else
+        await session?.reregisterPushIfChanged(timeSensitive: PushRegistrar.timeSensitiveValue(timeSensitive))
+        #endif
+    }
+
+    /// Whether to offer the one-time iOS Time Sensitive Notifications prompt right after notifications are allowed
+    /// at first launch or pairing. Never shown in the demo, when already enabled, or after it was offered once.
+    nonisolated public static func shouldOfferTimeSensitive(authorization: UNAuthorizationStatus?,
+                                                            setting: UNNotificationSetting?,
+                                                            alreadyOffered: Bool,
+                                                            isDemo: Bool) -> Bool {
+        guard !alreadyOffered, !isDemo, let authorization else { return false }
+        let allowed: Bool
+        switch authorization {
+        case .authorized, .provisional:
+            allowed = true
+        #if os(iOS)
+        case .ephemeral:
+            allowed = true
+        #endif
+        default:
+            allowed = false
+        }
+        return allowed && setting == .disabled
     }
 
     /// Settings' Allow Notifications: ask, and register for a push token when allowed.
@@ -149,7 +184,10 @@ public final class AppModel {
     /// The system's APNs token: sent to the server now, and again after a pairing.
     public func didRegister(token: Data) {
         pushError = nil
-        Task { await session?.registerPush(token: token) }
+        Task {
+            let timeSensitive = await PushRegistrar.currentTimeSensitive()
+            await session?.registerPush(token: token, timeSensitive: timeSensitive)
+        }
     }
 
     public func didFailToRegister(_ error: any Error) {
