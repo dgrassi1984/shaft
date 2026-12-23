@@ -122,8 +122,10 @@ struct MoveToGroupMenu: View {
     let actions: ThreadGroupActions
     @Environment(InstancesStore.self) private var store
 
+    @AppStorage(ThreadListStyle.storageKey) private var styleRaw = ThreadListStyle.groups.rawValue
+
     var body: some View {
-        if store.supportsGroups(instance), let list = store.threads(instance),
+        if ThreadListStyle.stored(styleRaw) == .groups, store.supportsGroups(instance), let list = store.threads(instance),
            let row = list.threads.first(where: { $0.id == thread }) {
             let groups = list.groups ?? []
             let current = groups.first { $0.id == row.groupID }

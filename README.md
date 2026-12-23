@@ -145,7 +145,11 @@ sets it up later, for the iPhone and iPad apps and the web UI. The app keeps wor
 **After setup.** **What's new** at the foot of the sidebar lists the recent releases' notes on Mac, iPhone, iPad and
 web. Pin a thread with **Chat → Pin Thread** on Mac, the menu or a swipe on iPhone and iPad, or **Pin to top** on the
 web: pinned threads come first, the others by last update until you drag one (or use Move Up/Down, ⌥⌘↑/↓ on Mac and
-web); then they keep the order you gave them, new threads on top, until **Sort by Last Update**. The instance's **Settings → Model → Usage** shows its calls,
+web); then they keep the order you gave them, new threads on top, until **Sort by Last Update**. On Mac, iPhone and
+iPad, **Settings → Appearance → Sidebar sections → Thread list** defaults to **Groups**. Choose **Latest message**
+(also in the instance's menu as **Sort by Latest Message**) for one list, pins first, then every other thread by latest
+message. The choice is remembered on this device. Switching back to Groups restores the hand order. The web list
+is unchanged. The instance's **Settings → Model → Usage** shows its calls,
 tokens and cost, and where the provider reports it, how much of a ChatGPT or Claude Code plan is used or what an
 OpenRouter key with a limit has left. **Meetings → Delete Old Meetings** deletes meetings older than an age you pick,
 whole or audio only.

@@ -1,0 +1,20 @@
+# The plain thread list (Chat menu: Threads by Latest Message), against the fixture: one section, pins first, no moves,
+# then back to the groups. Runs behind other apps' windows (no activate, no float).
+wait 5
+open wisp
+wait 3
+sections
+menu Threads by Latest Message
+wait 2
+sections
+shot thread-latest-on
+thread 3
+wait 2
+menu Move Thread to Top
+wait 2
+sections
+menu Threads by Latest Message
+wait 2
+sections
+shot thread-latest-off
+quit
