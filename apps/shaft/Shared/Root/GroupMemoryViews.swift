@@ -21,13 +21,12 @@ extension GroupContextSheet {
                     if let about = Self.about(proposal, in: content) {
                         Text(about).font(.caption).foregroundStyle(Color.textSecondary)
                     }
-                    HStack {
-                        Button("Confirm…") { confirm(proposal, about: Self.about(proposal, in: content)) }.rowTextButton()
-                        Button("Dismiss", role: .destructive) { change { await $0.dismissProposal(proposal.id) } }.rowTextButton()
+                    HStack(spacing: Design.Space.s8) {
+                        Button("Confirm…") { confirm(proposal, about: Self.about(proposal, in: content)) }
+                        Button("Dismiss") { change { await $0.dismissProposal(proposal.id) } }
                     }
-                    #if os(iOS)
-                    .buttonStyle(.borderless)
-                    #endif
+                    .buttonStyle(.bordered)     // two in one row: each takes only its own click
+                    .controlSize(.small)
                 }
             }
         } header: {

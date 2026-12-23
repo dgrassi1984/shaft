@@ -158,7 +158,15 @@ public final class GroupContextStore {
     }
 
     public func addQuestion(_ text: String, cid: String? = nil) async -> Bool {
-        await change { try await client.addGroupQuestion(instance, group: group, text: text, cid: cid) }
+        await change {
+            let answer = try await client.addGroupQuestion(instance, group: group, text: text, cid: cid)
+            // A server from before open questions answers 200 and saves nothing.
+            guard answer.questions != nil else {
+                throw APIError.server(status: 409, error: ServerError(
+                    code: "refused", message: "The server does not keep open questions yet. Update it, then try again."))
+            }
+            return answer
+        }
     }
 
     public func editQuestion(_ id: String, _ text: String) async -> Bool {

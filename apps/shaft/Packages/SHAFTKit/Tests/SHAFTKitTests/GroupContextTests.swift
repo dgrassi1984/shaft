@@ -109,7 +109,7 @@ struct GroupContextTests {
     }
 
     @Test func memoryRequestBodies() async throws {
-        let server = StubServer { _ in .json(200, Self.answer()) }
+        let server = StubServer { _ in .json(200, String(Self.answer().dropLast()) + #","questions":[]}"#) }
         let store = GroupContextStore(client: server.client, instance: "example", group: "grp-a")
         #expect(await store.addDecision("New", cid: "web-a", about: "dec-a"))
         #expect(await store.addDecision("In March", about: "que-a"))
@@ -135,6 +135,13 @@ struct GroupContextTests {
             ["id": "dec-a"], ["id": "pro-a", "text": "Edited", "name": "Alex"], ["id": "pro-b"], ["id": "pro-c"]
         ]
         #expect(requests.compactMap { $0.json as? [String: String] } == bodies)
+    }
+
+    @Test func aServerWithoutQuestionsIsNotTakenForASavedOne() async throws {
+        let server = StubServer { _ in .json(200, Self.answer()) }
+        let store = GroupContextStore(client: server.client, instance: "example", group: "grp-a")
+        #expect(!(await store.addQuestion("When?", cid: "web-a")))
+        #expect(store.error?.message.contains("Update it") == true)
     }
 
     @Test func staleInstructionsRefreshAndReturnFalse() async throws {
