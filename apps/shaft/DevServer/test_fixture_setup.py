@@ -31,12 +31,18 @@ class FixtureSetupTest(unittest.TestCase):
             def grant(kind, action="grant", **fields):
                 return api("access/tundra", "POST", {"grant": kind, "action": action, **fields})["browser_tabs"]
 
-            off = {"on": False, "alone": False, "never": [], "linked": []}
+            off = {"on": False, "alone": False, "act": False, "never": [], "linked": []}
             self.assertEqual(api("access/tundra")["browser_tabs"], off)
             self.assertEqual(api("browser"), {"browsers": []})
             self.assertEqual(grant("browser_tabs"), {**off, "on": True})
             self.assertTrue(grant("browser_tabs_alone")["alone"])
+            self.assertTrue(grant("browser_act")["act"])
+            self.assertFalse(grant("browser_act", "revoke")["act"])
+            self.assertTrue(grant("browser_act")["act"])
             self.assertEqual(grant("browser_never", what="BANK.EXAMPLE")["never"], ["bank.example"])
+            self.assertEqual(grant("browser_tabs", "revoke"),
+                             {**off, "alone": True, "never": ["bank.example"]})
+            self.assertFalse(grant("browser_tabs")["act"])
             self.assertEqual(grant("browser_tabs", "revoke"),
                              {**off, "alone": True, "never": ["bank.example"]})
             self.assertFalse(grant("browser_tabs_alone", "revoke")["alone"])
@@ -46,10 +52,14 @@ class FixtureSetupTest(unittest.TestCase):
             api("browser/link", "POST", hello)
             linked = api("browser")["browsers"]
             self.assertEqual(api("access/tundra")["browser_tabs"], {**off, "linked": linked})
-            self.assertEqual([{k: row[k] for k in ("browser", "version", "all_sites")} for row in linked],
-                             [{"browser": "Vivaldi", "version": "0.1.0", "all_sites": False}])
-            api("browser/link", "POST", {**hello, "all_sites": True})
-            self.assertTrue(api("access/tundra")["browser_tabs"]["linked"][0]["all_sites"])
+            self.assertEqual([{k: row[k] for k in ("browser", "version", "all_sites", "outdated", "can_act")} for row in linked],
+                             [{"browser": "Vivaldi", "version": "0.1.0", "all_sites": False, "outdated": True, "can_act": False}])
+            api("browser/link", "POST", {**hello, "version": "0.3.0", "all_sites": True})
+            row = api("access/tundra")["browser_tabs"]["linked"][0]
+            self.assertEqual((row["all_sites"], row["outdated"], row["can_act"]), (True, False, False))
+            api("browser/link", "POST", {**hello, "version": "0.4.0", "all_sites": True})
+            row = api("access/tundra")["browser_tabs"]["linked"][0]
+            self.assertEqual((row["all_sites"], row["outdated"], row["can_act"]), (True, False, True))
 
     def test_messenger_access_uses_only_fixture_conversations_and_states(self):
         with tempfile.TemporaryDirectory(prefix="shaft-fixture-test-") as directory, mock.patch.dict(os.environ):
