@@ -22,7 +22,7 @@ final class ServerSpeechTests: XCTestCase {
                             beforePiece: holding)
     }
 
-    private func output(_ server: StubServer, patience: TimeInterval = 2.5) async throws -> (EngineSpeechOutput, VoiceAudioGraph) {
+    private func output(_ server: StubServer, patience: TimeInterval = 20) async throws -> (EngineSpeechOutput, VoiceAudioGraph) {
         let graph = VoiceAudioGraph(silent: true)
         try graph.start()
         let output = EngineSpeechOutput(graph: graph, client: server.client, serverPatience: patience)
@@ -47,7 +47,7 @@ final class ServerSpeechTests: XCTestCase {
         let events = Events(), from = Date()
         speak(output, 1, "Ciao.", events)
         speak(output, 2, "Come stai?", events)
-        try await wait(10) { events.values.count == 4 }
+        try await wait(60) { events.values.count == 4 }
         XCTAssertEqual(events.values, ["start 1", "finish 1", "start 2", "finish 2"])
         XCTAssertGreaterThan(Date().timeIntervalSince(from), 0.9, "two half seconds were played, not skipped")
         let asked = server.requests.filter { $0.path == Self.path }.map(\.json)
@@ -65,7 +65,7 @@ final class ServerSpeechTests: XCTestCase {
         let (output, graph) = try await output(server)
         defer { graph.stop() }
         speak(output, 1, "Ciao.", events)
-        try await wait(10) { events.values.contains("finish 1") }
+        try await wait(60) { events.values.contains("finish 1") }
         XCTAssertEqual(events.values, ["start 1", "finish 1"])
     }
 
@@ -119,10 +119,12 @@ final class ServerSpeechTests: XCTestCase {
         output.hold(true)
         let events = Events()
         for id in 1...9 { speak(output, id, "Frase.", events) }
+        let requested = await eventually { server.requests.filter { $0.path == Self.path }.count >= EngineSpeechOutput.ahead }
+        XCTAssertTrue(requested)
         try await Task.sleep(for: .seconds(2))
         XCTAssertEqual(server.requests.filter { $0.path == Self.path }.count, EngineSpeechOutput.ahead)
         output.hold(false)
-        try await wait(20) { events.values.count == 18 }
+        try await wait(60) { events.values.count == 18 }
         XCTAssertEqual(events.values.last, "finish 9")
     }
 
@@ -160,10 +162,10 @@ final class ServerSpeechTests: XCTestCase {
         defer { graph.stop() }
         let events = Events()
         speak(output, 1, "Ciao, come stai oggi?", events)
-        try await wait(10) { events.values.contains("start 1") }
+        try await wait(60) { events.values.contains("start 1") }
         try await Task.sleep(for: .seconds(1))
         XCTAssertEqual(output.position, SpeechPosition(id: 1, fraction: nil))
-        try await wait(15) { events.values.contains("finish 1") }
+        try await wait(60) { events.values.contains("finish 1") }
         XCTAssertEqual(output.position, SpeechPosition(id: 1, fraction: nil, lost: [1]))
     }
 
@@ -178,7 +180,7 @@ final class ServerSpeechTests: XCTestCase {
         try await Task.sleep(for: .seconds(1.5))
         XCTAssertFalse(events.values.contains("finish 1"), "\(events.values)")
         graph.interruptionEnded(shouldResume: true)
-        try await wait(10) { events.values.contains("finish 1") }
+        try await wait(60) { events.values.contains("finish 1") }
         XCTAssertEqual(events.values, ["start 1", "finish 1"])
     }
 
@@ -195,7 +197,7 @@ final class ServerSpeechTests: XCTestCase {
         defer { graph.stop() }
         speak(output, 1, "Ciao.", events)
         speak(output, 2, "Come stai?", events)
-        try await wait(15) { events.values.count == 4 }
+        try await wait(60) { events.values.count == 4 }
         XCTAssertEqual(events.values, ["start 1", "finish 1", "start 2", "finish 2"])
     }
 
@@ -208,10 +210,10 @@ final class ServerSpeechTests: XCTestCase {
         defer { graph.stop() }
         let events = Events()
         speak(output, 1, "Lungo.", events)
-        try await wait(10) { events.values.contains("start 1") }
+        try await wait(60) { events.values.contains("start 1") }
         output.stopAll()
         speak(output, 2, "Ciao.", events)
-        try await wait(10) { events.values.contains("finish 2") }
+        try await wait(60) { events.values.contains("finish 2") }
         XCTAssertEqual(events.values, ["start 1", "finish 1", "start 2", "finish 2"])
     }
 

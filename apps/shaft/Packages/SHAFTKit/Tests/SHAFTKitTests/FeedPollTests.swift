@@ -145,20 +145,27 @@ struct FeedPollTests {
 
     @Test func cancellingTheConsumerEndsTheLoop() async throws {
         let server = StubServer { _ in throw StubServer.NetworkDown() }
-        let poll = FeedPoll(client: server.client, instance: "tundra", backoff: Backoff(base: .seconds(60)))
+        let sleeping = Flag()
+        let release = AsyncStream<Void>.makeStream()
+        defer { release.continuation.finish() }
+        let poll = FeedPoll(client: server.client, instance: "tundra", backoff: Backoff(base: .seconds(60)),
+                            sleep: { _ in
+                                sleeping.value = true
+                                for await _ in release.stream {}
+                                try Task.checkCancellation()
+                            })
+        let finished = Flag()
         let task = Task {
+            defer { finished.value = true }
             var count = 0
             for try await _ in poll { count += 1 }
             return count
         }
-        // Let it fail once and start its 30–60 s backoff, then cancel: it must end now, not after the wait.
-        while server.requests.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
-        try await Task.sleep(for: .milliseconds(50))
+        defer { task.cancel() }
+        try #require(await eventually { sleeping.value })
         task.cancel()
-        let clock = ContinuousClock()
-        let started = clock.now
+        try #require(await eventually { finished.value })
         let count = try await task.value
-        #expect(clock.now - started < .seconds(5))
         #expect(count == 1)
         #expect(server.requests.count == 1)
     }

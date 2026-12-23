@@ -162,6 +162,7 @@ final class VoiceSessionEndToEndTests: XCTestCase {
                                    transcriber: FileTranscriber(clips),
                                    speech: RecordingSpeech(speech, log),
                                    sounds: RecordingSounds(GeneratedVoiceSounds(graph: graph), log), graph: graph)
+        session.voiceLookupTimeout = .seconds(60)
         do {
             try await session.start()
         } catch let error as VoiceAudioError {

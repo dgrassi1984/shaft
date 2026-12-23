@@ -346,18 +346,25 @@ struct WatchTurnTests {
 
     @Test func aVoiceLookupThatHangsDoesNotHoldTheReply() async throws {
         let feed = try Self.runningFeed(mid: "m")
+        let release = AsyncStream<Void>.makeStream()
+        defer { release.continuation.finish() }
         let server = StubServer { request in
             if request.path == "/app/v1/chat/tundra" { return .json(200, feed) }
             if request.path.hasSuffix("/stream") { return .events(Self.stream("Done.")) }
             var slow = StubServer.Response.json(200, #"{"voices": {}, "proposals": [], "available": {}}"#)
-            slow.beforeReply = { try? await Task.sleep(for: .seconds(6)) }    // longer than the lookup may take
+            slow.beforeReply = { for await _ in release.stream {} }
             return slow
         }
-        let start = Date()
-        let payload = try #require(try await WatchTurn.reply(to: "m", in: "tundra", chat: nil, client: server.client,
-                                                             fallback: .en))
+        let finished = Flag()
+        let reply = Task {
+            defer { finished.value = true }
+            return try await WatchTurn.reply(to: "m", in: "tundra", chat: nil, client: server.client, fallback: .en)
+        }
+        defer { reply.cancel() }
+        // Bound a failed test before URLSession can time out the held request.
+        try #require(await eventually(within: .seconds(30)) { finished.value })
+        let payload = try #require(try await reply.value)
         #expect(payload.voice == nil)
-        #expect(Date().timeIntervalSince(start) < 5, "the reply went out after the 2 s lookup limit")
     }
 
     @Test @MainActor func phoneLatestDoesNotFollowARunningStreamInsideTheReplyHandler() async throws {

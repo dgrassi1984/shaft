@@ -138,7 +138,11 @@ struct LocalPairingTests {
         let runner = HoldingRunner(inner: FakeRunner(machine.answer), gate: gate, first: machine.installLines[0])
         let installer = makeInstaller(machine, runner: runner, downloader: FakeDownloader(uvBytes), store: MemoryCredentialStore())
         let run = Task { await installer.run() }
-        for _ in 0..<400 where installer.subRows.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        defer {
+            run.cancel()
+            gate.release(ok(machine.installLines.joined(separator: "\n") + "\n"))
+        }
+        try #require(await eventually { !installer.subRows.isEmpty })
         #expect(installer.subRows.map(\.step) == ["identity"])
 
         installer.stop()
@@ -165,7 +169,11 @@ struct LocalPairingTests {
         let installer = makeInstaller(machine, runner: HoldingRunner(inner: FakeRunner(machine.answer), gate: gate, holds: "pair"),
                                       downloader: FakeDownloader(uvBytes), store: store)
         let run = Task { await installer.run(only: .pair) }
-        for _ in 0..<400 where !gate.holding { try await Task.sleep(for: .milliseconds(5)) }
+        defer {
+            run.cancel()
+            gate.release(ok(machine.pairJSON + "\n"))
+        }
+        try #require(await eventually { gate.holding })
         installer.stop()
         run.cancel()
         gate.release(ok(machine.pairJSON + "\n"))

@@ -435,7 +435,7 @@ struct VoiceSessionOrderTests {
         let transcriber = PushedTranscriber()
         let speech = LoggedSpeech()
         let session = VoiceSession(client: server.client, instance: "example", instanceName: "Example", language: .en,
-                                   tuning: VoiceTuning(endpointS: 0.7), transcriber: transcriber,
+                                   tuning: VoiceTuning(autoSend: false), transcriber: transcriber,
                                    speech: speech, sounds: NoSounds())
         try await session.start()
         defer { Task { await session.end() } }
@@ -443,6 +443,7 @@ struct VoiceSessionOrderTests {
         try await waitFor("first words") { session.transcript == "first question" }
         try #require(session.attachPhoto(data: Data("photo bytes".utf8), name: "photo.jpg"))
         let file = try #require(session.pendingPhotos.first)
+        session.submit()
         try await waitFor("first send started") { server.requests.contains { $0.path.hasSuffix("/send") } }
         try await waitFor("first send complete") {
             firstFails ? session.pendingPhotos == [file] : !FileManager.default.fileExists(atPath: file.fileURL.path)
@@ -450,6 +451,7 @@ struct VoiceSessionOrderTests {
         try await waitFor("listening again") { session.state == .listening }
         transcriber.say("second question")
         try await waitFor("second words") { session.transcript == "second question" }
+        session.submit()
         try await waitFor("second turn sent") { server.requests.filter { $0.path.hasSuffix("/send") }.count == (firstFails ? 4 : 2) }
         let bodies = server.requests.filter { $0.path.hasSuffix("/send") }.map { String(decoding: $0.body, as: UTF8.self) }
         #expect(bodies[0].contains("photo bytes"))

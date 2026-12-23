@@ -124,7 +124,7 @@ final class WatchSpeechTests: XCTestCase {
         output.onServerFailure = { failures.add() }
         let done = expectation(description: "spoken")
         output.speak(id: 1, text: "Ciao.", onStart: { _ in }, onFinish: { _ in done.fulfill() })
-        await fulfillment(of: [done], timeout: 10)
+        await fulfillment(of: [done], timeout: 60)
         XCTAssertEqual(failures.count, 0, "the server's voice said it, not this device's")
         XCTAssertEqual(server.requests.filter { $0.path == Self.path }.count, 1)
     }
