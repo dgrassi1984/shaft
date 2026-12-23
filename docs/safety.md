@@ -291,6 +291,7 @@ page's hidden form values too, though the card only counts them, and is checked 
 
 Opening an address or following a plain link is a signed-in GET and can change something on a badly made site.
 A hostile page can dress a consequential script click as a harmless one, or send data by script without a form.
+It can also send a form by itself while an instance only looks, as it can with nobody there.
 Labels and blocking form submissions reduce this risk. The approval card is a strong habit, not a proof.
 Cross-site frames, file uploads, downloads and canvas apps are outside this version. Dialogs are always dismissed.
 Banks and payment sites are read only, and the operator handles passwords, one-time codes and card fields himself.

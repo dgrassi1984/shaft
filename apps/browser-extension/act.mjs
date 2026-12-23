@@ -26,6 +26,9 @@ const started = Promise.all([
   }),
   chrome.storage.session.remove("acting"),
   chrome.action.setBadgeText({ text: "" }),
+  // A worker that died in the middle of an action may still hold its tab. Another debugger's hold is not ours to end.
+  chrome.debugger.getTargets().then(targets => Promise.all(targets.filter(target => target.attached && target.tabId)
+    .map(target => letGo({ tabId: target.tabId })))),
 ]);
 
 export function actingBusy() {
@@ -66,11 +69,34 @@ async function command(state, method, params = {}, dispatch = false) {
   return result;
 }
 
+async function letGo(target) {
+  try {
+    await chrome.debugger.detach(target);
+    return true;
+  } catch (error) {
+    return /not attached|no tab with/i.test(error.message);
+  }
+}
+
+// The browser is never left held: a detach that fails is tried again, first at once, then until it works.
+async function release(target) {
+  for (let tries = 0; tries < 3; tries += 1) {
+    if (await letGo(target)) return true;
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  const again = async () => {
+    if (current?.target.tabId === target.tabId && current.attached || await letGo(target)) return;
+    setTimeout(again, 2000);
+  };
+  setTimeout(again, 2000);
+  return false;
+}
+
 async function detach(state) {
   if (!state.attached || state.detaching) return state.detaching;
   state.detaching = (async () => {
     state.attached = false;
-    await chrome.debugger.detach(state.target).catch(() => { state.detachFailed = true; });
+    if (!await release(state.target)) state.detachFailed = true;
   })();
   await state.detaching;
 }

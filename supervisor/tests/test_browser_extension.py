@@ -536,6 +536,23 @@ class ChromiumTest(unittest.TestCase):
         time.sleep(1)
         self.assertEqual(self.site.posts, [])
 
+    def test_a_detach_that_fails_is_tried_again(self):
+        self.put()
+        code = self.dir / "extension/act.mjs"
+        text = code.read_text()
+        real = "await chrome.debugger.detach(target);"
+        self.assertEqual(text.count(real), 1)
+        code.write_text(text.replace(real, "globalThis.tries = (globalThis.tries ?? 0) + 1;\n"
+                                           '    if (globalThis.tries < 5) throw new Error("busy");\n    ' + real))
+        self.start()
+        self.said(lambda row: row.get("hello"), 60)
+        args = {"tab": self.ask(1, "open", url="http://news.example/links")["result"]["tab"], "run": "one", "who": "example",
+                "expires": int(time.time() * 1000) + 90_000}
+        self.assertFalse(self.ask(2, "look", **args)["ok"])   # still held: said, not hidden
+        self.assertFalse(self.ask(3, "look", **args)["ok"])   # a held tab cannot be taken a second time
+        time.sleep(5)
+        self.assertTrue(self.ask(4, "look", **args)["ok"])
+
     def test_opens_a_public_page_in_the_background_and_never_a_local_one(self):
         version = self.put()
         self.start()
