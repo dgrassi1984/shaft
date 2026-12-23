@@ -674,6 +674,10 @@ On the instance tab, `D` deletes after the operator types the instance name.
 `SHAFT_RECAP_MODEL`, default `claude-haiku-5-5` (any model the supervisor can call: Claude, OpenRouter, a priced
 `custom/` model or a `codex/` plan model), and records usage under recaps. `shaft alerts` lists open
 alerts or dismisses the given IDs.
+`shaft alerts <name> [list|cancel <id>] [--json]` lists or cancels an instance's urgent alerts.
+The JSON answer includes alerts in force, up to 20 ended alerts and the paired iOS devices' Time Sensitive settings
+([app API](app-api.md#1863-urgent-alerts)). Ask the instance in chat to arm an alert for a specific event.
+In the SHAFT app, open the chat's ⋯ menu → Settings for <instance> → Urgent alerts to cancel it.
 
 `shaft work [name]` lists filed autonomous work and filing errors (all instances by default).
 `shaft work file <name>` files pending cycles and operator promises using `SHAFT_WORK_MODEL`. The supervisor

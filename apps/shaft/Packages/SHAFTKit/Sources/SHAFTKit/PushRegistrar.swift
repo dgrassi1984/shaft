@@ -1,4 +1,5 @@
 import Foundation
+import UserNotifications
 
 /// Which APNs host a token belongs to (§11.1). A token from a development-signed build (Xcode) only works with the
 /// sandbox; one from a distribution build only with production.
@@ -63,14 +64,36 @@ public struct PushRegistrar: Sendable {
         token.map { String(format: "%02x", $0) }.joined()
     }
 
-    public func body(for token: Data) -> PushRegisterRequest {
-        PushRegisterRequest(token: Self.hex(token), env: environment.rawValue, topic: topic, platform: platform)
+    /// Wire value of `UNNotificationSettings.timeSensitiveSetting` (`POST /app/v1/push/register`).
+    public static func timeSensitiveValue(_ setting: UNNotificationSetting) -> String {
+        switch setting {
+        case .enabled: "enabled"
+        case .disabled: "disabled"
+        case .notSupported: "unsupported"
+        @unknown default: "unsupported"
+        }
+    }
+
+    /// This device's Time Sensitive setting for `POST /app/v1/push/register`: read from the system on iOS,
+    /// `"unsupported"` on macOS (only the iOS app carries the entitlement).
+    public static func currentTimeSensitive() async -> String {
+        #if os(macOS)
+        return "unsupported"
+        #else
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        return timeSensitiveValue(settings.timeSensitiveSetting)
+        #endif
+    }
+
+    public func body(for token: Data, timeSensitive: String? = nil) -> PushRegisterRequest {
+        PushRegisterRequest(token: Self.hex(token), env: environment.rawValue, topic: topic,
+                            platform: platform, timeSensitive: timeSensitive)
     }
 
     /// Register the token. `503 push_off` (the server has no APNs key) comes back as an `APIError` whose message
     /// names what is missing.
-    public func register(token: Data) async throws -> PushRegisterResponse {
-        try await client.registerPush(body(for: token))
+    public func register(token: Data, timeSensitive: String? = nil) async throws -> PushRegisterResponse {
+        try await client.registerPush(body(for: token, timeSensitive: timeSensitive))
     }
 
     public func unregister() async throws -> RemovedResponse {

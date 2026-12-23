@@ -28,6 +28,7 @@ struct SHAFTApp: App {
                     if scenePhase == .active {
                         delegate.locationSharing.becameActive()
                         delegate.watch.updateMailboxKey()
+                        Task { await delegate.model.refreshNotificationAuthorization() }
                     }
                 }
                 .onChange(of: meetingClient.map(ObjectIdentifier.init)) {
@@ -179,6 +180,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             model.registerForRemoteNotifications = { UIApplication.shared.registerForRemoteNotifications() }
             await ApprovalNotification.install()
             if await model.requestNotifications() { application.registerForRemoteNotifications() }
+            await model.refreshNotificationAuthorization()
         }
         return true
     }

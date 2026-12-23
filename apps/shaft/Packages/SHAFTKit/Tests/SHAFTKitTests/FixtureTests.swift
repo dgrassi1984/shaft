@@ -325,6 +325,78 @@ struct FixtureTests {
                                                   droppedBy: "future_dropper", asked: "")])
     }
 
+    @Test func urgentAlertsDecodeAndTolerateOptionalAndUnknownFields() throws {
+        let decoder = SHAFTJSON.decoder()
+        let full = Data(#"""
+        {
+          "alerts": [
+            {
+              "id": "u4",
+              "event": "Parcel courier announces delivery window",
+              "words": ["courier", "delivery window"],
+              "asked": "Tell me at once when the courier sends the delivery window.",
+              "created_at": "2026-12-23T08:00:00+01:00",
+              "expires_at": "2026-12-26T08:00:00+01:00",
+              "ended_at": null,
+              "ended_by": null,
+              "sent_count": 1,
+              "last_sent_at": "2026-12-23T10:15:00+01:00",
+              "future_field": true
+            }
+          ],
+          "ended": [
+            {
+              "id": "u2",
+              "event": "Printer technician confirms arrival time",
+              "words": ["technician", "arrival"],
+              "asked": "Ping me urgently as soon as the technician confirms.",
+              "created_at": "2026-12-18T09:00:00+01:00",
+              "expires_at": "2026-12-21T09:00:00+01:00",
+              "ended_at": "2026-12-19T14:30:00+01:00",
+              "ended_by": "instance",
+              "sent_count": 1,
+              "last_sent_at": "2026-12-19T14:25:00+01:00"
+            }
+          ],
+          "devices": [
+            {"device": "dev-1", "name": "iphone-app", "platform": "ios", "time_sensitive": "enabled"}
+          ]
+        }
+        """#.utf8)
+        let decoded = try decoder.decode(UrgentAlerts.self, from: full)
+        #expect(decoded.alerts.map(\.id) == ["u4"])
+        #expect(decoded.alerts[0].words == ["courier", "delivery window"])
+        #expect(decoded.alerts[0].createdAt == SHAFTJSON.parseStamp("2026-12-23T08:00:00+01:00"))
+        #expect(decoded.alerts[0].expiresAt == SHAFTJSON.parseStamp("2026-12-26T08:00:00+01:00"))
+        #expect(decoded.alerts[0].lastSentAt == SHAFTJSON.parseStamp("2026-12-23T10:15:00+01:00"))
+        #expect(decoded.alerts[0].sentCount == 1)
+        #expect(decoded.ended.map(\.id) == ["u2"])
+        #expect(decoded.ended[0].endedBy == "instance")
+        #expect(decoded.ended[0].endedAt == SHAFTJSON.parseStamp("2026-12-19T14:30:00+01:00"))
+        #expect(decoded.devices == [.init(device: "dev-1", name: "iphone-app", platform: "ios", timeSensitive: "enabled")])
+
+        // Round-trip keeps every non-null field on the wire.
+        let object = try #require(JSONSerialization.jsonObject(with: full) as? [String: Any])
+        var strictObject = object
+        var alerts = try #require(strictObject["alerts"] as? [[String: Any]])
+        alerts[0].removeValue(forKey: "future_field")
+        strictObject["alerts"] = alerts
+        try FixtureShape.roundTrip(UrgentAlerts.self)(strictObject, "urgent-alerts")
+
+        // Missing optional fields and unknown values still decode cleanly.
+        let minimal = Data(#"""
+        {
+          "alerts": [{"id": "u1", "event": "Something happens"}],
+          "ended": [{"id": "u0", "event": "Past event", "ended_by": "future_reason"}],
+          "devices": [{"device": "d1"}]
+        }
+        """#.utf8)
+        let partial = try decoder.decode(UrgentAlerts.self, from: minimal)
+        #expect(partial.alerts == [UrgentAlert(id: "u1", event: "Something happens")])
+        #expect(partial.ended == [UrgentAlert(id: "u0", event: "Past event", endedBy: "future_reason")])
+        #expect(partial.devices == [.init(device: "d1", name: "", platform: "", timeSensitive: "unknown")])
+    }
+
     @Test func claudeNotesDecodeFromAccessAndAreOptionalForOlderServers() throws {
         let data = try DecodingTests.fixture("access")
         let decoder = SHAFTJSON.decoder()
@@ -689,6 +761,7 @@ enum FixtureShape {
         if has("device", "secret") { return roundTrip(PairResponse.self) }
         if keys == ["id", "key"] { return roundTrip(MailboxKey.self) }
         if has("orders", "dropped", "max_orders") { return roundTrip(StandingOrders.self) }
+        if has("alerts", "ended", "devices") { return roundTrip(UrgentAlerts.self) }
         if has("push") { return roundTrip(PushRegisterResponse.self) }
         if has("on", "reason", "problem") { return roundTrip(PushStatus.self) }
         if has("unread", "badge") { return roundTrip(SeenResponse.self) }

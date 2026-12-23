@@ -110,6 +110,7 @@ OFF_IN_JOBS = {"link_to_group": "in a scheduled job (link work in a conversation
                "secret_delete": "in a scheduled job (keys are managed in a cycle)",
                "set_config": "in a scheduled job (your config is changed in a cycle)",
                "nothing_to_do": "in a scheduled job (a job is not a cycle)",
+               "urgent_alert": "in a scheduled job (only at the operator's request in chat)",
                "drop_order": "in a scheduled job (only at the operator's request in chat)",
                "record_order": "in a scheduled job (an order is recorded by the cycle or conversation that heard it)"}
 

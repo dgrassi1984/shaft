@@ -7,7 +7,7 @@ import SwiftUI
 /// An instance's settings, one pane per job, as the app's Settings: a sidebar of panes beside the pane open in a wide
 /// sheet on the Mac and an iPad; on an iPhone the same list pushes each pane.
 enum InstanceSettingsPane: String, CaseIterable, Identifiable {
-    case general, model, usage, orders, voice, access, keys, watches, server
+    case general, model, usage, orders, urgentAlerts, voice, access, keys, watches, server
 
     var id: String { rawValue }
 
@@ -20,6 +20,7 @@ enum InstanceSettingsPane: String, CaseIterable, Identifiable {
         case .model: "Model"
         case .usage: "Usage"
         case .orders: "Standing orders"
+        case .urgentAlerts: "Urgent alerts"
         case .voice: "Voice"
         case .access: "Access"
         case .keys: "Keys"
@@ -34,6 +35,7 @@ enum InstanceSettingsPane: String, CaseIterable, Identifiable {
         case .model: String(localized: "Model")
         case .usage: String(localized: "Usage")
         case .orders: String(localized: "Standing orders")
+        case .urgentAlerts: String(localized: "Urgent alerts")
         case .voice: String(localized: "Voice")
         case .access: String(localized: "Access")
         case .keys: String(localized: "Keys")
@@ -48,6 +50,7 @@ enum InstanceSettingsPane: String, CaseIterable, Identifiable {
         case .model: "cpu.fill"
         case .usage: "chart.bar.xaxis"
         case .orders: "list.bullet.clipboard.fill"
+        case .urgentAlerts: "bell.badge.fill"
         case .voice: "waveform"
         case .access: "lock.shield.fill"
         case .keys: "key.fill"
@@ -62,6 +65,7 @@ enum InstanceSettingsPane: String, CaseIterable, Identifiable {
         case .model: .purple
         case .usage: .teal
         case .orders: .indigo
+        case .urgentAlerts: .red
         case .voice: .pink
         case .access: .blue
         case .keys: .yellow
@@ -100,6 +104,8 @@ struct InstanceSettingsView: View {
     @State private var confirmingDeleteKey: InstanceKey?
     @State private var ordersStore: InstanceOrdersStore?
     @State private var confirmingDropOrder: StandingOrder?
+    @State private var urgentAlertsStore: InstanceUrgentAlertsStore?
+    @State private var confirmingCancelAlert: UrgentAlert?
     #if os(macOS)
     @AppStorage(InstanceSettingsPane.storageKey) private var rawPane = InstanceSettingsPane.general.rawValue
     #else
@@ -144,6 +150,7 @@ struct InstanceSettingsView: View {
         .modifier(ServiceSettingsControls(store: services, confirming: $confirmingRestart))
         .modifier(InstanceKeysControls(store: keysStore, sheet: $keySheet, confirmingDelete: $confirmingDeleteKey))
         .modifier(InstanceOrdersControls(store: ordersStore, confirmingDrop: $confirmingDropOrder))
+        .modifier(InstanceUrgentAlertsControls(store: urgentAlertsStore, confirmingCancel: $confirmingCancelAlert))
         .onDisappear {
             // stop() cancels every watcher, including the API's bounded confirmation watch.
             if services.restarting.contains("scheduler"), !services.restarting.contains("api") { services.stop() }
@@ -164,7 +171,7 @@ struct InstanceSettingsView: View {
     }
 
     private var ordersBusy: Bool {
-        ordersStore?.busy == true
+        ordersStore?.busy == true || urgentAlertsStore?.busy == true
     }
 
     /// Before the settings load: the message alone, titled, with Done.
@@ -278,6 +285,13 @@ struct InstanceSettingsView: View {
                     Section("In force") { ProgressView("Loading standing orders…") }
                         .listRowBackground(Color.elevated)
                 }
+            case .urgentAlerts:
+                if let urgentAlertsStore {
+                    InstanceUrgentAlertsSection(store: urgentAlertsStore, confirmingCancel: $confirmingCancelAlert)
+                } else {
+                    Section("In force") { ProgressView("Loading urgent alerts…") }
+                        .listRowBackground(Color.elevated)
+                }
             case .voice: VoiceSettingsSection(store: store, client: instances.client, settings: settings, model: voice)
             case .access:
                 InstanceAccessSection(client: instances.client, instance: store.instance,
@@ -301,6 +315,7 @@ struct InstanceSettingsView: View {
         .background(Color.canvas.ignoresSafeArea())
         .task(id: pane) {
             if pane == .orders { await loadOrders() }
+            if pane == .urgentAlerts { await loadUrgentAlerts() }
             if pane == .general, let response = try? await instances.client.usualRoads(store.instance),
                !Task.isCancelled, !forgettingRoad {
                 usualRoads = response.usual
@@ -310,11 +325,17 @@ struct InstanceSettingsView: View {
             if phase == .active, pane == .orders {
                 Task { await loadOrders() }
             }
+            if phase == .active, pane == .urgentAlerts {
+                Task { await loadUrgentAlerts() }
+            }
         }
         #if os(macOS)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             if pane == .orders {
                 Task { await loadOrders() }
+            }
+            if pane == .urgentAlerts {
+                Task { await loadUrgentAlerts() }
             }
         }
         #endif
@@ -512,6 +533,12 @@ struct InstanceSettingsView: View {
     private func loadOrders() async {
         let store = ordersStore ?? InstanceOrdersStore(client: instances.client, instance: store.instance)
         ordersStore = store
+        await store.load()
+    }
+
+    private func loadUrgentAlerts() async {
+        let store = urgentAlertsStore ?? InstanceUrgentAlertsStore(client: instances.client, instance: store.instance)
+        urgentAlertsStore = store
         await store.load()
     }
 

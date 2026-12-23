@@ -344,7 +344,7 @@ def apns_payload(event: dict, badge: int) -> dict:
         payload["aps"].pop("mutable-content")
         if event.get("body"):
             payload["aps"]["alert"]["body"] = event["body"]
-    if event.get("urgent"):
+    if event.get("time_sensitive") is True:
         payload["aps"]["interruption-level"] = "time-sensitive"
     if meeting := meeting_of(event):
         payload["meeting"] = meeting               # the tap opens it in Meetings

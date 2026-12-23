@@ -16,7 +16,7 @@ struct AttachmentsView: View {
                 ForEach(Array(attachments.enumerated()), id: \.offset) { _, attachment in
                     let open = {
                         if let screen, (attachment.name as NSString).pathExtension.lowercased() == "docx" {
-                            preview.openWord(attachment, client: store.client, screen: screen)
+                            preview.openWord(attachment, instance: screen.instance, client: store.client) { screen.openArtifact($0) }
                         } else {
                             preview.open(attachment, client: store.client)
                         }

@@ -278,6 +278,18 @@ window ends, unless it has been read by then. The instance never holds the subsc
 week) start from now, with one log line and no backlog. `SHAFT_WATCH=off` stops the watch for every instance. State:
 `.supervisor/watch/<name>/`.
 
+**Urgent alerts.** The operator can ask in chat to be told at once when a specific event happens. If the instance arms
+an alert with `urgent_alert`, the mail, Google Chat and Signal/WhatsApp watches match its phrases against incoming
+sender, subject and Gmail snippet, or conversation, sender and message text. Matching ignores case and normalizes
+whitespace. A match names the alert and the handles in the inbox notice. It requests a wake at once, even inside
+the ordinary wake window or with the watch set to `inbox`. An ordinary pending wake keeps its usual time.
+The next successful text tool result in a running live cycle also carries new matching notes. The watch still
+polls at its configured interval and only sees granted content. A watch set to `off` never reads or wakes for alerts.
+No model runs in the watch. The instance checks whether the match is actual news and uses
+`send_message(..., urgent_alert="u1")` to ask for a Time Sensitive notification. The supervisor checks that send.
+A Focus may hold notifications if Time Sensitive Notifications are off for SHAFT or that Focus.
+
+
 Source: [mail grants and reads](../supervisor/mail.py).
 
 ## An instance's own Gmail (`shaft secret <name> google …`)
