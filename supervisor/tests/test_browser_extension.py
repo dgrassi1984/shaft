@@ -627,7 +627,7 @@ class ChromiumTest(unittest.TestCase):
             n += 1
             return self.ask(n, op, **args)
 
-        def visit(action, name="", then=0.3, **args):
+        def visit(action, name="", until=None, **args):
             tab = ask("open", url="http://news.example" + path)["result"]["tab"]
             base = dict(tab=tab, run="pages", who="example", action=action, expires=int(time.time() * 1000) + 60_000, **args)
             if name:
@@ -638,9 +638,14 @@ class ChromiumTest(unittest.TestCase):
             facts = ask("facts", **base)
             self.assertTrue(facts["ok"], facts)
             answer = ask("act", digest=facts["result"]["digest"], approved=True, **base)
-            time.sleep(then)
+
+            def reached():   # not the icon, which the browser asks for when it likes
+                return {path for _, path in self.site.seen if path != "/favicon.ico"} | {path for path, _ in self.site.posts}
+            end = time.monotonic() + (10 if until else 0.5)
+            while time.monotonic() < end and not (until and any(path.startswith(until) for path in reached())):
+                time.sleep(0.05)
             ask("close", tab=tab)
-            return answer.get("error"), {path for host, path in self.site.seen} | {path for path, _ in self.site.posts}
+            return answer.get("error"), reached()
         return visit
 
     def test_a_page_that_changes_during_the_action(self):
@@ -655,19 +660,19 @@ class ChromiumTest(unittest.TestCase):
 
     def test_keys_do_what_the_browser_would(self):
         act = self.pages("/default")
-        error, seen = act("press", "Words", key="Enter")
+        error, seen = act("press", "Words", "/by-image", key="Enter")
         self.assertIsNone(error)
         self.assertTrue(any(path.startswith("/by-image") for path in seen), seen)
         self.assertEqual(act("press", "Off", key="Enter"), (None, set()))
         self.assertEqual(act("press", "Two", key="Enter"), (None, set()))
-        error, seen = act("press", "Component", key="Enter")
+        error, seen = act("press", "Component", "/real", key="Enter")
         self.assertTrue(any(path.startswith("/real") for path in seen) and "/in-shadow" not in seen, (error, seen))
         # Neither a wheel nor a choice in a list gives the page a user's gesture, which opens windows and payment sheets.
-        self.assertEqual(act("select", "List", option="Two"), (None, {"/quiet"}))
-        self.assertEqual(act("scroll", key="down"), (None, {"/quiet"}))
+        self.assertEqual(act("select", "List", "/", option="Two"), (None, {"/quiet"}))
+        self.assertEqual(act("scroll", until="/", key="down"), (None, {"/quiet"}))
         self.assertEqual(act("press", "Pick", key="ArrowDown"), ("not-allowed", set()))
-        self.assertEqual(act("press", "T1", key="Tab"), (None, {"/focus1"}))
-        self.assertEqual(act("press", "T2", key="Tab"), (None, {"/focus3"}))
+        self.assertEqual(act("press", "T1", "/", key="Tab"), (None, {"/focus1"}))
+        self.assertEqual(act("press", "T2", "/", key="Tab"), (None, {"/focus3"}))
 
     def test_a_detach_that_fails_is_tried_again(self):
         self.put()
