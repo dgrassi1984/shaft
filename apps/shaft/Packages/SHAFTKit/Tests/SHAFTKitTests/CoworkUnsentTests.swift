@@ -94,7 +94,8 @@ struct CoworkUnsentTests {
         item.text = "last words"
         store.put(item)
         #expect(CoworkUnsent(file: file).items.first?.text == "first words")
-        #expect(await eventually { [item] in CoworkUnsent(file: file).items == [item] })
+        let last = item
+        #expect(await eventually { CoworkUnsent(file: file).items == [last] })
         let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
         #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
         var other = credential
