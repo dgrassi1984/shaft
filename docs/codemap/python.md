@@ -182,6 +182,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/speakers.py` | — | `known_names`, `complete_processing`, `name_label`, `merge_labels`, `clip`, `list_people`, `rename`, `forget`, `delete_meeting`, `command` |
 | `supervisor/speech.py` | `Unavailable`, `Refused`, `Disconnected`, `Manager`, `Pocket`, `SegmentPause`, `Zonos` | `state_path`, `state`, `emotional`, `available`, `segments`, `respell`, `prepare`, `pcm16`, `speaker_ids`, `stop_all`, `stream`, `warm` |
 | `supervisor/speech_setup.py` | — | `command` |
+| `supervisor/superseded.py` | — | `is_his`, `lines`, `words_since`, `case`, `look`, `history` |
 | `supervisor/surprise.py` | — | `flag`, `kind_of`, `episodes`, `events`, `recurrence`, `cycles`, `baseline`, `report`, `command`, `inward`, `fold`, `ledger`, `disposition`, `disposition_text`, `p2_class`, `stats_lines`, `write_ledger`, `coin_comparison`, `m5_report`, `m5_command` |
 | `supervisor/tabs.py` | — | `hostname`, `visible`, `openable`, `unavailable`, `access`, `link`, `browsers`, `work`, `answer`, `open_page`, `close`, `call` |
 | `supervisor/tailnet.py` | — | `parse`, `host_port`, `now`, `not_live`, `keys_for`, `access`, `change`, `command` |
@@ -469,6 +470,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_speakers.py` | `SpeakerBase`, `SpeakerTest`, `OperatorPushTest` | — |
 | `supervisor/tests/test_speech.py` | `FakeZonosHTTP`, `SpeechTest`, `ClauseTest`, `SegmentPauseTest`, `WorkerTest` | `connect_http` |
 | `supervisor/tests/test_stats_rebuild.py` | `Clock`, `StatsRebuildTest` | `fixture`, `benchmark` |
+| `supervisor/tests/test_superseded.py` | `SupersededTest` | `passes` |
 | `supervisor/tests/test_supervision.py` | `BrokerTest`, `DnsRebindingTest`, `EnforcementTest`, `StatsTest`, `CloudTranslationTest`, `RunToolTest`, `AgentEnvironmentTest`, `AgentPythonOnPathTest`, `SymlinkEscapeTest`, `FinetuneGuardTest`, `ProbationTest` | — |
 | `supervisor/tests/test_surprise.py` | `Fixture`, `RuleAndFoldContractTest`, `PredictionLoopTest`, `QueueGuardTest`, `CuriosityDrawTest`, `SleepDispositionTest` | — |
 | `supervisor/tests/test_surprise_judge.py` | `SurpriseJudgeTest` | — |

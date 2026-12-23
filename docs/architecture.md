@@ -746,9 +746,12 @@ quoted lines, attached content, mail, or the instance's account of what he said.
 talk are not in that store and authorize nothing.
 - `superseded`: a later explicit request of his covers all that goes against the correction. That content passes. The
   correction still holds for everything else and the next content is judged afresh, so he can take it back.
-- `asks`: a message to him that only asks what he wants is delivered, whatever he wrote since.
+- `asks`: a message to him that only asks what he wants is delivered, unless the correction itself told the instance to
+  stop asking and he has not come back to it.
 - `stands`: the refusal stays, says why his later words do not change it and that the instance can ask him. Any doubt,
-  a missing verdict on an action, or a verdict naming an entry that is not his ends here.
+  a missing verdict, a part his words do not cover, or a verdict naming an entry that is not his ends here.
+
+His words are read again when the last verdict is in: anything he wrote meanwhile sends the instance back to read it.
 
 Standing orders are lasting: this never passes an action over one. A question to him about an order passes only when he
 has written something since that bears on it. Every pass is kept on its check row (`superseded` with his words, when and

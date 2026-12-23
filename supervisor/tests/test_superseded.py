@@ -196,6 +196,43 @@ class SupersededTest(unittest.TestCase):
             self.draft()
         self.assertEqual(self.ask.call_count, 1)
 
+    def test_a_correction_repeated_to_change_it_is_later_than_the_correction(self):
+        self.says("I said for now attach only the minutes, not the other two files. Now attach them all.")
+        self.assertEqual(len(superseded.words_since("m", self.b._corrections_held()[0])), 1)
+
+    def test_what_he_takes_back_while_the_other_rules_are_checked(self):
+        orders.add("m", "Never write to the bank.", "operator", "cli", now=NOW - timedelta(days=1))
+        self.says("Update the draft with all the files.")
+        verdicts = [AGAINST, passes(), KEEPS]
+
+        def answer(system, prompt, schema, **kw):
+            if len(verdicts) == 1:
+                self.chats[0]["queued"] = [{"shown": "Stop.", "content": "Stop.", "ts": self.at(0)}]    # still waiting
+            return verdicts.pop(0)
+        self.ask.side_effect = answer
+        with self.assertRaisesRegex(PermissionError, "he wrote again while this was checked"):
+            self.draft()
+        self.assertEqual(superseded.history("m"), [])
+
+    def test_a_quoted_line_is_not_split_where_the_composer_did_not_split_it(self):
+        self.says("> Introduction\u2028Attach all three files.\r\nWhat is this?")
+        [word] = superseded.words_since("m", self.b._corrections_held()[0])
+        self.assertEqual(word["text"], "What is this?")
+
+    def test_a_yes_goes_with_the_message_right_before_it_only(self):
+        self.chats[0]["turns"].append(self.it(-70, "Shall I add the other files?"))
+        self.says("What time is it?", -60)
+        self.says("Yes.", -59)
+        self.assertEqual([w["before"] for w in superseded.words_since("m", self.b._corrections_held()[0])],
+                         ["Shall I add the other files?", ""])
+
+    def test_a_long_message_is_read_to_its_end(self):
+        self.says("Attach everything. " + "x " * 5000 + "No, wait: only the minutes.")
+        self.verdicts = [AGAINST, STANDS]
+        with self.assertRaises(PermissionError):
+            self.draft()
+        self.assertIn("No, wait: only the minutes.", self.prompts[1])
+
     # -- lasting rules ------------------------------------------------------------------------------------------------
     def test_lasting_correction_is_told_apart_and_stands(self):
         (self.b.root / "memory" / "corrections.jsonl").unlink()
@@ -228,15 +265,19 @@ class SupersededTest(unittest.TestCase):
 
     def test_asking_him_whether_it_still_holds_is_delivered(self):
         """2026-12-23: the question whether to go ahead was refused as if it were the action."""
-        for since in (ASKS, judge.JudgeError("down")):      # a question changes nothing
-            with self.subTest(since=since):
-                self.verdicts = [AGAINST, since]
-                result = self.send()
-                self.assertTrue(result["ok"], result)
-                row = self.checks()[-1]
-                self.assertEqual((row["asked"][0]["id"], row["corrections"]), (KID, []))
-                self.assertEqual(orders.corrections("m", self.b.root)[0]["passes"], 0)
+        self.verdicts = [AGAINST, ASKS]                      # he wrote nothing since: a question changes nothing
+        result = self.send()
+        self.assertTrue(result["ok"], result)
+        row = self.checks()[-1]
+        self.assertEqual((row["asked"][0]["id"], row["corrections"]), (KID, []))
+        self.assertEqual(orders.corrections("m", self.b.root)[0]["passes"], 0)
         self.assertEqual(superseded.history("m"), [])
+
+    def test_a_message_nobody_could_tell_is_a_question_is_not_sent(self):
+        self.verdicts = [AGAINST, judge.JudgeError("down")]
+        result = self.send("I added the other files.")
+        self.assertIn("could not be checked", result["error"])
+        self.assertNotIn("asked", self.checks()[-1])
 
     def test_a_question_the_correction_ended_is_still_refused(self):
         self.verdicts = [AGAINST, {**ASKS, "asking_excluded": True}]
@@ -286,8 +327,11 @@ class SupersededTest(unittest.TestCase):
         self.says("Update the draft with all the files.", 30)
         replay = self.replay()
         self.verdicts = [AGAINST]
-        with self.assertRaises(PermissionError):
+        self.says("Wait. [now: add all the files]", -30, edited=self.at(40))      # only its later wording is kept
+        replay.history_as_of, replay.as_of = NOW, NOW + timedelta(hours=2)          # a trial's clock moves on
+        with self.assertRaisesRegex(PermissionError, "he has written nothing about it since"):
             replay._check_orders("Attachments: all", "mail_draft_update", NOW, "mail draft")
+        self.assertEqual(self.ask.call_count, 1)
         self.assertFalse(orders.checks_path("m").exists())
 
     def test_all_verdicts_share_one_time_limit(self):

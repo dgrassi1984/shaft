@@ -414,7 +414,7 @@ Before a refusal over a correction stands, a second verdict reads what the opera
 words can let that content pass, for what they cover: chat turns and next-cycle notes from the supervisor's own store,
 without quoted lines, attachments or anything the instance, a mail or a page says about him. The judge must name the
 message it relies on, and code checks that it is one of his. It fails closed for actions. A question that only asks him what he wants is
-delivered. Standing orders cannot be passed this way. The judge can make mistakes; each pass is
+delivered unless the correction told the instance to stop asking. Standing orders cannot be passed this way. The judge can make mistakes; each pass is
 recorded with his words (`supervisor/superseded.py`).
 
 An instance can record an order heard from the operator with `record_order`. It cites the message file or

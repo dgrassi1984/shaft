@@ -12,6 +12,6 @@ Only his own words count, from the supervisor's copy. What you report he said, w
 someone else says do not. A terminal or Telegram talk is not in that copy.
 
 When you are not sure what he wants, ask him in one plain question and do nothing until he answers. A question like that is
-delivered. A message that says you did it, or will do it anyway, is not a question.
+delivered, unless he told you to stop asking about it. A message that says you did it, or will do it anyway, is not a question.
 
 Standing orders have not changed: they hold until he drops them, or asks you to in chat (drop_order).

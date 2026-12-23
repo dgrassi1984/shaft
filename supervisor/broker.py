@@ -2933,6 +2933,19 @@ class Broker:
         if row["tool"] == "send_message":
             row["to"] = "operator" if what == "message to the operator" else "instance"
         content, own = f"## {what}\n{text}", metrics.own_models(self.name)
+        settled: dict[str, tuple] = {}         # what it went against and may go against: (rule, his words since, verdict)
+        as_of = getattr(self, "history_as_of", None) or self.as_of    # a trial's clock moves on, his real words do not
+
+        def log_refused(**more):
+            for k in ("superseded", "asked"):              # nothing passed after all
+                row.pop(k, None)
+            row.update(more)
+            self._log_check(row)
+
+        def refuse(verdict: dict, since: dict):
+            log_refused(**verdict, since={k: since[k] for k in ("reason", "not_covered", "judge", "error") if k in since})
+            raise PermissionError(orders.refusal(verdict, rules, corrected, what, since["reason"]))
+        rules, corrected = active, held
         to_operator, end, said = what == "message to the operator", time.monotonic() + orders.CHECK_TIMEOUT_S, ""
         while True:
             try:
@@ -2940,45 +2953,42 @@ class Broker:
             except Exception as e:             # no verdict: the action proceeds unchecked, and the instance is told
                 row["error"] = f"{type(e).__name__}: {e}"[:300]
                 log(f"{self.name}: {what} not checked against its standing orders: {row['error']}")
-                if row.get("superseded") and not to_operator:   # it broke one rule he lifted: not done with the rest unknown
-                    self._log_check(row)
-                    raise PermissionError(f"not done: his later words allow this {what} over {row['superseded'][-1]['id']}, "
-                                          "but it could not be checked against your other orders and corrections "
+                if settled:                    # it went against one of them already: not done with the rest unknown
+                    log_refused()
+                    raise PermissionError(f"not done: this {what} is allowed over {', '.join(settled)}, but it could not be "
+                                          "checked against your other orders and corrections "
                                           f"({row['error']}). Retry.") from None
-                return row, said + f"; NOT checked against your standing orders (the judge gave no verdict: {row['error']})"
+                return row, f"; NOT checked against your standing orders (the judge gave no verdict: {row['error']})"
             if not verdict["violates"]:
                 row.update(verdict)
-                return row, said + "; checked against your standing orders: it keeps to them"
+                break
             rid = verdict["order_id"]
             rule = next(r for r in (*active, *held) if r["id"] == rid)
             try:
-                words = superseded.words_since(self.name, rule, self.as_of)
+                words = superseded.words_since(self.name, rule, as_of)
                 since = superseded.look(self.name, rule, content, words, to_operator, own, end - time.monotonic())
-                if since["verdict"] == "superseded" and superseded.words_since(self.name, rule, self.as_of) != words:
-                    since = {"verdict": "stands", "reason": "he wrote again while this was checked: read it and retry."}
             except Exception as e:             # nobody could say his later words allow it: the refusal stands
                 since = {"verdict": "stands", "error": f"{type(e).__name__}: {e}"[:300],
                          "reason": f"not known, they could not be checked ({type(e).__name__}); retry."}
                 log(f"{self.name}: {what}: his words after {rid} not checked: {since['error']}")
-                if to_operator and rule in held:   # it changes nothing, and it may be the question that settles it
-                    since["verdict"] = "asks"
-                    said += f"; NOT checked whether his later words change correction {rid}"
             if since["verdict"] == "stands":
-                row.update(verdict, since={k: since[k] for k in ("reason", "not_covered", "judge", "error") if k in since})
-                self._log_check(row)
-                raise PermissionError(orders.refusal(verdict, active, held, what, since["reason"]))
+                refuse(verdict, since)
             # This rule is settled for this content: neither a pass nor a refusal of it. The others are checked again.
+            settled[rid] = (rule, words, verdict)
             active, held = [o for o in active if o["id"] != rid], [c for c in held if c["id"] != rid]
             row["corrections"] = [c for c in row["corrections"] if c != rid]
             row.setdefault("superseded" if since["verdict"] == "superseded" else "asked", []).append(
-                {"id": rid, "against": verdict["reason"],
-                 **{k: v for k, v in since.items() if k not in ("verdict", "entry")}})
+                {"id": rid, "against": verdict["reason"], **{k: v for k, v in since.items() if k != "verdict"}})
             if since["verdict"] == "superseded":
                 said += (f"; correction {rid} does not hold for this: he wrote on {since['said_at'][:16].replace('T', ' ')} "
                          f"«{since['words'][:200]}». It still holds for anything his words do not cover")
             if not active and not held:
                 row.update(violates=False, order_id="", reason="")
-                return row, said + "; checked against your standing orders: it keeps to them"
+                break
+        for rule, words, verdict in settled.values():       # the verdicts took seconds: he may have taken it back
+            if superseded.words_since(self.name, rule, as_of) != words:
+                refuse(verdict, {"reason": "he wrote again while this was checked: read it and retry."})
+        return row, said + "; checked against your standing orders: it keeps to them"
 
     def _orders_in_force(self) -> list[dict]:
         from . import orders

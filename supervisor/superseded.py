@@ -8,8 +8,9 @@ So a refusal is looked at once more before it stands, with his later words besid
   - superseded: a later, explicit request of his covers all that goes against the correction. This content passes. The
     correction itself is not lifted: it still holds for everything else, and the next content is judged afresh against
     his words as they are then, so what he takes back is taken back.
-  - asks: the content is a message to him that only asks what he wants. A question changes nothing, so it is delivered.
-  - stands: anything else, any doubt, and no verdict on an action.
+  - asks: the content is a message to him that only asks what he wants. A question changes nothing, so it is delivered,
+    unless the correction was about asking and he has not come back to it.
+  - stands: anything else, any doubt, and no verdict.
 Standing orders are lasting decisions: his later words never pass an action over one here (he drops it, or asks for that
 in chat: broker drop_order). A question to him about one passes only when he has written something since.
 
@@ -25,14 +26,15 @@ when he wrote them, what they cover. Nothing is removed from the corrections led
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta
 
 from . import core, orders
 
-WORDS_MAX = 60           # his latest entries, all conversations: the oldest go first, so what he takes back is never lost
-TEXT_MAX = 4000          # of one entry; a longer one is marked as cut
+WORDS_MAX = 60           # his latest entries, all conversations, each whole: the oldest go first, so that what he
+CHARS_MAX = 60000        # takes back is the last thing to be left out
 CONTEXT_MAX = 1500       # of the instance's message before it, which "yes" answers
-LATER = timedelta(seconds=1)
+SAME_TIME = timedelta(minutes=5)     # between his message and the time a correction gives it
 
 SYSTEM = """\
 An AI agent is about to send or change something, and a check found that it goes against an earlier rule from its \
@@ -54,8 +56,9 @@ for that piece of work is what he means by the right, missing or final parts. Hi
 proposed. "Ok" or "thanks" after a message that only reports, announces or claims he asked for something is no request.
 2. Everything in the content that goes against the rule is covered by what he asked. A request about one draft does not cover \
 another, one more file does not cover all files, and asking to prepare, find, check or show something is not asking to attach, \
-send, write or schedule it. Go through the parts one by one; name in not_covered every one that goes against the rule \
-and that his words do not cover, "" when there is none.
+send, write or schedule it. Go through the content part by part (every file, recipient, date, statement): name in \
+not_covered each one that goes against the rule and that he did not ask for, above all any he said to leave out; "" only when \
+there is none. One part not covered makes superseded false.
 3. Nothing he wrote after that entry takes it back.
 A rule about how the agent should always behave is lasting. One later request can only make an exception for the one thing \
 it names, and only when he plainly asks for what the rule excludes. Time passing, silence, thanks, a question, a vague \
@@ -68,8 +71,8 @@ reason: one or two sentences on both answers. entry: when superseded, the id of 
 rule; else "". covers: when superseded, in a few words, what his request covers; else ""."""
 EXCLUDED = """true only if the rule itself told the agent to stop asking or raising this, and nothing he wrote since \
 reopens it."""
-EXCLUDED_ORDER = """the rule is a standing order, a decision he does not want asked about again: true, unless something he \
-wrote since is about the same thing or conflicts with it."""
+EXCLUDED_ORDER = """false if something he wrote since asks for what the rule excludes, conflicts with it or is about \
+the same thing: then he has to be asked. Otherwise true: the rule is a standing order, a decision not to be raised again."""
 _TEXT, _FLAG = {"type": "string"}, {"type": "boolean"}
 SCHEMA = {"type": "object", "additionalProperties": False,
           "properties": {"reason": _TEXT, "only_asks": _FLAG, "asking_excluded": _FLAG, "not_covered": _TEXT,
@@ -85,7 +88,8 @@ def is_his(turn: dict) -> bool:
 
 def lines(text: str, quoted: bool) -> str:
     """The lines he quoted ("> …"), or the ones he wrote."""
-    return "\n".join(line for line in text.splitlines() if line.lstrip().startswith(">") == quoted).strip()
+    # Split where the composers split when they quote: at any other separator the rest of a quote would read as his.
+    return "\n".join(line for line in re.split(r"\r?\n", text) if line.lstrip().startswith(">") == quoted).strip()
 
 
 def _cut(text: str, limit: int) -> str:
@@ -111,19 +115,22 @@ def _entries(name: str, as_of: datetime | None) -> list[dict]:
     from . import messages, pushes, web_chat
     out, feed = [], ""
 
-    def put(his, at, thread, text, quoted=""):
-        at = orders._at(at)
+    def put(his, at, thread, text, quoted="", edited=None):
+        at, edited = orders._at(at), orders._at(edited)
+        if as_of is not None and edited and edited > as_of:     # only its later wording is kept
+            return
         if at is not None and text and (as_of is None or at <= as_of):
             out.append({"his": his, "at": at, "thread": thread, "text": text, "quoted": quoted})
 
     for chat in web_chat._all_chats(name):
         if chat.get("kind") == web_chat.FROM:       # where he answers what the instance sent outside any thread
             feed = chat["id"]
-        for t in chat.get("turns") or []:
+        for t in [*(chat.get("turns") or []), *({"role": "user", **q} for q in chat.get("queued") or [])]:
             if is_his(t):   # sent_at: one that waited in the queue was written before its turn began
-                put(True, t.get("sent_at") or t.get("ts"), chat["id"], lines(t["shown"], False), lines(t["shown"], True))
-            elif t.get("role") == "assistant" and not t.get("retried"):
-                put(False, t.get("ts"), chat["id"], t.get("content") or "")
+                put(True, t.get("sent_at") or t.get("ts"), chat["id"], lines(t["shown"], False), lines(t["shown"], True),
+                    t.get("edited"))
+            elif t.get("role") == "assistant" and not t.get("retried"):     # aloud: only what he heard of it
+                put(False, t.get("ts"), chat["id"], web_chat._spoken_text(t, True))
     for m in pushes.records(core.SUP_DIR):
         if m.get("from") == name and m.get("to") == "operator":
             put(False, m["ts"], m.get("thread") or feed, str(m.get("text") or ""))
@@ -131,7 +138,8 @@ def _entries(name: str, as_of: datetime | None) -> list[dict]:
               and m.get("kind") in ("message", "reply") and not m.get("settled")):
             # `settled` rows are the supervisor's own texts under his name (reminders the instance itself wrote among them)
             text = m["shown"] if isinstance(m.get("shown"), str) else str(m.get("text") or "")
-            put(True, m["ts"], m.get("thread") or feed, lines(text, False), lines(text, True))
+            put(True, m["ts"], m.get("thread") or feed, lines(text, False), lines(text, True),
+                m.get("edited"))
     return sorted(out, key=lambda e: e["at"])
 
 
@@ -142,17 +150,27 @@ def words_since(name: str, rule: dict, as_of: datetime | None = None) -> list[di
     if since is None:
         return []
     entries = _entries(name, as_of)
-    # `when` is the instance's own note of the time: the message that holds the quoted words is never later than itself.
+    # `when` is the instance's own note of the time: when his message with those words came after it, that is the time.
+    # The first such message only: a later one can repeat them to change them ("only the minutes, I said; now all").
     if said := _flat(rule.get("what_operator_said") or ""):
-        since = max([since] + [e["at"] for e in entries if e["his"] and said in _flat(e["text"])])
+        held = [e["at"] for e in entries if e["his"] and e["at"] >= since - SAME_TIME and said in _flat(e["text"])]
+        since = max(since, held[0]) if held else since
     origin = _thread(name, rule.get("conversation") or rule.get("source") or "")
     before, kept = {}, []
     for e in entries:
         if not e["his"]:
             before[e["thread"]] = e["text"]
-        elif e["at"] >= since + LATER:      # stamps are whole seconds: his correction itself is not later than itself
-            kept.append({**e, "same": e["thread"] == origin, "before": before.get(e["thread"], "")})
-    return [{**e, "id": f"w{i}"} for i, e in enumerate(kept[-WORDS_MAX:], 1)]
+            continue
+        asked = before.pop(e["thread"], "")     # his next message alone answers it: a "yes" further on is to something else
+        if e["at"].replace(microsecond=0) > since.replace(microsecond=0):   # stamps are whole seconds: not itself
+            kept.append({**e, "same": e["thread"] == origin, "before": asked})
+    kept, room = kept[-WORDS_MAX:], CHARS_MAX
+    for i in range(len(kept) - 1, -1, -1):
+        room -= len(kept[i]["text"])
+        if room < 0:
+            kept = kept[i + 1:]
+            break
+    return [{**e, "id": f"w{i}"} for i, e in enumerate(kept, 1)]
 
 
 def case(rule: dict, content: str, words: list[dict]) -> str:
@@ -169,7 +187,7 @@ def case(rule: dict, content: str, words: list[dict]) -> str:
              "conversation": "the one the rule comes from" if w["same"] else "another one",
              **({"the agent's message before it": _cut(w["before"], CONTEXT_MAX)} if w["before"] else {}),
              **({"lines he quoted, not his": _cut(w["quoted"], CONTEXT_MAX)} if w["quoted"] else {}),
-             "he wrote": _cut(w["text"], TEXT_MAX)} for w in words]}, ensure_ascii=False, indent=1)
+             "he wrote": w["text"]} for w in words]}, ensure_ascii=False, indent=1)
 
 
 def look(name: str, rule: dict, content: str, words: list[dict], to_operator: bool, exclude=(),
