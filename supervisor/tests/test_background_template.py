@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -48,11 +49,11 @@ class ConversationSideTest(BackgroundCase):
         for part in ("10 min", "Compare the two contracts", "read_file", "step 7"):
             self.assertIn(part, status)
         self.assertTrue(background.control(self.root, "t1", {"action": "tell"}).startswith("ERROR"))
-        background.control(self.root, "t1", {"action": "tell", "text": "Leave the annexes out"})
+        background.control(self.root, "t1", {"action": "tell", "text": "Leave the annexes\u2028out"})
         background.said(self.root, "t1", "What is the weather?", "Sunny.")
         notes = self.notes_of(pid)
         (message,) = notes()
-        for part in ("Leave the annexes out", "What is the weather?", "Sunny.", "conversation t1", "newest instruction"):
+        for part in ("Leave the annexes\u2028out", "What is the weather?", "Sunny.", "conversation t1", "newest instruction"):
             self.assertIn(part, message["content"])
         self.assertEqual((notes(), notes.stopped), ([], False))         # each is said once
         background.control(self.root, "t1", {"action": "stop", "text": "Not needed any more"})
@@ -143,6 +144,16 @@ class SharedFilesTest(BackgroundCase):
         said = self.rewrite("notes/plan.txt")
         self.assertTrue(said.startswith("ERROR: not written"), said)
         self.assertIn("two, written by the other run", (self.root / "notes/plan.txt").read_text())
+
+    def test_nor_after_a_conversation_that_began_and_ended_since_i_read_it(self):
+        box = tools.Toolbox(self.root)
+        path = self.root / "notes/plan.txt"
+        path.write_text("one\n")
+        box.run("read_file", json.dumps({"path": "notes/plan.txt"}))
+        path.write_text("one\ntwo\n")
+        (self.root / ".tmp/overlap").write_text(str(time.time_ns()))           # the supervisor's, on its way back
+        write = json.dumps({"path": "notes/plan.txt", "content": "three\n", "replace": True})
+        self.assertTrue(box.run("write_file", write).startswith("ERROR: not written"))
 
     def test_alone_nothing_changes(self):
         self.assertFalse(self.rewrite("notes/plan.txt").startswith("ERROR"))

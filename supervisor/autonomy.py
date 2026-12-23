@@ -427,9 +427,11 @@ def decide_wakes(now: datetime, st: dict, names: list[str], interval_of, awake_o
         # After a cycle the instance itself ended as nothing worth doing, the idle wake waits longer, once (not
         # compounding); the entry is gone at its next cycle, and an unread message or a due commitment wakes it anyway.
         idle = idle_after * IDLE_BACKOFF if (st.get("idle_exits") or {}).get(name) else idle_after
-        if since and busy_of(name):
-            idle += now - since
-        go, why = wake_gate(now, since, until, idle, lambda: facts_of(name, since, until))
+        clock = since
+        if busy_of(name):
+            clock = since or now
+            idle += now - clock
+        go, why = wake_gate(now, clock, until, idle, lambda: facts_of(name, since, until))
         (start if go else skip)[name] = why
     return start, skip
 

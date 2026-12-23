@@ -187,11 +187,13 @@ def config_settled(name: str) -> None:
 
 
 class Alongside:
-    """One live cycle's going beside a conversation, and back. `held`: its run lock (runner._Held)."""
+    """One live cycle's going beside a conversation, and back. `held`: its run lock (runner._Held). Another run that a
+    reply can pause (a sleep, `live` false) never goes beside one; it only keeps its place while paused (reserve)."""
 
-    def __init__(self, name: str, held):
-        self.name, self.held = name, held
+    def __init__(self, name: str, held, live: bool = True):
+        self.name, self.held, self.live = name, held, live
         self.marker = self.ledger = self.reserved = self.shown = None
+        self.floor: dict = {}                    # its journal and core before replies could change them (runner._floor)
         self.before: dict = {}                   # what the cycle started from (runner._snapshot)
         self.mu = threading.RLock()
 
@@ -204,7 +206,7 @@ class Alongside:
         with self.mu:
             if self.on:
                 return True
-            if not talking(self.name):
+            if not self.live or not talking(self.name):
                 return False
             path = _locks() / f"{self.name}.alongside"
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -252,6 +254,7 @@ class Alongside:
             from .core import UnsafePath, safe_write
             try:
                 safe_write(root, ".tmp/beside", str(pid))
+                safe_write(root, ".tmp/overlap", str(time.time_ns()))     # kept: background.overlapped
                 self.shown = root
             except (OSError, UnsafePath) as e:
                 log(f"{self.name}: .tmp/beside not written: {e}")
@@ -309,9 +312,10 @@ class Alongside:
         _here.pop(self.name, None)
         root, self.shown = self.shown, None
         if root is not None:
-            from .core import UnsafePath, unlink_beneath
+            from .core import UnsafePath, safe_write, unlink_beneath
             try:
                 unlink_beneath(root, ".tmp/beside")
+                safe_write(root, ".tmp/overlap", str(time.time_ns()))
             except (OSError, UnsafePath):
                 pass
         if f is not None:

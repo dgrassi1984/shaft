@@ -96,10 +96,12 @@ def marks(root: Path) -> dict[str, int]:
     return out
 
 
-def scrub_mind(name: str, root: Path, since: datetime, marks: dict[str, int] | None = None) -> int:
+def scrub_mind(name: str, root: Path, since: datetime, marks: dict[str, int] | None = None,
+               seen: dict | None = None) -> int:
     """Scrub what a run wrote to the journal, its dated episodes and its messages: known secret values (the
     supervisor's and the instance's) and credential fields. `marks` (from marks(), taken before the run) limits an
-    append-only file to the part the run added."""
+    append-only file to the part the run added. `seen`: a second call with the same dict reads again only the files
+    changed since the first."""
     from .gate import _write_fresh
 
     values, marks = secret_values(root), marks or {}
@@ -128,6 +130,11 @@ def scrub_mind(name: str, root: Path, since: datetime, marks: dict[str, int] | N
 
     count = 0
     for rel in paths:
+        if seen is not None:
+            stamp = core.file_stamp(root, rel)
+            if stamp is not None and seen.get(rel) == stamp:
+                continue
+            seen[rel] = stamp
         try:
             data = core.read_beneath(root, Path(rel).parts)
         except (FileNotFoundError, core.UnsafePath):

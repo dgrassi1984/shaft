@@ -639,10 +639,11 @@ def run_agent(name: str, kind: str, agent_args: list[str], interactive: bool, wa
     root = instance_root(name)
     held = _Held(name, kind, shared=shared)
     held.acquire(wait_lock)
-    if kind == "live" and not interactive and not driver:
-        held.along = alongside.Alongside(name, held)
+    if kind in PAUSABLE and not interactive and not driver:
+        held.along = alongside.Alongside(name, held, live=kind == "live")
     try:
         if held.along is not None:
+            held.along.floor = _floor(root)
             held.along.enter()     # the operator is talking: the instance is his again before this cycle prepares
         run = partial(_run_begun, name, held, partial(_run, name, root, kind, agent_args, interactive, output, driver,
                                                       held=held, talk_id=talk_id, **({"model": model} if model else {})))
@@ -733,6 +734,12 @@ def _run_begun(name: str, held: _Held, run) -> int:
 MEASURING = "measure"   # the holder's kind while the supervisor measures a finished cycle: it lends the instance to a
                         # reply (_YieldToReplies) and is never asked to yield — a yield flag left by a reply would
                         # end the next cycle at its first turn
+
+
+def _floor(root: Path) -> dict:
+    """The journal and core a cycle about to go beside a conversation starts from: read while no reply is changing them,
+    as its snapshot is taken only when replies may be at work again."""
+    return {"journal": safe_read(root, JOURNAL, "", errors="replace"), "core": _core(root)}
 
 
 class _Held:
@@ -886,9 +893,11 @@ def _pause(name: str, root: Path, kind: str, proc, held: _Held, run: dict, broke
             held.along.reserve()
         held.release()
         while replying(name):
-            if held.along is not None and held.along.enter():    # the operator began to talk aloud meanwhile (#419)
-                beside = True
-                break
+            if held.along is not None and alongside.between_turns(name):   # he began to talk aloud meanwhile (#419), and
+                held.along.floor = _floor(root)                            # no reply is left with changes to settle
+                if held.along.enter():
+                    beside = True
+                    break
             time.sleep(1)
         if not beside:
             held.acquire(wait=True)
@@ -905,7 +914,7 @@ def _pause(name: str, root: Path, kind: str, proc, held: _Held, run: dict, broke
         held.along.hold_ledger()
     # The conversation's changes are not mine.
     approved = _reconcile(name, root, **({"settle": False} if beside else {}))
-    run["before"] = _snapshot(root, approved)
+    run["before"] = {**_snapshot(root, approved), **(held.along.floor if beside else {})}
     if held.along is not None:
         held.along.started_from(run["before"])
     run["seen"], run["cseen"] = len(broker.handoffs), len(broker.config_writes)
@@ -971,6 +980,11 @@ class _YieldToReplies:
         self._lend()
         self.given_at = time.monotonic()
 
+    def drop(self) -> None:
+        """Nothing is measured after all: what was lent stays with the replies."""
+        self.given_at = None
+        self._unlend()
+
     def _lend(self) -> None:
         """Lock the marker for as long as the instance is lent (run_lock: _measuring_elsewhere)."""
         path = SUP_DIR / "locks" / f"{self.name}.measuring"
@@ -1020,7 +1034,7 @@ class _YieldToReplies:
         if given is None:
             return
         while replying(self.name):
-            if self.along is not None and alongside.talking(self.name):
+            if self.along is not None and self.along.live and alongside.talking(self.name):
                 self.away = True
                 self._unlend()
                 return
@@ -1053,9 +1067,10 @@ def _snapshot(root: Path, code=_READ) -> dict:
             "core": _core_of(pers), "started": datetime.now(), "marks": redact.marks(root)}
 
 
-def _scrub_mind(name: str, root: Path, before: dict) -> None:
+def _scrub_mind(name: str, root: Path, before: dict):
     """Secret values and credential fields out of what the run wrote to its mind, before it is committed (#104), and
-    out of what replies left to this commit. A failure is logged, never the run's end."""
+    out of what replies left to this commit. A failure is logged, never the run's end. Returns the last look
+    commit_state takes with the mind's write lock held, at what changed since: another run may be writing too."""
     from . import redact
     since, marks = before.get("started") or datetime.now(), before.get("marks")
     if (cycle := alongside.baseline(name)) is not None:      # what the cycle beside it wrote is committed with this
@@ -1066,11 +1081,22 @@ def _scrub_mind(name: str, root: Path, before: dict) -> None:
         for _, at, sizes in left:
             since = min(since, at)
             marks = {p: min(n, sizes[p]) for p, n in (marks or {}).items() if p in sizes}
-        redact.scrub_mind(name, root, since, marks)
+    except Exception as e:
+        left = []
+        log(f"{name}: what replies left to scrub could not be read — {type(e).__name__}: {e}")
+    seen: dict = {}
+
+    def look() -> bool:
+        try:
+            redact.scrub_mind(name, root, since, marks, seen)
+            return True
+        except Exception as e:
+            log(f"{name}: secrets NOT scrubbed from its mind files — {type(e).__name__}: {e}")
+            return False
+    if look():
         for path, _, _ in left:
             path.unlink(missing_ok=True)
-    except Exception as e:
-        log(f"{name}: secrets NOT scrubbed from its mind files — {type(e).__name__}: {e}")
+    return look
 
 
 def _uncommitted_code(root: Path) -> dict[str, bytes | None]:
@@ -1598,6 +1624,8 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
             _clean_tmp(root)
         run = {"before": _snapshot(root, _reconcile(name, root, **({"settle": False} if others else {}))),
                "seen": 0, "cseen": 0}
+        if along is not None and along.on:
+            run["before"].update(along.floor)
         if shared:
             _unsettled_reply(name, held, run["before"])
     if along is not None:
@@ -1746,7 +1774,7 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
             along.let_ledger_go()                   # its episode is written: its promises are judged with this commit
         settled = _settle_shared(name, held, settle, writes) if shared else settle(writes, defer_code=beside)
     measuring = None
-    if beside and settled:
+    if beside:                                      # even when its commit failed: replies left their checks to it
         measuring = _hand_over(name, root, kind, along, held, run["before"])
         if measuring is None:                       # a reply left it something to check: all of it is, now
             with settling(name), core.timed_phases(f"{name}: settling its {kind} after the conversation"):
@@ -1757,6 +1785,8 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
         from . import web_chat
         web_chat._docs_now(name)                    # what the cycle wrote is kept as versions
     if not settled:
+        if measuring is not None:
+            measuring.drop()
         return code or 1
     if kind in ("live", "sleep") and broker.root == (INSTANCES / name).resolve():
         _tell_broken(name, broker)
@@ -1769,8 +1799,8 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
         if yielding.away:                           # its statistics go with the next commit
             return code
     with alongside.settling(name):
-        _scrub_mind(name, root, run["before"])
-        commit_state(name, "measurement", [])
+        look = _scrub_mind(name, root, run["before"])
+        commit_state(name, "measurement", [], last_look=look)
     return code
 
 
@@ -2051,21 +2081,10 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
         (SUP_DIR / "code_changes").mkdir(parents=True, exist_ok=True)
         with (SUP_DIR / "code_changes" / f"{name}.jsonl").open("a") as f:
             f.write(json.dumps(record) + "\n")
-    late = {}
-    if alongside.active(name):      # the other side may write between this scrub and the commit: looked at again in it
-        from . import redact
-        since, marks = datetime.now(), redact.marks(root)
-
-        def last_look() -> None:
-            try:
-                redact.scrub_mind(name, root, since, marks)
-            except Exception as e:
-                log(f"{name}: secrets NOT looked for again before the commit — {type(e).__name__}: {e}")
-        late = {"last_look": last_look}
     with core.timed_phase("secret scrub"):
-        _scrub_mind(name, root, before)
+        look = _scrub_mind(name, root, before)
     with core.timed_phase("commit"):
-        committed = commit_state(name, kind, kept, note=note, gated=after, **late)
+        committed = commit_state(name, kind, kept, note=note, gated=after, last_look=look)
     _check_kept(name, root, after, kept)
     if approved is not None:
         # #243: a change held on the code is never approved by a settle that did not gate and commit it (a run that
