@@ -260,14 +260,7 @@ struct VoiceSessionOrderTests {
             response.beforeReply = { await gate.wait() }
             return response
         }
-        let releaseIfStalled = Task {
-            do { try await Task.sleep(for: .seconds(2)) } catch { return }
-            gate.release()
-        }
-        defer {
-            releaseIfStalled.cancel()
-            gate.release()
-        }
+        defer { gate.release() }
         let folder = try temporaryFolder("voice-quit-draft")
         defer { try? FileManager.default.removeItem(at: folder) }
         let owner = InstancesStore(client: server.client, outbox: try Outbox(directory: folder.appending(path: "o")),
@@ -283,6 +276,12 @@ struct VoiceSessionOrderTests {
         try await waitFor("words") { session.transcript == "unanswered words" }
         session.submit()
         try await waitFor("send began") { server.requests.contains { $0.path.hasSuffix("/send") } }
+        let releaseIfStalled = Task {
+            do { try await Task.sleep(for: .seconds(180)) } catch { return }
+            Issue.record("Quit did not finish while the send was held.")
+            gate.release()
+        }
+        defer { releaseIfStalled.cancel() }
         await VoiceSession.waitForQuit(timeout: .milliseconds(100), closing: {
             await session.end()
             await session.waitForPendingSends()
@@ -617,6 +616,7 @@ struct VoiceSessionOrderTests {
     /// first turn's reply until the second turn was sent, then the second's.
     private func run(firstFails: Bool) async throws -> (spoken: [String], paths: [String]) {
         let gate = Gate()
+        defer { gate.release() }
         let server = StubServer { _ in .json(404, "{}") }
         server.setAnswer { [weak server] request in
             let path = request.path
@@ -653,10 +653,11 @@ struct VoiceSessionOrderTests {
         transcriber.say("What is the first question?")
         try await waitFor("the first turn sent") { server.requests.contains { $0.path.hasSuffix("/send") } }
         try await waitFor("thinking") { session.state == .thinking }
+        session.setAutoSend(false)
         transcriber.say("Hold on, use Rome.")                   // talks over it before its send has answered
         try await waitFor("you talking") { session.state == .userTalking }
         session.submit()
-        try await Task.sleep(for: .milliseconds(200))
+        try await waitFor("the second turn decided") { session.state == .thinking }
         gate.release()
         try await waitFor("the second turn's answer spoken") { speech.said.contains("New words.") }
         try await Task.sleep(for: .milliseconds(300))
@@ -670,6 +671,7 @@ struct VoiceSessionOrderTests {
     @Test(arguments: [false, true])
     func anAdditionBeforeTheFirstSendAnswersLeavesBothRepliesFollowed(additionFails: Bool) async throws {
         let gate = Gate()
+        defer { gate.release() }
         let server = StubServer { _ in .json(404, "{}") }
         server.setAnswer { request in
             let path = request.path, body = String(decoding: request.body, as: UTF8.self)
@@ -698,11 +700,13 @@ struct VoiceSessionOrderTests {
         try await session.start()
         defer { Task { await session.end() } }
         transcriber.say("What is the first question?")
+        try await waitFor("the first turn sent") { server.requests.contains { $0.path.hasSuffix("/send") } }
         try await waitFor("thinking") { session.state == .thinking }
+        session.setAutoSend(false)
         transcriber.say("Add that it is for Rome.")
         try await waitFor("you talking") { session.state == .userTalking }
         session.submit()
-        try await Task.sleep(for: .milliseconds(200))
+        try await waitFor("the addition decided") { session.state == .thinking }
         gate.release()
         try await waitFor("the first reply spoken") { speech.said.contains("Old words.") }
         if additionFails {
