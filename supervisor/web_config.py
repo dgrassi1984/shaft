@@ -314,7 +314,7 @@ def config_page(name: str, fs: list[dict], history: list[str]) -> Html:
 def orders_panel(name: str) -> Html:
     """The standing orders (orders.py) on the Config page: each in force with its Drop, the corrections its messages
     are still checked against, and a field to add one. Added and dropped through `shaft orders`."""
-    from . import core, orders
+    from . import core, orders, superseded
     from .web_actions import button
     rows = [h('<li><b>{i}</b> {t} <span class="dim">· {by}, {at}{src}</span> {drop}</li>', i=o["id"], t=o["text"],
               by="yours" if o["by"] == "operator" else f"recorded by {name} from what you said",
@@ -333,6 +333,9 @@ def orders_panel(name: str) -> Html:
     held = [h('<li><b>{i}</b> {said} <span class="dim">· {n} of {need} messages passed</span></li>', i=c["id"],
               said=c["what_operator_said"], n=c["passes"], need=orders.CORRECTION_PASSES)
             for c in orders.corrections(name, core.INSTANCES / name)]
+    past = [h('<li><b>{i}</b> {covers} <span class="dim">· {at}, because you wrote: «{words}»</span></li>', i=s["id"],
+              covers=s["covers"], at=s["at"][:16].replace("T", " "), words=s["words"])
+            for s in superseded.history(name)[:20]]
     add = h('<form class="act" data-post="/action/orders-add" data-reset="1" data-confirm="Add this standing order for '
             '{n}? It is shown to it verbatim in every run and conversation, and every message it sends you is checked '
             'against it."{a}><input type="hidden" name="name" value="{n}"><textarea name="text" rows="2" maxlength="{max}" '
@@ -342,12 +345,14 @@ def orders_panel(name: str) -> Html:
     return h('<section class="panel" data-row id="orders"><h2>Standing orders (shaft orders)</h2><p class="dim">'
              'Decisions that stay decided. {n} is shown each one verbatim in every run and conversation; a message it '
              'sends you that goes against one is refused by the judge with the order quoted. It can record an order it '
-             'heard from you; it can drop or replace one when you ask in chat.</p>{list}{dropped}{held}{add}</section>', n=name,
+             'heard from you; it can drop or replace one when you ask in chat.</p>{list}{dropped}{held}{past}{add}</section>', n=name,
              list=h('<ul class="lines">{li}</ul>', li=join(rows)) if rows else h('<p class="dim">none</p>'),
              dropped=h('<details><summary>Dropped</summary>{rows}</details>',
                        rows=h('<ul class="lines">{li}</ul>', li=join(dropped)) if dropped else h('<p>none</p>')),
              held=h('<h3>Corrections still checked on its messages (each until {need} in a row pass)</h3>'
                     '<ul class="lines">{li}</ul>', need=orders.CORRECTION_PASSES, li=join(held)) if held else Html(""),
+             past=h('<details><summary>Corrections your later words set aside</summary><ul class="lines">{li}</ul>'
+                    '</details>', li=join(past)) if past else Html(""),
              add=add)
 
 
