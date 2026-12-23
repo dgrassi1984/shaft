@@ -41,6 +41,7 @@ class DecideTest(unittest.TestCase):
             ("refuse", "click", {"url": "https://bank.example/"}),
             ("refuse", "type", {"sensitive": "card", "editable": True}),
             ("refuse", "click", {"submits": True, "form": {"sensitive": True}}),
+            ("refuse", "click", {"submits": True, "label": "Send", "form": {"files": True}}),
             ("free", "click", {"submits": True, "search": True, "form": {"method": "get"}}),
             ("ask", "click", {"tag": "a", "href": "https://private.example/delete", "label": "Next"}),
             ("refuse", "click", {"download": True}),
@@ -168,6 +169,12 @@ class EndToEndTest(ActCase):
         call, ref, handle, look = self.visit("/frame-link")
         self.assertIn("covered", call("browser_act", tab=handle, action="click", ref=ref("Story", look)).lower())
         self.assertNotIn(("frame.example", "/frame-clicked"), self.browser.site.seen)
+
+    def test_a_field_that_refuses_text(self):
+        call, ref, handle, look = self.visit("/stubborn")
+        self.assertNotIn("private-plain", look)
+        self.assertIn("does not hold exactly that text",
+                      call("browser_act", tab=handle, action="type", ref=ref("Message", look), text="hello"))
 
     def test_next_in_a_shop(self):
         call, ref, handle, look = self.visit("/shop")
@@ -415,7 +422,9 @@ class ActTest(ActCase):
         web_chat.load.return_value["turns"][0]["shown"] = whole
         with mock.patch.object(orders, "_verdict", return_value={"allowed": False}) as judge:
             self.assertFalse(self.begin(broker, asked="use this tab").result()["ok"])
-        self.assertIn(whole, json.loads(judge.call_args.args[2])["operator messages"])
+        prompt = json.loads(judge.call_args.args[2])
+        self.assertIn(whole, prompt["operator messages"])
+        self.assertNotIn("title", " ".join(prompt))   # a site writes it, and could write a permission there
         self.assertIsNone(self.work(wait=0))
 
     def test_one_line_field_takes_one_line(self):

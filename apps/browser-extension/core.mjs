@@ -113,6 +113,7 @@ export function sensitiveField(type, autocomplete, name, label) {
   if (/(?:^|\s)cc-[\w-]+(?:\s|$)/i.test(autocomplete) ||
       /credit ?card|debit ?card|card ?(?:number|no|num|name|holder|exp|cvc|cvv|code)|\b(?:ccnum|cc ?number|cc ?exp|cvc|cvv|csc|pan)\b|numero (?:della |di )?carta|scadenza carta|\b(?:exp|expiry|expiration) ?(?:month|year|date)\b/.test(hint)) return "card";
   if (/\bone-time-code\b/i.test(autocomplete) ||
+      [...name.split(" "), label].some(text => /^\W*(?:code|codice|passcode|token)\W*$/i.test(text)) ||
       /\b(?:otp|totp|mfa|2fa|pin)\b|(?:one ?time|verification|security|auth(?:entication)?|access|codice) ?(?:code|otp|passcode|token)|codice di (?:verifica|sicurezza)/.test(hint)) return "code";
   return "";
 }
@@ -243,6 +244,15 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething) {
   }
   if (mode === "active") return this.getRootNode().activeElement === this;
   if (mode === "connected") return this.isConnected && this.ownerDocument === document;
+  // Keys the page never got, and text the field did not take.
+  if (mode === "listen") {
+    globalThis.shaftHeard = false;
+    window.addEventListener("keydown", event => { if (event.isTrusted) globalThis.shaftHeard = true; }, { capture: true, once: true });
+    return true;
+  }
+  if (mode === "heard") return globalThis.shaftHeard;
+  if (mode === "onStrip") return document.elementFromPoint(4, 4)?.id === "shaft-browser-signal";
+  if (mode === "holds") return clean(this.isContentEditable ? this.innerText : this.value) === clean(arg);
   if (mode === "choose") {
     const index = Array.from(this.options).findIndex(option => option.label === arg.text && option.value === arg.value);
     if (index < 0) return false;
@@ -356,7 +366,8 @@ export function inspectPage(mode, arg, sensitiveField, sellsSomething) {
     search: kind === "search" || role(el) === "searchbox" || form && method === "get" &&
       !!form.closest('[role="search"]') || false,
     sensitive: sensitive(el), in_form: !!form,
-    form: form ? { method, action: destination, sensitive: candidates.some(field => !!sensitive(field)) } : null,
+    form: form ? { method, action: destination, sensitive: candidates.some(field => !!sensitive(field)),
+      files: candidates.some(field => type(field) === "file" && field.files.length > 0) } : null,
     fields, fields_more: fields.length > 40,
     hidden_fields: candidates.filter(field => type(field) === "hidden").length,
     shop: sellsSomething(`${location.pathname} ${location.search} ${document.title}`,

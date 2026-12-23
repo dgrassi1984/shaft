@@ -210,6 +210,8 @@ class Site(BaseHTTPRequestHandler):
             "/frame-link": """<title>Frame link</title><a href="/story" aria-label="Story"
                 style="display:block;position:absolute;top:100px;left:0;width:400px;height:200px"><iframe
                 src="http://frame.example/clickable" style="width:400px;height:200px;border:0"></iframe></a>""",
+            "/stubborn": """<title>Stubborn</title><label>Message <input onbeforeinput="event.preventDefault()"></label>
+                <label>Code <input value="private-plain"></label>""",
             "/clickable": """<body onmousedown="fetch('/frame-clicked')" style="height:200px">x</body>""",
             "/shop": """<title>Shoes</title><p>Red shoes, 49,90 &euro;</p><button onclick="fetch('/next-clicked')">Next</button>
                 <a href="/sizes">Sizes</a>""",
@@ -394,7 +396,8 @@ class ChromiumTest(unittest.TestCase):
         self.assertEqual(next(row["value"] for row in look["outline"] if row.get("name") == "Message"), "before")
         stale = facts("click", "Submit override", look)
         form = stale["facts"]
-        self.assertEqual(form["form"], {"method": "post", "action": "http://news.example/override", "sensitive": False})
+        self.assertEqual(form["form"], {"method": "post", "action": "http://news.example/override",
+                                        "sensitive": False, "files": False})
         self.assertEqual(form["target"], "sink")
         self.assertEqual(form["hidden_fields"], 1)
         self.assertEqual(form["fields"], [{"label": "Message", "value": "before", "cut": False}])

@@ -139,6 +139,7 @@ function drawStrip(who, run, italian) {
   host.style.cssText = "all:initial!important;position:fixed!important;top:0!important;left:0!important;right:0!important;z-index:2147483647!important;pointer-events:none!important";
   const shadow = host.attachShadow({ mode: "closed" });
   const strip = document.createElement("div");
+  host.addEventListener("mousedown", event => { event.preventDefault(); event.stopPropagation(); });
   strip.style.cssText = "font:14px system-ui;color:white;background:#202632;padding:6px 12px;display:flex;align-items:center;justify-content:center;gap:12px";
   strip.textContent = italian ? `SHAFT · ${who} sta usando questa scheda` : `SHAFT · ${who} is using this tab`;
   const button = document.createElement("button");
@@ -273,6 +274,7 @@ async function facts(state, page, object) {
 function allowed(state, data) {
   const { facts } = data;
   if (facts.disabled || facts.sensitive || facts.type === "file" || facts.download ||
+      (facts.submits || state.args.action === "press" && state.args.key === "Enter") && facts.form?.files ||
       ((facts.submits || state.args.action === "press" && state.args.key === "Enter") && facts.form?.sensitive) ||
       facts.href && (!/^https?:/i.test(facts.href) || localPatterns.some(pattern => new RegExp(pattern, "i").test(facts.href)))) {
     fail("not-allowed");
@@ -297,6 +299,33 @@ async function key(state, key) {
     ...(key === "Enter" ? { text: "\r" } : {}),
   }, true);
   await command(state, "Input.dispatchKeyEvent", { ...params, type: "keyUp" }, true);
+}
+
+// Vivaldi gives a background tab no keys until it has had a mouse click. A Shift that does not arrive tells, and the
+// click goes to SHAFT's own strip, so nothing on the page is pressed.
+async function wake(state, object) {
+  const probe = async mode => (await call(state, object, inspection, [{ value: mode }, { value: null }])).value;
+  const shift = { key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 };
+  const hears = async () => {
+    await probe("listen");
+    await command(state, "Input.dispatchKeyEvent", { ...shift, type: "rawKeyDown", modifiers: 8 });
+    await command(state, "Input.dispatchKeyEvent", { ...shift, type: "keyUp" });
+    return probe("heard");
+  };
+  if (await hears()) return;
+  const touch = on => chrome.scripting.executeScript({ target: state.target, world: "ISOLATED", args: [on],
+    func: on => globalThis.shaftStrip?.style.setProperty("pointer-events", on ? "auto" : "none", "important") });
+  await touch(true);
+  try {
+    if (!await probe("onStrip")) fail("failed");
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await command(state, "Input.dispatchMouseEvent", { x: 4, y: 4, type, button: "left", clickCount: 1 });
+    }
+  } finally {
+    await touch(false).catch(() => {});
+  }
+  await command(state, "DOM.focus", { objectId: object });
+  if (!await hears()) fail("failed");
 }
 
 async function prepareSubmit(state) {
@@ -343,6 +372,7 @@ async function act(state, page, object) {
   if (withRef.has(args.action)) {
     await command(state, "DOM.scrollIntoViewIfNeeded", { objectId: object });
     if (args.action !== "click") await command(state, "DOM.focus", { objectId: object });
+    if (args.action === "type" || args.action === "press") await wake(state, object);
   }
   const data = await facts(state, page, object);
   if (args.digest !== data.digest) fail("changed");
@@ -367,6 +397,7 @@ async function act(state, page, object) {
           !(await call(state, object, inspection, [{ value: "active" }, { value: null }])).value) fail("changed");
       const text = data.facts.tag === "input" ? args.text.replace(/[\r\n]/g, "") : args.text;
       await command(state, "Input.insertText", { text }, true);
+      state.differs = !(await call(state, object, inspection, [{ value: "holds" }, { value: text }])).value;
       break;
     }
     case "press":
@@ -415,7 +446,7 @@ async function act(state, page, object) {
   check(state);
   return { done: true, url: tab.url, ...(state.dialog !== undefined ? { dialog: state.dialog } : {}),
     ...(state.blocked ? { blocked: true } : {}),
-    ...(state.downloaded ? { downloaded: true } : {}), ...(state.opened.length ? { opened: state.opened } : {}) };
+    ...(state.differs ? { differs: true } : {}), ...(state.downloaded ? { downloaded: true } : {}), ...(state.opened.length ? { opened: state.opened } : {}) };
 }
 
 async function operation(state, op, getTab) {
