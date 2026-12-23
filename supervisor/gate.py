@@ -716,13 +716,18 @@ def _part(part: str, tree: Path, env: dict, timeout_s: int, label: str) -> tuple
     from .core import PYTHON
     nonce = secrets.token_hex(16)
     t0, started = time.monotonic(), datetime.now()
+    temp = gate_suite.new_run_temp()     # ours to remove: a part that times out is killed before it could
     try:
         p = _stage(f"supervisor invariants ({label}), {part} part",
                    [PYTHON, "-E", "-s", "-m", "supervisor.gate_suite", part, "--nonce-stdin", "--workers",
-                    str(GATE_WORKERS)], timeout_s, input=nonce + "\n", cwd=tree, env=env)
+                    str(GATE_WORKERS)], timeout_s, input=nonce + "\n", cwd=tree,
+                   env={**env, "TMPDIR": temp, gate_suite.RUN_TEMP: temp})
     except StageTimedOut:
         _log_part(part, label, started, None, None, timeout_s)
         raise
+    finally:
+        gate_suite.end_orphans(temp)
+        gate_suite.remove_temp(temp)
     seconds = time.monotonic() - t0
     r = gate_suite.report(p.stdout, nonce)
     ok = p.returncode == 0 and r is not None and r["ok"]
@@ -732,6 +737,9 @@ def _part(part: str, tree: Path, env: dict, timeout_s: int, label: str) -> tuple
     # The cut section is for the failures: the timings line (kilobytes of test names) stays in the full log only.
     err = "".join(l for l in p.stderr.splitlines(keepends=True) if not l.startswith(gate_suite.TIMES))
     section = head + _test_output(err)
+    for line in p.stderr.splitlines():
+        if line.startswith(gate_suite.LEFT):
+            _log(f"gate: {label}, {part} part: {line.removeprefix(gate_suite.LEFT)}")
     reported = r is not None and r["part"] == part and p.returncode == (0 if r["ok"] else 1)
     return ok, section, p.stderr, (r["tests_run"] if reported else None), seconds
 

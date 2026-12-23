@@ -386,6 +386,86 @@ class Run(unittest.TestCase):
         self.assertIsNone(gate_suite.report(out.stdout))
 
 
+class OwnTemp(unittest.TestCase):
+    """2026-12-23: tests left 1.1 million folders in the per-user temporary folder and 34 detached processes, and
+    every program that used the folder slowed down, the gate itself until it ran out of time."""
+
+    LEAVES = ("import os, subprocess, sys, tempfile, unittest\n\nclass L(unittest.TestCase):\n    def test_l(self):\n"
+              "        print('TEMP=' + tempfile.mkdtemp(prefix='forgotten-'), flush=True)\n"
+              "        code = ('import subprocess, sys; print(subprocess.Popen([sys.executable, \"-c\", '\n"
+              "                '\"import time; time.sleep(600)\"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, '\n"
+              "                'start_new_session=True).pid)')\n"
+              "        pid = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True).stdout\n"
+              "        print('PID=' + pid.strip(), flush=True)\n")
+
+    def value(self, out: str, key: str) -> str:
+        return next(l for l in out.splitlines() if l.startswith(key + "="))[len(key) + 1:]
+
+    def gone(self, pid: int) -> bool:
+        import os
+        import time
+        end = time.monotonic() + 60
+        while time.monotonic() < end:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            time.sleep(0.05)
+        return False
+
+    def tree(self, modules: dict[str, str]) -> Tree:
+        t = Tree(modules)
+        self.addCleanup(t.close)
+        return t
+
+    def test_a_run_has_its_own_folder_and_names_and_removes_what_its_tests_leave(self):
+        import os
+        t = self.tree({"test_leaves.py": self.LEAVES, "test_clean.py": plain()})
+        env = {k: v for k, v in os.environ.items() if k != gate_suite.RUN_TEMP}
+        out = t.run("shared", workers=2, env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)            # named, never the verdict
+        left = Path(self.value(out.stdout, "TEMP"))
+        self.assertEqual(left.parents[2], Path(gate_suite.TEMP_HOME))   # <home>/<run>/<worker>/forgotten-…
+        self.assertFalse(left.parents[1].exists())
+        self.assertTrue(self.gone(int(self.value(out.stdout, "PID"))), "the detached process outlived the run")
+        named = [l for l in out.stderr.splitlines() if l.startswith(gate_suite.LEFT)]
+        self.assertEqual(len(named), 2, out.stderr)
+        self.assertIn("supervisor.tests.test_leaves left 1 in the temporary folder: forgotten-", named[0])
+        self.assertIn("a process left running", named[1])
+        self.assertNotIn(gate_suite.RUN_TEMP, named[1])            # its environment is never printed
+
+    def test_the_gate_removes_the_folder_of_a_part_it_killed(self):
+        from unittest import mock
+
+        from supervisor import gate
+        seen = {}
+
+        def stage(name, argv, timeout_s, **kw):
+            seen.update(kw["env"])
+            locked = Path(kw["env"]["TMPDIR"]) / "locked"
+            (locked / "deep").mkdir(parents=True)
+            locked.chmod(0)
+            raise gate.StageTimedOut(name, timeout_s, "")
+
+        with mock.patch.object(gate, "_stage", side_effect=stage), mock.patch.object(gate, "_log_part"), \
+                self.assertRaises(gate.StageTimedOut):
+            gate._part("shared", PROJECT, {"KEPT": "1"}, 5, "test")
+        self.assertEqual(seen["KEPT"], "1")
+        self.assertEqual(seen["TMPDIR"], seen[gate_suite.RUN_TEMP])
+        self.assertFalse(Path(seen["TMPDIR"]).exists())
+
+    def test_a_live_cycle_in_a_test_starts_no_real_background_work(self):
+        from unittest import mock
+
+        from supervisor import tests, work
+        with mock.patch.object(work.subprocess, "Popen") as popen:
+            work.start("kiln")
+            popen.assert_not_called()
+            with mock.patch.object(work, "MODEL", "claude-haiku-5-5"):
+                tests.START_WORK("kiln")
+        self.assertEqual(popen.call_args.args[0][-3:], ["work", "file", "kiln"])
+
+
 class Workers(unittest.TestCase):
     """A part across several processes: the same tests, the same verdicts, the same
     guards as one process."""
