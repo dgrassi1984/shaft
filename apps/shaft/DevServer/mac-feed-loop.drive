@@ -1,0 +1,87 @@
+# A long chat opened repeatedly can keep scrolling by itself, then go blank until scrolled up.
+# Seed it with `fixture_server.py act ... rich ada 160`; look for MOVING or BLANK in the feedwatch lines.
+# The fault itself is rare and was not reproduced here; the `feedblank` steps at the end take the feed for a blank one, to
+# see it made anew (lazy, then with every row built): both must end shown and at rest.
+open ada
+until
+feedwatch 4
+open tundra
+until
+open ada
+until
+feedwatch 4
+
+resize 900 600
+open ada
+until
+feedwatch 4
+open tundra
+until
+open ada
+until
+feedwatch 4
+
+resize 1000 600
+open ada
+until
+feedwatch 4
+open tundra
+until
+open ada
+until
+feedwatch 4
+
+resize 780 600
+open ada
+until
+feedwatch 4
+open tundra
+until
+open ada
+until
+feedwatch 4
+
+resize 960 600
+open ada
+until
+feedwatch 4
+open tundra
+until
+open ada
+until
+feedwatch 4
+
+resize 900 600
+open ada
+until
+feedwatch 4
+open tundra
+until
+open ada
+until
+feedwatch 4
+
+resize 1000 600
+open ada
+until
+feedwatch 4
+open tundra
+until
+open ada
+until
+feedwatch 4
+
+resize 780 600
+open ada
+until
+feedwatch 4
+open tundra
+until
+open ada
+until
+feedwatch 4
+feedblank 1
+feedwatch 3
+feedblank 2
+feedwatch 3
+quit

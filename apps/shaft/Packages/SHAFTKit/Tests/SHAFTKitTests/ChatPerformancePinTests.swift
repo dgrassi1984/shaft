@@ -20,8 +20,10 @@ struct ChatPerformancePinTests {
     /// 650–690 ms per switch, and a streaming reply stalled it 100–290 ms at a time.
     @Test func theFeedBuildsOnlyTheRowsOnScreen() throws {
         let feed = try source("Shared/Feed/FeedView.swift")
-        #expect(feed.contains("LazyVStack(alignment: .leading, spacing: style.spacing.turn)"))
-        #expect(!feed.contains("            VStack(alignment: .leading, spacing: style.spacing.turn)"))
+        #expect(feed.contains("LazyVStack(alignment: .leading, spacing: style.spacing.turn, content: content)"))
+        // Every row is built only after two lazy scroll views were blank (`FeedRebuild`).
+        #expect(feed.contains("if rebuild.eager {\n            VStack(alignment: .leading, spacing: style.spacing.turn, content: content)"))
+        #expect(feed.components(separatedBy: " VStack(alignment: .leading, spacing: style.spacing.turn").count == 2)
     }
 
     /// Regression (v0.80.0, chat blank until scrolled): with the lazy feed, a scroll to the bottom edge goes to the end
@@ -38,6 +40,13 @@ struct ChatPerformancePinTests {
         // A resize could still leave it past its last row, blank until scrolled and beyond (fuzzed on the Mac, 2026-12-11).
         #expect(feed.contains(".task(id: stranded) {"))
         #expect(feed.contains("end.follows && !end.landing && lastOnScreen != rows.last?.id"))
+        // Moves in the same scroll view could change nothing for ten seconds, then left it blank (2026-12-23).
+        #expect(feed.contains("guard rebuild.again() else { break }"))
+        // Only a blank feed is made anew (a row's unsent choice goes with it), and only a landing gives the tries back.
+        #expect(feed.contains("blanks = blank || pretend ? blanks + 1 : 0"))
+        #expect(feed.contains("if rests >= 3 {\n            rescues = 0\n            rebuild.landed()"))
+        #expect(feed.components(separatedBy: "rebuild.landed()").count == 2)
+        #expect(feed.contains(".id(rebuild.count)"))
     }
 
     /// The distance to the end in points was view state: every wheel event re-evaluated the whole feed (28–34 fps
