@@ -457,6 +457,28 @@ class OwnTemp(unittest.TestCase):
         self.assertNotIn("TMPDIR", seen)           # an older tree's tests expect the per-user folder
         self.assertFalse(Path(seen[gate_suite.RUN_TEMP]).exists())
 
+    def test_a_part_stopped_for_a_waiting_reply_leaves_no_folder_and_no_process(self):
+        # The gate gives way to a reply (gate.giving_way): the run is killed half way, its own cleanup never runs.
+        from unittest import mock
+
+        from supervisor import gate
+        t = self.tree({"test_leaves.py": self.LEAVES.replace("        print('PID='", "        out = open('left', 'w')\n"
+                       "        out.write(tempfile.gettempdir() + ' ' + pid.strip() + ' .'); out.close()\n"
+                       "        import time; time.sleep(600)\n        print('PID='")})
+        left = t.root / "left"
+
+        def reply_waits() -> bool:
+            return left.exists() and left.read_text().endswith(".")
+
+        with mock.patch.object(gate, "_log_part"), mock.patch.object(gate, "_log") as log, \
+                gate.giving_way(reply_waits, False), self.assertRaises(gate.SharedDeferred):
+            gate._part("shared", t.root, gate._test_env(), 300, "test")
+        worker, pid, _ = left.read_text().split()
+        self.assertEqual(Path(worker).parents[1], Path(gate_suite.TEMP_HOME))
+        self.assertFalse(Path(worker).parent.exists())
+        self.assertTrue(self.gone(int(pid)), "the detached process outlived the stopped run")
+        self.assertIn("a process left running, ended", str(log.call_args_list))
+
     def test_a_suite_inside_another_run_leaves_that_run_s_folder_and_processes_alone(self):
         import os
         import signal
