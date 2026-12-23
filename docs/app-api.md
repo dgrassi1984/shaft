@@ -222,7 +222,7 @@ app offers Resume from Settings. Pause-all hides nothing.
   | `approvals` | object | `{pending, by_instance}`. Counts proposals awaiting a decision before expiry. `by_instance` maps instance names to nonzero pending counts. Reading the counts does not lock or change the approval journal. |
   | `waiting` | object | `{count, by_instance}` from [Waiting for you](#241-waiting-for-you), including individually paused instances. |
   | `reminders` | object | `{due, open, undated_open, kept, enabled}`. `due` counts active reminders at or past their fire time. `open` counts active reminders with a fire time. `undated_open` counts active reminders without one. `kept` counts every reminder the server still keeps, including those finished in the last 30 days. `enabled` is true when at least one instance has the Reminders grant. The apps show Reminders when `enabled` or `kept` is set. |
-  | `meetings` | object | `{processing, unfiled}`: meetings queued for or in transcription, and transcribed (`ready`) meetings no account holds yet. Uploading and failed meetings count for neither. The apps mark the Meetings row with a spinner and a count to file (absent from a server before them). |
+  | `meetings` | object | `{processing, unfiled, waiting}`. `processing` counts meetings queued for or in transcription. `unfiled` counts ready meetings without an account. `waiting` counts ready meetings that need an account or voices named (§24.1). The apps mark the Meetings row with a spinner and the waiting count. |
 
   The entries of `sidebar_pins` are `{"kind": "artifact", "instance", "slug", "title", "version", "changed"}` or
   `{"kind": "document", "instance", "path", "title", "version", "changed"}` (a document's title is the operator's name, else its file
@@ -3002,7 +3002,7 @@ See [meeting storage and CLI](meetings.md).
 | POST | `/meetings/<id>/finish` | `{size, sha256, chunks}` | 200, meeting metadata (§20.3) |
 | GET | `/meetings` | | 200, `{meetings: [metadata]}`, newest first (§20.4) |
 | GET | `/meetings/<id>` | | 200, meeting metadata (§20.4) |
-| POST | `/meetings/<id>` | Meeting changes or `{"dismiss_account_suggestion": true}` | 200, updated meeting metadata (§20.4) |
+| POST | `/meetings/<id>` | Meeting changes, `{"dismiss_account_suggestion": true}`, or `{"leave_unnamed": bool}` | 200, updated meeting metadata (§20.4) |
 | GET | `/meetings/proposals` | | 200, `{proposals: [...]}` (§20.6) |
 | GET | `/meetings/upcoming` | `?until=today` (optional) | 200, `{events: [{key, title, start, end, account, join_url}]}`, with `until` for the day window (§20.7) |
 | POST | `/meetings/proposals` | `{id, approve}` | 200, decided proposal (§20.6) |
@@ -3072,6 +3072,8 @@ timestamp and can include fractional seconds. `progress` is absent in every othe
 `has_transcript` says whether a published transcript is saved.
 `unnamed_speakers` counts speakers without names in that transcript. It is `null` if the transcript is unpublished,
 missing, unreadable, or has invalid speaker data.
+`ready_at` is the offset timestamp of the last successful transcription, when recorded. Older meetings may lack it.
+`names_left: true` means the operator chose to leave the remaining voices unnamed. Otherwise the field is absent.
 
 `GET /meetings/<id>/transcript.md` returns the whole saved transcript as one Markdown document (title, date,
 duration, mode, account, speakers, then one paragraph per turn with its time and speaker name, and any gaps).
@@ -3100,9 +3102,14 @@ metadata, or `409` if there is no suggestion. Filing under any account clears th
 setting it turns `title_auto` off, so the calendar never replaces it.
 Changing the account on a ready meeting sends a watch note to eligible instances that have yet to receive it.
 
+Send `{"leave_unnamed": true}` alone to leave the remaining voices unnamed. A meeting that is not ready or has no
+unnamed voices returns `409 refused`. Send `{"leave_unnamed": false}` alone to clear that choice and allow the
+voices to appear again in Waiting for you (§24.1). A non-boolean value or other fields in the same request return
+`400 bad_request`. Both successful requests return updated metadata.
+
 `POST /meetings/<id>/reprocess` queues a ready or failed meeting and clears its error and crash count.
 Other states return `409 refused`. The last published transcript stays available while the meeting is queued or
-processing, and after a failed attempt. A successful attempt replaces it.
+processing, and after a failed attempt. A successful attempt replaces it, updates `ready_at`, and clears `names_left`.
 
 Delete removes the meeting, including its audio or any saved chunks. Use `forget_voices=1` to also remove
 gallery samples learned from it. The flag defaults to `0`. It also takes back what reached instances (docs/meetings.md): the watch notes it
@@ -3316,13 +3323,14 @@ including state `failed` if submission to Google fails. An already decided or ex
 #### `GET /app/v1/waiting`
 
 Returns an ETagged `{items, count, by_instance}` object. It includes listed and individually paused
-instances, plus due reminders that have no instance. Items appear in this order.
+instances, plus due reminders that have no instance and waiting meetings. Items appear in this order.
 
 1. Pending calendar approvals before expiry.
 2. Unread questions with no recorded answer.
 3. Active reminders at or past their fire time.
 4. Contacts with messages waiting, using the same waiting count as §25.
-5. Questions found in delivered messages (`ask`) and unsent Gmail drafts (`draft`).
+5. Ready meetings that need an account or voices named (`meeting`).
+6. Questions found in delivered messages (`ask`) and unsent Gmail drafts (`draft`).
 
 Open questions leave this list on their own without being archived or modified in two cases:
 
@@ -3337,18 +3345,22 @@ leaves the list immediately, using the card record. Its `cid` opens the card's c
 A background refresh checks other drafts at most every two minutes. Unknown draft status is hidden.
 Reading the list never waits for Gmail.
 
+A ready meeting waits when `account` is null, at any age, or when it has unnamed speakers, `names_left` is not true,
+and it became ready at most `SHAFT_WAITING_QUESTION_DAYS` days ago (default `7`). The time is `ready_at`, falling
+back to `ended` and then `created` for older meetings. A meeting with both reasons contributes one item.
+
 Within each kind, items appear oldest first, with unknown times last. `count` is the number of items.
-`by_instance` maps instance names to their nonzero counts. A reminder without an instance contributes only
+`by_instance` maps instance names to their nonzero counts. A reminder without an instance and a meeting each contribute only
 to `count`.
 
 | Item field | Type | Meaning |
 |---|---|---|
-| `kind` | str | `approval`, `question`, `reminder`, `contact`, `ask`, or `draft` |
-| `id` | str | Unique within the kind. A question uses its feed key, an ask its message filename, a draft its draft ID. |
-| `instance` | str or null | The associated instance, if any. |
-| `title` | str | One line, up to 120 characters plus an ellipsis when cut. |
-| `detail` | str or null | The proposed event time, the reminder body's first line, or the number of messages waiting for a contact, when available. |
-| `at` | timestamp or null | When the item started waiting, or the contact's latest message time. |
+| `kind` | str | `approval`, `question`, `reminder`, `contact`, `meeting`, `ask`, or `draft` |
+| `id` | str | Unique within the kind. A question uses its feed key, an ask its message filename, a draft its draft ID, a meeting its meeting ID. |
+| `instance` | str or null | The associated instance, if any. Always null for a meeting. |
+| `title` | str | One line, up to 120 characters plus an ellipsis when cut. A meeting uses its title or `Untitled meeting` when blank. |
+| `detail` | str or null | The proposed event time, the reminder body's first line, or the number of messages waiting for a contact, when available. For a meeting, `Needs an account`, `1 voice to name` or `3 voices to name`, joined with ` · ` when both apply. |
+| `at` | timestamp or null | When the item started waiting, the contact's latest message time, or the time the meeting became ready. |
 | `until` | timestamp or null | The approval expiry, if any. |
 | `cid` | str or null | The app thread ID or `from` for Main, when the item opens a chat. |
 | `key` | str or null | The feed item key for a question. |
@@ -3357,6 +3369,7 @@ to `count`.
 | `text` | str or null | The question text with surrounding whitespace removed, up to 2000 characters plus `…` when cut. |
 | `work` | object or null | `{id, title}` of the associated work, when filed. |
 | `rev` | int or null | A reminder's revision: sent as `expect_rev`, it completes the reminder as it was shown. |
+| `voices` | int or null | Voices still waiting to be named in a meeting under the rule above. `0` if only filing is needed, null for other kinds. |
 
 Timestamps use §1.6.
 
@@ -3370,7 +3383,9 @@ Send a JSON object with one of these fields:
 - `{"questions": ["<key>", ...]}`: feed keys as returned by `GET /app/v1/waiting` (`"s"` plus the URL-encoded plain
   filename). Keys that are malformed, path-like, already archived, not questions, unknown, or from an unlisted
   instance are skipped and returned in `skipped`.
-- `{"items": ["ask:<id>", "draft:<id>"]}`: dismiss open asks or drafts without archiving a message or sending a draft.
+- `{"items": ["ask:<id>", "draft:<id>", "meeting:<id>"]}`: dismiss open asks or drafts without archiving a message
+  or sending a draft. For meetings, leave the voices unnamed. Meetings that are unknown or have no voices waiting
+  to be named are returned in `skipped`, including meetings that need only filing.
 - `{"older_than_days": N}`: a non-negative integer `N`. Archives every open question to the operator from listed and
   individually paused instances sent more than `N` days ago. `0` archives all open questions, including those hidden
   from `GET /app/v1/waiting` by `SHAFT_WAITING_QUESTION_DAYS` or a later operator turn.

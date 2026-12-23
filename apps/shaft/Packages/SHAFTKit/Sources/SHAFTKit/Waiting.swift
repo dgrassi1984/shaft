@@ -19,7 +19,8 @@ public struct WorkRef: Codable, Sendable, Equatable, Hashable {
 }
 
 /// One thing an instance waits on the operator for (`GET /app/v1/waiting`, docs/app-api.md): an approval, a question
-/// with choices, an open ask in a message, an unsent Gmail draft, a due reminder, or a Contacts message to decide on.
+/// with choices, an open ask in a message, an unsent Gmail draft, a due reminder, a Contacts message to decide on,
+/// or a meeting to name voices for or file.
 /// An open conversation is not one: the instance waits on nothing there (its state says "in conversation").
 public struct WaitingItem: Codable, Sendable, Equatable, Identifiable {
     /// A string, so a kind added by a newer server shows as a plain row and hides nothing.
@@ -43,11 +44,13 @@ public struct WaitingItem: Codable, Sendable, Equatable, Identifiable {
     public let rev: Int?
     /// The work this waiting item belongs to, if filed.
     public let work: WorkRef?
+    /// Voices waiting for a name on a meeting; zero when only filing is needed.
+    public let voices: Int?
 
     public var id: String { "\(kind):\(itemID)" }
 
     public enum Kind: String, Sendable, CaseIterable {
-        case approval, question, ask, draft, reminder, contact
+        case approval, question, ask, draft, reminder, contact, meeting
     }
 
     public var knownKind: Kind? { Kind(rawValue: kind) }
@@ -59,12 +62,19 @@ public struct WaitingItem: Codable, Sendable, Equatable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case kind, itemID = "id", instance, title, detail, at, until, cid, key, file, text, rev, work
+        case kind, itemID = "id", instance, title, detail, at, until, cid, key, file, text, rev, work, voices
     }
 
     public init(kind: String, itemID: String, instance: String?, title: String, detail: String? = nil,
                 at: Date? = nil, until: Date? = nil, cid: String? = nil, key: String? = nil, rev: Int? = nil,
                 work: WorkRef? = nil) {
+        self.init(kind: kind, itemID: itemID, instance: instance, title: title, detail: detail, at: at,
+                  until: until, cid: cid, key: key, rev: rev, work: work, voices: nil)
+    }
+
+    public init(kind: String, itemID: String, instance: String?, title: String, detail: String? = nil,
+                at: Date? = nil, until: Date? = nil, cid: String? = nil, key: String? = nil, rev: Int? = nil,
+                work: WorkRef? = nil, voices: Int?) {
         self.kind = kind
         self.itemID = itemID
         self.instance = instance
@@ -76,6 +86,7 @@ public struct WaitingItem: Codable, Sendable, Equatable, Identifiable {
         self.key = key
         self.rev = rev
         self.work = work
+        self.voices = voices
     }
 
     /// Lenient decoding: missing optional keys or malformed timestamps never drop a waiting row.
@@ -93,6 +104,7 @@ public struct WaitingItem: Codable, Sendable, Equatable, Identifiable {
         file = try? container.decodeIfPresent(String.self, forKey: .file)
         text = try? container.decodeIfPresent(String.self, forKey: .text)
         rev = try? container.decodeIfPresent(Int.self, forKey: .rev)
+        voices = try? container.decodeIfPresent(Int.self, forKey: .voices)
         if let ref = try? container.decodeIfPresent(WorkRef.self, forKey: .work), !ref.id.isEmpty {
             work = ref
         } else {
@@ -144,7 +156,7 @@ public struct WaitingCounts: Codable, Sendable, Equatable {
 }
 
 /// What `POST /app/v1/waiting/ignore` sends: some questions by key, every question older than a number of days,
-/// or ask/draft items by their `<kind>:<id>` ids.
+/// or ask, draft and meeting items by their `<kind>:<id>` ids.
 public struct WaitingIgnoreRequest: Encodable, Sendable, Equatable {
     public var questions: [String]?
     public var olderThanDays: Int?

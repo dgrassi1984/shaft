@@ -105,6 +105,11 @@ or choose one for the Action button on supported iPhones. Starting on iOS opens 
 The Live Activity shows elapsed time and **Stop** on the Lock Screen and in the expanded Dynamic Island.
 The Mac Meetings window shows the microphone level while recording, plus a computer audio meter in Online mode.
 Open a meeting while it is transcribing to see progress, including the stage and a time estimate when available.
+Ready meetings that need an account or have recent unnamed voices appear in the sidebar's Meetings count and in
+Work's **Waiting for you**. **Name Voices** opens the Speakers section. **Leave Unnamed** stops asking for the names,
+and **Undo** in Speakers or **Undo Leave Unnamed** in the meeting's menu shows the voices as needing names again.
+Undoing brings the meeting back to **Waiting for you** for naming only if it became ready in the last 7 days.
+A meeting without an account remains waiting to be filed.
 When ready, **Copy Transcript** copies the full Markdown transcript and **Download Transcript…** saves a plain-text transcript (`.txt`). See [Meetings](../../docs/meetings.md).
 
 ## Widgets and controls
@@ -173,6 +178,7 @@ python3 apps/shaft/DevServer/fixture_server.py act --dir /tmp/shaft-fixture --po
 Use one of the seeded names for `<name>`; `act` defaults to the first when the name is omitted.
 Use `act ... work <name>` to seed waiting, stuck, scheduled, delivered and open work, and an upkeep task.
 The records link to a fixture promise, document and messages, so the real Work API serves the list and details.
+Use `act ... meeting filed` to seed a transcribed meeting already filed, with voices to name.
 The fixture has work filing switched off (`SHAFT_WORK_MODEL=none`).
 
 Use `act ... map <name>` to add a map with three routes between Bologna Centrale and Porretta Terme,

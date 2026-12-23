@@ -134,7 +134,9 @@ private struct TabPage: View {
     var body: some View {
         switch tab.content {
         case .meeting(let id):
-            MeetingPage(client: store.client, id: id) { state.tabs.model.setTitle(tab.id, $0) }
+            MeetingPage(client: store.client, id: id, instances: store,
+                        requested: model.openMeeting == id ? id : nil,
+                        opened: { id in if model.openMeeting == id { model.openMeeting = nil } }) { state.tabs.model.setTitle(tab.id, $0) }
         case .chat(let instance, let cid):
             thread(ChatSelection(instance, .thread(cid)), cid: cid)
         case .place:
@@ -197,10 +199,14 @@ struct MeetingPage: View {
     static let windowID = "meeting-page"
     let client: APIClient
     let id: String
+    var instances: InstancesStore? = nil
+    var requested: String? = nil
+    var opened: ((String) -> Void)? = nil
     var titled: (String) -> Void = { _ in }
 
     var body: some View {
-        MeetingsBrowser(client: client, layout: .single(id), refreshID: 0, titled: titled) { EmptyView() }
+        MeetingsBrowser(client: client, layout: .single(id), refreshID: 0, instances: instances, requested: requested,
+                        opened: opened, titled: titled) { EmptyView() }
             .id(id)
     }
 }

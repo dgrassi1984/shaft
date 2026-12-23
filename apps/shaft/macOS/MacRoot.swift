@@ -503,7 +503,6 @@ struct MacChats: View {
         .onChange(of: model.openMeeting, initial: true) { _, meeting in
             guard let meeting else { return }
             state.openTab(.meeting(id: meeting))
-            model.openMeeting = nil
         }
     }
 

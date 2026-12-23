@@ -12,7 +12,7 @@ struct IOSMeetingsScreen: View {
     var body: some View {
         MeetingsBrowser(client: client, layout: layout, refreshID: recorder.lastSent,
                         clipPlaybackAllowed: recorder.started == nil && !recorder.starting,
-                        requested: model.openMeeting, opened: { id in if model.openMeeting == id { model.openMeeting = nil } },
+                        instances: model.session?.store, requested: model.openMeeting, opened: { id in if model.openMeeting == id { model.openMeeting = nil } },
                         stopRecording: recorder.started != nil ? { recorder.stop() } : nil) {
             // Above the list, in its column: as an inset over the whole view it covered the list's first rows and the
             // navigation title (2026-11-26, iPhone).

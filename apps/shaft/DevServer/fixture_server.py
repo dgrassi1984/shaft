@@ -51,7 +51,7 @@ then `maildraft-gmail <instance> [html]` edits the last one "in Gmail", `maildra
 `maildraft-fail` makes the next Send be refused), `whatsappdraft <instance> [text]` (a WhatsApp draft with its Open in WhatsApp link), `state <instance> <state>` (its state in the
 rail), `doc <instance> <path> [text]` (it writes a document), `long <instance> [turns]` (a chat past the 80-turn
 window), `rich <instance> [turns]` (Main grows by turns with answers the size of real ones, for timing the chat
-screen), `meeting ready|failed [title]` (Listen finishes or fails a meeting, with its push),
+screen), `meeting ready|filed|failed [title]` (Listen finishes or fails a meeting, with its push),
 `meeting processing [title]` (a meeting held at 42%), `meeting uploading [title]` (one still sending, at 71%), `meeting old <months>|<days>d [title]` (a ready one that many months, or days with a
 d, back), and `meeting proposal
 <instance> [name]` (that instance proposes a name for the newest ready meeting's unnamed speaker, with its push). `services busy <text>` sets the API refusal and the scheduler's waiting list (empty clears it);
@@ -2620,7 +2620,8 @@ def _act_contact_ended(name: str) -> None:
 
 def _act_meeting(base: Path, args: list[str]) -> None:
     """`meeting ready [title]`: a two-speaker meeting through the real worker (fake engines, no audio decoded), which
-    pushes "Meeting ready"; `meeting failed [title]`: one the worker fails, pushing "Meeting failed";
+    pushes "Meeting ready"; `meeting filed [title]`: a ready meeting already filed, with voices to name;
+    `meeting failed [title]`: one the worker fails, pushing "Meeting failed";
     `meeting processing [title]`: one held at 42%; `meeting uploading [title]`: one still sending, 3 of 4 chunks in
     (the last one short), so the apps show its percent; `meeting old <months>|<days>d [title]`: a ready one recorded that
     many months (or days) ago (Delete Old Meetings); `meeting proposal
@@ -2629,6 +2630,9 @@ def _act_meeting(base: Path, args: list[str]) -> None:
     from supervisor.tests.test_listen import FakeEngines, spoken
     kind = args[0] if args else "ready"
     days = 0
+    filed = kind == "filed"
+    if filed:
+        kind = "ready"
     if kind == "old":
         age = args[1] if len(args) > 1 else ""
         if not re.fullmatch(r"[0-9]{1,4}d?", age):
@@ -2669,12 +2673,15 @@ def _act_meeting(base: Path, args: list[str]) -> None:
             vectors = {"ch1": {"A": (1, 0)}, "ch2": {"A": (0, 1), "B": (1, 1)}}
             with mock.patch.object(listen_pipeline, "decode", return_value=[Path("ch1.wav"), Path("ch2.wav")]):
                 listen_worker.process_next(FakeEngines(turns, results, vectors))
-            if days:                               # recorded that long ago: only its dates move
+            if days or filed:
                 with meetings._locked(row["id"]) as (folder, metadata):
-                    for key in ("created", "started", "ended"):
-                        if metadata.get(key):
-                            metadata[key] = (datetime.fromisoformat(metadata[key])
-                                             - timedelta(days=days)).isoformat(timespec="microseconds")
+                    if filed:
+                        metadata["account"] = "example"
+                    if days:
+                        for key in ("created", "started", "ended", "ready_at"):
+                            if metadata.get(key):
+                                metadata[key] = (datetime.fromisoformat(metadata[key])
+                                                 - timedelta(days=days)).isoformat(timespec="microseconds")
                     meetings._save(folder, metadata)
         print(f"meeting {row['id']}: {meetings.detail(row['id'], 1)['state']}")
     elif kind == "proposal":
@@ -2691,7 +2698,7 @@ def _act_meeting(base: Path, args: list[str]) -> None:
         print(meeting_proposals.create(instance, detail, label, name, "The calendar invite lists her and she "
                                        "presented the deck."))
     else:
-        raise SystemExit("meeting needs ready [title], failed [title], processing [title], old <months>|<days>d [title] or "
+        raise SystemExit("meeting needs ready [title], filed [title], failed [title], processing [title], old <months>|<days>d [title] or "
                          "proposal <instance> [name]")
 
 
