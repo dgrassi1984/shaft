@@ -1,4 +1,6 @@
-import { codeVersion, googleExport, guardRules, isHTML, textLimit, truncate } from "./core.mjs";
+import { codeVersion, googleExport, isHTML, textLimit, truncate } from "./core.mjs";
+import { actingBusy, browserOperation, restoreStopped, stoppedRuns, TabError } from "./act.mjs";
+import { changeGuard } from "./rules.mjs";
 
 const allURLs = { origins: ["<all_urls>"] };
 const allowedURL = /^(https?|file):/i;
@@ -38,8 +40,8 @@ async function refresh() {
   const { reloaded } = await chrome.storage.local.get("reloaded");
   if (reloaded?.version === disk && Date.now() - reloaded.at < retryReload) return;
   // A reload forgets the session: the next worker takes over the tabs SHAFT opened, and their guard.
-  const [opened, rules] = await Promise.all([openedTabs(), chrome.declarativeNetRequest.getSessionRules()]);
-  const carried = { opened, guarded: rules[0]?.condition.tabIds ?? [], at: Date.now() };
+  const [opened, rules, stopped] = await Promise.all([openedTabs(), chrome.declarativeNetRequest.getSessionRules(), stoppedRuns()]);
+  const carried = { opened, guarded: rules.find(rule => rule.id < 100)?.condition.tabIds ?? [], stopped, at: Date.now() };
   await chrome.storage.local.set({ reloaded: { version: disk, at: Date.now() }, carried });
   if (busy()) {   // a request came in meanwhile: nothing was reloaded, so nothing is carried and the next look tries again
     await chrome.storage.local.remove(["reloaded", "carried"]);
@@ -50,7 +52,7 @@ async function refresh() {
 
 // Answering, or so shortly after that the app may still be passing the answer on.
 function busy() {
-  return answering > 0 || Date.now() - answeredAt < settleAfter;
+  return answering > 0 || actingBusy() || Date.now() - answeredAt < settleAfter;
 }
 
 async function takeOver() {
@@ -58,6 +60,7 @@ async function takeOver() {
   if (!carried) return;
   await chrome.storage.local.remove("carried");
   if (Date.now() - carried.at > 60_000) return;   // not from a reload just now: another run's tab ids mean nothing here
+  await restoreStopped(carried.stopped);
   const open = await chrome.tabs.query({});
   await changeGuard(tabs => [...new Set([...open.map(tab => tab.id).filter(id => carried.guarded.includes(id)), ...tabs])]);
   await changeOpened(async tabs => {
@@ -102,13 +105,6 @@ async function sendHello() {
   native.postMessage({ hello: 1, browser, version: codeVersion, all_sites: allSites });
 }
 
-class TabError extends Error {
-  constructor(code, message) {
-    super(message);
-    this.code = code;
-  }
-}
-
 async function checkAccess() {
   if ((await chrome.storage.local.get("paused")).paused) {
     throw new TabError("no-access", "SHAFT browser access is paused.");
@@ -123,7 +119,7 @@ async function answer(native, { id, op, args }) {
   answering += 1;
   try {
     await takenOver;
-    await checkAccess();
+    if (!["look", "facts", "act"].includes(op)) await checkAccess();
     let result;
     switch (op) {
       case "tabs": result = await listTabs(); break;
@@ -131,9 +127,20 @@ async function answer(native, { id, op, args }) {
       case "image": result = await imageTab(await getTab(args?.tab)); break;
       case "open": result = await openPage(args?.url); break;
       case "close": result = await closeOpened(args?.tab); break;
+      case "look": case "facts": case "act":
+        result = await browserOperation(op, args, async tab => {
+          await checkAccess();
+          return getTab(tab);
+        });
+        break;
       default: throw new TabError("failed", "Unknown browser operation.");
     }
-    await checkAccess();
+    try {
+      await checkAccess();
+    } catch (error) {
+      if (op === "act") throw new TabError("unknown", "Browser access changed during the action.");
+      throw error;
+    }
     response = { id, ok: true, result };
   } catch (error) {
     response = error instanceof TabError
@@ -191,22 +198,6 @@ async function closeIfUnused(id) {
   if (tab.active) return false;
   await chrome.tabs.remove(id);
   return true;
-}
-
-// Adds a tab to the guard rules or takes one out. Changes run one after another, each from the rules in force.
-let guardQueue = Promise.resolve();
-function changeGuard(change) {
-  const next = guardQueue.then(async () => {
-    const rules = await chrome.declarativeNetRequest.getSessionRules();
-    const before = rules[0]?.condition.tabIds ?? [];
-    const after = change(before);
-    if (after === before) return;
-    await chrome.declarativeNetRequest.updateSessionRules({
-      removeRuleIds: rules.map(rule => rule.id), addRules: guardRules(after),
-    });
-  });
-  guardQueue = next.catch(() => {});
-  return next;
 }
 
 // Opens a page in a new background tab of a window that is already open. It never creates or focuses a window and

@@ -2828,7 +2828,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `printers_problem` | str or null | why this Mac's printers could not be listed (no CUPS on this computer, or `lpstat` failed) |
 | `apple_reminders` | {`state`, `problem`: str or null, `all`: bool, `lists`: [{`id`, `name`, `account`, `writable`, `granted`, `present`}]} | Apple Reminders on the server's Mac. State is `ready`, `needs-app`, `needs-reminders`, `reminders-denied`, `timeout` or `failed`. Granted lists that have disappeared have `present: false`. When permission is missing or denied, `problem` explains how to allow SHAFT access on the server’s Mac. |
 | `remarkable` | {`on`: bool, `paired`: bool, `connect_url`: str} | the instance may send documents to the operator's reMarkable, read his annotations, and move, rename and delete what is there (`remarkable_send`, `remarkable_list`, `remarkable_read`, `remarkable_move`, `remarkable_trash`, `shaft remarkable`); `paired`: the tablet is paired on the server; `connect_url`: where the operator makes a one-time pairing code |
-| `browser_tabs` | {`on`: bool, `alone`: bool, `never`: [host], `linked`: [browser]} | open tabs in the operator's own browser (§26). Each `linked` row has the fields returned by `GET /browser`. |
+| `browser_tabs` | {`on`: bool, `alone`: bool, `act`: bool, `never`: [host], `linked`: [browser]} | open tabs in the operator's own browser (§26). `act` defaults to false and becomes false when `on` is turned off. Each `linked` row has the fields returned by `GET /browser`. |
 | `screen` | {`on`: bool, `alone`: bool, `never`: [bundle id], `linked`: [mac]} | the instance may look at the operator's Mac screen when he asks (§27). Each `linked` row has the fields returned by `GET /screen`. Grants: `screen`, `screen_alone`, `screen_never` (`what`: a bundle id) |
 | `shortcuts` | [{`id`, `name`, `present`: bool or null}] | the operator's Shortcuts it may run (`shaft shortcuts`), by identifier, with their names now; `present` false: no longer on the Mac, null: the Mac's shortcuts could not be listed |
 | `shortcuts_available` | [{`id`, `name`}] | every shortcut on the server Mac, in the Shortcuts app's order (empty when they could not be listed) |
@@ -2862,6 +2862,7 @@ object:
 | `printer` | `what` (a printer name, up to 127 characters) | `printing <n> allow <what>` for grant (must be on this Mac now, else `409 refused`) and `printing <n> deny <what>` for revoke (works even when the printer is gone) |
 | `browser_tabs` | None | `tabs <n> on\|off` |
 | `browser_tabs_alone` | None | `tabs <n> alone on\|off` |
+| `browser_act` | None | `tabs <n> act on\|off` |
 | `browser_never` | `what` (a host name) | `tabs <n> never <what>` for grant and `tabs <n> allow <what>` for revoke |
 | `tailnet` | `what` (`host:port`; revoke: optional) | `tailnet <n> grant|revoke <what>`, edited in the settings file with compare-and-set on what the verb read; revoke without `what`: `tailnet <n> off`. A `what` that is not `host:port`: `400 bad_request` |
 
@@ -3669,7 +3670,7 @@ instances' shared Chromium.
 | `POST /browser/link` | `{host, browser, version, all_sites}`. The host is 32 hexadecimal digits. `browser` and `version` are strings and `all_sites` is a boolean. | `{ok: true}`. A host is live for 40 seconds after its last link or work call. |
 | `GET /browser/work` | Query `host` and `wait` (0 to 25 seconds, default 0). | `{request: null}` or `{request: {id, op, args}}`. Each request is handed out once. The ID is 32 hexadecimal digits. A host that is not linked, or was dropped after two minutes without a call, gets `409 conflict` and links again. |
 | `POST /browser/answer` | `{host, id, ok: true, result}` or `{host, id, ok: false, error, message}`. The body limit is 30 MB on this route. | `{ok: true}`. An unknown, expired or answered ID, or one handed to another host, returns `409 conflict`. |
-| `GET /browser` | No fields. | `{browsers: [{browser, version, all_sites, seen, outdated}]}` for live hosts. `seen` is Unix time in seconds. `outdated` is true when the extension running there is too old to open pages. |
+| `GET /browser` | No fields. | `{browsers: [{browser, version, all_sites, seen, outdated, can_act}]}` for live hosts. `seen` is Unix time in seconds. `outdated` is true when the extension running there is too old to open pages. `can_act` is true from extension 0.4.0. |
 
 The operation `tabs` takes empty arguments and returns `{tabs: [{tab, window, title, url, active, focused, last_used,
 asleep, shaft}]}`. The `last_used` timestamp is Unix time in milliseconds or null. Both `read` and `image` take
@@ -3682,6 +3683,22 @@ tab, waits up to 25 seconds for it to load and returns `{tab, window, url, title
 closes only a tab the extension opened that the operator is not looking at, and returns `{closed: true}`. Rows from
 `tabs` carry `shaft: true` for those tabs. Errors are `no-tab`, `no-access`, `asleep`, `not-visible`,
 `blocked-download`, `too-large`, `no-window` and `failed`.
+
+Extension 0.4.0 adds three operations. Each carries integer `tab`, `run` (reply ID, or card execution row ID),
+`who` (instance name), and `expires` (Unix milliseconds).
+- `look` returns `{url, title, doc, outline, truncated}`. Outline entries have `ref, role, name` and optional
+  `value, checked, expanded, disabled`, or `text`.
+- `facts` adds `action, ref?, text?, key?, option?` and returns `{facts, digest}`. Facts contain
+  `url, doc, frame_url, title, tag, type, role, label, href, download, target, editable, autocomplete, name_id,
+  disabled, submits, toggle, popup, search, sensitive, in_form, form, fields, fields_more, page_sensitive_card,
+  hidden_fields, select`. The form is null or `{method, action, sensitive}`; fields have `{label, value, cut}`.
+  Sensitive values are hidden. The digest covers the uncut facts and action arguments.
+- `act` adds the same action arguments, `digest` and boolean `approved`. It returns
+  `{done: true, url, dialog?, blocked?, opened?}`. A separate look fetches the new outline.
+Action errors are `no-tab`, `no-access`, `asleep`, `no-element`, `changed`, `covered`, `not-allowed`,
+`expired`, `stopped`, `unknown`, and `failed`. No answer to an act within 40 seconds is unknown.
+The browser approval uses the existing choices card with Do it and Don't. Do it with extra text returns 400.
+The card expires after an hour. Repeating an answer returns the stored outcome.
 
 The supervisor uses a private file spool under `.supervisor/browser/`. It publishes files by atomic rename,
 removes request and answer files after use, and sweeps files older than 120 seconds on subsequent activity.
