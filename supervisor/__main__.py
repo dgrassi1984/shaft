@@ -22,7 +22,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -76,23 +75,6 @@ def _git_identity_problem() -> str | None:
     return None
 
 
-def _write_first_reply(name: str, then: str, created: str | None = None) -> None:
-    """`.supervisor/first-reply-<name>`: what to do once the operator has answered the welcome (atomic, 0600)."""
-    SUP_DIR.mkdir(exist_ok=True)
-    path = SUP_DIR / f"first-reply-{name}"
-    fd, tmp = tempfile.mkstemp(prefix=f".first-reply-{name}.", dir=SUP_DIR)     # exclusive, 0600
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.write(json.dumps({"then": then,
-                                "created": created or datetime.now().astimezone().isoformat(timespec="seconds")}))
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
-
-
 def cmd_first_reply(name: str, then: str, as_json: bool = False) -> int:
     """`shaft first-reply NAME resume|stay`: change what the operator's first answered reply does to an instance made
     with `new --paused-until-first-reply` (the Mac app's "How it works alone" step). Under `core.first_reply_lock`,
@@ -124,7 +106,7 @@ def cmd_first_reply(name: str, then: str, as_json: bool = False) -> int:
                     f"from its settings instead."), 1)
             except (ValueError, AttributeError):
                 created = None                 # unreadable: replaced whole, as the consumer would have left it
-            _write_first_reply(name, then, created if isinstance(created, str) else None)
+            core.write_first_reply(name, then, created if isinstance(created, str) else None)
     except OSError as e:
         return say(False, f"could not change {name}'s first-reply marker: {e}", 1)
     return say(True, f"{name}: after your first reply it will "
@@ -180,7 +162,7 @@ def cmd_new(name: str, source: str | None, seed: bool = False, as_json: bool = F
         if paused:     # before the worktree exists: the scheduler finds an instance by its `shaft` folder
             made = [f for f in (SUP_DIR / f"paused-{name}", SUP_DIR / f"first-reply-{name}") if not f.exists()]
             set_paused(name, True, reason="waiting for the operator's first reply", note=False)
-            _write_first_reply(name, paused_until_first_reply)
+            core.write_first_reply(name, paused_until_first_reply)
         INSTANCES.mkdir(exist_ok=True)
         git("worktree", "add", "-q", "-b", f"instance/{name}", str(root), base)
         git_wt(root, "rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", *MIND_PATHS)   # a parent's, pre-cutover

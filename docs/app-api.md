@@ -2667,6 +2667,7 @@ Runs, in order, as the device:
 1. `new <name> --json --paused-until-first-reply resume|stay` (`autonomy` `"own"` → `resume`, `"talk"` → `stay`), with
    `actions.SLOW_S`. The instance is created paused; its first-reply marker says what the operator's first answered
    reply does (`resume`: the scheduler takes it from there; `stay`: it stays paused, talking only when talked to).
+   Pausing the instance before that reply turns `resume` into `stay`.
 2. `config <name> set OPERATOR_NAME=<operator> LLM_MODEL=<model>`.
 3. `drive <name> set --file <temporary file> --expect-sha <sha>`, where `<sha>` is that of the `drive.md` `shaft new`
    left (the template's): a drive.md changed meanwhile is refused. When `drive` is the template's text already,

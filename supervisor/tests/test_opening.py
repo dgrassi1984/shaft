@@ -28,7 +28,23 @@ class OpeningTest(ChatTest):
         self.sup = self.dir / "sup"
         self.sup.mkdir(parents=True, exist_ok=True)
         # Never the real CLI: a reply that ends after a test would otherwise run `shaft resume`
-        self.run_now = self.patch(mock.patch.object(actions, "run_now", return_value=(True, "resumed wisp.")))
+        self.run_now = self.patch(mock.patch.object(actions, "run_now", return_value=(True, "resumed wisp."),
+                                                   side_effect=self.run_resume))
+        self.first_reply_done = threading.Event()
+        first_reply = web_chat._first_reply
+
+        def finish_first_reply(name):
+            try:
+                first_reply(name)
+            finally:
+                self.first_reply_done.set()
+
+        self.patch(mock.patch.object(web_chat, "_first_reply", side_effect=finish_first_reply))
+
+    def run_resume(self, args, timeout=60, who="top"):
+        if args == ["resume", "wisp"] and self.run_now.return_value[0]:
+            core.set_paused("wisp", False)
+        return self.run_now.return_value
 
     def patch(self, p):
         """Started now, stopped only after every reply of the test has ended (cleanups run last-in, first-out)."""
@@ -113,11 +129,77 @@ class OpeningTest(ChatTest):
         self.assertTrue(core.paused("wisp"))
         web_chat.send("wisp", ME, "hi", [])
         self.wait_idle(c["id"])
+        self.assertTrue(self.first_reply_done.wait(5))
         self.assertEqual(self.resumes(), [mock.call(["resume", "wisp"], who="first reply")])
         self.assertFalse(self.marker().exists())
+        self.assertFalse(core.paused("wisp"))
+        self.first_reply_done.clear()
         web_chat.send("wisp", ME, "and again", [])                  # no marker: no second resume
         self.wait_idle(c["id"])
+        self.assertTrue(self.first_reply_done.wait(5))
         self.assertEqual(len(self.resumes()), 1)
+
+    def test_a_pause_before_the_first_reply_is_kept(self):
+        self.paused_until_first_reply("resume")
+        c = self.open_and_wait()
+        # An already-paused instance used to lose an explicit pause at its first reply.
+        core.set_paused("wisp", True)
+        web_chat.send("wisp", ME, "hi", [])
+        self.wait_idle(c["id"])
+        self.assertTrue(self.first_reply_done.wait(5))
+        self.assertTrue(core.paused("wisp"))
+        self.assertEqual(self.resumes(), [])
+        self.assertFalse(self.marker().exists())
+
+    def test_a_pause_after_a_manual_resume_before_the_first_reply_is_kept(self):
+        self.paused_until_first_reply("resume")
+        c = self.open_and_wait()
+        core.set_paused("wisp", False)
+        self.assertFalse(core.paused("wisp"))
+        core.set_paused("wisp", True)
+        web_chat.send("wisp", ME, "hi", [])
+        self.wait_idle(c["id"])
+        self.assertTrue(self.first_reply_done.wait(5))
+        self.assertTrue(core.paused("wisp"))
+        self.assertEqual(self.resumes(), [])
+        self.assertFalse(self.marker().exists())
+
+    def test_a_pause_during_the_automatic_resume_waits_and_is_kept(self):
+        self.paused_until_first_reply("resume")
+        c = self.open_and_wait()
+        resuming, release, pausing, paused = (threading.Event() for _ in range(4))
+
+        def resume(args, timeout=60, who="top"):
+            resuming.set()
+            if not release.wait(10):
+                return False, "test timed out waiting to resume"
+            return self.run_resume(args, timeout, who)
+
+        def pause():
+            pausing.set()
+            core.set_paused("wisp", True)
+            paused.set()
+
+        self.run_now.side_effect = resume
+        worker = threading.Thread(target=pause, daemon=True)
+        web_chat.send("wisp", ME, "hi", [])
+        try:
+            self.assertTrue(resuming.wait(5))
+            worker.start()
+            self.assertTrue(pausing.wait(5))
+            finished_early = paused.wait(0.5)
+        finally:
+            release.set()
+            if worker.ident is not None:
+                worker.join(5)
+        self.wait_idle(c["id"])
+        self.assertTrue(self.first_reply_done.wait(5))
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(paused.is_set())
+        self.assertFalse(finished_early)
+        self.assertTrue(core.paused("wisp"))
+        self.assertEqual(len(self.resumes()), 1)
+        self.assertFalse(self.marker().exists())
 
     def test_a_reply_in_a_thread_counts_as_the_first_reply_too(self):
         self.paused_until_first_reply("resume")
@@ -125,6 +207,7 @@ class OpeningTest(ChatTest):
         t = web_chat.new_thread("wisp", ME)
         web_chat.send("wisp", ME, "a topic of its own", [], cid=t["id"])
         self.wait_idle(t["id"])
+        self.assertTrue(self.first_reply_done.wait(5))
         self.assertEqual(len(self.resumes()), 1)
         self.assertFalse(self.marker().exists())
 
@@ -134,7 +217,7 @@ class OpeningTest(ChatTest):
 
         def run_now(args, timeout=60, who="top"):
             slow.wait(2)
-            return True, "resumed wisp."
+            return self.run_resume(args, timeout, who)
         self.run_now.side_effect = run_now
         workers = [threading.Thread(target=web_chat._first_reply, args=("wisp",)) for _ in range(2)]
         for w in workers:
@@ -152,11 +235,14 @@ class OpeningTest(ChatTest):
         self.run_now.return_value = (False, "error: launchd refused")
         web_chat.send("wisp", ME, "hi", [])
         self.wait_idle(c["id"])
+        self.assertTrue(self.first_reply_done.wait(5))
         self.assertEqual(len(self.resumes()), 1)
         self.assertTrue(self.marker().exists())                     # still waiting: the next reply tries again
+        self.first_reply_done.clear()
         self.run_now.return_value = (True, "resumed wisp.")
         web_chat.send("wisp", ME, "hi again", [])
         self.wait_idle(c["id"])
+        self.assertTrue(self.first_reply_done.wait(5))
         self.assertEqual(len(self.resumes()), 2)
         self.assertFalse(self.marker().exists())
 
@@ -166,6 +252,7 @@ class OpeningTest(ChatTest):
         self.assertTrue(self.marker().exists())
         web_chat.send("wisp", ME, "hi", [])
         self.wait_idle(c["id"])
+        self.assertTrue(self.first_reply_done.wait(5))
         self.assertEqual(self.resumes(), [])
         self.assertFalse(self.marker().exists())
         self.assertTrue(core.paused("wisp"))
