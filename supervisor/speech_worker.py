@@ -36,7 +36,7 @@ def _pocket():
     # Keep C and Python library output away from the protocol, including during imports and model load.
     with os.fdopen(os.dup(1), "wb") as out:
         os.dup2(2, 1)
-        from .speech import FRAME, prepare, respell, segments
+        from .speech import FRAME, SegmentPause, prepare, respell, segments
 
         def send(kind, data=b""):
             out.write(FRAME.pack(kind, len(data)))
@@ -98,7 +98,7 @@ def _pocket():
                 parts = segments(data["text"])
                 if any(lang == "en" for lang, _ in parts) and not english_ready(voice, stop):
                     parts = [("it", data["text"])]      # in one breath, as the Italian model says it
-                for lang, text in parts:
+                for i, (lang, text) in enumerate(parts):
                     if not any(char.isalnum() for char in text):
                         continue
                     active, cache = (english["model"], english_states) if lang == "en" else (model, states)
@@ -117,11 +117,18 @@ def _pocket():
                         cache[voice] = active.get_state_for_audio_prompt(voice)
                     if stop.is_set():
                         break
+                    pause = SegmentPause(active.sample_rate, i == 0, i == len(parts) - 1)
                     for chunk in active.generate_audio_stream(cache[voice], text, stop=stop):
                         if not stop.is_set():
                             pcm = (chunk.numpy().clip(-1, 1) * 32767).astype("<i2").tobytes()
-                            if pcm:
+                            for pcm in pause.feed(pcm):
+                                if stop.is_set():
+                                    break
                                 send(b"A", pcm)
+                    for pcm in pause.finish():
+                        if stop.is_set():
+                            break
+                        send(b"A", pcm)
                 send(b"E")
                 if not loader:                       # ready before the first English sentence
                     start_loader()
