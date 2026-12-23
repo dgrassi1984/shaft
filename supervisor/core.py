@@ -763,8 +763,9 @@ def write_first_reply(name: str, then: str, created: str | None = None) -> None:
 
 @contextlib.contextmanager
 def _pause_outlives_first_reply(name: str | None):
-    """While a named pause is set: a marker saying "resume" now says "stay", under the marker's lock, held until the flag
-    is written, so an automatic resume already under way ends first. Only when there is a marker. Never fails a pause."""
+    """While a named pause is set: a marker saying "resume" now says "stay", under the marker's lock, held until the
+    flag is written, so an automatic resume already under way ends first. Only when there is a marker. Never fails a
+    pause."""
     with contextlib.ExitStack() as held:
         try:
             if name and (marker := SUP_DIR / f"first-reply-{name}").exists():
