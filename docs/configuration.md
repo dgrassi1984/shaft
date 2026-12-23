@@ -188,8 +188,7 @@ Defaults below are source defaults, not values read from this checkout's private
 | `SHAFT_EVENT_THREADS_AHEAD_H` | `24` | hours ahead of an event its thread opens, for the instance to prepare it | [event_threads.py](../supervisor/event_threads.py) |
 | `SHAFT_EVENT_THREADS_KEEP_H` | `12` | hours after an event ends that its thread closes, when the operator never wrote in it nor pinned it | [event_threads.py](../supervisor/event_threads.py) |
 | `SHAFT_EVENT_THREADS_ARCHIVE_DAYS` | `7` | quiet days after an event ends before a meeting thread the operator wrote in closes (unless pinned) | [event_threads.py](../supervisor/event_threads.py) |
-| `SHAFT_REMINDER_THREADS_EVERY_S` | `30` | seconds between two web server passes that open threads for due reminders | [reminder_threads.py](../supervisor/reminder_threads.py) |
-| `SHAFT_REMINDER_THREADS_GRACE_S` | `600` | seconds an instance has to notify the operator after receiving a reminder in its thread | [reminder_threads.py](../supervisor/reminder_threads.py) |
+| `SHAFT_REMINDER_THREADS_EVERY_S` | `30` | maximum seconds between web server passes that fire reminders and open their threads | [reminder_threads.py](../supervisor/reminder_threads.py) |
 | `SHAFT_REMINDER_THREADS_KEEP_H` | `12` | hours after a reminder finishes or goes missing (and quiet hours when written in) before an unpinned thread closes | [reminder_threads.py](../supervisor/reminder_threads.py) |
 | `SHAFT_JOB_LONG_TIMEOUT_S` | `900` | seconds one run of a long scheduled job (`"long": true` in its schedule) may take before it is stopped (and resumed if it wrote its checkpoint); positive integer | [jobs.py](../supervisor/jobs.py) |
 | `SHAFT_JOB_LONG_CALLS` | `200` | supervisor tool calls one run of a long scheduled job may make; positive integer | [jobs.py](../supervisor/jobs.py) |

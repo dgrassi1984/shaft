@@ -165,7 +165,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/remarkable_sync.py` | `SyncError`, `Stale`, `Unreached`, `Entry` | `crc32c`, `parse_index`, `index`, `snapshot`, `change` |
 | `supervisor/remarkable_worker.py` | — | `main` |
 | `supervisor/reminder_threads.py` | — | `run_pass`, `start`, `thread_ids`, `thread_id` |
-| `supervisor/reminders.py` | `Refused` | `store_lock`, `parse_time`, `fire_at`, `public`, `place`, `create`, `get`, `listing`, `counts`, `update`, `snooze`, `finish`, `reopen`, `claim_untold`, `fire_due`, `distance_m`, `inside`, `outside`, `there_now`, `arrived`, `places`, `reminder_url`, `reminder_of` |
+| `supervisor/reminders.py` | `Refused` | `store_lock`, `parse_time`, `fire_at`, `public`, `place`, `create`, `get`, `listing`, `counts`, `update`, `snooze`, `finish`, `reopen`, `seconds_until_next_fire`, `claim_untold`, `fire_due`, `distance_m`, `inside`, `outside`, `there_now`, `arrived`, `places`, `reminder_url`, `reminder_of` |
 | `supervisor/reply_links.py` | — | `records`, `record` |
 | `supervisor/runner.py` | `Busy`, `Presence`, `RunRefused`, `Turn`, `Warm` | `settling`, `sharing`, `run_lock`, `busy_with`, `judge_ok`, `spawn_recover`, `model_server`, `sharing_model`, `request_yield`, `replying`, `reply_running`, `Reply`, `api_talks`, `open_conversations`, `is_busy`, `enforce_journal`, `enforce_core`, `run_agent`, `rebuild_env`, `agent_command`, `stage_docs`, `end_all_runs`, `stop_runs_on_signal`, `regate_held`, `regate_all`, `run_conversation`, `warm_pids`, `end_warm` |
 | `supervisor/sandbox.py` | — | `user_folder`, `profile`, `protected_code`, `run_profile`, `job_profile`, `agent_env`, `wrap` |

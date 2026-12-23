@@ -1856,8 +1856,8 @@ the same approval when none is queued. An invalid reminder or approval ID return
 | `badge` | int | as §12 |
 
 Reminder events use `/reminders?reminder=<id>` as their URL. Their APNs payload carries a top-level `reminder` ID.
-SHAFT sends these events when an unassigned reminder falls due or when an assigned reminder needs a fallback push.
-The instance's own notification uses the standard message event. Its URL opens the thread.
+SHAFT sends these events when any reminder with operator notifications enabled fires.
+The instance's later message uses the standard message event. Its URL opens the thread.
 
 Approval events use `/calendar/proposals?proposal=<id>` as their URL. The APNs payload carries a top-level
 `approval` ID. A tap opens the proposal in Approvals in the app or the web UI.
@@ -3078,10 +3078,10 @@ the day window expiring at midnight. An account that cannot be read is logged an
 
 ### `GET /app/v1/reminders`
 
-Reminders are for the operator. SHAFT pushes an unassigned reminder when it falls due. For an assigned reminder,
-the web server opens or reuses a thread and asks the instance to notify the operator there. SHAFT pushes the
-reminder if it sends an inbox note instead or if the reminder is still active and the instance has sent no message
-in the thread within the grace period (600 seconds by default).
+Reminders are for the operator. SHAFT pushes a reminder when it fires if operator notifications are enabled.
+For an assigned reminder, the web server opens or reuses a thread and tells the instance whether devices were
+notified. If thread delivery fails or is unclaimed for ten minutes, the scheduler sends an inbox note.
+The push does not complete the reminder.
 An undated reminder stays in the list without firing, notifying the operator, or opening a thread. Snoozing one
 makes the chosen time its due time.
 

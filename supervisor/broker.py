@@ -1080,8 +1080,8 @@ SPECS["reminder_on_arrival"] = _spec(
     "reports it (only while he lets you see his location). Give the place's centre: from his location reports, "
     "which show coordinates, or looked up yourself (a map search, a geocoder). When he gets there you are woken "
     "with it in a thread of its own. for_operator true (the default): it is his reminder, shown in his list; do "
-    "your part, then tell him in that thread (he is notified only through you, or by the supervisor if you stay "
-    "silent). for_operator false: it is your own note for that moment (something to check, prepare or bring up "
+    "your part; SHAFT notifies his devices at arrival. Write in its thread when you add something he needs. "
+    "for_operator false: it is your own note for that moment (something to check, prepare or bring up "
     "when he is there); he is not notified unless you message him. It fires once, only on a later arrival (not "
     "if he is already there): reminder_cancel drops it. Counts with reminder_create: 5 per run, 50 active.",
     {"title": {"type": "string", "description": "one line, at most 140 characters"},
@@ -4487,7 +4487,7 @@ class Broker:
             p = row["place"]
             return (f"Reminder {row['id']} {verb}: {row['title']!r}, fires when he arrives at {p['label']} "
                     f"(within {p['radius_m']} m)."
-                    + (" You are woken with it then; tell him in its thread." if row["notify_operator"] else
+                    + (" SHAFT notifies him then and you are woken with it." if row["notify_operator"] else
                        " A note to yourself: you are woken with it then; he is not notified."))
         if when is None:
             return f"Reminder {row['id']} {verb}: {row['title']!r}, no date. The operator is not notified."
