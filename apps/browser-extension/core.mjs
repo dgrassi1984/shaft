@@ -81,18 +81,29 @@ export function submitRule(id, tabId) {
   };
 }
 
-// Extensions may not use the debugger's own download switch, so the response is refused by its headers.
-export function downloadRule(tabId) {
-  return {
-    id: 200, priority: 1, action: { type: "block" },
-    condition: {
-      tabIds: [tabId], resourceTypes: ["main_frame", "sub_frame"],
-      responseHeaders: [
-        { header: "content-disposition", values: ["attachment*"] },
-        { header: "content-type", values: ["application/octet-stream*", "application/zip*", "application/x-*"] },
-      ],
-    },
-  };
+const frames = ["main_frame", "sub_frame"];
+
+// What may not load while an action runs, in its tab and in any tab the action opens: such a tab starts loading before
+// anyone could add it to a rule, so its rules name every other tab instead. Local addresses in the tab itself are the
+// guard's; form requests in it are the submit rule's.
+export function actRules(tabId, page, otherTabs, never, approved) {
+  const here = { tabIds: [tabId] };
+  const opened = { excludedTabIds: otherTabs, initiatorDomains: [new URL(page).hostname] };
+  const conditions = [
+    ...localPatterns.map(regexFilter => ({ ...opened, regexFilter, isUrlFilterCaseSensitive: false })),
+    ...(approved ? [] : [{ ...opened, requestMethods: ["post", "put", "patch", "delete"] }]),
+  ];
+  for (const where of [here, opened]) {
+    if (never.length) conditions.push({ ...where, requestDomains: never });
+    // Extensions may not use the debugger's own download switch, so the response is refused by its headers.
+    conditions.push({ ...where, responseHeaders: [
+      { header: "content-disposition", values: ["attachment*"] },
+      { header: "content-type", values: ["application/octet-stream*", "application/zip*", "application/x-*"] },
+    ] });
+  }
+  return conditions.map((condition, index) => ({
+    id: 200 + index, priority: 1, action: { type: "block" }, condition: { ...condition, resourceTypes: frames },
+  }));
 }
 
 export function sensitiveField(type, autocomplete, name, label) {
@@ -114,12 +125,13 @@ export function canonicalJSON(value) {
   return JSON.stringify(value);
 }
 
-export async function actionDigest(facts, args) {
+// `kept` is part of what is approved but never leaves the extension, such as the values of hidden fields.
+export async function actionDigest(facts, args, kept) {
   const action = { action: args.action };
   for (const key of ["ref", "text", "key", "option"]) {
     if (args[key] !== undefined) action[key] = args[key];
   }
-  const bytes = new TextEncoder().encode(canonicalJSON({ facts, ...action }));
+  const bytes = new TextEncoder().encode(canonicalJSON({ facts, kept, ...action }));
   const hash = await crypto.subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
 }
@@ -211,6 +223,7 @@ export function inspectPage(mode, arg, sensitiveField) {
   if (mode === "hit") {
     let top = document.elementFromPoint(arg.x, arg.y);
     for (let inner; (inner = top?.shadowRoot?.elementFromPoint(arg.x, arg.y)) && inner !== top;) top = inner;
+    if (["iframe", "frame", "object", "embed"].includes(tag(top))) return false;
     for (let el = top; el; el = parent(el)) {
       if (el === this) return true;
       if (tag(el) === "label" && el.control === this) return true;
@@ -326,6 +339,7 @@ export function inspectPage(mode, arg, sensitiveField) {
   const facts = {
     url: location.href, doc: arg.doc, frame_url: location.href, title: document.title,
     tag: tag(el), type: kind, role: role(el), label: label(el),
+    text: el && !editable(el) && tag(el) !== "select" ? clean(labelText(el)).slice(0, 300) : "",
     href: tag(el) === "a" ? String(el.href?.baseVal ?? el.href ?? "") : "", download: !!el?.hasAttribute("download"), target,
     editable: editable(el), autocomplete: attr(el, "autocomplete"), name_id: nameId(el), disabled: disabled(el),
     submits, toggle: toggle(el), popup: !!el && (el.hasAttribute("aria-haspopup") || el.hasAttribute("aria-expanded")),
@@ -338,7 +352,9 @@ export function inspectPage(mode, arg, sensitiveField) {
     page_sensitive_card: below(document, "input, textarea, select, [contenteditable]").some(field => sensitive(field) === "card"),
     select: selected ? { value: sensitive(el) ? "(hidden)" : selected.value, text: sensitive(el) ? "(hidden)" : selected.label } : null,
   };
-  return { facts, selectValid: !!selected && !selected.disabled && !selected.parentElement?.disabled };
+  const kept = form ? [submitter ? [submitter.name, submitter.value] : null,
+    ...Array.from(formProperty("elements"), field => [field.name, String(field.value ?? ""), !!field.checked])] : null;
+  return { facts, kept, selectValid: !!selected && !selected.disabled && !selected.parentElement?.disabled };
 }
 
 export function cutFacts(facts) {

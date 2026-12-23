@@ -1,5 +1,5 @@
-import { actionDigest, cutFacts, inspectPage, localPatterns, pressKeys, sensitiveField } from "./core.mjs";
-import { changeGuard, changeSubmit, clearSubmitRules, refuseDownloads } from "./rules.mjs";
+import { actRules, actionDigest, cutFacts, inspectPage, localPatterns, pressKeys, sensitiveField } from "./core.mjs";
+import { changeGuard, changeSubmit, clearSubmitRules, refuseDuringAction } from "./rules.mjs";
 
 export class TabError extends Error {
   constructor(code, message) {
@@ -11,7 +11,8 @@ export class TabError extends Error {
 const refs = new Map();
 const signals = new Map();
 const submitTimers = new Map();
-let downloadTimer;
+let refusalTimer;
+const waiting = new Set();
 const stopped = new Set();
 const italian = chrome.i18n.getUILanguage().startsWith("it");
 let current;
@@ -76,6 +77,7 @@ async function detach(state) {
 
 async function stop() {
   const runs = new Set([...signals.values()].map(signal => signal.run));
+  for (const state of waiting) runs.add(state.args.run);
   if (current) {
     runs.add(current.args.run);
     current.cancelled = true;
@@ -264,8 +266,8 @@ async function facts(state, page, object) {
     { value: "facts" }, { value: { ...state.args, doc: page.doc } },
   ])).value;
   if (state.args.action === "select" && !data.selectValid) fail("not-allowed");
-  const digest = await actionDigest(data.facts, state.args);
-  return { ...data, facts: cutFacts(data.facts), digest };
+  const digest = await actionDigest(data.facts, state.args, data.kept);
+  return { ...data, kept: undefined, facts: cutFacts(data.facts), digest };
 }
 
 function allowed(state, data) {
@@ -352,9 +354,10 @@ async function act(state, page, object) {
   switch (args.action) {
     case "click": {
       const point = await hit(state, object);
-      await command(state, "Input.dispatchMouseEvent", { ...point, type: "mouseMoved" }, true);
+      await command(state, "Input.dispatchMouseEvent", { ...point, type: "mouseMoved" });
+      // Moving the pointer runs the page's code: what is under it must still be what was approved.
       const afterMove = await hit(state, object);
-      if (point.x !== afterMove.x || point.y !== afterMove.y) fail("unknown");
+      if (point.x !== afterMove.x || point.y !== afterMove.y || (await facts(state, page, object)).digest !== args.digest) fail("changed");
       await command(state, "Input.dispatchMouseEvent", { ...point, type: "mousePressed", button: "left", clickCount: 1 }, true);
       await command(state, "Input.dispatchMouseEvent", { ...point, type: "mouseReleased", button: "left", clickCount: 1 }, true);
       break;
@@ -424,7 +427,13 @@ async function operation(state, op, getTab) {
   current = state;
   let wasGuarded = false;
   try {
-    if (op === "act") await prepareSubmit(state);
+    if (op === "act") {
+      await prepareSubmit(state);
+      const others = (await chrome.tabs.query({})).map(tab => tab.id);
+      clearTimeout(refusalTimer);
+      state.refusing = true;
+      await refuseDuringAction(actRules(tab.id, tab.url, others, state.args.never ?? [], state.args.approved === true));
+    }
     await changeGuard(tabs => {
       wasGuarded = tabs.includes(tab.id);
       return wasGuarded ? tabs : [...tabs, tab.id];
@@ -453,9 +462,6 @@ async function operation(state, op, getTab) {
       return { facts: data.facts, digest: data.digest };
     }
     await command(state, "Page.setInterceptFileChooserDialog", { enabled: true });
-    clearTimeout(downloadTimer);
-    await refuseDownloads(tab.id);
-    state.downloads = true;
     await command(state, "Network.enable");
     return await act(state, page, object);
   } finally {
@@ -463,7 +469,7 @@ async function operation(state, op, getTab) {
     if (state.guarded && !wasGuarded) {
       await changeGuard(tabs => tabs.filter(id => id !== tab.id)).catch(() => { state.detachFailed = true; });
     }
-    if (state.downloads) downloadTimer = setTimeout(() => void refuseDownloads().catch(() => {}), 2000);
+    if (state.refusing) refusalTimer = setTimeout(() => void refuseDuringAction().catch(() => {}), 2000);
     if (state.submit) {
       const until = Date.now() + 2000;
       const timer = setTimeout(() => {
@@ -481,6 +487,7 @@ export function browserOperation(op, args, getTab) {
   if (!args || typeof args.run !== "string" || typeof args.who !== "string" || !Number.isFinite(args.expires)) {
     return Promise.reject(new TabError("not-allowed"));
   }
+  waiting.add(state);
   const work = queue.then(async () => {
     await started;
     try {
@@ -493,6 +500,8 @@ export function browserOperation(op, args, getTab) {
       check(state);
       if (state.dispatched) fail("unknown");
       throw error;
+    } finally {
+      waiting.delete(state);
     }
   });
   queue = work.catch(() => {});

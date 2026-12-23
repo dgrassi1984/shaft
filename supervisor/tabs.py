@@ -297,7 +297,8 @@ def call(op, args, timeout=30) -> dict:
     if op in ACT_OPS:
         if _version(matching[host].get("version")) < ACT_VERSION:
             raise Refused("Update the SHAFT browser extension to act.")
-        wire = {k: v for k, v in args.items() if k != "never"}
+        # The browser itself keeps an action away from the never list: afterwards the site would already have been visited.
+        wire = {k: v for k, v in args.items() if k != "never" or op == "act"}
         wire.update(tab=tab, expires=int((time.time() + timeout) * 1000))
         try:
             row = _SPOOL.exchange(matching, op, wire, deadline)[host]

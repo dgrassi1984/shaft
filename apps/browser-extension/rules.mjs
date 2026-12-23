@@ -1,4 +1,4 @@
-import { downloadRule, guardRules, submitRule } from "./core.mjs";
+import { guardRules, submitRule } from "./core.mjs";
 
 let queue = Promise.resolve();
 function changeRules(first, last, change) {
@@ -24,12 +24,12 @@ export function changeGuard(change) {
 }
 
 export function clearSubmitRules() {
-  return changeRules(101, 200, () => []);
+  return changeRules(101, 299, () => []);
 }
 
-// One tab at a time, since actions run one after another. Without a tab, downloads work again everywhere.
-export function refuseDownloads(tab) {
-  return changeRules(200, 200, () => tab === undefined ? [] : [downloadRule(tab)]);
+// One action at a time. Without rules, everything loads again.
+export function refuseDuringAction(rules = []) {
+  return changeRules(200, 299, () => rules);
 }
 
 export function changeSubmit(tab, block) {

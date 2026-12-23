@@ -5875,7 +5875,8 @@ class Broker:
             if len(plain(asked).split()) < 2 or not any(f" {plain(asked)} " in f" {plain(superseded.lines(t['shown'], False))} "
                                                         for t in own):
                 raise tabs.Refused("Ask the operator plainly to act in this tab, and pass his own words in asked.")
-            if not browser_act.requested(self.name, asked, row, action):
+            if not browser_act.requested(
+                    self.name, asked, [superseded.lines(t["shown"], False) for t in own], row, action):
                 raise tabs.Refused("The operator's request does not authorize this tab. Ask him plainly.")
             if not self._same_operator_reply(chat, web_chat.load(cid)):
                 raise tabs.Refused("The conversation changed while checking the request.")
@@ -5892,6 +5893,8 @@ class Broker:
         facts, digest = result["facts"], result["digest"]
         if browser_act.origin(facts["url"]) != browser_act.origin(row["url"]):
             raise tabs.ActionError("changed")
+        if action == "type" and facts.get("tag") == "input" and re.search(r"[\r\n]", text):
+            raise tabs.Refused("This field takes one line of text.")   # so a card shows exactly what is typed
         grant = core.browser_tabs_settings(self.name)
         verdict, why = browser_act.decide(facts, action, args, grant["never"])
         if verdict == "free" and (tab, action, facts.get("label")) in getattr(self, "_browser_blocked", ()):
