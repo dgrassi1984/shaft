@@ -51,6 +51,32 @@ class InstanceStateTest(unittest.TestCase):
                              ("in a cycle", "13:47", "Check figures"))
             spend.assert_not_called()
 
+    def test_cycle_goal_survives_activity_rewritten_during_pause_and_resume(self):
+        pid = os.getpid()
+        tmp = self.root / ".tmp"
+        (tmp / "cycle.json").write_text(json.dumps({"pid": pid, "started": time.time(), "goal": "Check figures"}))
+        self.write_activity(pid, phase="thinking", goal="Check figures")
+        self.assertEqual(dashboard.live_activity("example")["goal"], "Check figures")
+        marker = tmp / f"paused-{pid}"
+        marker.touch()
+        self.write_activity(pid + 1, phase="thinking")
+        self.assertEqual(dashboard.live_activity("example")["state"], "live paused for a conversation")
+        self.assertEqual(dashboard.running_cycle(self.root)["goal"], "Check figures")
+        marker.unlink()
+        self.write_activity(pid, phase="thinking")
+        self.assertEqual(dashboard.live_activity("example")["goal"], "Check figures")
+
+    def test_running_cycle_tolerates_malformed_status_fields(self):
+        path = self.root / ".tmp/cycle.json"
+        for value in (None, [], {}, {"pid": True}, {"pid": -1}, {"pid": "1"}, {"pid": 1 << 100}):
+            with self.subTest(value=value):
+                path.write_text(json.dumps(value))
+                self.assertIsNone(dashboard.running_cycle(self.root))
+        for started in (None, {}, True, "invalid", 1e100):
+            with self.subTest(started=started):
+                path.write_text(json.dumps({"pid": os.getpid(), "started": started, "goal": []}))
+                self.assertEqual(dashboard.running_cycle(self.root), {"goal": "", "started": None, "paused": False})
+
     def test_codex_and_self_hosted_instances_are_not_labeled_cloud(self):
         cases = [("broker", "codex/gpt-6.1-sol", "Codex gpt-6.1-sol"),
                  ("broker", "racer/bonsai2", "self-hosted bonsai2"),

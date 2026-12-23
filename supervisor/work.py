@@ -743,15 +743,23 @@ def _live_now(name, data, *, background):
     from . import dashboard
 
     state = dashboard.live_activity(name)
-    goal = state.get("goal")
-    if state["state"] != "in a cycle" or not isinstance(goal, str) or not goal.strip():
+    if state["state"] in ("idle", "in conversation", "paused by you"):
         return None, set(), None
-    since = state.get("since") or ""
-    if re.fullmatch(r"\d{2}:\d{2}", since):
+    cycle = dashboard.running_cycle(core.instance_root(name))
+    if cycle is not None:
+        goal, since, paused = cycle["goal"], cycle["started"], cycle["paused"]
+    elif state["state"] == "in a cycle":
+        goal, since, paused = state.get("goal"), state.get("since") or "", False
+        goal = goal.strip() if isinstance(goal, str) else ""
+    else:
+        return None, set(), None
+    if since and re.fullmatch(r"\d{2}:\d{2}", since):
         now = _now()
         started = datetime.fromisoformat(f"{now.date()}T{since}")
         since = _iso(started - timedelta(days=1) if started > now else started)
     since = since if _at(since) is not None else None
+    if not goal:
+        return {"goal": "", "since": since, "work": None, "paused": paused}, set(), None
     key = (_path(name), str(goal), since)
     if background and MODEL != core.NO_FALLBACK:
         with _background_lock:
@@ -784,7 +792,8 @@ def _live_now(name, data, *, background):
         new = {**new, "created": at, "seen_at": at, "stopped": False, "finished": False}
         ids.append(new["id"])
     primary = (data["works"].get(ids[0]) or new) if ids else None
-    live = {"goal": goal, "since": since, "work": {k: primary[k] for k in ("id", "title")} if primary else None}
+    live = {"goal": goal, "since": since, "work": {k: primary[k] for k in ("id", "title")} if primary else None,
+            "paused": paused}
     return live, set(ids), new
 
 
@@ -810,6 +819,9 @@ def _row(w, records, promises, waiting_ids, live_ids):
         state = "scheduled"
     elif any(p["status"] in OPEN for p in promises):
         state = "open"  # Just past its due time: not stuck yet, and never out of sight meanwhile.
+    elif (records and len(records) == len(promises) and all(key.startswith("promise:") for key, _ in records)
+          and all(p["status"] == "kept" for p in promises)):
+        state = "quiet"
     elif deliveries and (w["finished"] or any(f["kind"] in DELIVERY for f in newest.get("facts", []))):
         state = "delivered"
     else:
@@ -873,7 +885,8 @@ def listing(name, *, all_rows=False, background=False):
     upkeep.sort(key=lambda pair: _at(pair[1]["at"]), reverse=True)
     visible = [row for row, _, _, stopped in rows.values()
                if all_rows or not stopped and (row["state"] != "quiet" or row["id"].startswith("promise:"))]
-    return {"now": live, "works": sorted(visible, key=lambda row: _at(row["at"]), reverse=True),
+    last_cycle = max((e["ts"] for e in episodes if _at(e.get("ts")) is not None), key=_at, default=None)
+    return {"now": live, "last_cycle": last_cycle, "works": sorted(visible, key=lambda row: _at(row["at"]), reverse=True),
             "upkeep": {"count": len(upkeep), "rows": [{"at": r["at"], "goal": goals.get(key, r["change"])}
                                                      for key, r in upkeep[:30]]},
             "unfiled": len(pending), "error": (data["error"] or {}).get("text", "")}

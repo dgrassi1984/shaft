@@ -5,8 +5,10 @@
     "work": {
       "id": "w-1234abcd",
       "title": "Review figures"
-    }
+    },
+    "paused": false
   },
+  "last_cycle": null,
   "works": [
     {
       "id": "w-1234abcd",

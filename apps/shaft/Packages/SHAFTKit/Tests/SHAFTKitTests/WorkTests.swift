@@ -170,14 +170,168 @@ struct WorkTests {
         )
 
         #expect(sections.liveUnfiled.map(\.goal) == ["Unfiled live goal"])
-        // Live working row comes first, followed by open and unknown states (newest first).
-        #expect(sections.inProgress.map(\.row.id) == ["w-live", "w-open", "w-unknown"])
+        #expect(sections.inProgress.map(\.row.id) == ["w-live"])
+        #expect(sections.open.map(\.row.id) == ["w-open", "w-unknown"])
         #expect(sections.stuckWorks.map(\.row.id) == ["w-stuck"])
         #expect(sections.failingRoutines.map(\.job.plugin) == ["nightly"])
         // Soonest scheduled work comes first.
         #expect(sections.scheduled.map(\.row.id) == ["w-s1", "w-s2"])
         // Delivered older than 7 days is filtered out; recent and undated stay visible.
         #expect(sections.delivered.map(\.row.id) == ["w-new", "w-nodate"])
+    }
+
+    @Test func everyWorkHasOneSectionIncludingMissingAndUnknownStates() throws {
+        let missing = try SHAFTJSON.decoder().decode(WorkRow.self, from: Data(#"{"id":"missing","changed":true}"#.utf8))
+        let rows = WorkState.allCases.map { state in
+            WorkRow(id: state.rawValue, title: state.rawValue, state: state.rawValue, at: Self.now, changed: true)
+        } + [missing,
+             WorkRow(id: "unknown", title: "Unknown", state: "later_state", changed: true),
+             WorkRow(id: "old", title: "Old delivery", state: "delivered", changed: true,
+                     deliveredAt: Self.now.addingTimeInterval(-8 * 86_400))]
+        let works = rows.map { WorkEntry(instance: "example", row: $0) }
+        let sections = WorkPage.sections(works: works, waiting: [], live: [], routines: [],
+            fallbackPromises: [], upkeep: [], upkeepCount: 0, instance: nil, query: "", now: Self.now)
+        #expect(WorkSectionKind.allCases == [.waiting, .inProgress, .stuck, .open, .scheduled, .delivered])
+        #expect(sections.waiting.compactMap(\.linkedWork).map(\.row.id) == ["waiting"])
+        #expect(sections.inProgress.map(\.row.id) == ["working"])
+        #expect(sections.stuckWorks.map(\.row.id) == ["stuck"])
+        #expect(sections.open.map(\.row.id) == ["open", "quiet", "missing", "unknown"])
+        #expect(sections.scheduled.map(\.row.id) == ["scheduled"])
+        #expect(sections.delivered.map(\.row.id) == ["delivered"])
+        let listed = sections.waiting.compactMap(\.linkedWork) + sections.inProgress + sections.stuckWorks
+            + sections.open + sections.scheduled + sections.delivered
+        #expect(listed.map(\.id).sorted() == works.filter { $0.row.id != "old" }.map(\.id).sorted())
+        #expect(sections.changedCount == rows.count - 1)
+        let openOnly = WorkPage.sections(works: [WorkEntry(instance: "example", row: missing)], waiting: [], live: [],
+            routines: [], fallbackPromises: [], upkeep: [], upkeepCount: 0, instance: nil, query: "", now: Self.now)
+        #expect(!openOnly.isEmpty)
+        #expect(openOnly.changedWorks.map(\.row.id) == ["missing"])
+    }
+
+    @Test func liveCycleRemainsVisibleOnWaitingWork() {
+        let item = WaitingItem(kind: "ask", itemID: "q", instance: "example", title: "Question",
+                               work: WorkRef(id: "w-1", title: "Project"))
+        for (state, waiting) in [("waiting", [WaitingItem]()), ("open", [item])] {
+            let entry = WorkEntry(instance: "example", row: WorkRow(id: "w-1", title: "Project", state: state),
+                                  isLive: true, liveGoal: "Check figures", liveSince: Self.now, paused: true)
+            func sections(instance: String?, query: String) -> WorkSections {
+                WorkPage.sections(works: [entry], waiting: waiting, live: [], routines: [], fallbackPromises: [],
+                    upkeep: [], upkeepCount: 0, instance: instance, query: query, now: Self.now)
+            }
+            let queries = ["", "Check figures", "Project"] + (waiting.isEmpty ? [] : ["Question"])
+            for query in queries {
+                let result = sections(instance: "example", query: query)
+                #expect(result.waiting.compactMap(\.linkedWork) == [entry])
+                #expect(result.inProgress.isEmpty)
+                #expect(result.open.isEmpty)
+                #expect(result.liveUnfiled == [WorkLiveItem(instance: "example", goal: "Check figures",
+                                                            since: Self.now, paused: true)])
+            }
+            #expect(sections(instance: "other", query: "").liveUnfiled.isEmpty)
+            #expect(sections(instance: nil, query: "unrelated").liveUnfiled.isEmpty)
+        }
+        let entry = WorkEntry(instance: "example", row: WorkRow(id: "w-1", title: "Project", state: "open"),
+                              isLive: true, liveGoal: "", liveSince: Self.now)
+        let sections = WorkPage.sections(works: [entry], waiting: [], live: [], routines: [], fallbackPromises: [],
+            upkeep: [], upkeepCount: 0, instance: nil, query: "", now: Self.now)
+        #expect(sections.inProgress == [entry])
+        #expect(sections.open.isEmpty)
+    }
+
+    @Test func liveCycleAndLastCycleDecodeAndSurviveCacheRoundTrip() throws {
+        let payload = #"{"now":{"goal":"","paused":true,"since":"2026-12-22T18:25:00+01:00","work":{"id":"w-1","title":"Project"}},"last_cycle":"2026-12-22T15:09:00+01:00"}"#
+        let decoder = SHAFTJSON.decoder()
+        let page = try decoder.decode(InstanceWork.self, from: Data(payload.utf8))
+        #expect(page.now?.paused == true)
+        #expect(page.now?.goal == "")
+        #expect(page.now?.work == "w-1")
+        #expect(page.lastCycle == SHAFTJSON.parseStamp("2026-12-22T15:09:00+01:00"))
+        let cached = try SHAFTJSON.encoder().encode(page)
+        let json = try #require(JSONSerialization.jsonObject(with: cached) as? [String: Any])
+        #expect(json["last_cycle"] != nil)
+        #expect(try decoder.decode(InstanceWork.self, from: cached) == page)
+        let older = try decoder.decode(InstanceWork.self, from: Data(#"{"now":{"goal":"Running"}}"#.utf8))
+        #expect(older.now?.paused == false)
+        #expect(older.lastCycle == nil)
+        #expect(try decoder.decode(InstanceWork.self, from: SHAFTJSON.encoder().encode(older)) == older)
+    }
+
+    @Test func unfiledCycleWithoutGoalAndLastCycleReachStore() async throws {
+        let server = StubServer { request in
+            if request.path == "/app/v1/work/example" {
+                return .json(200, #"{"now":{"goal":"","paused":true,"work":"absent"},"last_cycle":"2026-12-22T15:09:00+01:00"}"#)
+            }
+            if request.path == "/app/v1/work/other" {
+                return .json(200, #"{"now":{"goal":"Check figures","paused":true,"work":"w-1"},"works":[{"id":"w-1","state":"waiting"}]}"#)
+            }
+            return .json(200, "{}")
+        }
+        let store = WorkStore(client: server.client)
+        await store.refresh(instances: ["example", "other"])
+        #expect(store.lastCycles == ["example": SHAFTJSON.parseStamp("2026-12-22T15:09:00+01:00")!])
+        let result = store.sections(instance: "example", query: "")
+        #expect(result.liveUnfiled == [WorkLiveItem(instance: "example", goal: "", paused: true)])
+        #expect(store.sections(instance: "example", query: "Choosing").liveUnfiled == result.liveUnfiled)
+        let waiting = store.sections(instance: "other", query: "")
+        #expect(waiting.waiting.compactMap(\.linkedWork).map(\.paused) == [true])
+        #expect(waiting.liveUnfiled == [WorkLiveItem(instance: "other", goal: "Check figures", paused: true)])
+        #expect(store.sections(instance: nil, query: "unrelated").liveUnfiled.isEmpty)
+    }
+
+    private struct LocalWorkNext: Decodable {
+        static let calendarKey = CodingUserInfoKey(rawValue: "calendar")!
+        let next: WorkNext
+
+        init(from decoder: any Decoder) throws {
+            let calendar = try #require(decoder.userInfo[Self.calendarKey] as? Calendar)
+            next = try WorkNext(from: decoder, calendar: calendar)
+        }
+    }
+
+    @Test(arguments: ["America/Los_Angeles", "Asia/Tokyo"])
+    func dateOnlyNextRoundTripsAndSortsAtLocalDayEnd(zone: String) throws {
+        let raw = "2026-12-28"
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: zone))
+        let decoder = SHAFTJSON.decoder()
+        decoder.userInfo[LocalWorkNext.calendarKey] = calendar
+        let payload = Data(#"{"at":"2026-12-28","text":"Check figures"}"#.utf8)
+        let next = try decoder.decode(LocalWorkNext.self, from: payload).next
+        #expect(next.atRaw == raw)
+        #expect(next.isDateOnly)
+        let end = try #require(next.at)
+        let noon = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 28, hour: 12)))
+        let tomorrow = try #require(calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: noon)))
+        let today = calendar.startOfDay(for: noon)
+        let previousDay = try #require(calendar.date(byAdding: .day, value: -1, to: today))
+        #expect(calendar.dateComponents([.day], from: today, to: calendar.startOfDay(for: end)).day == 0)
+        #expect(calendar.dateComponents([.day], from: previousDay, to: calendar.startOfDay(for: end)).day == 1)
+        #expect(calendar.component(.hour, from: end) == 23)
+        #expect(calendar.component(.minute, from: end) == 59)
+        #expect(end < tomorrow && tomorrow.timeIntervalSince(end) < 0.00001)
+        let cached = try SHAFTJSON.encoder().encode(next)
+        let json = try #require(JSONSerialization.jsonObject(with: cached) as? [String: Any])
+        #expect(json["at"] as? String == raw)
+        let restored = try decoder.decode(LocalWorkNext.self, from: cached).next
+        #expect(restored == next)
+        let defaultNext = try SHAFTJSON.decoder().decode(WorkNext.self, from: payload)
+        var local = Calendar(identifier: .gregorian)
+        local.timeZone = Calendar.current.timeZone
+        let defaultEnd = try #require(defaultNext.at)
+        let components = local.dateComponents([.year, .month, .day, .hour], from: defaultEnd)
+        #expect(components.year == 2026 && components.month == 12 && components.day == 28 && components.hour == 23)
+        #expect(defaultNext.isDateOnly)
+        #expect(try SHAFTJSON.decoder().decode(WorkNext.self, from: SHAFTJSON.encoder().encode(defaultNext)) == defaultNext)
+        let timed = WorkNext(at: noon)
+        #expect(!timed.isDateOnly)
+        let works = [WorkEntry(instance: "example", row: WorkRow(id: "day", title: "Day", state: "scheduled", next: restored)),
+                     WorkEntry(instance: "example", row: WorkRow(id: "timed", title: "Timed", state: "scheduled", next: timed)),
+                     WorkEntry(instance: "example", row: WorkRow(id: "tomorrow", title: "Tomorrow", state: "scheduled", next: WorkNext(at: tomorrow)))]
+        let sections = WorkPage.sections(works: works, waiting: [], live: [], routines: [], fallbackPromises: [],
+            upkeep: [], upkeepCount: 0, instance: nil, query: "", now: noon)
+        #expect(sections.scheduled.map(\.row.id) == ["timed", "day", "tomorrow"])
+        let promise = try decoder.decode(WorkPromise.self, from: Data(#"{"id":"p1","promise":"Check figures","due":"2026-12-28"}"#.utf8))
+        #expect(promise.asCommitmentPromise.due == raw)
     }
 
     @Test func waitingWorkIsNotListedTwice() throws {
@@ -218,6 +372,7 @@ struct WorkTests {
         }
         #expect(sections.inProgress.isEmpty)
         #expect(sections.stuckWorks.isEmpty)
+        #expect(sections.open.isEmpty)
         #expect(sections.scheduled.isEmpty)
         #expect(sections.delivered.isEmpty)
     }
@@ -234,6 +389,7 @@ struct WorkTests {
                 fallbackPromises: [], upkeep: [], upkeepCount: 0, instance: "example", query: query)
             #expect(sections.waiting.map(\.id) == ["waiting:ask:q"])
             #expect(sections.inProgress.isEmpty)
+            #expect(sections.open.isEmpty)
             #expect(sections.changedWorks.map(\.key) == [work.key])
         }
         let sections = WorkPage.sections(works: [work], waiting: [item, global], live: [], routines: [],
