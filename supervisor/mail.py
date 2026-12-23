@@ -28,6 +28,7 @@ from email.message import Message, EmailMessage
 from email.parser import BytesParser
 from email.policy import SMTP
 from email.utils import formataddr, getaddresses
+from html.parser import HTMLParser
 
 from . import google
 
@@ -495,7 +496,7 @@ def update_draft(acct: google.Account, draft_id: str, raw: bytes, thread_id: str
 
 def label_message(acct: google.Account, message_id: str, add: list[str], remove: list[str]) -> dict:
     """Change the labels (IDs) on one message: the only messages.modify call SHAFT makes on the operator's mailbox.
-    The broker gives it only the message of a draft the instance wrote and labels granted to it for drafts."""
+    The broker checks draft coverage before writing and restores labels after replacing the message."""
     return acct.post(f"{API}/messages/{urllib.parse.quote(message_id, safe='')}/modify",
                      {"addLabelIds": add, "removeLabelIds": remove})
 
@@ -509,15 +510,58 @@ def draft_message_id(acct: google.Account, draft_id: str) -> str | None:
         raise
 
 
-def read_draft(acct: google.Account, draft_id: str) -> tuple[str, str, bytes] | None:
-    """(message id, thread id, the whole message) of a draft as Gmail has it now; None once it was sent or deleted."""
+DRAFT_RE = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def draft_message(acct, draft_id):
+    """Read the raw draft; only a 404 means it is gone."""
+    return _draft_message_format(acct, draft_id, "raw")
+
+
+def draft_full(acct, draft_id):
+    """Read draft metadata and MIME structure without downloading its attachments."""
+    return _draft_message_format(acct, draft_id, "full")
+
+
+def _draft_message_format(acct, draft_id, form):
+    if not DRAFT_RE.fullmatch(draft_id) or draft_id == "send":
+        return None
     try:
-        msg = _get(acct, "drafts/" + urllib.parse.quote(draft_id, safe=""), format="raw")["message"]
+        return _get(acct, "drafts/" + draft_id, format=form)["message"]
     except google.ApiError as e:
         if e.status == 404:
             return None
         raise
-    return msg["id"], str(msg.get("threadId") or ""), _b64(msg["raw"])
+
+
+def draft_thread_has_mail(acct, thread_id):
+    """Whether a draft's thread contains other mail, even if none of it is visible."""
+    if not THREAD_RE.fullmatch(thread_id or ""):
+        return False
+    try:
+        thread = _get(acct, f"threads/{thread_id}", format="minimal")
+    except google.ApiError as e:
+        if e.status in (400, 404):
+            return False
+        raise
+    return any("DRAFT" not in (m.get("labelIds") or []) for m in thread.get("messages") or [])
+
+
+def draft_pages(acct, query):
+    """Yield up to five pages, with a flag indicating further results."""
+    token = ""
+    for _ in range(5):
+        page = _get(acct, "drafts", q=query, maxResults=50, **({"pageToken": token} if token else {}))
+        token = page.get("nextPageToken", "")
+        yield [d["id"] for d in (page.get("drafts") or [])], bool(token)
+        if not token:
+            break
+
+
+def read_draft(acct: google.Account, draft_id: str) -> tuple[str, str, bytes] | None:
+    """(message id, thread id, the whole message) of a draft as Gmail has it now; None once it was sent or deleted."""
+    msg = draft_message(acct, draft_id)
+    return (msg["id"], str(msg.get("threadId") or ""), _b64(msg["raw"])) if msg else None
 
 
 def send_draft(acct: google.Account, draft_id: str, raw: bytes, thread_id: str) -> dict:
@@ -630,10 +674,10 @@ def draft_fields(raw: bytes) -> dict:
     text = html_to_text(markup)[1] if markup.strip() else _part_text(plain) if plain is not None else ""
     files = []
     for part in others:
-        data = part.get_payload(decode=True)
-        files.append({"name": part.get_filename() or ("message.eml" if part.get_content_type() == "message/rfc822"
-                                                      else "attachment"),
-                      "size": len(data if data is not None else part.as_bytes())})
+        if _inline_image(part):
+            continue
+        data = draft_attachment_data(part)
+        files.append({"name": draft_attachment_name(part), "size": len(data)})
     return {**{k: _shown_addresses(msg, k) for k in ("from", "to", "cc", "bcc")},
             "subject": " ".join(str(msg.get("subject") or "").split()),
             "text": text.replace("\r\n", "\n").replace("\r", "\n").strip(),
@@ -659,9 +703,210 @@ def draft_differences(sent: bytes, saved: bytes, thread: str | None, saved_threa
     return different
 
 
+def draft_reply(raw):
+    """Whether the raw draft carries reply headers."""
+    return bool(_parse(raw).get("In-Reply-To"))
+
+
+def _inline_image(part):
+    return part.get_content_maintype() == "image" and bool(part.get("Content-ID")) \
+        and part.get_content_disposition() != "attachment"
+
+
+def draft_attachment_parts(raw):
+    """The downloadable files, excluding the body's inline images."""
+    return [p for p in _split(_parse(raw))[1] if not _inline_image(p)]
+
+
+def draft_attachment_data(part):
+    """Decode a file or return the enclosed message for an email attachment."""
+    data = part.get_payload(decode=True)
+    if data is not None:
+        return data
+    if part.get_content_type() == "message/rfc822" and isinstance(part.get_payload(), list):
+        return part.get_payload()[0].as_bytes()
+    return part.as_bytes()
+
+
+def draft_attachment_name(part):
+    """Use a stable fallback name for unnamed files and enclosed emails."""
+    return part.get_filename() or ("message.eml" if part.get_content_type() == "message/rfc822" else "attachment")
+
+
+def draft_attachment_index(parts, which):
+    """Resolve names before numeric strings, refusing conflicting name and index references."""
+    key = str(which)
+    number = key.strip()
+    index = int(number) - 1 if number.isdecimal() and 1 <= int(number) <= len(parts) else None
+    if isinstance(which, int):
+        if index is None:
+            raise ValueError(f"attachment {which!r}: not found")
+        return index
+    names = [draft_attachment_name(p) for p in parts]
+    hits = [i for i, name in enumerate(names) if name == key]
+    if not hits:
+        hits = [i for i, name in enumerate(names) if name.casefold() == key.casefold()]
+    if len(hits) > 1 or (hits and index is not None and hits[0] != index):
+        raise ValueError(f"attachment {which!r}: ambiguous name")
+    if hits:
+        return hits[0]
+    if index is None:
+        raise ValueError(f"attachment {which!r}: not found")
+    return index
+
+
+def recipient_list(entries):
+    """Validate one address per list entry, allowing an empty list."""
+    if not isinstance(entries, list):
+        raise ValueError("recipients must be arrays of addresses")
+    out = []
+    for entry in entries:
+        if not isinstance(entry, str) or not entry.strip() or "\r" in entry or "\n" in entry:
+            raise ValueError("recipient must be one address without CR or LF")
+        parsed = getaddresses([entry])
+        if len(parsed) != 1 or "@" not in parsed[0][1]:
+            raise ValueError(f"{entry!r} is not one email address")
+        name, address = parsed[0]
+        try:
+            out.append(Address(display_name=name, addr_spec=address))
+        except ValueError:
+            raise ValueError(f"{entry!r} is not one email address") from None
+    return out
+
+
+class _EditNodes(HTMLParser):
+    """Locate visible HTML text nodes without changing the markup."""
+
+    def __init__(self, markup):
+        super().__init__(convert_charrefs=False)
+        self.markup = markup
+        self.starts = [0, *(m.end() for m in re.finditer("\n", markup))]
+        self.nodes = []
+        self.hidden = 0
+        self.feed(markup)
+
+    def handle_starttag(self, tag, attrs):
+        from .broker import _Text
+        if tag in _Text.SKIP or tag == "title":
+            self.hidden += 1
+
+    def handle_endtag(self, tag):
+        from .broker import _Text
+        if (tag in _Text.SKIP or tag == "title") and self.hidden:
+            self.hidden -= 1
+
+    def handle_data(self, data):
+        if self.hidden:
+            return
+        line, col = self.getpos()
+        start = self.starts[line - 1] + col
+        if self.nodes and self.nodes[-1][1] == start:
+            self.nodes[-1] = (self.nodes[-1][0], start + len(data))
+        else:
+            self.nodes.append((start, start + len(data)))
+
+    def _entity(self, entity):
+        line, col = self.getpos()
+        end = self.starts[line - 1] + col + len(entity)
+        self.handle_data(entity + (";" if self.markup[end:end + 1] == ";" else ""))
+
+    def handle_entityref(self, name):
+        self._entity("&" + name)
+
+    def handle_charref(self, name):
+        self._entity("&#" + name)
+
+
+def _normalized_spans(text, markup=True):
+    """Normalize whitespace while retaining source offsets, decoding entities only in HTML."""
+    chars, spans = [], []
+    pattern = r"&(?:#[xX][0-9a-fA-F]+|#\d+|[A-Za-z][A-Za-z0-9]+);?|." if markup else "."
+    for match in re.finditer(pattern, text, re.S):
+        for char in html.unescape(match[0]) if markup else match[0]:
+            if char.isspace():
+                if chars and chars[-1] == " ":
+                    spans[-1] = (spans[-1][0], match.end())
+                    continue
+                char = " "
+            chars.append(char)
+            spans.append(match.span())
+    return "".join(chars), spans
+
+
+def _replace_text_part(part, text):
+    """Encode the changed text afresh while retaining its MIME content type."""
+    del part["Content-Transfer-Encoding"]
+    part.set_payload(text, charset="utf-8")
+
+
+def _edit_passages(body, edits):
+    """Replace unique passages in HTML and its plain alternative, preserving their other text."""
+    from .broker import html_to_text
+    if not isinstance(edits, list) or not edits:
+        raise ValueError("edits must be a nonempty array of find/replace pairs")
+    rich = body.get_body(preferencelist=("html",)) if body else None
+    plain = body.get_body(preferencelist=("plain",)) if body else None
+    text = _part_text(rich or plain) if rich or plain else ""
+    plain_text = _part_text(plain) if rich and plain else ""
+    if not rich:
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+    for edit in edits:
+        if not isinstance(edit, dict) or set(edit) != {"find", "replace"} or not all(
+                isinstance(v, str) for v in edit.values()) or not edit["find"]:
+            raise ValueError("each edit needs nonempty find and text replace")
+        find, replace = edit["find"], edit["replace"]
+        if rich:
+            find = re.sub(r"\s+", " ", find)
+            shown = re.sub(r"\s+", " ", html_to_text(text)[1])
+        else:
+            shown = text.strip()
+        count = len(re.findall(f"(?={re.escape(find)})", shown))
+        if count != 1:
+            raise ValueError(f"find occurs {count} times; it must occur exactly once")
+        if not rich:
+            start = len(text) - len(text.lstrip()) + shown.index(find)
+            text = text[:start] + replace + text[start + len(find):]
+            continue
+        hits = []
+        for start, end in _EditNodes(text).nodes:
+            normalized, spans = _normalized_spans(text[start:end])
+            pos = normalized.find(find)
+            if pos >= 0:
+                hits.append((start + spans[pos][0], start + spans[pos + len(find) - 1][1]))
+        if len(hits) != 1:
+            raise ValueError("find crosses an HTML tag boundary; use a shorter passage or body")
+        start, end = hits[0]
+        text = text[:start] + html.escape(replace).replace("\n", "<br>") + text[end:]
+        if plain:
+            normalized, spans = _normalized_spans(plain_text, markup=False)
+            if len(re.findall(f"(?={re.escape(find)})", normalized)) == 1:
+                pos = normalized.index(find)
+                start, end = spans[pos][0], spans[pos + len(find) - 1][1]
+                plain_text = plain_text[:start] + replace + plain_text[end:]
+            else:
+                plain_text = html_to_text(text)[1]
+    if rich:
+        _replace_text_part(rich, text)
+        if plain:
+            _replace_text_part(plain, plain_text)
+        else:
+            plain = EmailMessage(policy=_KEEP)
+            plain.set_content(html_to_text(text)[1])
+            del plain["mime-version"]
+            if body.get_content_type() != "multipart/alternative":
+                body.make_alternative()
+            body.set_payload([plain, *body.iter_parts()])
+    elif plain:
+        _replace_text_part(plain, text)
+    else:
+        raise ValueError("draft has no editable text")
+
+
 def edit_draft(raw: bytes, changes: dict) -> bytes:
     """The message with `changes` (to, cc, bcc: lists of Address; subject; text) and everything else as it was: its
     attachments, reply headers and, while the text is not changed, its formatting."""
+    if not changes:
+        return raw
     msg = _parse(raw)
     for key in ("to", "cc", "bcc"):
         if key in changes:
@@ -671,6 +916,13 @@ def edit_draft(raw: bytes, changes: dict) -> bytes:
     if "subject" in changes:
         del msg["subject"]
         msg["Subject"] = changes["subject"]
+    for key in ("In-Reply-To", "References"):
+        if key in changes:
+            del msg[key]
+            if changes[key]:
+                msg[key] = changes[key]
+    if "edits" in changes:
+        _edit_passages(_split(msg)[0], changes["edits"])
     if "text" in changes:
         if msg.get_content_type() == "multipart/mixed":
             body = EmailMessage(policy=_KEEP)
@@ -680,4 +932,23 @@ def edit_draft(raw: bytes, changes: dict) -> bytes:
         else:
             msg.clear_content()
             msg.set_content(changes["text"])
+    if any(k in changes for k in ("attachments", "add_attachments", "remove_attachments")):
+        body, files = _split(msg)
+        attachments = [p for p in files if not _inline_image(p)]
+        if "attachments" in changes:
+            removed = set(attachments)
+        else:
+            removed = {attachments[draft_attachment_index(attachments, a)]
+                       for a in changes.get("remove_attachments", [])}
+        files = [part for part in files if part not in removed]
+        added = changes.get("attachments", changes.get("add_attachments", []))
+        kept_size = sum(len(draft_attachment_data(p)) for p in files if not _inline_image(p))
+        if kept_size + sum(len(d) for _, d in added) > FILE_MAX:
+            raise ValueError("attachments total more than 25 MB")
+        if msg.get_content_type() == "multipart/mixed":
+            msg.set_payload(([body] if body else []) + files)
+        for name, data in added:
+            mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+            main, sub = mime.split("/", 1)
+            msg.add_attachment(data, maintype=main, subtype=sub, filename=name)
     return msg.as_bytes()
