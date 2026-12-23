@@ -2235,13 +2235,17 @@ class Broker:
                 and root == (core.INSTANCES / self.name).resolve())
 
     def _observe_ledger(self) -> None:
-        """Copy the commitments ledger's new rows into the supervisor's add-only copy (ledger_mirror.observe) when
-        the file changed since the last look; never costs the request or the run."""
+        """Copy what is new in the commitments and corrections ledgers into the supervisor's own copies
+        (ledger_mirror.observe, orders._known) when the file changed since the last look; never costs the request or the
+        run."""
+        from . import commitments, corrections, ledger_mirror
+        self._observe_file("commitments", commitments.FILE, lambda: ledger_mirror.observe(self.name, self.root))
+        self._observe_file("corrections", corrections.FILE, self._corrections_held)
+
+    def _observe_file(self, what: str, FILE: str, copy) -> None:
         try:
             if not self._observes_ledger():
                 return
-            from . import ledger_mirror
-            from .commitments import FILE
             try:
                 st = os.lstat(self.root / FILE)
                 sig = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_mode)   # ctime: a restored mtime
@@ -2249,12 +2253,13 @@ class Broker:
                 return
             lock = self.__dict__.setdefault("_ledger_lock", threading.Lock())
             with lock:
-                if sig == getattr(self, "_ledger_sig", None):
+                sigs = self.__dict__.setdefault("_ledger_sigs", {})
+                if sig == sigs.get(what):
                     return
-                ledger_mirror.observe(self.name, self.root)   # the copy the run's mind commit syncs (core.commit_state)
-                self._ledger_sig = sig   # stat before the read: a change while copying is seen at the next look
+                copy()   # of commitments, the copy the run's mind commit syncs (core.commit_state)
+                sigs[what] = sig   # stat before the read: a change while copying is seen at the next look
         except Exception as e:
-            self._quiet_log(f"{self.name}: commitments copy not updated during the run: {type(e).__name__}: {e}")
+            self._quiet_log(f"{self.name}: {what} copy not updated during the run: {type(e).__name__}: {e}")
 
     def _watch_ledger(self, stop: threading.Event) -> None:
         """Between requests: a plugin or a long tool step can write and take back a row with no request between."""
@@ -2996,7 +3001,7 @@ class Broker:
 
     def _corrections_held(self) -> list[dict]:
         from . import orders
-        return orders.corrections(self.name, self.root, self.as_of)
+        return orders.corrections(self.name, self.root, self.as_of, keep=self.as_of is None)
 
     def _log_check(self, row: dict) -> None:
         from . import orders

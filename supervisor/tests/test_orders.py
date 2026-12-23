@@ -413,13 +413,98 @@ class OrdersTest(unittest.TestCase):
         self.assertEqual(orders.corrections("m", self.b.root, as_of=later + timedelta(minutes=1))[0]["passes"], 2)
 
     def test_not_accepted_and_later_corrections_are_not_checked(self):
-        self.correction(closed="not_accepted")
+        self.correction(closed="not_accepted")                                  # closed before there was a copy
         self.assertEqual(orders.corrections("m", self.b.root), [])
         self.correction(when=NOW + timedelta(hours=1))
         self.assertEqual(orders.corrections("m", self.b.root, as_of=NOW), [])
         with mock.patch.object(orders, "CORRECTION_PASSES", 0):
             self.correction()
             self.assertEqual(orders.corrections("m", self.b.root), [])
+
+    # -- the instance cannot lift a correction itself (2026-12-23) -----------------------------------------------------
+    def ledger(self):
+        return self.b.root / "memory" / "corrections.jsonl"
+
+    def held(self):
+        return [(c["id"], c["what_operator_said"]) for c in self.b._corrections_held()]
+
+    def test_closing_as_not_accepted_lifts_nothing(self):
+        said = ("k1028-1100-1", "I said retire. Stop asking.")
+        self.correction()
+        self.assertEqual(self.held(), [said])
+        self.correction(closed="not_accepted")
+        self.assertEqual(self.held(), [said])
+        self.verdicts = [{"violates": True, "order_id": said[0], "reason": "asks again"},
+                         {"reason": "told to stop", "only_asks": True, "asking_excluded": True, "not_covered": "",
+                          "superseded": False, "entry": "", "covers": ""}]
+        self.assertIn(f"correction {said[0]}", self.send()["error"])
+
+    def test_deleting_or_rewriting_the_row_lifts_nothing(self):
+        said = ("k1028-1100-1", "I said retire. Stop asking.")
+        self.correction()
+        self.held()
+        when = self.b._corrections_held()[0]["when"]
+        self.ledger().write_text(self.ledger().read_text().replace("Stop asking.", "Ask me anything."))
+        self.assertEqual(self.held(), [said])
+        self.correction(when=NOW - timedelta(days=30))                            # backdated: his older words read as later
+        self.assertEqual(self.b._corrections_held()[0]["when"], when)
+        self.ledger().write_text("not json\n")
+        self.assertEqual(self.held(), [said])
+        self.ledger().unlink()
+        self.assertEqual(self.held(), [said])
+
+    def test_recorded_and_closed_between_two_looks_is_held(self):
+        self.assertEqual(self.held(), [])                                          # the copy is started, empty
+        self.correction(closed="not_accepted")
+        self.assertEqual([i for i, _ in self.held()], ["k1028-1100-1"])
+
+    def test_a_broken_line_does_not_hide_the_corrections_after_it(self):
+        self.correction()
+        self.ledger().write_text("{broken\n[1]\n" + self.ledger().read_text())
+        self.assertEqual([i for i, _ in self.held()], ["k1028-1100-1"])
+
+    def test_the_first_copy_revives_nothing_settled(self):
+        """Ledgers from before the copy: what was closed as not_accepted or had its passes does not come back."""
+        rows = []
+        for n, closed in ((1, "not_accepted"), (2, "fact"), (3, None)):
+            self.correction(cid=f"k1028-1100-{n}", closed=closed)
+            rows.append(self.ledger().read_text())
+        self.ledger().write_text("".join(rows))
+        orders.checks_path("m").parent.mkdir(parents=True, exist_ok=True)
+        orders.checks_path("m").write_text((json.dumps(
+            {"ts": NOW.isoformat(), "tool": "send_message", "to": "operator", "corrections": ["k1028-1100-2"],
+             "violates": False}) + "\n") * 3)
+        for _ in range(2):                                                         # at the first look and from the copy
+            self.assertEqual([i for i, _ in self.held()], ["k1028-1100-3"])
+
+    def test_rows_recorded_by_mistake_block_nothing_and_go_after_three_messages(self):
+        """"It's me", "Thanks": the instance filed them as corrections and can no longer set them aside itself."""
+        self.held()
+        self.correction(closed="not_accepted")
+        self.ledger().write_text(self.ledger().read_text().replace("I said retire. Stop asking.", "Thanks, it's me."))
+        self.assertEqual(self.held(), [("k1028-1100-1", "Thanks, it's me.")])
+        self.verdicts = [{"violates": False, "order_id": "", "reason": ""}] * 4
+        self.b._check_orders("Attachments: a.pdf", "mail_draft", NOW, "mail draft")
+        for _ in range(3):
+            self.assertTrue(self.send("The report is ready.")["ok"])
+        self.assertEqual(self.held(), [])
+        self.assertEqual(len(self.prompts), 4)                                     # one verdict each, no second look
+
+    def test_only_a_live_run_writes_the_copy(self):
+        self.correction()
+        orders.corrections("m", self.b.root)
+        self.replay()._corrections_held()
+        self.assertFalse(orders.copy_path("m").exists())
+        with mock.patch.object(orders.Path, "mkdir", side_effect=OSError("disk full")), mock.patch.object(core, "log"):
+            self.assertEqual([i for i, _ in self.held()], ["k1028-1100-1"])         # not copied, still checked
+
+    def test_a_correction_taken_back_within_the_run_is_copied(self):
+        self.held()
+        self.correction()
+        with mock.patch.object(self.b, "_observes_ledger", return_value=True, create=True):
+            self.b._observe_ledger()                                               # before each request it serves
+        self.ledger().unlink()
+        self.assertEqual([i for i, _ in self.held()], ["k1028-1100-1"])
 
     def replay(self):
         replay = object.__new__(broker.ReplayBroker)

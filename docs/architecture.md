@@ -735,8 +735,12 @@ The instance may rewrite and retry. A judge error lets the call proceed with an 
 No orders and no held corrections means no judge call.
 
 A correction stays checked until `SHAFT_CORRECTION_PASSES` messages to the operator pass, regardless of the
-instance's closing ledger. Only operator messages advance or restart that count. Other checks do neither.
-Unchecked messages do not count. Corrections marked `not_accepted` are left out.
+instance's own ledger. Only operator messages advance or restart that count. Other checks do neither.
+Unchecked messages do not count. The ledger is the instance's file, so the supervisor keeps its own copy of each
+correction as it first saw it, in `.supervisor/orders/<name>-corrections.jsonl`. It looks at the ledger before every request
+it serves the instance, every `ledger_mirror.POLL_S` seconds of a run, and when it ends. Closing a correction there (also as
+`not_accepted`), rewriting it or deleting it does not lift the check. Corrections closed as `not_accepted` before the
+copy was started stay out. What the supervisor cannot see is a correction the instance never recorded.
 
 A correction can be about one piece of work ("for now only the minutes") and end when the operator decides
 differently. The judges tell that from his words, never from the `kind` the instance filed it under. So a refusal is looked at again before it stands

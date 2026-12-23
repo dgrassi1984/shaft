@@ -139,7 +139,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/opconfig.py` | `Refused` | `backend_label`, `backend`, `model_choices`, `base_url_for`, `model_efforts`, `effort_choices`, `fields`, `voice_mode`, `coupled`, `set_values`, `drive`, `set_drive`, `config_command`, `drive_command` |
 | `supervisor/opsecrets.py` | — | `command` |
 | `supervisor/order.py` | `Refused`, `Missing` | `threads`, `hand_ordered`, `move_thread`, `sort_threads_by_update`, `thread_order_rev`, `set_thread_pin`, `instances`, `move_instance`, `pinned_threads`, `thread_pins_rev`, `instance_rev`, `sidebar`, `artifact_pins`, `pinned`, `pinned_docs`, `set_pin`, `set_doc_pin`, `forget_doc` |
-| `supervisor/orders.py` | `Missing` | `path`, `checks_path`, `listing`, `clean`, `in_force`, `add`, `added`, `drop`, `recent_dropped`, `snapshot`, `line`, `corrections`, `case`, `check`, `requested`, `request_case`, `log_check`, `refusal`, `shown`, `violations` |
+| `supervisor/orders.py` | `Missing` | `path`, `checks_path`, `copy_path`, `listing`, `clean`, `in_force`, `add`, `added`, `drop`, `recent_dropped`, `snapshot`, `line`, `corrections`, `case`, `check`, `requested`, `request_case`, `log_check`, `refusal`, `shown`, `violations` |
 | `supervisor/outbox.py` | `Refused` | `store`, `new`, `get`, `of_card`, `pending_mail`, `mail_of`, `mail_registry`, `update`, `signed_text`, `edited_note`, `card_text`, `sendable`, `discard`, `send_gchat`, `whatsapp_link`, `whatsapp_note` |
 | `supervisor/outcomes.py` | — | `records`, `draft_records`, `delivery_lines`, `record_text`, `lines`, `offer_lines` |
 | `supervisor/page_seen.py` | `Missing` | `openings`, `baseline`, `changed`, `listing`, `mark`, `operator_saved`, `forget` |

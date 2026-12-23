@@ -349,6 +349,7 @@ class DeleteTest(unittest.TestCase):
                  "gate-logs/kdx-20261020-101010-123456.log", "evals/battery-kdx-20261020-101010.json",
                  "evals/distinct-kdx-20261020-101010.json", "datasets/kdx-20261020-101010/a.jsonl",
                  "web/comments/kdx.json", "tools/kdx.json",
+                 "orders/kdx.jsonl", "orders/kdx-checks.jsonl", "orders/kdx-corrections.jsonl",
                  # Delete once left these behind (anchoring, reply expectations, kill tests)
                  "judgments/kdx-anchoring.jsonl", "expectations/kdx.jsonl", "expectations/kdx-scored.jsonl",
                  "expectations/kdx-baselines.jsonl", "experiments/kdx.jsonl",
