@@ -134,13 +134,14 @@ def _artifacts_made(name: str, before: dict | None) -> list[dict]:
     (one begun before this was deployed), so an upgrade never shows every artifact as made by it."""
     if before is None:
         return []
-    from . import artifacts, deck_history
+    from . import artifacts, deck_history, page_seen
     try:
         now = artifacts.listing(name)
         deck_history.record_changes(name, before, now)
         return artifacts.changed(before, [
-            art for art in now if art.get("kind") != "deck" or before.get(art["slug"]) == art["version"]
-            or not deck_history.operator_only(name, art["slug"], before.get(art["slug"]), art["version"])
+            art for art in now if not page_seen.imported(name, art["slug"], art["version"])
+            and (art.get("kind") != "deck" or before.get(art["slug"]) == art["version"]
+                 or not deck_history.operator_only(name, art["slug"], before.get(art["slug"]), art["version"]))
         ])
     except (Exception, SystemExit) as e:          # noqa: BLE001
         log(f"web: could not read {name}'s artifacts: {type(e).__name__}: {e}")

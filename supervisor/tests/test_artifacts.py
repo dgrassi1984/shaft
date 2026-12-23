@@ -2,6 +2,7 @@
 the operator's, told what it lacks; and the web UI and app routes that show it."""
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -61,13 +63,14 @@ class ArtifactsTest(unittest.TestCase):
             self.assertIn("<p>Preview</p>", page["html"])
             self.assertNotIn(artifacts.STATE_JS, page["html"])
             artifacts.page("wisp", "word")
-            artifacts.summary("wisp", "word")
+            self.assertEqual(artifacts.summary("wisp", "word")["bytes"], 3)
             render.assert_called_once_with(b"raw")
             (d / "A.docx").write_bytes(b"bad")
             render.side_effect = artifacts.wordfile.Refused("bad package")
             with self.assertRaisesRegex(artifacts.Refused, "bad package"):
                 artifacts.page("wisp", "word")
             self.assertIn("bad package", artifacts.summary("wisp", "word")["problems"])
+            self.assertEqual(artifacts.summary("wisp", "word")["bytes"], 3)
             with self.assertRaisesRegex(artifacts.Refused, "bad package"):
                 artifacts.page("wisp", "word")
             self.assertEqual(render.call_count, 2)
@@ -88,6 +91,92 @@ class ArtifactsTest(unittest.TestCase):
             self.assertEqual(artifacts.create_word("wisp", "École.docx", b"different"), "ecole-2")
             with self.assertRaisesRegex(artifacts.Refused, "Word file"):
                 artifacts.state("wisp", "ecole")
+
+    def test_create_does_not_unlink_a_file_that_won_the_exclusive_open(self):
+        real_open = os.open
+
+        def open_with_racer(path, flags, *args, **kwargs):
+            if path == artifacts.TEXT and flags & os.O_EXCL:
+                with os.fdopen(real_open(path, flags, *args, **kwargs), "wb") as f:
+                    f.write(b"instance content")
+            return real_open(path, flags, *args, **kwargs)
+
+        with mock.patch.object(artifacts.os, "open", side_effect=open_with_racer):
+            with self.assertRaises(artifacts.Refused):
+                artifacts.create("wisp", "board", "operator")
+        self.assertEqual((self.root / artifacts.DIR / "board" / artifacts.TEXT).read_bytes(), b"instance content")
+
+    def test_create_does_not_remove_a_replacement_folder_on_write_failure(self):
+        real_fdopen = os.fdopen
+        parent = self.root / artifacts.DIR
+
+        def fail(fd, *args, **kwargs):
+            real_fdopen(fd, *args, **kwargs).close()
+            (parent / "board").rename(parent / "moved")
+            (parent / "board").mkdir()
+            raise OSError("write failed")
+
+        with mock.patch.object(artifacts.os, "fdopen", side_effect=fail):
+            with self.assertRaises(artifacts.Refused):
+                artifacts.create("wisp", "board", "operator")
+        self.assertTrue((parent / "board").is_dir())
+        self.assertFalse((parent / "moved" / artifacts.TEXT).exists())
+
+    def test_word_import_renders_outside_the_folder_lock_and_skips_different_sizes(self):
+        d = self.put("other", **{"Other.docx": "different size"})
+        self.addCleanup(artifacts._word_pages.clear)
+
+        def render(raw):
+            fd = os.open(d.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(fd)
+            return "<p>Preview</p>"
+
+        with mock.patch.object(artifacts.wordfile, "render", side_effect=render), \
+                mock.patch.object(artifacts.os, "open", wraps=os.open) as opened:
+            self.assertEqual(artifacts.create_word("wisp", "Plan.docx", b"raw"), "plan")
+            self.assertNotIn("Other.docx", [call.args[0] for call in opened.call_args_list])
+
+    def test_word_render_of_another_key_does_not_wait(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.put("slow", **{"Slow.docx": "slow"})
+        self.put("fast", **{"Fast.docx": "fast"})
+        self.addCleanup(artifacts._word_pages.clear)
+        started, release = threading.Event(), threading.Event()
+
+        def render(raw):
+            if raw == b"slow":
+                started.set()
+                if not release.wait(5):
+                    raise AssertionError("slow render was not released")
+            return "<p>Preview</p>"
+
+        with mock.patch.object(artifacts.wordfile, "render", side_effect=render), ThreadPoolExecutor(2) as pool:
+            slow = pool.submit(artifacts.page, "wisp", "slow")
+            try:
+                self.assertTrue(started.wait(2))
+                fast = pool.submit(artifacts.page, "wisp", "fast")
+                self.assertIn("Preview", fast.result(timeout=2)["html"])
+            finally:
+                release.set()
+            slow.result(timeout=2)
+
+    def test_reused_word_folder_reenters_listing_without_changing_file_mtime(self):
+        old = self.put("old", **{"Old.docx": "raw"})
+        newer = self.put("newer", index_html="<title>Newer</title>")
+        os.utime(old, (10, 10))
+        os.utime(old / "Old.docx", (10, 10))
+        os.utime(newer, (20, 20))
+        self.addCleanup(artifacts._word_pages.clear)
+        with mock.patch.object(artifacts, "MAX_ARTIFACTS", 1), \
+                mock.patch.object(order, "pinned", return_value=set()), \
+                mock.patch.object(artifacts.wordfile, "render", return_value="<p>Preview</p>"):
+            self.assertEqual([a["slug"] for a in artifacts.listing("wisp")], ["newer"])
+            self.assertEqual(artifacts.create_word("wisp", "Old.docx", b"raw"), "old")
+            [row] = artifacts.listing("wisp")
+            self.assertEqual((row["slug"], row["mtime"]), ("old", 10))
 
     def test_a_markdown_page_shows_its_text_and_runs_nothing_of_it(self):
         d = self.put("books", **{"index.md": "Intro\n\n# Three *books*\n\n| B | P |\n|---|--:|\n"

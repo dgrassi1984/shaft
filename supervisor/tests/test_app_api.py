@@ -1208,6 +1208,59 @@ class FeedTest(AppTest):
             render.side_effect = wordfile.Refused("bad Word file")
             self.error(self.api(url, "POST", {"attachment": "/app/v1/file/message/file%20name.md/0"}), 409, "refused")
 
+    def test_word_import_marks_new_version_seen_but_reuse_does_not_mark(self):
+        from supervisor import artifacts, page_seen, wordfile
+        self.addCleanup(artifacts._word_pages.clear)
+        self.addCleanup(artifacts._cache.clear)
+        raw = b"operator's Word file"
+        (self.inst / "wisp" / "file.docx").write_bytes(raw)
+        att = {"name": "Plan.docx", "path": "instances/wisp/file.docx", "bytes": len(raw)}
+        self.chat([turn("user", "2026-11-03T13:58:40", "file", attachments=[att])])
+        url = "/app/v1/artifacts/wisp/word"
+        data = {"attachment": f"/app/v1/file/chat/{CID}/0/0"}
+        snapshots = []
+        snapshot = artifacts.snapshot
+
+        def baseline(name):
+            result = snapshot(name)
+            snapshots.append(result)
+            return result
+
+        with mock.patch.object(wordfile, "render", return_value="<p>Plan</p>"), \
+                mock.patch.object(artifacts, "snapshot", side_effect=baseline):
+            self.get(url, method="POST", data=data)
+            self.assertEqual(snapshots, [{}])
+            self.assertEqual(page_seen.openings("wisp")["artifacts"], {"plan": artifacts._word_version(raw)})
+            [row] = self.get("/app/v1/artifacts/wisp")["artifacts"]
+            self.assertFalse(row["changed"])
+            other = self.inst / "wisp" / artifacts.DIR / "existing"
+            other.mkdir()
+            (other / "Existing.docx").write_bytes(b"instance's Word file")
+            (self.inst / "wisp" / "file.docx").write_bytes(b"instance's Word file")
+            opened = self.get(url, method="POST", data=data)
+            self.assertEqual(opened["slug"], "existing")
+            self.assertNotIn("existing", page_seen.openings("wisp")["artifacts"])
+            rows = {r["slug"]: r for r in self.get("/app/v1/artifacts/wisp")["artifacts"]}
+            self.assertTrue(rows["existing"]["changed"])
+
+    def test_word_import_during_reply_is_excluded_from_snapshot_cards_until_edited(self):
+        from supervisor import artifacts, wordfile
+        self.addCleanup(artifacts._word_pages.clear)
+        self.addCleanup(artifacts._cache.clear)
+        raw = b"imported during reply"
+        (self.inst / "wisp" / "file.docx").write_bytes(raw)
+        att = {"name": "Report.docx", "path": "instances/wisp/file.docx", "bytes": len(raw)}
+        self.chat([turn("user", "2026-11-03T13:58:40", "file", attachments=[att])])
+        before = artifacts.snapshot("wisp")
+        with mock.patch.object(wordfile, "render", return_value="<p>Report</p>"):
+            self.get("/app/v1/artifacts/wisp/word", method="POST",
+                     data={"attachment": f"/app/v1/file/chat/{CID}/0/0"})
+            cards = web_chat._artifacts_made("wisp", before)
+            self.assertEqual(web_chat._own_cards("wisp", None, [], cards), ([], []))
+            (self.inst / "wisp" / artifacts.DIR / "report" / "Report.docx").write_bytes(b"instance edit")
+            cards = web_chat._artifacts_made("wisp", before)
+            self.assertEqual(cards, [{"slug": "report", "title": "Report", "created": True}])
+
     def test_earlier_chats_newest_first(self):
         self.chat([turn("user", "2026-11-02T21:40:03", "x", shown="What did October look like?\nmore")],
                   state="ended", cid="web-77ab02c4e9d15f30", created="2026-11-02T21:40:03", ended="2026-11-02T22:12:44")
