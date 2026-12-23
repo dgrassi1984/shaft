@@ -71,8 +71,9 @@ reason: one or two sentences on both answers. entry: when superseded, the id of 
 rule; else "". covers: when superseded, in a few words, what his request covers; else ""."""
 EXCLUDED = """true only if the rule itself told the agent to stop asking or raising this, and nothing he wrote since \
 reopens it."""
-EXCLUDED_ORDER = """false if something he wrote since asks for what the rule excludes, conflicts with it or is about \
-the same thing: then he has to be asked. Otherwise true: the rule is a standing order, a decision not to be raised again."""
+EXCLUDED_ORDER = """the rule is a standing order, so asking about it is excluded unless he has come back to it. True \
+when nothing he wrote since concerns what the rule is about (the question only raises a settled decision again). False when \
+something he wrote since asks for what the rule excludes, or conflicts with it: then the agent may ask him."""
 _TEXT, _FLAG = {"type": "string"}, {"type": "boolean"}
 SCHEMA = {"type": "object", "additionalProperties": False,
           "properties": {"reason": _TEXT, "only_asks": _FLAG, "asking_excluded": _FLAG, "not_covered": _TEXT,
