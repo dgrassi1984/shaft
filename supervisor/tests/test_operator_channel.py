@@ -123,6 +123,7 @@ class DeliverTest(Sandbox):
 
     def test_the_broker_records_where_the_message_alerts_you(self):
         """Bug: the Mac banner duplicated alerts to push recipients and Telegram, even during a web restart.
+        Bug: a push recipient suppressed the banner for a message routed to Telegram when both services were down.
         With no recipient or a failed check it is still needed, and every question must be delivered and logged."""
         from supervisor import broker, telegram
         project = self.sup.parent / f"{self.sup.name}-project"
@@ -131,19 +132,20 @@ class DeliverTest(Sandbox):
         b = broker.Broker.__new__(broker.Broker)
         b.name, b.project = "wisp", project
         b.talk_id = None
-        channel.set_preference("wisp", "web")
-        for i, (case, push, bot, web_up, desktop) in enumerate((
-            ("push", True, "", True, False),
-            ("web restarting", True, "", False, False),
-            ("Telegram", False, "@bot", True, False),
-            ("neither", False, "", True, True),
-            ("check failed", RuntimeError("recipient check failed"), "", True, True),
+        for i, (case, preferred, push, bot, web_up, desktop) in enumerate((
+            ("push", "web", True, "", True, False),
+            ("web restarting", "web", True, "", False, False),
+            ("Telegram", "telegram", False, "@bot", True, False),
+            ("neither", "web", False, "", True, True),
+            ("check failed", "web", RuntimeError("recipient check failed"), "", True, True),
+            ("both services down", "telegram", True, "", False, True),
         )):
             with self.subTest(case=case):
+                channel.set_preference("wisp", preferred)
                 self.alive["web"] = web_up
                 self.reach.update(web=push is True and web_up, telegram=bool(bot))
                 alert = channel.route("wisp")
-                self.assertEqual(alert[0], "telegram" if bot else "web")
+                self.assertEqual(alert[0], preferred)
                 file = f"20991231-000000-00000{i}-from-wisp.md"
                 content = "From: wisp\nKind: question\n\nhello"
                 with mock.patch.object(broker, "notify") as notify, \

@@ -42,7 +42,7 @@ Source: [Telegram transport and pairing](../supervisor/telegram.py).
 ## Where an instance reaches you (`shaft channel …`)
 
 Every message an instance sends you (`send_message` to the operator) lands in your inbox, which the web UI shows.
-A banner on the Mac appears only when no device has push notifications on and Telegram cannot reach you.
+A banner on the Mac is the fallback when the chosen channel has no push recipient (web) or cannot reach you (Telegram).
 SHAFT chooses **one** channel to alert you on, where you pick the conversation up:
 
 - **The web UI**: a push to every device with notifications on (⋯ then **Notify me on this device**). It opens the

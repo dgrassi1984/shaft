@@ -1298,12 +1298,12 @@ def notify(title: str, text: str) -> None:
         pass
 
 
-def _needs_desktop_notification(name: str | None = None) -> bool:
-    """Push recipients count even during a service restart. Telegram counts only for instance messages."""
+def _needs_desktop_notification(channel: str = "web", name: str = "") -> bool:
+    """Check the routed channel (web for provider alerts). Push recipients count even during a web restart."""
     from .core import log
     try:
         from . import telegram, webpush
-        return not webpush.can_wake() and (name is None or not telegram.reachable(name))
+        return not telegram.reachable(name) if channel == "telegram" else not webpush.can_wake()
     except Exception as e:
         with contextlib.suppress(OSError):
             log(f"Could not check notification recipients: {type(e).__name__}: {e}")
@@ -3186,7 +3186,7 @@ class Broker:
             from . import pushes
             row = next((r for r in pushes.records(self.project / ".supervisor") if r["file"] == path.name), {})
             held = (row["push_due"], row.get("push_held") or "held") if row.get("push_due") else None
-            if not held and _needs_desktop_notification(self.name):
+            if not held and _needs_desktop_notification(alert[0], self.name):
                 shown = messages.text_without_attachments({"text": text, "attachments": attachments})
                 notify(f"SHAFT · {self.name} {'asks' if kind == 'question' else 'says'}", shown or "(a file)")
             self._answer_comments(path.name, text)
