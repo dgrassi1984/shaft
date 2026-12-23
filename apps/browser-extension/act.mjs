@@ -402,7 +402,15 @@ async function act(state, page, object) {
   }
   switch (args.action) {
     case "click": {
-      const point = await hit(state, object);
+      let point;
+      for (let tries = 3; !point; tries -= 1) {   // a page still settling can cover it for a moment
+        try {
+          point = await hit(state, object);
+        } catch (error) {
+          if (error.code !== "covered" || tries <= 1) throw error;
+          await new Promise(resolve => setTimeout(resolve, 250));
+        }
+      }
       await command(state, "Input.dispatchMouseEvent", { ...point, type: "mouseMoved" });
       // Moving the pointer runs the page's code: what is under it must still be what was approved.
       const afterMove = await hit(state, object);
