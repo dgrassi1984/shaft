@@ -107,8 +107,9 @@ The Mac Meetings window shows the microphone level while recording, plus a compu
 Open a meeting while it is transcribing to see progress, including the stage and a time estimate when available.
 Ready meetings that need an account or have recent unnamed voices appear in the sidebar's Meetings count and in
 Work's **Waiting for you**. **Name Voices** opens the Speakers section. **Leave Unnamed** stops asking for the names,
-and **Ask Me Again** in Speakers or the meeting's menu restores the request. A meeting without an account remains
-waiting to be filed.
+and **Undo** in Speakers or **Undo Leave Unnamed** in the meeting's menu shows the voices as needing names again.
+Undoing brings the meeting back to **Waiting for you** for naming only if it became ready in the last 7 days.
+A meeting without an account remains waiting to be filed.
 When ready, **Copy Transcript** copies the full Markdown transcript and **Download Transcript…** saves a plain-text transcript (`.txt`). See [Meetings](../../docs/meetings.md).
 
 ## Widgets and controls

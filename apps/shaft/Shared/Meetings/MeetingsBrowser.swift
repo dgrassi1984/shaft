@@ -19,8 +19,7 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
     let layout: MeetingsLayout
     let refreshID: RefreshID
     let clipPlaybackAllowed: Bool
-    /// A meeting to open (a tapped notification about it): selected once the list has it, then `opened(id)` is called
-    /// (also when the list answered without it: deleted since). A list that failed to load keeps it pending.
+    /// A meeting to open (a tapped notification about it). `opened(id)` acknowledges the request immediately.
     let requested: String?
     private let opened: ((String) -> Void)?
     /// Set while a recording runs: a Stop button in the meeting's toolbar too, where the list's controls are out of
@@ -34,6 +33,8 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
     @State private var selection: Set<String> = []
     /// A tab waits for the list's first answer before saying its meeting is gone.
     @State private var singleListAnswered = false
+    /// The requested meeting until the list answers successfully.
+    @State private var opening: String?
     /// The meeting pushed over the list (`.stack`).
     @State private var pushed: String?
     /// A requested meeting scrolls to its speakers once its detail has loaded.
@@ -93,7 +94,9 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
         self.titled = titled
         self.controls = controls
         let store = MeetingsStore(client: client)
-        store.didMutate = { await instances?.refresh() }
+        store.didMutate = { [weak instances] in
+            Task { [weak instances] in await instances?.refresh() }
+        }
         _store = State(initialValue: store)
         if case .single(let id) = layout { _selection = State(initialValue: [id]) }
     }
@@ -159,7 +162,7 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
                 if active { await loadAccounts() }
             }
             .task(id: active ? refreshID : nil) {
-                if active, requested == nil { await refresh() }
+                if active { await refresh() }
             }
             .task(id: active && store.needsPolling) {
                 if active { await store.poll() }
@@ -167,16 +170,16 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
             .task(id: active ? requested : nil) {
                 guard active, let requested else { return }
                 if case .single(let id) = layout, id != requested { return }
+                opening = requested
+                opened?(requested)
+            }
+            .task(id: active ? opening : nil) {
+                guard active, opening != nil else { return }
                 await store.refresh()
-                guard !Task.isCancelled, store.listError == nil else { return }
-                if case .single = layout { singleListAnswered = true }
-                if let meeting = store.meetings.first(where: { $0.id == requested }) {
-                    speakerFocus = meeting.state == "ready" && meeting.namesLeft != true
-                        && (meeting.unnamedSpeakers ?? 1) > 0 ? requested : nil
-                    open(requested)
-                    await store.loadProposals()          // a proposal's tap: the meeting may already be on screen
-                }
-                if !usesPageActions || !Task.isCancelled { opened?(requested) }
+                if !Task.isCancelled { settleOpening() }
+            }
+            .onChange(of: store.loading) { _, loading in
+                if !loading { settleOpening() }
             }
             .onChange(of: store.meetings.map(\.id)) { _, ids in
                 if case .single = layout { return }
@@ -334,6 +337,22 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
         }
     }
 
+    private func settleOpening() {
+        guard active, let id = opening, !store.loading, store.listError == nil else { return }
+        opening = nil
+        if case .single = layout { singleListAnswered = true }
+        if let meeting = store.meetings.first(where: { $0.id == id }) {
+            speakerFocus = meeting.state == "ready" && meeting.namesLeft != true
+                && (meeting.unnamedSpeakers ?? 1) > 0 ? id : nil
+            let reloadDetail = store.detail?.id == id
+            open(id)
+            Task {
+                if reloadDetail, store.detail?.id == id { await store.load(id) }
+                await store.loadProposals()
+            }
+        }
+    }
+
     private var listColumn: some View {
         VStack(spacing: 0) {
             controls()
@@ -418,7 +437,7 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
                     .disabled(store.mutating)
                 }
                 if meeting.state == "ready", (meeting.unnamedSpeakers ?? 0) > 0 {
-                    Button(meeting.namesLeft == true ? "Ask Me Again" : "Leave Unnamed") {
+                    Button(meeting.namesLeft == true ? "Undo Leave Unnamed" : "Leave Unnamed") {
                         Task { await store.leaveUnnamed(meeting.id, leave: meeting.namesLeft != true) }
                     }
                     .disabled(store.mutating)
@@ -1128,9 +1147,10 @@ private struct MeetingDetail: View {
                     .font(.subheadline)
                     .foregroundStyle(Color.textSecondary)
                 if unnamed > 0 {
-                    Button(meeting.namesLeft == true ? "Ask Me Again" : "Leave Unnamed") {
+                    Button(meeting.namesLeft == true ? "Undo" : "Leave Unnamed") {
                         Task { await store.leaveUnnamed(meeting.id, leave: meeting.namesLeft != true) }
                     }
+                    .accessibilityLabel(meeting.namesLeft == true ? "Undo Leave Unnamed" : "Leave Unnamed")
                     .controlSize(.small)
                     .disabled(store.mutating)
                 }
