@@ -150,6 +150,8 @@ targets:
         aps-environment: $(SHAFT_APS_ENVIRONMENT)
         # CarPlay voice mode (iOS/CarPlay/README.md); the App ID and its profiles must carry it too.
         com.apple.developer.carplay-voice-based-conversation: true
+        # Time Sensitive notifications for urgent alerts; the App ID and its App Store profile must carry it.
+        com.apple.developer.usernotifications.time-sensitive: true
         keychain-access-groups: [$(SHAFT_KEYCHAIN_GROUP)]
 
   SHAFT-macOS:
@@ -356,6 +358,7 @@ targets:
       - path: macOS/Setup/ServerKeys.swift
       - path: Shared/Settings/InstanceKeysStore.swift
       - path: Shared/Settings/InstanceOrdersStore.swift
+      - path: Shared/Settings/InstanceUrgentAlertsStore.swift
       - path: macOS/Setup/SetupForms.swift
       - path: macOS/Setup/SetupSteps.swift
       - path: macOS/Setup/GoogleSetup.swift

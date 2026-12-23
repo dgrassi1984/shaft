@@ -33,6 +33,9 @@ struct HelloStepView: View {
                     + "pane of its settings to talk with \(name) (⌥⌘T), on iPhone in CarPlay too.")
                 tip("applewatch", "On Apple Watch, SHAFT records in-person meetings, even away from the iPhone. Open it "
                     + "there once and allow the microphone before your first meeting. Turn on Apple Watch without iPhone in Server settings to send messages over iCloud.")
+                tip("bell.badge", "Urgent alerts: ask \(name) in chat to tell you at once about something. On your "
+                    + "iPhone, leave Time Sensitive Notifications on for SHAFT and allowed in your Focus so they "
+                    + "get through.")
                 tip("square.on.square", "Documents and pages \(name) links open in tabs (⌘-click: behind, ⌥-click: in a "
                     + "window). Drag a tab onto a side of the page to keep it beside the chat, or onto the sidebar to pin it "
                     + "there. ⌘T finds anything by name.")
