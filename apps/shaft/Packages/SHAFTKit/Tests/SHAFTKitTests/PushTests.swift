@@ -21,6 +21,85 @@ struct PushTests {
                                                       "topic": "io.github.dgrassi1984.shaft", "platform": "ios"])
     }
 
+    @Test func registrationSendsTimeSensitiveWhenProvided() async throws {
+        let server = StubServer { _ in
+            .json(200, #"{"push": {"on": true, "env": "sandbox", "reason": "registered", "time_sensitive": "enabled"}}"#)
+        }
+        let registrar = try PushRegistrar(client: server.client, environment: .sandbox,
+                                          topic: "example.shaft", platform: "ios")
+        let answer = try await registrar.register(token: Data([0xDE, 0xAD]), timeSensitive: "enabled")
+        #expect(answer.push.on)
+        #expect(answer.push.timeSensitive == "enabled")
+        let request = try #require(server.requests.first)
+        #expect(request.json as? [String: String] == [
+            "token": "dead", "env": "sandbox", "topic": "example.shaft", "platform": "ios",
+            "time_sensitive": "enabled",
+        ])
+    }
+
+    @Test func timeSensitiveSettingMapsToWireValues() {
+        #expect(PushRegistrar.timeSensitiveValue(.enabled) == "enabled")
+        #expect(PushRegistrar.timeSensitiveValue(.disabled) == "disabled")
+        #expect(PushRegistrar.timeSensitiveValue(.notSupported) == "unsupported")
+    }
+
+    @MainActor
+    @Test func sessionReregistersOnlyWhenTimeSensitiveChanges() async throws {
+        let server = StubServer { _ in
+            .json(200, #"{"push": {"on": true, "env": "sandbox", "reason": "registered"}}"#)
+        }
+        let root = FileManager.default.temporaryDirectory.appending(path: "shaft-push-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let session = SHAFTSession(
+            pairing: PairingStore(store: MemoryCredentialStore(server.credential), session: server.session),
+            outbox: try Outbox(directory: root.appending(path: "outbox")),
+            drafts: DraftStore(directory: root.appending(path: "drafts")),
+            session: server.session
+        )
+        session.makePushRegistrar = { client in
+            try PushRegistrar(client: client, environment: .sandbox, topic: "example.shaft", platform: "ios")
+        }
+
+        // Before a token arrives, a setting change sends nothing.
+        await session.reregisterPushIfChanged(timeSensitive: "disabled")
+        #expect(server.requests.isEmpty)
+
+        // First token registration sends the setting.
+        await session.registerPush(token: Data([0x01, 0x02]), timeSensitive: "disabled")
+        #expect(server.requests.count == 1)
+        #expect(server.requests[0].json?["time_sensitive"] as? String == "disabled")
+
+        // Same setting again on foreground does not re-register.
+        await session.reregisterPushIfChanged(timeSensitive: "disabled")
+        #expect(server.requests.count == 1)
+
+        // Changed setting re-registers with the kept token.
+        await session.reregisterPushIfChanged(timeSensitive: "enabled")
+        #expect(server.requests.count == 2)
+        #expect(server.requests[1].json?["token"] as? String == "0102")
+        #expect(server.requests[1].json?["time_sensitive"] as? String == "enabled")
+
+        // Unchanged again does not re-register.
+        await session.reregisterPushIfChanged(timeSensitive: "enabled")
+        #expect(server.requests.count == 2)
+    }
+
+    @MainActor
+    @Test func timeSensitiveOnboardingOfferOnlyShowsWhenAuthorizedAndDisabled() {
+        // Called outside #expect: with implicit members inside `!call(…)` the macro reported true for a call that returns false.
+        func offers(_ authorization: UNAuthorizationStatus?, _ setting: UNNotificationSetting?, offered: Bool = false,
+                    demo: Bool = false) -> Bool {
+            AppModel.shouldOfferTimeSensitive(authorization: authorization, setting: setting, alreadyOffered: offered,
+                                              isDemo: demo)
+        }
+        let shown = [offers(.authorized, .disabled), offers(.provisional, .disabled)]
+        let hidden = [offers(.authorized, .enabled), offers(.authorized, .notSupported), offers(.authorized, nil),
+                      offers(.denied, .disabled), offers(.notDetermined, .disabled), offers(nil, .disabled),
+                      offers(.authorized, .disabled, offered: true), offers(.authorized, .disabled, demo: true)]
+        #expect(shown == [true, true])
+        #expect(hidden == Array(repeating: false, count: hidden.count))
+    }
+
     @Test func pushOffComesBackWithWhatIsMissing() async throws {
         let server = StubServer { _ in
             .json(503, #"{"error": {"code": "push_off", "message": "native push is off: SHAFT_APNS_KEY_ID is not set"}}"#)
@@ -131,6 +210,19 @@ struct NotificationContentTests {
         #expect(server.requests.first?.path == "/app/v1/push/latest")
         #expect(server.requests.first?.query("instance") == "wisp")
         #expect(server.requests.first?.header("Authorization") == "Bearer 8c1f4e2a9b07d3e5.s3cret")
+    }
+
+    @Test func applyLeavesInterruptionLevelAsThePayloadSetIt() {
+        let filled = NotificationContent.Filled(title: "Urgent from tundra", body: "The courier confirmed the slot.",
+                                                badge: 1, instance: "tundra")
+        for level in [UNNotificationInterruptionLevel.timeSensitive, .active, .passive] {
+            let content = UNMutableNotificationContent()
+            content.interruptionLevel = level
+            filled.apply(to: content)
+            #expect(content.interruptionLevel == level)
+            #expect(content.title == "Urgent from tundra")
+            #expect(content.body == "The courier confirmed the slot.")
+        }
     }
 
     @Test func notPairedOrOfflineGivesNothingAndDeliversTheTitleOnce() async throws {

@@ -440,6 +440,22 @@ conversations bypass both holds. A reply within two hours bypasses quiet hours b
 the budget. Non-urgent updates on a topic with a recent immediate notification from the same instance wait for
 the digest even when `SHAFT_PUSH_HOLD=0` (`supervisor/pushes.py`, `hold_until`).
 
+An instance can arm `urgent_alert` only in the chat reply where the operator asks to hear at once about a specific
+event. It cites the supervisor's copy of that reply's displayed words, with hidden, retried and quoted turns
+handled as for `drop_order`. A judge must approve the event, phrases and expiry. A request to keep an eye on something
+does not by itself authorize an alert. A changed conversation or missing verdict refuses the tool. There are at most
+five alerts in force, expiring within 14 days.
+
+A send using the alert id must be to the operator, while that alert is in force. A judge checks the outgoing text
+against the event and previously sent texts. The supervisor rechecks the expiry, cancellation and send history under
+lock before claiming it. A judge refusal prevents sending, and a missing verdict allows only ordinary urgency.
+Ordinary urgency bypasses SHAFT's holds. Only a positive urgent-alert verdict can set Apple's Time Sensitive level.
+A Focus may still hold the notification depending on device settings. Watches match only granted incoming content,
+without a model. An instance can end an alert, and the operator can cancel it. A trial replay cannot use these tools
+to change alert state or deliver Time Sensitive notifications. The judge interprets natural language and may make
+mistakes.
+
+
 ## Filesystem reads and copies
 
 The supervisor runs outside the sandbox, and an instance can put a

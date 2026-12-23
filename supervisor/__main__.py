@@ -739,6 +739,44 @@ def cmd_channel(name: str, value: str | None) -> int:
     return 0
 
 
+def cmd_urgent_alerts(name: str, action: str | None, value: list[str], as_json: bool = False) -> int:
+    from . import urgent_alerts
+
+    def fail(code, message, status=1):
+        if as_json:
+            print(json.dumps({"ok": False, "code": code, "error": message}))
+        else:
+            print(f"refused: {message}", file=sys.stderr)
+        return status
+
+    try:
+        instance_root(name)
+    except SystemExit as e:
+        if not as_json:
+            raise
+        return fail("not_found", str(e))
+    try:
+        if action == "cancel":
+            if len(value) != 1 or not urgent_alerts.ID.fullmatch(value[0]):
+                return fail("bad_request", f"which alert? e.g. shaft alerts {name} cancel u1", 2)
+            urgent_alerts.end(name, value[0], "operator")
+        elif action not in (None, "list") or value:
+            return fail("bad_request", "use list or cancel ID", 2)
+    except urgent_alerts.Missing as e:
+        return fail("not_found", str(e))
+    except ValueError as e:
+        return fail("refused", str(e))
+    data = urgent_alerts.snapshot(name)
+    if as_json:
+        print(json.dumps({"ok": True, **data}))
+    else:
+        for row in data["alerts"] + data["ended"]:
+            print(f"{row['id']}: {row['event']}; words: {', '.join(row['words'])}; until {row['expires_at']}; "
+                  f"{row['sent_count']} sent" + (f"; ended: {row['ended_by']}" if row["ended_by"] else ""))
+        print(urgent_alerts.device_line())
+    return 0
+
+
 def cmd_orders(name: str, action: str | None, value: list[str], via: str = "cli", as_json: bool = False) -> int:
     """List orders and refusal counts, add an operator order, or drop any order by id."""
     from . import orders, superseded
@@ -2497,9 +2535,10 @@ def main(argv: list[str]) -> int:
     p.add_argument("names", nargs="*")
     p = sub.add_parser("work", help="list autonomous work for an instance (all by default)")
     p.add_argument("names", nargs="*")
-    p = sub.add_parser("alerts", help="the control panel's open alerts with their ids; 'dismiss ID…' hides them")
-    p.add_argument("action", nargs="?", choices=["dismiss"])
+    p = sub.add_parser("alerts", help="control panel alerts (dismiss ID…); NAME [list|cancel ID] for urgent alerts")
+    p.add_argument("action", nargs="?", help="dismiss, or the instance name")
     p.add_argument("ids", nargs="*")
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("web", help="the web UI for managing the instances, on your tailnet: on [--local], off, "
                                    "status, pair [--name NAME] (a one-time link for a browser; --local: the Mac app on "
                                    "this Mac, directly), unpair DEVICE|--all")
@@ -3105,7 +3144,10 @@ def _dispatch(args, parser) -> int:
         from . import work
         return work.command(args.names)
     if args.cmd == "alerts":
-        return cmd_alerts(args.action, args.ids)
+        if args.action is None or (args.action == "dismiss" and not args.json
+                                   and (not args.ids or args.ids[0] not in ("list", "cancel"))):
+            return cmd_alerts(args.action, args.ids)
+        return cmd_urgent_alerts(args.action, args.ids[0] if args.ids else "list", args.ids[1:], args.json)
     if args.cmd == "web":
         from . import web
         return web.command(args.action, args.name if args.action == "pair" else args.device, args.all,

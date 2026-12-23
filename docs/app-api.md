@@ -1923,10 +1923,12 @@ registrations do not count as recipients; digests with no Web Push recipients re
 
 - **Request:** `{"token": str, "env": str, "topic": str, "platform": str}`: the token as hex, `env` `"sandbox"` (Xcode
   builds) or `"production"`, `topic` the bundle id, `platform` `"ios"` or `"macos"`.
-- **Response 200:** `{"push": {"on": bool, "env": str or null, "reason": str}}` (`apns.status`).
+  Optional `time_sensitive` reports the device's Time Sensitive Notifications setting: `"enabled"`,
+  `"disabled"` or `"unsupported"`. An omitted setting is stored as `"unknown"`.
+- **Response 200:** `{"push": {"on": bool, "env": str or null, "reason": str, "time_sensitive": str}}` (`apns.status`).
 - **Errors:** `503 push_off` when `apns.configured()` names what is missing (key id, team, topic, key path: the
   message says which); `400 bad_request` when `apns.register` refuses it (a token that is not hex, another env, a topic
-  that is not `SHAFT_APNS_TOPIC`, another platform).
+  that is not `SHAFT_APNS_TOPIC`, another platform, or an invalid `time_sensitive` setting).
 
 ### 11.2 `DELETE /app/v1/push/register`
 
@@ -1934,7 +1936,7 @@ Stop native push to this device. `{"removed": bool}`.
 
 ### 11.3 `GET /app/v1/push/status`
 
-`{"on": bool, "env": str or null, "reason": str, "problem": str or null}`: `apns.status(device)`, and `problem` from
+`{"on": bool, "env": str or null, "reason": str, "time_sensitive": str, "problem": str or null}`: `apns.status(device)`, and `problem` from
 `apns.configured()` (null when the server is ready).
 
 ### 11.4 `GET /app/v1/push/latest`
@@ -1975,6 +1977,10 @@ Approval events use `/calendar/proposals?proposal=<id>` as their URL. The APNs p
 {"events": [{"title": "example replied", "body": "October's report is ready: 214 accounts reconciled.",
              "url": "/i/example/chat?id=web-abc", "tag": "example", "instance": "example", "cid": "web-abc"}], "badge": 1}
 ```
+
+For an operator-authorized urgent alert (§18.6.3), the event also has `"time_sensitive": true` and the title
+`Urgent from <name>`. APNs sets `aps.interruption-level` to `time-sensitive` for that event. Apple receives the title
+and the app fetches the body as usual. Ordinary urgent messages have no interruption-level.
 
 The APNs payload has top-level `instance` and `cid`; `aps.thread-id` remains the instance name.
 The notification extension fetches by instance, preserves each fetched event's `cid`, and opens that thread
@@ -2642,6 +2648,8 @@ verb's **stdin**, never into its arguments, a log line or an answer.
 | GET | `/orders/<n>` | | 200, the orders object (§18.6.2) |
 | POST | `/orders/<n>` | `{text}` | 200, the fresh orders object (§18.6.2) |
 | POST | `/orders/<n>/drop` | `{id}` | 200, the fresh orders object (§18.6.2) |
+| GET | `/urgent-alerts/<n>` | | 200, the urgent alerts object (§18.6.3) |
+| POST | `/urgent-alerts/<n>/cancel` | `{id}` | 200, the fresh urgent alerts object (§18.6.3) |
 | GET | `/google/<alias>/labels` | | 200, `{"alias", "labels": [str]}` (§18.7) |
 | GET | `/google/<alias>/calendars` | | 200, `{"alias", "calendars": [{id, title, primary, access}]}` (§18.7) |
 | POST | `/setup/hello/<n>` | (empty) | 200, `{"said", "chat": {"id", "title"}}` (§18.8) |
@@ -2914,6 +2922,23 @@ At the cap it returns 409 refused. A text already in force is a no-op. Restore u
 dropped text and receives a new id. `POST /orders/<n>/drop` takes only `{"id": str}`. An invalid id is
 400 bad_request, an unknown id 404 not_found, and an already dropped order 409 refused.
 On an older server, GET returns 404. The app says "This needs a newer SHAFT server."
+
+#### 18.6.3 Urgent alerts
+
+The paired-device routes run `shaft alerts <n> list|cancel <id> --json`. Both return
+`{"alerts": [Alert], "ended": [Alert], "devices": [Device]}`. Alerts in force are oldest first. Up to 20 ended alerts
+are shown, newest first.
+
+Each Alert has `id`, `event`, `words` (array of matching phrases), `asked` (the operator's words),
+`created_at`, `expires_at`, `ended_at` (stamped time or null), `ended_by` (`"operator"`, `"instance"`,
+`"expired"` or null), `sent_count`, and `last_sent_at` (stamped time or null). Expired alerts end at their expiry.
+Each Device is a paired iOS device with `device` (id), `name`, `platform` (`"ios"`) and `time_sensitive`
+(`"enabled"`, `"disabled"`, `"unsupported"` or `"unknown"`, as in §11.1).
+Only the operator's request in the chat being answered can authorize an alert. The app can cancel one.
+
+`POST /urgent-alerts/<n>/cancel` takes only `{"id": "u1"}`. An invalid id is `400 bad_request`, an unknown
+instance or alert is `404 not_found`, and an already ended alert is `409 refused`. On an older server, GET returns
+404. The app says to update the server.
 
 ### 18.7 `GET /google/<alias>/labels` and `/calendars`
 

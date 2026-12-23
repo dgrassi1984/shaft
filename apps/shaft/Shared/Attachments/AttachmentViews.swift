@@ -152,15 +152,15 @@ final class FilePreview {
         }
     }
 
-    func openWord(_ attachment: Attachment, client: APIClient, screen: ChatScreenModel) {
+    func openWord(_ attachment: Attachment, instance: String, client: APIClient, opened: @escaping (String) -> Void) {
         guard loading == nil else { return }
         loading = attachment.name
         Task {
             do {
-                let answer = try await client.openWord(screen.instance, attachment: attachment.url)
+                let answer = try await client.openWord(instance, attachment: attachment.url)
                 loading = nil
                 error = nil
-                screen.openArtifact(answer.slug)
+                opened(answer.slug)
             } catch {
                 loading = nil
                 guard let failure = APIError.from(error) else { return }

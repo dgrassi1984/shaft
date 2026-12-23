@@ -51,7 +51,7 @@ class WatchdogTest(unittest.TestCase):
         for _, payload in sent:
             self.assertEqual(payload["alert"]["title"], "SHAFT is stopped")
             self.assertIn("22:28", payload["alert"]["body"])   # last heartbeat, not the first look
-            self.assertEqual(payload["interruption-level"], "time-sensitive")
+            self.assertNotIn("interruption-level", payload)
             self.assertNotIn("mutable-content", payload)
 
         self.running.return_value = True

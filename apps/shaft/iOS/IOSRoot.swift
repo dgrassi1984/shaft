@@ -1,5 +1,7 @@
 import SHAFTKit
 import SwiftUI
+import UIKit
+import UserNotifications
 
 /// The iPhone and iPad layouts over the shared views. A phone shows the chat full screen with a chat switcher. An iPad
 /// shows the instances in a sidebar beside the chat, at every window size: one layout, so a resize or a turn keeps the
@@ -11,6 +13,9 @@ struct IOSRoot: View {
     let model: AppModel
     let recorder: IOSMeetingRecorder
     @Binding var pendingInvitation: ContactInvitationLink?
+    @Environment(\.openURL) private var openURL
+    @AppStorage("notifications.timeSensitiveOffered") private var timeSensitiveOffered = false
+    @State private var offeringTimeSensitive = false
     @State private var settings = false
     @State private var place = SidebarPlace.chat
 
@@ -51,6 +56,36 @@ struct IOSRoot: View {
         }
         .onChange(of: model.openApproval, initial: true) { _, approval in if approval != nil { place = .approvals } }
         .onChange(of: model.openReminder, initial: true) { _, reminder in if reminder != nil { place = .reminders } }
+        .onChange(of: model.notificationAuthorization, initial: true) { checkTimeSensitiveOffer() }
+        .onChange(of: model.timeSensitiveSetting, initial: true) { checkTimeSensitiveOffer() }
+        .onChange(of: model.session?.isPaired, initial: true) { checkTimeSensitiveOffer() }
+        .onChange(of: settings) { if !settings { checkTimeSensitiveOffer() } }
+        .alert("Allow Time Sensitive Notifications", isPresented: $offeringTimeSensitive) {
+            Button("Open Notification Settings") {
+                if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
+            }
+            Button("Not Now", role: .cancel) {}
+        } message: {
+            Text("Turn on Time Sensitive Notifications for SHAFT so urgent alerts you ask for in chat can pass a Focus. Also allow Time Sensitive Notifications in Settings → Focus.")
+        }
+    }
+
+    private func checkTimeSensitiveOffer() {
+        let isDemo = model.session?.isDemo == true
+        guard !isDemo else { return }
+        if let auth = model.notificationAuthorization,
+           auth == .authorized || auth == .provisional || auth == .ephemeral,
+           model.timeSensitiveSetting == .enabled {
+            timeSensitiveOffered = true
+            return
+        }
+        guard !settings,
+              AppModel.shouldOfferTimeSensitive(authorization: model.notificationAuthorization,
+                                                setting: model.timeSensitiveSetting,
+                                                alreadyOffered: timeSensitiveOffered,
+                                                isDemo: isDemo) else { return }
+        timeSensitiveOffered = true
+        offeringTimeSensitive = true
     }
 }
 
