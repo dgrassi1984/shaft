@@ -40,7 +40,8 @@ line with the part's seconds and slowest modules and tests (for `shaft gate budg
 stdout line for the gate:
 `GATE_SUITE {"part": ..., "tests_run": N, "ok": true|false[, "nonce": ...]}`. With `--nonce-stdin` the first line of
 stdin is read before any test is imported and repeated in that line, so a test cannot print a line the gate takes for
-the real one. Exit 0 when ok, 1 when not, 2 for a wrong argument."""
+the real one. A runner with `--nonce-stdin` in its own process group kills that group if its parent dies, since nobody
+will read the verdict. Exit 0 when ok, 1 when not, 2 for a wrong argument."""
 from __future__ import annotations
 
 import ast
@@ -65,6 +66,7 @@ HARNESS = "test_invariants"
 TESTS = "supervisor/tests"
 REPORT = "GATE_SUITE "
 PARTS = ("instance", "shared")
+PARENT_WATCH_INTERVAL = 1     # seconds between looks at whether the gate that started this run still lives
 # A run's own temporary folder, and TMPDIR inside it. Until 2026-12-23 every run used the per-user folder and what
 # its tests forgot stayed there: 1.1 million folders, one mkdtemp took half a second, and tests with short time
 # limits failed on a busy Mac. Short, for the tests' Unix sockets (104 bytes).
@@ -487,7 +489,19 @@ def times(stderr: str) -> dict | None:
         return None
 
 
+def _watch_parent(parent: int) -> None:
+    """End this run, workers included, once the process that started it is gone: nobody will read its verdict. The gate
+    starts it in a session of its own, so a gate that was killed left it running, for good when a test hung: 8 were
+    still there on 2026-12-23, the oldest three weeks old."""
+    import signal
+    import time
+    while os.getppid() == parent:
+        time.sleep(PARENT_WATCH_INTERVAL)
+    os.killpg(os.getpgrp(), signal.SIGKILL)
+
+
 def main(argv: list[str]) -> int:
+    parent = os.getppid()
     # 2026-12-10: deploy's app wording changed CLI answers inside the gate. Clear it before discovery or spawn.
     # The suite already runs on the chosen interpreter. A launcher's override must not choose one for its tests.
     for key in CALLER_ENV:
@@ -509,6 +523,9 @@ def main(argv: list[str]) -> int:
               file=sys.stderr)
         return 2
     part = plain[0]
+    if "--nonce-stdin" in args and os.getpgrp() == os.getpid():
+        import threading
+        threading.Thread(target=_watch_parent, args=(parent,), daemon=True).start()
     nonce = sys.stdin.readline().strip() if "--nonce-stdin" in args else None   # before any test can read stdin
     split = Split(Path.cwd() / TESTS, Path.cwd())
     if part == "count":

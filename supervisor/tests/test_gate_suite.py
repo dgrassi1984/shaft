@@ -428,6 +428,74 @@ class OwnTemp(unittest.TestCase):
         self.assertTrue(select.select([child.stdout], [], [], 30)[0], "child did not signal readiness")
         return child, child.stdout.readline().strip()
 
+    def hanging_runner(self):
+        import time
+
+        t = self.tree({"test_hangs.py": "import threading, unittest\nfrom pathlib import Path\n\n"
+                       "class H(unittest.TestCase):\n    def test_hang(self):\n"
+                       "        Path('started').touch()\n        threading.Event().wait()\n"})
+        self.addCleanup(gate_suite.remove_temp, str(t.temp_home))
+        env = {k: v for k, v in os.environ.items() if k not in (gate_suite.RUN_TEMP, VAR)}
+        code = ("import subprocess, sys\n"
+                "runner = subprocess.Popen([sys.executable, '-E', '-s', '-m', 'supervisor.gate_suite',\n"
+                "                           'shared', '--nonce-stdin', '--workers', '2'],\n"
+                f"                          cwd={str(t.root)!r}, start_new_session=True,\n"
+                "                          stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+                "print(runner.pid, flush=True)\n"
+                "runner.stdin.write(b'nonce\\n')\nrunner.stdin.close()\nrunner.wait()\n")
+        parent, ready = self.waiting_child(code, env)
+        pid = int(ready)
+
+        def cleanup():
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            parent.wait(timeout=30)
+
+        self.addCleanup(cleanup)
+        end = time.monotonic() + 30
+        while not (t.root / "started").exists() and time.monotonic() < end:
+            time.sleep(0.1)
+        self.assertTrue((t.root / "started").exists(), "hanging test did not start")
+        return parent, pid
+
+    def test_a_runner_ends_its_group_when_its_gate_dies(self):
+        import time
+
+        parent, pid = self.hanging_runner()
+        parent.kill()
+        self.assertEqual(parent.wait(timeout=30), -signal.SIGKILL)
+        end = time.monotonic() + 30
+        while time.monotonic() < end:
+            try:
+                os.killpg(pid, 0)
+            except ProcessLookupError:
+                return
+            except PermissionError:      # macOS, while only dead members are left to be reaped
+                pass
+            time.sleep(0.1)
+        self.fail("runner group outlived its gate")
+
+    def test_a_runner_with_a_living_gate_keeps_running(self):
+        import time
+
+        parent, pid = self.hanging_runner()
+        time.sleep(3 * gate_suite.PARENT_WATCH_INTERVAL)
+        self.assertIsNone(parent.poll())
+        os.killpg(pid, 0)
+
+    def test_the_parent_watch_requires_a_nonce_and_its_own_group(self):
+        import io
+
+        for args, group in ((["shared"], os.getpid()), (["shared", "--nonce-stdin"], os.getpid() + 1)):
+            with self.subTest(args=args), mock.patch.object(os, "getpgrp", return_value=group), \
+                    mock.patch("threading.Thread") as thread, mock.patch.object(gate_suite, "Split"), \
+                    mock.patch.object(os, "geteuid", return_value=0), mock.patch("sys.stdin", io.StringIO("nonce\n")), \
+                    mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", io.StringIO()):
+                self.assertEqual(gate_suite.main(args), 1)
+                thread.assert_not_called()
+
     def killed_run(self):
         env = {k: v for k, v in os.environ.items() if k not in (gate_suite.RUN_TEMP, "SHAFT_SUPERVISOR_DIR")}
         code = ("import os, sys, unittest\nfrom supervisor import gate_suite\n"
