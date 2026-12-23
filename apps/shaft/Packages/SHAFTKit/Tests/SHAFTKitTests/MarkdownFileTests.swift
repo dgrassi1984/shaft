@@ -2,10 +2,15 @@ import Foundation
 import Testing
 @testable import SHAFTKit
 
-struct MarkdownFileTests {
+final class MarkdownFileTests {
+    private let folder = FileManager.default.temporaryDirectory
+        .appending(path: "shaft-markdownfile-\(UUID().uuidString)", directoryHint: .isDirectory)
+
+    deinit {
+        try? FileManager.default.removeItem(at: folder)
+    }
+
     private func write(_ name: String, _ bytes: Data) throws -> URL {
-        let folder = FileManager.default.temporaryDirectory
-            .appending(path: "shaft-markdownfile-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appending(path: name)
         try bytes.write(to: url)

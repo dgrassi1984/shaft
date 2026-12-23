@@ -43,42 +43,46 @@ private func rms(_ samples: ArraySlice<Float>) -> Float {
 
 private let sayHung = Mutex(false)
 
-/// English test speech in a temporary AIFF, made with `say` (written to the file, never played).
-/// Each attempt is bounded because a hung `say` once blocked the whole suite. Once it has hung, the tests after skip at
-/// once: a minute each would add up to a quarter of an hour.
-func spokenFile(_ text: String) throws -> URL {
-    #if os(macOS)
-    if sayHung.withLock({ $0 }) { throw XCTSkip("/usr/bin/say hung in an earlier test") }
-    let url = FileManager.default.temporaryDirectory
-        .appendingPathComponent("shaft-voice-\(UUID().uuidString).aiff")
-    var timedOut = false
-    for voice in [["-v", "Samantha"], []] {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/say")
-        process.arguments = voice + ["-o", url.path, text]
-        let exited = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in exited.signal() }
-        try process.run()
-        if exited.wait(timeout: .now() + 30) == .timedOut {
-            timedOut = true
-            process.terminate()
-            if exited.wait(timeout: .now() + 2) == .timedOut, process.isRunning {
-                kill(process.processIdentifier, SIGKILL)
-                _ = exited.wait(timeout: .now() + 2)
+extension XCTestCase {
+    /// English test speech in a temporary AIFF, made with `say` (written to the file, never played).
+    /// Each attempt is bounded because a hung `say` once blocked the whole suite. Once it has hung, the tests after
+    /// skip at once: a minute each would add up to a quarter of an hour.
+    /// The file is removed when the test ends.
+    func spokenFile(_ text: String) throws -> URL {
+        #if os(macOS)
+        if sayHung.withLock({ $0 }) { throw XCTSkip("/usr/bin/say hung in an earlier test") }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("shaft-voice-\(UUID().uuidString).aiff")
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        var timedOut = false
+        for voice in [["-v", "Samantha"], []] {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+            process.arguments = voice + ["-o", url.path, text]
+            let exited = DispatchSemaphore(value: 0)
+            process.terminationHandler = { _ in exited.signal() }
+            try process.run()
+            if exited.wait(timeout: .now() + 30) == .timedOut {
+                timedOut = true
+                process.terminate()
+                if exited.wait(timeout: .now() + 2) == .timedOut, process.isRunning {
+                    kill(process.processIdentifier, SIGKILL)
+                    _ = exited.wait(timeout: .now() + 2)
+                }
+                try? FileManager.default.removeItem(at: url)
+                continue
             }
-            try? FileManager.default.removeItem(at: url)
-            continue
+            process.waitUntilExit()
+            if process.terminationStatus == 0, FileManager.default.fileExists(atPath: url.path) { return url }
         }
-        process.waitUntilExit()
-        if process.terminationStatus == 0, FileManager.default.fileExists(atPath: url.path) { return url }
+        if timedOut { sayHung.withLock { $0 = true } }
+        throw XCTSkip(timedOut
+            ? "/usr/bin/say timed out after 30 s writing test speech"
+            : "/usr/bin/say could not write test speech")
+        #else
+        throw XCTSkip("test speech is made with /usr/bin/say, which only the Mac has")
+        #endif
     }
-    if timedOut { sayHung.withLock { $0 = true } }
-    throw XCTSkip(timedOut
-        ? "/usr/bin/say timed out after 30 s writing test speech"
-        : "/usr/bin/say could not write test speech")
-    #else
-    throw XCTSkip("test speech is made with /usr/bin/say, which only the Mac has")
-    #endif
 }
 
 private func seconds(of url: URL) throws -> TimeInterval {
@@ -392,7 +396,6 @@ final class VoiceAudioTests: XCTestCase {
         }
         let offset: TimeInterval = 0.5
         let audio = try spokenFile("Could you check the weather for tomorrow morning in Milan")
-        defer { try? FileManager.default.removeItem(at: audio) }
         let length = try seconds(of: audio)
         let source = FileTranscriber([(audio, at: offset)])
         let results = Recorder<TranscriptEvent>()
@@ -428,10 +431,6 @@ final class VoiceAudioTests: XCTestCase {
         }
         let first = try spokenFile("Tell me about the garden")
         let second = try spokenFile("Stop please wait a moment")
-        defer {
-            try? FileManager.default.removeItem(at: first)
-            try? FileManager.default.removeItem(at: second)
-        }
         let later: TimeInterval = 4.5
         let source = FileTranscriber([(first, at: 0.2), (second, at: later)])
         let results = Recorder<TranscriptEvent>()
@@ -459,7 +458,6 @@ final class VoiceAudioTests: XCTestCase {
             throw XCTSkip("The English (en_US) speech model is not installed on this Mac; not downloading it.")
         }
         let audio = try spokenFile("Could you check the weather for tomorrow morning in Milan")
-        defer { try? FileManager.default.removeItem(at: audio) }
         let length = try seconds(of: audio)
         let source = FileTranscriber([(audio, at: 0.2)])
         let results = Recorder<TranscriptEvent>()
@@ -486,10 +484,6 @@ final class VoiceAudioTests: XCTestCase {
         }
         let first = try spokenFile("Tell me the long story now")
         let second = try spokenFile("Wait, what about the lantern by the door")
-        defer {
-            try? FileManager.default.removeItem(at: first)
-            try? FileManager.default.removeItem(at: second)
-        }
         let at: [TimeInterval] = [0.5, 6]
         let ends = try [at[0] + seconds(of: first), at[1] + seconds(of: second)]
         let source = FileTranscriber([(first, at: at[0]), (second, at: at[1])])
@@ -548,7 +542,6 @@ final class VoiceAudioTests: XCTestCase {
             throw XCTSkip("The Italian model is installed here, so the missing-model error cannot be provoked.")
         }
         let audio = try spokenFile("hello")
-        defer { try? FileManager.default.removeItem(at: audio) }
         do {
             try await FileTranscriber([(audio, at: 0)]).start(language: .it) { _ in }
             XCTFail("starting without the Italian model must throw")
