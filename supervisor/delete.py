@@ -85,9 +85,10 @@ def own_files(name: str) -> list[Path]:
              s / "gauges" / f"{name}.jsonl", s / "claimlint" / f"{name}.jsonl", s / "claimlint" / f"{name}.lock",
              s / "probation" / f"{name}.jsonl", s / "verdicts" / f"{name}.json", s / "idle_exits" / f"{name}.jsonl",
              s / "unrecorded_orders" / f"{name}.jsonl",
-             # a new instance of the same name must not start under this one's orders and corrections
+             # a new instance of the same name must not start under this one's orders, corrections and urgent alerts
              *(s / "orders" / f"{name}{suffix}.jsonl" for suffix in ("", "-checks")),
              s / "orders" / "corrections" / f"{name}.jsonl",
+             *(s / "urgent-alerts" / f"{name}{suffix}.jsonl" for suffix in ("", "-notes")),
              s / "unrecorded_orders" / f"{name}.lock", s / "wake_reasons" / f"{name}.json",
              s / "wake_reasons" / f"{name}.tmp",
              s / "episode-index" / name, s / "ledger_mirror" / name, s / "served" / f"{name}.jsonl", s / "served" / f"{name}.runs.jsonl",

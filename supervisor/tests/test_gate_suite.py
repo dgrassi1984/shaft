@@ -61,9 +61,12 @@ class Tree:
         if under_test:
             env[VAR] = str(under_test)
         extra = (["--nonce-stdin"] if nonce is not None else []) + (["--workers", str(workers)] if workers else [])
-        return subprocess.run([sys.executable, "-E", "-s", "-m", "supervisor.gate_suite", part, *extra],
-                              cwd=self.root, env=env, input=f"{nonce}\n" if nonce is not None else "",
-                              capture_output=True, text=True, timeout=120)
+        with tempfile.TemporaryDirectory(dir=self.root) as temp:
+            if env.get(gate_suite.RUN_TEMP) and env[gate_suite.RUN_TEMP] == os.environ.get(gate_suite.RUN_TEMP):
+                env.update({gate_suite.RUN_TEMP: temp, "TMPDIR": temp})
+            return subprocess.run([sys.executable, "-E", "-s", "-m", "supervisor.gate_suite", part, *extra],
+                                  cwd=self.root, env=env, input=f"{nonce}\n" if nonce is not None else "",
+                                  capture_output=True, text=True, timeout=120)
 
     def close(self):
         shutil.rmtree(self.root, ignore_errors=True)
@@ -386,6 +389,137 @@ class Run(unittest.TestCase):
         self.assertIsNone(gate_suite.report(out.stdout))
 
 
+class OwnTemp(unittest.TestCase):
+    """2026-12-23: tests left 1.1 million folders in the per-user temporary folder and 34 detached processes, and
+    every program that used the folder slowed down, the gate itself until it ran out of time."""
+
+    LEAVES = ("import os, subprocess, sys, tempfile, unittest\n\nclass L(unittest.TestCase):\n    def test_l(self):\n"
+              "        print('TEMP=' + tempfile.mkdtemp(prefix='forgotten-'), flush=True)\n"
+              "        code = ('import subprocess, sys; print(subprocess.Popen([sys.executable, \"-c\", '\n"
+              "                '\"import time; time.sleep(600)\"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, '\n"
+              "                'start_new_session=True).pid)')\n"
+              "        pid = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True).stdout\n"
+              "        print('PID=' + pid.strip(), flush=True)\n")
+
+    def value(self, out: str, key: str) -> str:
+        return next(l for l in out.splitlines() if l.startswith(key + "="))[len(key) + 1:]
+
+    def gone(self, pid: int) -> bool:
+        import os
+        import time
+        end = time.monotonic() + 60
+        while time.monotonic() < end:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            time.sleep(0.05)
+        return False
+
+    def tree(self, modules: dict[str, str]) -> Tree:
+        t = Tree(modules)
+        self.addCleanup(t.close)
+        return t
+
+    def test_a_run_has_its_own_folder_and_names_and_removes_what_its_tests_leave(self):
+        import os
+        t = self.tree({"test_leaves.py": self.LEAVES, "test_clean.py": plain()})
+        env = {k: v for k, v in os.environ.items() if k != gate_suite.RUN_TEMP}
+        out = t.run("shared", workers=2, env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)            # named, never the verdict
+        left = Path(self.value(out.stdout, "TEMP"))
+        self.assertEqual(left.parents[2], Path(gate_suite.TEMP_HOME))   # <home>/<run>/<worker>/forgotten-…
+        self.assertFalse(left.parents[1].exists())
+        self.assertTrue(self.gone(int(self.value(out.stdout, "PID"))), "the detached process outlived the run")
+        named = [l for l in out.stderr.splitlines() if l.startswith(gate_suite.LEFT)]
+        self.assertEqual(len(named), 2, out.stderr)
+        self.assertIn("supervisor.tests.test_leaves left 1 in the temporary folder: forgotten-", named[0])
+        self.assertIn("a process left running", named[1])
+        self.assertNotIn(gate_suite.RUN_TEMP, named[1])            # its environment is never printed
+
+    def test_the_gate_removes_the_folder_of_a_part_it_killed(self):
+        from unittest import mock
+
+        from supervisor import gate
+        seen = {}
+
+        def stage(name, argv, timeout_s, **kw):
+            seen.update(kw["env"])
+            locked = Path(kw["env"][gate_suite.RUN_TEMP]) / "locked"
+            (locked / "deep").mkdir(parents=True)
+            locked.chmod(0)
+            raise gate.StageTimedOut(name, timeout_s, "")
+
+        with mock.patch.object(gate, "_stage", side_effect=stage), mock.patch.object(gate, "_log_part"), \
+                self.assertRaises(gate.StageTimedOut):
+            gate._part("shared", PROJECT, {"KEPT": "1"}, 5, "test")
+        self.assertEqual(seen["KEPT"], "1")
+        self.assertNotIn("TMPDIR", seen)           # an older tree's tests expect the per-user folder
+        self.assertFalse(Path(seen[gate_suite.RUN_TEMP]).exists())
+
+    def test_a_part_stopped_for_a_waiting_reply_leaves_no_folder_and_no_process(self):
+        # The gate gives way to a reply (gate.giving_way): the run is killed half way, its own cleanup never runs.
+        from unittest import mock
+
+        from supervisor import gate
+        t = self.tree({"test_leaves.py": self.LEAVES.replace("        print('PID='", "        out = open('left', 'w')\n"
+                       "        out.write(tempfile.gettempdir() + ' ' + pid.strip() + ' .'); out.close()\n"
+                       "        import time; time.sleep(600)\n        print('PID='")})
+        left = t.root / "left"
+
+        def reply_waits() -> bool:
+            return left.exists() and left.read_text().endswith(".")
+
+        with mock.patch.object(gate, "_log_part"), mock.patch.object(gate, "_log") as log, \
+                gate.giving_way(reply_waits, False), self.assertRaises(gate.SharedDeferred):
+            gate._part("shared", t.root, gate._test_env(), 300, "test")
+        worker, pid, _ = left.read_text().split()
+        self.assertEqual(Path(worker).parents[1], Path(gate_suite.TEMP_HOME))
+        self.assertFalse(Path(worker).parent.exists())
+        self.assertTrue(self.gone(int(pid)), "the detached process outlived the stopped run")
+        self.assertIn("a process left running, ended", str(log.call_args_list))
+
+    def test_a_suite_inside_another_run_leaves_that_run_s_folder_and_processes_alone(self):
+        import os
+        import signal
+        outer = gate_suite.new_run_temp()
+        self.addCleanup(gate_suite.remove_temp, outer)
+        t = self.tree({"test_leaves.py": self.LEAVES})
+        out = t.run("shared", env={**os.environ, gate_suite.RUN_TEMP: outer})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        pid = int(self.value(out.stdout, "PID"))
+        self.addCleanup(lambda: self.gone(pid) if os.kill(pid, signal.SIGKILL) is None else None)
+        os.kill(pid, 0)                              # still running: the outer run's to end
+        self.assertTrue(Path(self.value(out.stdout, "TEMP")).exists())
+
+    def test_a_module_that_removes_its_temporary_folder_still_passes(self):
+        t = self.tree({"test_wipes.py": "import shutil, tempfile, unittest\n\nclass W(unittest.TestCase):\n"
+                       "    def test_w(self):\n        shutil.rmtree(tempfile.gettempdir())\n"})
+        out = t.run("shared")
+        self.assertEqual(out.returncode, 0, out.stderr)
+
+    def test_removing_a_run_s_folder_never_follows_a_link_out_of_it(self):
+        outside = Path(tempfile.mkdtemp(prefix="shaft-outside-"))
+        self.addCleanup(shutil.rmtree, outside, True)
+        (outside / "kept").mkdir(mode=0o750)
+        run = gate_suite.new_run_temp()
+        (Path(run) / "link").symlink_to(outside)
+        gate_suite.remove_temp(run)
+        self.assertFalse(Path(run).exists())
+        self.assertEqual((outside / "kept").stat().st_mode & 0o777, 0o750)
+
+    def test_a_live_cycle_in_a_test_starts_no_real_background_work(self):
+        from unittest import mock
+
+        from supervisor import tests, work
+        with mock.patch.object(work.subprocess, "Popen") as popen:
+            work.start("kiln")
+            popen.assert_not_called()
+            with mock.patch.object(work, "MODEL", "claude-haiku-5-5"):
+                tests.START_WORK("kiln")
+        self.assertEqual(popen.call_args.args[0][-3:], ["work", "file", "kiln"])
+
+
 class Workers(unittest.TestCase):
     """A part across several processes: the same tests, the same verdicts, the same
     guards as one process."""
@@ -465,11 +599,13 @@ class Workers(unittest.TestCase):
         t = self.tree({})
         split = gate_suite.Split(t.tests(), t.root)
         seen = []
-        with mock.patch.dict(os.environ, {"SHAFT_SUPERVISOR_DIR": "/parent"}):
+        temp = t.root / "run-temp"
+        temp.mkdir()
+        with mock.patch.dict(os.environ, {"SHAFT_SUPERVISOR_DIR": "/parent", gate_suite.RUN_TEMP: str(temp)}), \
+                mock.patch.object(tempfile, "tempdir", str(temp)):
             for _ in range(3):
                 gate_suite._worker_start(split, "instance", None)          # no fence: nothing put on sys.meta_path
                 seen.append(os.environ["SHAFT_SUPERVISOR_DIR"])
-        self.addCleanup(lambda: [shutil.rmtree(d, ignore_errors=True) for d in seen])
         self.assertEqual(len(set(seen)), 3)
         self.assertNotIn("/parent", seen)
         self.assertTrue(all(Path(d).is_dir() for d in seen))

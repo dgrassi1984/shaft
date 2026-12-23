@@ -325,6 +325,78 @@ struct FixtureTests {
                                                   droppedBy: "future_dropper", asked: "")])
     }
 
+    @Test func urgentAlertsDecodeAndTolerateOptionalAndUnknownFields() throws {
+        let decoder = SHAFTJSON.decoder()
+        let full = Data(#"""
+        {
+          "alerts": [
+            {
+              "id": "u4",
+              "event": "Parcel courier announces delivery window",
+              "words": ["courier", "delivery window"],
+              "asked": "Tell me at once when the courier sends the delivery window.",
+              "created_at": "2026-12-23T08:00:00+01:00",
+              "expires_at": "2026-12-26T08:00:00+01:00",
+              "ended_at": null,
+              "ended_by": null,
+              "sent_count": 1,
+              "last_sent_at": "2026-12-23T10:15:00+01:00",
+              "future_field": true
+            }
+          ],
+          "ended": [
+            {
+              "id": "u2",
+              "event": "Printer technician confirms arrival time",
+              "words": ["technician", "arrival"],
+              "asked": "Ping me urgently as soon as the technician confirms.",
+              "created_at": "2026-12-18T09:00:00+01:00",
+              "expires_at": "2026-12-21T09:00:00+01:00",
+              "ended_at": "2026-12-19T14:30:00+01:00",
+              "ended_by": "instance",
+              "sent_count": 1,
+              "last_sent_at": "2026-12-19T14:25:00+01:00"
+            }
+          ],
+          "devices": [
+            {"device": "dev-1", "name": "iphone-app", "platform": "ios", "time_sensitive": "enabled"}
+          ]
+        }
+        """#.utf8)
+        let decoded = try decoder.decode(UrgentAlerts.self, from: full)
+        #expect(decoded.alerts.map(\.id) == ["u4"])
+        #expect(decoded.alerts[0].words == ["courier", "delivery window"])
+        #expect(decoded.alerts[0].createdAt == SHAFTJSON.parseStamp("2026-12-23T08:00:00+01:00"))
+        #expect(decoded.alerts[0].expiresAt == SHAFTJSON.parseStamp("2026-12-26T08:00:00+01:00"))
+        #expect(decoded.alerts[0].lastSentAt == SHAFTJSON.parseStamp("2026-12-23T10:15:00+01:00"))
+        #expect(decoded.alerts[0].sentCount == 1)
+        #expect(decoded.ended.map(\.id) == ["u2"])
+        #expect(decoded.ended[0].endedBy == "instance")
+        #expect(decoded.ended[0].endedAt == SHAFTJSON.parseStamp("2026-12-19T14:30:00+01:00"))
+        #expect(decoded.devices == [.init(device: "dev-1", name: "iphone-app", platform: "ios", timeSensitive: "enabled")])
+
+        // Round-trip keeps every non-null field on the wire.
+        let object = try #require(JSONSerialization.jsonObject(with: full) as? [String: Any])
+        var strictObject = object
+        var alerts = try #require(strictObject["alerts"] as? [[String: Any]])
+        alerts[0].removeValue(forKey: "future_field")
+        strictObject["alerts"] = alerts
+        try FixtureShape.roundTrip(UrgentAlerts.self)(strictObject, "urgent-alerts")
+
+        // Missing optional fields and unknown values still decode cleanly.
+        let minimal = Data(#"""
+        {
+          "alerts": [{"id": "u1", "event": "Something happens"}],
+          "ended": [{"id": "u0", "event": "Past event", "ended_by": "future_reason"}],
+          "devices": [{"device": "d1"}]
+        }
+        """#.utf8)
+        let partial = try decoder.decode(UrgentAlerts.self, from: minimal)
+        #expect(partial.alerts == [UrgentAlert(id: "u1", event: "Something happens")])
+        #expect(partial.ended == [UrgentAlert(id: "u0", event: "Past event", endedBy: "future_reason")])
+        #expect(partial.devices == [.init(device: "d1", name: "", platform: "", timeSensitive: "unknown")])
+    }
+
     @Test func claudeNotesDecodeFromAccessAndAreOptionalForOlderServers() throws {
         let data = try DecodingTests.fixture("access")
         let decoder = SHAFTJSON.decoder()
@@ -358,14 +430,29 @@ struct FixtureTests {
         let data = try DecodingTests.fixture("access")
         var access = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         access["browser_tabs"] = [
-            "on": true, "alone": false, "never": ["bank.example"],
-            "linked": [["browser": "Vivaldi", "version": "0.1.0", "all_sites": false, "seen": 1_800_000_000.25]],
+            "on": true, "alone": false, "act": true, "never": ["bank.example"],
+            "linked": [["browser": "Vivaldi", "version": "0.4.0", "all_sites": true, "seen": 1_800_000_000.25,
+                        "outdated": false, "can_act": true]],
         ]
         let decoder = SHAFTJSON.decoder()
         let current = try decoder.decode(AccessResponse.self, from: JSONSerialization.data(withJSONObject: access))
-        #expect(current.browserTabs == .init(on: true, alone: false, never: ["bank.example"], linked: [
+        #expect(current.browserTabs == .init(on: true, alone: false, act: true, never: ["bank.example"], linked: [
+            .init(browser: "Vivaldi", version: "0.4.0", allSites: true, seen: 1_800_000_000.25,
+                  outdated: false, canAct: true),
+        ]))
+
+        // Older servers omit `act` and `can_act`: `act` defaults to false and `canAct` stays nil.
+        access["browser_tabs"] = [
+            "on": true, "alone": false, "never": ["bank.example"],
+            "linked": [["browser": "Vivaldi", "version": "0.1.0", "all_sites": false, "seen": 1_800_000_000.25]],
+        ]
+        let withoutAct = try decoder.decode(AccessResponse.self, from: JSONSerialization.data(withJSONObject: access))
+        #expect(withoutAct.browserTabs == .init(on: true, alone: false, act: false, never: ["bank.example"], linked: [
             .init(browser: "Vivaldi", version: "0.1.0", allSites: false, seen: 1_800_000_000.25),
         ]))
+        #expect(withoutAct.browserTabs?.act == false)
+        #expect(withoutAct.browserTabs?.linked.first?.canAct == nil)
+
         access.removeValue(forKey: "browser_tabs")
         let older = try decoder.decode(AccessResponse.self, from: JSONSerialization.data(withJSONObject: access))
         #expect(older.browserTabs == nil)
@@ -380,6 +467,8 @@ struct FixtureTests {
             (.browserTabs(on: false), ["grant": "browser_tabs", "action": "revoke"]),
             (.browserTabsAlone(on: true), ["grant": "browser_tabs_alone", "action": "grant"]),
             (.browserTabsAlone(on: false), ["grant": "browser_tabs_alone", "action": "revoke"]),
+            (.browserAct(on: true), ["grant": "browser_act", "action": "grant"]),
+            (.browserAct(on: false), ["grant": "browser_act", "action": "revoke"]),
             (.browserNever("bank.example"), ["grant": "browser_never", "action": "grant", "what": "bank.example"]),
             (.browserNever("bank.example", action: "revoke"),
              ["grant": "browser_never", "action": "revoke", "what": "bank.example"]),
@@ -394,10 +483,13 @@ struct FixtureTests {
 
     @Test func linkedBrowserStatusUsesTheBrowserEndpoint() async throws {
         let server = StubServer { _ in
-            .json(200, #"{"browsers":[{"browser":"Vivaldi","version":"0.1.0","all_sites":true,"seen":1800000000,"outdated":true}]}"#)
+            .json(200, #"{"browsers":[{"browser":"Vivaldi","version":"0.1.0","all_sites":true,"seen":1800000000,"outdated":true},{"browser":"Chrome","version":"0.4.0","all_sites":true,"seen":1800000001,"outdated":false,"can_act":true}]}"#)
         }
         let browsers = try await server.client.linkedBrowsers()
-        #expect(browsers == [.init(browser: "Vivaldi", version: "0.1.0", allSites: true, seen: 1_800_000_000, outdated: true)])
+        #expect(browsers == [
+            .init(browser: "Vivaldi", version: "0.1.0", allSites: true, seen: 1_800_000_000, outdated: true, canAct: nil),
+            .init(browser: "Chrome", version: "0.4.0", allSites: true, seen: 1_800_000_001, outdated: false, canAct: true),
+        ])
         #expect(server.requests.map(\.method) == ["GET"])
         #expect(server.requests.map(\.path) == ["/app/v1/browser"])
     }
@@ -669,6 +761,7 @@ enum FixtureShape {
         if has("device", "secret") { return roundTrip(PairResponse.self) }
         if keys == ["id", "key"] { return roundTrip(MailboxKey.self) }
         if has("orders", "dropped", "max_orders") { return roundTrip(StandingOrders.self) }
+        if has("alerts", "ended", "devices") { return roundTrip(UrgentAlerts.self) }
         if has("push") { return roundTrip(PushRegisterResponse.self) }
         if has("on", "reason", "problem") { return roundTrip(PushStatus.self) }
         if has("unread", "badge") { return roundTrip(SeenResponse.self) }

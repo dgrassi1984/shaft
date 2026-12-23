@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -64,8 +65,9 @@ class FakeEmbedder:
         self.server.server_close()
 
 
-def instance(entries: list[str], facts: list[str] = ()) -> Path:
+def instance(case: unittest.TestCase, entries: list[str], facts: list[str] = ()) -> Path:
     root = Path(tempfile.mkdtemp(prefix="shaft-inst-"))
+    case.addCleanup(shutil.rmtree, root, True)
     (root / "memory").mkdir()
     (root / "memory" / "journal.md").write_text("".join(f"\n---\n{e}\n" for e in entries))
     (root / "memory" / "facts.md").write_text("# Facts I have learned\n\n" + "".join(f"{f}\n" for f in facts))
@@ -74,7 +76,7 @@ def instance(entries: list[str], facts: list[str] = ()) -> Path:
 
 class ImprovementPlanTest(unittest.TestCase):
     def test_the_plan_comes_from_the_last_sleep_and_the_cycle_is_pointed_to_it(self):
-        root = instance(["## 2026-10-12 16:53 — Reflection\n\n## How I will improve\n\nold reflection plan",
+        root = instance(self, ["## 2026-10-12 16:53 — Reflection\n\n## How I will improve\n\nold reflection plan",
                          "## 2026-10-13 05:05 — Sleep\n\nI consolidated.\n\n**How I will improve**\nTest: a confidence "
                          "line in every entry.\n\n**Next cycle.** Rewrite self.md.\n\n*Consolidation actions:* remember"])
         plan = prompts.improvement_plan(State(root))
@@ -87,13 +89,14 @@ class ImprovementPlanTest(unittest.TestCase):
         self.assertNotIn("last reflection", prompts.LIVE)      # reflections are not scheduled: never point there
 
     def test_none_yet(self):
-        self.assertIn("my first sleep will set one", prompts.improvement_plan(State(instance(["## 2026-10-13 10:00 — A\n\nx"]))))
+        root = instance(self, ["## 2026-10-13 10:00 — A\n\nx"])
+        self.assertIn("my first sleep will set one", prompts.improvement_plan(State(root)))
 
 
 class RecallTest(unittest.TestCase):
     def test_recall_adds_what_the_context_does_not_show(self):
-        root = instance(["## 2026-10-10 09:00 — Conversation with the operator\n\nthe operator works at Example Company on sample "
-                         "projects.", "## 2026-10-13 10:00 — Cycle\n\nI read the weather."])
+        root = instance(self, ["## 2026-10-10 09:00 — Conversation with the operator\n\nthe operator works at Example "
+                               "Company on sample projects.", "## 2026-10-13 10:00 — Cycle\n\nI read the weather."])
         shown = "## 2026-10-13 10:00 — Cycle\n\nI read the weather."
         with mock.patch.dict(os.environ, {"SHAFT_EMBED_URL": ""}):
             block = memory.recall(root, "where does the operator work, Example Company?", shown=shown)
@@ -105,7 +108,8 @@ class RecallTest(unittest.TestCase):
         from supervisor.tests.fakellm import FakeLLM
         fake = FakeLLM([{"content": "ok"}])
         self.addCleanup(fake.close)
-        root = instance(["## 2026-10-01 09:00 — Conversation with the operator\n\nthe operator's son is called Jordan."])
+        root = instance(self, ["## 2026-10-01 09:00 — Conversation with the operator\n\n"
+                               "the operator's son is called Jordan."])
         (root / "config.env").write_text(f'LLM_BASE_URL="{fake.url}"\nLLM_MODEL="m"\nCONTEXT_JOURNAL_CHARS=10\n')
         subprocess.run([sys.executable, "-E", "-s", "-m", "shaft", "talk", "--json"], cwd=TEMPLATE, timeout=60,
                        env={"PATH": "/usr/bin:/bin", "SHAFT_ROOT": str(root)}, capture_output=True, text=True,
@@ -119,7 +123,7 @@ class RecallTest(unittest.TestCase):
 
 class SleepConsolidationTest(unittest.TestCase):
     def setUp(self):
-        self.root = instance([], ["- [2026-10-12 17:00] A fact", "- [2026-10-12 18:00] A duplicate fact",
+        self.root = instance(self, [], ["- [2026-10-12 17:00] A fact", "- [2026-10-12 18:00] A duplicate fact",
                                   "- [2026-10-12 19:00] Superseded"])
         self.box = Toolbox(self.root)
 
@@ -157,7 +161,8 @@ class SemanticSearchTest(unittest.TestCase):
     def setUp(self):
         self.fake = FakeEmbedder()
         self.addCleanup(self.fake.close)
-        self.root = instance(["## 2026-10-12 17:00 — Cycle\n\nI built a plugin that reads tomorrow's rain forecast.",
+        self.root = instance(self, ["## 2026-10-12 17:00 — Cycle\n\n"
+                                    "I built a plugin that reads tomorrow's rain forecast.",
                               "## 2026-10-12 18:00 — Conversation with the operator\n\nthe operator's employer is Example Company.",
                               "## 2026-10-12 19:00 — Cycle\n\nI fetched three pages about scheduling."])
 

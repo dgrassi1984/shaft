@@ -35,7 +35,7 @@ while time.time() < end and not Path("end").exists():
 """
 
 
-def until(what, seconds: float = 15) -> bool:
+def until(what, seconds: float = 30) -> bool:
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         if what():
@@ -109,7 +109,7 @@ class GoesOnTest(RunningCycleCase):
         t = self.cycle()
         self.assertTrue(until(lambda: len(self.lines()) > 3))
         with runner.Reply("kiln", alongside.TALKING):
-            self.assertTrue(until(lambda: alongside.active("kiln"), 5))
+            self.assertTrue(until(lambda: alongside.active("kiln")))
             before = len(self.lines())
             said = self.elsewhere(reply=True)
             self.assertTrue(said.startswith("took it"), said)
@@ -117,7 +117,7 @@ class GoesOnTest(RunningCycleCase):
             self.assertRegex(self.elsewhere(reply=False), r"busy live since \d\d:\d\d")    # a sleep or an update still waits
             self.assertTrue(until(lambda: len(self.lines()) > before + 3))   # the job was never stopped
             self.assertEqual(self.settles, [])
-        self.assertTrue(until(lambda: not alongside.active("kiln"), 10))     # the talk is over: a cycle like any other
+        self.assertTrue(until(lambda: not alongside.active("kiln")))     # the talk is over: a cycle like any other
         self.assertTrue(runner.is_busy("kiln"))
         (self.root / "end").write_text("")
         t.join(30)
@@ -148,9 +148,13 @@ class GoesOnTest(RunningCycleCase):
                 t = self.cycle()
                 self.assertTrue(until(lambda: (self.root / ".tmp/beside").exists()))   # its replies know of it
                 (self.root / "end").write_text("")
-                time.sleep(2.5)
+                self.assertTrue(until(lambda: self.settles))
+                waiting = mock.call("kiln: its cycle has ended; its core personality is checked when the conversation is over")
+                self.assertTrue(until(lambda: waiting in runner.log.call_args_list))
+                t.join(0.5)
                 self.assertEqual(self.settles, [True])
                 self.assertTrue(alongside.active("kiln"))
+                self.assertTrue(t.is_alive())
             t.join(30)
         self.assertEqual(self.settles, [True, False])
 

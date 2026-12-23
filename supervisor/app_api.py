@@ -1153,15 +1153,17 @@ def _answer_question(n: str, login: str, data: dict, *, client: str) -> dict:
     with (SUP_DIR / "question-answers.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         stored = dict(questions.answers())
-        draft = outbox.of_card(n, file) or outbox.mail_of(n, question)
-        if draft and draft.get("app") not in ("gchat", "gmail"):
+        draft = outbox.of_card(n, file) or outbox.mail_of(n, question) or outbox.browser_of(n, question)
+        if draft and draft.get("app") not in ("gchat", "gmail", "browser"):
             draft = None
         if data.get("mail") is not None and not (draft and draft["app"] == "gmail"):
             raise Refusal(400, "bad_answer", "mail is only accepted on an email draft.")
         if data.get("text") is not None and not (draft and draft["app"] == "gchat"):
             raise Refusal(400, "bad_answer", "text is only accepted on a Google Chat draft.")
+        if draft and draft["app"] == "browser" and data.get("picked") == [0] and data.get("other"):
+            raise Refusal(400, "bad_answer", "Do it cannot include extra text.")
         if old := stored.get(file):
-            if old["mid"] == mid:
+            if old["mid"] == mid or draft and draft["app"] == "browser":
                 return {"said": old["said"], "answer": {**old["answer"], "ts": stamp(old["answer"]["ts"])}}
             # An "answered" Send shows as sent: not when it carries changes that did not go out (another device's, or
             # made after an answer lost on its way back).
@@ -1201,6 +1203,8 @@ def _answer_question(n: str, login: str, data: dict, *, client: str) -> dict:
         except BaseException as e:
             if isinstance(e, web_chat.Refused) and draft and draft["app"] == "gmail" and answer["picked"] == [0]:
                 said = f"The email was sent. {n} was not told: {e}"   # nothing is left to press: the card closes
+            elif isinstance(e, web_chat.Refused) and draft and draft["app"] == "browser":
+                said = outbox.get(n, draft["id"])["outcome"] + f" The instance was not told: {e}"
             else:
                 stored.pop(file)
                 questions.save_answers(stored)
@@ -1210,9 +1214,13 @@ def _answer_question(n: str, login: str, data: dict, *, client: str) -> dict:
         try:
             messages._archive(messages.OPERATOR_INBOX / file, "reply")
         except FileNotFoundError:   # a words-send may already have archived the card
-            if not (draft and outbox.get(n, draft["id"])["state"] == "sent"):
+            if not (draft and (outbox.get(n, draft["id"])["state"] == "sent" or draft["app"] == "browser")):
                 raise
         reply_links.record(n, file, f"send:{n}:{mid}", client=client)
+        if draft and draft["app"] == "browser":
+            outcome = outbox.get(n, draft["id"]).get("outcome", "")
+            if outcome and not said.startswith(outcome):
+                said = outcome
         stored[file] = {"mid": mid, "said": said, "answer": answer}
         questions.save_answers(stored)
         apns.refresh_widgets()
@@ -1228,6 +1236,9 @@ def _draft_answered(n: str, draft: dict | None, answer: dict, text=None) -> str:
     from .dashboard import clean
     if not draft:
         return ""
+    if draft["app"] == "browser":
+        from . import browser_act
+        return "\n\n" + browser_act.execute(n, draft, answer["picked"], answer["other"])
 
     def edited_note(sent: dict) -> str:
         if note := outbox.edited_note(n, sent):
@@ -2309,10 +2320,13 @@ def _comment(req: Request, n: str, act: str | None = None) -> Response:
 # -- push (§11) -------------------------------------------------------------------------------------------------------
 def _register(req: Request) -> Response:
     data = _body(req)
+    if "time_sensitive" in data and data["time_sensitive"] not in ("enabled", "disabled", "unsupported"):
+        raise Refusal(400, "bad_request", "Invalid time_sensitive setting.")
     if problem := apns.configured():
         raise Refusal(503, "push_off", problem)
     try:
-        apns.register(req.device, *(_str(data, k) for k in ("token", "env", "topic", "platform")))
+        apns.register(req.device, *(_str(data, k) for k in ("token", "env", "topic", "platform")),
+                      time_sensitive=data.get("time_sensitive", "unknown"))
     except ValueError as e:
         raise Refusal(400, "bad_request", str(e)) from None
     return _json(200, {"push": apns.status(req.device)})
@@ -3609,7 +3623,7 @@ GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", 
                 "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "chat": {"alias", "writable", "signed"},
                 "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
                 "messenger": {"app", "what", "all"}, "reminders": set(), "event_threads": set(),
-                "event_threads_quiet": set(), "location": set(), "printing": set(), "printer": {"what"}, "apple_reminders": {"what", "all"}, "remarkable": set(), "browser_tabs": set(), "browser_tabs_alone": set(),
+                "event_threads_quiet": set(), "location": set(), "printing": set(), "printer": {"what"}, "apple_reminders": {"what", "all"}, "remarkable": set(), "browser_tabs": set(), "browser_tabs_alone": set(), "browser_act": set(),
                 "browser_never": {"what"}, "screen": set(), "screen_alone": set(), "screen_never": {"what"}, "tailnet": {"what"}}
 GRANT_VERBS = {"mail": "mail", "mail_watch": "mail", "calendar": "calendar", "drive": "gdrive", "chat": "gchat", "meetings": "meetings"}
 
@@ -3645,8 +3659,8 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
     if grant in ("event_threads", "event_threads_quiet"):
         return [["event-threads", n, *(["quiet"] if grant == "event_threads_quiet" else []),
                  "on" if action == "grant" else "off"]]
-    if grant in ("browser_tabs", "browser_tabs_alone"):
-        return [["tabs", n, *(["alone"] if grant == "browser_tabs_alone" else []),
+    if grant in ("browser_tabs", "browser_tabs_alone", "browser_act"):
+        return [["tabs", n, *(["alone"] if grant == "browser_tabs_alone" else ["act"] if grant == "browser_act" else []),
                  "on" if action == "grant" else "off"]]
     if grant == "browser_never":
         try:
@@ -3979,6 +3993,30 @@ def _orders_verb(req: Request, n: str, action: str, *values: str) -> Response:
         status = {"bad_request": 400, "not_found": 404}.get(kind, 409)
         raise Refusal(status, kind if kind in ("bad_request", "not_found") else "refused", _verb_said(rows))
     return _json(200, {k: last[k] for k in ("orders", "dropped", "max_text", "max_orders")})
+
+
+def _alerts_verb(req: Request, n: str, action: str, *values: str) -> Response:
+    from . import actions
+    code, rows = actions.run_json(["alerts", "--json", n, action, *values], who=_who(req))
+    last = rows[-1] if rows else {}
+    if code != 0 or not last.get("ok"):
+        kind = last.get("code")
+        status = {"bad_request": 400, "not_found": 404}.get(kind, 409)
+        raise Refusal(status, kind if kind in ("bad_request", "not_found") else "refused", _verb_said(rows))
+    return _json(200, {k: last[k] for k in ("alerts", "ended", "devices")})
+
+
+def _get_alerts(req: Request, n: str) -> Response:
+    return _alerts_verb(req, n, "list")
+
+
+def _cancel_alert(req: Request, n: str) -> Response:
+    from . import urgent_alerts
+    data = _body(req)
+    oid = data.get("id")
+    if set(data) != {"id"} or not isinstance(oid, str) or not urgent_alerts.ID.fullmatch(oid):
+        raise Refusal(400, "bad_request", "A valid urgent alert id is required.")
+    return _alerts_verb(req, n, "cancel", oid)
 
 
 def _get_orders(req: Request, n: str) -> Response:
@@ -4354,6 +4392,8 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/access/{N}", {"GET": _get_access, "POST": _set_access}),
     (rf"/keys/{N}", {"GET": _get_keys, "POST": _set_key}),
     (rf"/keys/{N}/delete", {"POST": _delete_key}),
+    (rf"/urgent-alerts/{N}", {"GET": _get_alerts}),
+    (rf"/urgent-alerts/{N}/cancel", {"POST": _cancel_alert}),
     (rf"/orders/{N}", {"GET": _get_orders, "POST": _add_order}),
     (rf"/orders/{N}/drop", {"POST": _drop_order}),
     (r"/messengers/(?P<app>signal|whatsapp)/chats", {"GET": _messenger_chats}),

@@ -590,7 +590,10 @@ wizard in a dev run"); its pasted-link pairing is the wizard's "Connect to an ex
 
 - An Xcode build is development-signed, so its push token belongs to the APNs sandbox. The app reads `aps-environment`
   from its embedded provisioning profile and registers its token with `env` `sandbox` (`production` for a build with
-  no profile or a production one), `topic` its bundle id, at every launch.
+  no profile or a production one), `topic` its bundle id, at every launch. Registration also sends `time_sensitive`
+  (`enabled`, `disabled` or `unsupported` on macOS) and registers again when that setting changes on return to the app.
+- `SHAFT-iOS` carries `com.apple.developer.usernotifications.time-sensitive` for urgent alerts requested in chat. The iOS
+  App ID and its App Store provisioning profile must carry it too (`Scripts/release-ios.sh` refuses profiles without it).
 - Create your own APNs authentication key for your Apple Developer team. The server needs `SHAFT_APNS_KEY_ID`, `SHAFT_APNS_TEAM_ID=<your-team-id>`, `SHAFT_APNS_TOPIC=<your-bundle-prefix>.shaft`
   and the key at `.supervisor/web/apns/AuthKey_<KEYID>.p8` ([configuration.md](../../docs/configuration.md)). Without
   them registration answers `503 push_off`, naming what is missing. Set each value from the repository root
@@ -699,8 +702,8 @@ One-time setup, with a paid Apple Developer team:
 1. Set the team and bundle prefix in `Signing.local.yml`. Register explicit App IDs for `<prefix>.shaft`,
    `<prefix>.shaft.ShareExtension`, `<prefix>.shaft.NotificationService`, `<prefix>.shaft.MeetingWidgets`,
    and `<prefix>.shaft.watchkitapp`.
-   Enable Push Notifications and [CarPlay voice-based conversation](iOS/CarPlay/README.md#the-entitlement) for the iOS
-   App ID. Use provisioning profiles that include CarPlay. Enable Keychain Sharing for the app and its iOS extensions.
+   Enable Push Notifications, Time Sensitive Notifications, and [CarPlay voice-based conversation](iOS/CarPlay/README.md#the-entitlement) for the iOS
+   App ID. Use provisioning profiles that include both CarPlay and Time Sensitive Notifications. Enable Keychain Sharing for the app and its iOS extensions.
 2. Create the iOS app record in App Store Connect with the app's bundle ID.
 3. Sign in to Xcode → Settings → Accounts. Automatic signing creates the Apple Distribution certificate and
    provisioning profiles with `-allowProvisioningUpdates`; the account needs permission to manage them.

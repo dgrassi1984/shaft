@@ -418,6 +418,7 @@ class InstanceSideTest(unittest.TestCase):
         self.assertNotIn(TOKEN, logged)
         self.assertIn("github", logged)
         root = Path(tempfile.mkdtemp(prefix="shaft-inst-"))
+        self.addCleanup(shutil.rmtree, root, True)
         (root / "secrets").mkdir()
         self.assertIn("handled by the supervisor", Toolbox(root).run("read_file", '{"path": "secrets/secrets.json"}'))
         self.assertIn("secrets/", (self.TEMPLATE / ".gitignore").read_text().split())

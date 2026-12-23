@@ -744,24 +744,64 @@ def long_pauses(now: datetime | None = None) -> list[dict]:
     return out
 
 
+def write_first_reply(name: str, then: str, created: str | None = None) -> None:
+    """`.supervisor/first-reply-<name>`: what to do once the operator has answered the welcome (atomic, 0600)."""
+    SUP_DIR.mkdir(exist_ok=True)
+    path = SUP_DIR / f"first-reply-{name}"
+    fd, tmp = tempfile.mkstemp(prefix=f".first-reply-{name}.", dir=SUP_DIR)     # exclusive, 0600
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps({"then": then,
+                                "created": created or datetime.now().astimezone().isoformat(timespec="seconds")}))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+@contextlib.contextmanager
+def _pause_outlives_first_reply(name: str | None):
+    """While a named pause is set: a marker saying "resume" now says "stay", under the marker's lock, held until the
+    flag is written, so an automatic resume already under way ends first. Only when there is a marker. Never fails a
+    pause."""
+    with contextlib.ExitStack() as held:
+        try:
+            if name and (marker := SUP_DIR / f"first-reply-{name}").exists():
+                held.enter_context(first_reply_lock(name))
+                with contextlib.suppress(FileNotFoundError):        # the first reply took it while this waited
+                    data = json.loads(marker.read_text())
+                    if isinstance(data, dict) and data.get("then") == "resume":
+                        created = data.get("created")
+                        write_first_reply(name, "stay", created if isinstance(created, str) else None)
+        except (OSError, ValueError) as e:
+            with contextlib.suppress(OSError):
+                log(f"{name}: its first-reply marker could not be set to stay, so the first reply may end this pause: "
+                    f"{type(e).__name__}: {e}")
+        yield
+
+
 def set_paused(name: str | None, enabled: bool, *, reason: str = "the operator", write_flag: bool = True,
                note: bool = True) -> None:
     """Set or lift a pause flag (`.supervisor/paused-<name>`, or `paused` for all), then tell each instance it touches
     in a journal note: the scheduler leaves a paused instance out without a word, and tundra took an operator pause
-    (2026-10-25 12:42 to 26 14:36) for the scheduler silently skipping its wakes. Re-pausing writes nothing; notes
-    are best effort and never stop the pause, resume, kill or delete that called this. `write_flag=False` (pausing
-    only) writes just the note for a flag already in place, `note=False` just the flag: `shaft new` pauses before the
-    worktree exists, so no scheduler tick can wake it, and notes once it does."""
+    (2026-10-25 12:42 to 26 14:36) for the scheduler silently skipping its wakes. Re-pausing writes nothing here,
+    but on an instance still waiting for its first reply it keeps that reply from resuming it. Notes are best effort
+    and never stop the pause, resume, kill or delete that called this. `write_flag=False` (pausing only) writes just
+    the note for a flag already in place, `note=False` just the flag: `shaft new` pauses before the worktree exists, so
+    no scheduler tick can wake it, and notes once it does."""
     flag = SUP_DIR / (f"paused-{name}" if name else "paused")
     now = datetime.now()
     SUP_DIR.mkdir(exist_ok=True)
     if enabled:
         if write_flag:
-            try:
-                with flag.open("x") as f:
-                    f.write(now.isoformat())
-            except FileExistsError:
-                return
+            with _pause_outlives_first_reply(name):
+                try:
+                    with flag.open("x") as f:
+                        f.write(now.isoformat())
+                except FileExistsError:
+                    return
         else:
             try:
                 now = datetime.fromisoformat(flag.read_text().strip())
@@ -1163,8 +1203,9 @@ def _grant_lock(name: str, lock_name: str):
 
 def first_reply_lock(name: str):
     """One holder at a time of `.supervisor/first-reply-<name>`, across processes: `shaft first-reply` reading and
-    rewriting it, and the web service's first answered reply reading it, acting on it (`shaft resume`) and removing
-    it. Without it a rewrite could land after the consumer read the old choice and be removed with it."""
+    rewriting it, a named pause setting it to stay, and the web service's first answered reply reading it, acting on
+    it (`shaft resume`) and removing it. Without it a rewrite could land after the consumer read the old choice and
+    be removed with it."""
     return _grant_lock(name, "first-reply")
 
 
@@ -1375,6 +1416,7 @@ def _browser_tabs_settings(raw) -> dict:
     raw = raw if isinstance(raw, dict) else {}
     never = raw.get("never")
     return {"on": raw.get("on") is True, "alone": raw.get("alone") is True,
+            "act": raw.get("on") is True and raw.get("act") is True,
             "never": [host for host in never if isinstance(host, str)] if isinstance(never, list) else []}
 
 
@@ -1387,15 +1429,19 @@ def set_browser_tabs(name: str, action: str, value: str = "") -> None:
 
     if action in ("never", "allow"):
         value = hostname(value)
-    elif not ((action in ("on", "off") and not value) or (action == "alone" and value in ("on", "off"))):
-        raise ValueError("Use on, off, alone on|off, never <host> or allow <host>.")
+    elif not ((action in ("on", "off") and not value) or (action in ("alone", "act") and value in ("on", "off"))):
+        raise ValueError("Use on, off, alone on|off, act on|off, never <host> or allow <host>.")
 
     def change(data: dict) -> None:
         grant = _browser_tabs_settings(data.get("browser_tabs"))
         if action in ("on", "off"):
             grant["on"] = action == "on"
-        elif action == "alone":
-            grant["alone"] = value == "on"
+            if not grant["on"]:
+                grant["act"] = False
+        elif action in ("alone", "act"):
+            if action == "act" and value == "on" and not grant["on"]:
+                raise ValueError("Turn on browser tab access first.")
+            grant[action] = value == "on"
         else:
             never = set(grant["never"])
             if action == "never":

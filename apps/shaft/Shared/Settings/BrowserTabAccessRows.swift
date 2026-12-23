@@ -10,6 +10,7 @@ struct BrowserTabAccessRows: View {
     let setGrant: (AccessGrant, (() -> Void)?) -> Void
     let updateLinked: ([AccessResponse.BrowserTabs.LinkedBrowser]) -> Void
     @State private var confirming = false
+    @State private var confirmingAct = false
     @State private var site = ""
     #if os(macOS)
     @State private var connecting = false
@@ -24,7 +25,7 @@ struct BrowserTabAccessRows: View {
                 Label("Read my open tabs", systemImage: "macwindow")
             }
             .toggleStyle(.switch)
-            AccessNote("When you write to it, it can list and read the tabs open in your browser, and open public web pages in background tabs without bringing the browser forward. It never clicks or types.")
+            AccessNote("When you write to it, it can list and read the tabs open in your browser, and open public web pages in background tabs without bringing the browser forward. Without Act in my browser, it never clicks or types.")
         }
         .alert("Allow access to your open tabs?", isPresented: $confirming) {
             Button("Cancel", role: .cancel) {}
@@ -39,6 +40,25 @@ struct BrowserTabAccessRows: View {
                 setGrant(.browserTabsAlone(on: $0), nil)
             }))
             .toggleStyle(.switch)
+            VStack(alignment: .leading, spacing: Design.Space.s4) {
+                Toggle(isOn: Binding(get: { tabs.act }, set: { on in
+                    if on { confirmingAct = true }
+                    else { setGrant(.browserAct(on: false), nil) }
+                })) {
+                    Label("Act in my browser", systemImage: "cursorarrow.click")
+                }
+                .toggleStyle(.switch)
+                AccessNote("Only when you write to it. It clicks and types in tabs it opens, signed in as you, and in your own tabs only when you ask. It asks you before sending, publishing, buying, deleting or changing an account, though recognising those is not infallible. It never enters passwords, codes or cards, and only reads on bank and payment sites. Stop on the page, in the SHAFT extension, or this switch ends it at once.")
+            }
+            .alert("Allow acting in your browser?", isPresented: $confirmingAct) {
+                Button("Cancel", role: .cancel) {}
+                Button("Allow") { setGrant(.browserAct(on: true), nil) }
+            } message: {
+                Text("Only when you write to it: it clicks and types in tabs it opens, signed in as you, and in your own tabs only when you ask. "
+                     + "It asks you before sending, publishing, buying, deleting or changing an account, though recognising those is not infallible. "
+                     + "It never enters passwords, codes or cards, and only reads on bank and payment sites. "
+                     + "Stop on the page, in the SHAFT extension, or this switch ends it at once.")
+            }
             VStack(alignment: .leading, spacing: Design.Space.s8) {
                 Text("Never these sites").font(.headline)
                 ForEach(tabs.never, id: \.self) { host in
@@ -65,11 +85,12 @@ struct BrowserTabAccessRows: View {
                 }
             }
         }
-        BrowserTabsStatus(linked: tabs.linked)
+        BrowserTabsStatus(linked: tabs.linked, act: tabs.on && tabs.act)
         #if os(macOS)
         Button("Connect a browser…") { connecting = true }
             .sheet(isPresented: $connecting) {
-                BrowserConnectionSheet(client: client, linked: tabs.linked, updateLinked: updateLinked)
+                BrowserConnectionSheet(client: client, linked: tabs.linked, act: tabs.on && tabs.act,
+                                       updateLinked: updateLinked)
             }
         #else
         AccessNote("Connect your browser from the SHAFT app on the Mac.")
@@ -79,6 +100,7 @@ struct BrowserTabAccessRows: View {
 
 private struct BrowserTabsStatus: View {
     let linked: [AccessResponse.BrowserTabs.LinkedBrowser]
+    let act: Bool
 
     var body: some View {
         let allowed = Set(linked.filter(\.allSites).map(\.browser)).sorted()
@@ -95,6 +117,13 @@ private struct BrowserTabsStatus: View {
                     .foregroundStyle(Color.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if act {
+                ForEach(Set(linked.filter { $0.canAct != true }.map(\.browser)).sorted(), id: \.self) { browser in
+                    Text("\(browser) is running an older SHAFT extension, so it can't act in your browser. Update the SHAFT app on the Mac and the extension updates itself.")
+                        .foregroundStyle(Color.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
     }
 }
@@ -103,6 +132,7 @@ private struct BrowserTabsStatus: View {
 private struct BrowserConnectionSheet: View {
     let client: APIClient
     let linked: [AccessResponse.BrowserTabs.LinkedBrowser]
+    let act: Bool
     let updateLinked: ([AccessResponse.BrowserTabs.LinkedBrowser]) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var installed: [BrowserLink.Browser] = []
@@ -118,7 +148,7 @@ private struct BrowserConnectionSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s12) {
             Text("Connect a browser").font(.title2.bold())
-            BrowserTabsStatus(linked: refreshed ?? linked)
+            BrowserTabsStatus(linked: refreshed ?? linked, act: act)
             if let refreshError {
                 Text("Couldn't check the browser connection. \(refreshError)")
                     .foregroundStyle(Color.warning)

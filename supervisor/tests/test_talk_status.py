@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -40,6 +41,7 @@ class UsageEventTest(unittest.TestCase):
         fake = FakeLLM([{"tool_calls": [("list_files", {"path": "."})]}, {"content": "done"}])
         self.addCleanup(fake.close)
         root = Path(tempfile.mkdtemp(prefix="shaft-inst-"))
+        self.addCleanup(shutil.rmtree, root, True)
         (root / "config.env").write_text(f'LLM_BASE_URL="{fake.url}"\nLLM_MODEL="m"\n')
         r = subprocess.run([sys.executable, "-E", "-s", "-m", "shaft", "talk", "--json"], cwd=TEMPLATE,
                            env={"PATH": "/usr/bin:/bin", "SHAFT_ROOT": str(root)}, capture_output=True, text=True,

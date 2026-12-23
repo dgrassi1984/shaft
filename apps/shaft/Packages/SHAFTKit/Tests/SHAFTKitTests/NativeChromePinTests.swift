@@ -576,6 +576,7 @@ struct NativeChromePinTests {
         }
         for path in ["Shared/Settings/InstanceSettingsView.swift", "Shared/Settings/InstanceKeysSection.swift",
                      "Shared/Settings/InstanceOrdersSection.swift",
+                     "Shared/Settings/InstanceUrgentAlertsSection.swift",
                      "Shared/Settings/ServerSection.swift", "Shared/Settings/ServerKeysSection.swift",
                      "Shared/Settings/SettingsView.swift", "Shared/Settings/AppearancePane.swift"] {
             let source = try shared(path)

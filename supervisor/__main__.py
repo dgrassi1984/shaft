@@ -22,7 +22,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -76,23 +75,6 @@ def _git_identity_problem() -> str | None:
     return None
 
 
-def _write_first_reply(name: str, then: str, created: str | None = None) -> None:
-    """`.supervisor/first-reply-<name>`: what to do once the operator has answered the welcome (atomic, 0600)."""
-    SUP_DIR.mkdir(exist_ok=True)
-    path = SUP_DIR / f"first-reply-{name}"
-    fd, tmp = tempfile.mkstemp(prefix=f".first-reply-{name}.", dir=SUP_DIR)     # exclusive, 0600
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.write(json.dumps({"then": then,
-                                "created": created or datetime.now().astimezone().isoformat(timespec="seconds")}))
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
-
-
 def cmd_first_reply(name: str, then: str, as_json: bool = False) -> int:
     """`shaft first-reply NAME resume|stay`: change what the operator's first answered reply does to an instance made
     with `new --paused-until-first-reply` (the Mac app's "How it works alone" step). Under `core.first_reply_lock`,
@@ -124,7 +106,7 @@ def cmd_first_reply(name: str, then: str, as_json: bool = False) -> int:
                     f"from its settings instead."), 1)
             except (ValueError, AttributeError):
                 created = None                 # unreadable: replaced whole, as the consumer would have left it
-            _write_first_reply(name, then, created if isinstance(created, str) else None)
+            core.write_first_reply(name, then, created if isinstance(created, str) else None)
     except OSError as e:
         return say(False, f"could not change {name}'s first-reply marker: {e}", 1)
     return say(True, f"{name}: after your first reply it will "
@@ -180,7 +162,7 @@ def cmd_new(name: str, source: str | None, seed: bool = False, as_json: bool = F
         if paused:     # before the worktree exists: the scheduler finds an instance by its `shaft` folder
             made = [f for f in (SUP_DIR / f"paused-{name}", SUP_DIR / f"first-reply-{name}") if not f.exists()]
             set_paused(name, True, reason="waiting for the operator's first reply", note=False)
-            _write_first_reply(name, paused_until_first_reply)
+            core.write_first_reply(name, paused_until_first_reply)
         INSTANCES.mkdir(exist_ok=True)
         git("worktree", "add", "-q", "-b", f"instance/{name}", str(root), base)
         git_wt(root, "rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", *MIND_PATHS)   # a parent's, pre-cutover
@@ -736,6 +718,44 @@ def cmd_channel(name: str, value: str | None) -> int:
         channel.set_preference(name, value)
         log(f"{name}: operator channel set to {value} by the operator")
     print(channel.describe(name))
+    return 0
+
+
+def cmd_urgent_alerts(name: str, action: str | None, value: list[str], as_json: bool = False) -> int:
+    from . import urgent_alerts
+
+    def fail(code, message, status=1):
+        if as_json:
+            print(json.dumps({"ok": False, "code": code, "error": message}))
+        else:
+            print(f"refused: {message}", file=sys.stderr)
+        return status
+
+    try:
+        instance_root(name)
+    except SystemExit as e:
+        if not as_json:
+            raise
+        return fail("not_found", str(e))
+    try:
+        if action == "cancel":
+            if len(value) != 1 or not urgent_alerts.ID.fullmatch(value[0]):
+                return fail("bad_request", f"which alert? e.g. shaft alerts {name} cancel u1", 2)
+            urgent_alerts.end(name, value[0], "operator")
+        elif action not in (None, "list") or value:
+            return fail("bad_request", "use list or cancel ID", 2)
+    except urgent_alerts.Missing as e:
+        return fail("not_found", str(e))
+    except ValueError as e:
+        return fail("refused", str(e))
+    data = urgent_alerts.snapshot(name)
+    if as_json:
+        print(json.dumps({"ok": True, **data}))
+    else:
+        for row in data["alerts"] + data["ended"]:
+            print(f"{row['id']}: {row['event']}; words: {', '.join(row['words'])}; until {row['expires_at']}; "
+                  f"{row['sent_count']} sent" + (f"; ended: {row['ended_by']}" if row["ended_by"] else ""))
+        print(urgent_alerts.device_line())
     return 0
 
 
@@ -1579,7 +1599,8 @@ def cmd_tabs(target: str | None, action: str | None, value: str = "") -> int:
     def show(name: str) -> None:
         grant = browser_tabs_settings(name)
         state = "off" if not grant["on"] else "on, including while working alone" if grant["alone"] else "on, in conversations"
-        print(f"{name}: operator's open tabs {state}; blocked hosts: " + (", ".join(grant["never"]) or "none"))
+        print(f"{name}: operator's open tabs {state}; blocked hosts: " + (", ".join(grant["never"]) or "none")
+              + ("; act on" if grant["act"] else "; act off"))
 
     if not target:
         for name in instance_names():
@@ -2497,9 +2518,10 @@ def main(argv: list[str]) -> int:
     p.add_argument("names", nargs="*")
     p = sub.add_parser("work", help="list autonomous work for an instance (all by default)")
     p.add_argument("names", nargs="*")
-    p = sub.add_parser("alerts", help="the control panel's open alerts with their ids; 'dismiss ID…' hides them")
-    p.add_argument("action", nargs="?", choices=["dismiss"])
+    p = sub.add_parser("alerts", help="control panel alerts (dismiss ID…); NAME [list|cancel ID] for urgent alerts")
+    p.add_argument("action", nargs="?", help="dismiss, or the instance name")
     p.add_argument("ids", nargs="*")
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("web", help="the web UI for managing the instances, on your tailnet: on [--local], off, "
                                    "status, pair [--name NAME] (a one-time link for a browser; --local: the Mac app on "
                                    "this Mac, directly), unpair DEVICE|--all")
@@ -2903,8 +2925,8 @@ def main(argv: list[str]) -> int:
     p.add_argument("printer", nargs="?", help="a printer name from this Mac")
     p = sub.add_parser("tabs", help="read the operator's open browser tabs through the SHAFT extension")
     p.add_argument("target", nargs="?", help="an instance")
-    p.add_argument("action", nargs="?", choices=("on", "off", "alone", "never", "allow"))
-    p.add_argument("value", nargs="?", default="", help="on or off for alone, a host for never or allow")
+    p.add_argument("action", nargs="?", choices=("on", "off", "alone", "act", "never", "allow"))
+    p.add_argument("value", nargs="?", default="", help="on or off for alone or act, a host for never or allow")
     p = sub.add_parser("screen", help="let an instance look at your Mac's front window or screen when you ask, "
                                       "through the SHAFT app on that Mac")
     p.add_argument("target", nargs="?", help="an instance")
@@ -3105,7 +3127,10 @@ def _dispatch(args, parser) -> int:
         from . import work
         return work.command(args.names)
     if args.cmd == "alerts":
-        return cmd_alerts(args.action, args.ids)
+        if args.action is None or (args.action == "dismiss" and not args.json
+                                   and (not args.ids or args.ids[0] not in ("list", "cancel"))):
+            return cmd_alerts(args.action, args.ids)
+        return cmd_urgent_alerts(args.action, args.ids[0] if args.ids else "list", args.ids[1:], args.json)
     if args.cmd == "web":
         from . import web
         return web.command(args.action, args.name if args.action == "pair" else args.device, args.all,

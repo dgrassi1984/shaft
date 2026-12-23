@@ -278,6 +278,18 @@ window ends, unless it has been read by then. The instance never holds the subsc
 week) start from now, with one log line and no backlog. `SHAFT_WATCH=off` stops the watch for every instance. State:
 `.supervisor/watch/<name>/`.
 
+**Urgent alerts.** The operator can ask in chat to be told at once when a specific event happens. If the instance arms
+an alert with `urgent_alert`, the mail, Google Chat and Signal/WhatsApp watches match its phrases against incoming
+sender, subject and Gmail snippet, or conversation, sender and message text. Matching ignores case and normalizes
+whitespace. A match names the alert and the handles in the inbox notice. It requests a wake at once, even inside
+the ordinary wake window or with the watch set to `inbox`. An ordinary pending wake keeps its usual time.
+The next successful text tool result in a running live cycle also carries new matching notes. The watch still
+polls at its configured interval and only sees granted content. A watch set to `off` never reads or wakes for alerts.
+No model runs in the watch. The instance checks whether the match is actual news and uses
+`send_message(..., urgent_alert="u1")` to ask for a Time Sensitive notification. The supervisor checks that send.
+A Focus may hold notifications if Time Sensitive Notifications are off for SHAFT or that Focus.
+
+
 Source: [mail grants and reads](../supervisor/mail.py).
 
 ## An instance's own Gmail (`shaft secret <name> google …`)
@@ -1055,16 +1067,27 @@ or take an action. SHAFT labels the content as written by the site.
   through a redirect too. The address the tab ends on is checked again, also after the first read. A tab that lands
   on a refused site is closed and its text is never returned. One gap remains: a public name that the browser's own
   DNS, but not the server's, resolves to a private address. The extension keeps at most 10 tabs it opened and closes the oldest. A tab the
-  operator selects becomes his, and SHAFT never closes it. `browser_tabs` marks the others as opened by SHAFT. It
+  operator selects becomes his for automatic closing, and SHAFT never closes it. Selecting it to watch does
+  not by itself end the opening instance's action access during the same conversation. `browser_tabs` marks the others as opened by SHAFT. It
   needs extension 0.3.0, shipped with the Mac app. From 0.3.0 the extension reloads itself within about a minute of an
   app update. An older one keeps running its old code: press Reload on SHAFT Browser Tabs in the browser's extensions
   page (such as `vivaldi://extensions`), or restart the browser. Access says when a linked browser needs this.
   This is not the instance's own browser (`shaft browser`), which has no window the operator can see.
 
 There are 30 browser tab calls per run, of which at most 10 open pages. Further pages from an already read tab are free
-against that limit. Apart from opening a page, the tools read tabs in place. They cannot navigate an existing tab,
-reload, focus tabs, click, type or post to sites. Opening a page is a plain page load with the operator's cookies: a
-site that changes something on a simple visit (some sign-out or unsubscribe links) would see it as his visit.
+against that limit. With extension 0.4.0, the operator can also turn on **Act in my browser**, or use
+`shaft tabs <name> act on`. This grant starts off and applies only during conversation replies.
+`browser_look(tab, page=1)` lists interactive elements and their refs. `browser_act(tab, action, ref, text, key, option, asked)`
+clicks, types, presses a key, selects an option, scrolls, goes back or shows a tab. There are 60 calls to these two tools
+per reply. Tabs the instance opened are usable by that instance. To use the operator's own tab, or show any tab, the
+instance needs the operator's own request in chat. Permission for his tab lasts for that conversation and origin,
+up to 30 minutes after last use.
+
+Ordinary actions run immediately. Sending, publishing, buying, deleting, changing accounts and unclear actions
+ask through a card that shows the site and data. Nothing is done until the operator chooses Do it. The card expires
+after an hour. Banks and payment sites are read only. Passwords, one-time codes, card fields, downloads and file
+inputs are refused. The operator can stop a reply's browser actions using the strip on the page or the extension popup.
+An uncertain outcome must be checked on the site. See [safety](safety.md#open-browser-tabs).
 
 ## The operator's screen (shaft screen)
 

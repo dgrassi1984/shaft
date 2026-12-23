@@ -60,6 +60,7 @@
   "printers_problem": null,
   "browser_tabs": {
     "on": false,
+    "act": false,
     "alone": false,
     "never": [],
     "linked": []

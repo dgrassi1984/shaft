@@ -5,6 +5,7 @@ import contextlib
 import subprocess
 import io
 import json
+import shutil
 import threading
 import unittest
 import urllib.error
@@ -195,7 +196,6 @@ class ApiTest(unittest.TestCase):
                    mock.patch.object(api, "instance_root", lambda n: self.roots / n),
                    mock.patch.object(api, "log", lambda *_: None),
                    mock.patch.dict("os.environ", {"SHAFT_API_LOGINS": ""})]
-        import shutil
         import tempfile
         from pathlib import Path
         self.roots = Path(tempfile.mkdtemp(prefix="shaft-api-")).resolve()
@@ -329,8 +329,9 @@ class ApiTest(unittest.TestCase):
         X-Shaft-Request-Id the API answers a request it has answered already from that answer."""
         import tempfile
         from pathlib import Path
-        p = mock.patch.object(api, "ANSWERED", Path(tempfile.mkdtemp(prefix="shaft-api-ans-")) / "answered.json",
-                              create=True)
+        folder = Path(tempfile.mkdtemp(prefix="shaft-api-ans-"))
+        self.addCleanup(shutil.rmtree, folder, True)
+        p = mock.patch.object(api, "ANSWERED", folder / "answered.json", create=True)
         p.start()
         self.addCleanup(p.stop)
         api.Handler.answered = None
@@ -531,6 +532,7 @@ class ApiTest(unittest.TestCase):
         import tempfile
         template = Path(__file__).resolve().parents[2] / "template"
         empty = tempfile.mkdtemp(prefix="shaft-args-")      # no config: it stops after parsing the arguments
+        self.addCleanup(shutil.rmtree, empty, True)
         r = subprocess.run([sys.executable, "-E", "-s", "-m", "shaft", *fake_run_agent.args], cwd=template,
                            env={"SHAFT_ROOT": empty, "PATH": "/usr/bin:/bin"}, input="{}",
                            capture_output=True, text=True)
@@ -650,7 +652,6 @@ class LongReplyTest(unittest.TestCase):
     MESSAGES = [{"role": "user", "content": "run the long job"}]
 
     def setUp(self):
-        import shutil
         import tempfile
         from pathlib import Path
         tmp = Path(tempfile.mkdtemp(prefix="shaft-api-long-")).resolve()
@@ -750,7 +751,6 @@ class InboxDoorbellTest(unittest.TestCase):
     drops a message in an instance's inbox, marked as outside content, rate-limited, optionally waking it."""
 
     def setUp(self):
-        import shutil
         import tempfile
         from pathlib import Path
         from supervisor import autonomy, messages

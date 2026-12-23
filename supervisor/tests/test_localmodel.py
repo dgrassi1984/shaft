@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import io
 import plistlib
+import shutil
 import tempfile
 import unittest
 from datetime import datetime
@@ -89,6 +90,7 @@ class ServerIdleExitTest(unittest.TestCase):
 class LaunchdTest(unittest.TestCase):
     def setUp(self):
         self.agents = Path(tempfile.mkdtemp(prefix="shaft-agents-"))
+        self.addCleanup(shutil.rmtree, self.agents, True)
         for p in (mock.patch.object(autonomy, "AGENTS", self.agents),
                   mock.patch.object(autonomy, "SUP_DIR", self.agents / "sup"),
                   mock.patch.object(autonomy, "_launchctl", return_value=NS(returncode=0, stdout="", stderr="")),
@@ -179,6 +181,7 @@ class MissingPackTest(unittest.TestCase):
 class EnsureTest(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix="shaft-ensure-"))
+        self.addCleanup(shutil.rmtree, self.dir, True)
         self.calls = []
         for p in (mock.patch.object(localmodel, "plist", return_value=self.dir / "com.shaft.model.plist"),
                   mock.patch.object(localmodel, "pack_problem", return_value=None),

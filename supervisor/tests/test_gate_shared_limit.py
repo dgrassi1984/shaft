@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import shutil
 import tempfile
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta
@@ -30,6 +31,7 @@ class SharedLimitTest(unittest.TestCase):
 
     def setUp(self):
         self.sup = Path(tempfile.mkdtemp(prefix="shaft-limit-"))
+        self.addCleanup(shutil.rmtree, self.sup, True)
         self.enterContext(mock.patch.object(core, "SUP_DIR", self.sup))
         self.now = datetime.now()
 
@@ -102,6 +104,7 @@ class OwnTestsLateTest(tg.SharedFixtureCase):
         (self.inst / "tests" / "test_own.py").write_text(
             "import time, unittest\n\nclass T(unittest.TestCase):\n    def test_own(self):\n        " + body + "\n")
         sup = Path(tempfile.mkdtemp(prefix="shaft-own-late-"))
+        self.addCleanup(shutil.rmtree, sup, True)
         with mock.patch.object(core, "SUP_DIR", sup), mock.patch("supervisor.core.log"):
             ok, out = self.gate(timeout_s=timeout_s)
         rows = [json.loads(line) for line in (sup / gate.PARTS_LOG).read_text().splitlines()]
@@ -121,6 +124,7 @@ class OwnTestsLateTest(tg.SharedFixtureCase):
 
     def test_patience_gives_more_than_the_limit_whatever_set_it(self):
         sup = Path(tempfile.mkdtemp(prefix="shaft-patience-"))
+        self.addCleanup(shutil.rmtree, sup, True)
         (self.inst / "tests").mkdir()
         (self.inst / "tests" / "test_own.py").write_text("import unittest\n\nclass T(unittest.TestCase):\n"
                                                          "    def test_own(self):\n        pass\n")
@@ -142,6 +146,7 @@ class WaitsTest(tg.SharedFixtureCase):
     def gate_hanging(self) -> gate.Output:
         self.hang_flag.write_text("x")
         sup = Path(tempfile.mkdtemp(prefix="shaft-waits-"))
+        self.addCleanup(shutil.rmtree, sup, True)
         with mock.patch.object(core, "SUP_DIR", sup), mock.patch("supervisor.core.log"):
             ok, out = self.gate(timeout_s=3)
         self.assertFalse(ok, out)
@@ -165,8 +170,9 @@ class WaitsTest(tg.SharedFixtureCase):
         self.assertEqual(out.cause, "candidate")
 
     def test_own_tests_alone_name_what_fails(self):
-        with mock.patch("supervisor.core.log"), \
-                mock.patch.object(core, "SUP_DIR", Path(tempfile.mkdtemp(prefix="shaft-own-alone-"))):
+        sup = Path(tempfile.mkdtemp(prefix="shaft-own-alone-"))
+        self.addCleanup(shutil.rmtree, sup, True)
+        with mock.patch("supervisor.core.log"), mock.patch.object(core, "SUP_DIR", sup):
             self.assertIsNone(gate.own_tests_failures(self.inst, Path.home(), env_root=self.inst))   # no tests
             (self.inst / "tests").mkdir()
             (self.inst / "tests" / "test_own.py").write_text(OWN_TEST)
@@ -182,6 +188,7 @@ class DeferredBeforeReplyTest(tg.SharedFixtureCase):
 
     def deferred_gate(self):
         sup = Path(tempfile.mkdtemp(prefix="shaft-deferred-"))
+        self.addCleanup(shutil.rmtree, sup, True)
         with mock.patch.object(core, "SUP_DIR", sup), mock.patch("supervisor.core.log"), gate.shared_deferred():
             ok, out = self.gate()
         parts = sup / gate.PARTS_LOG
@@ -446,6 +453,7 @@ class StackedHoldsTest(unittest.TestCase):
 
     def setUp(self):
         self.sup = Path(tempfile.mkdtemp(prefix="shaft-stacked-"))
+        self.addCleanup(shutil.rmtree, self.sup, True)
         patcher = mock.patch.object(core, "SUP_DIR", self.sup)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -476,6 +484,7 @@ class StackedHoldsTest(unittest.TestCase):
             return True
 
         root = Path(tempfile.mkdtemp(prefix="shaft-stacked-root-"))
+        self.addCleanup(shutil.rmtree, root, True)
         with mock.patch.object(runner_mod, "_reconcile", return_value=code), \
                 mock.patch.object(runner_mod, "_snapshot", side_effect=lambda r, c=None: c), \
                 mock.patch.object(runner_mod, "_settle", side_effect=settle), \

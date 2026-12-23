@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import math
+import shutil
 import tempfile
 import threading
 import unittest
@@ -89,6 +90,7 @@ class Case(unittest.TestCase):
         self.stub = Stub()
         self.addCleanup(self.stub.close)
         self.tmp = Path(tempfile.mkdtemp(prefix="shaft-custom-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.usage = self.tmp / "cloud_usage.jsonl"
         for target, name, value in ((cloudllm, "USAGE", self.usage), (cloudllm, "CUSTOM_BASE_URL", self.stub.url + "/"),
                                     (cloudllm, "CUSTOM_PRICES", self.PRICES), (cloudllm, "CLOUD_MODELS", [MODEL]),

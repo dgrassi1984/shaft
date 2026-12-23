@@ -137,8 +137,8 @@ def run(verb: str, name: str, form: dict) -> tuple[int, str]:
                 value = tabs.hostname(value)
             except tabs.Refused as e:
                 raise Refused(str(e)) from None
-        elif not ((op in ("on", "off") and not value) or (op == "alone" and value in ("on", "off"))):
-            raise Refused("Use on, off, alone on|off, never <host> or allow <host>.")
+        elif not ((op in ("on", "off") and not value) or (op in ("alone", "act") and value in ("on", "off"))):
+            raise Refused("Use on, off, alone on|off, act on|off, never <host> or allow <host>.")
         return _ran(["tabs", name, op, *([value] if value else [])])
     if verb == "screen":
         op, value = form.get("op"), form.get("value", "")
@@ -1176,6 +1176,7 @@ def _browser_tabs_access(n: str, grant: dict) -> Html:
     on, alone = grant.get("on", False), grant.get("alone", False)
     linked = ", ".join(row["browser"] + (" (older extension: it cannot open pages until you press Reload on SHAFT Browser Tabs "
                        "in the browser's extensions page, or restart the browser)" if row.get("outdated") else "")
+                       + (" (update or reload the extension to enable browser actions)" if grant.get("act") and not row.get("can_act") else "")
                        for row in grant.get("linked", []))
     items = [h("<li>{host} {b}</li>", host=host, b=button("tabs", "Allow", f"Remove the block on {host}?",
                {"name": n, "op": "allow", "value": host}, cls="small")) for host in grant.get("never", [])]
@@ -1191,6 +1192,9 @@ def _browser_tabs_access(n: str, grant: dict) -> Html:
         button("tabs", "Require a conversation" if alone else "Allow while working alone",
                "" if alone else f"Let {n} read your open browser tabs while working alone?",
                {"name": n, "op": "alone", "value": "off" if alone else "on"}, cls="small"),
+        button("tabs", "Turn browser actions off" if grant.get("act") else "Act in my browser",
+               "" if grant.get("act") else "Allow actions in conversation replies? Ordinary clicks and typing are free. Consequential actions ask first. Banking and payment sites are read only. Passwords, codes, cards, and file inputs are yours. Stop in the browser.",
+               {"name": n, "op": "act", "value": "off" if grant.get("act") else "on"}, cls="small") if on else h(""),
         _grant_list(items),
         h('<form class="act" data-post="/action/tabs"{a}><input type="hidden" name="name" value="{n}">'
           '<input type="hidden" name="op" value="never"><input name="value" aria-label="Host to block" '

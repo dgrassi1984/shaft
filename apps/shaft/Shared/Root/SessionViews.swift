@@ -1693,6 +1693,16 @@ struct NotificationPermissionRow: View {
                 if model.pushError != nil {
                     Button("Register Again") { Task { await model.enableNotifications() } }
                 }
+                #if os(iOS)
+                if model.timeSensitiveSetting == .disabled {
+                    Button("Allow Time Sensitive Notifications") {
+                        if let url = Self.settingsURL { openURL(url) }
+                    }
+                    Text("Urgent alerts you ask for in chat can pass a Focus once Time Sensitive Notifications are on here and allowed in Settings → Focus.")
+                        .font(.footnote)
+                        .foregroundStyle(Color.textSecondary)
+                }
+                #endif
             default:
                 EmptyView()
             }

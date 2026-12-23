@@ -321,13 +321,6 @@ struct ServerUpdaterTests {
         }, locate: { .project(checkout.path) }, verified: SeenCheckout().store, reachable: { true })
         defer { sink.finish() }
 
-        func waitFor(_ condition: () -> Bool) async throws {
-            for _ in 0..<100 {
-                if condition() { return }
-                try await Task.sleep(for: .milliseconds(10))
-            }
-        }
-
         updater.checkForUpdate()
         await updater.finished()
         updater.update()
@@ -336,12 +329,11 @@ struct ServerUpdaterTests {
         let progress = #"{"progress":"update","detail":"\#(detail)"}"#
         #expect(DeployRow.parse(progress) == nil)
         sink.yield(progress)
-        try await waitFor { updater.runningDetail == detail }
-        #expect(updater.runningDetail == detail)
+        try #require(await eventually { updater.runningDetail == detail })
         #expect(updater.rows.isEmpty)
 
         sink.yield(row("update"))
-        try await waitFor { updater.rows.first?.step == "update" }
+        try #require(await eventually { updater.rows.first?.step == "update" })
         #expect(updater.phase == .running)
         #expect(updater.rows.map(\.step) == ["update"])
         #expect(updater.runningDetail == "Updating v0.61.0…")

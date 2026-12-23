@@ -380,6 +380,14 @@ class Presence:
                 return self
             f.close()   # a cleaner removed it between our open and lock: register again
 
+    def served(self) -> None:
+        """This reply has the instance: it no longer waits for it (waiting_replies)."""
+        try:
+            self.f.write("served\n")
+            self.f.flush()
+        except (OSError, ValueError) as e:       # a full disk: a gate may stop for a reply that already runs
+            log(f"{self.path.parent.name}: {self.path.name} not marked as served: {e}")
+
     def __exit__(self, *exc):
         if self.reply_of:
             with _run_lock_guard:
@@ -420,6 +428,19 @@ def replying(name: str) -> list[str]:
     cycle pauses only for these, and resumes as soon as they are done, even while the conversation stays open
     ("pause only while replying")."""
     return sorted(_held(SUP_DIR / "replying" / name))
+
+
+def waiting_replies(name: str) -> list[str]:
+    """Those of replying() that do not have the instance yet: what a gate gives way to (gate.giving_way). A
+    conversation had aloud waits only through its turns."""
+    folder, out = SUP_DIR / "replying" / name, []
+    for r in replying(name):
+        try:
+            if not r.startswith(f"{alongside.TALKING}-") and not (folder / f"{r}.reply").read_text():
+                out.append(r)
+        except OSError:                          # it has just ended
+            pass
+    return out
 
 
 def reply_running(name: str) -> bool:
@@ -1930,6 +1951,11 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
     except TreeTooBig as e:
         after, too_big = None, str(e)
     touched = gate.changed(before["code"], after) if after is not None else []
+    unchecked: list[dict] = []
+    if (touched or config_writes) and after is not None and not defer_code and regating is None:
+        base, unchecked = _with_unchecked(name, before["code"])
+        before = {**before, "code": base}
+        touched = gate.changed(base, after)
     linked = gate.refused(after) if after is not None else []
     touched = sorted(set(touched) | set(linked))      # a link in a code path is a change whatever it was before
     configured = sorted({w["key"] for w in config_writes}) if after is not None else []
@@ -1947,6 +1973,9 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
         _too_big_to_check(name, root, before["code"], config_writes, too_big)
     elif touched or configured:
         kept_reason = ""
+        # Plugins and tests run in processes of their own, so the next reply may start with them unchecked; shaft/ is
+        # the agent that answers it, and config lines are never held: those checks end first.
+        apart = not configured and not linked and all(p.startswith(("plugins/", "tests/")) for p in touched)
         if linked:   # fail closed, untested: code paths hold no links, hard links or pipes (gate.Link, gate.Invalid)
             ok, test_log = False, ("== links ==\nA link, a hard link or a pipe where code belongs is never kept, "
                                    "whatever it points to: " + ", ".join(
@@ -1957,7 +1986,7 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
                 config = safe_read_bytes(root, "config.env", b"")
                 copies = SUP_DIR / "protected" / name
                 with protected.copy(after, copies, name, config, instance=root) as tree:
-                    with core.timed_phase("gate"):
+                    with core.timed_phase("gate"), gate.giving_way(partial(waiting_replies, name), apart):
                         ok, test_log = gate.run_tests(tree, HOME, env_root=root, data_root=root)
             except Exception as e:   # a failed copy is a failed gate, never an unchecked change kept
                 # The copy is the supervisor's machinery (a protected-copy regression reverted tundra's changes):
@@ -1968,20 +1997,32 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
                     f"the gate's protected copy of my code failed ({type(e).__name__}: {e})")
         if getattr(test_log, "refused", False):
             raise RunRefused(test_log.why)   # keep code/config unsettled; no revert, hold attempt or probation
-        if not ok and getattr(test_log, "own_only", False) and test_log.own_signatures:
-            try:
-                if config_writes:
-                    config = gate.config_without(config.decode(), config_writes)[0].encode()
-                with protected.copy(before["code"], copies, name, config, instance=root) as base:
-                    old = gate.own_tests_failures(base, HOME, env_root=root, data_root=root)
-                if old and all(n in old and old[n].replace(str(base), str(tree)) == sig
-                               for n, sig in test_log.own_signatures.items()):
-                    kept_reason = ("kept: its only failures fail the same way before the change: "
-                                   + ", ".join(sorted(test_log.own_signatures)))
-                    ok = True
-            except Exception as e:  # no comparison: retain the original failed verdict
-                log(f"{name}: could not compare own tests with approved code: {type(e).__name__}: {e}")
+        verdict = None
+        try:   # the comparisons with the code before the change run tests too: they give way as the gate does
+            with gate.giving_way(partial(waiting_replies, name), apart):
+                if not ok and getattr(test_log, "own_only", False) and test_log.own_signatures:
+                    try:
+                        if config_writes:
+                            config = gate.config_without(config.decode(), config_writes)[0].encode()
+                        with protected.copy(before["code"], copies, name, config, instance=root) as base:
+                            old = gate.own_tests_failures(base, HOME, env_root=root, data_root=root)
+                        if old and all(n in old and old[n].replace(str(base), str(tree)) == sig
+                                       for n, sig in test_log.own_signatures.items()):
+                            kept_reason = ("kept: its only failures fail the same way before the change: "
+                                           + ", ".join(sorted(test_log.own_signatures)))
+                            ok = True
+                    except gate.GaveWay:
+                        raise
+                    except Exception as e:  # no comparison: retain the original failed verdict
+                        log(f"{name}: could not compare own tests with approved code: {type(e).__name__}: {e}")
+                if apart and not ok and not getattr(test_log, "waits", False):
+                    verdict = _cause(name, root, before["code"], test_log)
+        except gate.GaveWay as g:
+            ok, test_log = False, gate.stopped(g)
         files = touched + (["config.env"] if configured else [])
+        if regating and not configured and getattr(test_log, "waits", False) and getattr(test_log, "for_reply", False):
+            test_log.gave_way = True             # its shared part stopped for the reply too: no try spent
+        gave_way = getattr(test_log, "gave_way", False)
         held_on, held_result = ("", "") if ok or configured or linked or not getattr(test_log, "waits", False) \
             else _hold_on_code(name, root, before["code"], after, touched, test_log, regating)
         if ok:
@@ -2007,17 +2048,31 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
             from . import gate_held
             why = test_log.why
             log(f"{name}: code change held on its code ({held_result}{f' as {held_on}' if held_on else ''}): {touched}"
-                f" — {why}; every check of the change passed")
-            gate_held.log_run(name, "re-gated" if regating else "held", files, why, [], test_log, held_on,
-                              held_result if regating else "")
+                f" — {why}{'' if gave_way else '; every check of the change passed'}")
+            if not (gave_way and regating):
+                gate_held.log_run(name, "re-gated" if regating else "held", files, why, [], test_log, held_on,
+                                  held_result if regating else "", gave_way=gave_way)
+            _drop_unchecked(name, unchecked)
             if outcome is not None:
-                outcome.update(result=held_result, why=why, failing=[], mine="")
-            if not regating:
+                outcome.update(result=held_result, why=why, failing=[], mine="", gave_way=gave_way)
+            if gave_way and not regating:         # no message: it would wake me before the checks can run again
+                journal_note(root, "Supervisor: code change not checked yet",
+                             f"The operator's next message came while my change to {', '.join(touched)} was being "
+                             "tested, so the tests stopped for it. The change is on my code and I can use it, but it is "
+                             "neither checked nor committed yet. It is tested again as soon as I am idle, and put back "
+                             "if a test fails (I will be told the outcome in my inbox).")
+            elif not regating:
                 text = (f"held on my code: {why}. My change to {', '.join(touched)} passed every check that reads it; "
                         "it was not taken off my code and I can use it now, but it is not committed yet. It is gated "
                         "again automatically once the shared tests pass (I will be told the outcome here).")
                 journal_note(root, "Supervisor: code change held on my code", text)
                 _tell(name, root, "code change held on my code (the shared tests have not passed yet)", text)
+        elif gave_way and regating:   # it was held off the code: back there, no verdict and no try spent
+            approved = None
+            _put_back(name, root, before["code"], touched)
+            log(f"{name}: re-gate of {regating['id']} stopped for a reply to the operator; it stays held")
+            if outcome is not None:
+                outcome.update(result="held", why=test_log.why, failing=[], mine="", gave_way=True)
         else:
             approved = None   # a failed gate records nothing: the record before it is what was put back
             if getattr(test_log, "secret_leak", False):   # #104: no copy of a secret into notes/ or the mind store
@@ -2030,11 +2085,12 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
             undone = touched + ([f"config.env ({', '.join(back)})"] if back else [])
             names = gate.failing_tests(test_log)
             kept_at = next((l[len("full log: "):] for l in test_log.splitlines() if l.startswith("full log: ")), "")
-            cause, why = _cause(name, root, before["code"], test_log)   # after the put-back: nothing runs meanwhile
+            cause, why = verdict or _cause(name, root, before["code"], test_log)
             failing = list(getattr(test_log, "failing", ())) or names
             held, result = "", "candidate-failed"
             if cause == "baseline":
                 held, result = _hold(name, root, before["code"], after, touched, why, failing, regating)
+            _drop_unchecked(name, unchecked)
             log(f"{name}: code change FAILED tests, reverted: {touched} config: {back}"
                 + (f"; failing: {'; '.join(names)}" if names else "") + (f"; full log {kept_at}" if kept_at else "")
                 + (f"; the rejected files are kept in {saved}" if saved else "")
@@ -2095,6 +2151,7 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
         return False
     if kept:
         _retire_riders(name, root, after, regating)
+    _drop_unchecked(name, unchecked)             # replaced or undone by this change: their base is no longer true
     from . import metrics   # judged outcomes, calibration stats, probation of self-changes
     if kept:
         head = git_wt(root, "rev-parse", "HEAD").stdout.strip()
@@ -2136,6 +2193,8 @@ def _cause(name: str, root: Path, approved: dict | None, test_log: str) -> tuple
         with protected.copy(approved, SUP_DIR / "protected" / name, name, safe_read_bytes(root, "config.env", b""),
                             instance=root) as tree:
             base = gate.instance_part_failures(tree)
+    except gate.GaveWay:
+        raise
     except Exception as e:   # no answer: the gate's verdict stands as the change's
         log(f"{name}: the failing supervisor tests could not be run on its approved code: {type(e).__name__}: {e}")
         return cause, why
@@ -2169,6 +2228,31 @@ def _hold(name: str, root: Path, before: dict, after: dict, touched: list[str], 
         return "", "baseline-failed"
     log(f"{name}: code change held as {hid} until the gate's baseline is green: {touched}")
     return hid, "held"
+
+
+def _with_unchecked(name: str, code: dict) -> tuple[dict, list[dict]]:
+    """`code`, what a run started from, without the changes whose gate stopped for a reply before its verdict
+    (gate.giving_way), and those changes: the run's change is judged together with them, as if made in one run. Left
+    in the baseline, a test they broke would be blamed on the later change, or taken as failing before it."""
+    from . import gate_held
+    unchecked = []
+    for meta in reversed(gate_held.pending(name)):
+        if meta.get("gave_way") and gate_held.on_code(meta, code):
+            code = gate_held.base_code(name, meta, code)
+            unchecked.append(meta)
+    return code, unchecked
+
+
+def _drop_unchecked(name: str, unchecked: list[dict]) -> None:
+    """Their files went into the later change, held or put back whole with it: no longer held on their own."""
+    from . import gate_held
+    for meta in unchecked:
+        if meta["id"] not in {m["id"] for m in gate_held.pending(name)}:
+            continue
+        gate_held.drop(name, meta["id"])
+        gate_held.log_run(name, "re-gated", sorted(meta["files"]), "joined to a later change of mine",
+                          held=meta["id"], result="dropped")
+        log(f"{name}: held code change {meta['id']} joined to a later change")
 
 
 def _riders(name: str, code: dict | None, regating: dict | None) -> list[dict]:
@@ -2221,6 +2305,8 @@ def _hold_on_code(name: str, root: Path, before: dict, after: dict, touched: lis
     if regating is not None:
         if not regating.get("on_code"):
             return "", ""
+        if getattr(test_log, "gave_way", False):   # no try of it: nothing was found
+            return regating["id"], "held"
         return (regating["id"], "held") if gate_held.retried(name, regating, test_log.why, []) else ("", "dropped")
     if any(not isinstance(after.get(p), bytes) and p in after for p in touched):
         return "", ""
@@ -2229,7 +2315,8 @@ def _hold_on_code(name: str, root: Path, before: dict, after: dict, touched: lis
     except Exception as e:
         head = f"unknown ({type(e).__name__}: {e})"
     try:
-        return gate_held.save(name, head, before, after, touched, test_log.why, [], on_code=True), "held"
+        return gate_held.save(name, head, before, after, touched, test_log.why, [], on_code=True,
+                              gave_way=getattr(test_log, "gave_way", False)), "held"
     except (OSError, ValueError) as e:
         log(f"{name}: a code change only the shared tests' clock failed could NOT be held on its code: "
             f"{type(e).__name__}: {e}")
@@ -2272,10 +2359,12 @@ def _regate_held(name: str) -> bool:
     root = instance_root(name)
     try:
         with run_lock(name, wait=False, kind="re-gate"):
-            for meta in gate_held.pending(name):
-                if meta["id"] not in {m["id"] for m in gate_held.pending(name)}:
-                    continue   # kept as a rider of an earlier one's passing gate: its record is gone (Codex review)
+            _reconcile(name, root)   # what an interrupted run left may itself be held, unchecked: before they are listed
+            # The unchecked one first: a failure of it would be blamed on another gated with it on the code.
+            for meta in sorted(gate_held.pending(name), key=lambda m: not m.get("gave_way")):
                 approved = _reconcile(name, root)
+                if meta["id"] not in {m["id"] for m in gate_held.pending(name)}:
+                    continue   # kept as a rider of a passing gate (an earlier one's, _reconcile's): its record is gone
                 files = sorted(meta["files"])
                 when = meta.get("held_at", "?").replace("T", " ")
                 if meta.get("on_code") and not gate_held.on_code(meta, approved):
@@ -2291,7 +2380,10 @@ def _regate_held(name: str) -> bool:
                     before = _snapshot(root, gate_held.base_code(name, meta, approved))
                     log(f"{name}: re-gating held code change {meta['id']} where it stands on its code: {files}")
                     out = {}
-                    if not _settle(name, root, "re-gate", before, [], (), regating=meta, outcome=out):
+                    settled = _settle(name, root, "re-gate", before, [], (), regating=meta, outcome=out)
+                    if out.get("gave_way"):          # whatever its commit did: still held, and still unchecked
+                        break
+                    if not settled:
                         _commit_failed_at_regate(name, root, meta, files)
                         break
                     result, held_text = out.get("result", ""), _regate_text(meta, files, when, out)
@@ -2317,7 +2409,10 @@ def _regate_held(name: str) -> bool:
                 gate_held.apply(name, root, meta)
                 log(f"{name}: re-gating held code change {meta['id']}: {files}")
                 out: dict = {}
-                if not _settle(name, root, "re-gate", before, [], (), regating=meta, outcome=out):
+                settled = _settle(name, root, "re-gate", before, [], (), regating=meta, outcome=out)
+                if out.get("gave_way"):              # a reply to the operator came: all of them again when idle
+                    break
+                if not settled:
                     _commit_failed_at_regate(name, root, meta, files)
                     break
                 result = out.get("result", "")
@@ -2360,6 +2455,8 @@ def _regate_held(name: str) -> bool:
 def _commit_failed_at_regate(name: str, root: Path, meta: dict, files: list[str]) -> None:
     """A re-gate whose commit failed (core.commit_state logged git's error): the change stays held, never reported
     kept, and is tried again after the next green warm-up (Codex review of #243)."""
+    from . import gate_held
+    gate_held.tried(name, meta)
     log(f"{name}: held code change {meta['id']} re-gated but its commit FAILED: still held")
     _tell(name, root, "held code change not committed",
           f"re-gate: my change to {', '.join(files)} could not be committed (the supervisor log has git's error); "
@@ -2596,7 +2693,7 @@ class Turn:
         stack = ExitStack()
         lock = partial(run_lock, self.name, kind=self.kind, shared=self.shared,
                        join_if=lambda: _may_join(self.name, self.root))
-        stack.enter_context(Reply(self.name, self.kind))   # a running cycle pauses for it, and resumes after it
+        reply = stack.enter_context(Reply(self.name, self.kind))   # a running cycle pauses for it, and resumes after it
         try:
             try:
                 stack.enter_context(lock(wait=False))
@@ -2612,6 +2709,7 @@ class Turn:
             stack.close()                        # interrupted while waiting: no reply wants the instance any more
             raise
         self._begin_held(stack)
+        reply.served()
 
     def try_begin_warm(self, talk_id: str, waits=lambda: False) -> None:
         """Take an idle instance for a warm-up, without registering a Reply that would pause a cycle. `waits()`: whether

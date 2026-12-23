@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,8 +18,9 @@ SLEEP = "## 2026-10-12 04:00 — Sleep\n\nI consolidated the agenda.\n\n*Consoli
 CHAT = "## 2026-10-12 {h}:00 — Conversation with the operator\n\n" + "words " * 400
 
 
-def last_sleep(entries: list[str], window: int = 16000) -> str:
+def last_sleep(case: unittest.TestCase, entries: list[str], window: int = 16000) -> str:
     root = Path(tempfile.mkdtemp(prefix="shaft-inst-"))
+    case.addCleanup(shutil.rmtree, root, True)
     (root / "memory").mkdir()
     (root / "memory" / "journal.md").write_text("".join(f"\n---\n{e}\n" for e in entries))
     code = ("from shaft.state import State; from shaft import prompts; from pathlib import Path; import sys\n"
@@ -31,24 +33,24 @@ def last_sleep(entries: list[str], window: int = 16000) -> str:
 
 class LastSleepTest(unittest.TestCase):
     def test_never_slept(self):
-        self.assertIn("not slept yet", last_sleep([CHAT.format(h=10)]))
+        self.assertIn("not slept yet", last_sleep(self, [CHAT.format(h=10)]))
 
     def test_sleep_scrolled_out_of_the_journal_window_is_still_known(self):
         # The point of the section: after a few conversations the sleep entry is no longer in the
         # recent journal, and "how did you sleep?" had nothing to go on.
-        out = last_sleep([SLEEP] + [CHAT.format(h=h) for h in range(10, 20)], window=6000)
+        out = last_sleep(self, [SLEEP] + [CHAT.format(h=h) for h in range(10, 20)], window=6000)
         self.assertIn("2026-10-12 04:00", out)
         self.assertIn("I consolidated the agenda.", out)
 
     def test_sleep_in_view_is_only_pointed_to(self):
-        out = last_sleep([SLEEP, CHAT.format(h=10)])
+        out = last_sleep(self, [SLEEP, CHAT.format(h=10)])
         self.assertIn('the entry "Sleep" in my recent journal above', out)
         self.assertNotIn("I consolidated", out)
 
     def test_a_failed_sleep_counts(self):
         note = ("## 2026-10-12 04:00 — Supervisor: sleep failed\n\nMy sleep run ended with an error (exit 1)"
                 ", so it did not complete.")
-        self.assertIn("sleep failed", last_sleep([SLEEP, note] + [CHAT.format(h=h) for h in range(10, 20)], 6000))
+        self.assertIn("sleep failed", last_sleep(self, [SLEEP, note] + [CHAT.format(h=h) for h in range(10, 20)], 6000))
 
 
     def test_a_supervisor_note_that_merely_mentions_sleep_is_not_a_sleep(self):
@@ -56,7 +58,7 @@ class LastSleepTest(unittest.TestCase):
                 "reverted because the tests failed.")
         stopped = ("## 2026-10-12 04:30 — Supervisor: run stopped\n\nMy sleep run was stopped after its 90-minute "
                    "budget, before I finished it.")
-        out = last_sleep([SLEEP, stopped, note] + [CHAT.format(h=h) for h in range(10, 20)], 6000)
+        out = last_sleep(self, [SLEEP, stopped, note] + [CHAT.format(h=h) for h in range(10, 20)], 6000)
         self.assertIn("2026-10-12 04:30", out)
         self.assertNotIn("05:00", out)
 
@@ -65,6 +67,7 @@ class FailedRunTest(unittest.TestCase):
     def test_failed_run_is_noted_in_the_journal_with_its_reason(self):
         # Regression: a sleep that died (e.g. model server down) left no trace the instance could see.
         root = Path(tempfile.mkdtemp(prefix="shaft-inst-"))
+        self.addCleanup(shutil.rmtree, root, True)
         cmd = [sys.executable, "-c", "import sys; sys.stderr.write('cannot reach LLM at 127.0.0.1:8780'); sys.exit(1)"]
         broker = mock.Mock(handoffs=[], config_writes=[], counts={})
         with mock.patch.object(runner, "_launch", return_value=(broker, cmd, {})), \
@@ -96,6 +99,7 @@ class SleepEntryTest(unittest.TestCase):
                         {"content": "## 2026-10-13 04:40 — Sleep cycle (first sleep)\n\nI consolidated."}])
         self.addCleanup(fake.close)
         root = Path(tempfile.mkdtemp(prefix="shaft-inst-"))
+        self.addCleanup(shutil.rmtree, root, True)
         (root / "config.env").write_text(f'LLM_BASE_URL="{fake.url}"\nLLM_MODEL="m"\n')
         r = subprocess.run([sys.executable, "-E", "-s", "-m", "shaft", "sleep"], cwd=TEMPLATE,
                            env={"PATH": "/usr/bin:/bin", "SHAFT_ROOT": str(root)}, capture_output=True, text=True)

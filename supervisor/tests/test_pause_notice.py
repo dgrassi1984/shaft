@@ -1,6 +1,7 @@
 """Operator pause transitions leave a supervisor note in the affected journals."""
 import contextlib
 import io
+import json
 import tempfile
 import unittest
 from datetime import datetime
@@ -46,6 +47,22 @@ class PauseNoticeTest(unittest.TestCase):
         self.command("pause", "wisp")
         self.assertEqual((flag.read_text(), self.journal()), (stamp, note))
         self.assertFalse((self.instances / "tundra/memory/journal.md").exists())
+
+    def test_repause_keeps_the_first_reply_marker_creation_time(self):
+        self.command("pause", "wisp")
+        marker = self.sup / "first-reply-wisp"
+        created = "2026-11-12T10:00:00+01:00"
+        marker.write_text(json.dumps({"then": "resume", "created": created}))
+        self.command("pause", "wisp")
+        self.assertEqual(json.loads(marker.read_text()), {"then": "stay", "created": created})
+
+    def test_marker_write_failure_does_not_prevent_pause(self):
+        marker = self.sup / "first-reply-wisp"
+        marker.write_text(json.dumps({"then": "resume", "created": "2026-11-12T10:00:00+01:00"}))
+        with mock.patch.object(core, "write_first_reply", side_effect=OSError("disk full")):
+            self.command("pause", "wisp")
+        self.assertTrue(core.paused("wisp"))
+        self.assertIn("disk full", (self.sup / "supervisor.log").read_text())
 
     def test_resume_reports_stored_duration_and_is_idempotent(self):
         self.command("pause", "wisp")

@@ -775,14 +775,25 @@ struct SetupTests {
 
     @Test func cancellingReturnsWhileADescendantHoldsThePipes() async throws {
         let runner = ProcessRunner()
-        let started = ContinuousClock.now
-        // The shell exits at once; the background sleep keeps stdout and stderr open for 20 s.
-        let task = Task { try await runner.run(URL(fileURLWithPath: "/bin/sh"), ["-c", "sleep 20 & exit 0"],
-                                               env: ["PATH": "/bin"], stdin: nil) }
-        try await Task.sleep(for: .milliseconds(500))
+        let folder = try temporaryFolder("cancel")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let hold = folder.appending(path: "HOLD")
+        let done = folder.appending(path: "DONE")
+        try Data().write(to: hold)
+        let lines = LineLog()
+        // The shell exits while the background descendant holds stdout and stderr open until HOLD is removed.
+        let script = """
+        (i=0; while [ -e "$1" ] && [ "$i" -lt 120 ]; do sleep 1; i=$((i + 1)); done
+        [ ! -e "$1" ] || touch "$2") &
+        echo ready; exit 0
+        """
+        let task = Task { try await runner.run(URL(fileURLWithPath: "/bin/sh"), ["-c", script, "sh", hold.path, done.path],
+                                               env: ["PATH": "/usr/bin:/bin"], stdin: nil, onLine: { lines.append($0) }) }
+        defer { task.cancel() }
+        try #require(await eventually { lines.all.contains("ready") })
         task.cancel()
         await #expect(throws: CancellationError.self) { _ = try await task.value }
-        #expect(ContinuousClock.now - started < .seconds(10))
+        #expect(!FileManager.default.fileExists(atPath: done.path))
     }
 
     @Test func theRealRunnerCapturesBothStreamsFeedsStdinAndCancels() async throws {
@@ -806,12 +817,23 @@ struct SetupTests {
         }
 
         // Cancelling stops the process instead of waiting for it.
-        let started = ContinuousClock.now
-        let task = Task { try await runner.run(URL(fileURLWithPath: "/bin/sh"), ["-c", "exec sleep 30"], env: ["PATH": "/bin"], stdin: nil) }
-        try await Task.sleep(for: .milliseconds(300))
+        let folder = try temporaryFolder("cancel")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let hold = folder.appending(path: "HOLD")
+        let done = folder.appending(path: "DONE")
+        try Data().write(to: hold)
+        let script = """
+        echo ready
+        i=0; while [ -e "$1" ] && [ "$i" -lt 120 ]; do sleep 1; i=$((i + 1)); done
+        [ ! -e "$1" ] || touch "$2"
+        """
+        let task = Task { try await runner.run(URL(fileURLWithPath: "/bin/sh"), ["-c", script, "sh", hold.path, done.path],
+                                               env: ["PATH": "/usr/bin:/bin"], stdin: nil, onLine: { lines.append($0) }) }
+        defer { task.cancel() }
+        try #require(await eventually { lines.all.contains("ready") })
         task.cancel()
         await #expect(throws: CancellationError.self) { _ = try await task.value }
-        #expect(ContinuousClock.now - started < .seconds(15))
+        #expect(!FileManager.default.fileExists(atPath: done.path))
     }
 }
 

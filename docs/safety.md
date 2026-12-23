@@ -279,6 +279,26 @@ private to the supervisor and removes request and answer files after use. See
 [open browser tabs](integrations.md#the-operators-open-browser-tabs-shaft-tabs), `supervisor/tabs.py`, and
 `supervisor/broker.py`, `Broker._browser_problem`.
 
+Browser action access is a separate switch, off by default, and turning read access off also turns it off.
+The broker checks the grant, active reply, origin and tab ownership on each action. Page text cannot authorize
+actions. Unclear and consequential actions require a card. Approval claims an action once, checks the grant and
+facts again, and the extension refuses a changed digest. If the answer is lost after dispatch, the outcome is
+unknown and the action is never retried automatically.
+
+While an action runs, and for two seconds after, the browser itself refuses the never list, local addresses, file
+downloads and, without an approval, form requests, in the tab and in any tab the action opens. An approval covers the
+page's hidden form values too, though the card only counts them, and is checked again after the pointer has moved.
+
+Opening an address or following a plain link is a signed-in GET and can change something on a badly made site.
+A hostile page can dress a consequential script click as a harmless one, or send data by script without a form.
+It can also send a form by itself while an instance only looks, as it can with nobody there.
+Clicks, text and keys are made inside the page, never with the browser's own mouse and keyboard: Vivaldi sends a
+background tab's keys to the tab the operator is in. A site that accepts only real input, or opens a menu only under a
+real pointer, does not react. The signs are SHAFT's strip on the page and the badge on its button: Vivaldi shows no bar of its own.
+Labels and blocking form submissions reduce this risk. The approval card is a strong habit, not a proof.
+Cross-site frames, file uploads, downloads and canvas apps are outside this version. Dialogs are always dismissed.
+Banks and payment sites are read only, and the operator handles passwords, one-time codes and card fields himself.
+
 ### Contacts
 
 The paired app and the supervisor manage Contacts for the operator. The contact store stays under
@@ -440,6 +460,22 @@ conversations bypass both holds. A reply within two hours bypasses quiet hours b
 the budget. Non-urgent updates on a topic with a recent immediate notification from the same instance wait for
 the digest even when `SHAFT_PUSH_HOLD=0` (`supervisor/pushes.py`, `hold_until`).
 
+An instance can arm `urgent_alert` only in the chat reply where the operator asks to hear at once about a specific
+event. It cites the supervisor's copy of that reply's displayed words, with hidden, retried and quoted turns
+handled as for `drop_order`. A judge must approve the event, phrases and expiry. A request to keep an eye on something
+does not by itself authorize an alert. A changed conversation or missing verdict refuses the tool. There are at most
+five alerts in force, expiring within 14 days.
+
+A send using the alert id must be to the operator, while that alert is in force. A judge checks the outgoing text
+against the event and previously sent texts. The supervisor rechecks the expiry, cancellation and send history under
+lock before claiming it. A judge refusal prevents sending, and a missing verdict allows only ordinary urgency.
+Ordinary urgency bypasses SHAFT's holds. Only a positive urgent-alert verdict can set Apple's Time Sensitive level.
+A Focus may still hold the notification depending on device settings. Watches match only granted incoming content,
+without a model. An instance can end an alert, and the operator can cancel it. A trial replay cannot use these tools
+to change alert state or deliver Time Sensitive notifications. The judge interprets natural language and may make
+mistakes.
+
+
 ## Filesystem reads and copies
 
 The supervisor runs outside the sandbox, and an instance can put a
@@ -536,7 +572,17 @@ read the change still run. When that timeout is the only failure, the change's c
 (`on_code`): not reverted, not approved, not committed; the held record keeps their base bytes too. A run starts from
 them (`runner._reconcile` does not gate them), and the re-gate gates them where they stand: kept and committed, put
 back to their base if a check of them fails, still held on the code if the clock runs out again, or taken off the code
-and held as below if the baseline is red. A held change whose files changed since is dropped as superseded: whatever the
+and held as below if the baseline is red.
+
+A gate also **gives way** to a reply to the operator that comes to wait for the instance (`gate.giving_way`,
+`runner.waiting_replies`). Its shared part stops whatever the change. When the change is only `plugins/` and `tests/`,
+which run in processes of their own, every check stops, the change is held on the code unchecked, and the reply starts;
+the instance is told in its journal. The scheduler gates it again once the instance is idle, a minute after the last
+attempt instead of an hour, and a re-gate that gives way spends no try. A later change made before that is judged together with it, as if one run
+had made both. A change to `shaft/`, the environment files or
+config lines keeps the reply waiting for the checks that read it, because the next reply runs on that code.
+
+A held change whose files changed since is dropped as superseded: whatever the
 code holds is gated like any change. A later run's passing gate, whose tree carries the held change, commits it with that run's
 change; a settle that did not gate and commit it never records it as approved. A re-gate whose commit fails keeps it held. Config lines are never held on the code: a change that set any is reverted and
 held as below. On any other baseline failure the change's code files are

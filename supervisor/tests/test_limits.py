@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import shutil
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -16,6 +17,7 @@ from supervisor import autonomy, cloudllm, core
 class LimitsTest(unittest.TestCase):
     def setUp(self):
         self.sup = Path(tempfile.mkdtemp(prefix="shaft-limits-"))
+        self.addCleanup(shutil.rmtree, self.sup, True)
         p = mock.patch.object(core, "SUP_DIR", self.sup)
         p.start()
         self.addCleanup(p.stop)

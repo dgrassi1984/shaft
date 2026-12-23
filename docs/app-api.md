@@ -1174,7 +1174,7 @@ the internal `changed` flag, which opens a new model session.
 From the first call until voice mode is closed, no cycle holds the instance, so no turn waits for one: a cycle on a cloud
 model goes on beside the conversation, any other pauses. Call with `over` when voice mode closes. Without it the
 conversation counts as closed `SHAFT_TALK_HOLD_S` (120)
-seconds after the last call or answer. In a Co-work thread only a call with `text` does this, for 30 seconds.
+seconds after the last call or answer. In a Co-work thread only a call with `text` does this, for 30 seconds, and the spoken request itself until it is answered.
 
 - **Body:** `{"cid": str, "text": str, "over": bool}`, all optional. Omit `cid` for Main. `text` is what was heard so
   far, at most 4000 characters.
@@ -1923,10 +1923,12 @@ registrations do not count as recipients; digests with no Web Push recipients re
 
 - **Request:** `{"token": str, "env": str, "topic": str, "platform": str}`: the token as hex, `env` `"sandbox"` (Xcode
   builds) or `"production"`, `topic` the bundle id, `platform` `"ios"` or `"macos"`.
-- **Response 200:** `{"push": {"on": bool, "env": str or null, "reason": str}}` (`apns.status`).
+  Optional `time_sensitive` reports the device's Time Sensitive Notifications setting: `"enabled"`,
+  `"disabled"` or `"unsupported"`. An omitted setting is stored as `"unknown"`.
+- **Response 200:** `{"push": {"on": bool, "env": str or null, "reason": str, "time_sensitive": str}}` (`apns.status`).
 - **Errors:** `503 push_off` when `apns.configured()` names what is missing (key id, team, topic, key path: the
   message says which); `400 bad_request` when `apns.register` refuses it (a token that is not hex, another env, a topic
-  that is not `SHAFT_APNS_TOPIC`, another platform).
+  that is not `SHAFT_APNS_TOPIC`, another platform, or an invalid `time_sensitive` setting).
 
 ### 11.2 `DELETE /app/v1/push/register`
 
@@ -1934,7 +1936,7 @@ Stop native push to this device. `{"removed": bool}`.
 
 ### 11.3 `GET /app/v1/push/status`
 
-`{"on": bool, "env": str or null, "reason": str, "problem": str or null}`: `apns.status(device)`, and `problem` from
+`{"on": bool, "env": str or null, "reason": str, "time_sensitive": str, "problem": str or null}`: `apns.status(device)`, and `problem` from
 `apns.configured()` (null when the server is ready).
 
 ### 11.4 `GET /app/v1/push/latest`
@@ -1975,6 +1977,10 @@ Approval events use `/calendar/proposals?proposal=<id>` as their URL. The APNs p
 {"events": [{"title": "example replied", "body": "October's report is ready: 214 accounts reconciled.",
              "url": "/i/example/chat?id=web-abc", "tag": "example", "instance": "example", "cid": "web-abc"}], "badge": 1}
 ```
+
+For an operator-authorized urgent alert (§18.6.3), the event also has `"time_sensitive": true` and the title
+`Urgent from <name>`. APNs sets `aps.interruption-level` to `time-sensitive` for that event. Apple receives the title
+and the app fetches the body as usual. Ordinary urgent messages have no interruption-level.
 
 The APNs payload has top-level `instance` and `cid`; `aps.thread-id` remains the instance name.
 The notification extension fetches by instance, preserves each fetched event's `cid`, and opens that thread
@@ -2642,6 +2648,8 @@ verb's **stdin**, never into its arguments, a log line or an answer.
 | GET | `/orders/<n>` | | 200, the orders object (§18.6.2) |
 | POST | `/orders/<n>` | `{text}` | 200, the fresh orders object (§18.6.2) |
 | POST | `/orders/<n>/drop` | `{id}` | 200, the fresh orders object (§18.6.2) |
+| GET | `/urgent-alerts/<n>` | | 200, the urgent alerts object (§18.6.3) |
+| POST | `/urgent-alerts/<n>/cancel` | `{id}` | 200, the fresh urgent alerts object (§18.6.3) |
 | GET | `/google/<alias>/labels` | | 200, `{"alias", "labels": [str]}` (§18.7) |
 | GET | `/google/<alias>/calendars` | | 200, `{"alias", "calendars": [{id, title, primary, access}]}` (§18.7) |
 | POST | `/setup/hello/<n>` | (empty) | 200, `{"said", "chat": {"id", "title"}}` (§18.8) |
@@ -2659,6 +2667,7 @@ Runs, in order, as the device:
 1. `new <name> --json --paused-until-first-reply resume|stay` (`autonomy` `"own"` → `resume`, `"talk"` → `stay`), with
    `actions.SLOW_S`. The instance is created paused; its first-reply marker says what the operator's first answered
    reply does (`resume`: the scheduler takes it from there; `stay`: it stays paused, talking only when talked to).
+   Pausing the instance before that reply turns `resume` into `stay`.
 2. `config <name> set OPERATOR_NAME=<operator> LLM_MODEL=<model>`.
 3. `drive <name> set --file <temporary file> --expect-sha <sha>`, where `<sha>` is that of the `drive.md` `shaft new`
    left (the template's): a drive.md changed meanwhile is refused. When `drive` is the template's text already,
@@ -2820,7 +2829,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `printers_problem` | str or null | why this Mac's printers could not be listed (no CUPS on this computer, or `lpstat` failed) |
 | `apple_reminders` | {`state`, `problem`: str or null, `all`: bool, `lists`: [{`id`, `name`, `account`, `writable`, `granted`, `present`}]} | Apple Reminders on the server's Mac. State is `ready`, `needs-app`, `needs-reminders`, `reminders-denied`, `timeout` or `failed`. Granted lists that have disappeared have `present: false`. When permission is missing or denied, `problem` explains how to allow SHAFT access on the server’s Mac. |
 | `remarkable` | {`on`: bool, `paired`: bool, `connect_url`: str} | the instance may send documents to the operator's reMarkable, read his annotations, and move, rename and delete what is there (`remarkable_send`, `remarkable_list`, `remarkable_read`, `remarkable_move`, `remarkable_trash`, `shaft remarkable`); `paired`: the tablet is paired on the server; `connect_url`: where the operator makes a one-time pairing code |
-| `browser_tabs` | {`on`: bool, `alone`: bool, `never`: [host], `linked`: [browser]} | open tabs in the operator's own browser (§26). Each `linked` row has the fields returned by `GET /browser`. |
+| `browser_tabs` | {`on`: bool, `alone`: bool, `act`: bool, `never`: [host], `linked`: [browser]} | open tabs in the operator's own browser (§26). `act` defaults to false and becomes false when `on` is turned off. Each `linked` row has the fields returned by `GET /browser`. |
 | `screen` | {`on`: bool, `alone`: bool, `never`: [bundle id], `linked`: [mac]} | the instance may look at the operator's Mac screen when he asks (§27). Each `linked` row has the fields returned by `GET /screen`. Grants: `screen`, `screen_alone`, `screen_never` (`what`: a bundle id) |
 | `shortcuts` | [{`id`, `name`, `present`: bool or null}] | the operator's Shortcuts it may run (`shaft shortcuts`), by identifier, with their names now; `present` false: no longer on the Mac, null: the Mac's shortcuts could not be listed |
 | `shortcuts_available` | [{`id`, `name`}] | every shortcut on the server Mac, in the Shortcuts app's order (empty when they could not be listed) |
@@ -2854,6 +2863,7 @@ object:
 | `printer` | `what` (a printer name, up to 127 characters) | `printing <n> allow <what>` for grant (must be on this Mac now, else `409 refused`) and `printing <n> deny <what>` for revoke (works even when the printer is gone) |
 | `browser_tabs` | None | `tabs <n> on\|off` |
 | `browser_tabs_alone` | None | `tabs <n> alone on\|off` |
+| `browser_act` | None | `tabs <n> act on\|off` |
 | `browser_never` | `what` (a host name) | `tabs <n> never <what>` for grant and `tabs <n> allow <what>` for revoke |
 | `tailnet` | `what` (`host:port`; revoke: optional) | `tailnet <n> grant|revoke <what>`, edited in the settings file with compare-and-set on what the verb read; revoke without `what`: `tailnet <n> off`. A `what` that is not `host:port`: `400 bad_request` |
 
@@ -2914,6 +2924,23 @@ At the cap it returns 409 refused. A text already in force is a no-op. Restore u
 dropped text and receives a new id. `POST /orders/<n>/drop` takes only `{"id": str}`. An invalid id is
 400 bad_request, an unknown id 404 not_found, and an already dropped order 409 refused.
 On an older server, GET returns 404. The app says "This needs a newer SHAFT server."
+
+#### 18.6.3 Urgent alerts
+
+The paired-device routes run `shaft alerts <n> list|cancel <id> --json`. Both return
+`{"alerts": [Alert], "ended": [Alert], "devices": [Device]}`. Alerts in force are oldest first. Up to 20 ended alerts
+are shown, newest first.
+
+Each Alert has `id`, `event`, `words` (array of matching phrases), `asked` (the operator's words),
+`created_at`, `expires_at`, `ended_at` (stamped time or null), `ended_by` (`"operator"`, `"instance"`,
+`"expired"` or null), `sent_count`, and `last_sent_at` (stamped time or null). Expired alerts end at their expiry.
+Each Device is a paired iOS device with `device` (id), `name`, `platform` (`"ios"`) and `time_sensitive`
+(`"enabled"`, `"disabled"`, `"unsupported"` or `"unknown"`, as in §11.1).
+Only the operator's request in the chat being answered can authorize an alert. The app can cancel one.
+
+`POST /urgent-alerts/<n>/cancel` takes only `{"id": "u1"}`. An invalid id is `400 bad_request`, an unknown
+instance or alert is `404 not_found`, and an already ended alert is `409 refused`. On an older server, GET returns
+404. The app says to update the server.
 
 ### 18.7 `GET /google/<alias>/labels` and `/calendars`
 
@@ -3644,7 +3671,7 @@ instances' shared Chromium.
 | `POST /browser/link` | `{host, browser, version, all_sites}`. The host is 32 hexadecimal digits. `browser` and `version` are strings and `all_sites` is a boolean. | `{ok: true}`. A host is live for 40 seconds after its last link or work call. |
 | `GET /browser/work` | Query `host` and `wait` (0 to 25 seconds, default 0). | `{request: null}` or `{request: {id, op, args}}`. Each request is handed out once. The ID is 32 hexadecimal digits. A host that is not linked, or was dropped after two minutes without a call, gets `409 conflict` and links again. |
 | `POST /browser/answer` | `{host, id, ok: true, result}` or `{host, id, ok: false, error, message}`. The body limit is 30 MB on this route. | `{ok: true}`. An unknown, expired or answered ID, or one handed to another host, returns `409 conflict`. |
-| `GET /browser` | No fields. | `{browsers: [{browser, version, all_sites, seen, outdated}]}` for live hosts. `seen` is Unix time in seconds. `outdated` is true when the extension running there is too old to open pages. |
+| `GET /browser` | No fields. | `{browsers: [{browser, version, all_sites, seen, outdated, can_act}]}` for live hosts. `seen` is Unix time in seconds. `outdated` is true when the extension running there is too old to open pages. `can_act` is true from extension 0.4.0. |
 
 The operation `tabs` takes empty arguments and returns `{tabs: [{tab, window, title, url, active, focused, last_used,
 asleep, shaft}]}`. The `last_used` timestamp is Unix time in milliseconds or null. Both `read` and `image` take
@@ -3657,6 +3684,22 @@ tab, waits up to 25 seconds for it to load and returns `{tab, window, url, title
 closes only a tab the extension opened that the operator is not looking at, and returns `{closed: true}`. Rows from
 `tabs` carry `shaft: true` for those tabs. Errors are `no-tab`, `no-access`, `asleep`, `not-visible`,
 `blocked-download`, `too-large`, `no-window` and `failed`.
+
+Extension 0.4.0 adds three operations. Each carries integer `tab`, `run` (reply ID, or card execution row ID),
+`who` (instance name), and `expires` (Unix milliseconds).
+- `look` returns `{url, title, doc, outline, truncated}`. Outline entries have `ref, role, name` and optional
+  `value, checked, expanded, disabled`, or `text`.
+- `facts` adds `action, ref?, text?, key?, option?` and returns `{facts, digest}`. Facts contain
+  `url, doc, frame_url, title, tag, type, role, label, href, download, target, editable, autocomplete, name_id,
+  disabled, submits, toggle, popup, search, sensitive, in_form, form, fields, fields_more, page_sensitive_card,
+  hidden_fields, select`. The form is null or `{method, action, sensitive}`; fields have `{label, value, cut}`.
+  Sensitive values are hidden. The digest covers the uncut facts and action arguments.
+- `act` adds the same action arguments, `digest` and boolean `approved`. It returns
+  `{done: true, url, dialog?, blocked?, opened?}`. A separate look fetches the new outline.
+Action errors are `no-tab`, `no-access`, `asleep`, `no-element`, `changed`, `covered`, `not-allowed`,
+`expired`, `stopped`, `unknown`, and `failed`. No answer to an act within 40 seconds is unknown.
+The browser approval uses the existing choices card with Do it and Don't. Do it with extra text returns 400.
+The card expires after an hour. Repeating an answer returns the stored outcome.
 
 The supervisor uses a private file spool under `.supervisor/browser/`. It publishes files by atomic rename,
 removes request and answer files after use, and sweeps files older than 120 seconds on subsequent activity.

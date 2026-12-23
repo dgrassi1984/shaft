@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import SHAFTKit
@@ -200,9 +201,10 @@ struct AgentMarkdownTests {
     @Test func pointsThenANumberKeepTheirExistingSeparation() { check("pointsThenANumberKeepTheirExistingSeparation") }
 
     @Test func longPlainRepliesAndNestedAsidesStayCheap() {
-        let start = ContinuousClock.now
+        // Thread CPU time excludes time spent waiting for the scheduler.
+        let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         check("longPlainRepliesAndNestedAsidesStayCheap")
-        #expect(ContinuousClock.now - start < .seconds(2))
+        #expect(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start < 2_000_000_000)
     }
 
     @Test func normalizationIsIdempotentForEveryTestInput() {

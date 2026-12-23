@@ -239,8 +239,31 @@ public struct AccessResponse: Codable, Sendable, Equatable {
     public struct BrowserTabs: Codable, Sendable, Equatable {
         public var on: Bool
         public var alone: Bool
+        /// Whether the instance may act in browser tabs; false from an older server.
+        public var act: Bool
         public var never: [String]
         public var linked: [LinkedBrowser]
+
+        public init(on: Bool, alone: Bool, act: Bool = false, never: [String], linked: [LinkedBrowser]) {
+            self.on = on
+            self.alone = alone
+            self.act = act
+            self.never = never
+            self.linked = linked
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case on, alone, act, never, linked
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            on = try fields.decode(Bool.self, forKey: .on)
+            alone = try fields.decode(Bool.self, forKey: .alone)
+            act = try fields.decodeIfPresent(Bool.self, forKey: .act) ?? false
+            never = try fields.decode([String].self, forKey: .never)
+            linked = try fields.decode([LinkedBrowser].self, forKey: .linked)
+        }
 
         public struct LinkedBrowser: Codable, Sendable, Equatable {
             public var browser: String
@@ -249,6 +272,8 @@ public struct AccessResponse: Codable, Sendable, Equatable {
             public var seen: Double
             /// The extension running there is too old to open pages; nil from an older server.
             public var outdated: Bool?
+            /// Whether the extension running there can act in tabs; nil from an older server.
+            public var canAct: Bool?
         }
     }
 
@@ -405,6 +430,10 @@ public struct AccessGrant: Codable, Sendable, Equatable {
 
     public static func browserTabsAlone(on: Bool) -> AccessGrant {
         AccessGrant(grant: "browser_tabs_alone", action: on ? "grant" : "revoke")
+    }
+
+    public static func browserAct(on: Bool) -> AccessGrant {
+        AccessGrant(grant: "browser_act", action: on ? "grant" : "revoke")
     }
 
     public static func browserNever(_ host: String, action: String = "grant") -> AccessGrant {
@@ -687,5 +716,106 @@ public struct StandingOrder: Codable, Sendable, Equatable, Identifiable {
         droppedBy = try fields.decodeIfPresent(String.self, forKey: .droppedBy)
         asked = try fields.decodeIfPresent(String.self, forKey: .asked) ?? ""
         replacedBy = try fields.decodeIfPresent(String.self, forKey: .replacedBy)
+    }
+}
+
+/// `GET /urgent-alerts/<n>` and `POST /urgent-alerts/<n>/cancel`: an instance's urgent alerts, in force and ended
+/// recently, with each paired device's Time Sensitive Notifications status.
+public struct UrgentAlerts: Codable, Sendable, Equatable {
+    public struct Device: Codable, Sendable, Equatable, Identifiable {
+        public var device: String
+        public var name: String
+        public var platform: String
+        /// `"enabled"`, `"disabled"`, `"unsupported"` or `"unknown"` (future values decode cleanly).
+        public var timeSensitive: String
+
+        public var id: String { device }
+
+        public init(device: String, name: String, platform: String, timeSensitive: String = "unknown") {
+            self.device = device
+            self.name = name
+            self.platform = platform
+            self.timeSensitive = timeSensitive
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case device, name, platform, timeSensitive
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            device = try fields.decode(String.self, forKey: .device)
+            name = try fields.decodeIfPresent(String.self, forKey: .name) ?? ""
+            platform = try fields.decodeIfPresent(String.self, forKey: .platform) ?? ""
+            timeSensitive = try fields.decodeIfPresent(String.self, forKey: .timeSensitive) ?? "unknown"
+        }
+    }
+
+    public var alerts: [UrgentAlert]
+    public var ended: [UrgentAlert]
+    public var devices: [Device]
+
+    public init(alerts: [UrgentAlert] = [], ended: [UrgentAlert] = [], devices: [Device] = []) {
+        self.alerts = alerts
+        self.ended = ended
+        self.devices = devices
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case alerts, ended, devices
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        alerts = try fields.decodeIfPresent([UrgentAlert].self, forKey: .alerts) ?? []
+        ended = try fields.decodeIfPresent([UrgentAlert].self, forKey: .ended) ?? []
+        devices = try fields.decodeIfPresent([Device].self, forKey: .devices) ?? []
+    }
+}
+
+public struct UrgentAlert: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var event: String
+    public var words: [String]
+    public var asked: String
+    public var createdAt: Date?
+    public var expiresAt: Date?
+    public var endedAt: Date?
+    /// `"operator"`, `"instance"`, `"expired"`, or `nil` while in force (future values decode cleanly).
+    public var endedBy: String?
+    public var sentCount: Int
+    public var lastSentAt: Date?
+
+    public init(id: String, event: String, words: [String] = [], asked: String = "",
+                createdAt: Date? = nil, expiresAt: Date? = nil, endedAt: Date? = nil,
+                endedBy: String? = nil, sentCount: Int = 0, lastSentAt: Date? = nil) {
+        self.id = id
+        self.event = event
+        self.words = words
+        self.asked = asked
+        self.createdAt = createdAt
+        self.expiresAt = expiresAt
+        self.endedAt = endedAt
+        self.endedBy = endedBy
+        self.sentCount = sentCount
+        self.lastSentAt = lastSentAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, event, words, asked, createdAt, expiresAt, endedAt, endedBy, sentCount, lastSentAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(String.self, forKey: .id)
+        event = try fields.decode(String.self, forKey: .event)
+        words = try fields.decodeIfPresent([String].self, forKey: .words) ?? []
+        asked = try fields.decodeIfPresent(String.self, forKey: .asked) ?? ""
+        createdAt = try? fields.decodeIfPresent(Date.self, forKey: .createdAt)
+        expiresAt = try? fields.decodeIfPresent(Date.self, forKey: .expiresAt)
+        endedAt = try? fields.decodeIfPresent(Date.self, forKey: .endedAt)
+        endedBy = try fields.decodeIfPresent(String.self, forKey: .endedBy)
+        sentCount = try fields.decodeIfPresent(Int.self, forKey: .sentCount) ?? 0
+        lastSentAt = try? fields.decodeIfPresent(Date.self, forKey: .lastSentAt)
     }
 }

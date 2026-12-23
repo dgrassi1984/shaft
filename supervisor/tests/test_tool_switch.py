@@ -55,6 +55,7 @@ class ToolSwitchTest(unittest.TestCase):
                 "print('WITH', 'use delegate_coding' in prompts.system_prompt(s, cfg, 'm', 'supervisor: run, delegate_coding'))\n"
                 "print('WITHOUT', 'use delegate_coding' in prompts.system_prompt(s, cfg, 'm', 'supervisor: run, web_search'))")
         root = Path(tempfile.mkdtemp(prefix="shaft-inst-"))
+        self.addCleanup(shutil.rmtree, root, True)
         (root / "config.env").write_text('LLM_BASE_URL="http://127.0.0.1:1/v1"\nLLM_MODEL="m"\n')
         r = subprocess.run([sys.executable, "-E", "-s", "-c", code], cwd=TEMPLATE, capture_output=True, text=True,
                            env={"PATH": "/usr/bin:/bin", "SHAFT_ROOT": str(root)})

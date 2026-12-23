@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import socket
 import sys
+import shutil
 import tempfile
 import time
 import unittest
@@ -31,6 +32,7 @@ def closed_port() -> int:
 class _Base(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="shaft-selfhosted-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
         self.usage = self.root / "cloud_usage.jsonl"
         self.gpu, self.local = self.fake([{"content": "from gpu"}] * 3), self.fake([{"content": "from local"}] * 3)
         self.use(gpu_url=self.gpu.url)

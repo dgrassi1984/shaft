@@ -94,8 +94,10 @@ def _save(data: dict, path: Path) -> None:
     os.replace(tmp, path)
 
 
-def register(device: str, token: str, env: str, topic: str, platform: str) -> None:
-    _register(_path(), device, token, env, topic, platform=platform)
+def register(device: str, token: str, env: str, topic: str, platform: str, time_sensitive: str = "unknown") -> None:
+    if time_sensitive not in ("enabled", "disabled", "unsupported", "unknown"):
+        raise ValueError("invalid time_sensitive setting")
+    _register(_path(), device, token, env, topic, platform=platform, time_sensitive=time_sensitive)
 
 
 def register_widgets(device: str, token: str, env: str, topic: str) -> None:
@@ -141,7 +143,8 @@ def status(device: str) -> dict:
     sub = devices().get(device) or {}
     reason = configured() or ("APNs topic changed: " + _config() if sub and sub["topic"] != TOPIC else "")
     reason = reason or ("" if sub else "device has no APNs token")
-    return {"on": bool(sub) and not reason, "env": sub.get("env"), "reason": reason}
+    return {"on": bool(sub) and not reason, "env": sub.get("env"), "reason": reason,
+            "time_sensitive": sub.get("time_sensitive", "unknown")}
 
 
 def provider_token(now: float | None = None) -> str:

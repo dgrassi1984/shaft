@@ -30,7 +30,8 @@ skipped, so a rerun after success changes nothing. It needs no Tailscale.
 memories. Adding `--seed` copies its people file and facts.md as that instance's beliefs, without its self,
 journal, or episodes. `--json` prints one JSON line, `{"ok", "name", "branch", "worktree", "paused"}` or `{"ok":
 false, "error"}`. `--paused-until-first-reply` creates it paused until you have answered its welcome: `resume`
-then lets it work on its own, `stay` keeps it paused, answering only when you talk to it. `shaft first-reply` changes
+then lets it work on its own, `stay` keeps it paused, answering only when you talk to it. If you
+pause it yourself before that reply, it stays paused. `shaft first-reply` changes
 that choice while it is still waiting (refused once the first reply has happened). `shaft breed` recombines two
 instances' genes with judge selection and starts a fresh mind.
 
@@ -354,9 +355,10 @@ and applies when Event threads is on. The status shows both switches.
 Without arguments, it shows all instances' switches and the last report kept. `shaft location forget` deletes every
 report kept. See [Location](integrations.md#the-operators-location-shaft-location).
 
-`shaft tabs [<name> [on|off | alone on|off | never <host> | allow <host>]]` controls access to the operator's open
+`shaft tabs [<name> [on|off | alone on|off | act on|off | never <host> | allow <host>]]` controls access to the operator's open
 browser tabs. With no arguments it shows the switches and connected browsers. Access starts off. The `alone`
-switch extends it beyond conversation replies. The `never` command blocks a host and all its subdomains. The
+switch extends reads beyond conversation replies. The `act` switch enables browser actions during replies only.
+The `never` command blocks a host and all its subdomains. The
 `allow` command removes that entry. See [open browser tabs](integrations.md#the-operators-open-browser-tabs-shaft-tabs).
 
 
@@ -673,6 +675,10 @@ On the instance tab, `D` deletes after the operator types the instance name.
 `SHAFT_RECAP_MODEL`, default `claude-haiku-5-5` (any model the supervisor can call: Claude, OpenRouter, a priced
 `custom/` model or a `codex/` plan model), and records usage under recaps. `shaft alerts` lists open
 alerts or dismisses the given IDs.
+`shaft alerts <name> [list|cancel <id>] [--json]` lists or cancels an instance's urgent alerts.
+The JSON answer includes alerts in force, up to 20 ended alerts and the paired iOS devices' Time Sensitive settings
+([app API](app-api.md#1863-urgent-alerts)). Ask the instance in chat to arm an alert for a specific event.
+In the SHAFT app, open the chat's ⋯ menu → Settings for <instance> → Urgent alerts to cancel it.
 
 `shaft work [name]` lists filed autonomous work and filing errors (all instances by default).
 `shaft work file <name>` files pending cycles and operator promises using `SHAFT_WORK_MODEL`. The supervisor

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import signal
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -26,6 +27,7 @@ def _kill(proc, root):
 class BoundDriven(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
         for patch in (mock.patch.object(runner, "DRIVEN_POLL_S", 0.05),
                       mock.patch.object(runner, "DRIVEN_LINGER_S", 0.2),
                       mock.patch.object(runner, "_end_run", side_effect=_kill),
@@ -41,7 +43,8 @@ class BoundDriven(unittest.TestCase):
 
     def test_a_reply_past_its_budget_is_ended_and_says_so(self):
         proc, overran = self._proc("sleep 30"), threading.Event()
-        done, _ = runner._bound_driven("tundra", "api", proc, self.root, 0.3, overran)
+        done, watch = runner._bound_driven("tundra", "api", proc, self.root, 0.3, overran)
+        self.addCleanup(watch.join, 5)
         self.addCleanup(done.set)
         self.assertIsNotNone(proc.wait(timeout=5), "the run outlived its budget")
         self.assertTrue(overran.is_set())
@@ -49,7 +52,8 @@ class BoundDriven(unittest.TestCase):
     def test_output_held_open_after_the_agent_exited_lets_the_driver_go(self):
         # The agent exits; a child it left behind keeps the pipe open, so a driver reading to EOF would wait for ever.
         proc, overran = self._proc("sleep 30 & echo answered; exit 0"), threading.Event()
-        done, _ = runner._bound_driven("tundra", "api", proc, self.root, None, overran)
+        done, watch = runner._bound_driven("tundra", "api", proc, self.root, None, overran)
+        self.addCleanup(watch.join, 5)
         self.addCleanup(done.set)
         read = threading.Thread(target=proc.stdout.read, daemon=True)
         read.start()
@@ -59,7 +63,9 @@ class BoundDriven(unittest.TestCase):
 
     def test_a_reply_that_ends_in_time_is_left_alone(self):
         proc, overran = self._proc("echo answered"), threading.Event()
-        done, _ = runner._bound_driven("tundra", "api", proc, self.root, 30, overran)
+        done, watch = runner._bound_driven("tundra", "api", proc, self.root, 30, overran)
+        self.addCleanup(watch.join, 5)
+        self.addCleanup(done.set)
         proc.stdout.read()
         proc.wait(timeout=5)
         done.set()
