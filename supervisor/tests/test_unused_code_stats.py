@@ -41,14 +41,16 @@ class CodeAndAttentionStatsTest(unittest.TestCase):
             return "\n".join(metrics._unused_code_section("example"))
 
     def test_used_plugins_are_excluded_but_old_and_unseen_plugins_are_listed(self):
-        for plugin in ("called", "scheduled", "stale", "unseen", "skipped"):
+        for plugin in ("called", "scheduled", "stale", "unseen", "skipped", "repaired"):
             self.plugin(plugin)
         later = self.now + timedelta(days=metrics.UNUSED_DAYS + 2)
         self.episodes({"kind": "live", "ts": later.isoformat(), "tools": [{"tool": "called"}]},
                       {"kind": "live", "ts": self.now.isoformat(), "tools": [{"tool": "stale"}]})
         self.write("jobs/example.jsonl",
                    json.dumps({"ts": later.isoformat(), "plugin": "scheduled", "exit": 1}) + "\n"
-                   + json.dumps({"ts": later.isoformat(), "plugin": "skipped", "skipped": "busy"}) + "\n",
+                   + json.dumps({"ts": later.isoformat(), "plugin": "skipped", "skipped": "busy"}) + "\n"
+                   + json.dumps({"ts": later.isoformat(), "plugin": "repaired", "hash": "schedule",
+                                 "fixed": "checked repair"}) + "\n",
                    root=self.sup)
         report = self.unused(later)
         self.assertNotIn("plugins/called/", report)
@@ -56,6 +58,7 @@ class CodeAndAttentionStatsTest(unittest.TestCase):
         self.assertIn(f"`plugins/stale/` — not used in {metrics.UNUSED_DAYS} days", report)   # older than the window read
         self.assertIn(f"`plugins/unseen/` — not used in {metrics.UNUSED_DAYS} days", report)
         self.assertIn(f"`plugins/skipped/` — not used in {metrics.UNUSED_DAYS} days", report)
+        self.assertIn(f"`plugins/repaired/` — not used in {metrics.UNUSED_DAYS} days", report)
 
     def test_modules_used_only_by_plugin_imports_are_excluded(self):
         self.plugin("report", "from shaft import helper")

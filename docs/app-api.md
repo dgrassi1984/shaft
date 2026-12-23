@@ -2315,11 +2315,11 @@ Each job has these fields.
 | `can_wake`, `long` | bool | Whether the job may wake the instance and whether it is a long job |
 | `publishes` | list of str | Sorted publication target paths |
 | `last_run`, `last_ok`, `next_run`, `running_since` | str or null | Offset timestamps (§1.6). Last run is the newest run in the log (a skipped one is not a run). Next is the last start plus the current interval, null for a long job waiting to resume (it goes at the next tick). Running since is set while the process is alive. |
-| `fails` | int | Consecutive failures under the current schedule |
-| `last_error` | str or null | Last recorded error, at most 500 characters |
+| `fails` | int | Consecutive failures under the current schedule since the last success or repair marked fixed |
+| `last_error` | str or null | Last recorded error, cleared when a repair is marked fixed, at most 500 characters |
 | `state` | str | In precedence order, `"off"`, `"running"`, `"resuming"` (a long job that saved its place), `"failing"`, `"not run yet"`, `"ok"` |
 | `recent` | object | `{runs, failed}` counts (int) over the last 50 finished runs, excluding skips, refusals and runs stopped for resumption |
-| `runs` | list | Up to ten run-log entries for this plugin, newest first |
+| `runs` | list | Up to ten run-log entries for this plugin, newest first, excluding repair marks |
 
 Each run has `at` (offset timestamp or null), `outcome` (`"ok"`, `"failed"`, `"skipped"`, `"refused"` or
 `"stopped"` for resumption), `seconds` (number or null), `delivered` and `woke` (bool; `woke`: the run asked to wake the instance), `published` (list of str)
@@ -2383,9 +2383,9 @@ Each Row has these fields.
 | `group` | object or null | `{id, name}` of the group its newest grouped promise belongs to (§16.1a), else null. |
 | `count` | int | Number of linked records. |
 
-A work is waiting while it has a waiting item, working while its cycle runs, stuck after its newest cycle ended
-badly or a linked promise is more than an hour overdue, scheduled with a future open promise, open while a
-linked promise is at most an hour overdue, delivered when
+A work is waiting while it has a waiting item, working while its cycle runs, stuck when its two newest cycles both
+ended badly and the newest is at most 24 hours old, or a linked promise is more than an hour overdue, scheduled
+with a future open promise, open while a linked promise is at most an hour overdue, delivered when
 a delivery is recorded and either the work is finished or its newest record contains a delivery, open when
 unfinished and touched within the last 24 hours, and quiet otherwise. At this last stage, finished work with no
 delivery is quiet.

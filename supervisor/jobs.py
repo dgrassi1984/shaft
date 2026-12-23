@@ -16,7 +16,8 @@ declared `can_wake`. Only jobs currently declared with `can_wake: false` are exc
 unreadable declarations count. Quiet output waits for another wake, including the idle rule. Explicit wakes have no rate limit (the operator,
 2026-10-16). A job never overlaps itself: a run still going when the next comes due means that one is skipped and logged. Failures are visible: every run is logged in
 .supervisor/jobs/<instance>.jsonl; after FAIL_REPORT failures in a row the instance gets one message with the last
-error, and the job backs off (its interval doubles, up to a day) until it succeeds or its manifest changes.
+error, and the job backs off (its interval doubles, up to a day) until it succeeds, its manifest changes, or the
+instance marks its failure fixed. A repair is logged without recording a successful run.
 
 What a job makes reaches the instance whole (2026-10-31: Tundra's
 morning brief could not write notes/ and its 20 KB fallback was cut at 4,000 characters, the rest nowhere it was told):
@@ -99,6 +100,7 @@ BACKOFF_CAP = timedelta(days=1)
 OFF_IN_JOBS = {"link_to_group": "in a scheduled job (link work in a conversation or cycle)",
                "delegate_coding": "in a scheduled job (it is a script; your next cycle can delegate)",
                "doc_suggestion": "in a scheduled job (your next cycle can decide it)",
+               "job_fixed": "in a scheduled job (mark a repair in a cycle or conversation)",
                "withdraw_held": "in a scheduled job (a held change is decided by the cycle)",
                "trial": "in a scheduled job (your next cycle can propose one)",
                "send_message": "in a scheduled job: what it returns reaches your inbox; the cycle it wakes can "
@@ -305,7 +307,7 @@ def report_problems(name: str, problems: list[str]) -> None:
 # -- when ---------------------------------------------------------------------------------------------------------------
 def interval(job: dict, e: dict) -> timedelta:
     """Its own interval, doubled per failure past the FAIL_REPORT-th (up to a day), until a run succeeds or the
-    manifest changes."""
+    manifest changes or the failure is marked fixed."""
     base = timedelta(minutes=job["every_minutes"])
     fails = e.get("fails", 0) if e.get("hash") == job["hash"] else 0
     return min(base * (2 ** max(0, fails - FAIL_REPORT + 1)), max(base, BACKOFF_CAP))
@@ -317,6 +319,39 @@ def due(name: str, job: dict, now: datetime) -> bool:
         return True   # a long job to resume goes at the next tick, not its interval
     last = e.get("last_start")
     return not last or now - datetime.fromisoformat(last) >= interval(job, e)
+
+
+def _job_to_fix(declared_jobs: list[dict], plugin: str) -> dict:
+    job = next((j for j in declared_jobs if j["plugin"] == plugin), None)
+    if job is None:
+        names = ", ".join(j["plugin"] for j in declared_jobs) or "(none)"
+        raise ValueError(f"unknown scheduled job {plugin!r}; declared jobs: {names}")
+    return job
+
+
+def _fix_entry(job: dict, e: dict, how: str, now: datetime, running: bool = False) -> dict:
+    how = " ".join(how.split())
+    if not how:
+        raise ValueError("how must say what was fixed and how you checked it")
+    if running or _running(e):
+        raise ValueError("job is running now; wait for its outcome")
+    fails = e.get("fails", 0)
+    if e.get("hash") != job["hash"] or type(fails) is not int or fails <= 0:
+        raise ValueError("job is not failing under its current schedule")
+    e.update(fails=0, last_error=None, status="fixed")
+    return {"ts": now.isoformat(timespec="seconds"), "plugin": job["plugin"], "hash": job["hash"],
+            "fixed": how[:299] + "…" if len(how) > 300 else how}
+
+
+def mark_fixed(name: str, plugin: str, how: str) -> str:
+    """Clear a checked repair from the current failure state, preserving the last actual run."""
+    declared_jobs, _ = declared(name, committed=True)  # a repair may have edited the plugin in this cycle
+    with _editing_state() as st:
+        job = _job_to_fix(declared_jobs, plugin)
+        e = st.get("jobs", {}).get(name, {}).get(plugin, {})
+        row = _fix_entry(job, e, how, datetime.now())
+        _log_row(name, row)
+    return f"Marked {plugin} fixed. Its next run decides whether it is failing again."
 
 
 # -- one run ------------------------------------------------------------------------------------------------------------
@@ -389,10 +424,10 @@ def _run(name: str, root: Path, job: dict) -> int:
     except RunRefused as e:
         broker.stop()
         prof.unlink(missing_ok=True)
-        _update(name, plugin, running=None, pid=None, resume=before.get("resume"),
-                status="refused", last_error=str(e))
+        _update(name, plugin, resume=before.get("resume"), status="refused", last_error=str(e))
         _log_row(name, {"ts": stamp.isoformat(timespec="seconds"), "plugin": plugin, "hash": job["hash"],
                         "done": datetime.now().isoformat(timespec="seconds"), "refused": str(e)})
+        _update(name, plugin, running=None, pid=None)
         log(f"{name}: job {plugin} refused — {e}")
         return _refused(name, e)
     python = pyenv.python(broker.env_root)
@@ -426,10 +461,12 @@ def _run(name: str, root: Path, job: dict) -> int:
             out, err = proc.communicate()
             timed_out = True
         code = proc.returncode
+    except BaseException:
+        _update(name, plugin, running=None, pid=None)
+        raise
     finally:
         broker.stop()
         prof.unlink(missing_ok=True)
-        _update(name, plugin, running=None, pid=None)
     seconds = round(time.monotonic() - started, 1)
     ok = code == 0 and not timed_out
     # done and hash: when its outcome became known, and under which schedule — what a trial replay needs to show the
@@ -475,11 +512,13 @@ def _run(name: str, root: Path, job: dict) -> int:
             nxt = interval(job, {"fails": fails, "hash": job["hash"]})
             _deliver(name, "scheduler", f"My scheduled job {plugin} failed {fails} times in a row; it now runs every "
                                         f"{int(nxt.total_seconds() // 60)} minutes until it succeeds or I change "
-                                        f"its schedule. Last error:\n\n```\n{error[-1500:]}\n```")
+                                        f"its schedule or mark it fixed. Last error:\n\n```\n{error[-1500:]}\n```")
         elif fails < FAIL_REPORT:   # from 3 in a row on, the in-a-row message (and its backoff) speaks for it
             check_intermittent = True
     row["done"] = datetime.now().isoformat(timespec="seconds")   # its delivery and state are written: now it is known
     _log_row(name, row)
+    # Keep the running marker through the outcome log so a concurrent mark_fixed cannot precede this run.
+    _update(name, plugin, running=None, pid=None)
     if check_intermittent:
         _report_intermittent(name, row, timeout)
     log(f"{name}: job {plugin} {'ok' if ok else 'resuming' if row.get('resuming') else 'FAILED'} in {seconds}s"
@@ -773,7 +812,7 @@ def results_since(name: str, since: datetime, quiet: set[str] | None = None) -> 
     """Runs that delivered or published after `since`, excluding only currently declared quiet jobs."""
     quiet = quiet_jobs(name) if quiet is None else quiet
     cut = since.isoformat(timespec="seconds")
-    return sum(1 for r in _rows(name, 500) if r.get("plugin") not in quiet
+    return sum(1 for r in _rows(name, 500) if r.get("plugin") not in quiet and "fixed" not in r
                and (r.get("delivered") or r.get("published")) and _known(r) > cut)
 
 
@@ -847,7 +886,9 @@ def _parsed(lines: list[str]) -> list[dict]:
 
 
 def _known(row: dict) -> str:
-    """When a run's outcome became known: logged (done) since 2026-10-25, else its start plus its duration."""
+    """When an outcome became known: repair timestamp, run completion, or start plus duration."""
+    if "fixed" in row:
+        return row["ts"]
     if isinstance(row.get("done"), str):
         return row["done"]
     try:
@@ -858,7 +899,7 @@ def _known(row: dict) -> str:
 
 
 def _rows(name: str, limit: int | None, before: datetime | None = None) -> list[dict]:
-    """The job run log, oldest first. Limit the tail if requested, or read all outcomes known before a replay."""
+    """The job log, oldest first. Limit the tail if requested, or read all outcomes known before a replay."""
     path = _dir() / f"{name}.jsonl"
     lines = jsonl_lines(path.read_text(errors="replace")) if path.is_file() else []
     if before is None:
@@ -877,7 +918,7 @@ def _report_intermittent(name: str, row: dict, timeout: int) -> None:
         return
     recent = [r for r in _rows(name, None)
               if r.get("plugin") == plugin and r.get("hash") == row["hash"]
-              and not (r.get("resuming") or r.get("skipped") or r.get("refused"))
+              and "fixed" not in r and not (r.get("resuming") or r.get("skipped") or r.get("refused"))
               and (r.get("timed_out") or r.get("exit") is not None)][-INTERMITTENT_WINDOW:]
     timeouts = sum(bool(r.get("timed_out")) for r in recent)
     exits = sum(not r.get("timed_out") and r["exit"] != 0 for r in recent)
@@ -890,7 +931,7 @@ def _report_intermittent(name: str, row: dict, timeout: int) -> None:
 
 
 def _entry_then(rows: list[dict], plugin: str, job_hash: str) -> dict:
-    """A job's state as its runs in `rows` left it — what entry() held at that moment (the state file keeps only now):
+    """A job's state as the log rows left it — what entry() held at that moment (the state file keeps only now):
     the same transitions as run(), a failure count restarting when the schedule changed. Rows logged before
     2026-10-25 carry no schedule hash: they count as the schedule declared then."""
     e = {"last_ok": None, "fails": 0, "hash": None, "last_error": None, "status": None, "duplicates": 0}
@@ -898,7 +939,10 @@ def _entry_then(rows: list[dict], plugin: str, job_hash: str) -> dict:
         if r.get("plugin") != plugin or r.get("skipped"):
             continue
         h = r.get("hash") or job_hash
-        if r.get("refused"):
+        if "fixed" in r:
+            if e["hash"] == h:
+                e.update(fails=0, last_error=None, status="fixed")
+        elif r.get("refused"):
             e.update(last_error=r["refused"], status="refused")
         elif r.get("exit") == 0 and not r.get("timed_out"):
             if r.get("duplicate"):
@@ -922,6 +966,8 @@ def _running(e: dict) -> bool:
 
 
 def _listing_run(row: dict) -> dict | None:
+    if "fixed" in row:
+        return None
     if row.get("refused"):
         outcome = "refused"
     elif row.get("skipped"):
@@ -1017,12 +1063,16 @@ def describe(name: str, limit: int = 20, as_of: datetime | None = None, root: Pa
     """The jobs an instance declared, their state and recent runs. `as_of` and `root` (a trial replay): the record as
     it stood when the replayed cycle began — its declared jobs from the replay's copy, their state and runs from the
     run log before then — in the same shape as a live answer, so nothing in it says it is a replay."""
+    return _describe(name, limit, as_of, root)
+
+
+def _describe(name: str, limit: int, as_of: datetime | None, root: Path | None, simulated=()) -> str:
     root = Path(root or instance_root(name))
     try:
         jobs, problems = declared(name, root, committed=as_of is not None)
     except OSError:
         return f"{name}: no folder"
-    rows = _rows(name, limit, as_of)
+    rows = _rows(name, limit, as_of) + list(simulated)
     lines = [f"{name}: jobs {'OFF (shaft jobs ' + name + ' on)' if jobs_off(name) else 'on'}"]
     from . import work_groups
     grouped = work_groups.resolve(name, {"job:" + j["plugin"]: j for j in jobs}) if as_of is None else {}
@@ -1057,7 +1107,8 @@ def describe(name: str, limit: int = 20, as_of: datetime | None = None, root: Pa
     if rows:
         lines.append("  recent runs:")
         for r in rows[-limit:]:
-            what = (f"refused — {r['refused']}" if r.get("refused") else
+            what = (f"marked fixed — {r['fixed']}" if "fixed" in r else
+                    f"refused — {r['refused']}" if r.get("refused") else
                     f"skipped ({r['skipped']})" if r.get("skipped") else
                     f"{'ok' if r.get('exit') == 0 else 'stopped' if r.get('resuming') else 'FAILED'} {r.get('seconds')}s"
                     + (f" (resume {r['resumed']})" if r.get("resumed") else "")

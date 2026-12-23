@@ -317,13 +317,47 @@ class WorkTest(unittest.TestCase):
         self.assertEqual(work._row(w, [("cycle:new", newer), *records], [], set(), set())["state"], "delivered")
         w["finished"] = False
         record["ended_badly"] = True
-        self.assertEqual(work._row(w, records, [p], set(), set())["state"], "stuck")
+        self.assertEqual(work._row(w, records, [p], set(), set())["state"], "scheduled")
+        newer = {**record, "at": "2026-11-03T14:30:00"}
+        self.assertEqual(work._row(w, [("cycle:new", newer), *records], [p], set(), set())["state"], "stuck")
         newer = {**record, "ended_badly": False, "at": "2026-11-03T14:30:00"}
         self.assertEqual(work._row(w, [("cycle:new", newer), *records], [p], set(), set())["state"], "scheduled")
         record.update(ended_badly=False, facts=[], at="2026-11-02T14:59:59")
         just_due = {**p, "status": "overdue", "due": "2026-11-03T14:30:00"}
         self.assertEqual(work._row(w, records, [just_due], set(), set())["state"], "open")
         self.assertEqual(work._row(w, records, [], set(), set())["state"], "quiet")
+
+    def test_one_cut_short_cycle_does_not_leave_work_stuck(self):
+        self.put(answer(new=new()), ep=cycle(ended_by="timeout"))
+        self.assertEqual(work.listing(NAME)["works"][0]["state"], "open")
+        with mock.patch.object(work, "_now", return_value=NOW + timedelta(days=1)):
+            self.assertEqual(work.listing(NAME, all_rows=True)["works"][0]["state"], "quiet")
+
+    def test_two_cut_short_cycles_leave_work_stuck_for_only_24_hours(self):
+        ident = self.put(answer(new=new()), ep=cycle(ended_by="timeout"))
+        later = "2026-11-03T14:30:00"
+        self.put(answer(ident), later, ep=cycle(later, ended_by="timeout"))
+        self.assertEqual(work.listing(NAME)["works"][0]["state"], "stuck")
+        boundary = datetime.fromisoformat(later) + timedelta(hours=24)
+        with mock.patch.object(work, "_now", return_value=boundary):
+            self.assertEqual(work.listing(NAME)["works"][0]["state"], "stuck")
+        with mock.patch.object(work, "_now", return_value=boundary + timedelta(seconds=1)):
+            self.assertEqual(work.listing(NAME, all_rows=True)["works"][0]["state"], "quiet")
+
+    def test_success_between_cut_short_cycles_does_not_leave_work_stuck(self):
+        ident = self.put(answer(new=new()), ep=cycle(ended_by="timeout"))
+        self.put(answer(ident), "2026-11-03T14:10:00")
+        later = "2026-11-03T14:30:00"
+        self.put(answer(ident), later, ep=cycle(later, ended_by="timeout"))
+        self.assertEqual(work.listing(NAME)["works"][0]["state"], "open")
+
+    def test_old_overdue_promise_still_leaves_work_stuck(self):
+        at = "2026-10-30T14:00:00"
+        ident = self.put(answer(new=new()), at)
+        data = work.load(NAME)
+        records = work._group_records(data)[ident]
+        overdue = {"status": "overdue", "due": at, "promise": "Review"}
+        self.assertEqual(work._row(data["works"][ident], records, [overdue], set(), set())["state"], "stuck")
 
     def test_served_result_and_arguments_are_both_required(self):
         args = {"account": "example", "body": "Review", "subject": "Report"}
