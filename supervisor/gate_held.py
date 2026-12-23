@@ -11,7 +11,8 @@ cannot write here (its sandbox writes only its own folder): what is re-applied i
 
 A change whose only failure was the shared supervisor tests running out of their time limit, every check of the change
 passing (gate.Output.waits, #243), is held `on_code`: it stays on the instance's code instead of being taken off, its
-base bytes kept here too, and a run starts from it (runner._reconcile) without approving it. The re-gate then gates
+base bytes kept here too, and a run starts from it (runner._reconcile) without approving it. So is one whose gate stopped for a
+reply to the operator before its verdict (gate.giving_way; `gave_way`), unchecked until then. The re-gate then gates
 it where it stands — kept and committed, or put back to its base if a check of it fails.
 
 `.supervisor/gate-runs/<name>.jsonl` records every gate an instance's change went through, for record(kind="gate"):
@@ -67,10 +68,11 @@ def _patch(paths: list[str], before: dict, after: dict) -> str:
 
 
 def save(name: str, head: str, before: dict, after: dict, paths: list[str], why: str, failing: list[str],
-         on_code: bool = False) -> str:
+         on_code: bool = False, gave_way: bool = False) -> str:
     """Hold the change `before` → `after` on `paths` (runner._settle, after a baseline failure): its bytes, each
     file's base digest, the instance's commit `head` it was made on, and why it was held. `on_code` (#243): it stays on
     the instance's code; its base bytes are kept as well (base/), to put back if a check of it fails at its re-gate.
+    `gave_way`: its gate stopped for a reply to the operator, so it is gated again as soon as the instance is idle.
     Written whole into a staging folder, then renamed: a half-written held change never exists. Returns its id."""
     d = _sup() / HELD / name
     d.mkdir(parents=True, exist_ok=True)
@@ -96,7 +98,8 @@ def save(name: str, head: str, before: dict, after: dict, paths: list[str], why:
                 target.write_bytes(old)
         (staging / "candidate.patch").write_text(_patch(paths, before, after))
         meta = {"id": hid, "held_at": datetime.now().isoformat(timespec="seconds"), "base_sha": head,
-                "files": files, "why": why, "failing": failing, "tries": 0, "on_code": on_code}
+                "files": files, "why": why, "failing": failing, "tries": 0, "on_code": on_code,
+                "gave_way": gave_way}
         (staging / "meta.json").write_text(json.dumps(meta, indent=1))
         staging.rename(d / hid)
     except BaseException:
@@ -194,15 +197,26 @@ def apply(name: str, root: Path, meta: dict) -> None:
 def retried(name: str, meta: dict, why: str, failing: list[str]) -> bool:
     """A re-gate found the baseline red again: one more try counted. False when that was the last of TRIES — the
     held change is dropped, as it would be held for ever otherwise."""
-    meta = {**meta, "tries": int(meta.get("tries", 0)) + 1, "why": why, "failing": failing}
+    meta = {**meta, "tries": int(meta.get("tries", 0)) + 1, "why": why, "failing": failing,
+            "gave_way": False}
     if meta["tries"] >= TRIES:
         drop(name, meta["id"])
         return False
+    _write_meta(name, meta)
+    return True
+
+
+def tried(name: str, meta: dict) -> None:
+    """Its re-gate had its turn and could not end it: the next one comes at the usual pace (gave_way)."""
+    if meta.get("gave_way"):
+        _write_meta(name, {**meta, "gave_way": False})
+
+
+def _write_meta(name: str, meta: dict) -> None:
     path = _sup() / HELD / name / meta["id"] / "meta.json"
     tmp = path.with_name(f".meta.json.{os.getpid()}")
     tmp.write_text(json.dumps(meta, indent=1))
     os.replace(tmp, path)
-    return True
 
 
 def drop(name: str, hid: str) -> None:

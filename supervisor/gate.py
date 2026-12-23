@@ -11,6 +11,8 @@ is derived from its recent passing runs (shared_limit, #243); a gate whose only 
 holds the change on the instance's code instead of taking it off (Output.waits). A settle before a reply to the
 operator (shared_deferred) never runs the shared part, nor waits for another gate's run of it: with no pass recorded on
 the commit, the change is held on the code the same way, its own checks run, and it is gated whole after a shared pass.
+A gate already running gives way to a reply that comes to wait for it (giving_way): the shared part always, every check
+when the change is only plugins and tests, which run in processes of their own; it is then held and gated when idle.
 """
 from __future__ import annotations
 
@@ -419,6 +421,40 @@ def shared_deferred():
         _DEFER_SHARED.reset(token)
 
 
+class GaveWay(Exception):
+    """The gate stopped before its verdict: a reply to the operator waits for the instance (giving_way)."""
+
+
+GIVE_WAY_POLL_S = 0.5
+_GIVE_WAY: ContextVar[tuple | None] = ContextVar("shaft_gate_give_way", default=None)
+
+
+@contextmanager
+def giving_way(wanted, whole: bool):
+    """A gate in this context (this thread) stops as soon as `wanted()`: the operator's next reply waited for all of the
+    previous one's tests (138 and 456 s, 2026-12-23). `whole`: every check of it does; else only the shared part."""
+    token = _GIVE_WAY.set((wanted, whole))
+    try:
+        yield
+    finally:
+        _GIVE_WAY.reset(token)
+
+
+def _wanted(shared: bool = False) -> bool:
+    give = _GIVE_WAY.get()
+    if give is None or not (give[1] or shared):
+        return False
+    try:
+        return bool(give[0]())
+    except Exception:          # who waits cannot be read: the gate goes on, as without this
+        return False
+
+
+def _gave_way(stage: str) -> Exception:
+    """What a stage raises for it: the whole gate stops, or only its shared part, taken as deferred."""
+    return GaveWay(stage) if _GIVE_WAY.get()[1] else SharedDeferred(stage)
+
+
 STOP_GRACE_S = 2   # how long a timed-out stage has to exit on SIGTERM before its whole process group is killed
 
 
@@ -494,21 +530,43 @@ def stop_stages_on_signal() -> None:
         signal.signal(s, on_signal)
 
 
-def _stage(stage: str, argv: list[str], timeout_s: int, input: str | None = None,
+def _communicate(p: subprocess.Popen, input: str | None, timeout_s: float, shared: bool) -> tuple[str, str] | None:
+    """p.communicate within timeout_s; None as soon as the gate must give way (giving_way)."""
+    import time
+    if _GIVE_WAY.get() is None:
+        return p.communicate(input=input, timeout=timeout_s)
+    deadline = time.monotonic() + timeout_s
+    while True:
+        try:
+            return p.communicate(input=input, timeout=max(0, min(GIVE_WAY_POLL_S, deadline - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            input = None                       # sent, or being sent, by the first call
+            if time.monotonic() >= deadline:
+                raise
+            if _wanted(shared):
+                return None
+
+
+def _stage(stage: str, argv: list[str], timeout_s: int, input: str | None = None, shared: bool = False,
            **kw) -> subprocess.CompletedProcess:
     """One stage, in its own process group, all of which ends with it. A timeout gets SIGTERM, then SIGKILL after
     STOP_GRACE_S, and raises StageTimedOut with any test failures and the output tail. On a normal exit whatever it left
     running in the group is killed too: a failed gate is followed by a revert that a leftover could undo. A process
     that starts its own session (setsid) leaves the group and is not reached. `input`: written to its stdin, which is
-    then closed (otherwise stdin is inherited)."""
+    then closed (otherwise stdin is inherited). `shared`: it is the shared part, which gives way to a waiting reply
+    whatever the change (giving_way)."""
     import signal
+    if _wanted(shared):
+        raise _gave_way(stage)
     p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                          stdin=subprocess.PIPE if input is not None else None, start_new_session=True, **kw)
     _STAGES.add(p)
     timed_out = False
     try:
         try:
-            out, err = p.communicate(input=input, timeout=timeout_s)
+            if (output := _communicate(p, input, timeout_s, shared)) is None:
+                raise _gave_way(stage)         # nothing of it is read: its group is killed below
+            out, err = output
         except subprocess.TimeoutExpired:
             timed_out = True
             try:
@@ -527,6 +585,8 @@ def _stage(stage: str, argv: list[str], timeout_s: int, input: str | None = None
                         f.close()
     finally:
         _end_group(p)
+        for f in (p.stdout, p.stderr):         # still open when it gave way
+            f.close()
         _STAGES.discard(p)
     if timed_out:
         raise StageTimedOut(stage, timeout_s, _test_output(out + err, tail_size=2000))
@@ -622,6 +682,8 @@ def _shared_lock(tree: Path, timeout_s: int, stage: str):
                 if time.monotonic() > deadline:
                     raise _SharedLockTimedOut(stage, timeout_s, "waiting for another gate's run of the shared part on "
                                                                 "this commit\n") from None
+                if _wanted(shared=True):
+                    raise _gave_way(stage) from None
                 time.sleep(0.2)
         yield
 
@@ -719,7 +781,7 @@ def _part(part: str, tree: Path, env: dict, timeout_s: int, label: str) -> tuple
     try:
         p = _stage(f"supervisor invariants ({label}), {part} part",
                    [PYTHON, "-E", "-s", "-m", "supervisor.gate_suite", part, "--nonce-stdin", "--workers",
-                    str(GATE_WORKERS)], timeout_s, input=nonce + "\n", cwd=tree, env=env)
+                    str(GATE_WORKERS)], timeout_s, input=nonce + "\n", shared=part == "shared", cwd=tree, env=env)
     except StageTimedOut:
         _log_part(part, label, started, None, None, timeout_s)
         raise
@@ -922,12 +984,14 @@ class Output(str):
     fails there too is the baseline's). `refused`: profile infrastructure is unavailable; no check failed and the
     caller must leave the change unsettled. `waits`: the only failure was the shared part running out of its limit
     and every check of the change passed — the caller holds the change on the code instead of taking it off (#243).
+    `gave_way`: it stopped for a reply to the operator before its verdict (giving_way); `waits` too.
     `late`: a stage reading the change ran out of time and nothing failed, so nothing was found against the change.
     It still failed the gate: only the operator's template update, which the instance did not write, is tried again.
     `shared_only`: shared tests failed or timed out after starting, and all instance-side checks ran and passed.
     Only the operator's template update uses it. `failed_checks`: all failed checks, for the update's report."""
     refused = False   # profile infrastructure unavailable: leave the change unsettled, never a failed check
     waits = False     # only the shared part's clock failed: hold the change on the code (#243)
+    gave_way = False  # stopped for a reply to the operator: no verdict, held on the code and gated again when idle
     shared_only = False
     late = False      # a check of the change ran out of time and no check failed: no verdict (a template update retries)
     failed_checks: tuple[str, ...] = ()
@@ -1161,6 +1225,11 @@ def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
         _log(f"{instance_root}: run refused — {e}")
         out = Output(f"== gate refused ==\n{e}\n(no checks ran; the change remains unsettled)", "baseline", str(e))
         out.refused = True
+        return False, out
+    except GaveWay as g:
+        out = Output(f"== gate stopped ==\n{g}: stopped for a reply to the operator, no verdict", "baseline",
+                     "its checks were stopped for a reply to the operator")
+        out.waits = out.gave_way = True
         return False, out
     except StageTimedOut as t:
         _log(f"gate: {instance_root}: {t}")
