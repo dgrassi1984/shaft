@@ -281,8 +281,14 @@ opens the session does, and the reply finds both done. On a plan whose model ses
 Antigravity) a preparation made before anything is said also opens that session, so the model has read the prompt
 (`talk._open`). After each answer the next turn is prepared while the operator listens.
 
-**Cycles wait while the operator talks.** A conversation being had aloud (Talk) is registered as a reply is from its
-opening to its close (`TalkHolds`): a running cycle pauses, and none starts. It ends with `over`, which the app
+**A cycle goes on beside a spoken conversation.** A conversation being had aloud (Talk) is registered as a reply is from its
+opening to its close (`TalkHolds`). A live cycle on a cloud model then gives the instance up and goes on beside it
+(`alongside.py`), and a new one can start between two turns: the replies wait for neither. The cycle is not stopped, and
+its code, journal, core personality and config lines are checked when it has the instance back after the conversation. One
+that ends sooner settles its mind at once and waits only if something must be checked. The cycle reads what was said
+meanwhile at its next step, and `background_work` in the conversation shows, changes or stops its work
+(`template/shaft/background.py`). A cycle on the model server the conversation uses pauses instead, and none starts, as does
+every cycle with `SHAFT_CYCLES_WHILE_TALKING=off`. The conversation ends with `over`, which the app
 also sends after a minute with nobody talking (it says so first, `VoiceTurn.silenceS`), or `SHAFT_TALK_HOLD_S` (120) after
 the last sign of life, for an app that went away. What each pause cost goes to `.supervisor/pause_timings.jsonl`. The run lock is still held only by the replies and their preparation. A Co-work request
 does the same only while it is being said. Source: `supervisor/api.py` `VoiceSessions`,

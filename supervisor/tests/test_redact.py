@@ -119,7 +119,7 @@ class RunnerHookTest(unittest.TestCase):
         self.assertEqual(before["marks"], {"memory/journal.md": len("old entry\n")})
         with mock.patch.object(redact, "scrub_mind") as scrub:
             runner._scrub_mind("example", root, before)
-        scrub.assert_called_once_with("example", root, before["started"], before["marks"])
+        scrub.assert_called_once_with("example", root, before["started"], before["marks"], {})
 
     def test_a_failed_scrub_is_logged_never_the_runs_end(self):
         from supervisor import runner

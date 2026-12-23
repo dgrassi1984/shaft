@@ -175,7 +175,7 @@ class WarmPreparationTest(unittest.TestCase):
         system, kept, user_context = rendered[1]
         for marker in ("Orchard map", "calls 2/", "Orchard frost", "(to operator,", "Send the map"):
             self.assertIn(marker, system)
-            self.assertIn(marker, kept)
+            self.assertIn(marker, "".join(kept[1].values()))
         self.assertIn("Unwritten transcript", user_context)
         self.assertNotIn("Already written up", user_context)
         self.assertEqual(surprises.episodes(self.root)[0]["reasoning"], "private trace")

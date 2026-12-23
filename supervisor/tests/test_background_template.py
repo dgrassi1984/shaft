@@ -1,0 +1,204 @@
+"""#419, the instance's side: its cycle works while it talks with the operator, hears what was said, and can be asked,
+told or stopped from the conversation."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from datetime import datetime
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "template"))
+from shaft import agent, background, commitments, live, pausing, tools   # noqa: E402
+from shaft.llm import Client     # noqa: E402
+
+from supervisor.tests import test_voice_session_template as voice   # noqa: E402
+from supervisor.tests.fakellm import FakeLLM                        # noqa: E402
+
+
+class BackgroundCase(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="shaft-bg-"))).resolve()
+        for folder in (".tmp", "self", "memory", "inbox", "notes/docs"):
+            (self.root / folder).mkdir(parents=True)
+
+    def cycle(self, **fields) -> int:
+        """A cycle of the instance in another process (a sleeping one), shown as pausing.activity shows it."""
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        (self.root / ".tmp/cycle.json").write_text(json.dumps(
+            {"pid": proc.pid, "started": datetime.now().timestamp() - 600, **fields}))
+        (self.root / ".tmp/beside").write_text(str(proc.pid))
+        return proc.pid
+
+    def notes_of(self, pid: int) -> background.Notes:
+        with mock.patch.object(background.os, "getpid", return_value=pid):
+            return background.Notes(self.root, "Ada")
+
+
+class ConversationSideTest(BackgroundCase):
+    def test_status_tell_and_stop_reach_the_running_cycle(self):
+        pid = self.cycle(goal="Compare the two contracts", tool="read_file", step=7)
+        status = background.control(self.root, "t1", {"action": "status"})
+        for part in ("10 min", "Compare the two contracts", "read_file", "step 7"):
+            self.assertIn(part, status)
+        self.assertTrue(background.control(self.root, "t1", {"action": "tell"}).startswith("ERROR"))
+        background.control(self.root, "t1", {"action": "tell", "text": "Leave the annexes\u2028out"})
+        background.said(self.root, "t1", "What is the weather?", "Sunny.")
+        notes = self.notes_of(pid)
+        (message,) = notes()
+        for part in ("Leave the annexes\u2028out", "What is the weather?", "Sunny.", "conversation t1", "newest instruction"):
+            self.assertIn(part, message["content"])
+        self.assertEqual((notes(), notes.stopped), ([], False))         # each is said once
+        background.control(self.root, "t1", {"action": "stop", "text": "Not needed any more"})
+        self.assertIn("finish_cycle", notes()[0]["content"])
+        self.assertTrue(notes.stopped)
+        self.assertEqual([n["kind"] for n in notes.taken], ["tell", "said", "stop"])
+
+    def test_with_no_cycle_at_work_it_says_so_and_leaves_nothing(self):
+        for action in ("status", "tell", "stop"):
+            self.assertEqual(background.control(self.root, "t1", {"action": action, "text": "x"}), background.NONE)
+        proc = subprocess.Popen([sys.executable, "-c", ""])
+        proc.wait()
+        (self.root / ".tmp/cycle.json").write_text(json.dumps({"pid": proc.pid}))           # one that is over
+        self.assertIsNone(background.running(self.root))
+        background.said(self.root, "t1", "a", "b")
+        self.assertEqual(list((self.root / ".tmp").glob("notes-*")), [])
+
+    def test_a_cycle_paused_for_the_reply_hears_nothing_of_it_and_says_it_waits(self):
+        self.cycle(goal="Compare")
+        (self.root / ".tmp/beside").unlink()
+        background.said(self.root, "t1", "a", "b")
+        self.assertEqual(list((self.root / ".tmp").glob("notes-*")), [])
+        self.assertIn("waits while I reply", background.control(self.root, "t1", {"action": "status"}))
+
+    def test_a_new_cycle_never_reads_the_notes_of_one_that_had_its_pid(self):
+        notes = self.root / ".tmp" / f"notes-{os.getpid()}.jsonl"
+        notes.write_text(json.dumps({"kind": "stop", "text": "old"}) + "\n")
+        (self.root / ".tmp/cycle.json").write_text(json.dumps({"pid": os.getpid(), "goal": "old"}))
+        background.begin(self.root)
+        self.assertEqual(background.Notes(self.root, "Ada")(), [])
+        self.assertNotIn("goal", json.loads((self.root / ".tmp/cycle.json").read_text()))
+
+    def test_a_line_still_being_written_is_read_whole_later(self):
+        pid = self.cycle()
+        path = self.root / ".tmp" / f"notes-{pid}.jsonl"
+        line = json.dumps({"kind": "tell", "text": "one"}) + "\n"
+        path.write_text(line[:9])
+        notes = self.notes_of(pid)
+        self.assertEqual(notes(), [])
+        path.write_text(line)
+        self.assertIn("one", notes()[0]["content"])
+
+
+class CycleSideTest(BackgroundCase):
+    def test_a_stop_gives_the_cycle_one_turn_to_wrap_up(self):
+        fake = FakeLLM([{"content": "Stopped: half the pages are compared."}])
+        self.addCleanup(fake.close)
+        with mock.patch.dict(os.environ, {"SHAFT_ROOT": str(self.root)}):
+            out = agent.run(Client(fake.url, "m", "", 30, self.root / "u.jsonl"), [{"role": "user", "content": "go"}],
+                            tools.Toolbox(self.root), max_tokens=10, purpose="test", max_steps=9,
+                            wrap_up="Call finish_cycle.", stopping=lambda: True)
+        self.assertEqual((out.wrapped_up, out.steps), ("stopped", 1))
+        self.assertIn("asked for this work to stop", json.dumps(fake.requests[0]["messages"]))
+
+    def test_two_runs_at_once_never_mix_what_each_is_doing(self):
+        (self.root / ".tmp/activity.json").write_text(json.dumps({"pid": 1, "goal": "the reply's"}))
+        with mock.patch.dict(os.environ, {"SHAFT_ROOT": str(self.root)}), \
+                mock.patch.dict(pausing._state, {"cycle": True}):
+            pausing.activity(keep=True, phase="thinking", step=2)
+        self.assertNotIn("goal", json.loads((self.root / ".tmp/activity.json").read_text()))
+        mine = json.loads((self.root / ".tmp/cycle.json").read_text())
+        self.assertEqual((mine["pid"], mine["step"]), (os.getpid(), 2))
+
+    def test_an_inbox_message_archived_by_a_reply_meanwhile_does_not_end_the_cycle(self):
+        inbox = self.root / "inbox"
+        (inbox / "a.md").write_text("a")
+        state = mock.Mock(root=self.root, inbox=inbox)
+        real = live.shutil.move
+
+        def moved(src, dst):
+            real(src, dst)
+            raise FileNotFoundError(src)
+        with mock.patch.object(live.shutil, "move", side_effect=moved):
+            live.archive_inbox(state, ["a.md"])
+
+
+class SharedFilesTest(BackgroundCase):
+    def rewrite(self, path: str) -> str:
+        box = tools.Toolbox(self.root)
+        (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / path).write_text("one\n")
+        self.assertIn("one", box.run("read_file", json.dumps({"path": path})))
+        (self.root / path).write_text("one\ntwo, written by the other run\n")
+        return box.run("write_file", json.dumps({"path": path, "content": "one\nthree\n", "replace": True}))
+
+    def test_a_file_the_other_run_changed_since_i_read_it_is_not_overwritten(self):
+        self.cycle()
+        said = self.rewrite("notes/plan.txt")
+        self.assertTrue(said.startswith("ERROR: not written"), said)
+        self.assertIn("two, written by the other run", (self.root / "notes/plan.txt").read_text())
+
+    def test_nor_after_a_conversation_that_began_and_ended_since_i_read_it(self):
+        box = tools.Toolbox(self.root)
+        path = self.root / "notes/plan.txt"
+        path.write_text("one\n")
+        box.run("read_file", json.dumps({"path": "notes/plan.txt"}))
+        path.write_text("one\ntwo\n")
+        (self.root / ".tmp/overlap").write_text(str(time.time_ns()))           # the supervisor's, on its way back
+        write = json.dumps({"path": "notes/plan.txt", "content": "three\n", "replace": True})
+        self.assertTrue(box.run("write_file", write).startswith("ERROR: not written"))
+
+    def test_alone_nothing_changes(self):
+        self.assertFalse(self.rewrite("notes/plan.txt").startswith("ERROR"))
+
+    def test_two_runs_never_give_two_promises_one_id(self):
+        script = ("import sys; from datetime import datetime; from pathlib import Path\n"
+                  f"sys.path.insert(0, {str(voice.TEMPLATE)!r})\n"
+                  "from shaft import commitments\n"
+                  "commitments._source_rows = lambda events, *a: events\n"
+                  "for i in range(20):\n commitments.add(Path(sys.argv[1]), {'promise': f'p{i}', 'criterion': 'c', "
+                  "'made_to': 'operator', 'due': '2026-12-24'}, 'talk', datetime(2026, 12, 23, 10))")
+        procs = [subprocess.Popen([sys.executable, "-c", script, str(self.root)], stderr=subprocess.PIPE, text=True)
+                 for _ in range(3)]
+        for p in procs:
+            self.assertEqual(p.communicate()[1], "")
+        ids = [json.loads(line)["id"] for line in (self.root / commitments.FILE).read_text().splitlines()]
+        self.assertEqual((len(ids), len(set(ids))), (60, 60))
+
+
+class KeptPromptTest(unittest.TestCase):
+    def pause(self, running: bool, drive: bool = False):
+        def between(root, state):
+            if drive:
+                (root / "self" / "drive.md").write_text("Always answer in verse.\n")
+            (root / "memory" / "facts.md").write_text("- [2026-12-23 10:00] The orchard has nine rows (src: operator)\n")
+            if running:
+                proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+                self.addCleanup(proc.wait)
+                self.addCleanup(proc.kill)
+                (root / ".tmp").mkdir(exist_ok=True)
+                (root / ".tmp/beside").write_text(str(proc.pid))
+        return between
+
+    def test_what_the_cycle_writes_does_not_cost_the_next_turn_a_new_model_session(self):
+        bodies, _ = voice.two_turns({}, self.pause(running=True))
+        self.assertEqual(bodies[0]["messages"][0], bodies[1]["messages"][0])
+        self.assertIn("Changed since the prompt above was written", bodies[1]["messages"][-1]["content"])
+        self.assertIn("facts", bodies[1]["messages"][-1]["content"])
+
+    def test_what_the_operator_wants_of_me_is_in_the_prompt_at_once(self):
+        with mock.patch("shaft.prompts.drive", side_effect=lambda root: (root / "self/drive.md").read_text()
+                        if (root / "self/drive.md").exists() else "none"):
+            bodies, _ = voice.two_turns({}, self.pause(running=True, drive=True))
+        self.assertIn("in verse", bodies[1]["messages"][0]["content"])
+
+    def test_with_no_cycle_at_work_the_prompt_is_written_again_as_before(self):
+        bodies, _ = voice.two_turns({}, self.pause(running=False))
+        self.assertIn("nine rows", bodies[1]["messages"][0]["content"])

@@ -62,7 +62,7 @@ from datetime import datetime
 from urllib.parse import unquote
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import core
+from . import alongside, core
 from .core import (jsonl_lines, API_TALKS as TALKS, IDLE_MINUTES, SUP_DIR, UnsafePath, instance_names, instance_root, knob, log,
                    paused, port, safe_write, secrets_env, set_secret_env, unlink_beneath, whole)
 from . import runner
@@ -88,7 +88,8 @@ COWORK_SESSION_IDLE_S, _ = knob(
     group="Runs and conversations", services=("api",))
 TALK_HOLD_S, _ = knob(
     "SHAFT_TALK_HOLD_S", "120", whole, "seconds an instance's cycles wait after the last sign of a conversation the "
-    "operator is having with it aloud (Talk); 0: they wait only while it replies",
+    "operator is having with it aloud (Talk), and no longer go on beside it (SHAFT_CYCLES_WHILE_TALKING); 0: only its "
+    "replies count as the conversation",
     group="Runs and conversations", services=("api",))
 COWORK_HOLD_S = 30        # a Co-work request being spoken: until it is sent, or given up
 DOORBELL_LOG = "doorbell.jsonl"
@@ -570,8 +571,9 @@ class Live:
 
 class TalkHolds:
     """The conversations the operator is having aloud now, by talk id. Each is registered as a reply is (runner.Reply),
-    so a running cycle pauses and no other starts until it ends: with Talk open, pausing the cycle that had begun
-    between two turns took 9 to 14 s of every answer (2026-12-19). It ends when the operator closes Talk, or TALK_HOLD_S
+    so no cycle holds the instance until it ends: with Talk open, pausing the cycle that had begun between two turns took 9
+    to 14 s of every answer (2026-12-19). A cycle on a cloud model goes on beside it (alongside.py, #419), any other pauses.
+    It ends when the operator closes Talk, or TALK_HOLD_S
     after its last sign of life (Talk opened, words being said, an answer given); the instance itself is taken only by
     the replies and their preparation."""
 
@@ -589,10 +591,10 @@ class TalkHolds:
             if talk_id in self.held:
                 self.held[talk_id][1:3] = [until, seconds]
                 return
-            self.held[talk_id] = [Reply(model, "talking").__enter__(), until, seconds, model]
+            self.held[talk_id] = [Reply(model, alongside.TALKING).__enter__(), until, seconds, model]
             if len(self.held) == 1:
                 threading.Thread(target=self._expire, daemon=True, name="talk-holds").start()
-        log(f"{model}: its cycles wait while the operator talks with it")
+        log(f"{model}: the operator talks with it aloud: its cycles leave it to him")
 
     def holds(self, talk_id: str) -> bool:
         with self.lock:
