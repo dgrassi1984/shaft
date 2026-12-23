@@ -3064,7 +3064,9 @@ the account by hand clears `account_auto`.
 While `processing`, the metadata can carry `progress`: `{stage, fraction, eta_seconds, updated}`. `stage` is
 `decoding`, `speakers` (diarisation), `transcribing` or `finishing`; `fraction` runs from 0 to 1 and never goes back
 within one attempt; `eta_seconds` is `null` until the worker can estimate it. The worker estimates both from the
-step durations it measured on recent meetings, per second of audio. `progress.updated` is the worker's offset
+step durations it measured on recent meetings, per second of audio, and from the current step's measured pace when it
+is slower. Once a minute of expected work after decoding is done, the worker adjusts the future steps by the measured
+post-decode pace. `progress.updated` is the worker's offset
 timestamp and can include fractional seconds. `progress` is absent in every other state.
 `has_transcript` says whether a published transcript is saved.
 `unnamed_speakers` counts speakers without names in that transcript. It is `null` if the transcript is unpublished,
