@@ -4264,7 +4264,7 @@ class Broker:
         from . import mail
         return mail.draft_pages(acct, query)
 
-    def _mail_drafts(self, query="", account="", max=20):
+    def _mail_drafts(self, query="", account="", max=20) -> str:
         import html
         from . import google, mail
         limit = sorted((1, int(max), 50))[1]
