@@ -219,7 +219,8 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
         interjections: Callable[[], list[dict]] | None = None,
         expected: Callable[[], list[str] | None] | None = None,
         focus: Callable[[], str] | None = None, keep_turns: int = 0,
-        on_resume: Callable[[], None] | None = None) -> Outcome:
+        on_resume: Callable[[], None] | None = None,
+        stopping: Callable[[], bool] | None = None) -> Outcome:
     """Run until the model answers without calling tools, a stopping control is called,
     or max_steps model turns have been used (max_steps <= 0: no limit — conversations, where
     the operator stops a reply with Ctrl-C). `max_steps` may be a callable, read at the top of each turn: a live
@@ -243,7 +244,9 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
     the tool calls of one step waits there, without `on_resume`; the calls left are not run, and the next step chooses
     again (OVERTAKEN), except in the last turn.
 
-    `interjections` (conversations): messages the operator sent while I am still replying. Each step starts by adding
+    `stopping` (live cycles): whether the operator asked for this work to stop: this turn is then the last.
+
+    `interjections` (conversations, and a cycle at work beside one): messages the operator sent while I am still replying. Each step starts by adding
     the new ones after my last tool result, so the next model call already has them (PLAN-interject.md).
 
     Every tool-log entry whose result has a known failure shape is tagged with the rule's `flag`. `expected` (live
@@ -293,18 +296,20 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
         step += 1
         left = time_left()
         yielding = (step > 1 or uncounted > 0) and yield_requested()
-        last = step == limit or yielding or (left is not None and left < WRAP_UP_RESERVE_S)
+        halted = stopping is not None and stopping()
+        last = step == limit or yielding or halted or (left is not None and left < WRAP_UP_RESERVE_S)
         mark = len(messages)
         images.keep_newest(messages)   # only the newest images are resent (PLAN-vision.md)
         pausing.activity(keep=True, phase="thinking", step=step, purpose=purpose, tool=None, args=None)
         try:
             if last and wrap_up:
-                why = ("one turn: the operator needs the model for a conversation" if yielding else
+                why = ("one turn: the operator asked for this work to stop" if halted else
+                       "one turn: the operator needs the model for a conversation" if yielding else
                        f"about {left / 60:.0f} minutes" if left is not None and left < WRAP_UP_RESERVE_S else "one turn")
                 if not wrapped_up:
                     messages.append({"role": "user", "content": f"[supervisor] You have {why} left. {wrap_up}"})
                 reply = call(messages, final_tools)
-                wrapped_up = ("yield" if yielding else "deadline"
+                wrapped_up = ("stopped" if halted else "yield" if yielding else "deadline"
                               if left is not None and left < WRAP_UP_RESERVE_S else "steps")
             else:
                 wrapped_up = ""

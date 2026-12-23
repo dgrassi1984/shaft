@@ -76,7 +76,7 @@ class State:
         # the journal already writes one, so drop the copy (section headings like "## What happened" stay).
         body = DATED_HEADING.sub("", body.strip())
         entry = f"{ENTRY_SEPARATOR}## {when:%Y-%m-%d %H:%M} — {title}\n\n{body.strip()}\n"
-        with self.journal.open("a") as f:
+        with mind_lock(self.root), self.journal.open("a") as f:
             f.write(entry)
 
     def append_episode(self, record: dict) -> None:

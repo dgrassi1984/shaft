@@ -319,15 +319,17 @@ def add(root: Path, args: dict, source: str, now: datetime) -> str:
                 "conversation, a message already delivered to the operator with send_message, or an operator "
                 "message (his own, or his chat or mail watch) in this cycle's inbox. Tell the operator with "
                 "send_message first, then call commit_to again.")
+    from .state import mind_lock
     path = Path(root) / FILE      # every id ever written, not the fold's: the fold read every episode (5 s)
-    taken = {row.get("id") for row in (_rows(path.read_text(errors="replace")) if path.is_file() else [])}
-    prefix = f"c{_local(now):%m%d-%H%M}-"
-    n = 1
-    while prefix + str(n) in taken:
-        n += 1
-    cid = prefix + str(n)
-    _append(root, {"event": "made", "id": cid, **item, **refs, "due": due.isoformat(),
-                   "source": source, "at": _local(now).isoformat(), "sourced": True})
+    with mind_lock(Path(root)):   # the id is free until its row is written: another run of mine may be promising too
+        taken = {row.get("id") for row in (_rows(path.read_text(errors="replace")) if path.is_file() else [])}
+        prefix = f"c{_local(now):%m%d-%H%M}-"
+        n = 1
+        while prefix + str(n) in taken:
+            n += 1
+        cid = prefix + str(n)
+        _append(root, {"event": "made", "id": cid, **item, **refs, "due": due.isoformat(),
+                       "source": source, "at": _local(now).isoformat(), "sourced": True})
     return f"commitment {cid} recorded, due {item['due']}" + (f"; {refs['note']}" if "note" in refs else "")
 
 
