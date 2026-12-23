@@ -1,12 +1,32 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%lld comments' text was not found: they are on the first paragraph.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il testo di %lld commenti non è stato trovato: i commenti sono nel primo paragrafo."
+          }
+        }
+      }
+    },
     "%lld objects": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
             "value": "%lld oggetti"
+          }
+        }
+      }
+    },
+    "1 comment's text was not found: it is on the first paragraph.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il testo di 1 commento non è stato trovato: il commento è nel primo paragrafo."
           }
         }
       }
@@ -191,6 +211,26 @@
         }
       }
     },
+    "Download Word File": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scarica file Word"
+          }
+        }
+      }
+    },
+    "Download with Comments": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scarica con commenti"
+          }
+        }
+      }
+    },
     "Exit presentation": {
       "localizations": {
         "it": {
@@ -267,6 +307,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Note del relatore · %@"
+          }
+        }
+      }
+    },
+    "Preview": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anteprima"
           }
         }
       }
@@ -357,6 +407,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Diapositiva %lld"
+          }
+        }
+      }
+    },
+    "Save…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Salva…"
           }
         }
       }
@@ -467,6 +527,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Pagina web (HTML)…"
+          }
+        }
+      }
+    },
+    "Word file": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File Word"
           }
         }
       }

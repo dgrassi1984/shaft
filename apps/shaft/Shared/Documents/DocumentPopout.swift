@@ -1,8 +1,7 @@
 import SHAFTKit
 import SwiftUI
 
-/// Download an artifact as a PDF or a self-contained `<slug>.html` file whose own policy lets it load and send nothing
-/// (artifacts.py).
+/// Download an artifact as a PDF, a self-contained HTML page, or the original Word file with optional comments.
 struct ArtifactDownloadMenu: View {
     let slug: String
     let artifacts: ArtifactsStore
@@ -10,22 +9,39 @@ struct ArtifactDownloadMenu: View {
     let saver: DocumentSaver
 
     var body: some View {
-        let loaded = artifacts.open?.slug == slug
+        let page = artifacts.open?.slug == slug ? artifacts.open : nil
+        let loaded = page != nil
+        let word = loaded ? page?.word : artifacts.list?.artifacts.first(where: { $0.slug == slug })?.word
         Menu {
             Button { deck.downloadPDF(saver) } label: {
                 Text("PDF…", tableName: "Deck")
             }
             .disabled(!loaded || !deck.canPrint || deck.makingPDF)
-            Button {
-                Task {
-                    if let html = await artifacts.downloadHTML(slug: slug) {
-                        saver.save(Data(html.utf8), name: "\(slug).html")
-                    }
+            if let word {
+                Button {
+                    saver.downloadWord(slug: slug, name: word, comments: false, from: artifacts)
+                } label: {
+                    Text("Download Word File", tableName: "Deck")
                 }
-            } label: {
-                Text("Web Page (HTML)…", tableName: "Deck")
+                .disabled(!loaded || saver.fetching != nil)
+                Button {
+                    saver.downloadWord(slug: slug, name: word, comments: true, from: artifacts)
+                } label: {
+                    Text("Download with Comments", tableName: "Deck")
+                }
+                .disabled(saver.fetching != nil || page?.threads.contains(where: { $0.state == "open" }) != true)
+            } else {
+                Button {
+                    Task {
+                        if let html = await artifacts.downloadHTML(slug: slug) {
+                            saver.save(Data(html.utf8), name: "\(slug).html")
+                        }
+                    }
+                } label: {
+                    Text("Web Page (HTML)…", tableName: "Deck")
+                }
+                .disabled(!loaded)
             }
-            .disabled(!loaded)
         } label: {
             Label { Text("Download", tableName: "Deck") } icon: { Image(systemName: "arrow.down.doc") }
         }

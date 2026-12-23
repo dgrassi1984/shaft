@@ -249,6 +249,11 @@ struct ChatScreen: View {
         }
         .alert(preview.error ?? "", isPresented: Binding(get: { preview.error != nil },
                                                          set: { if !$0 { preview.error = nil } })) {
+            if let attachment = preview.wordFallback {
+                Button { preview.open(attachment, client: store.client) } label: {
+                    Text("Preview", tableName: "Deck")
+                }
+            }
             Button("OK", role: .cancel) {}
         }
         .threadGroupPrompts(groupActions)
