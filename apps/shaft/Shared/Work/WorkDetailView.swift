@@ -277,7 +277,7 @@ struct WorkDetailView: View {
                                 .tint(Color.brand)
                         }
                         if let ignore = acts.ignore {
-                            Button("Ignore", role: .destructive, action: ignore)
+                            Button(WaitingLabels.ignoreActionTitle(item), role: .destructive, action: ignore)
                                 .buttonStyle(.bordered)
                         }
                     }

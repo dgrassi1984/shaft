@@ -60,6 +60,10 @@ public extension APIClient {
         try await post("/app/v1/meetings/\(id)", json: ["title": title])
     }
 
+    func leaveMeetingUnnamed(_ id: String, leave: Bool) async throws -> Meeting {
+        try await post("/app/v1/meetings/\(id)", json: ["leave_unnamed": leave])
+    }
+
     func dismissMeetingAccountSuggestion(_ id: String) async throws -> Meeting {
         try await post("/app/v1/meetings/\(id)", json: ["dismiss_account_suggestion": true])
     }

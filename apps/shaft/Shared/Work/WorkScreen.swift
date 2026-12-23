@@ -475,7 +475,7 @@ struct WorkScreen: View {
                             .listRowSeparator(.hidden)
                             .swipeActions(edge: .trailing) {
                                 if case .item(let item, _) = row, let ignore = waitingActions(for: item).ignore {
-                                    Button("Ignore", systemImage: "xmark.circle", role: .destructive, action: ignore)
+                                    Button(WaitingLabels.ignoreActionTitle(item), systemImage: "xmark.circle", role: .destructive, action: ignore)
                                 }
                             }
                             .swipeActions(edge: .leading) {
@@ -1090,6 +1090,8 @@ struct WorkScreen: View {
                 return { model.openApproval = item.itemID }
             case .reminder:
                 return { model.openReminder = item.itemID }
+            case .meeting:
+                return { model.openMeeting = item.itemID }
             case .contact:
                 return { model.openContacts = true }
             case .question:
@@ -1125,7 +1127,7 @@ struct WorkScreen: View {
                     await instances.refresh()
                 }
             }
-        case .ask, .draft:
+        case .meeting where (item.voices ?? 0) > 0, .ask, .draft:
             {
                 Task {
                     await store.ignoreWaiting(.items([item.id]))

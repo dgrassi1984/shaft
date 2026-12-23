@@ -12,7 +12,7 @@ import shutil
 import tempfile
 from collections import Counter
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from fractions import Fraction
 from pathlib import Path
 from uuid import UUID
@@ -234,16 +234,13 @@ def list_meetings() -> list[dict]:
     return sorted(rows, key=lambda row: (datetime.fromisoformat(row["created"]), row["id"]), reverse=True)
 
 
-_COUNT_CACHE: dict[str, tuple[tuple[int, int], str | None, bool]] = {}
-"""Each meeting's (mtime, size) of meeting.json -> (state, unfiled), so a poll stats the folder instead of parsing it."""
+_COUNT_CACHE: dict[str, tuple[tuple[int, int], dict]] = {}
+"""Each meeting's (mtime, size) of meeting.json -> metadata, so a poll stats the folder instead of parsing it."""
 
 
-def counts() -> dict:
-    """The sidebar's Meetings marks: {"processing": meetings queued for or in transcription, "unfiled": transcribed
-    (ready) meetings no account holds yet}. Read without the meeting locks: the instances list asks on every poll, and
-    meeting.json is only ever replaced whole (_save), so a read sees one version or the other. A meeting that cannot be
-    read (deleted meanwhile, torn, not an object) counts for neither: it must never fail the chat list."""
-    processing = unfiled = 0
+def _count_rows() -> list[dict]:
+    """Read atomic metadata without meeting locks; skip unreadable meetings."""
+    rows = []
     seen = set()
     try:
         folders = [folder for folder in _root().iterdir() if re.fullmatch(ID, folder.name)]
@@ -259,19 +256,51 @@ def counts() -> dict:
                 metadata = json.loads(path.read_bytes())
                 if not isinstance(metadata, dict):
                     continue
-                cached = (key, metadata.get("state"), metadata.get("account") is None)
+                if isinstance(metadata.get("title"), str):
+                    metadata["title"].encode()  # A damaged title must not break the response's UTF-8 encoding.
+                cached = (key, {**metadata, "id": folder.name})
                 _COUNT_CACHE[folder.name] = cached
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             continue
         seen.add(folder.name)
-        _, state, no_account = cached
-        if state in ("queued", "processing"):
-            processing += 1
-        elif state == "ready" and no_account:
-            unfiled += 1
+        rows.append(cached[1])
     for gone in set(_COUNT_CACHE) - seen:
         _COUNT_CACHE.pop(gone, None)
-    return {"processing": processing, "unfiled": unfiled}
+    return rows
+
+
+def waiting_meetings(rows=None) -> list[dict]:
+    """Ready meetings that need filing or still have recent voices to name."""
+    since = datetime.now().astimezone() - timedelta(days=core.WAITING_QUESTION_DAYS)
+    waiting = []
+    for row in _count_rows() if rows is None else rows:
+        if row.get("state") != "ready":
+            continue
+        unfiled = row.get("account") is None
+        at = row.get("ready_at") or row.get("ended") or row.get("created")
+        try:
+            recent = datetime.fromisoformat(at).astimezone() >= since
+        except (ValueError, TypeError, OverflowError, OSError):
+            recent = False
+            at = None
+        voices = 0
+        if recent and row.get("names_left") is not True:
+            voices = unnamed_speakers(row) or 0
+        if unfiled or voices:
+            title = row.get("title")
+            if not isinstance(title, str) or not title.strip():
+                title = "Untitled meeting"
+            waiting.append({"id": row["id"], "title": title, "at": at,
+                            "unfiled": unfiled, "voices": voices})
+    return waiting
+
+
+def counts() -> dict:
+    """The sidebar's Meetings marks, read without locks on every poll."""
+    rows = _count_rows()
+    waiting = waiting_meetings(rows)
+    return {"processing": sum(row.get("state") in ("queued", "processing") for row in rows),
+            "unfiled": sum(row["unfiled"] for row in waiting), "waiting": len(waiting)}
 
 
 _UNNAMED_CACHE: dict[str, tuple[tuple[int, int], int | None]] = {}
@@ -315,6 +344,19 @@ def _account_alias(alias, *, configured=True) -> str:
 
 
 def update(meeting_id: str, changes: dict) -> dict:
+    if "leave_unnamed" in changes:
+        leave = changes["leave_unnamed"]
+        if len(changes) != 1 or type(leave) is not bool:
+            raise Invalid("Supply leave_unnamed: true or false on its own.")
+        with _locked(meeting_id) as (folder, metadata):
+            if leave:
+                if metadata["state"] != "ready" or not unnamed_speakers(metadata):
+                    raise Conflict("This meeting is not ready or has no unnamed voices.")
+                metadata["names_left"] = True
+            else:
+                metadata.pop("names_left", None)
+            _save(folder, metadata)
+            return metadata
     if "dismiss_account_suggestion" in changes:
         if len(changes) != 1 or changes["dismiss_account_suggestion"] is not True:
             raise Invalid("Supply dismiss_account_suggestion: true on its own.")
@@ -744,7 +786,9 @@ def _complete_processing(folder: Path, metadata: dict, transcript: dict, markdow
         metadata["notified"] = None                 # owed: delivered below, or at the worker's next start
     metadata.update(state="ready", published=True, warnings=transcript.get("warnings", []),
                     error=None, processed_with=transcript["processed_with"],
-                    ready_revision=secrets.token_hex(16))
+                    ready_revision=secrets.token_hex(16),
+                    ready_at=datetime.now().astimezone().isoformat(timespec="microseconds"))
+    metadata.pop("names_left", None)
     metadata.pop("progress", None)
     _refresh_suggestion(folder, metadata, transcript)
     _save(folder, metadata)

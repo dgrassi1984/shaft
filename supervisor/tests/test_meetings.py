@@ -12,7 +12,7 @@ from email.message import Message
 from threading import Event
 from unittest import mock
 
-from supervisor import meetings, messages, web, webpush
+from supervisor import apns, meetings, messages, speakers, web, webpush
 from supervisor.tests.test_app_api import AppTest
 from supervisor.tests.test_web import HOST, ME
 
@@ -192,8 +192,9 @@ class MeetingTest(AppTest):
 
     def test_sidebar_counts_meetings_in_transcription_and_ready_ones_no_account_holds(self):
         # The sidebar's Meetings marks come with the chat list: a spinner while a meeting waits for or is in
-        # transcription, a count of transcribed meetings to file. Uploading, failed and filed meetings count for neither.
-        self.assertEqual(self.get("/app/v1/instances")["meetings"], {"processing": 0, "unfiled": 0})
+        # transcription, a count of ready meetings to file or name. These transcripts have no voices to name.
+        self.assertEqual(self.get("/app/v1/instances")["meetings"],
+                         {"processing": 0, "unfiled": 0, "waiting": 0})
         self.create()                                                     # still uploading
         ids = []
         for _ in range(5):
@@ -208,15 +209,93 @@ class MeetingTest(AppTest):
         meetings.set_state(failed, "failed", error="Example error")
         with meetings._locked(filed) as (folder, metadata):
             meetings._save(folder, {**metadata, "account": "example"})
-        self.assertEqual(meetings.counts(), {"processing": 2, "unfiled": 1})
-        self.assertEqual(self.get("/app/v1/instances")["meetings"], {"processing": 2, "unfiled": 1})
+        self.assertEqual(meetings.counts(), {"processing": 2, "unfiled": 1, "waiting": 1})
+        self.assertEqual(self.get("/app/v1/instances")["meetings"],
+                         {"processing": 2, "unfiled": 1, "waiting": 1})
         (self.sup / "meetings" / queued / "meeting.json").write_text("{")  # a torn read is skipped, never a 500
-        self.assertEqual(meetings.counts(), {"processing": 1, "unfiled": 1})
+        self.assertEqual(meetings.counts(), {"processing": 1, "unfiled": 1, "waiting": 1})
         (self.sup / "meetings" / processing / "meeting.json").write_text("null")  # valid JSON, not a meeting
         (self.sup / "meetings" / unfiled / "meeting.json").unlink()
         (self.sup / "meetings" / unfiled / "meeting.json").mkdir()        # unreadable
-        self.assertEqual(meetings.counts(), {"processing": 0, "unfiled": 0})
-        self.assertEqual(self.get("/app/v1/instances")["meetings"], {"processing": 0, "unfiled": 0})
+        self.assertEqual(meetings.counts(), {"processing": 0, "unfiled": 0, "waiting": 0})
+        self.assertEqual(self.get("/app/v1/instances")["meetings"],
+                         {"processing": 0, "unfiled": 0, "waiting": 0})
+
+    def assert_waiting_meetings(self, ids):
+        rows = [r for r in self.get("/app/v1/waiting")["items"] if r["kind"] == "meeting"]
+        self.assertEqual([r["id"] for r in rows], ids)
+        self.assertEqual(meetings.counts()["waiting"], len(ids))
+        self.assertEqual(self.get("/app/v1/instances")["meetings"]["waiting"], len(ids))
+
+    def test_names_left_and_naming_change_waiting_badge_and_list(self):
+        path, folder = self.create(account="example")
+        self.assertEqual(self.finish(path, b"", 0).status, 200)
+        meetings.set_state(folder.name, "processing")
+        transcript = {"meeting": folder.name, "segments": [], "gaps": [], "processed_with": {"engine": "example"},
+                      "speakers": {"S1": {"channel": 1, "seconds": 3}}}
+        meetings.complete_processing(folder.name, transcript, "")
+        row = self.get(path)
+        self.assertNotIn("names_left", row)
+        self.assertIsNotNone(datetime.fromisoformat(row["ready_at"]).utcoffset())
+        self.assert_waiting_meetings([folder.name])
+        with mock.patch.object(meetings.json, "loads", wraps=json.loads) as parse, \
+             mock.patch.object(meetings, "_locked", side_effect=AssertionError("poll must not lock")):
+            self.assertEqual(meetings.counts()["waiting"], 1)
+            self.assertEqual(len(meetings.waiting_meetings()), 1)
+            parse.assert_not_called()
+        for leave, ids in ((True, []), (False, [folder.name]), (True, [])):
+            apns.refresh_widgets.reset_mock()
+            row = self.get(path, method="POST", data={"leave_unnamed": leave})
+            if leave:
+                self.assertIs(row["names_left"], True)
+            else:
+                self.assertNotIn("names_left", row)
+            self.assertEqual(row["unnamed_speakers"], 1)
+            self.assert_waiting_meetings(ids)
+            apns.refresh_widgets.assert_called_once_with()
+
+        self.get(path + "/reprocess", method="POST")
+        self.assert_waiting_meetings([])
+        meetings.set_state(folder.name, "processing")
+        meetings.complete_processing(folder.name, transcript, "")
+        self.assertNotIn("names_left", self.get(path))
+        self.assert_waiting_meetings([folder.name])
+        speakers._save_vectors(folder / "speakers.npz", {"S1": (1, 0)})
+        apns.refresh_widgets.reset_mock()
+        self.get(path + "/speakers", method="POST", data={"label": "S1", "name": "Example"})
+        self.assert_waiting_meetings([])
+        apns.refresh_widgets.assert_called_once_with()
+        self.assert_error(self.api(path, "POST", {"leave_unnamed": True}), 409, "refused")
+
+        apns.refresh_widgets.reset_mock()
+        self.get(path, method="POST", data={"account": None})
+        self.assert_waiting_meetings([folder.name])
+        apns.refresh_widgets.assert_called_once_with()
+        apns.refresh_widgets.reset_mock()
+        with mock.patch("supervisor.google.account", return_value={"alias": "example"}):
+            self.get(path, method="POST", data={"account": "example"})
+        self.assert_waiting_meetings([])
+        apns.refresh_widgets.assert_called_once_with()
+
+        self.get(path + "/reprocess", method="POST")
+        meetings.set_state(folder.name, "processing")
+        transcript["speakers"]["S2"] = {"name": "Example", "channel": 1, "seconds": 3}
+        meetings.complete_processing(folder.name, transcript, "")
+        self.assert_waiting_meetings([folder.name])
+        apns.refresh_widgets.reset_mock()
+        self.get(path + "/speakers", method="POST", data={"label": "S1", "merge_into": "S2"})
+        self.assert_waiting_meetings([])
+        apns.refresh_widgets.assert_called_once_with()
+
+    def test_leave_unnamed_validates_body_and_ready_state(self):
+        path, _ = self.create()
+        for body in ({"leave_unnamed": 1}, {"leave_unnamed": "true"}, {"leave_unnamed": None},
+                     {"leave_unnamed": True, "title": "Example"},
+                     {"leave_unnamed": False, "dismiss_account_suggestion": True}):
+            with self.subTest(body=body):
+                self.assert_error(self.api(path, "POST", body), 400, "bad_request")
+        self.assert_error(self.api(path, "POST", {"leave_unnamed": True}), 409, "refused")
+        self.assertNotIn("names_left", self.get(path))
 
     def test_unnamed_speakers_uses_the_saved_transcript_and_reuses_the_count_until_it_changes(self):
         path, folder = self.create()

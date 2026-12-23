@@ -10,6 +10,7 @@ public enum MeetingStatus: CaseIterable, Sendable, Hashable {
         case "queued": self = .waiting
         case "processing": self = .transcribing
         case "ready" where meeting.needsAccount: self = .needsAccount
+        case "ready" where meeting.namesLeft == true: self = .ready
         case "ready":
             guard let count = meeting.unnamedSpeakers, count >= 0 else { return nil }
             self = count > 0 ? .unnamedVoices : .ready
@@ -49,7 +50,7 @@ public enum MeetingStatus: CaseIterable, Sendable, Hashable {
         case .transcribing: "Listen is processing the recording."
         case .needsAccount: "Choose an account to file the meeting under."
         case .unnamedVoices: "The transcript has speakers without names."
-        case .ready: "The meeting is filed and all voices have names."
+        case .ready: "The meeting is filed and no voice is waiting for a name."
         }
     }
 }
@@ -59,6 +60,17 @@ public enum MeetingStatus: CaseIterable, Sendable, Hashable {
 public enum MeetingPresentation {
     public static func voicesToName(_ count: Int) -> String {
         count == 1 ? "1 voice to name" : "\(count) voices to name"
+    }
+
+    public static func voicesToName(_ meeting: Meeting) -> String? {
+        guard meeting.state == "ready", meeting.namesLeft != true,
+              let count = meeting.unnamedSpeakers, count > 0 else { return nil }
+        return voicesToName(count)
+    }
+
+    public static func speakerSummary(unnamed: Int, namesLeft: Bool) -> String {
+        if unnamed == 0 { return "All named" }
+        return namesLeft ? "\(unnamed) left unnamed" : "\(unnamed) unnamed"
     }
 
     public static func transcriptionLabel(_ progress: Meeting.Progress?) -> String {

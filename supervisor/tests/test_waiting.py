@@ -4,7 +4,7 @@ import time
 from datetime import datetime, timedelta
 from unittest import mock
 
-from supervisor import app_api, calendar_proposals, contacts, contacts_messages, core, messages
+from supervisor import apns, app_api, calendar_proposals, contacts, contacts_messages, core, meetings, messages
 from supervisor import outbox, questions, reminders, waiting, web_chat, work
 from supervisor.tests.test_app_api import AppTest
 
@@ -48,7 +48,7 @@ class WaitingTest(AppTest):
         self.assertEqual(rows[key], {
             "kind": "question", "id": key, "instance": NAME, "title": "x" * 120 + "…", "detail": None,
             "at": app_api.stamp(AT), "until": None, "cid": "from", "key": key,
-            "file": "q 1#.md", "choices": None, "text": "x" * 121 + "\nSecond line", "rev": None, "work": None,
+            "file": "q 1#.md", "choices": None, "text": "x" * 121 + "\nSecond line", "rev": None, "work": None, "voices": None,
         })
         self.assertEqual({k: r["cid"] for k, r in rows.items()}, {
             key: "from", "sdirect.md": thread["id"], "stalk.md": thread["id"], "smain.md": "from",
@@ -173,6 +173,67 @@ class WaitingTest(AppTest):
         tick.assert_not_called()
         self.assertEqual((row["kind"], row["id"], row["title"], row["detail"], row["at"]),
                          ("contact", contact["id"], contact["name"], "2 messages waiting", app_api.stamp(at + 1)))
+
+    def test_waiting_meetings_age_fallback_details_and_ignore(self):
+        now = datetime.now().astimezone()
+        recent = (now - timedelta(days=1)).isoformat()
+        older = (now - timedelta(days=2)).isoformat()
+        stale = (now - timedelta(days=core.WAITING_QUESTION_DAYS + 1)).isoformat()
+
+        def ready(account, title, *, at=None, ended=None, created=stale, voices=3):
+            row = meetings.create({"mode": "inperson", "started": created, "device": "example", "ext": "caf"})
+            with meetings._locked(row["id"]) as (folder, metadata):
+                metadata.update(account=account, title=title, state="ready", created=created, ended=ended)
+                if at is not None:
+                    metadata["ready_at"] = at
+                meetings._save(folder, metadata)
+                meetings._write_transcript(folder, {"speakers": {str(i): {} for i in range(voices)}}, "")
+            return row["id"]
+
+        filed = ready("example", "Filed", at=stale)
+        unfiled = ready(None, "", at=stale)
+        both = ready(None, "Both **literal**", at=recent)
+        legacy = ready("example", "Legacy", ended=older, voices=1)
+        created = (now - timedelta(hours=12)).isoformat()
+        created_only = ready("example", "Created", created=created, voices=1)
+        broken = ready(None, "Broken", at=recent)
+        (self.sup / "meetings" / broken / "meeting.json").write_text("{")
+        self.question("open.md")
+        result = self.get(ROUTE)
+        self.assertEqual(result["count"], 5)
+        self.assertEqual(result["by_instance"], {NAME: 1})
+        question, *rows = result["items"]
+        self.assertEqual(question["kind"], "question")
+        self.assertIsNone(question["voices"])
+        self.assertEqual([(r["id"], r["title"], r["detail"], r["voices"], r["at"]) for r in rows], [
+            (unfiled, "Untitled meeting", "Needs an account", 0, app_api.stamp(stale)),
+            (legacy, "Legacy", "1 voice to name", 1, app_api.stamp(older)),
+            (both, "Both **literal**", "Needs an account · 3 voices to name", 3, app_api.stamp(recent)),
+            (created_only, "Created", "1 voice to name", 1, app_api.stamp(created)),
+        ])
+        self.assertTrue(all(r["kind"] == "meeting" and r["instance"] is None for r in rows))
+        self.assertEqual(meetings.counts(), {"processing": 0, "unfiled": 2, "waiting": 4})
+        sidebar = self.get("/app/v1/instances")
+        self.assertEqual(sidebar["meetings"], meetings.counts())
+        self.assertEqual(sidebar["waiting"], {"count": 5, "by_instance": {NAME: 1}})
+
+        # An already cached meeting ages out without a metadata or transcript rewrite.
+        with mock.patch.object(meetings, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = now + timedelta(days=core.WAITING_QUESTION_DAYS - 1, seconds=1)
+            self.assertEqual(meetings.counts(), {"processing": 0, "unfiled": 2, "waiting": 3})
+            self.assertEqual([r["id"] for r in waiting.items([NAME]) if r["kind"] == "meeting"],
+                             [unfiled, both, created_only])
+        apns.refresh_widgets.reset_mock()
+        skipped = [f"meeting:{unfiled}", f"meeting:{filed}", f"meeting:{broken}", "meeting:missing"]
+        ids = [*skipped, f"meeting:{both}", f"meeting:{legacy}"]
+        self.assertEqual(self.get(IGNORE_ROUTE, method="POST", data={"items": ids}),
+                         {"ignored": 2, "skipped": skipped})
+        apns.refresh_widgets.assert_called_once_with()
+        self.assertIs(meetings.get(both)["names_left"], True)
+        self.assertNotIn("names_left", meetings.get(unfiled))
+        rows = [r for r in self.get(ROUTE)["items"] if r["kind"] == "meeting"]
+        self.assertEqual([(r["id"], r["voices"]) for r in rows], [(unfiled, 0), (both, 0), (created_only, 1)])
+        self.assertEqual(meetings.counts()["waiting"], len(rows))
 
     def test_source_error_is_logged_and_other_items_are_returned(self):
         self.question("open.md")
