@@ -126,9 +126,11 @@ import WebKit
 ///     swipefeed <dy> <n>            a trackpad swipe on the feed: <n> finger events of <dy> points, then momentum
 ///     feedgeom                      log where the feed is scrolled, how tall it is, and whether what is on screen of it
 ///                                   draws anything (a chat that opens blank until scrolled draws nothing)
-///     feedwatch <seconds>           sample the feed's scroll position and height a frame apart; log whether they settle
+///     feedwatch <seconds>           sample the feed's scroll position and height a frame apart; log whether they settle,
+///                                   and how many moves the feed made
 ///     feedblank <n>                 go to the feed's end and take its next <n> scroll views for blank ones: it is made anew
 ///                                   with every row built, twice at most
+///     feedmute <on|off>             take the last row's marker for silent: a landing must still settle
 ///     latest                        what a click on "↓ Latest" or "↓ New below" does
 ///     dictation                     log the dictation last started (the composer's, a Reply card's, a comment's), else the
 ///                                   composer's: idle, starting, listening, downloading; and the draft
@@ -1256,6 +1258,7 @@ enum MacDevDriver {
         case "feedwatch":
             guard let seconds = Double(rest), seconds.isFinite, seconds > 0 else { return log("feedwatch <seconds>") }
             let start = ProcessInfo.processInfo.systemUptime
+            let startMoves = FeedView.moves
             var previous: (y: CGFloat, height: CGFloat)?
             var samples = 0, yChanges = 0, heightChanges = 0, reversals = 0, direction = 0
             var minHeight = CGFloat.infinity, maxHeight: CGFloat = 0
@@ -1292,7 +1295,8 @@ enum MacDevDriver {
                     log("feedwatch: samples \(samples), y changes \(yChanges), height changes \(heightChanges), "
                         + "reversals \(reversals), min/max height \(range), "
                         + "last change \(last) of \(Int(elapsed * 1000)) ms, end \(end) pt below, "
-                        + (drawn == 0 ? "BLANK" : "shown") + " -> " + (moving ? "MOVING" : "rest"))
+                        + (drawn == 0 ? "BLANK" : "shown") + " -> " + (moving ? "MOVING" : "rest")
+                        + ", moves \(FeedView.moves - startMoves)")
                     break
                 }
                 try? await Task.sleep(for: .milliseconds(16))
@@ -1301,6 +1305,9 @@ enum MacDevDriver {
             guard let count = Int(rest), count > 0 else { return log("feedblank <n>") }
             FeedView.pretendBlank = count
             state.screen?.jumpToLatest += 1
+        case "feedmute":
+            guard ["on", "off"].contains(rest) else { return log("feedmute <on|off>") }
+            FeedView.muteMarker = rest == "on"
         case "latest":
             state.screen?.jumpToLatest += 1
         case "quit":

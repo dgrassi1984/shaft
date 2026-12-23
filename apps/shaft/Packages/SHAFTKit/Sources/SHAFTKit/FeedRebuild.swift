@@ -3,7 +3,7 @@
 /// A lazy feed can open, or be left by a resize, past its last row: it draws nothing there, and going to its foot or its
 /// last row again may change nothing. Until 1.1.2 it was sent there 120 times in ten seconds (the scroll bar trembled) and
 /// then left blank until the reader scrolled up. Still blank after a few moves, the scroll view is made anew with every row
-/// built: its heights are measured, not estimated. Made anew lazy, it was blank again each time (2026-12-23).
+/// built: its heights are measured, not estimated. Made anew lazy, it stayed blank 11 times in 12 (2026-12-23).
 public struct FeedRebuild: Equatable, Sendable {
     /// Moves to the end that leave the feed blank, one after the other, before its scroll view is made anew.
     public static let movesBefore = 5

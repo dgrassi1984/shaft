@@ -32,9 +32,14 @@ struct FeedView: View {
     /// The last row whose end is on screen: at the feed's end it must be the last one, else the lazy feed may be at
     /// an estimated end where nothing is built (a blank chat).
     @State private var lastOnScreen: String?
-    /// The rows built and on screen, and whether each one's end is, kept as SwiftUI works them out (`latest`'s reason).
-    /// None while the feed has rows is a blank chat.
-    @State private var drawn = OSAllocatedUnfairLock(initialState: [String: Bool]())
+    /// The rows on screen, as the scroll view reports them, kept as they come (`latest`'s reason). The last row's own marker
+    /// can miss its report with the row in full view (operator's Mac, 2026-12-23): the feed then went up and down for nine
+    /// seconds, 160 moves. Measuring each row instead made long chats open blank more often.
+    @State private var visible = OSAllocatedUnfairLock(initialState: Set<String>())
+    /// Whether any row is on screen: `visible` changes without updating the view, and `stranded` must hear of a feed left blank.
+    @State private var showsRows = false
+    /// The last row when a landing gave up on it with other rows on screen: going to it again would only move what is read.
+    @State private var stoppedAt: String?
     /// Landings made for a feed left without its last row, since one last stayed at its end or the reader last moved it.
     @State private var rescues = 0
     /// The scroll view shown, made anew when it is blank and moves do not change that (`FeedRebuild`).
@@ -52,46 +57,16 @@ struct FeedView: View {
     #if DEBUG
     /// How many scroll views the landing takes for blank ones, for the Mac dev driver's `feedblank`.
     static var pretendBlank = 0
+    /// The last row's marker is taken for silent, for the Mac dev driver's `feedmute`.
+    static var muteMarker = false
+    /// The times any feed was sent somewhere without animation, for the Mac dev driver's `feedwatch`.
+    static var moves = 0
     #endif
 
     var body: some View {
         let newest = FeedRows.newestKey(feed)
-        scroll { feedRows(newest: newest) }
-        .readingTextSize()
-        .foregroundStyle(Color.textPrimary)
-        .background(Color.canvas)
-        .scrollPosition($position)
-        .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .scrollDismissesKeyboard(.interactively)
-        .onScrollGeometryChange(for: FeedEnd.Distance.self) { [latest] geometry in
-            let points = Self.points(geometry)
-            latest.withLock { $0 = points }
-            return FeedEnd.Distance(points)
-        } action: { _, new in
-            end.measured(new)
-        }
-        .onScrollGeometryChange(for: FeedHeight.self) { geometry in
-            FeedHeight(content: geometry.contentSize.height, viewport: geometry.containerSize.height,
-                       topInset: geometry.contentInsets.top, bottomInset: geometry.contentInsets.bottom)
-        } action: { _, _ in
-            // Card and composer insets can change while a reply streams. Leave a reader's offset alone.
-            if end.follows { stickToBottom() }
-        }
-        .onScrollPhaseChange { _, phase, context in
-            switch phase {
-            case .tracking: end.moving(touched: true)
-            case .interacting:
-                end.moving(touched: false)
-                if !blank {                                     // the reader's move ends what was tried before it
-                    rescues = 0
-                    rebuild.landed()
-                }
-            case .idle, .decelerating: if end.released(at: Self.distance(context.geometry)) { stickToBottom() }
-            default: end.animating()
-            }
-        }
-        // Up to here is what a rebuild makes anew; the tasks and the reader's place below outlive it.
-        .id(rebuild.count)
+        scroll(newest: newest)
+        // The tasks and the reader's place below outlive a scroll view made anew.
         .onChange(of: newest != nil && endOnScreen == newest, initial: true) { _, onScreen in newestVisible(onScreen) }
         .onChange(of: screen.chat.showingAll) { _, all in
             guard all else { return }
@@ -125,10 +100,6 @@ struct FeedView: View {
             guard stranded else { return }
             try? await Task.sleep(for: .milliseconds(300))      // a row being measured shows in a frame or two
             guard !Task.isCancelled, stranded else { return }
-            if let last = rows.last?.id, lastDrawn, FeedEnd.Distance(latest.withLock({ $0 })) == .atEnd {
-                lastOnScreen = last                             // on screen, and the report was skipped
-                return
-            }
             guard rescues < 3 && !rebuild.exhausted else {
                 // What the next blank chat needs to be understood: it is left following its end without its last row.
                 Self.log.notice("feed stranded: \(state, privacy: .public)")
@@ -189,23 +160,71 @@ struct FeedView: View {
 
     /// The scroll view: lazy, until a lazy one was blank (`FeedRebuild`). The choice is between whole scroll views, never
     /// inside one: with the `if` around the stack alone, 12 of 48 long chats opened blank, against 5 without it (2026-12-23).
+    /// Made anew lazy, a blank one stayed blank 11 times in 12; with every row built, 16 of 16 came back.
     @ViewBuilder
-    private func scroll(@ViewBuilder _ content: () -> some View) -> some View {
+    private func scroll(newest: String?) -> some View {
         if rebuild.eager {
-            ScrollView {
-                VStack(alignment: .leading, spacing: style.spacing.turn, content: content)
+            chrome(ScrollView {
+                VStack(alignment: .leading, spacing: style.spacing.turn) { feedRows(newest: newest) }
                     .padding(.top, metrics.fade)
                     .scrollTargetLayout()
-            }
+            })
         } else {
-            ScrollView {
+            chrome(ScrollView {
                 // Lazy: a chat opens with only the rows on screen built (each message's text is rendered and measured as
                 // it is built: 80 turns of real answers held the main thread 650 ms per switch when all were built).
-                LazyVStack(alignment: .leading, spacing: style.spacing.turn, content: content)
+                LazyVStack(alignment: .leading, spacing: style.spacing.turn) { feedRows(newest: newest) }
                     .padding(.top, metrics.fade)
                     .scrollTargetLayout()
+            })
+        }
+    }
+
+    /// What a rebuild makes anew with the scroll view.
+    private func chrome(_ scroll: some View) -> some View {
+        scroll
+        .readingTextSize()
+        .foregroundStyle(Color.textPrimary)
+        .background(Color.canvas)
+        .scrollPosition($position)
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .scrollDismissesKeyboard(.interactively)
+        .onScrollGeometryChange(for: FeedEnd.Distance.self) { [latest] geometry in
+            let points = Self.points(geometry)
+            latest.withLock { $0 = points }
+            return FeedEnd.Distance(points)
+        } action: { _, new in
+            end.measured(new)
+        }
+        .onScrollGeometryChange(for: FeedHeight.self) { geometry in
+            FeedHeight(content: geometry.contentSize.height, viewport: geometry.containerSize.height,
+                       topInset: geometry.contentInsets.top, bottomInset: geometry.contentInsets.bottom)
+        } action: { _, _ in
+            // Card and composer insets can change while a reply streams. Leave a reader's offset alone.
+            if end.follows { stickToBottom() }
+        }
+        .onScrollPhaseChange { _, phase, context in
+            switch phase {
+            case .tracking: end.moving(touched: true)
+            case .interacting:
+                end.moving(touched: false)
+                if !blank {                                     // the reader's move ends what was tried before it
+                    rescues = 0
+                    rebuild.landed()
+                }
+            case .idle, .decelerating: if end.released(at: Self.distance(context.geometry)) { stickToBottom() }
+            default: end.animating()
             }
         }
+        .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { [visible, made = rebuild.count] ids in
+            let ids = Set(ids)
+            visible.withLock { $0 = ids }
+            guard made == rebuild.count else { return }         // a scroll view already replaced, reporting as it goes
+            let shows = rows.contains { ids.contains($0.id) }
+            if shows != showsRows { showsRows = shows }
+            if !shows { lastOnScreen = nil }                    // a row taken away may never say it left
+        }
+        .id(rebuild.count)
     }
 
     @ViewBuilder
@@ -234,24 +253,11 @@ struct FeedView: View {
                             }
                     }
                 }
-                .onGeometryChange(for: Bool?.self) { [drawn, id = row.id] proxy in
-                    let bounds = proxy.bounds(of: .scrollView) ?? .null
-                    let seen = bounds.intersects(CGRect(origin: .zero, size: proxy.size))
-                        ? bounds.maxY >= proxy.size.height : nil
-                    drawn.withLock { $0[id] = seen }
-                    return seen
-                } action: { seen in
-                    // `lastOnScreen` can be set without its marker's report (`stranded`), which then never clears it.
-                    if seen != true, lastOnScreen == row.id { lastOnScreen = nil }
-                }
-                .onDisappear { [drawn, id = row.id] in
-                    drawn.withLock { $0[id] = nil }
-                    if lastOnScreen == id { lastOnScreen = nil }
-                }
                 .background(alignment: .bottom) {
                     if row.id == rows.last?.id {
                         Color.clear.frame(height: 1)
-                            .onScrollVisibilityChange { visible in
+                            .onScrollVisibilityChange { [made = rebuild.count] visible in
+                                guard made == rebuild.count else { return }
                                 if visible { lastOnScreen = row.id } else if lastOnScreen == row.id { lastOnScreen = nil }
                             }
                     }
@@ -262,24 +268,29 @@ struct FeedView: View {
         Color.clear.frame(height: max(metrics.fade - style.spacing.turn + 1, 1)).id(Self.bottomID)
     }
 
-    /// The last row is built and its end on screen.
+    /// The last row's marker reported its end on screen.
+    private var lastReported: Bool {
+        #if DEBUG
+        if Self.muteMarker { return false }
+        #endif
+        return lastOnScreen != nil && lastOnScreen == rows.last?.id
+    }
+
+    /// The last row is on screen, by its marker or by the scroll view's report: either can be missing.
     private var lastDrawn: Bool {
         guard let last = rows.last?.id else { return false }
-        return drawn.withLock { $0[last] } == true
+        return lastReported || visible.withLock { $0.contains(last) }
     }
 
-    /// No row lies on screen, or the feed is at its end and its last row does not. An earlier row can be recorded there with
-    /// nothing drawn: one of 144 long chats stayed blank that way (2026-12-23).
+    /// The feed has rows and none is on screen.
     private var blank: Bool {
-        guard let last = rows.last?.id else { return false }
-        let atEnd = FeedEnd.Distance(latest.withLock { $0 }) == .atEnd
-        return drawn.withLock { $0.isEmpty || (atEnd && $0[last] == nil) }
+        !rows.isEmpty && !lastReported && visible.withLock { [rows] ids in !rows.contains { ids.contains($0.id) } }
     }
 
-    /// Following its end with the last row not reported on screen: the lazy feed may lie where it has built nothing. A
-    /// resize or a panel opening can leave it there, with no move under way to see through.
+    /// Following its end with the last row not on screen: the lazy feed may lie where it has built nothing. A resize or a
+    /// panel opening can leave it there, with no move under way to see through.
     private var stranded: Bool {
-        end.follows && !end.landing && lastOnScreen != rows.last?.id && !rows.isEmpty
+        end.follows && !end.landing && !rows.isEmpty && !lastDrawn && (!showsRows || stoppedAt != rows.last?.id)
     }
 
     /// Sees a move to the end through. The lazy feed places its foot by estimated heights: rows measured on arrival can
@@ -305,7 +316,13 @@ struct FeedView: View {
             #else
             let pretend = false
             #endif
-            let there = hear() == .atEnd && lastDrawn && !pretend
+            let atEnd = hear() == .atEnd
+            let there = atEnd && lastDrawn && !pretend
+            if atEnd && !there && !blank && !pretend && moves >= FeedRebuild.movesBefore {
+                stoppedAt = rows.last?.id
+                rescues = 0                                     // kept for a feed that shows nothing
+                break
+            }
             blanks = blank || pretend ? blanks + 1 : 0
             if blanks > FeedRebuild.movesBefore {
                 Self.log.notice("feed blank: \(state, privacy: .public)")
@@ -314,7 +331,8 @@ struct FeedView: View {
                 rests = 0
                 // Its own records: the scroll view it replaces may still report as it goes.
                 latest = OSAllocatedUnfairLock(initialState: 0.0)
-                drawn = OSAllocatedUnfairLock(initialState: [:])
+                visible = OSAllocatedUnfairLock(initialState: [])
+                showsRows = false
                 lastOnScreen = nil
                 endOnScreen = nil
                 position = ScrollPosition(id: Self.bottomID, anchor: .bottom)
@@ -350,7 +368,7 @@ struct FeedView: View {
 
     /// The feed's landing state, for the log: no message text, only where it is and what it has drawn.
     private var state: String {
-        let shown = drawn.withLock { $0.count }
+        let shown = visible.withLock { [rows] ids in rows.filter { ids.contains($0.id) }.count }
         return "end \(Int(latest.withLock { $0 })) pt below, rows \(rows.count), on screen \(shown), last \(lastDrawn), "
             + "rescues \(rescues), made anew \(rebuild.count), eager \(rebuild.eager), follows \(end.follows)"
     }
@@ -358,6 +376,9 @@ struct FeedView: View {
     private func stickToBottom() { stick(to: Self.bottomID) }
 
     private func stick(to id: String) {
+        #if DEBUG
+        Self.moves += 1
+        #endif
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) { position.scrollTo(id: id, anchor: .bottom) }

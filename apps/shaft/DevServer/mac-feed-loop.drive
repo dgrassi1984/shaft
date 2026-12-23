@@ -1,7 +1,9 @@
 # A long chat opened repeatedly can keep scrolling by itself, then go blank until scrolled up.
 # Seed it with `fixture_server.py act ... rich ada 160`; look for MOVING or BLANK in the feedwatch lines.
-# The fault itself is rare (more often on long threads) and this drive may not meet it; the `feedblank` steps at the end
-# take the feed for a blank one, to see it made anew with every row built: both must end shown and at rest.
+# The fault itself is rare (more often on long threads) and this drive may not meet it; with
+# `feedmute on` (the last row's marker silent) the feed must rest: it made about 112 moves in 7 s until 2026-12-23. The
+# `feedblank` steps at the end take the feed for a blank one, to see it made anew with every row built: both must end shown
+# and at rest.
 open ada
 until
 feedwatch 4
@@ -80,6 +82,10 @@ until
 open ada
 until
 feedwatch 4
+feedmute on
+latest
+feedwatch 8
+feedmute off
 feedblank 1
 feedwatch 3
 feedblank 2
