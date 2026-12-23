@@ -135,8 +135,8 @@ All other calls stop at `SHAFT_CODEX_WEEKLY_PCT` (85% by default).
 At the applicable cap or after another Codex failure, a live run
 uses the configured cloud fallback for the rest of that run. Fallback calls cost API dollars.
 If the fallback cannot see images, it receives text placeholders and a note that the images could not be shown.
-The operator gets a desktop and phone notification on outage and recovery; security events
-are named explicitly. Trials and bake-offs fail instead of switching models.
+On outage and recovery, the operator gets a push notification or, when no device has push notifications on, a Mac
+banner. Security events are named explicitly. Trials and bake-offs fail instead of switching models.
 See [configuration](configuration.md) for all `SHAFT_CODEX_*` settings.
 
 ## Self-hosted routing

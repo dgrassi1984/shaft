@@ -58,7 +58,7 @@ class PushHoldTest(unittest.TestCase):
         self.assertNotIn('push_due', self.rows()[0])
         self.assertEqual(self.forward(), 1)
         self.assertEqual(self.notify.call_args.args[0]['body'], 'First line')
-        self.desktop.assert_called_once()
+        self.desktop.assert_not_called()
         case = metrics._case({'tools': [{'tool': 'send_message', 'args': json.dumps(
             {'to': 'operator', 'text': 'First line', 'urgent': True}), 'result': 'delivered to the operator'}]})
         self.assertIn('"urgent": true', case)
@@ -69,7 +69,7 @@ class PushHoldTest(unittest.TestCase):
             self.send(text=f'Message {i}')
         self.assertEqual([bool(r.get('push_due')) for r in self.rows()], [False] * 6 + [True])
         self.assertEqual(self.forward(), 6)
-        self.assertEqual(self.desktop.call_count, 6)
+        self.desktop.assert_not_called()
 
     def test_recent_operator_reply_bypasses_quiet_hours_and_held_pushes_leave_budget(self):
         with mock.patch.object(pushes, 'PUSH_BUDGET', 1):
@@ -143,7 +143,7 @@ class PushHoldTest(unittest.TestCase):
             self.send()
         self.assertEqual(self.forward(), 2)
         self.assertTrue(all('push_due' not in r for r in self.rows()))
-        self.assertEqual(self.desktop.call_count, 2)
+        self.desktop.assert_not_called()
 
     def test_digest_combines_senders_and_waits_for_later_quiet_end(self):
         with mock.patch.object(pushes, 'QUIET_HOURS', (22, 9)):
