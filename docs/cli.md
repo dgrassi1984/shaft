@@ -30,7 +30,8 @@ skipped, so a rerun after success changes nothing. It needs no Tailscale.
 memories. Adding `--seed` copies its people file and facts.md as that instance's beliefs, without its self,
 journal, or episodes. `--json` prints one JSON line, `{"ok", "name", "branch", "worktree", "paused"}` or `{"ok":
 false, "error"}`. `--paused-until-first-reply` creates it paused until you have answered its welcome: `resume`
-then lets it work on its own, `stay` keeps it paused, answering only when you talk to it. `shaft first-reply` changes
+then lets it work on its own, `stay` keeps it paused, answering only when you talk to it. If you
+pause it yourself before that reply, it stays paused. `shaft first-reply` changes
 that choice while it is still waiting (refused once the first reply has happened). `shaft breed` recombines two
 instances' genes with judge selection and starts a fresh mind.
 

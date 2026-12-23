@@ -242,7 +242,7 @@ class NewInstanceTest(NewInstanceCase):
         self.assertEqual(e.exception.code, 2)
 
     def test_new_reports_a_failed_marker_write_and_cleans_up(self):
-        with mock.patch.object(cli, "_write_first_reply", side_effect=OSError("disk full")):
+        with mock.patch.object(core, "write_first_reply", side_effect=OSError("disk full")):
             code, out, _ = self.run_new("ada", "--json", "--paused-until-first-reply", "stay")
         self.assertEqual(code, 1)
         self.assertIn("disk full", json.loads(out)["error"])
@@ -320,7 +320,7 @@ class FirstReplyTest(NewInstanceCase):
             with self.subTest(made=made):
                 shutil.rmtree(self.sup, ignore_errors=True)
                 self.sup.mkdir()
-                cli._write_first_reply("ada", made)
+                core.write_first_reply("ada", made)
                 with mock.patch.object(web_chat, "SUP_DIR", self.sup), \
                         mock.patch.object(actions, "run_now", return_value=(True, "resumed")) as run_now:
                     with core.first_reply_lock("ada"):                # `shaft first-reply` holds it
@@ -328,14 +328,14 @@ class FirstReplyTest(NewInstanceCase):
                         reply.start()
                         reply.join(0.3)
                         self.assertTrue(reply.is_alive(), "the reply did not wait for the lock")
-                        cli._write_first_reply("ada", now)            # the rewrite, under the lock
+                        core.write_first_reply("ada", now)            # the rewrite, under the lock
                     reply.join(5)
                 self.assertEqual(run_now.call_count, resumes)
                 self.assertFalse((self.sup / "first-reply-ada").exists())
 
     def test_a_failed_write_puts_the_old_marker_back(self):
         self.assertEqual(self.run_new("ada", "--paused-until-first-reply", "resume")[0], 0)
-        with mock.patch.object(cli, "_write_first_reply", side_effect=OSError("disk full")):
+        with mock.patch.object(core, "write_first_reply", side_effect=OSError("disk full")):
             code, out, _ = self.first_reply("ada", "stay", "--json")
         self.assertEqual(code, 1)
         self.assertIn("disk full", json.loads(out)["error"])
