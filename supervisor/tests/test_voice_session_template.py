@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -565,6 +566,7 @@ class AnswerLoopTest(unittest.TestCase):
         """Bug guarded (as test_api's for `answer`): the API starting `answer --loop` and the agent's parser rejecting
         it, every voice turn then failing with exit 2."""
         empty = tempfile.mkdtemp(prefix="shaft-args-")       # no config: it stops after parsing the arguments
+        self.addCleanup(shutil.rmtree, empty, True)
         r = subprocess.run([sys.executable, "-E", "-s", "-m", "shaft", "answer", "--loop"], cwd=TEMPLATE,
                            env={"SHAFT_ROOT": empty, "PATH": "/usr/bin:/bin"}, input="", capture_output=True, text=True)
         for rejection in ("unrecognized arguments", "invalid choice"):

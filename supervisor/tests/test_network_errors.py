@@ -10,6 +10,7 @@ from __future__ import annotations
 import http.client
 import json
 import socket
+import shutil
 import tempfile
 import threading
 import unittest
@@ -74,6 +75,7 @@ class CutShort:
 class RetryTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="shaft-net-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         for p in (mock.patch.object(cloudllm, "USAGE", self.tmp / "cloud_usage.jsonl"),
                   mock.patch.object(cloudllm, "CLOUD_MODELS", ["openrouter/xiaomi/mimo-v2.6-pro"]),
                   mock.patch.object(cloudllm.time, "sleep", lambda s: None)):
@@ -110,6 +112,7 @@ class BrokerAnswersTest(unittest.TestCase):
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="shaft-net-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         (self.tmp / "instances" / "wisp").mkdir(parents=True)
         p = mock.patch.object(core, "SUP_DIR", self.tmp / "sup")
         p.start()

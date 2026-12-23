@@ -33,6 +33,7 @@ FEATURES: dict[str, Callable[[str], bool]] = {
     "apple-reminders": lambda n: bool(core.apple_reminders_grants(n)),
     "remarkable": lambda n: core.remarkable_enabled(n),
     "printing": lambda n: core.printing_enabled(n),
+    "browser-act": lambda n: core.browser_tabs_settings(n)["act"],
     "browser-tabs": lambda n: core.browser_tabs_settings(n)["on"],
     "screen": lambda n: core.screen_settings(n)["on"],
     "folders": lambda n: bool(core.shared_folders(n)),

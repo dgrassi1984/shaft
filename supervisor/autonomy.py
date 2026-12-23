@@ -1067,6 +1067,7 @@ def _night_replays(children: dict, now: datetime, sleeping_due: bool) -> None:
                                             time.monotonic())
 
 
+GAVE_WAY_RETRY_S = 60  # a held change whose gate stopped for a reply to the operator: between two re-gates of it
 WARM_RETRY_S = 3600   # retry one hour after a timeout or the first failure ends
 WARM_CHECK_S = 3600   # the same commit is looked at again hourly: the child exits at once while its record is fresh
 
@@ -1150,7 +1151,8 @@ def warm_ended(st: WarmState, returncode: int, seconds: float = 0.0) -> None:
 
 
 def regate_recorded(children: dict, st: WarmState, start) -> None:
-    """A shared pass releases each idle instance's held work, once per pass or an hour after its last attempt."""
+    """A shared pass releases each idle instance's held work, once per pass or an hour after its last attempt; a
+    minute after it, for a change whose gate stopped for a reply to the operator."""
     try:
         if (req := restart_request()) and req["pid"] == os.getpid():
             return
@@ -1164,8 +1166,10 @@ def regate_recorded(children: dict, st: WarmState, start) -> None:
         env = {k: v for k, v in os.environ.items() if k != "SHAFT_UNDER_TEST"}
         rec = gate.recorded_pass(tree, gate.shared_key(tree, env))
         for name in names:
+            soon = any(m.get("gave_way") for m in gate_held.pending(name))
             if rec and (rec["passed_at"] != st.regated_pass.get(name)
-                        or time.monotonic() - st.regated_at.get(name, float("-inf")) >= WARM_RETRY_S):
+                        or time.monotonic() - st.regated_at.get(name, float("-inf"))
+                        >= (GAVE_WAY_RETRY_S if soon else WARM_RETRY_S)):
                 regate_after_warm(children, start, name)
                 if f"gate regate {name}" in children:
                     st.regated_pass[name], st.regated_at[name] = rec["passed_at"], time.monotonic()

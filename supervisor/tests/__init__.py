@@ -2,11 +2,23 @@ import os
 import tempfile
 from pathlib import Path
 
-from supervisor.gate_suite import CALLER_ENV
+from supervisor.gate_suite import CALLER_ENV, RUN_TEMP, new_run_temp, remove_temp, use_temp
 
 # Direct unittest runs use the same environment as gate_suite before test or supervisor imports.
 for key in CALLER_ENV:
     os.environ.pop(key, None)
+
+# A direct unittest run gets its own temporary folder too, removed when it ends (gate_suite.RUN_TEMP says why).
+if not os.environ.get(RUN_TEMP):
+    import atexit
+
+    def _remove_temp(folder: str = new_run_temp(), owner: int = os.getpid()) -> None:
+        if os.getpid() == owner:        # never a forked child
+            remove_temp(folder)
+
+    os.environ[RUN_TEMP] = _remove_temp.__defaults__[0]
+    use_temp(os.environ[RUN_TEMP])
+    atexit.register(_remove_temp)
 
 # Keep test runs out of the real supervisor state (logs, locks, judgments, stamps).
 os.environ.setdefault("SHAFT_SUPERVISOR_DIR", tempfile.mkdtemp(prefix="shaft-sup-test-"))
@@ -60,6 +72,13 @@ _import_the_supervisor()
 from supervisor import pushes   # noqa: E402
 
 pushes.PUSH_HOLD = 0
+
+# Nor real background work: every live cycle ends by starting `supervisor work file <name>` detached. A test's cycle
+# started real ones, which outlived the test and its folder (2026-12-23). test_work covers start itself.
+from supervisor import work   # noqa: E402
+
+START_WORK = work.start
+work.start = lambda name: None
 
 # Nor the operator's real Shortcuts: rendering an Access page lists them (web_config._shortcuts), and a broker call
 # could run one. A test that needs Shortcuts patches shortcuts.CLI with its own fake (test_shortcuts).

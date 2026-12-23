@@ -53,7 +53,8 @@ OPERATOR_TOOLS = {
     'gchat_search': 'read', 'gchat_read': 'read', 'gchat_download': 'read',
     'browser_tabs': 'read', 'browser_read': 'read', 'browser_image': 'read', 'screen_look': 'read',
     # opens a public page in a background tab with the operator's session: a page load, never a click, form or post
-    'browser_open': 'read',
+    'browser_open': 'read', 'browser_look': 'read',
+    'browser_act': 'reversible',  # Consequential clicks only put a card in front of the operator.
     'messenger_search': 'read', 'messenger_read': 'read', 'messenger_download': 'read',
     'mail_draft': 'reversible', 'mail_draft_update': 'reversible',
     # a Chat or WhatsApp draft only puts a card in front of the operator; gchat_send posts as the operator

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import shutil
 import struct
 import sys
 import tempfile
@@ -55,6 +56,7 @@ class FakeModels:
 class Case(unittest.TestCase):
     def setUp(self):
         self.sup = Path(tempfile.mkdtemp(prefix="shaft-vision-sup-"))
+        self.addCleanup(shutil.rmtree, self.sup, True)
         self.models = FakeModels()
         for p in (mock.patch.object(core, "SUP_DIR", self.sup), mock.patch.object(vision, "SUP_DIR", self.sup),
                   mock.patch.object(vision, "urlopen", self.models)):
@@ -93,6 +95,7 @@ class CapabilityTest(Case):
 
     def test_agent_environment_says_whether_the_model_sees_images(self):
         root = Path(tempfile.mkdtemp(prefix="shaft-vision-inst-"))
+        self.addCleanup(shutil.rmtree, root, True)
         for model, seen in (("claude-opus-5-5", True), ("openrouter/xiaomi/mimo-v2.6-pro", True),
                             ("gpu/bonsai2", False), ("codex/gpt-6-astra", True)):
             (root / "config.env").write_text(f'LLM_MODEL="{model}"\n')
@@ -156,6 +159,7 @@ class PrepareTest(Case):
     def test_proxy_refusal_names_the_model_not_bad_json(self):
         # VisionError is a ValueError: caught after the "body must be JSON" handler, every refusal read as bad JSON.
         root = Path(tempfile.mkdtemp(prefix="shaft-vision-proj-"))
+        self.addCleanup(shutil.rmtree, root, True)
         b = broker.Broker("shaft", root, {}, root / "broker.log")
         base = b.start()
         self.addCleanup(b.stop)
@@ -173,6 +177,7 @@ class DescribeTest(Case):
     def setUp(self):
         super().setUp()
         self.root = Path(tempfile.mkdtemp(prefix="shaft-vision-wisp-")).resolve()
+        self.addCleanup(shutil.rmtree, self.root, True)
         (self.root / "attachments" / "from-operator" / "20261016-091200").mkdir(parents=True)
         self.photo = self.root / "attachments" / "from-operator" / "20261016-091200" / "photo-1.png"
         self.photo.write_bytes(png(64, 48))
@@ -206,7 +211,9 @@ class DescribeTest(Case):
                          [("example", broker.DESCRIBE_MODEL, 900, 40, 0.0001)])          # its cloud ledger and cap
         self.assertEqual(body["model"], broker.DESCRIBE_MODEL)
         self.assertIn("what colour?", body["messages"][0]["content"][1]["text"])
-        outside = Path(tempfile.mkdtemp(prefix="shaft-vision-out-")) / "o.png"
+        folder = Path(tempfile.mkdtemp(prefix="shaft-vision-out-"))
+        self.addCleanup(shutil.rmtree, folder, True)
+        outside = folder / "o.png"
         outside.write_bytes(png(8, 8))
         (self.root / "link.png").symlink_to(outside)
         (self.root / "notes").mkdir()
@@ -252,6 +259,7 @@ class DescribeTest(Case):
 
         def replay():
             state = Path(tempfile.mkdtemp(prefix="copy-")).resolve()
+            self.addCleanup(shutil.rmtree, state, True)
             (state / "a").mkdir()
             (state / "a" / "p.png").write_bytes(self.photo.read_bytes())
             return broker.ReplayBroker("wisp", self.root.parent, {}, state / "b.log", state_root=state,
@@ -270,12 +278,15 @@ class DescribeTest(Case):
 class ReplayAttachmentsTest(unittest.TestCase):
     def test_replay_sees_attachments_before_t0_only(self):
         src = Path(tempfile.mkdtemp(prefix="shaft-vision-src-"))
+        self.addCleanup(shutil.rmtree, src, True)
         dest = Path(tempfile.mkdtemp(prefix="shaft-vision-dst-"))
+        self.addCleanup(shutil.rmtree, dest, True)
         for stamp in ("20261016-080000", "20261016-100000-123456"):
             d = src / "attachments" / "from-operator" / stamp
             d.mkdir(parents=True)
             (d / "photo.jpg").write_bytes(b"\xff\xd8\xff" + stamp.encode())
         outside = Path(tempfile.mkdtemp(prefix="shaft-vision-secret-"))
+        self.addCleanup(shutil.rmtree, outside, True)
         (outside / "secret.txt").write_text("not the instance's")
         (src / "attachments" / "from-operator" / "20261016-070000").symlink_to(outside)
         early = src / "attachments" / "from-operator" / "20261016-080000"
@@ -308,6 +319,7 @@ class TemplateTest(unittest.TestCase):
 
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="shaft-vision-tpl-")).resolve()
+        self.addCleanup(shutil.rmtree, self.root, True)
         d = self.root / "attachments" / "from-operator" / "20261016-091200"
         d.mkdir(parents=True)
         (d / "photo-7.jpg").write_bytes(b"\xff\xd8\xff\xe0fake jpeg")
@@ -337,6 +349,7 @@ class TemplateTest(unittest.TestCase):
         self.env(True)
         self.assertEqual(self.images.with_attached("hello" + self.line, self.root, listed_in="hello"), "hello" + self.line)
         elsewhere = Path(tempfile.mkdtemp(prefix="shaft-vision-else-")).resolve()
+        self.addCleanup(shutil.rmtree, elsewhere, True)
         (elsewhere / "x.png").write_bytes(b"\x89PNG real file outside")
         rel = os.path.relpath(elsewhere / "x.png", self.root)
         out = self.images.with_attached(f"- {rel} (1 KB)\n- {elsewhere / 'x.png'} (1 KB)", self.root)

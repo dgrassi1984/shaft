@@ -31,6 +31,10 @@ the biggest files first. Each worker loads its module with discover's own walk, 
 other module a stand-in, so a module that fails to import or has a hook fails as it did in one process; each worker
 installs the fence before importing any test, and has its own SHAFT_SUPERVISOR_DIR. A worker that dies fails the part.
 
+A run keeps its temporary files in one folder of its own ($SHAFT_TEST_TMP: the gate's, or made and removed here), each
+worker in a folder inside it. What a module leaves there, and any process its tests leave running, is named on a
+`GATE_SUITE_LEFT` line; it is removed either way and never changes the verdict.
+
 Output is unittest's (stderr, so gate.failing_tests reads it): the failures of each module, a `GATE_SUITE_TIMES`
 line with the part's seconds and slowest modules and tests (for `shaft gate budget`, never the verdict), then one last
 stdout line for the gate:
@@ -43,6 +47,7 @@ import ast
 import importlib.abc
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -59,6 +64,13 @@ HARNESS = "test_invariants"
 TESTS = "supervisor/tests"
 REPORT = "GATE_SUITE "
 PARTS = ("instance", "shared")
+# A run's own temporary folder, and TMPDIR inside it. Until 2026-12-23 every run used the per-user folder and what
+# its tests forgot stayed there: 1.1 million folders, one mkdtemp took half a second, and tests with short time
+# limits failed on a busy Mac. Short, for the tests' Unix sockets (104 bytes).
+RUN_TEMP = "SHAFT_TEST_TMP"
+TEMP_HOME = "/private/tmp" if sys.platform == "darwin" else "/tmp"
+LEFT = "GATE_SUITE_LEFT "    # stderr, one line per module or process: what the tests did not clean up (never the verdict)
+OWN_FOLDERS = ("shaft-sup-test-", "shaft-instances-test-")    # supervisor/tests/__init__.py's, one per process
 CALLER_ENV = ("SHAFT_APP_WORDING", "SHAFT_PYTHON")
 
 
@@ -245,9 +257,72 @@ def _modules_of(split: Split, part: str) -> list[str]:
 _worker: dict = {}
 
 
+def new_run_temp() -> str:
+    return tempfile.mkdtemp(prefix="sgt-", dir=TEMP_HOME)
+
+
+def use_temp(folder: str) -> None:
+    """This process and those it starts keep their temporary files in `folder`."""
+    os.environ["TMPDIR"] = tempfile.tempdir = folder
+
+
+def remove_temp(folder: str) -> None:
+    """Remove a run's folder, with the unreadable and read-only folders its tests made. Never raises: a verdict or a
+    timeout may be on its way to the caller."""
+    nofollow = {"follow_symlinks": False} if os.chmod in os.supports_follow_symlinks else {}
+    try:
+        for path, dirs, _ in os.walk(folder, onerror=lambda e: None):      # top down: opened before it goes in
+            for d in dirs:
+                if not os.path.islink(sub := os.path.join(path, d)):
+                    try:
+                        os.chmod(sub, 0o700, **nofollow)
+                    except OSError:
+                        pass
+    except OSError:
+        pass
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+def _entries() -> set[str] | None:
+    """What is in the temporary folder, or None: a test removed it or closed it, which is not the module's failure."""
+    try:
+        return {n for n in os.listdir(tempfile.gettempdir()) if not n.startswith(OWN_FOLDERS)}
+    except OSError:
+        return None
+
+
+def end_orphans(folder: str) -> list[str]:
+    """End the processes this run's tests started in the background and nobody waits for, known by the run's folder in
+    their environment; their commands. Only the run's owner calls it: a suite a test starts shares the outer run's folder
+    and must not end what the outer one still uses. Never raises. One whose working folder was removed looks itself up by reading the whole
+    temporary folder, again and again: 34 of them slowed every program on the Mac (2026-12-23)."""
+    import signal
+    import subprocess
+    try:
+        # macOS: -E adds the environment (-e only means every process); Linux: the bare `e` does
+        listed = subprocess.run(["/bin/ps", "-axEww" if sys.platform == "darwin" else "axeww", "-o", "pid=,ppid=,command="], capture_output=True, text=True,
+                                errors="replace", timeout=60).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    ended = []
+    for line in listed.splitlines():
+        pid, ppid, command = (line.split(None, 2) + ["", "", ""])[:3]
+        if ppid != "1" or f"{RUN_TEMP}={folder}" not in command.split():
+            continue
+        try:
+            os.kill(int(pid), signal.SIGKILL)
+        except (OSError, ValueError, OverflowError):
+            continue
+        words = command.split()     # the environment follows the command: never printed
+        ended.append(" ".join(words[:next((i for i, w in enumerate(words) if re.match(r"[A-Za-z_]\w*=", w)), 1)])[:200])
+    return ended
+
+
 def _worker_start(split: Split, part: str, blocked: list[str] | None) -> None:
     """A worker process: its own supervisor folder (tests write locks and logs there, and workers run at once), and
     in the shared part the same fence as one process had, before any test module is imported."""
+    if RUN_TEMP in os.environ:
+        use_temp(tempfile.mkdtemp(prefix="w", dir=os.environ[RUN_TEMP]))     # its own: what a module leaves is named
     os.environ["SHAFT_SUPERVISOR_DIR"] = tempfile.mkdtemp(prefix="shaft-sup-test-")
     fence = None
     if blocked is not None:
@@ -264,6 +339,7 @@ def _run_module(name: str) -> dict:
     fence = _worker["fence"]
     tried = len(fence.tried) if fence else 0
     out = io.StringIO()
+    before = _entries()
     t0 = time.monotonic()
     try:
         runner = unittest.TextTestRunner(stream=out, verbosity=0)
@@ -274,8 +350,10 @@ def _run_module(name: str) -> dict:
     except BaseException:                                # SystemExit included: never a report a test chose
         run, ok, durations = 0, False, []
         text = out.getvalue() + traceback.format_exc() + f"gate_suite: {name} stopped before it finished, counted as failed\n"
+    after = _entries()
     return {"module": name, "tests_run": run, "ok": ok, "text": text, "seconds": round(time.monotonic() - t0, 3),
-            "durations": durations, "tried": list(fence.tried[tried:]) if fence else []}
+            "durations": durations, "tried": list(fence.tried[tried:]) if fence else [],
+            "left": sorted(after - before) if before is not None and after is not None else []}
 
 
 def _size(split: Split, name: str) -> int:
@@ -325,6 +403,9 @@ def run_part(split: Split, part: str, workers: int) -> tuple[int, bool, list[str
             tried += r["tried"]
             durations += r["durations"]
             modules[r["module"]] = r["seconds"]
+            if r["left"]:
+                print(f"{LEFT}{r['module']} left {len(r['left'])} in the temporary folder: {', '.join(r['left'][:5])}",
+                      file=sys.stderr, flush=True)
             if r["text"]:
                 sys.stderr.write(r["text"])
                 sys.stderr.flush()
@@ -395,6 +476,11 @@ def main(argv: list[str]) -> int:
         print("gate_suite: the shared part does not run as root: root can read the folder that stands in for the "
               "instance", file=sys.stderr)
         return done(0, False)
+    given = os.environ.get(RUN_TEMP)      # the gate's: it removes it, and ends orphans, even after a timeout
+    if given and not os.path.isdir(given):
+        given = None
+    temp = os.environ[RUN_TEMP] = given or new_run_temp()
+    use_temp(temp)
     poison, run, tried = None, 0, []
     if part == "shared":
         poison = Path(tempfile.mkdtemp(prefix="shaft-no-instance-"))
@@ -411,6 +497,10 @@ def main(argv: list[str]) -> int:
         if poison:
             poison.chmod(0o700)
             shutil.rmtree(poison, ignore_errors=True)
+        if not given:
+            for command in end_orphans(temp):
+                print(f"{LEFT}a process left running, ended: {command}", file=sys.stderr, flush=True)
+            remove_temp(temp)
     if tried:
         ok = False
         print(f"gate_suite: the shared part tried to import {', '.join(sorted(set(tried)))}, which "

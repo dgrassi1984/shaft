@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,6 +20,7 @@ def done(out: str = "", code: int = 0):
 class VersionTest(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix="shaft-svc-"))
+        self.addCleanup(shutil.rmtree, self.dir, True)
         p = mock.patch.object(version, "SERVICES", self.dir)
         p.start()
         self.addCleanup(p.stop)
@@ -99,6 +101,7 @@ class VersionTest(unittest.TestCase):
 
     def test_cloud_instance_shows_its_cloud_model(self):
         root = Path(tempfile.mkdtemp(prefix="shaft-inst-"))
+        self.addCleanup(shutil.rmtree, root, True)
         (root / "config.env").write_text('LLM_BASE_URL="broker"\nLLM_MODEL="claude-haiku-5-5"  # wisp\n')
         from supervisor import core
         with mock.patch.object(core, "instance_root", return_value=root), \
@@ -121,6 +124,7 @@ class RecordRaceTest(unittest.TestCase):
         import threading
         from supervisor import core
         d = Path(tempfile.mkdtemp(prefix="shaft-svc-race-"))
+        self.addCleanup(shutil.rmtree, d, True)
         with mock.patch.object(version, "SERVICES", d), mock.patch.object(core, "_on_knob", None), \
                 mock.patch.object(version, "supervisor_commit", return_value="abc"), \
                 mock.patch.object(version, "commit_describe", return_value="v0"):

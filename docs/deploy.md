@@ -77,7 +77,7 @@ A change an instance should know about ships a notice in the same PR, in
 `supervisor/instance_notices/YYYY-MM-DD-slug.md`. Start with a `Title: ...` line. An optional
 `For: mail, calendar` line limits delivery to instances using any listed feature. Without it, every instance
 gets the notice. Features are `mail`, `calendar`, `drive`, `chat`, `messengers`, `meetings`, `shortcuts`,
-`claude-notes`, `reminders`, `event-threads`, `location`, `remarkable`, `apple-reminders`, `printing`, `browser-tabs`,
+`claude-notes`, `reminders`, `event-threads`, `location`, `remarkable`, `apple-reminders`, `printing`, `browser-tabs`, `browser-act`,
 `screen`, `folders`, `jobs` and `battery`. Add `After: template` for changes in the instance's own code
 that require the template merge. After a blank line, write a short Markdown body addressed to the instance
 as "you". Changes to apps alone and fixes invisible to instances need no notice.

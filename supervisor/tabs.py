@@ -28,6 +28,8 @@ OLD = ("The SHAFT browser extension running in the operator's browser is too old
        "Tabs.")
 OPEN_VERSION = (0, 3, 0)   # 0.2.0 refused every page: its guard rule was over the browser's size limit
 OPEN_TIMEOUT = 45
+ACT_VERSION = (0, 4, 0)
+ACT_OPS = ("look", "facts", "act")
 # Names that only make sense inside the operator's own network or the tailnet: never opened with his session.
 LOCAL_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".home", ".home.arpa", ".intranet", ".corp", ".ts.net",
                   ".beta.tailscale.net")
@@ -39,12 +41,25 @@ _ERRORS = {
     "blocked-download": "The browser could not download the file. The operator can check access in the tab.",
     "too-large": "The browser result is too large to return.",
     "no-window": "The browser has no open window, and SHAFT never opens one: the operator can open a window and try again.",
+    "changed": "The page changed. Look again.",
+    "covered": "The element is covered. Look again.",
+    "no-element": "The element is gone. Look again.",
+    "not-allowed": "This action is not allowed.",
+    "expired": "The browser request expired.",
+    "stopped": "The operator stopped this browser run.",
+    "unknown": "Outcome unknown. Check on the site.",
     "failed": "The browser could not read this tab.",
 }
 
 
 Refused = hostspool.Refused     # invalid input or a browser operation that cannot be carried out
 Conflict = hostspool.Conflict   # an answer without an outstanding request, or work for a host that is not linked
+
+
+class ActionError(Refused):
+    def __init__(self, code):
+        self.code = code
+        super().__init__(_ERRORS.get(code, _ERRORS["failed"]))
 
 
 def hostname(value: str) -> str:
@@ -160,7 +175,8 @@ def link(host: str, browser: str, version: str, all_sites: bool) -> None:
 
 def browsers() -> list[dict]:
     """The linked browsers. `outdated`: the extension code running there cannot open pages."""
-    return [{**row, "outdated": _version(row.get("version")) < OPEN_VERSION} for row in _SPOOL.live().values()]
+    return [{**row, "outdated": _version(row.get("version")) < OPEN_VERSION,
+             "can_act": _version(row.get("version")) >= ACT_VERSION} for row in _SPOOL.live().values()]
 
 
 def work(host: str, wait: int) -> dict | None:
@@ -269,7 +285,7 @@ def call(op, args, timeout=30) -> dict:
             raise Refused(problem)
         return {"tabs": got}
     handle = HANDLE.fullmatch(str(args.get("tab", "")))
-    if op not in ("read", "image") or not handle:
+    if op not in ("read", "image", *ACT_OPS) or not handle:
         raise Refused("Use a tab handle from browser_tabs().")
     prefix, tab = handle[1], int(handle[2])
     matching = {host: row for host, row in hosts.items() if host.startswith(prefix)}
@@ -278,6 +294,21 @@ def call(op, args, timeout=30) -> dict:
     if len(matching) != 1:
         raise Refused("More than one browser matches this tab handle. Reconnect one browser and list the tabs again.")
     host = next(iter(matching))
+    if op in ACT_OPS:
+        if _version(matching[host].get("version")) < ACT_VERSION:
+            raise Refused("Update the SHAFT browser extension to act.")
+        # The browser itself keeps an action away from the never list: afterwards the site would already have been visited.
+        wire = {k: v for k, v in args.items() if k != "never" or op == "act"}
+        wire.update(tab=tab, expires=int((time.time() + timeout) * 1000))
+        try:
+            row = _SPOOL.exchange(matching, op, wire, deadline)[host]
+        except Exception:
+            if op == "act":
+                raise ActionError("unknown") from None
+            raise
+        if not row["ok"]:
+            raise ActionError(row.get("error", "unknown" if op == "act" else "failed"))
+        return row["result"]
     if never:
         rows = _rows(_result(_SPOOL.exchange(matching, "tabs", {}, deadline)[host]), [])
         tab_row = next((row for row in rows if row["tab"] == tab), None)
@@ -297,3 +328,30 @@ def call(op, args, timeout=30) -> dict:
         text = "\n\n".join(part for part in parts if part)
         result["text"], result["truncated"] = text[:TEXT_MAX], bool(result.get("truncated")) or len(text) > TEXT_MAX
     return result
+
+
+# Kept outside the swept spool. Ownership survives conversation replies and browser polling.
+_CONTROL = hostspool.Spool("browser-control", "browser control", GONE)
+
+
+def controls(name):
+    with _CONTROL.locked() as path:
+        return _CONTROL.read(path / f"{name}.json") or {}
+
+
+def remember(name, handle, talk, url, *, opened=False):
+    from .browser_act import origin
+    with _CONTROL.locked() as path:
+        file = path / f"{name}.json"
+        week = time.time() - 7 * 86400
+        data = {k: v for k, v in (_CONTROL.read(file) or {}).items() if v.get("at", 0) > week}
+        old = data.get(handle, {})
+        data[handle] = {"handle": handle, "talk": talk, "host": list(origin(url)),
+                        "at": time.time(), "opened": opened or old.get("opened", False)}
+        _CONTROL.write(file, data)
+
+
+def foreign(name, handle):
+    with _CONTROL.locked() as path:
+        return any(file.stem != name and (_CONTROL.read(file) or {}).get(handle, {}).get("opened")
+                   for file in path.glob("*.json"))

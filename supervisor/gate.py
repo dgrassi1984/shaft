@@ -11,9 +11,12 @@ is derived from its recent passing runs (shared_limit, #243); a gate whose only 
 holds the change on the instance's code instead of taking it off (Output.waits). A settle before a reply to the
 operator (shared_deferred) never runs the shared part, nor waits for another gate's run of it: with no pass recorded on
 the commit, the change is held on the code the same way, its own checks run, and it is gated whole after a shared pass.
+A gate already running gives way to a reply that comes to wait for it (giving_way): the shared part always, every check
+when the change is only plugins and tests, which run in processes of their own; it is then held and gated when idle.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -397,10 +400,12 @@ class _SharedLockTimedOut(StageTimedOut):
 
 class SharedDeferred(_SharedLockTimedOut):
     """The shared part was not run: a settle before a reply to the operator (shared_deferred) found no pass recorded on
-    the commit. Taken as its clock running out (#243): it never reads the change, so the change is held on the code."""
+    the commit. Taken as its clock running out (#243): it never reads the change, so the change is held on the code.
+    `for_reply`: it was stopped for a waiting reply (giving_way)."""
 
-    def __init__(self, stage: str):
+    def __init__(self, stage: str, for_reply: bool = False):
         super().__init__(stage, 0)
+        self.for_reply = for_reply
         self.args = (f"{stage}: not run before the reply to the operator (no pass recorded on this commit); the change "
                      "is gated whole after the next shared pass",)
 
@@ -417,6 +422,40 @@ def shared_deferred():
         yield
     finally:
         _DEFER_SHARED.reset(token)
+
+
+class GaveWay(Exception):
+    """The gate stopped before its verdict: a reply to the operator waits for the instance (giving_way)."""
+
+
+GIVE_WAY_POLL_S = 0.5
+_GIVE_WAY: ContextVar[tuple | None] = ContextVar("shaft_gate_give_way", default=None)
+
+
+@contextmanager
+def giving_way(wanted, whole: bool):
+    """A gate in this context (this thread) stops as soon as `wanted()`: the operator's next reply waited for all of the
+    previous one's tests (138 and 456 s, 2026-12-23). `whole`: every check of it does; else only the shared part."""
+    token = _GIVE_WAY.set((wanted, whole))
+    try:
+        yield
+    finally:
+        _GIVE_WAY.reset(token)
+
+
+def _wanted(shared: bool = False) -> bool:
+    give = _GIVE_WAY.get()
+    if give is None or not (give[1] or shared):
+        return False
+    try:
+        return bool(give[0]())
+    except Exception:          # who waits cannot be read: the gate goes on, as without this
+        return False
+
+
+def _gave_way(stage: str) -> Exception:
+    """What a stage raises for it: the whole gate stops, or only its shared part, taken as deferred."""
+    return GaveWay(stage) if _GIVE_WAY.get()[1] else SharedDeferred(stage, for_reply=True)
 
 
 STOP_GRACE_S = 2   # how long a timed-out stage has to exit on SIGTERM before its whole process group is killed
@@ -494,21 +533,43 @@ def stop_stages_on_signal() -> None:
         signal.signal(s, on_signal)
 
 
-def _stage(stage: str, argv: list[str], timeout_s: int, input: str | None = None,
+def _communicate(p: subprocess.Popen, input: str | None, timeout_s: float, shared: bool) -> tuple[str, str] | None:
+    """p.communicate within timeout_s; None as soon as the gate must give way (giving_way)."""
+    import time
+    if _GIVE_WAY.get() is None:
+        return p.communicate(input=input, timeout=timeout_s)
+    deadline = time.monotonic() + timeout_s
+    while True:
+        try:
+            return p.communicate(input=input, timeout=max(0, min(GIVE_WAY_POLL_S, deadline - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            input = None                       # sent, or being sent, by the first call
+            if time.monotonic() >= deadline:
+                raise
+            if _wanted(shared):
+                return None
+
+
+def _stage(stage: str, argv: list[str], timeout_s: int, input: str | None = None, shared: bool = False,
            **kw) -> subprocess.CompletedProcess:
     """One stage, in its own process group, all of which ends with it. A timeout gets SIGTERM, then SIGKILL after
     STOP_GRACE_S, and raises StageTimedOut with any test failures and the output tail. On a normal exit whatever it left
     running in the group is killed too: a failed gate is followed by a revert that a leftover could undo. A process
     that starts its own session (setsid) leaves the group and is not reached. `input`: written to its stdin, which is
-    then closed (otherwise stdin is inherited)."""
+    then closed (otherwise stdin is inherited). `shared`: it is the shared part, which gives way to a waiting reply
+    whatever the change (giving_way)."""
     import signal
+    if _wanted(shared):
+        raise _gave_way(stage)
     p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                          stdin=subprocess.PIPE if input is not None else None, start_new_session=True, **kw)
     _STAGES.add(p)
     timed_out = False
     try:
         try:
-            out, err = p.communicate(input=input, timeout=timeout_s)
+            if (output := _communicate(p, input, timeout_s, shared)) is None:
+                raise _gave_way(stage)         # nothing of it is read: its group is killed below
+            out, err = output
         except subprocess.TimeoutExpired:
             timed_out = True
             try:
@@ -527,6 +588,8 @@ def _stage(stage: str, argv: list[str], timeout_s: int, input: str | None = None
                         f.close()
     finally:
         _end_group(p)
+        for f in (p.stdout, p.stderr):         # still open when it gave way
+            f.close()
         _STAGES.discard(p)
     if timed_out:
         raise StageTimedOut(stage, timeout_s, _test_output(out + err, tail_size=2000))
@@ -553,9 +616,9 @@ def _python_id() -> str:
 
 def _test_env() -> dict[str, str]:
     """Keep the caller's tool search path and drop settings specific to how it launched SHAFT."""
-    from .gate_suite import CALLER_ENV, UNDER_TEST
+    from .gate_suite import CALLER_ENV, RUN_TEMP, UNDER_TEST
 
-    return {k: v for k, v in os.environ.items() if k not in CALLER_ENV and k != UNDER_TEST}
+    return {k: v for k, v in os.environ.items() if k not in CALLER_ENV and k not in (UNDER_TEST, RUN_TEMP)}
 
 
 def _env_id(env: dict) -> str:
@@ -622,6 +685,8 @@ def _shared_lock(tree: Path, timeout_s: int, stage: str):
                 if time.monotonic() > deadline:
                     raise _SharedLockTimedOut(stage, timeout_s, "waiting for another gate's run of the shared part on "
                                                                 "this commit\n") from None
+                if _wanted(shared=True):
+                    raise _gave_way(stage) from None
                 time.sleep(0.2)
         yield
 
@@ -716,13 +781,19 @@ def _part(part: str, tree: Path, env: dict, timeout_s: int, label: str) -> tuple
     from .core import PYTHON
     nonce = secrets.token_hex(16)
     t0, started = time.monotonic(), datetime.now()
+    temp = gate_suite.new_run_temp()     # ours to remove: a part that times out is killed before it could
     try:
         p = _stage(f"supervisor invariants ({label}), {part} part",
                    [PYTHON, "-E", "-s", "-m", "supervisor.gate_suite", part, "--nonce-stdin", "--workers",
-                    str(GATE_WORKERS)], timeout_s, input=nonce + "\n", cwd=tree, env=env)
+                    str(GATE_WORKERS)], timeout_s, input=nonce + "\n", shared=part == "shared", cwd=tree,
+                   env={**env, gate_suite.RUN_TEMP: temp})   # its runner sets TMPDIR: an older tree's never does
     except StageTimedOut:
         _log_part(part, label, started, None, None, timeout_s)
         raise
+    finally:
+        for command in gate_suite.end_orphans(temp):
+            _log(f"gate: {label}, {part} part: a process left running, ended: {command}")
+        gate_suite.remove_temp(temp)
     seconds = time.monotonic() - t0
     r = gate_suite.report(p.stdout, nonce)
     ok = p.returncode == 0 and r is not None and r["ok"]
@@ -732,6 +803,9 @@ def _part(part: str, tree: Path, env: dict, timeout_s: int, label: str) -> tuple
     # The cut section is for the failures: the timings line (kilobytes of test names) stays in the full log only.
     err = "".join(l for l in p.stderr.splitlines(keepends=True) if not l.startswith(gate_suite.TIMES))
     section = head + _test_output(err)
+    for line in p.stderr.splitlines():
+        if line.startswith(gate_suite.LEFT):
+            _log(f"gate: {label}, {part} part: {line.removeprefix(gate_suite.LEFT)}")
     reported = r is not None and r["part"] == part and p.returncode == (0 if r["ok"] else 1)
     return ok, section, p.stderr, (r["tests_run"] if reported else None), seconds
 
@@ -905,6 +979,8 @@ def instance_part_failures(instance_root: Path, timeout_s: int = GATE_TIMEOUT_S)
             return None
         ok, _, full, _, _ = _part("instance", tree, {**_test_env(), "SHAFT_UNDER_TEST": str(instance_root)},
                                   timeout_s, label)
+    except GaveWay:
+        raise
     except Exception as e:   # StageTimedOut included: no answer, never a guess
         _log(f"gate: the instance part on {instance_root} could not be run for comparison: {type(e).__name__}: {e}")
         return None
@@ -922,12 +998,15 @@ class Output(str):
     fails there too is the baseline's). `refused`: profile infrastructure is unavailable; no check failed and the
     caller must leave the change unsettled. `waits`: the only failure was the shared part running out of its limit
     and every check of the change passed — the caller holds the change on the code instead of taking it off (#243).
+    `gave_way`: it stopped for a reply to the operator before its verdict (giving_way); `waits` too.
     `late`: a stage reading the change ran out of time and nothing failed, so nothing was found against the change.
     It still failed the gate: only the operator's template update, which the instance did not write, is tried again.
     `shared_only`: shared tests failed or timed out after starting, and all instance-side checks ran and passed.
     Only the operator's template update uses it. `failed_checks`: all failed checks, for the update's report."""
     refused = False   # profile infrastructure unavailable: leave the change unsettled, never a failed check
     waits = False     # only the shared part's clock failed: hold the change on the code (#243)
+    for_reply = False # only its shared part stopped for a reply to the operator (`waits`): not a try of a re-gate
+    gave_way = False  # stopped for a reply to the operator: no verdict, held on the code and gated again when idle
     shared_only = False
     late = False      # a check of the change ran out of time and no check failed: no verdict (a template update retries)
     failed_checks: tuple[str, ...] = ()
@@ -945,6 +1024,14 @@ class Output(str):
         return out
 
 
+def stopped(g: GaveWay) -> Output:
+    """The gate's output when it gave way: no verdict, whatever it had found."""
+    out = Output(f"== gate stopped ==\n{g}: stopped for a reply to the operator, no verdict", "baseline",
+                 "its checks were stopped for a reply to the operator")
+    out.waits = out.gave_way = True
+    return out
+
+
 def _names(names: list[str], most: int = 5) -> str:
     return "; ".join(names[:most]) + (f" and {len(names) - most} more" if len(names) > most else "")
 
@@ -955,21 +1042,26 @@ def _test_profile(instance_root: Path, home: Path, env_root: Path, data_root: Pa
     from . import pyenv
     fd, prof_name = tempfile.mkstemp(prefix="shaft-tests-", suffix=".sb")   # outside the instance
     prof = Path(prof_name)
-    with os.fdopen(fd, "w") as f:
-        if data_root is None:
-            f.write(sandbox.profile(instance_root, home, [], env_root=env_root))
-            # #86: tests may use scratch space, but cannot chmod, replace or rewrite the code they judge.
-            code_root = instance_root.resolve()
-            f.write(f"(deny file-write* (literal {sandbox._q(code_root)}))\n")
-        else:   # the instance's own sandbox, as at launch; the copy read-only but for its scratch space
-            f.write(sandbox.profile(data_root, home, [], env_root=env_root))
-            f.write(sandbox.protected_code(instance_root, home))
-            f.write(f"(allow file-write* (subpath {sandbox._q(instance_root.resolve() / '.tmp')}))\n")
-            code_root = Path(data_root).resolve()
-            for name in pyenv.ENV_DIRS:   # read in place, never changed (#86; Codex review of the fix)
+    try:
+        with os.fdopen(fd, "w") as f:
+            if data_root is None:
+                f.write(sandbox.profile(instance_root, home, [], env_root=env_root))
+                # #86: tests may use scratch space, but cannot chmod, replace or rewrite the code they judge.
+                code_root = instance_root.resolve()
+                f.write(f"(deny file-write* (literal {sandbox._q(code_root)}))\n")
+            else:   # the instance's own sandbox, as at launch; the copy read-only but for its scratch space
+                f.write(sandbox.profile(data_root, home, [], env_root=env_root))
+                f.write(sandbox.protected_code(instance_root, home))
+                f.write(f"(allow file-write* (subpath {sandbox._q(instance_root.resolve() / '.tmp')}))\n")
+                code_root = Path(data_root).resolve()
+                for name in pyenv.ENV_DIRS:   # read in place, never changed (#86; Codex review of the fix)
+                    f.write(f"(deny file-write* (subpath {sandbox._q(code_root / name)}))\n")
+            for name in CODE_PATHS:
                 f.write(f"(deny file-write* (subpath {sandbox._q(code_root / name)}))\n")
-        for name in CODE_PATHS:
-            f.write(f"(deny file-write* (subpath {sandbox._q(code_root / name)}))\n")
+    except BaseException:     # a refused sandbox: the caller never got the file to remove (543 left by 2026-12-23)
+        with contextlib.suppress(OSError):
+            prof.unlink(missing_ok=True)
+        raise
     return prof
 
 
@@ -990,6 +1082,8 @@ def own_tests_failures(instance_root: Path, home: Path, env_root: Path, data_roo
         prof = _test_profile(instance_root, home, env_root, data_root)
         env = sandbox.agent_env(_test_env(), TMPDIR=str(tmp), SHAFT_PYTHON=py)
         passed, _, whole = _instance_tests(instance_root, prof, env, py, timeout_s, Path(data_root or env_root).name)
+    except GaveWay:
+        raise
     except Exception as e:   # StageTimedOut included: no answer, never a guess
         _log(f"gate: the instance's own tests on {instance_root} could not be run for comparison: "
              f"{type(e).__name__}: {e}")
@@ -1093,6 +1187,7 @@ def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
     full: list[str] = []   # each stage uncut, in step with outputs, kept in a file when the gate fails (keep_log)
     baseline: list[str] = []      # the supervisor's side failed: why, one line each
     stage_late = False            # a stage reading the change ran out of time: the checks after it did not run
+    for_reply = False             # its shared part stopped for a waiting reply (giving_way)
     shared_late = False           # the shared part ran out of its limit (#243)
     shared_only = False           # the shared part alone failed, and the instance part passed
     candidate: list[str] = []     # a check that reads the change failed: which
@@ -1129,6 +1224,7 @@ def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
                             "left for after the reply to the operator)" if isinstance(late, SharedDeferred) else
                             f"the shared supervisor tests ran out of time ({late.seconds} s)")
             shared_late = True
+            for_reply = getattr(late, "for_reply", False)
             ok = False
         if shared_bad is not None:   # they never read the instance (the cache's guards): never the change's
             baseline.append("the shared supervisor tests fail" + (f": {_names(shared_bad)}" if shared_bad else ""))
@@ -1162,6 +1258,8 @@ def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
         out = Output(f"== gate refused ==\n{e}\n(no checks ran; the change remains unsettled)", "baseline", str(e))
         out.refused = True
         return False, out
+    except GaveWay as g:
+        return False, stopped(g)
     except StageTimedOut as t:
         _log(f"gate: {instance_root}: {t}")
         outputs.append(f"== {t.stage} ==\n" + (t.tail + "\n" if t.tail else "")
@@ -1196,6 +1294,7 @@ def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
     out = Output("\n".join(outputs), cause, "; ".join(candidate or baseline), list(dict.fromkeys(failing)),
                  recheck if only_recheck else ())
     out.waits = shared_late and len(baseline) == 1 and not candidate
+    out.for_reply = for_reply
     # One baseline line is the shared part's own: an error of the gate after it adds another, a failed check of the
     # instance a candidate.
     out.shared_only = shared_only and len(baseline) == 1 and not candidate

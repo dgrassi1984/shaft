@@ -95,8 +95,8 @@ class TabsTest(BrowserCase):
         self.link(SECOND, "Other Browser", all_sites=False)
         found = json.loads(self.api().body)["browsers"]
         self.assertEqual([{k: v for k, v in row.items() if k != "seen"} for row in found],
-                         [{"browser": "Example Browser", "version": "0.1.0", "all_sites": True, "outdated": True},
-                          {"browser": "Other Browser", "version": "0.1.0", "all_sites": False, "outdated": True}])
+                         [{"browser": "Example Browser", "version": "0.1.0", "all_sites": True, "outdated": True, "can_act": False},
+                          {"browser": "Other Browser", "version": "0.1.0", "all_sites": False, "outdated": True, "can_act": False}])
         self.assertTrue(all(time.time() - row["seen"] < 5 for row in found))
         self.assertEqual(stat.S_IMODE(self.spool.stat().st_mode), 0o700)
         self.assertTrue(all(stat.S_IMODE(file.stat().st_mode) == 0o600 for file in self.spool.iterdir()))
@@ -385,14 +385,15 @@ class TabsTest(BrowserCase):
             self.link()
             for argv in (["on"], ["alone", "on"], ["never", "Blocked.Example."]):
                 self.assertEqual(main(["tabs", "example", *argv]), 0)
-            self.assertEqual(tabs.access("example"), {"on": True, "alone": True, "never": ["blocked.example"],
+            self.assertEqual(tabs.access("example"), {"on": True, "alone": True, "act": False, "never": ["blocked.example"],
                                                      "linked": json.loads(self.api().body)["browsers"]})
             for argv in (["allow", "blocked.example"], ["alone", "off"], ["off"]):
                 self.assertEqual(main(["tabs", "example", *argv]), 0)
             self.assertEqual(main(["tabs", "example", "never", "https://example.com"]), 2)
-        self.assertEqual(core.browser_tabs_settings("example"), {"on": False, "alone": False, "never": []})
+        self.assertEqual(core.browser_tabs_settings("example"), {"on": False, "alone": False, "act": False, "never": []})
         for grant, fields, on, off in (("browser_tabs", {}, ["on"], ["off"]),
                                        ("browser_tabs_alone", {}, ["alone", "on"], ["alone", "off"]),
+                                       ("browser_act", {}, ["act", "on"], ["act", "off"]),
                                        ("browser_never", {"what": "Blocked.Example"}, ["never", "blocked.example"],
                                         ["allow", "blocked.example"])):
             self.assertEqual(app_api._access_args("example", dict(fields, grant=grant, action="grant")),

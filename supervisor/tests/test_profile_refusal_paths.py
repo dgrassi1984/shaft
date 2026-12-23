@@ -28,6 +28,16 @@ class ProfileRefusalPathsTest(unittest.TestCase):
             checks.assert_not_called()
             self.assertIn(MESSAGE, log.call_args.args[0])
 
+    def test_a_refused_profile_leaves_no_file_behind(self):
+        # The gate made the profile's file, was refused, and never told its caller which file to remove (2026-12-23).
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(tempfile, 'tempdir', tmp), \
+             mock.patch.object(sandbox, 'user_folder', side_effect=runner.RunRefused(MESSAGE)):
+            root = Path(tmp) / 'instance'
+            root.mkdir()
+            with self.assertRaises(runner.RunRefused):
+                gate._test_profile(root, root, root, None)
+            self.assertEqual([p.name for p in Path(tmp).iterdir()], ['instance'])
+
     def test_settlement_leaves_refused_change_unsettled(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

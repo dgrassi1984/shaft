@@ -1599,7 +1599,8 @@ def cmd_tabs(target: str | None, action: str | None, value: str = "") -> int:
     def show(name: str) -> None:
         grant = browser_tabs_settings(name)
         state = "off" if not grant["on"] else "on, including while working alone" if grant["alone"] else "on, in conversations"
-        print(f"{name}: operator's open tabs {state}; blocked hosts: " + (", ".join(grant["never"]) or "none"))
+        print(f"{name}: operator's open tabs {state}; blocked hosts: " + (", ".join(grant["never"]) or "none")
+              + ("; act on" if grant["act"] else "; act off"))
 
     if not target:
         for name in instance_names():
@@ -2924,8 +2925,8 @@ def main(argv: list[str]) -> int:
     p.add_argument("printer", nargs="?", help="a printer name from this Mac")
     p = sub.add_parser("tabs", help="read the operator's open browser tabs through the SHAFT extension")
     p.add_argument("target", nargs="?", help="an instance")
-    p.add_argument("action", nargs="?", choices=("on", "off", "alone", "never", "allow"))
-    p.add_argument("value", nargs="?", default="", help="on or off for alone, a host for never or allow")
+    p.add_argument("action", nargs="?", choices=("on", "off", "alone", "act", "never", "allow"))
+    p.add_argument("value", nargs="?", default="", help="on or off for alone or act, a host for never or allow")
     p = sub.add_parser("screen", help="let an instance look at your Mac's front window or screen when you ask, "
                                       "through the SHAFT app on that Mac")
     p.add_argument("target", nargs="?", help="an instance")

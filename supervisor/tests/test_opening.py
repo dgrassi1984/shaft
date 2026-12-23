@@ -11,6 +11,7 @@ import json
 import socket
 import threading
 import time
+from pathlib import Path
 from unittest import mock
 
 import unittest
@@ -19,6 +20,7 @@ from supervisor import actions, broker, core, runner, web_chat, web_views
 from supervisor.tests.test_background_messages import Fixture
 from supervisor.tests.test_web_chat import ME, ChatTest
 
+WAIT_S = 60
 OPENING = "SETUP-ONLY: introduce yourself to the operator and ask what they want from you first."
 
 
@@ -28,23 +30,41 @@ class OpeningTest(ChatTest):
         self.sup = self.dir / "sup"
         self.sup.mkdir(parents=True, exist_ok=True)
         # Never the real CLI: a reply that ends after a test would otherwise run `shaft resume`
+        self.workers = {}
         self.run_now = self.patch(mock.patch.object(actions, "run_now", return_value=(True, "resumed wisp."),
                                                    side_effect=self.run_resume))
-        self.first_reply_done = threading.Event()
-        first_reply = web_chat._first_reply
+        run = web_chat._run
 
-        def finish_first_reply(name):
-            try:
-                first_reply(name)
-            finally:
-                self.first_reply_done.set()
+        def track(relay):
+            self.workers[relay.cid] = threading.current_thread()
+            run(relay)
 
-        self.patch(mock.patch.object(web_chat, "_first_reply", side_effect=finish_first_reply))
+        self.patch(mock.patch.object(web_chat, "_run", track))
 
     def run_resume(self, args, timeout=60, who="top"):
+        """What `shaft resume` does to the flag, when the test's answer is that it worked."""
         if args == ["resume", "wisp"] and self.run_now.return_value[0]:
             core.set_paused("wisp", False)
         return self.run_now.return_value
+
+    def wait_idle(self, cid: str, timeout: float = WAIT_S) -> dict:
+        chat = super().wait_idle(cid, timeout)
+        # Idle is published before _first_reply runs.
+        worker = self.workers[cid]
+        worker.join(WAIT_S)
+        self.assertFalse(worker.is_alive(), "the reply has not finished")
+        return chat
+
+    def end_relays(self):
+        left = list(web_chat._relays.values())
+        for relay in left:
+            relay.stop()
+        end = time.monotonic() + WAIT_S
+        while any(relay is web_chat._relays.get(relay.cid) for relay in left) and time.monotonic() < end:
+            time.sleep(0.05)
+        for worker in list(self.workers.values()):
+            worker.join(WAIT_S)
+            self.assertFalse(worker.is_alive(), "the reply has not finished")
 
     def patch(self, p):
         """Started now, stopped only after every reply of the test has ended (cleanups run last-in, first-out)."""
@@ -64,6 +84,12 @@ class OpeningTest(ChatTest):
     def resumes(self) -> list:
         return [c for c in self.run_now.call_args_list if c.args[0][:1] == ["resume"]]
 
+    def wait_for_request(self):
+        end = time.monotonic() + WAIT_S
+        while not self.api.chats() and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertTrue(self.api.chats(), "the API did not receive the request")
+
     def open_and_wait(self) -> dict:
         chat = web_chat.opening("wisp", ME, OPENING)
         return self.wait_idle(chat["id"])
@@ -73,13 +99,13 @@ class OpeningTest(ChatTest):
         chat = web_chat.opening("wisp", ME, OPENING)
         self.assertTrue(web_chat.is_from(chat))
         self.assertEqual(chat["state"], "replying")
-        time.sleep(0.2)
+        self.wait_for_request()
         while_replying = web_chat.feed("wisp")
         self.assertEqual([i for i in while_replying["items"] if i["type"] == "user"], [])
         self.assertNotIn("SETUP-ONLY", json.dumps(while_replying))
         self.assertNotIn("line", web_chat.summary("wisp"))          # nothing to show on the rail yet: no "you: …"
         self.api.hold.clear()
-        c = self.wait_idle(chat["id"], 15)
+        c = self.wait_idle(chat["id"])
         model = web_chat.feed("wisp")
         self.assertEqual([i["type"] for i in model["items"]], ["assistant"])
         self.assertNotIn("SETUP-ONLY", json.dumps(model))
@@ -129,14 +155,11 @@ class OpeningTest(ChatTest):
         self.assertTrue(core.paused("wisp"))
         web_chat.send("wisp", ME, "hi", [])
         self.wait_idle(c["id"])
-        self.assertTrue(self.first_reply_done.wait(5))
         self.assertEqual(self.resumes(), [mock.call(["resume", "wisp"], who="first reply")])
         self.assertFalse(self.marker().exists())
         self.assertFalse(core.paused("wisp"))
-        self.first_reply_done.clear()
         web_chat.send("wisp", ME, "and again", [])                  # no marker: no second resume
         self.wait_idle(c["id"])
-        self.assertTrue(self.first_reply_done.wait(5))
         self.assertEqual(len(self.resumes()), 1)
 
     def test_a_pause_before_the_first_reply_is_kept(self):
@@ -146,7 +169,6 @@ class OpeningTest(ChatTest):
         core.set_paused("wisp", True)
         web_chat.send("wisp", ME, "hi", [])
         self.wait_idle(c["id"])
-        self.assertTrue(self.first_reply_done.wait(5))
         self.assertTrue(core.paused("wisp"))
         self.assertEqual(self.resumes(), [])
         self.assertFalse(self.marker().exists())
@@ -159,7 +181,6 @@ class OpeningTest(ChatTest):
         core.set_paused("wisp", True)
         web_chat.send("wisp", ME, "hi", [])
         self.wait_idle(c["id"])
-        self.assertTrue(self.first_reply_done.wait(5))
         self.assertTrue(core.paused("wisp"))
         self.assertEqual(self.resumes(), [])
         self.assertFalse(self.marker().exists())
@@ -171,7 +192,7 @@ class OpeningTest(ChatTest):
 
         def resume(args, timeout=60, who="top"):
             resuming.set()
-            if not release.wait(10):
+            if not release.wait(WAIT_S):
                 return False, "test timed out waiting to resume"
             return self.run_resume(args, timeout, who)
 
@@ -184,16 +205,15 @@ class OpeningTest(ChatTest):
         worker = threading.Thread(target=pause, daemon=True)
         web_chat.send("wisp", ME, "hi", [])
         try:
-            self.assertTrue(resuming.wait(5))
+            self.assertTrue(resuming.wait(WAIT_S))
             worker.start()
-            self.assertTrue(pausing.wait(5))
+            self.assertTrue(pausing.wait(WAIT_S))
             finished_early = paused.wait(0.5)
         finally:
             release.set()
             if worker.ident is not None:
-                worker.join(5)
+                worker.join(WAIT_S)
         self.wait_idle(c["id"])
-        self.assertTrue(self.first_reply_done.wait(5))
         self.assertFalse(worker.is_alive())
         self.assertTrue(paused.is_set())
         self.assertFalse(finished_early)
@@ -207,25 +227,28 @@ class OpeningTest(ChatTest):
         t = web_chat.new_thread("wisp", ME)
         web_chat.send("wisp", ME, "a topic of its own", [], cid=t["id"])
         self.wait_idle(t["id"])
-        self.assertTrue(self.first_reply_done.wait(5))
         self.assertEqual(len(self.resumes()), 1)
         self.assertFalse(self.marker().exists())
 
     def test_two_replies_ending_together_resume_once(self):
         self.paused_until_first_reply("resume")
-        slow = threading.Event()
+        together = threading.Barrier(2, timeout=WAIT_S)
+        marker, exists = self.marker(), Path.exists
 
-        def run_now(args, timeout=60, who="top"):
-            slow.wait(2)
-            return self.run_resume(args, timeout, who)
-        self.run_now.side_effect = run_now
+        def see_marker(path):
+            found = exists(path)
+            if path == marker:
+                together.wait()
+            return found
+
         workers = [threading.Thread(target=web_chat._first_reply, args=("wisp",)) for _ in range(2)]
-        for w in workers:
-            w.start()
-        time.sleep(0.1)
-        slow.set()
-        for w in workers:
-            w.join(5)
+        # Both replies see the marker before either can act on it.
+        with mock.patch.object(Path, "exists", see_marker):
+            for w in workers:
+                w.start()
+            for w in workers:
+                w.join(WAIT_S)
+            self.assertFalse(any(w.is_alive() for w in workers), "first reply did not finish")
         self.assertEqual(len(self.resumes()), 1)
         self.assertFalse(self.marker().exists())
 
@@ -235,14 +258,11 @@ class OpeningTest(ChatTest):
         self.run_now.return_value = (False, "error: launchd refused")
         web_chat.send("wisp", ME, "hi", [])
         self.wait_idle(c["id"])
-        self.assertTrue(self.first_reply_done.wait(5))
         self.assertEqual(len(self.resumes()), 1)
         self.assertTrue(self.marker().exists())                     # still waiting: the next reply tries again
-        self.first_reply_done.clear()
         self.run_now.return_value = (True, "resumed wisp.")
         web_chat.send("wisp", ME, "hi again", [])
         self.wait_idle(c["id"])
-        self.assertTrue(self.first_reply_done.wait(5))
         self.assertEqual(len(self.resumes()), 2)
         self.assertFalse(self.marker().exists())
 
@@ -252,7 +272,6 @@ class OpeningTest(ChatTest):
         self.assertTrue(self.marker().exists())
         web_chat.send("wisp", ME, "hi", [])
         self.wait_idle(c["id"])
-        self.assertTrue(self.first_reply_done.wait(5))
         self.assertEqual(self.resumes(), [])
         self.assertFalse(self.marker().exists())
         self.assertTrue(core.paused("wisp"))
@@ -377,9 +396,7 @@ class OpeningTest(ChatTest):
             self.patch(p)
         self.api.hold.set()
         chat = web_chat.opening("wisp", ME, OPENING)
-        end = time.monotonic() + 5
-        while not self.api.chats() and time.monotonic() < end:
-            time.sleep(0.05)
+        self.wait_for_request()
         _, headers, body = self.api.chats()[0]
         # What the real API does with this request (api.Handler._chat): its conversation, by X-Shaft-Conversation
         talk = api.Conversations().talk_id(body["model"], body["messages"], headers["X-Shaft-Conversation"],
@@ -389,7 +406,7 @@ class OpeningTest(ChatTest):
         self.assertEqual(runner.open_conversations("wisp"), {talk: "api"})
         self.assertEqual(api.Conversations().current("wisp", [], chat["id"]), talk)   # the operator's answer: the same
         self.api.hold.clear()
-        self.wait_idle(chat["id"], 15)
+        self.wait_idle(chat["id"])
 
 
 class ReadThreadTest(unittest.TestCase):

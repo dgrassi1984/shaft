@@ -11,6 +11,7 @@ import json
 import os
 import re
 import subprocess
+import shutil
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -26,6 +27,7 @@ settings.load_all()
 class FileCase(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix="shaft-settings-"))
+        self.addCleanup(shutil.rmtree, self.dir, True)
         self.file = self.dir / "settings.env"
         from supervisor import agycli, codexcli, effortcatalog, grokcli
         self.enterContext(mock.patch.object(core, "SUP_DIR", self.dir))

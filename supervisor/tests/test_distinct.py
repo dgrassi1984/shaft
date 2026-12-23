@@ -7,6 +7,7 @@ import io
 import json
 import random
 import re
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -111,6 +112,7 @@ class ScoreTest(unittest.TestCase):
 class DistinctEndToEndTest(unittest.TestCase):
     def test_strict_run_reports_both_modes_and_saves_the_record(self):
         tmp = Path(tempfile.mkdtemp(prefix="shaft-distinct-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
         root = tmp / "instances" / "wisp"
         (root / "self").mkdir(parents=True)
         (root / "self" / "self.md").write_text("I check claims against sources.")
