@@ -530,7 +530,8 @@ public final class ReadAloudPlayer {
         stop()
         guard !wasPlaying else { return }
         var chunker = SpeechChunker(language: language)
-        let utterances = chunker.feed(markdown) + chunker.finish()
+        var prefix = SpokenDeliveryPrefix()
+        let utterances = chunker.feed(prefix.feed(markdown, final: true)) + chunker.finish()
         read(id: id, utterances: utterances, voiceIdentifier: voiceIdentifier, language: language, speed: speed, client: client)
     }
 

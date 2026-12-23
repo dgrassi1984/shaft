@@ -135,7 +135,8 @@ class ChannelTest(unittest.TestCase):
         self.fake.chmod(0o700)
         self.enterContext(mock.patch.object(claude, 'BIN', str(self.fake)))
         self.enterContext(mock.patch.object(claude, 'HOME', self.root / 'home'))
-        self.enterContext(mock.patch.object(claude, 'TIMEOUT_S', 3))
+        # Hang guard only; cold starts under load took over 3 s.
+        self.enterContext(mock.patch.object(claude, 'TIMEOUT_S', 60))
         self.enterContext(mock.patch.object(claude, 'WEEKLY_PCT', 85))
         self.enterContext(mock.patch.object(claude.STATE, 'rate', None))
         self.login = self.enterContext(mock.patch.object(claude, 'login_status', return_value={'loggedIn': True}))
@@ -491,7 +492,7 @@ class ChannelTest(unittest.TestCase):
             self.assertIsNone(self.channel._fatal)
             step = self.channel._step = planchannel.Step(body()['model'], 'next')
             self.channel._start_turn('next', [], None)
-        self.assertTrue(step.event.wait(2))
+        self.assertTrue(step.event.wait(60))
         self.assertIsNone(step.error, step.error)
         self.assertEqual(step.finish, 'tool_calls')
         self.assertEqual(len(step.calls), 1)
@@ -699,9 +700,9 @@ class MappingTest(unittest.TestCase):
         thread = threading.Thread(target=cancel)
         thread.start()
         try:
-            interrupt = self.c._outgoing.get(timeout=1)
+            interrupt = self.c._outgoing.get(timeout=60)
             self.assertEqual(interrupt['request'], {'subtype': 'interrupt'})
-            self.assertTrue(answer.get(timeout=1)['isError'])
+            self.assertTrue(answer.get(timeout=60)['isError'])
             self.dispatch({'type': 'control_response', 'response': {'request_id': 'unrelated', 'subtype': 'success'}})
             self.dispatch({'type': 'result', 'subtype': 'error_during_execution', 'is_error': True})
             self.assertTrue(thread.is_alive())
@@ -709,7 +710,7 @@ class MappingTest(unittest.TestCase):
                 self.c._dispatch({'type': 'control_response', 'response': {
                     'request_id': interrupt['request_id'], 'subtype': 'success'}})
                 self.c._cv.notify_all()
-            thread.join(1)
+            thread.join(60)
             self.assertFalse(thread.is_alive())
             self.assertEqual(errors, [])
             self.assertFalse(self.c._bridge.stopped.is_set())
@@ -717,7 +718,7 @@ class MappingTest(unittest.TestCase):
             with self.c._cv:
                 self.c._fatal = planchannel.ChannelClosed('test done')
                 self.c._cv.notify_all()
-            thread.join(1)
+            thread.join(60)
 
     def test_cancel_timeout_is_bounded(self):
         with mock.patch.object(claude, 'TIMEOUT_S', .02):

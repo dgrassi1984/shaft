@@ -1,6 +1,7 @@
 """Autonomous work from isolated supervisor records, with no external model or mail calls."""
 import json
 import multiprocessing
+import os
 import shutil
 import tempfile
 import unittest
@@ -333,6 +334,53 @@ class WorkTest(unittest.TestCase):
         with mock.patch.object(work, "_now", return_value=NOW + timedelta(days=1)):
             self.assertEqual(work.listing(NAME, all_rows=True)["works"][0]["state"], "quiet")
 
+    def test_only_kept_promise_records_make_recent_work_quiet(self):
+        pid, second = "c1103-1400-1", "c1103-1400-2"
+        ident = self.put(answer(new=new()), key="promise:" + pid)
+        self.put(answer(ident), key="promise:" + second)
+        kept = {"id": pid, "status": "kept", "due": AT, "promise": "Review", "made_at": AT,
+                "criterion": "Checked"}
+        for status, expected in (("kept", "quiet"), ("superseded", "open"), ("void", "open"),
+                                 ("broken", "open"), ("open", "open")):
+            with self.subTest(status=status), mock.patch.object(work, "_promises", return_value={
+                    pid: kept, second: {**kept, "id": second, "status": status}}):
+                self.assertEqual(work.detail(NAME, ident)["state"], expected)
+                self.assertEqual(bool(work.listing(NAME)["works"]), expected != "quiet")
+        with mock.patch.object(work, "_promises", return_value={pid: kept}):
+            self.assertEqual(work.detail(NAME, ident)["state"], "open")
+        self.put(answer(ident))
+        with mock.patch.object(work, "_promises", return_value={pid: kept, second: {**kept, "id": second}}):
+            self.assertEqual(work.detail(NAME, ident)["state"], "open")
+
+    def test_listing_includes_every_work_except_quiet_stopped_and_merged(self):
+        ids = {state: self.put(answer(new=new(state), finished=state == "quiet"),
+                               work._iso(NOW - timedelta(minutes=i + 1)),
+                               facts=[work._fact("message", AT, "note.md", "Report")] if state == "delivered" else [])
+               for i, state in enumerate(("waiting", "working", "stuck", "open", "scheduled", "delivered",
+                                          "quiet", "stopped", "merged"))}
+        for i, state in ((1, "stuck"), (2, "scheduled")):
+            self.put(answer(ids[state]), key=f"promise:c1103-1400-{i}")
+        promises = {f"c1103-1400-{i}": {"id": f"c1103-1400-{i}", "status": "open", "due": due,
+                    "promise": "Review", "made_at": AT} for i, due in
+                    ((1, "2026-11-03T12:00:00"), (2, "2026-11-04"))}
+        work.change(NAME, ids["stopped"], "stop")
+        work.change(NAME, ids["merged"], "merge", into=ids["open"])
+        waiting._items.return_value = [{"work": {"id": ids["waiting"]}}]
+        with mock.patch.object(work, "_promises", return_value=promises), \
+             mock.patch.object(work, "_live_now", return_value=(None, {ids["working"]}, None)):
+            visible = {r["id"]: r["state"] for r in work.listing(NAME)["works"]}
+            self.assertEqual(visible, {ident: state for state, ident in ids.items()
+                                       if state not in ("quiet", "stopped", "merged")})
+            self.assertEqual({r["id"] for r in work.listing(NAME, all_rows=True)["works"]},
+                             set(ids.values()) - {ids["merged"]})
+
+    def test_last_cycle_is_the_newest_finished_live_episode_by_parsed_time(self):
+        self.assertIsNone(work.listing(NAME)["last_cycle"])
+        latest = "2026-11-03T14:30:00+01:00"
+        self.episodes(cycle("2026-11-03T15:00:00+02:00"), cycle(latest),
+                      cycle("2026-11-03T16:00:00+01:00", kind="talk"), cycle("invalid"))
+        self.assertEqual(work.listing(NAME)["last_cycle"], latest)
+
     def test_two_cut_short_cycles_leave_work_stuck_for_only_24_hours(self):
         ident = self.put(answer(new=new()), ep=cycle(ended_by="timeout"))
         later = "2026-11-03T14:30:00"
@@ -519,6 +567,59 @@ class WorkTest(unittest.TestCase):
             self.assertEqual(work.load(NAME)["works"], {})
             thread.assert_called_once()
             ask.assert_called_once()
+
+    def test_paused_cycle_remains_in_now_and_keeps_its_classification_after_resume(self):
+        tmp = self.root / ".tmp"
+        tmp.mkdir()
+        started = NOW - timedelta(minutes=30, seconds=17)
+        pid = os.getpid()
+        (tmp / "cycle.json").write_text(json.dumps({"pid": pid, "started": started.timestamp(),
+                                                  "goal": "Review figures"}))
+        dashboard.live_activity.return_value = {"state": "in a cycle", "goal": "Review figures", "since": "14:29"}
+        with mock.patch.object(work.threading, "Thread") as thread, \
+             mock.patch.object(work, "_ask", return_value=answer(new=new())) as ask:
+            first = work.listing(NAME, background=True)["now"]
+            self.assertEqual(first, {"goal": "Review figures", "since": work._iso(started), "work": None,
+                                     "paused": False})
+            thread.call_args.kwargs["target"]()
+            running = work.listing(NAME, background=True)["now"]
+            self.assertIsNotNone(running["work"])
+            marker = tmp / f"paused-{pid}"
+            marker.touch()
+            dashboard.live_activity.return_value = {"state": "live paused for a conversation", "goal": "",
+                                                    "since": "14:45"}
+            self.assertEqual(work.listing(NAME, background=True)["now"], {**running, "paused": True})
+            marker.unlink()
+            dashboard.live_activity.return_value = {"state": "in a cycle", "goal": "", "since": "14:45"}
+            self.assertEqual(work.listing(NAME, background=True)["now"], running)
+            thread.assert_called_once()
+            ask.assert_called_once()
+
+    def test_stale_cycle_json_does_not_show_now(self):
+        tmp = self.root / ".tmp"
+        tmp.mkdir()
+        path = tmp / "cycle.json"
+        dashboard.live_activity.return_value = {"state": "answering (API)"}
+        with mock.patch.object(dashboard, "_alive", return_value=False):
+            path.write_text(json.dumps({"pid": 1234, "goal": "Old goal"}))
+            self.assertIsNone(work.listing(NAME)["now"])
+        path.write_text("{")
+        self.assertIsNone(work.listing(NAME)["now"])
+        path.write_text(json.dumps({"pid": os.getpid(), "goal": "Old goal"}))
+        for state in ("idle", "in conversation", "paused by you"):
+            with self.subTest(state=state):
+                dashboard.live_activity.return_value = {"state": state}
+                self.assertIsNone(work.listing(NAME)["now"])
+
+    def test_cycle_without_a_goal_is_visible_without_starting_classification(self):
+        tmp = self.root / ".tmp"
+        tmp.mkdir()
+        (tmp / "cycle.json").write_text(json.dumps({"pid": os.getpid(), "started": NOW.timestamp()}))
+        dashboard.live_activity.return_value = {"state": "in a cycle"}
+        with mock.patch.object(work.threading, "Thread") as thread:
+            self.assertEqual(work.listing(NAME, background=True)["now"],
+                             {"goal": "", "since": work._iso(NOW), "work": None, "paused": False})
+            thread.assert_not_called()
 
     def test_failed_live_classification_retries_after_one_minute(self):
         dashboard.live_activity.return_value = {"state": "in a cycle", "goal": "Check figures", "since": "14:30"}

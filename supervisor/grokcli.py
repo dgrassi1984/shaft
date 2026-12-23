@@ -161,7 +161,8 @@ class _Bridge:
         self.tools_path.write_text(json.dumps(tools))
         self.stopped = threading.Event()
         self.connections = set()
-        self.last_ping = time.monotonic()
+        # No ping deadline until the relay has started: a cold CLI start can take longer than the 3 s liveness gap.
+        self.created, self.last_ping = time.monotonic(), None
         self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             self.socket.bind(self.address)
@@ -178,7 +179,10 @@ class _Bridge:
             try:
                 connection, _ = self.socket.accept()
             except socket.timeout:
-                if time.monotonic() - self.last_ping > 3:
+                now = time.monotonic()
+                silent = (now - self.last_ping > 3 if self.last_ping is not None
+                          else now - self.created > self.channel.timeout_s)
+                if silent:
                     self.channel._fail(planchannel.ChannelFailure('Grok bridge died'))
                     return
                 continue

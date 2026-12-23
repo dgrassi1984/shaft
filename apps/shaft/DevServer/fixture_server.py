@@ -2238,13 +2238,22 @@ def _act_work(base: Path, name: str, *, now=None) -> None:
     delivered = message(delivery_at, "The example report is ready.")
     promise_at = now - timedelta(minutes=10)
     pid = f"c{promise_at:%m%d-%H%M}-999"
+    kept_at = now - timedelta(minutes=30)
+    kept_id = f"c{kept_at:%m%d-%H%M}-998"
     ledger = root / "memory" / "commitments.jsonl"
     ledger.parent.mkdir(parents=True, exist_ok=True)
     with ledger.open("a") as out:
         out.write(json.dumps({"event": "made", "id": pid, "at": promise_at.isoformat(),
                               "source": "cycle", "made_to": "operator",
                               "promise": "Check the figures tomorrow", "criterion": "Figures checked",
-                              "due": (now + timedelta(days=1)).isoformat()}) + "\n")
+                              "due": (now + timedelta(days=1)).replace(hour=23, minute=59, second=59,
+                                                                       microsecond=999999).isoformat()}) + "\n")
+        out.write(json.dumps({"event": "made", "id": kept_id, "at": kept_at.isoformat(),
+                              "source": "cycle", "made_to": "operator",
+                              "promise": "Check the index", "criterion": "Index checked",
+                              "due": (kept_at + timedelta(hours=1)).isoformat()}) + "\n")
+        out.write(json.dumps({"event": "settled", "id": kept_id, "at": (kept_at + timedelta(minutes=5)).isoformat(),
+                              "status": "kept", "evidence": "Index checked"}) + "\n")
 
     with work.edit(name) as data:
         data["backfilled"] = True
@@ -2267,6 +2276,8 @@ def _act_work(base: Path, name: str, *, now=None) -> None:
                "Build check failed", failed=True)
         record(promise_at, "Review figures", "Check the report", "Promised to check the figures",
                key="promise:" + pid)
+        record(kept_at, "Check index", "Confirm the index is current", "Promised to check the index",
+               key="promise:" + kept_id)
         record(delivery_at, "Prepare report", "Share the example figures", "Delivered the report",
                facts=[work._fact("message", delivered["ts"], delivered["file"], delivered["text"], "from"),
                       work._fact("document", delivered["ts"], "example-work.md", "Example report")],

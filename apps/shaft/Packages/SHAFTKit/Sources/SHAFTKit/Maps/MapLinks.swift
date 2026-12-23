@@ -1,6 +1,25 @@
 import Foundation
 
 public enum MapLinks {
+    /// Describe an Apple Maps link for logging without including any location or other link text.
+    public static func shape(_ url: URL) -> String? {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: true),
+              components.host?.lowercased() == "maps.apple.com" else { return nil }
+        let items = components.queryItems ?? []
+        let path = ["/directions": "directions", "/place": "place", "/search": "search"][components.path] ?? "other"
+        let start = items.contains { $0.name == "source" || $0.name == "saddr" }
+        let timeNames = ["departure", "arrival", "departuretime", "arrivaltime", "departuredate", "arrivaldate",
+                         "departureat", "arrivalat", "depart", "arrive", "departat", "arriveat", "departtime", "arrivetime"]
+        let time = items.contains {
+            let name = $0.name.lowercased().replacingOccurrences(of: "-", with: "").replacingOccurrences(of: "_", with: "")
+            return timeNames.contains(name)
+        }
+        let waypoints = items.filter { $0.name == "waypoint" }.count
+        let requestedMode = items.first { $0.name == "mode" }?.value ?? ""
+        let mode = ["driving", "walking", "cycling", "transit"].contains(requestedMode) ? requestedMode : "other"
+        return "\(path) start=\(start ? "yes" : "no") time=\(time ? "yes" : "no") waypoints=\(waypoints) mode=\(mode)"
+    }
+
     private struct Waypoint {
         let value: String
         let coordinate: MapCoordinate?
@@ -51,7 +70,8 @@ public enum MapLinks {
         map.end ?? map.stops.indices.first(where: { stops.contains($0) }).map { map.stops[$0].place }
     }
 
-    public static func apple(_ map: ChatMap, road: Int, stops: Set<Int>) -> URL? {
+    /// Omit a fixed start with `fromHere` to avoid CarPlay's "Directions Not Supported" alert.
+    public static func apple(_ map: ChatMap, road: Int, stops: Set<Int>, fromHere: Bool = false) -> URL? {
         guard let end = destination(map, stops: stops) else { return nil }
         if map.placesOnly {
             var items = [URLQueryItem(name: "name", value: end.name)]
@@ -62,7 +82,7 @@ public enum MapLinks {
         let mode = ["car": "driving", "walk": "walking", "bike": "cycling", "transit": "transit"][map.mode] ?? "driving"
         var items = [URLQueryItem(name: "destination", value: value(end, expired: map.isExpired)), .init(name: "mode", value: mode)]
         if let id = end.id { items.append(.init(name: "destination-place-id", value: id)) }
-        if let start = map.start, !start.here {
+        if !fromHere, let start = map.start, !start.here {
             items.append(.init(name: "source", value: value(start, expired: map.isExpired)))
             if let id = start.id { items.append(.init(name: "source-place-id", value: id)) }
         }

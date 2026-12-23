@@ -185,7 +185,9 @@ struct MessageTextView: NSViewRepresentable {
                 }
                 return true
             }
-            return !ChatLink.opensOutside(url)
+            guard ChatLink.opensOutside(url) else { return true }
+            if let shape = MapLinks.shape(url) { NSLog("SHAFT Maps: text %@", shape) }
+            return false
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
