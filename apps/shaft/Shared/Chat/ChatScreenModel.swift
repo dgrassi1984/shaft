@@ -26,7 +26,7 @@ final class ChatScreenModel {
     let preview = FilePreview()
 
     var selecting: Selecting?
-    /// A message being made a decision of the thread's group (Confirm as Decision…).
+    /// A message being made a decision or open question of the thread's group.
     var deciding: Deciding?
     #if os(macOS) && DEBUG
     /// The driver's `group context`: the sheet the group's Context… opens.
@@ -37,6 +37,7 @@ final class ChatScreenModel {
         let group: CustomThreadGroup
         let cid: String
         let text: String
+        var kind = GroupEntryKind.decision
         var id: String { cid }
     }
     var justClosedCard: String?
@@ -219,6 +220,17 @@ final class ChatScreenModel {
               let gid = list.threads.first(where: { $0.id == id })?.groupID,
               let group = list.groups?.first(where: { $0.id == gid }), group.takesContext else { return nil }
         return group
+    }
+
+    /// An empty context summary cannot advertise memory support. Let the server answer in that case.
+    var canSaveQuestion: Bool {
+        guard let group = contextGroup, !archived else { return false }
+        return group.context == nil || group.context?.questions != nil
+    }
+
+    func saveQuestion(_ text: String) {
+        guard canSaveQuestion, let group = contextGroup, case .thread(let cid) = chat.ref else { return }
+        deciding = Deciding(group: group, cid: cid, text: RenderedText.plain(text), kind: .question)
     }
 
     /// Confirm as Decision…: `text` is what the message says, or what is selected of it.

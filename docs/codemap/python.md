@@ -97,7 +97,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/google.py` | `ForbiddenWrite`, `AccountError`, `ApiError`, `Account` | `check_gmail_write`, `check_drive_write`, `accounts_dir`, `old_accounts_dir`, `unmigrated`, `account`, `accounts`, `scopes`, `scope_text`, `login_command`, `console_url`, `fix`, `missing_scope_message`, `migrate`, `client_keys`, `client_from_json`, `save_client`, `refresh`, `operator_addresses`, `login`, `instance_key_login`, `consent` |
 | `supervisor/google_export.py` | — | `accounts`, `upload` |
 | `supervisor/grokcli.py` | `Channel` | `serves`, `models`, `child_env`, `efforts` |
-| `supervisor/group_context.py` | `Refused`, `Missing`, `Stale` | `snapshot`, `summary`, `get`, `set_instructions`, `add_source`, `add_file`, `remove_source`, `add_decision`, `edit_decision`, `remove_decision`, `forget`, `prompt_block` |
+| `supervisor/group_context.py` | `Refused`, `Missing`, `Stale` | `snapshot`, `summary`, `get`, `set_instructions`, `add_source`, `add_file`, `remove_source`, `add_decision`, `add_person`, `edit_person`, `add_question`, `edit_question`, `remove_person`, `remove_question`, `remove_replaced`, `propose`, `accept_proposal`, `dismiss_proposal`, `edit_decision`, `remove_decision`, `forget`, `prompt_block` |
 | `supervisor/gslides.py` | — | `accounts`, `export` |
 | `supervisor/heartbeat.py` | — | `recent_cycles`, `summary`, `source_line`, `tokens` |
 | `supervisor/hostspool.py` | `Refused`, `Conflict`, `Spool` | — |

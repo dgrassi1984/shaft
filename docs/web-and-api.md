@@ -122,7 +122,9 @@ duplicate names and missing destination groups or move anchors return 409. Malfo
 `POST /chat/<n>/new` accepts `group_id` (empty for no group). If the group has been deleted the server
 returns 409 and creates no thread. See app-api.md §3.2 for the native app routes.
 
-A group's context holds instructions, source references and confirmed decisions written by the operator.
+A group's context holds instructions, source references, current confirmed decisions, people and open questions
+written or confirmed by the operator. In the SHAFT apps the operator can replace decisions, answer questions and
+see the history of replaced decisions. Replaced decisions no longer apply.
 It is shown to the instance from the next reply in any open thread in that group. Moving the thread changes the
 context at its next reply. Main has no group context. A source gives no access and the instance reads it with its
 own tools under its current grants. Unavailable sources are marked. HTTP and HTTPS links are always treated as
@@ -134,15 +136,20 @@ choose a group or explicitly choose none for any of this work. The instance cann
 Explicit links live in `SUP_DIR/web/work-groups/<name>.json` with a side lock file. Deleting a group removes links
 to it. The work continues, following its origin thread if that thread belongs to another group.
 
-The broker's `GET /work-context` returns `{ok: true, text}` without spending a tool call. A cycle sees the full
+The broker's `GET /work-context` returns `{ok: true, text}` without spending a tool call. A cycle sees the automatic
 context of a group with a job result in its inbox, a fired active reminder, or an overdue promise or one due within
 24 hours. Other groups with live work and context are listed with a direction to call `group_context` before working
 on them. Empty contexts are omitted. Trial replays and battery exams receive null. The `group_context` tool lists
 groups and their live work or reads a group's context by name or ID. `link_to_group` accepts a work key and a group
 name or ID, an empty group for the current thread's group, or `none`. These tools are offered when the instance
-has groups, outside trial replays and battery exams. Scheduled jobs cannot call `link_to_group`. Linking grants
-no access. Only the operator
-writes group context. Commitments and Reminders show the resolved group name.
+has groups, outside trial replays and battery exams. Scheduled jobs cannot call `link_to_group` or `propose_to_group`. Linking grants
+no access. Commitments and Reminders show the resolved group name.
+
+The instance can propose a decision, open question or person with `propose_to_group`, using the same group
+selection as `link_to_group` except that a group is required. The operator confirms, edits or dismisses proposals
+in the apps. Pending proposals and the text of replaced decisions do not enter the automatic context.
+The `group_context` tool also lists replaced decisions and waiting proposals. Only the operator can confirm
+entries. The instance must say that a proposal is waiting for confirmation until the operator confirms it.
 
 `supervisor.api.ReplyQueue` gives API replies for each instance first-come tickets within a thread (one conversation,
 its talk id): a reply waits for the earlier ones of its thread. Replies to different threads run at once, up to
