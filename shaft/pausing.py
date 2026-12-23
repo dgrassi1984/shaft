@@ -17,7 +17,9 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-_state = {"installed": False, "requested": False, "in_call": False}
+from . import background
+
+_state = {"installed": False, "cycle": False, "requested": False, "in_call": False}
 
 
 class Paused(BaseException):
@@ -48,6 +50,9 @@ def install(refreshes: bool = False) -> None:
     tmp.mkdir(parents=True, exist_ok=True)
     # SIGUSR1 kills a process without this handler: say I have it, and whether I refresh after a pause
     _mine("pausable").write_text(f"{os.getpid()}{' refresh' if refreshes else ''}")
+    if refreshes:
+        _state["cycle"] = True
+        background.show(_root(), phase="starting")
 
 
 @contextmanager
@@ -86,11 +91,16 @@ def activity(**fields) -> None:
         tmp = _root() / ".tmp"
         tmp.mkdir(parents=True, exist_ok=True)
         path = tmp / "activity.json"
-        current = {}
-        if fields.pop("keep", False) and path.exists():
+        keep, current = fields.pop("keep", False), {}
+        if _state["cycle"]:                  # what my replies read of it while the operator talks with me
+            background.show(_root(), **fields)
+        if keep and path.exists():
             current = json.loads(path.read_text())
+            if current.get("pid") != os.getpid():      # another run of mine at work beside this one
+                current = {}
         current.update(fields, ts=time.time(), pid=os.getpid())
-        (tmp / "activity.json.tmp").write_text(json.dumps(current, ensure_ascii=False))
-        os.replace(tmp / "activity.json.tmp", path)
+        mine = tmp / f"activity.json.{os.getpid()}"
+        mine.write_text(json.dumps(current, ensure_ascii=False))
+        os.replace(mine, path)
     except (OSError, ValueError):
         pass

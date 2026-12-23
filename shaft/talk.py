@@ -23,7 +23,7 @@ import re
 import sys
 import uuid
 
-from . import agent, clock, corrections, images, loopguard, memory, prompts, recovery, surprises, writes
+from . import agent, background, clock, corrections, images, loopguard, memory, prompts, recovery, surprises, writes
 from .llm import OPENING as SESSION_OPENING, Client, LLMError
 from .live import QUEUED_RULE, archive_inbox, is_queued, read_whole
 from .state import State, _atomic_write
@@ -388,16 +388,25 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
     app_rules, _ = _app_rules(request, held)
     specs = toolbox.specs()
 
-    def made_of(at) -> str:
-        return json.dumps([voice, cowork, tones, app, app_rules, specs, prompts.sources(state, cfg, at)], default=str)
+    def made_of(at) -> tuple[str, dict[str, str]]:
+        return asked, {k: json.dumps(v, default=str) for k, v in prompts.sources(state, cfg, at).items()}
 
     asked = json.dumps([voice, cowork, tones, app, app_rules, specs], default=str)
     if held is not None:
         prepared, held["asked"] = held.pop("prepared", None), asked
         if prepared and prepared[0] == asked and time.monotonic() - prepared[1] < FRESH_S:
             return held["system"]     # prepared for this very reply: not read all over again after the last word
-    if held is not None and "at" in held and held.get("kept") == made_of(held["at"]):
-        return held["system"]
+    if held is not None and "at" in held:
+        was, now = held["kept"], made_of(held["at"])
+        if was == now:
+            return held["system"]
+        if was[0] == now[0] and background.running(state.root):
+            # My cycle works beside this conversation and writes what the prompt shows. Written again at each of its
+            # writes, the prompt would cost a new model session at almost every spoken turn: the message says what
+            # changed instead (_turn_context), and the prompt is written again once the cycle is over.
+            held["changed"] = sorted(k for k in now[1] if now[1][k] != was[1].get(k))
+            return held["system"]
+        held.pop("changed", None)
 
     at = clock.now() if held is not None else None
     mode = prompts.API_MODE.format(operator=cfg.OPERATOR_NAME, app=app,
@@ -423,6 +432,7 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
         if "journal" in held:   # a rebuilt prompt already shows the journal up to now
             held["journal"] = len(state.journal_entries())
         held.update(at=at, kept=kept, system=system)
+        held.pop("changed_said", None)
     return system
 
 
@@ -492,6 +502,7 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
                               "reasoning": reply.reasoning, "tools": toolbox.log[log_start:], "usage": reply.usage,
                               "reply_plan": toolbox.reply_plan,
                               "via": app, **spoken, **toolbox.loop_guard.record()})
+        background.said(state.root, talk_id, asked, said or "")
 
 
 def _inbox_names(state: State) -> set[str]:
@@ -522,6 +533,11 @@ def _turn_context(cfg, state: State, talk_id: str, held: dict, threads: str = ""
     if unwritten and unwritten != held.get("unwritten"):
         parts.append("## Recent conversations I have not written up yet (transcripts)\n\n" + unwritten)
     held["unwritten"] = unwritten
+    if (changed := held.get("changed")) and changed != held.get("changed_said"):
+        parts.append("Changed since the prompt above was written, by my cycle at work beside this conversation or by my own "
+                     f"replies: {', '.join(changed).replace('_', ' ')}. Where this message depends on them, read them "
+                     "again (my files, or search_memory).")
+        held["changed_said"] = changed
     # With every message, unlike the rest: a model asked afresh each time (no session of its own) is sent the earlier
     # messages without what was added to them, and would know of no other thread from the second one on.
     if threads:
@@ -667,7 +683,7 @@ PLAN_SPEC = _spec("plan_reply", "Set this reply's budget, counted from its start
 
 def _offered(toolbox: Toolbox) -> list[dict]:
     """The tools a reply's model calls offer."""
-    return toolbox.specs() + [QUEUE_SPEC, PLAN_SPEC]
+    return toolbox.specs() + [QUEUE_SPEC, PLAN_SPEC, background.SPEC]
 
 
 def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, interjections=None, effort: str = ""):
@@ -731,7 +747,9 @@ def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, 
                 + ("; its answer will come back in this conversation." if conv else "."))
 
     controls = {"queue_for_next_cycle": agent.Control(QUEUE_SPEC, queue),
-                "plan_reply": agent.Control(PLAN_SPEC, plan_reply, repeatable=True)}
+                "plan_reply": agent.Control(PLAN_SPEC, plan_reply, repeatable=True),
+                "background_work": agent.Control(background.SPEC, lambda args: background.control(
+                    toolbox.root, toolbox.commit_talk_id, args), repeatable=True)}
     tools = _offered(toolbox)
     toolbox.loop_guard = loopguard.Guard(cfg.LOOP_GUARD, cfg.LOOP_EFFECT_ROUNDS)
 

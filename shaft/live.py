@@ -25,7 +25,7 @@ import os
 import re
 import shutil
 
-from . import (agent, base_rate, broker, cards, clock, commitments, forecast, images, improvements, loopguard, memory,
+from . import (agent, background, base_rate, broker, cards, clock, commitments, forecast, images, improvements, loopguard, memory,
                pausing, projects, prompts, recovery, slate, surprises, workspace, x_probes)
 from .agent import Control
 from .llm import Client, LLMError
@@ -108,8 +108,10 @@ def archive_inbox(state: State, names: list[str]) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     for name in names:
         src = state.root / "inbox" / name
-        if src.exists():
+        try:
             shutil.move(src, dest / name)
+        except FileNotFoundError:     # read and archived by another run of mine meanwhile
+            pass
 
 
 INBOX_LINE_CHARS = 200     # a message's opening, on its line; read_file shows it whole
@@ -691,12 +693,13 @@ def run(cfg, state: State, client: Client) -> str:
         return cfg.MAX_STEPS_LIVE + (1 if record["confirm"] and not unlimited else 0)
 
     failure = None
+    notes = background.Notes(state.root, cfg.OPERATOR_NAME)   # what is said to me while I work
     try:
         outcome = agent.run(client, messages, toolbox, max_tokens=cfg.MAX_TOKENS_STEP, purpose="live",
                             max_steps=max_steps, controls=controls,
                             expected=lambda: record["intent"]["predictions"] if record["intent"] else None,
                             focus=ws.broadcast if ws.mode != "off" else None, keep_turns=cfg.RESULTS_KEEP_TURNS,
-                            on_resume=refresh,
+                            on_resume=refresh, interjections=notes, stopping=lambda: notes.stopped,
                             wrap_up="Stop working now and call finish_cycle with an honest report "
                                     "(criterion_met: partial or no if you did not get there).")
     except LLMError as e:
@@ -741,6 +744,8 @@ def run(cfg, state: State, client: Client) -> str:
                "ended_by": outcome.ended_by, "steps": outcome.steps, "tools": toolbox.log,
                "completed": completed(toolbox.log, toolbox.plugins),
                "inbox": [n for n, _ in inbox], "curiosity": curiosity, "cards": held.record}
+    if notes.taken:
+        episode["said_meanwhile"] = notes.taken
     if failure:
         episode["llm_error"] = str(failure)[:300]
     whole = set(read_whole(state, toolbox.log))

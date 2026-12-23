@@ -15,7 +15,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from . import broker, clock, images, memory, personality, selfedit
+from . import background, broker, clock, images, memory, personality, selfedit
 
 MAX_RESULT_CHARS = 6000
 MAX_OUTPUT_CHARS = 1_000_000
@@ -229,7 +229,7 @@ class Toolbox:
         self.plugins = self._discover_plugins()
         self.remote = self._discover_broker()
         self.log: list[dict] = []
-        self.docs_seen: dict[str, str] = {}   # notes/docs/ file -> its digest when I last read or wrote it in this run
+        self.docs_seen: dict[str, str] = {}   # file -> its digest when I last read or wrote it in this run
         self.shown: list[Path] = []       # images view_image showed, for the agent loop to send after the results
         self.commit_source = ""           # "cycle" or "talk" where commit_to is offered (COMMITMENTS on), else ""
         self.commit_talk_id = ""   # the conversation open now: what makes a promise there one to the operator
@@ -405,6 +405,8 @@ class Toolbox:
                 self.docs_seen[key] = digest
             elif self.docs_seen.get(key, digest) != digest:   # two pages of two versions are no version at all
                 return f"ERROR: {path} changed since you read its start: read it again from offset 0."
+        elif offset == 0:
+            self.docs_seen[str(target)] = hashlib.sha256(data).hexdigest()
         text = data.decode(errors="replace").replace("\r\n", "\n").replace("\r", "\n")   # as read_text
         offset = max(0, len(text) + offset if offset < 0 else offset)   # a negative offset reads the tail
         if len(text) - offset <= MAX_RESULT_CHARS:
@@ -416,12 +418,26 @@ class Toolbox:
         """A document the operator may edit too (notes/docs/)."""
         return target.is_relative_to(self.root) and target.relative_to(self.root).parts[:2] == DOCS_DIR
 
+    def _beside(self) -> bool:
+        """Another run of mine may be writing my files now: my cycle, while I talk; my replies, while it works."""
+        return (background.running(self.root) is not None
+                or (self.root / ".tmp" / f"notes-{os.getpid()}.jsonl").is_file())
+
+    def _moved_beside(self, target: Path, path: str) -> str | None:
+        """Why this file, not a document, may not be rewritten now: I read it, and another run of mine changed it since."""
+        seen = self.docs_seen.get(str(target))
+        if seen is None or not target.is_file() or seen == hashlib.sha256(target.read_bytes()).hexdigest() \
+                or not self._beside():
+            return None
+        return (f"ERROR: not written. {path} changed since I last read it, and another run of mine is at work now. Read it "
+                "with read_file, put your change into the text as it is now, and write it again.")
+
     def _doc_moved(self, target: Path, path: str) -> str | None:
         """Why this document may not be rewritten now. I write it whole: from a copy older than the operator's last
         edit, that edit was undone (2026-12-11)."""
         key = str(target)
         if not self._is_doc(target):
-            return None
+            return self._moved_beside(target, path)
         if not target.is_file():
             if self.docs_seen.pop(key, None):
                 return (f"ERROR: not written. {path} is gone since you read it: the operator may have deleted it. Write it "
@@ -451,7 +467,7 @@ class Toolbox:
             return moved
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content)
-        if self._is_doc(target):
+        if self._is_doc(target) or str(target) in self.docs_seen:
             self.docs_seen[str(target)] = hashlib.sha256(content.encode()).hexdigest()
         if not gone:
             return f"wrote {len(content)} chars to {path}"
@@ -467,7 +483,7 @@ class Toolbox:
         target = self._path(path, for_write=True)
         target.parent.mkdir(parents=True, exist_ok=True)
         before = target.read_text(errors="replace") if target.is_file() else ""
-        known = self._is_doc(target) and (not target.exists() or self.docs_seen.get(str(target))
+        known = (self._is_doc(target) or str(target) in self.docs_seen) and (not target.exists() or self.docs_seen.get(str(target))
                                           == hashlib.sha256(target.read_bytes()).hexdigest())
         sep = "" if not before or before.endswith("\n") else "\n"
         with target.open("a") as f:
