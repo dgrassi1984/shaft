@@ -83,6 +83,7 @@ class FakeZonosHTTP:
         self.body = None
         self.bodies = []
         self.rates = []
+        self.audio = struct.pack("<fff", -0.5, 1.5, float("nan"))
         self.release = threading.Event()
         fake = self
 
@@ -108,13 +109,12 @@ class FakeZonosHTTP:
                 fake.bodies.append(fake.body)
                 self.send_response(200)
                 self.send_header("X-Sample-Rate", str(fake.rates.pop(0) if fake.rates else 44100))
-                self.send_header("Content-Length", "12")
+                self.send_header("Content-Length", str(len(fake.audio)))
                 self.end_headers()
-                first = struct.pack("<ff", -0.5, 1.5)
                 try:
-                    self.wfile.write(first[:5])
+                    self.wfile.write(fake.audio[:5])
                     if fake.release.wait(WAIT):
-                        self.wfile.write(first[5:] + struct.pack("<f", float("nan")))
+                        self.wfile.write(fake.audio[5:])
                 except BrokenPipeError:
                     pass  # the client cancelled generation or rejected the sample rate
 
@@ -420,6 +420,24 @@ class SpeechTest(unittest.TestCase):
         with self.assertRaisesRegex(speech.Unavailable, "sample rate"):
             self.zonos._generate(proc, ready, "ginevra", sentence, lambda _: None, done)
 
+    def test_zonos_shortens_switch_pause_issue_374(self):
+        fake = FakeZonosHTTP()
+        rate = 44100
+        lead = (0.0,) * (rate * 3 // 10)
+        tail = (0.0,) * (rate * 45 // 100)
+        voiced = (-0.5, 0.5)
+        fake.audio = struct.pack(f"<{len(lead) + len(voiced) + len(tail)}f", *lead, *voiced, *tail)
+        fake.release.set()
+        self.enable("zonos")
+        self.enterContext(mock.patch.object(self.zonos, "_connect", fake.connect))
+        voice = "server:zonos:ginevra"
+        spoken = struct.pack("<hh", -16383, 16383)
+        first = self.post("Ciao.", voice)
+        self.assertEqual(b"".join(first.stream), b"\0\0" * len(lead) + spoken + b"\0\0" * len(tail))
+        mixed = self.post("Ciao. Please send the report.", voice)
+        self.assertEqual(b"".join(mixed.stream), b"\0\0" * len(lead) + spoken + b"\0\0" * (rate // 5)
+                         + spoken + b"\0\0" * len(tail))
+
     def test_a_client_leaving_zonos_keeps_its_server(self):
         """Bug (review, 2026-12-10): every sentence talked over ended the server, and the next waited ten seconds."""
         fake = FakeZonosHTTP()
@@ -625,6 +643,43 @@ class ClauseTest(unittest.TestCase):
                              "pul ricuest, pul ricuest e pul.")
 
 
+class SegmentPauseTest(unittest.TestCase):
+    def test_switch_pause_pcm_issue_374(self):
+        rate = 24000
+        lead = struct.pack("<h", -329) * 7200
+        inside = struct.pack("<h", 11) * 6000
+        tail = struct.pack("<h", 329) * 10800
+        voiced = struct.pack("<hhh", -330, 330, -32768)
+        raw = lead + voiced + inside + voiced + tail
+        cases = [
+            (True, False, lead + voiced + inside + voiced + tail[:9600]),
+            (False, False, voiced + inside + voiced + tail[:9600]),
+            (False, True, voiced + inside + voiced + tail),
+            (True, True, raw),
+        ]
+        for first, last, expected in cases:
+            with self.subTest(first=first, last=last):
+                pause = speech.SegmentPause(rate, first, last)
+                chunks = [out for i in range(0, len(raw), 1001) for out in pause.feed(raw[i:i + 1001])]
+                chunks.extend(pause.finish())
+                self.assertTrue(all(chunk and len(chunk) % 2 == 0 for chunk in chunks))
+                self.assertEqual(b"".join(chunks), expected)
+
+    def test_switch_pause_streams_and_discards_quiet_segments_issue_374(self):
+        voiced = struct.pack("<h", 330)
+        quiet = struct.pack("<h", -329) * 7200
+        first = speech.SegmentPause(24000, True, False)
+        self.assertEqual(list(first.feed(voiced + quiet)), [voiced])
+        self.assertEqual(b"".join(first.feed(voiced)), quiet + voiced)
+        self.assertEqual(list(first.finish()), [])
+        for is_first, is_last in ((True, False), (False, False), (False, True)):
+            with self.subTest(first=is_first, last=is_last):
+                pause = speech.SegmentPause(24000, is_first, is_last)
+                self.assertEqual(list(pause.feed(quiet[:1])), [])
+                self.assertEqual(list(pause.feed(quiet[1:])), [])
+                self.assertEqual(list(pause.finish()), [])
+
+
 class WorkerTest(unittest.TestCase):
     def run_pocket(self, requests, models, normalizer, loader=None):
         def thread(target, **_):
@@ -655,7 +710,8 @@ class WorkerTest(unittest.TestCase):
         italian = mock.Mock(sample_rate=24000)
         english = mock.Mock(sample_rate=24000)
         chunk = mock.MagicMock()
-        chunk.numpy.return_value.clip.return_value.__mul__.return_value.astype.return_value.tobytes.return_value = CHUNK
+        voiced = struct.pack("<h", 330)
+        chunk.numpy.return_value.clip.return_value.__mul__.return_value.astype.return_value.tobytes.return_value = voiced
         for model in (italian, english):
             model.generate_audio_stream.side_effect = lambda *a, **k: iter([chunk])
         models = mock.Mock()
@@ -665,8 +721,8 @@ class WorkerTest(unittest.TestCase):
         stop = threading.Event()
         request = ({"voice": "giovanni", "text": "PR #374 e cache. Please send the queue. Grazie."}, stop)
         frames = self.run_pocket([request, request], models, norm)
-        self.assertEqual(frames, [(b"R", (24000).to_bytes(4, "big"))] + [(b"A", CHUNK)] * 3 + [(b"E", b"")]
-                         + [(b"A", CHUNK)] * 3 + [(b"E", b"")])
+        self.assertEqual(frames, [(b"R", (24000).to_bytes(4, "big"))] + [(b"A", voiced)] * 3 + [(b"E", b"")]
+                         + [(b"A", voiced)] * 3 + [(b"E", b"")])
         self.assertEqual(models.load_model.call_args_list, [
             mock.call(language="italian_24l"), mock.call(language="english_2026-10")])
         italian.get_state_for_audio_prompt.assert_called_once_with("giovanni")
@@ -682,6 +738,33 @@ class WorkerTest(unittest.TestCase):
             mock.call("PR numero 374 e cache.", "it"), mock.call(" Please send the queue.", "en"),
             mock.call(" Grazie.", "it"),
         ] * 2)
+
+    def test_pocket_shortens_switch_pause_issue_374(self):
+        rate = 24000
+        italian = mock.Mock(sample_rate=rate)
+        english = mock.Mock(sample_rate=rate)
+        lead = b"\0\0" * 7200
+        tail = b"\0\0" * 10800
+        voiced = struct.pack("<hh", -1200, 1200)
+        chunks = []
+        for pcm in (lead, voiced, tail):
+            chunk = mock.MagicMock()
+            chunk.numpy.return_value.clip.return_value.__mul__.return_value.astype.return_value.tobytes.return_value = pcm
+            chunks.append(chunk)
+        for model in (italian, english):
+            model.generate_audio_stream.side_effect = lambda *a, **k: iter(chunks)
+        models = mock.Mock()
+        models.load_model.side_effect = [italian, english]
+        norm = mock.Mock()
+        norm.normalize.side_effect = lambda text, lang: text
+        requests = [({"voice": "giovanni", "text": text}, threading.Event()) for text in
+                    ("Ciao.", "Ciao. Please send the report.")]
+        frames = self.run_pocket(requests, models, norm)
+        end = frames.index((b"E", b""))
+        self.assertEqual(frames[1:end], [(b"A", pcm) for pcm in (lead, voiced, tail)])
+        self.assertEqual(b"".join(pcm for kind, pcm in frames[end + 1:] if kind == b"A"),
+                         lead + voiced + tail[:9600] + voiced + tail)
+        self.assertEqual(frames[-1], (b"E", b""))
 
     def test_pocket_english_unavailable_and_cancel_issue_374(self):
         for failure in (FileNotFoundError(), mock.Mock(sample_rate=44100)):

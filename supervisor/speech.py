@@ -31,6 +31,8 @@ STALL_S = 20
 LOAD_S = 120          # an engine's first audio: loading takes 10 to 15 s, several times that on a busy Mac
 POLL_S = 0.1
 FRAME = struct.Struct("!cI")  # ready (sample rate), audio, end, or error, then payload size
+SILENCE_THRESHOLD = 330       # about -40 dBFS in signed 16-bit PCM
+SWITCH_PAUSE_MS = 200
 VENV = core.PROJECT / ".venv-speech"
 ZONOS = core.PROJECT / ".models" / "zonos3-mini"
 WORKER = core.PROJECT / "supervisor" / "speech_worker.py"
@@ -619,6 +621,62 @@ def pcm16(raw):
     return pcm.tobytes()
 
 
+class SegmentPause:
+    """Keep at most one short pause at a language switch, on the preceding segment."""
+
+    def __init__(self, rate, first, last):
+        self.first = first
+        self.last = last
+        self.started = first and last
+        self.limit = rate * SWITCH_PAUSE_MS // 1000 * 2
+        self.pending = []
+        self.partial = b""
+
+    def feed(self, pcm):
+        pcm = self.partial + pcm
+        end = len(pcm) - len(pcm) % 2
+        self.partial, pcm = pcm[end:], pcm[:end]
+        if not pcm:
+            return
+        if self.started and self.last:
+            yield pcm
+            return
+
+        samples = array.array("h", pcm)
+        if sys.byteorder != "little":
+            samples.byteswap()
+        end = next((len(samples) - i for i, x in enumerate(reversed(samples))
+                    if abs(x) >= SILENCE_THRESHOLD), 0) * 2
+        if not end:
+            if self.started or self.first:
+                self.pending.append(pcm)
+            return
+        start = 0
+        if not self.started and not self.first:
+            start = next(i for i, x in enumerate(samples) if abs(x) >= SILENCE_THRESHOLD) * 2
+        self.started = True
+        # A quiet run followed by speech belongs to the segment, including the first segment's lead.
+        yield from self.pending
+        self.pending.clear()
+        if self.last:
+            yield pcm[start:]
+        else:
+            yield pcm[start:end]
+            if end < len(pcm):
+                self.pending.append(pcm[end:])
+
+    def finish(self):
+        if self.partial:
+            raise ValueError("Incomplete PCM sample.")
+        if self.started and not self.last:
+            remaining = self.limit
+            for pcm in self.pending:
+                if not remaining:
+                    break
+                yield pcm[:remaining]
+                remaining -= min(remaining, len(pcm))
+
+
 def speaker_ids(rows):
     matches = {}
     for row in rows:
@@ -690,7 +748,7 @@ class Zonos(Manager):
         language = ZONOS_LANGUAGES[name][1]
         parts = segments(text) if language == "it" else [(language, text)]
         previous_rate = None
-        for lang, part in parts:
+        for i, (lang, part) in enumerate(parts):
             if done.is_set():
                 return
             if language == "it":
@@ -713,6 +771,7 @@ class Zonos(Manager):
                     if rate <= 0 or (previous_rate is not None and rate != previous_rate):
                         raise Unavailable("The ZONOS server returned an invalid sample rate.")
                     previous_rate = rate
+                    pause = SegmentPause(rate, i == 0, i == len(parts) - 1)
                     tail = b""
                     while raw := response.read1(65536):
                         if done.is_set():   # closing the connection stops this generation
@@ -720,10 +779,18 @@ class Zonos(Manager):
                         raw = tail + raw
                         end = len(raw) - len(raw) % 4
                         if end:
-                            emit((rate, pcm16(raw[:end])))
+                            for pcm in pause.feed(pcm16(raw[:end])):
+                                if done.is_set():
+                                    return
+                                emit((rate, pcm))
                         tail = raw[end:]
                     if tail or proc.poll() is not None:
                         raise Unavailable("The ZONOS audio stream ended unexpectedly.")
+                    if not done.is_set():
+                        for pcm in pause.finish():
+                            if done.is_set():
+                                return
+                            emit((rate, pcm))
             finally:
                 conn.close()
 
