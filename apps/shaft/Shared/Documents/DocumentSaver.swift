@@ -10,8 +10,15 @@ import UniformTypeIdentifiers
 final class DocumentSaver {
     /// The bytes fetched, waiting for the operator to pick where they go.
     var file: SavedDocument?
-    /// Why the last download (or export) did not reach the save step. Setting it drops an earlier `fix`.
-    var problem: String? { didSet { fix = nil } }
+    /// A download problem or a warning to acknowledge before saving. Setting it drops an earlier `fix`.
+    var problem: String? {
+        didSet {
+            fix = nil
+            warningFile = nil
+        }
+    }
+    /// The downloaded file waiting for the operator to acknowledge a warning.
+    private(set) var warningFile: SavedDocument?
     /// The steps out of `problem`, when it is an operator Google account's refusal: offered as the alert's buttons.
     private(set) var fix: GoogleFix?
 
@@ -34,6 +41,30 @@ final class DocumentSaver {
             } catch {
                 guard let failure = APIError.from(error) else { return }      // cancelled: nothing failed
                 problem = "Could not download \((path as NSString).lastPathComponent): \(failure.message)"
+            }
+        }
+    }
+
+    func downloadWord(slug: String, name: String, comments: Bool, from artifacts: ArtifactsStore) {
+        guard fetching == nil else { return }
+        fetching = name
+        Task {
+            defer { fetching = nil }
+            do {
+                let (download, unplaced) = try await artifacts.downloadWord(slug: slug, comments: comments)
+                let stem = (name as NSString).deletingPathExtension
+                let fallback = comments ? "\(stem) (comments).docx" : name
+                let filename = SavedDocument.name(download.filename, path: fallback)
+                if unplaced > 0 {
+                    problem = unplaced == 1
+                        ? String(localized: "1 comment's text was not found: it is on the first paragraph.", table: "Deck")
+                        : String(localized: "\(unplaced) comments' text was not found: they are on the first paragraph.", table: "Deck")
+                    warningFile = SavedDocument(data: download.data, name: filename)
+                } else {
+                    save(download.data, name: filename)
+                }
+            } catch {
+                if let failure = APIError.from(error) { problem = failure.message }
             }
         }
     }
@@ -122,10 +153,20 @@ private struct SaverProblemAlert: ViewModifier {
         content
             .alert(saver.fix?.summary ?? saver.problem ?? "", isPresented: Binding(get: { saver.problem != nil },
                                                                                    set: { if !$0 { saver.problem = nil } })) {
-                if let fix = saver.fix {
-                    GoogleFixButtons(fix: fix) { saver.problem = $0 }
+                if let document = saver.warningFile {
+                    Button {
+                        saver.problem = nil
+                        saver.save(document.data, name: document.name)
+                    } label: {
+                        Text("Save…", tableName: "Deck")
+                    }
+                    Button("Cancel", role: .cancel) { saver.problem = nil }
+                } else {
+                    if let fix = saver.fix {
+                        GoogleFixButtons(fix: fix) { saver.problem = $0 }
+                    }
+                    Button("OK", role: .cancel) { saver.problem = nil }
                 }
-                Button("OK", role: .cancel) { saver.problem = nil }
             } message: {
                 if let fix = saver.fix { Text(fix.steps(canLogIn: canLogIn)) }
             }

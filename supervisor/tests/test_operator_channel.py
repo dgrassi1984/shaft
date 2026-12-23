@@ -122,19 +122,63 @@ class DeliverTest(Sandbox):
                 self.assertEqual(row["text"], body.strip())
 
     def test_the_broker_records_where_the_message_alerts_you(self):
-        from supervisor import broker
+        """Bug: the Mac banner duplicated alerts to push recipients and Telegram, even during a web restart.
+        Bug: a push recipient suppressed the banner for a message routed to Telegram when both services were down.
+        With no recipient or a failed check it is still needed, and every question must be delivered and logged."""
+        from supervisor import broker, telegram
         project = self.sup.parent / f"{self.sup.name}-project"
         project.mkdir()
         self.addCleanup(shutil.rmtree, project, True)
         b = broker.Broker.__new__(broker.Broker)
         b.name, b.project = "wisp", project
         b.talk_id = None
-        channel.set_preference("wisp", "web")
-        with mock.patch.object(broker, "notify"), mock.patch.object(messages, "SUP_DIR", project / ".supervisor"):
-            b._deliver("operator", "20991231-000000-000000-from-wisp.md", "From: wisp\n\nhello", "question",
-                       datetime(2099, 12, 31), "hello")
-        row, = [json.loads(l) for l in (project / ".supervisor" / messages.LOG_NAME).read_text().splitlines()]
-        self.assertEqual((row["alert"], row["alert_why"]), ("web", "the operator set it for wisp"))
+        for i, (case, preferred, push, bot, web_up, desktop) in enumerate((
+            ("push", "web", True, "", True, False),
+            ("web restarting", "web", True, "", False, False),
+            ("Telegram", "telegram", False, "@bot", True, False),
+            ("neither", "web", False, "", True, True),
+            ("check failed", "web", RuntimeError("recipient check failed"), "", True, True),
+            ("both services down", "telegram", True, "", False, True),
+        )):
+            with self.subTest(case=case):
+                channel.set_preference("wisp", preferred)
+                self.alive["web"] = web_up
+                self.reach.update(web=push is True and web_up, telegram=bool(bot))
+                alert = channel.route("wisp")
+                self.assertEqual(alert[0], preferred)
+                file = f"20991231-000000-00000{i}-from-wisp.md"
+                content = "From: wisp\nKind: question\n\nhello"
+                with mock.patch.object(broker, "notify") as notify, \
+                     mock.patch.object(messages, "SUP_DIR", project / ".supervisor"), \
+                     mock.patch.object(webpush, "can_wake", return_value=push,
+                                       side_effect=push if isinstance(push, Exception) else None), \
+                     mock.patch.object(telegram, "reachable", return_value=bot), \
+                     mock.patch.object(core, "log") as log:
+                    b._deliver("operator", file, content, "question", datetime(2099, 12, 31), "hello")
+                if desktop:
+                    notify.assert_called_once_with("SHAFT · wisp asks", "hello")
+                else:
+                    notify.assert_not_called()
+                if isinstance(push, Exception):
+                    log.assert_any_call("Could not check notification recipients: RuntimeError: recipient check failed")
+                self.assertEqual((project / ".supervisor" / "operator-inbox" / file).read_text(), content)
+                row = next(r for r in pushes.records(project / ".supervisor") if r["file"] == file)
+                self.assertEqual((row["alert"], row["alert_why"]), alert)
+                self.assertEqual(row["text"], "hello")
+
+    def test_test_runs_cannot_show_real_macos_notifications(self):
+        """Bug (2026-12-23): a mail draft test put a fake notification on the developer's real screen."""
+        from supervisor import broker
+        self.assertFalse(Path(broker.OSASCRIPT).exists())
+        with mock.patch.object(broker.subprocess, "run") as run:
+            broker.notify("Test", "A fake message")
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0][0], broker.OSASCRIPT)
+        root = Path(broker.__file__).parent
+        other = [str(p.relative_to(root)) for p in root.rglob("*.py")
+                 if p != Path(broker.__file__) and "tests" not in p.relative_to(root).parts
+                 and "osascript" in p.read_text()]
+        self.assertEqual(other, [])
 
 
 class WebAlertsTest(Sandbox):

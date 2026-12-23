@@ -178,6 +178,7 @@ python3 apps/shaft/DevServer/fixture_server.py act --dir /tmp/shaft-fixture --po
 Use one of the seeded names for `<name>`; `act` defaults to the first when the name is omitted.
 Use `act ... work <name>` to seed waiting, stuck, scheduled, delivered and open work, and an upkeep task.
 The records link to a fixture promise, document and messages, so the real Work API serves the list and details.
+Use `act ... word <name>` for a message with a Word file; `DevServer/mac-word.drive` opens it from its chip.
 Use `act ... meeting filed` to seed a transcribed meeting already filed, with voices to name.
 The fixture has work filing switched off (`SHAFT_WORK_MODEL=none`).
 

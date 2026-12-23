@@ -128,11 +128,16 @@ out of the run (and logged), and battery exams never get any.
 `shaft mail <name> grant <alias> <label>` enables `mail_search`, `mail_read`, and
 `mail_attachment` for a label (`*`: the whole mailbox, drafts, trash and spam still left out). The credential and the grant stay with
 the supervisor, which enforces the label on every call (see [integrations](integrations.md)).
-`shaft mail <name> grant-draft <alias> <label>` adds `mail_draft` and `mail_draft_update`: the instance picks which
-drafted account a draft is written from, and replies in a thread only on a label with the draft flag. An instance never sends one: a draft goes
+`shaft mail <name> grant-draft <alias> <label>` adds `mail_draft`, `mail_drafts` and `mail_draft_update`. It also lets the
+instance find and read unsent drafts in its reach, including drafts written by the operator. A draft grant on
+`*` opens all drafts on that account.
+A label grant opens drafts carrying the label, drafts in visible threads under that label, and the instance's own
+drafts outside a thread of that account. Changes to a version written by the operator require its current version
+from `mail_read`. An instance never sends one: a draft goes
 out only when you press Send on its card, exactly as the card shows it (`app_api._mail_answered`, `mail_card.send`, which
 checks the draft grant and Gmail's current version again).
-A draft can carry labels, only ones granted to the instance for drafts on that account.
+An instance can add only labels granted for drafts on that account, and remove labels it previously set.
+Existing labels on a draft are restored after an update.
 
 ### Drive grants
 
@@ -304,8 +309,9 @@ The broker holds privileged tools and credentials, including web search (ScrapeB
 (public destinations are re-checked on every redirect; `fetch_page` and public `http_request` connect to the very
 address they checked, with TLS still verifying the name asked for, so a name that answers public for the
 check and private for the connection reaches nothing), messages between instances and to
-you (no daily limit unless `SHAFT_OPERATOR_PER_DAY`; a macOS notification, and a push on the web UI or Telegram,
-whichever reaches you for that instance: integrations.md), with
+you (no daily limit unless `SHAFT_OPERATOR_PER_DAY`; a push on the web UI or Telegram,
+whichever reaches you for that instance, with a macOS notification as a fallback when the chosen channel has no push
+recipient (web) or cannot reach you (Telegram): integrations.md), with
 files attached from the sender's folder (up to 10, 20 MB each, 50 MB in all; never `secrets/`, `.git/`, `logs/` or
 a file reached through a link); another instance finds them in its `attachments/` (not
 committed), the operator's copy is in `.supervisor/operator-inbox/attachments/`.
@@ -389,7 +395,7 @@ call allowance.
 |---|---|
 | Messages | 10 per run, plus `SHAFT_OPERATOR_PER_DAY` for operator messages when nonzero. |
 | New threads | 3 per run. A cycle opens none while 5 threads the instance opened wait for the operator's first message. |
-| Mail | 30 calls and 100 MiB of attachments per run; at most 5 of the calls are drafts. |
+| Mail | 30 calls and 100 MiB of attachments per run; at most 5 new drafts and 20 draft updates. |
 | Drive | 30 calls and 100 MiB of downloads per run. |
 | Google Chat | 30 calls and 100 MiB of downloads per run; 25,000,000 bytes per uploaded file. |
 | Calendar | 30 calls per run; `SHAFT_CALENDAR_WRITES_PER_DAY`, default 20, counts write attempts and proposals per day. |

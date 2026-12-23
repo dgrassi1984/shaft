@@ -134,13 +134,14 @@ def _artifacts_made(name: str, before: dict | None) -> list[dict]:
     (one begun before this was deployed), so an upgrade never shows every artifact as made by it."""
     if before is None:
         return []
-    from . import artifacts, deck_history
+    from . import artifacts, deck_history, page_seen
     try:
         now = artifacts.listing(name)
         deck_history.record_changes(name, before, now)
         return artifacts.changed(before, [
-            art for art in now if art.get("kind") != "deck" or before.get(art["slug"]) == art["version"]
-            or not deck_history.operator_only(name, art["slug"], before.get(art["slug"]), art["version"])
+            art for art in now if not page_seen.imported(name, art["slug"], art["version"])
+            and (art.get("kind") != "deck" or before.get(art["slug"]) == art["version"]
+                 or not deck_history.operator_only(name, art["slug"], before.get(art["slug"]), art["version"]))
         ])
     except (Exception, SystemExit) as e:          # noqa: BLE001
         log(f"web: could not read {name}'s artifacts: {type(e).__name__}: {e}")
@@ -1582,9 +1583,13 @@ def _api_messages(chat: dict, voiced: bool | None = None) -> list[dict]:
     if forked := _forked_note(chat):
         prefix += [{"role": "system", "content": forked}]
     if slug := chat.get("artifact"):
+        from . import doc_comments
+        word = doc_comments.word_target(chat["instance"], f"notes/artifacts/{slug}/")
+        target = word or f"the artifact notes/artifacts/{slug}/"
         prefix += [{"role": "system", "content":
-                    f"This thread is dedicated to the artifact notes/artifacts/{slug}/ («{title(chat)}»). "
-                    "The operator's comments on it are sent here. Do the work on that artifact here."}]
+                    f"This thread is dedicated to {target} («{title(chat)}»). "
+                    + ("The artifact shows the text from that Word file. " if word else "")
+                    + "The operator's comments on it are sent here. Do the work on that artifact here."}]
     if context := _group_note(chat):
         prefix += [{"role": "system", "content": context}]
     if reminder := _reminder_note(chat):

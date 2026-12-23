@@ -1038,7 +1038,11 @@ enum MacDevDriver {
             NSApp.sendAction(action, to: item.target, from: item)
         case "toolbarmenu":
             // SwiftUI's toolbar Menu: an item whose overflow form holds the menu's items.
-            let menus = (window?.toolbar?.items ?? []).compactMap { $0.menuFormRepresentation?.submenu }
+            func submenus(of menu: NSMenu) -> [NSMenu] {
+                menu.delegate?.menuNeedsUpdate?(menu)      // SwiftUI fills a submenu (Download) as it opens
+                return [menu] + menu.items.compactMap(\.submenu).flatMap(submenus)
+            }
+            let menus = (window?.toolbar?.items ?? []).compactMap { $0.menuFormRepresentation?.submenu }.flatMap(submenus)
             guard let (menu, index) = menus.lazy.compactMap({ menu in
                 menu.items.firstIndex(where: { $0.title == rest }).map { (menu, $0) }
             }).first else {

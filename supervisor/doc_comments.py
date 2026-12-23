@@ -698,6 +698,18 @@ def _where_in_doc(name: str, doc: str, anchor: dict) -> str:
     return ""
 
 
+def word_target(name: str, doc: str) -> str:
+    """The real file behind a Word artifact's displayed text, if it still exists."""
+    from . import artifacts
+    if match := ARTIFACT.fullmatch(doc):
+        try:
+            file = artifacts.word_name(name, match[1])
+        except (artifacts.Refused, OSError, SystemExit):
+            return ""
+        return f"the Word file {artifacts.DIR}/{match[1]}/{file}"
+    return ""
+
+
 def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
     """One comment's message, including the answer convention on every send. `cycle`: sent for the instance's next
     cycle (web_chat.send_comment_background), where it answers with send_message, not a chat reply."""
@@ -708,7 +720,8 @@ def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
             raise Refused("post belongs to another thread")
         prior = thread["posts"][:thread["posts"].index(post)]
     who = "The operator" if post["by"] == "operator" else post["by"]
-    on = f"{where(thread['doc'])} ({tid})"
+    word = word_target(name, thread["doc"])
+    on = f"{word or where(thread['doc'])} ({tid})"
     slide = _slide_target(thread["anchor"])
     if prior:
         intro = f"[{who} replied on {on}:]"
@@ -716,8 +729,9 @@ def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
         if last:
             intro += f"\n[Last answer:]\n{_quote(last['text'])}"
     elif thread["anchor"] is None:
-        whole = "the whole artifact (its page, index.html or index.md, and what it shows)" if is_artifact(thread["doc"]) \
-            else "the whole document"
+        whole = ("the whole Word file" if word else
+                 "the whole artifact (its page, index.html or index.md, and what it shows)"
+                 if is_artifact(thread["doc"]) else "the whole document")
         intro = f"[{who} commented on {on}, on {whole}:]"
     elif slide:
         intro = f"[{who} commented on {on}:]"
@@ -725,12 +739,17 @@ def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
         anchor = thread["anchor"]
         exact = anchor["exact"]
         intro = f"[{who} commented on {on}, on the text {prompt_text.one_line(exact)}:]"
-        if is_artifact(thread["doc"]):          # text as the page showed it (its data may have put it there)
+        if word:
+            intro += (f"\n[This is the text as shown from the Word file, between "
+                      f"{prompt_text.one_line(anchor['prefix'])} and {prompt_text.one_line(anchor['suffix'])}.]")
+        elif is_artifact(thread["doc"]):          # text as the page showed it (its data may have put it there)
             intro += (f"\n[This is text the page showed, between {prompt_text.one_line(anchor['prefix'])} "
                       f"and {prompt_text.one_line(anchor['suffix'])}: it may come from its data, not "
                       "from its page file as written.]")
         else:
             intro += _where_in_doc(name, thread["doc"], anchor)
+    if word and not prior:
+        intro += "\n[The operator can download the Word file with the comments in it.]"
     if slide:
         intro += f"\n[{slide}]"
     body = "> " + post["text"] if "\n" not in post["text"] else _quote(post["text"])

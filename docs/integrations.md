@@ -41,8 +41,9 @@ Source: [Telegram transport and pairing](../supervisor/telegram.py).
 
 ## Where an instance reaches you (`shaft channel …`)
 
-Every message an instance sends you (`send_message` to the operator) lands in your inbox, which the web UI shows,
-and raises a banner on the Mac. It also notifies you on **one** channel, where you pick the conversation up:
+Every message an instance sends you (`send_message` to the operator) lands in your inbox, which the web UI shows.
+A banner on the Mac is the fallback when the chosen channel has no push recipient (web) or cannot reach you (Telegram).
+SHAFT chooses **one** channel to alert you on, where you pick the conversation up:
 
 - **The web UI**: a push to every device with notifications on (⋯ then **Notify me on this device**). It opens the
   instance's chat. Messages sent during a reply belong to that thread; cycle messages belong to the From feed
@@ -186,16 +187,26 @@ reserved paths refused), 25 MB in all. The result gives the draft's handle and i
 saved draft back once and reports whether its recipients, subject, text, attachments and reply thread match. The card
 shows the saved version if Gmail still holds it. If anything differs, the instance tells the operator or uses
 `mail_draft_update` to fix it. If the read fails, the draft was still accepted and the instance must not write it again
-for that. If Gmail holds a different version, it is the operator's now; if it does not show the draft, it was sent,
-deleted or is not visible yet, and the instance does not write it again. `mail_draft_update`
-replaces a draft the instance created, only while Gmail still holds the version it wrote (an edit by the operator, or
-a send, makes the draft theirs). `labels` puts Gmail labels on the draft: only labels granted to the instance for
-drafts on the draft's account (the tool's description lists them), by name, so a label renamed since is refused. An
-update follows the whole-draft rule for them too: the labels asked again stay, the ones the instance put before and
-does not ask again come off. A sent message keeps its labels, so a labelled draft, once you send it, is mail under
-that label. There is no delete. Five draft calls per run, inside the 30 mail calls. The broker
-log keeps counts, never recipients, subject or body. A trial replay checks a draft and answers as a cycle would, and
-writes nothing. The supervisor's register of drafts is `.supervisor/mail-drafts/<name>.json`.
+for that. If Gmail holds a different version, read it again before changing it. If the draft is gone, leave it.
+
+`mail_drafts(query="", account="", max=20)` finds covered unsent drafts, up to 50 at a time. It checks up to
+five Gmail list pages per account and reports when there may be more. A draft grant on `*` covers the account's
+drafts. A label grant covers drafts carrying that label, any drafts in visible threads under that label, and
+the instance's own drafts outside a thread of that account. Read-only grants never open drafts.
+Use the draft handle with `mail_read` to see the text, attachments and version, and with `mail_attachment` to download
+a file. The draft read uses the same text paging as thread reads, with no message number needed. Ordinary mail
+searches and thread reads still exclude drafts.
+
+`mail_draft_update` changes the fields supplied and keeps the remaining message, including formatting and attachments.
+Give the version from `mail_read` when the operator wrote or edited the draft. A version conflict requires reading the
+draft again before changing it. Use `edits` (find and replace pairs) to change a unique passage while retaining its
+formatting, or `body` to replace the text with plain text. Use `add_attachments` and `remove_attachments` to change the
+file list, or `attachments` to replace it. Empty recipient lists clear those fields. `reply_to` joins a covered thread
+on the same account, or takes the draft out when set to "none". Labels granted for drafts can be set by name with
+`labels`; omitting the field keeps the labels. Labels already on the draft are restored to the new message, except
+for labels the instance set and explicitly removes. There is no delete. Five new drafts and twenty updates per run,
+inside the 30 mail calls. The broker log keeps counts, never recipients, subject or body. A trial replay checks drafts
+and simulates writes. The supervisor's register of drafts is `.supervisor/mail-drafts/<name>.json`.
 
 **The draft's card.** Each draft also appears in the chat (the conversation that asked for it, else Main) on a card where
 you read it, change recipients, Cc, Bcc, subject and text, and press **Send as me** (`supervisor/mail_card.py`). What
