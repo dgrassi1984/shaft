@@ -327,6 +327,7 @@ class Interjections:
         self.path = state.root / ".tmp" / f"interject-{talk_id}.jsonl" if ok else None
         self.cfg, self.state, self.talk_id, self.app, self.view = cfg, state, talk_id, app, view
         self.taken = 0
+        self.heard: list[str] = []
 
     def __call__(self) -> list[dict]:
         try:
@@ -345,6 +346,7 @@ class Interjections:
                                        "via": self.app, "interjected": True,
                                        **({"voice": True} if sent.get("voice") is True else {})})   # spoken
             self.view.heard(text)
+            self.heard.append(text)
             note = f"[{self.cfg.OPERATOR_NAME} sent this while you were still replying]\n\n"
             new.append({"role": "user", "content": images.with_attached(
                 note + text + corrections.closest(self.state.root, text), self.state.root, listed_in=text)})
@@ -380,6 +382,9 @@ FRESH_S = 20    # a kept prompt that `prepare` checked this recently is taken as
 TONE_MARK = re.compile(r"\[[ \t]*ton[eo][ \t]*:[^\]\n]{0,30}\] ?", re.IGNORECASE)   # prompts.TONE_NOTE: how, not what I said
 
 
+OPERATORS = {"drive", "corrections"}   # of prompts.sources: what the operator wants of me, never left out of a prompt
+
+
 def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dict | None) -> str:
     app = request.get("client") or "an app"
     voice = request.get("voice") is True
@@ -400,11 +405,12 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
         was, now = held["kept"], made_of(held["at"])
         if was == now:
             return held["system"]
-        if was[0] == now[0] and background.running(state.root):
+        changed = {k: v for k, v in now[1].items() if v != was[1].get(k)}
+        if was[0] == now[0] and not changed.keys() & OPERATORS and background.beside(state.root):
             # My cycle works beside this conversation and writes what the prompt shows. Written again at each of its
             # writes, the prompt would cost a new model session at almost every spoken turn: the message says what
             # changed instead (_turn_context), and the prompt is written again once the cycle is over.
-            held["changed"] = sorted(k for k in now[1] if now[1][k] != was[1].get(k))
+            held["changed"] = changed
             return held["system"]
         held.pop("changed", None)
 
@@ -491,7 +497,8 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
                                                                      laps, laps[1:])})
     turn = [{"role": "system", "content": system}, *_opened(held, system, toolbox, dialogue)]
     log_start = len(toolbox.log)
-    reply = _respond(client, cfg, toolbox, turn, view, Interjections(cfg, state, talk_id, app, view),
+    interjections = Interjections(cfg, state, talk_id, app, view)
+    reply = _respond(client, cfg, toolbox, turn, view, interjections,
                      effort=getattr(cfg, "VOICE_REASONING_EFFORT", "") if voice else "")
     if held is not None and (reply is None or toolbox.reply_plan.get("cut")):
         held["open"] = None      # stopped half way, or ended with fewer tools: the session is not one to go on from
@@ -502,7 +509,8 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
                               "reasoning": reply.reasoning, "tools": toolbox.log[log_start:], "usage": reply.usage,
                               "reply_plan": toolbox.reply_plan,
                               "via": app, **spoken, **toolbox.loop_guard.record()})
-        background.said(state.root, talk_id, asked, said or "")
+    background.said(state.root, talk_id, "\n".join([asked, *interjections.heard]),
+                    (said or "") if reply is not None else "(stopped before I had answered)")
 
 
 def _inbox_names(state: State) -> set[str]:
@@ -533,11 +541,12 @@ def _turn_context(cfg, state: State, talk_id: str, held: dict, threads: str = ""
     if unwritten and unwritten != held.get("unwritten"):
         parts.append("## Recent conversations I have not written up yet (transcripts)\n\n" + unwritten)
     held["unwritten"] = unwritten
-    if (changed := held.get("changed")) and changed != held.get("changed_said"):
+    said = held.get("changed_said") or {}
+    if changed := sorted(k for k, v in (held.get("changed") or {}).items() if v != said.get(k)):
         parts.append("Changed since the prompt above was written, by my cycle at work beside this conversation or by my own "
                      f"replies: {', '.join(changed).replace('_', ' ')}. Where this message depends on them, read them "
                      "again (my files, or search_memory).")
-        held["changed_said"] = changed
+        held["changed_said"] = dict(held["changed"])
     # With every message, unlike the rest: a model asked afresh each time (no session of its own) is sent the earlier
     # messages without what was added to them, and would know of no other thread from the second one on.
     if threads:

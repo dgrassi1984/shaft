@@ -22,6 +22,16 @@ def _notes(root: Path, pid: int) -> Path:
     return Path(root) / ".tmp" / f"notes-{pid}.jsonl"
 
 
+def begin(root: Path) -> None:
+    """The cycle's side, at its start: nothing an earlier run left counts, even one that had my pid."""
+    for path in (_file(root), _notes(root, os.getpid())):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    show(root, phase="starting")
+
+
 def show(root: Path, **fields) -> None:
     """The cycle's side: what it does now, merged into cycle.json. Never fails the run."""
     try:
@@ -56,6 +66,19 @@ def running(root: Path) -> dict | None:
     return now
 
 
+def beside(root: Path) -> int | None:
+    """The pid of my cycle while the supervisor lets it work beside a conversation (it writes .tmp/beside), so that two
+    runs of mine write my files at once. None when no cycle runs, or it is paused while I reply."""
+    try:
+        pid = int((Path(root) / ".tmp" / "beside").read_text())
+        os.kill(pid, 0)
+    except PermissionError:
+        return pid
+    except (OSError, ValueError):
+        return None
+    return pid
+
+
 def leave(root: Path, kind: str, talk_id: str = "", **fields) -> bool:
     """Leave the running cycle a note, read at its next step; False when no cycle is running."""
     now = running(root)
@@ -75,7 +98,8 @@ def leave(root: Path, kind: str, talk_id: str = "", **fields) -> bool:
 
 def said(root: Path, talk_id: str, asked: str, answered: str) -> None:
     """A reply of mine is over: my running cycle learns of it, so it follows what the operator said last."""
-    leave(root, "said", talk_id, asked=asked[:SAID_CHARS], answered=answered[:SAID_CHARS])
+    if beside(root) is not None:
+        leave(root, "said", talk_id, asked=asked[-SAID_CHARS:], answered=answered[:SAID_CHARS])
 
 
 class Notes:
@@ -132,7 +156,7 @@ SPEC = {"type": "function", "function": {
         "action": {"type": "string", "enum": ["status", "tell", "stop"]},
         "text": {"type": "string", "description": "tell: the instruction, in full. stop: why, in the operator's words."}},
         "required": ["action"]}}}
-NONE = ("No cycle of mine is working now. What was done is in my journal; work still to do goes to "
+NONE = ("No cycle of mine is running now. What was done is in my journal; work still to do goes to "
         "queue_for_next_cycle.")
 
 
@@ -147,7 +171,7 @@ def control(root: Path, talk_id: str, args: dict) -> str:
         goal = str(now.get("goal") or "").strip()
         doing = f"using {now['tool']}" if now.get("tool") else str(now.get("phase") or "starting")
         return (f"My cycle has been working for {max(0, time.time() - float(now.get('started') or time.time())) / 60:.0f} "
-                f"min. Goal: {goal or 'not chosen yet'}. Now: {doing}" + (f", step {now['step']}" if now.get("step") else "")
+                f"min{'' if beside(root) is not None else ' and waits while I reply'}. Goal: {goal or 'not chosen yet'}. Now: {doing}" + (f", step {now['step']}" if now.get("step") else "")
                 + ".")
     if not text:
         return f"ERROR: {action} needs text"

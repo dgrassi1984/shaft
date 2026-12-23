@@ -52,7 +52,7 @@ def install(refreshes: bool = False) -> None:
     _mine("pausable").write_text(f"{os.getpid()}{' refresh' if refreshes else ''}")
     if refreshes:
         _state["cycle"] = True
-        background.show(_root(), phase="starting")
+        background.begin(_root())
 
 
 @contextmanager
