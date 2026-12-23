@@ -46,13 +46,16 @@ struct StorageSafetyTests {
         defer { session.invalidateAndCancel() }
         let first = APIClient(credential: credential("https://first.example"), session: session)
         let second = APIClient(credential: credential("https://second.example"), session: session)
+        // Whether an entry is still held is not checked: NSCache may drop one at any time.
         let a = try await loader.data("/file", client: first)
-        #expect(try await loader.data("/file", client: first) == a)
         let b = try await loader.data("/file", client: second)
+        let c = try await loader.data("/file", client: first)
         #expect(String(decoding: a, as: UTF8.self).hasPrefix("first.example"))
         #expect(String(decoding: b, as: UTF8.self).hasPrefix("second.example"))
+        #expect(String(decoding: c, as: UTF8.self).hasPrefix("first.example"))
         loader.clear()
-        #expect(try await loader.data("/file", client: first) != a)
+        let fresh = try await loader.data("/file", client: first)
+        #expect(![a, b, c].contains(fresh))
     }
 
     private func credential(_ base: String) -> ServerCredential {
