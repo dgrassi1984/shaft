@@ -133,7 +133,8 @@ final class FilePreview {
     var url: URL?
     var page: MarkdownPage?
     var loading: String?
-    var error: String?
+    var error: String? { didSet { wordFallback = nil } }
+    private(set) var wordFallback: Attachment?
 
     var showing: Bool { url != nil || page != nil }
 
@@ -148,6 +149,28 @@ final class FilePreview {
                 if let failure = APIError.from(error) { self.error = "Could not open \(attachment.name): \(failure.message)" }
             }
             loading = nil
+        }
+    }
+
+    func openWord(_ attachment: Attachment, client: APIClient, screen: ChatScreenModel) {
+        guard loading == nil else { return }
+        loading = attachment.name
+        Task {
+            do {
+                let answer = try await client.openWord(screen.instance, attachment: attachment.url)
+                loading = nil
+                error = nil
+                screen.openArtifact(answer.slug)
+            } catch {
+                loading = nil
+                guard let failure = APIError.from(error) else { return }
+                if failure.status == 404 || failure.status == 405 {
+                    open(attachment, client: client)
+                } else {
+                    self.error = failure.message
+                    if failure.status == 409 { wordFallback = attachment }
+                }
+            }
         }
     }
 

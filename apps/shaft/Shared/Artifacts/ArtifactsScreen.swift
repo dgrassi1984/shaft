@@ -305,7 +305,7 @@ struct ArtifactsScreen: View {
     }
 
     private func rowAccessibilityLabel(_ item: ArtifactsLibraryItem, changed: Bool, pinned: Bool) -> String {
-        var parts = [item.title, item.kind.spoken, item.instance]
+        var parts = [item.title, item.word != nil ? String(localized: "Word file", table: "Deck") : item.kind.spoken, item.instance]
         if !item.isArtifact, !item.folder.isEmpty { parts.append(item.folder) }
         if changed { parts.append(String(localized: "changed since you looked")) }
         if item.openComments > 0 {
@@ -336,7 +336,7 @@ private struct LibraryRow: View {
 
     var body: some View {
         HStack(spacing: Design.Space.s12) {
-            Image(systemName: item.kind.symbol)
+            Image(systemName: item.word != nil ? "doc.richtext" : item.kind.symbol)
                 .foregroundStyle(Color.brand)
                 .frame(width: iconWidth)
                 .accessibilityHidden(true)
