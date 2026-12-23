@@ -105,7 +105,8 @@ class ChannelTest(unittest.TestCase):
         self.fake.chmod(0o700)
         self.enterContext(mock.patch.object(agy, 'BIN', str(self.fake)))
         self.enterContext(mock.patch.object(agy, 'HOME', self.root / 'home'))
-        self.enterContext(mock.patch.object(agy, 'TIMEOUT_S', 3))
+        # Hang guard only; cold starts under load took over 3 s.
+        self.enterContext(mock.patch.object(agy, 'TIMEOUT_S', 60))
         self.login = self.enterContext(mock.patch.object(agy, 'logged_in', return_value=True))
         self.record = self.enterContext(mock.patch.object(planchannel.cloudllm, '_record'))
         self.enterContext(mock.patch.object(agy, '_Bridge', DummyBridge))
@@ -139,7 +140,7 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual(json.loads(config.read_text()), {'mcpServers': {'shaft': {
             'command': str(Path(sys.executable).resolve()),
             'args': ['-I', '-B', str(agy.BRIDGE), '--tools', 'bridge/tools.json', '--socket', 'bridge/b.sock'],
-            'timeoutSeconds': 3603}}})
+            'timeoutSeconds': 3660}}})
         self.assertEqual(config.stat().st_mode & 0o777, 0o600)
         agent = (self.channel._folder / '.agents/agents/shaft/agent.md').read_text()
         self.assertTrue(agent.startswith('---\nname: shaft\ndescription: SHAFT instance\nexcludeDefaultComponents: true\n---\n\nsystem\n'))
@@ -277,7 +278,7 @@ class ChannelTest(unittest.TestCase):
         with self.channel._cv:
             self.channel._step = planchannel.Step(body()['model'], 'next')
             self.channel._start_turn('next', [], None)
-        self.assertTrue(self.channel._step.event.wait(2))
+        self.assertTrue(self.channel._step.event.wait(60))
         self.assertIsNone(self.channel._step.error)
         self.assertEqual(self.channel._step.text, 'hello')
         self.assertEqual(self.channel._process.pid, pid)

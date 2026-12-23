@@ -58,7 +58,7 @@ def prompt(ident):
   if mode=='ended':
    # End only once the supervisor has registered the held call.
    marker=Path(scenario['held_marker'])
-   deadline=time.monotonic()+2
+   deadline=time.monotonic()+60
    while (not marker.exists() or marker.read_text()!=str(session)) and time.monotonic()<deadline:
     time.sleep(.005)
    finish(ident); return
@@ -141,7 +141,8 @@ class ChannelTest(unittest.TestCase):
         self.presence = self.enterContext(mock.patch.object(Path, 'is_file', autospec=True,
             side_effect=lambda p: True if p == self.home / 'auth.json' else os.path.isfile(p)))
         self.enterContext(mock.patch.object(grok, 'HOME', self.home))
-        self.enterContext(mock.patch.object(grok, 'TIMEOUT_S', 3))
+        # Hang guard only; cold starts under load took over 3 s.
+        self.enterContext(mock.patch.object(grok, 'TIMEOUT_S', 60))
         self.record = self.enterContext(mock.patch.object(planchannel.cloudllm, '_record'))
         self.enterContext(mock.patch.object(grok, '_Bridge', DummyBridge))
         self.enterContext(mock.patch.object(grok, '_seatbelt', side_effect=lambda argv, folder, home: argv))
@@ -234,14 +235,16 @@ class ChannelTest(unittest.TestCase):
             except Exception as exc: errors.append(exc)
         worker = threading.Thread(target=complete)
         worker.start()
-        deadline = time.monotonic()+2
+        deadline = time.monotonic()+60
         while not self.wire() and time.monotonic()<deadline: time.sleep(.01)
+        self.assertTrue(self.wire(), 'Grok CLI never received the startup RPC')
         started = time.monotonic()
         self.channel.close()
-        worker.join(timeout=1)
+        worker.join(timeout=60)
         self.assertFalse(worker.is_alive())
         self.assertIsInstance(errors[0], planchannel.ChannelClosed)
-        self.assertLess(time.monotonic()-started, 1)
+        # Close must release the pending RPC well before its 60 s timeout.
+        self.assertLess(time.monotonic()-started, 30)
 
     def test_missing_login(self):
         self.presence.side_effect = lambda p: False
@@ -333,7 +336,7 @@ class ChannelTest(unittest.TestCase):
         self.channel.complete(body())
         # Kill the bridge by its watchdog path without ps or knowing its PID.
         Path(self.channel._bridge.address).unlink()
-        deadline=time.monotonic()+3
+        deadline=time.monotonic()+60
         while not self.channel._fatal and time.monotonic()<deadline: time.sleep(.02)
         self.assertIsInstance(self.channel._fatal, planchannel.ChannelFailure)
 
@@ -627,23 +630,51 @@ class MappingTest(unittest.TestCase):
         worker = threading.Thread(target=self.channel._watch)
         worker.start()
         try:
-            self.assertTrue(step.event.wait(1), 'step did not finish')
+            self.assertTrue(step.event.wait(60), 'step did not finish')
         finally:
             with self.channel._cv:
                 self.channel._closed = True
                 self.channel._cv.notify_all()
-            worker.join(1)
+            worker.join(60)
 
     def test_bug8_bridge_death_before_first_ping_is_detected(self):
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.object(grok.socket, 'socket') as socket_factory, \
-                mock.patch.object(grok.threading, 'Thread'):
-            socket_factory.return_value.accept.side_effect = grok.socket.timeout
+                mock.patch.object(grok.threading, 'Thread'), \
+                mock.patch.object(grok, 'TIMEOUT_S', 20):
+            socket_factory.return_value.accept.side_effect = [grok.socket.timeout, OSError]
             with mock.patch.object(grok.time, 'monotonic', return_value=10):
                 bridge = REAL_BRIDGE(self.channel, [], Path(folder) / 'bridge')
-            self.assertEqual(bridge.last_ping, 10)
-            with mock.patch.object(grok.time, 'monotonic', return_value=14):
+            self.assertEqual(bridge.created, 10)
+            self.assertIsNone(bridge.last_ping)
+            with mock.patch.object(grok.time, 'monotonic', return_value=31):
                 bridge._accept()
+            self.assertEqual(str(self.channel._fatal), 'Grok bridge died')
+            bridge.close()
+
+    def test_slow_bridge_start_allows_late_first_ping(self):
+        # Bug: a cold Grok CLI and relay could take longer than the 3 s liveness gap to start.
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(grok.socket, 'socket') as socket_factory, \
+                mock.patch.object(grok.threading, 'Thread'), \
+                mock.patch.object(grok, 'TIMEOUT_S', 20), \
+                mock.patch.object(grok.time, 'monotonic', return_value=10) as clock:
+            bridge = REAL_BRIDGE(self.channel, [], Path(folder) / 'bridge')
+            clock.return_value = 14
+            socket_factory.return_value.accept.side_effect = [grok.socket.timeout, OSError]
+            bridge._accept()
+            self.assertIsNone(self.channel._fatal)
+
+            clock.return_value = 15
+            connection = mock.MagicMock()
+            connection.makefile.return_value.__enter__.return_value.readline.return_value = b'{"type":"ping"}\n'
+            bridge._call(connection)
+            self.assertEqual(bridge.last_ping, 15)
+            self.assertIsNone(self.channel._fatal)
+
+            clock.return_value = 19
+            socket_factory.return_value.accept.side_effect = [grok.socket.timeout, OSError]
+            bridge._accept()
             self.assertEqual(str(self.channel._fatal), 'Grok bridge died')
             bridge.close()
 
