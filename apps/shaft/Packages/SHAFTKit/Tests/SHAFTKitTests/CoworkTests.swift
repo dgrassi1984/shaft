@@ -317,6 +317,28 @@ extension CoworkTests {
         #expect(!speech.shouldStop(for: repeated, name: "example", ownVoice: voice))
     }
 
+    @Test func ownVoiceTailDoesNotSwallowTheOperatorsAnswer() {
+        var voice = CoworkOwnVoice()
+        voice.started(1, text: "Example will check this now.", at: 10)
+        voice.finished(1, at: 12)
+        let answer = TranscriptEvent(text: "check this now tomorrow", isFinal: true, at: 13, audio: 11...12.6)
+        #expect(!voice.isOwn(answer))
+    }
+
+    @Test func mishearingThePreviousSentenceCannotInterruptTheNext() {
+        var voice = CoworkOwnVoice()
+        voice.started(1, text: "Example will check this now.", at: 10)
+        voice.finished(1, at: 12)
+        voice.started(2, text: "Then we go on.", at: 12)
+        let words: [TranscriptEvent.Word] = [.init(text: "sample ", said: 10...10.4), .init(text: "bill ", said: 10.4...10.8),
+                                             .init(text: "wreck ", said: 10.8...11.2), .init(text: "Then", said: 12...12.2)]
+        let late = TranscriptEvent(text: "sample bill wreck Then", isFinal: true, at: 12.4, audio: 10...12.2, words: words)
+        var speech = CoworkSpeechInterruption(playbackStartedAt: 12)
+        #expect(!speech.shouldStop(for: late, name: "example", ownVoice: voice))
+        let volatile = TranscriptEvent(text: "sample bill wreck Then", isFinal: false, at: 12.4, audio: 10...12.2)
+        #expect(!speech.shouldStop(for: volatile, name: "example", ownVoice: voice))
+    }
+
     @Test func onlyThreadFailuresQualifyForAThreadRefresh() {
         #expect(APIError.http(status: 404, body: "").coworkThreadUnavailable)
         #expect(APIError.http(status: 409, body: "").coworkThreadUnavailable)
