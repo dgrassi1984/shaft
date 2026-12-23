@@ -51,8 +51,8 @@ BY = ("operator", "instance")
 
 CHECK_SYSTEM = """\
 You check what an AI agent is about to send or change: a message, mail draft or calendar change, against standing \
-orders and corrections from the operator. A correction marked as a change to one piece of work binds only what is \
-done on that same piece of work. \
+orders and corrections from the operator. A correction whose own words are about one piece of work ("for now", "in this \
+draft") binds only what is done on that same piece of work; any other one is lasting. \
 Decide only whether the content goes against one of them: it asks again about something an order already decided, \
 does or proposes what an order rules out, or repeats the behaviour a correction named. Content that only mentions \
 the same subject, reports keeping to an order, or asks about something the orders leave open does not go against \
@@ -309,16 +309,12 @@ def corrections(name: str, root: Path, as_of: datetime | None = None, extra=()) 
     return out
 
 
-def _label(c: dict) -> str:
-    return " (a change he asked for on one piece of work)" if c.get("kind") == "revision" else ""
-
-
 # -- the check -------------------------------------------------------------------------------------------------------
 def case(text: str, orders: list[dict], held: list[dict]) -> str:
     parts = ["## Standing orders\n" + ("\n".join(
                  f"- [{o['id']}] {o['text']}"
                  for o in orders) or "(none)"),
-             "## Corrections\n" + ("\n".join(f"- [{c['id']}]{_label(c)} what was wrong: {c['what_was_wrong']} | what the operator "
+             "## Corrections\n" + ("\n".join(f"- [{c['id']}] what was wrong: {c['what_was_wrong']} | what the operator "
                                             f"said: {c['what_operator_said']}" for c in held) or "(none)"),
              "## Outgoing content or change\n" + text]
     return "\n\n".join(parts)
@@ -436,8 +432,7 @@ def shown(orders: list[dict], held: list[dict]) -> str:
     if held:
         text += (f" Corrections checked on messages, mail drafts and calendar changes (each until "
                  f"{CORRECTION_PASSES} messages to the operator in a row pass): " + " | ".join(
-                     f"{c['id']} ({c['passes']} passed{'; about one piece of work' if c.get('kind') == 'revision' else ''}): "
-                     f"{c['what_operator_said']}" for c in held))
+                     f"{c['id']} ({c['passes']} passed): {c['what_operator_said']}" for c in held))
         text += (". A later explicit request of his wins over a correction, for what it covers: the supervisor reads his "
                  "own words, so do what he asked last. When unsure, ask him.")
     return text + (" Messages to the operator or another instance, mail drafts and calendar changes are checked "

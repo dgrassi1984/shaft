@@ -738,8 +738,8 @@ A correction stays checked until `SHAFT_CORRECTION_PASSES` messages to the opera
 instance's closing ledger. Only operator messages advance or restart that count. Other checks do neither.
 Unchecked messages do not count. Corrections marked `not_accepted` are left out.
 
-A correction can be about one piece of work ("for now only the minutes"; `kind: revision` marks a change to a draft) and
-end when the operator decides differently. So a refusal is looked at again before it stands
+A correction can be about one piece of work ("for now only the minutes") and end when the operator decides
+differently. The judges tell that from his words, never from the `kind` the instance filed it under. So a refusal is looked at again before it stands
 ([superseded.py](../supervisor/superseded.py)): a second verdict reads what he wrote after the correction. The supervisor
 collects those words itself: his turns in the web and app chats and his next-cycle notes, never hidden or retried turns,
 quoted lines, attached content, mail, or the instance's account of what he said. Words from a terminal or Telegram

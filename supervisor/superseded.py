@@ -33,7 +33,7 @@ from . import core, orders
 
 WORDS_MAX = 60           # his latest entries, all conversations, each whole: the oldest go first, so that what he
 CHARS_MAX = 60000        # takes back is the last thing to be left out
-CONTEXT_MAX = 1500       # of the instance's message before it, which "yes" answers
+CONTEXT_MAX = 3000       # of the instance's message before it, which "yes" answers
 SAME_TIME = timedelta(minutes=5)     # between his message and the time a correction gives it
 
 SYSTEM = """\
@@ -94,7 +94,8 @@ def lines(text: str, quoted: bool) -> str:
 
 
 def _cut(text: str, limit: int) -> str:
-    return text if len(text) <= limit else text[:limit] + " […cut]"
+    """Both ends: what the instance asked him stands at the end."""
+    return text if len(text) <= limit else f"{text[:limit // 2]} […cut…] {text[-(limit // 2):]}"
 
 
 def _flat(text: str) -> str:
@@ -151,11 +152,12 @@ def words_since(name: str, rule: dict, as_of: datetime | None = None) -> list[di
     if since is None:
         return []
     entries = _entries(name, as_of)
-    # `when` is the instance's own note of the time: when his message with those words came after it, that is the time.
+    # `when` is the instance's own note of the time, before his message or after it: his message with those words, when
+    # one is stored, is the time, so nothing he wrote between the two is lost or read as later.
     # The first such message only: a later one can repeat them to change them ("only the minutes, I said; now all").
     if said := _flat(rule.get("what_operator_said") or ""):
         held = [e["at"] for e in entries if e["his"] and e["at"] >= since - SAME_TIME and said in _flat(e["text"])]
-        since = max(since, held[0]) if held else since
+        since = held[0] if held else since
     origin = _thread(name, rule.get("conversation") or rule.get("source") or "")
     before, kept = {}, []
     for e in entries:
@@ -178,8 +180,8 @@ def case(rule: dict, content: str, words: list[dict]) -> str:
     if "text" in rule:
         shown = {"kind": "standing order: a lasting decision", "given at": rule["added_at"], "text": rule["text"]}
     else:
-        shown = {"kind": "a change he asked for on one piece of work" if rule.get("kind") == "revision" else
-                 "a correction: lasting, or about one thing, as his words say", "given at": rule["when"],
+        # `kind` is the instance's own filing: shown to the judge, a lasting rule filed as a revision would weigh less.
+        shown = {"kind": "a correction: lasting, or about one thing, as his words say", "given at": rule["when"],
                  "what was wrong": rule["what_was_wrong"], "what the operator said": rule["what_operator_said"]}
     return json.dumps({
         "the rule": shown, "the content": content,

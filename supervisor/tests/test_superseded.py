@@ -196,6 +196,24 @@ class SupersededTest(unittest.TestCase):
             self.draft()
         self.assertEqual(self.ask.call_count, 1)
 
+    def test_a_request_written_before_the_instance_noted_the_correction(self):
+        self.chats[0]["turns"].append(self.he(-179, "Attach all the files after all."))
+        [rule] = self.b._corrections_held()
+        words = superseded.words_since("m", {**rule, "when": self.at(-177)})
+        self.assertEqual([w["text"] for w in words], ["Attach all the files after all."])
+
+    def test_how_the_instance_filed_a_correction_does_not_reach_the_judges(self):
+        [rule] = self.b._corrections_held()
+        filed, lasting = rule, {**rule, "kind": "correction"}
+        self.assertEqual(superseded.case(filed, "x", []), superseded.case(lasting, "x", []))
+        self.assertEqual(orders.case("x", [], [filed]), orders.case("x", [], [lasting]))
+
+    def test_the_question_at_the_end_of_a_long_message_is_shown_with_his_yes(self):
+        self.chats[0]["turns"].append(self.it(-70, "Report. " + "x " * 5000 + "Shall I add only a.pdf?"))
+        self.says("Yes.")
+        [word] = superseded.words_since("m", self.b._corrections_held()[0])
+        self.assertIn("Shall I add only a.pdf?", superseded.case(self.b._corrections_held()[0], "x", [word]))
+
     def test_a_correction_repeated_to_change_it_is_later_than_the_correction(self):
         self.says("I said for now attach only the minutes, not the other two files. Now attach them all.")
         self.assertEqual(len(superseded.words_since("m", self.b._corrections_held()[0])), 1)
@@ -244,11 +262,7 @@ class SupersededTest(unittest.TestCase):
         self.assertNotIn("a change he asked for on one piece of work", self.prompts[0] + self.prompts[1])
         self.assertIn("lasting, or about one thing", self.prompts[1])
 
-    def test_change_to_one_piece_of_work_is_told_to_the_judge_and_the_instance(self):
-        self.verdicts = [KEEPS]
-        self.draft()
-        self.assertIn(f"[{KID}] (a change he asked for on one piece of work)", self.prompts[0])
-        self.assertIn(f"{KID} (0 passed; about one piece of work)", self.b._orders_line())
+    def test_the_instance_is_told_that_his_later_request_wins(self):
         self.assertIn("A later explicit request of his wins over a correction", self.b._orders_line())
 
     def test_standing_order_is_never_superseded_for_an_action(self):
