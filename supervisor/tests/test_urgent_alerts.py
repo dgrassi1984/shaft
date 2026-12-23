@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from unittest import mock
 
 from supervisor import __main__ as cli
-from supervisor import judge, messages, orders, urgent_alerts as alerts, web_alerts, webpush
+from supervisor import broker, judge, messages, orders, urgent_alerts as alerts, web_alerts, webpush
 from supervisor.tests import test_m5_pushes as fixtures
 
 EVENT = "The parcel arrives"
@@ -220,6 +220,21 @@ class UrgentAlertsTest(unittest.TestCase):
                 call()
         self.assertEqual(alerts.path("m").read_text(), before)
         self.assertFalse((self.sup / "messages.jsonl").exists())
+
+    def test_notes_never_make_a_tool_fail(self):
+        # They run after every tool: a broker without its run's attributes, or an unreadable notes file, broke the tool.
+        bare = broker.Broker.__new__(broker.Broker)
+        bare._urgent_notes({"ok": True, "result": "text"})
+        bare.run_kind, bare.run_started = "live", alerts.now_at().isoformat()      # no name, no log path either
+        for result in ({"ok": True, "result": "text"}, {"ok": False, "error": "no"}, {"ok": True}):
+            kept = dict(result)
+            bare._urgent_notes(result)
+            self.assertEqual(result, kept)
+        self.b.run_kind, self.b.run_started = "live", alerts.now_at().isoformat()
+        for error in (OSError("unreadable"), KeyError("at"), TypeError("naive")):
+            with self.subTest(error=error), mock.patch.object(alerts, "notes", side_effect=error), \
+                    mock.patch.object(self.b, "_record", return_value="text"):
+                self.assertEqual(self.b.call("record", {"kind": "runs"}), {"ok": True, "result": "text"})
 
     def test_running_cycle_gets_each_new_note_once_and_never_json(self):
         self.b.run_kind = "live"

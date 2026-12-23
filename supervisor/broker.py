@@ -3211,20 +3211,25 @@ class Broker:
         return f"Ended {row['id']}: {row['event']}"
 
     def _urgent_notes(self, result):
-        from . import urgent_alerts
-        if (self.as_of is not None or getattr(self, "run_kind", None) != "live" or not getattr(self, "run_started", None)
-                or not result["ok"] or not isinstance(result["result"], str)
-                or result["result"].lstrip().startswith(("{", "["))):
-            return
+        """Add new matches of an urgent alert to a live cycle's text result. It runs after every tool: whatever goes wrong
+        here is logged, never the tool's error."""
         try:
-            with getattr(self, "_urgent_notes_lock", threading.Lock()):
+            started = getattr(self, "run_started", None)
+            if getattr(self, "run_kind", None) != "live" or not started or getattr(self, "as_of", None) is not None:
+                return
+            text = result.get("result")
+            if not result.get("ok") or not isinstance(text, str) or text.lstrip().startswith(("{", "[")):
+                return
+            from . import urgent_alerts
+            with self.__dict__.setdefault("_urgent_notes_lock", threading.Lock()):
                 seen = getattr(self, "_urgent_notes_seen", 0)
-                rows = urgent_alerts.notes(self.name, self.run_started)
+                rows = urgent_alerts.notes(self.name, started)
                 if len(rows) > seen:
-                    result["result"] += "\n\n" + "\n".join(r["text"] for r in rows[seen:])
+                    result["result"] = text + "\n\n" + "\n".join(r["text"] for r in rows[seen:])
                     self._urgent_notes_seen = len(rows)
         except Exception as e:
-            self._quiet_log(f"{self.name}: urgent alert notes unreadable: {e}")
+            with contextlib.suppress(Exception):
+                self._quiet_log(f"{self.name}: urgent alert notes unreadable: {type(e).__name__}: {e}")
 
     def _drop_order(self, id: str, replacement: str = "") -> str:
         """Only the supervisor's copy of this reply's operator messages can authorize a drop."""
