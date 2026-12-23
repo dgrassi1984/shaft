@@ -822,6 +822,7 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
         boxes = maps.items(name, t["maps"]) if t.get("maps") else []
         items.append({"key": f"a{k}", "type": "assistant",
                       **({"maps": boxes} if boxes else {}), "k": k, "ts": t["ts"], "content": t.get("content") or "",
+                      **({"spoken": _spoken_item(t["spoken"])} if "spoken" in t else {}),
                       **({"watch_mids": t["watch_mids"]} if "watch_mids" in t else {}),
                       "activity": list(t.get("activity") or []), "incomplete": bool(t.get("content") and t.get("note")),
                       **({"model": chatmodel.shown(t["model"])} if t.get("model") else {}),
@@ -1533,12 +1534,15 @@ def _api_messages(chat: dict, voiced: bool | None = None) -> list[dict]:
     others = [c for c in threads(chat["instance"]) if c["id"] != chat["id"]]
     digest = []
     for c in others:
-        last = {role: next((t.get("content", "").split("\n", 1)[0] for t in reversed(c["turns"])
+        last = {role: next((t.get("spoken", {}).get("text", t.get("content", "")).split("\n", 1)[0] for t in reversed(c["turns"])
                            if t["role"] == role and not t.get("retried")), "") for role in ("user", "assistant")}
         digest.append(f"- {c['id']} «{title(c)}» (last moved {_activity(c)[0]}): "
                       f"you: {last['user']} / me: {last['assistant']}")
-    prefix = [{"role": "system", "content": THREADS_DIGEST + "\n".join(digest)
-               + "\nread_thread reads any of them."}] if digest else []
+    from . import progress
+    note = progress.block(chat["instance"], chat)
+    content = ("\n".join(digest) + "\nread_thread reads any of them.") if digest else "- none"
+    prefix = [{"role": "system", "content": THREADS_DIGEST + content
+               + ("\n\n" + note if note else "")}] if digest or note else []
     items = _dialogue(chat, fresh=True, voiced=spoken(chat) if voiced is None else voiced)
     if clears := chat.get("clears"):
         prefix += [{"role": "system", "content": CLEARED_NOTE.format(at=clears[-1]["at"][:16].replace("T", " "))}]
@@ -1573,9 +1577,10 @@ def _model_body(sel: dict | None) -> dict:
     return {"shaft_model": {"model": sel["model"], "effort": sel.get("effort")}} if sel else {}
 
 
-def warm_voice(chat: dict, text: str = "", over: bool = False) -> None:
+def warm_voice(chat: dict, text: str = "", over: bool = False, *, changed: bool = False) -> None:
     """Prepare the voice process with the next reply's request, all but the message to come. `text`: what the operator
-    has said so far of it, for which memory is searched already. `over`: he closed Talk, so nothing waits for him."""
+    has said so far of it, for which memory is searched already. `over`: he closed Talk, so nothing waits for him.
+    `changed`: a spoken answer was interrupted, so the open session needs the updated history."""
     from . import voices
     name = chat["instance"]
     try:
@@ -1585,6 +1590,7 @@ def warm_voice(chat: dict, text: str = "", over: bool = False) -> None:
         status, body = _post(chat, "warm", {"model": name, "messages": messages,   # it answers once ready
                                             **({"history": history} if history else {}),
                                             **({"over": True} if over else {}),
+                                            **({"changed": True} if changed else {}),
                                             **_model_body(chat.get("model_once") or chat.get("model")),
                                             **({"text": text} if text else {}),
                                             **({"cowork": True} if chat.get("cowork") else {}),
@@ -1641,6 +1647,25 @@ def _turn_sender(name: str, t: dict) -> dict:
     return _sender(INSTANCE, name) if t["role"] != "user" else _sender(SETUP) if t.get("hidden") else _sender(OPERATOR)
 
 
+def _spoken_text(turn: dict, omit_remainder: bool) -> str:
+    position = turn["spoken"]
+    text, chars = position["text"], position["chars"]
+    remainder = turn["content"][chars or 0:]
+    action = {"speech": "talked over me", "stop": "told me to stop",
+              "end": "closed the voice conversation"}[position["why"]]
+    when = ("while I was saying this aloud and heard nothing after it" if text.strip()
+            else "before any of it was heard")
+    estimate = " The last words are an estimate." if text.strip() and not position["exact"] else ""
+    written = " The rest is only written in the chat: do not assume they read it." if remainder else ""
+    if remainder and omit_remainder:
+        written += " read_thread shows it."
+    marker = f"[Interrupted here: the operator {action} {when}.{estimate}{written}]"
+    result = f"{text}\n\n{marker}" if text else marker
+    if not omit_remainder and remainder:
+        result += f"\n\n[Written in the chat, not heard aloud:]\n{remainder.lstrip()}"
+    return result
+
+
 def _dialogue(chat: dict, history: list[dict] | None = None, *,
               fresh: bool = False, voiced: bool = False) -> list[tuple[str, str, str, bool, str]]:
     """dialogue(), each item also saying whether it was routed in (True) or is a turn of the thread (False), and who
@@ -1657,7 +1682,7 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
         return f"{text}\n{line}" if line else text
     own = []
     for k, t in enumerate(turns):
-        if t.get("retried") or not (t.get("content") or t["role"] == "user" or t.get("reaction_only")
+        if t.get("retried") or not (t.get("content") or t["role"] == "user" or t.get("reaction_only") or "spoken" in t
                                     or (fresh and t.get("tag"))):
             continue
         if mark and k < mark["turn"]:
@@ -1673,6 +1698,15 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
             text = t["tag"] + text      # on only from the very words it holds (planchannel._select)
         if voiced and t.get("marked"):  # the same, with its tone marks (tones)
             text = t["marked"]
+        if "spoken" in t:
+            omit_remainder = False
+            if fresh and t["spoken"]["why"] != "end":
+                # Late interjections may be stored before this answer but read after it.
+                following = [u for j, u in enumerate(turns) if u["role"] == "user" and not u.get("retried")
+                             and not u.get("hidden") and (j > k or (isinstance(u.get("after"), int)
+                                                                    and k <= u["after"] < len(turns)))]
+                omit_remainder = (bool(following) or voiced) and all(u.get("via") == "voice" for u in following)
+            text = _spoken_text(t, omit_remainder)
         own.append((at, pos, t.get("ts", ""), t["role"], said(text, {"kind": "chat", "chat": chat["id"], "k": k}),
                     False, _turn_sender(name, t)))
     own.sort(key=lambda x: x[1])                       # in the order written, never the clock's (in_time, #16)
@@ -1788,6 +1822,7 @@ class Relay:
         self.fallback = ""                             # the model that answered when the picked plan failed
         self.voiced: bool | None = None                # whether it was asked for aloud (_run)
         self.upto: int | None = None                   # how many turns its request was built from (_run)
+        self.position: dict | None = None              # first report, under the chat lock until _finish saves it
         # What its own tool calls wrote, as the agent saw each call (template writes.py): {docs, docs_created,
         # artifacts, artifacts_created} as sets, or "unknown" once a call could not be looked at. None when the agent
         # does not say: then its cards are every change while it ran, as before (_own_cards).
@@ -2097,6 +2132,84 @@ def voice_heard(name: str, cid: str, mid: str, turn_end_s: float, total_s: float
     return True
 
 
+def _spoken_chars(content: str, prefix: str) -> int | None:
+    """Match source text, ignoring Co-work's delivery tag and differences in whitespace."""
+    prefix = COWORK_TAG.sub("", prefix).strip()
+    if not prefix:
+        return 0
+    tag = COWORK_TAG.match(content)
+    source = content[tag.end() if tag else 0:].lstrip()
+    pattern = r"\s+".join(re.escape(word) for word in prefix.split())
+    match = re.match(pattern, source)
+    return len(content) - len(source) + match.end() if match else None
+
+
+def _apply_voice_position(turn: dict, position: dict) -> None:
+    current = position["heard"] + position["cut_heard"]
+    text = "\n\n".join(part for part in (position["before"], current) if part)
+    content = turn["content"]
+    chars = _spoken_chars(content, current)
+    if not content and turn.get("note_kind") == "stopped":
+        turn["content"] = text
+        chars = len(text)
+    elif chars == len(content) and position["cut_heard"] == position["cut"]:
+        turn["position_reported"] = True    # even a report of the whole answer wins over later reports
+        return
+    turn["spoken"] = {"text": text, "chars": chars, "exact": not position["cut"],
+                      "why": position["why"], "at": position["at"]}
+    turn.pop("reaction_only", None)
+
+
+def _spoken_item(position: dict) -> dict:
+    tail = " ".join(position["text"].split()[-8:])
+    line = f"Interrupted aloud after “…{tail}”" if tail else "Interrupted before any of it was heard aloud"
+    return {**{k: position[k] for k in ("chars", "exact", "why")}, "line": line}
+
+
+def _warm_after_position(chat: dict, turn: dict) -> None:
+    if chat["state"] == "idle" and turn.get("spoken", {}).get("why") in ("speech", "stop"):
+        threading.Thread(target=warm_voice, args=(chat,), kwargs={"changed": True}, daemon=True).start()
+
+
+def voice_position(name: str, cid: str, position: dict) -> bool:
+    """The first report wins, whether it arrives before or after the turn is saved."""
+    with _lock(cid):
+        chat = load(cid)
+        if not chat or chat["instance"] != name:
+            return False
+        turn = next((t for t in reversed(chat["turns"]) if t.get("reply_id") == position["reply"]), None)
+        if turn is not None:
+            if "spoken" not in turn and not turn.get("position_reported"):
+                _apply_voice_position(turn, {**position, "at": _now()})
+                save(chat)
+                _warm_after_position(chat, turn)
+            return True
+        relay = _relays.get(cid)
+        if chat["state"] != "replying" or relay is None or relay.id != position["reply"]:
+            return False
+        if relay.position is None:
+            relay.position = {**position, "at": _now()}
+        return True
+
+
+VOICE_AUDIO = "voice_audio.jsonl"
+_voice_audio_lock = threading.Lock()
+
+
+def voice_log(name: str, cid: str, rows: list[dict]) -> None:
+    path = SUP_DIR / VOICE_AUDIO
+    with _voice_audio_lock:
+        with path.open("a+") as f:
+            for row in rows:
+                f.write(json.dumps({"ts": _now(), "instance": name, "chat": cid, **row}) + "\n")
+            f.seek(0)
+            lines = f.readlines()
+        if len(lines) > 5000:
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text("".join(lines[-5000:]))
+            os.replace(tmp, path)
+
+
 def _heard_line(heard: dict) -> str:
     voice = heard["total_s"] - heard["text_s"] if "text_s" in heard else None
     return (f"{heard['total_s']:.1f}s from your last word to the first sound "
@@ -2230,7 +2343,8 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
         from . import maps
         boxes = [] if reply.get("waiting") else maps.shown(chat["instance"], cid, reply.get("maps_started") or reply.get("started"))
         quiet = not boxes and not note and reaction_only(chat, reply, answer)
-        chat["turns"].append({"role": "assistant", "content": answer.strip(), "ts": _now(), **({"delivery": how} if how else {}),
+        chat["turns"].append({"role": "assistant", "content": answer.strip(), "ts": _now(), "reply_id": relay.id,
+                              **({"delivery": how} if how else {}),
                               **({"tag": tag} if tag else {}), **({"marked": marked.strip()} if marked else {}),
                               **({"reaction_only": True} if quiet else {}),
                               "activity": activity[-200:], "note": note, **cause,
@@ -2239,6 +2353,10 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
                               **({"timing": spent} if spent else {}),
                               **({"docs": made} if made else {}), **({"artifacts": built} if built else {}),
                               **({"attachments": seen} if seen else {}), **({"maps": boxes} if boxes else {})})
+        turn = chat["turns"][assistant_index]
+        if relay.position is not None:
+            _apply_voice_position(turn, relay.position)
+            quiet = turn.get("reaction_only", False)
         chat["state"], chat["reply"] = "idle", None
         # An API older than the web UI does not say what it heard: then no second reply, rather than one per message.
         # A refused one is unheard even then: the API never passed it on.
@@ -2282,8 +2400,10 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
                                                         **_on_model([chat["turns"][i] for i in asked]),
                                                         "turn_start": len(chat["turns"])}
         _save_after_queue(chat, queued)
+        if relay.position is not None:
+            _warm_after_position(chat, turn)
     # after the save: a client that reads the feed on `end` sees it. A reaction-only reply has no answer to show.
-    relay.close_stream("" if quiet else answer.strip(), note or None)
+    relay.close_stream("" if quiet else turn["content"], note or None)
     if not note:
         from . import doc_comments
         try:

@@ -152,6 +152,7 @@ class SettingsTest(AppTest):
             "channel": {"value": "auto", "choices": ["auto", "web", "telegram"]},
             "operator_name": {"value": "the operator"},
             "voice_mode": {"value": "off", "choices": ["on", "off"]},             # not in its config.env: the defaults
+            "reading_progress": {"value": "on", "choices": ["on", "off"]},
             "voice_effort": {"value": "", "choices": ["", "low", "medium", "xhigh"]}})
         self.assertNotIn(self.fake.encode(), r.body)
         self.assertNotIn(b"base_url", r.body)
@@ -261,7 +262,9 @@ class SettingsTest(AppTest):
         for field, value, expect, key, applies in (("voice_mode", "on", "off", "VOICE_MODE", "now"),
                                                    ("voice_effort", "low", "", "VOICE_REASONING_EFFORT", "next run"),
                                                    ("voice_effort", "", "low", "VOICE_REASONING_EFFORT", "next run"),
-                                                   ("voice_mode", "off", "on", "VOICE_MODE", "now")):
+                                                   ("voice_mode", "off", "on", "VOICE_MODE", "now"),
+                                                   ("reading_progress", "off", "on", "READING_PROGRESS", "now"),
+                                                   ("reading_progress", "on", "off", "READING_PROGRESS", "now")):
             with self.subTest(field=field, value=value):
                 r = self.save(field, value, expect)
                 self.assertEqual(r.status, 200, r.body)
@@ -282,7 +285,8 @@ class SettingsTest(AppTest):
         self.assertEqual(err["settings"]["voice_mode"]["value"], "on")
         self.error(self.save("voice_effort", "low", "medium"), 409, "stale")
         for field, value, expect, message in (("voice_mode", "yes", "on", "on or off"),
-                                               ("voice_effort", "turbo", "", "must be empty")):
+                                               ("voice_effort", "turbo", "", "must be empty"),
+                                               ("reading_progress", "yes", "on", "on or off")):
             err = self.error(self.save(field, value, expect), 409, "refused")
             self.assertIn(message, err["message"])
         self.assertNotIn("VOICE_REASONING_EFFORT", core.instance_config("wisp"))
@@ -296,6 +300,8 @@ class SettingsTest(AppTest):
         self.assertEqual((fields["VOICE_MODE"]["choices"], fields["VOICE_MODE"]["default"], fields["VOICE_MODE"]["set"]),
                          (["on", "off"], "off", False))
         self.assertEqual(fields["VOICE_REASONING_EFFORT"]["choices"], ["", "low", "medium", "xhigh"])
+        self.assertEqual((fields["READING_PROGRESS"]["choices"], fields["READING_PROGRESS"]["default"]),
+                         (["on", "off"], "on"))
         self.assertTrue(fields["VOICE_MODE"]["help"])
         from supervisor import web_config
         row = str(web_config.config_row("wisp", fields["VOICE_MODE"]))

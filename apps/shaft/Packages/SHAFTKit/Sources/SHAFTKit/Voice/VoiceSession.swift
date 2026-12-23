@@ -127,6 +127,11 @@ public final class VoiceSession {
     /// superseded: it starts no follow (the stop decided after it already left its reply, whose events would be taken
     /// for the next turn's reply) and its failure is not the turn now awaited (Codex review).
     private var decided = 0
+    /// Replies whose heard part was told to the server.
+    private var told: Set<String> = []
+    /// Why the speech was last cut.
+    private var cutWhy = HeardReply.Why.speech
+    private var soundRows: [VoiceSoundRow] = []
 
     public init(client: APIClient, instance: String, cid: String? = nil, instanceName: String, language: VoiceLanguage,
                 tuning: VoiceTuning = VoiceTuning(), transcriber: any TranscriptSource, speech: any SpeechOutput,
@@ -376,6 +381,7 @@ public final class VoiceSession {
         ending = true
         captureGeneration += 1
         graph?.onMicrophoneLost = nil
+        tellHeard(turn.takeCutAtEnd(position: speech.position))
         speech.stopAll()
         sounds.working(false)
         sounds.waiting(false)
@@ -388,7 +394,12 @@ public final class VoiceSession {
         saveUnsent(turn.takeUnsentText(), announce: false)
         apply(turn.handle(.end(at: VoiceClock.now())))
         ended = true
-        Task { [client, instance, cid] in try? await client.voiceOver(instance, cid: cid) }
+        let before = serverStep
+        Task { [client, instance, cid] in
+            await before?.value                     // what was heard goes first: nothing waits for him after this
+            try? await client.voiceOver(instance, cid: cid)
+        }
+        sendSoundRows()
         for file in pendingPhotos { try? FileManager.default.removeItem(at: file.fileURL) }
         photos.removeAll()
         failedPhotos.removeAll()
@@ -495,6 +506,7 @@ public final class VoiceSession {
     }
 
     private func apply(_ actions: [VoiceAction]) {
+        keepSoundRows()
         for action in actions {
             switch action {
             case .state(let s):
@@ -517,7 +529,11 @@ public final class VoiceSession {
                              onStart: { post.yield(.speechStarted(id: $0, at: VoiceClock.now())) },
                              onFinish: { post.yield(.speechFinished(id: $0, at: VoiceClock.now())) })
             case .stopSpeaking:
+                let cut = turn.takeCut(position: speech.position)        // before the output forgets where it was
+                if let why = cut.why { cutWhy = why }
+                tellHeard(cut.replies)
                 speech.stopAll()
+                sendSoundRows()
             case .holdSpeaking(let on):
                 speech.hold(on)
             case .workingSound(let on):
@@ -556,10 +572,58 @@ public final class VoiceSession {
         let now = VoiceClock.now()
         guard follow == nil, now - readied >= Self.readyEveryS, text.split(separator: " ").count >= 3 else { return }
         readied = now
-        Task { [client, instance, cid] in try? await client.warmVoice(instance, cid: cid, text: text) }
+        let before = serverStep               // what was heard of the reply you talk over is part of what it readies
+        Task { [client, instance, cid] in
+            await before?.value
+            try? await client.warmVoice(instance, cid: cid, text: text)
+        }
     }
 
     private static let readyEveryS: TimeInterval = 5
+
+    /// The speech was cut: tell the server how much of each reply was heard, before the stop and before your next turn,
+    /// whose answer must know it.
+    private func tellHeard(_ replies: [HeardReply]) {
+        for heard in replies where told.insert(heard.reply).inserted {
+            let before = serverStep
+            serverStep = Task { [client, instance, cid] in
+                await before?.value
+                guard let chat = self.chat ?? cid else { return }
+                await Self.deliver(heard, to: instance, cid: chat, client)
+            }
+        }
+    }
+
+    /// Tried again a moment later when the connection dropped: the server takes the first report of a reply only. Given
+    /// up after that: your next turn waits for it, and an answer with no report is one nobody knows to be cut.
+    private static func deliver(_ heard: HeardReply, to instance: String, cid: String, _ client: APIClient) async {
+        for delay in [0.3, nil] {
+            do {
+                return try await client.voicePosition(instance, cid: cid, heard)
+            } catch let error as APIError where error.isRetryable {
+                guard let delay else { return }
+                try? await Task.sleep(for: .seconds(delay))
+            } catch { return }                 // an older server, or a reply it does not keep
+        }
+    }
+
+    /// What the microphone heard over the speech, with how it was playing: sent when the speech is cut and at the end.
+    private func keepSoundRows() {
+        for var row in turn.takeSoundRows() {
+            row.route = VoiceAudioGraph.routeName
+            row.volume = VoiceAudioGraph.playbackVolume
+            row.level_db = transcriber.recentLevel.map { Double(20 * log10(max($0, 0.00001))) }
+            soundRows.append(row)
+        }
+        if soundRows.count >= 50 { sendSoundRows() }
+    }
+
+    private func sendSoundRows() {
+        guard !soundRows.isEmpty, let chat = chat ?? cid else { return }
+        let rows = Array(soundRows.prefix(50))
+        soundRows = []
+        Task { [client, instance] in try? await client.voiceLog(instance, cid: chat, rows: rows) }
+    }
 
     private func send(_ text: String, adding: Bool = false) {
         let reserved = pendingPhotos
@@ -723,13 +787,20 @@ public final class VoiceSession {
         interjected = false
         let post = post
         let before = serverStep
+        let why = cutWhy
         decided += 1
         serverStep = Task { [client, instance, cid] in
             await before?.value                         // the send that started it has answered: its chat is known
             guard let chat = self.chat ?? cid else { return }
             do {
                 let stopped = try await client.stop(instance, cid: chat)
-                if let id = stopped.reply { post.yield(.replyStopped(id: id, at: VoiceClock.now())) }
+                if let id = stopped.reply {
+                    post.yield(.replyStopped(id: id, at: VoiceClock.now()))
+                    // Stopped before any event of it came: nothing of it was heard.
+                    if self.told.insert(id).inserted {
+                        await Self.deliver(HeardReply(reply: id, why: why), to: instance, cid: chat, client)
+                    }
+                }
             } catch {
                 // 409 "no reply is running": it ended meanwhile, and nothing is left to stop.
             }

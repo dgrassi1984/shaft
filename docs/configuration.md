@@ -361,6 +361,10 @@ The spoken turns of one conversation share one warm process (supervisor setting 
 between turns; [API](web-and-api.md#v1-wire-contract)); a change to `config.env` starts a new one at the next turn, so a
 changed setting is never answered with the old one.
 
+`READING_PROGRESS` (`on`/`off`, default `on`) lets the supervisor give each reply the progress signals from SHAFT apps.
+These cover answers shown, documents and artifacts explicitly opened, and proposal decisions. Missing marks are unknown.
+Opening a page implies neither reading it nor approval. The supervisor reads this setting for each reply.
+
 ### Sleep feedback
 
 `SLEEP_VERDICT_CHARS` bounds sleep feedback reads, in the sleep feedback group in `template/config.env`.

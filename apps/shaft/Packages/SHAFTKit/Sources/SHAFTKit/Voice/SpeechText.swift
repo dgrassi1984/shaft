@@ -25,6 +25,9 @@ public struct SpeechChunker: SpeechChunking {
     private var pendingPrefix = ""
     /// Inside a double quote opened in an earlier sentence of this paragraph.
     private var quoteOpen = false
+    /// The markdown received that no sentence returned so far covers; its end is `buf`.
+    private var unsaid: [Unicode.Scalar] = []
+    public private(set) var sources: [String] = []
 
     private enum Mode { case paragraph, listItem, quote }
 
@@ -37,6 +40,7 @@ public struct SpeechChunker: SpeechChunking {
         if heldCR { scalars.insert("\r", at: 0); heldCR = false }
         if scalars.last == "\r" { scalars.removeLast(); heldCR = true }
         var index = 0
+        let held = buf.count
         while index < scalars.count {
             if scalars[index] == "\r" {
                 buf.append("\n")
@@ -46,13 +50,15 @@ public struct SpeechChunker: SpeechChunking {
             }
             index += 1
         }
+        unsaid += buf[held...]
         return drain(final: false)
     }
 
     public mutating func finish() -> [String] {
-        if heldCR { buf.append("\n"); heldCR = false }
+        if heldCR { buf.append("\n"); unsaid.append("\n"); heldCR = false }
         let out = drain(final: true)
         buf = []
+        unsaid = []
         atLineStart = true
         mode = .paragraph
         pendingPrefix = ""
@@ -69,7 +75,13 @@ public struct SpeechChunker: SpeechChunking {
 
     private mutating func drain(final: Bool) -> [String] {
         var out: [String] = []
-        while step(final: final, out: &out) {}
+        sources = []
+        while step(final: final, out: &out) {
+            guard out.count > sources.count else { continue }
+            let covered = unsaid.count - buf.count            // one step returns one sentence at most
+            sources.append(String(String.UnicodeScalarView(unsaid[..<covered])))
+            unsaid.removeFirst(covered)
+        }
         return out
     }
 

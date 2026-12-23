@@ -1,0 +1,265 @@
+import Foundation
+import Testing
+@testable import SHAFTKit
+
+// What was heard of a reply when it is cut (issue 417), and its own voice told from yours (issue 418). Invented text.
+
+private let reply = "3f0c9e21a4b7d658"
+
+private func draft(_ text: String, _ at: TimeInterval, _ id: String = reply) -> VoiceInput {
+    .stream(ChatStreamEvent(seq: 0, type: .draft, reply: id, text: text), at: at)
+}
+private func stepEnd(_ at: TimeInterval) -> VoiceInput {
+    .stream(ChatStreamEvent(seq: 0, type: .stepEnd, reply: reply, answer: true), at: at)
+}
+private func ended(_ at: TimeInterval) -> VoiceInput {
+    .stream(ChatStreamEvent(seq: 0, type: .end, reply: reply), at: at)
+}
+private func heard(_ text: String, _ audio: ClosedRange<TimeInterval>, final: Bool = false, late: TimeInterval = 0.4,
+                   words: [TranscriptEvent.Word] = []) -> VoiceInput {
+    .transcript(TranscriptEvent(text: text, isFinal: final, at: audio.upperBound + late, audio: audio, words: words))
+}
+
+/// The real chunker, a turn already sent at 1.
+private func asked(_ language: VoiceLanguage = .it) -> VoiceTurn {
+    var turn = VoiceTurn(tuning: testTuning, language: language, instanceName: "Tundra",
+                         chunker: { SpeechChunker(language: language) })
+    _ = turn.run(.start(at: 0), heard("Cosa ho domani", 0.1...0.8, final: true), .submit(at: 1))
+    precondition(turn.state == .thinking)
+    return turn
+}
+
+struct VoiceHeardTests {
+    @Test func theSourcesOfTheSentencesAreTheTextItself() {
+        let text = "# Domani\n\nHai **tre** impegni: il dott. Neri, poi [la nota](https://example.com).\n\n1. Alle nove.\n2. Alle 9.30!\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```\nx\n```\nFine 👋"
+        for size in [1, 3, 7, 1000] {
+            var chunker = SpeechChunker(language: .it)
+            var sources: [String] = [], sentences: [String] = []
+            var rest = Substring(text)
+            while !rest.isEmpty {
+                sentences += chunker.feed(String(rest.prefix(size)))
+                sources += chunker.sources
+                rest = rest.dropFirst(size)
+            }
+            sentences += chunker.finish()
+            sources += chunker.sources
+            #expect(sources.count == sentences.count)
+            #expect(sources.joined() == text, "cut every \(size)")
+        }
+    }
+
+    /// Issue 417: the answer was whole when it was talked over, and the server was told nothing.
+    @Test func talkingOverAFinishedReplySaysWhatWasPlayedNotWhatWasQueued() {
+        var turn = asked()
+        _ = turn.run(draft("Uno **due** tre. Quattro cinque sei sette. Otto nove dieci.", 2), stepEnd(2.1), ended(2.2),
+                     .speechStarted(id: 1, at: 3), .speechFinished(id: 1, at: 4), .speechStarted(id: 2, at: 4))
+        let actions = turn.run(heard("aspetta un attimo", 4.2...5))
+        #expect(actions.contains(.stopSpeaking))
+        #expect(!actions.contains(.stopReply))
+        #expect(turn.takeCut(position: SpeechPosition(id: 2, fraction: 0.6)).replies == [
+            HeardReply(reply: reply, why: .speech, heard: "Uno **due** tre.", cut: " Quattro cinque sei sette.",
+                       cutHeard: " Quattro cinque")])
+        #expect(turn.takeCut(position: nil).replies.isEmpty)
+    }
+
+    /// The output is ahead of its callbacks: a sentence it has finished counts though nobody was told yet.
+    @Test func theOutputsPositionWinsOverLateCallbacks() {
+        var turn = asked()
+        _ = turn.run(draft("Uno due. Tre quattro. Cinque sei.", 2), stepEnd(2.1), .speechStarted(id: 1, at: 3),
+                     heard("aspetta un attimo", 3.2...4))
+        let cut = turn.takeCut(position: SpeechPosition(id: 3, fraction: nil)).replies
+        #expect(cut.map(\.heard) == ["Uno due. Tre quattro."])
+        #expect(cut.map(\.cut) == [" Cinque sei."])
+        #expect(cut.map(\.cutHeard) == [""])
+    }
+
+    @Test func whatWasSaidBeforeAToolIsKeptApart() {
+        var turn = asked()
+        _ = turn.run(draft("Guardo il calendario.", 2), stepEnd(2.1), draft("Hai due impegni. Il primo è alle nove.", 5),
+                     stepEnd(5.1), .speechStarted(id: 1, at: 3), .speechFinished(id: 1, at: 4),
+                     .speechStarted(id: 2, at: 6), .speechFinished(id: 2, at: 7), .speechStarted(id: 3, at: 7),
+                     heard("aspetta un attimo", 7.2...8))
+        #expect(turn.takeCut(position: nil).replies == [
+            HeardReply(reply: reply, why: .speech, before: "Guardo il calendario.", heard: "Hai due impegni.",
+                       cut: " Il primo è alle nove.")])
+    }
+
+    @Test func aReplyHeardWholeIsNotCutAndOneNotHeardAtAllSaysSo() {
+        var turn = asked()
+        _ = turn.run(draft("Uno due.", 2), stepEnd(2.1), ended(2.2), .speechStarted(id: 1, at: 3), .speechFinished(id: 1, at: 4))
+        #expect(turn.takeCutAtEnd(position: nil).isEmpty)
+        var other = asked()
+        _ = other.run(draft("Uno due", 2), heard("aspetta", 2.2...2.6))
+        #expect(other.takeCut(position: nil).replies == [HeardReply(reply: reply, why: .speech)])
+    }
+
+    @Test func stopAndTheEndSayWhy() {
+        var turn = asked()
+        _ = turn.run(draft("Uno due. Tre quattro.", 2), stepEnd(2.1), .speechStarted(id: 1, at: 3),
+                     heard("Basta.", 3.5...4, final: true))
+        #expect(turn.takeCut(position: nil).replies.map(\.why) == [.stop])
+        var closing = asked()
+        _ = closing.run(draft("Uno due. Tre quattro.", 2), stepEnd(2.1), .speechStarted(id: 1, at: 3), .speechFinished(id: 1, at: 4))
+        #expect(closing.takeCutAtEnd(position: nil) == [HeardReply(reply: reply, why: .end, heard: "Uno due.")])
+    }
+
+    @Test func partOfASentenceIsWholeWordsNeverMoreThanWasPlayed() {
+        let words = { SpokenRecord.words(of: " Quattro cinque sei.", upTo: $0) }
+        #expect(words(0) == "")
+        #expect(words(0.3) == "")
+        #expect(words(0.5) == " Quattro")
+        #expect(words(0.99) == " Quattro cinque")
+        #expect(words(1) == " Quattro cinque sei.")
+        // A link's address is not said: half of what is said here is "Uno due".
+        let link = "Uno due [tre](https://example.com/a/very/long/address/of/a/page) quattro."
+        #expect(SpokenRecord.words(of: link, upTo: 0.5) == "Uno due")
+    }
+
+    /// Its finish is still on its way when the speech is cut before the next sentence began: heard whole.
+    @Test func aSentenceJustFinishedIsNotTheOneCut() {
+        var turn = asked()
+        _ = turn.run(draft("Uno due. Tre quattro.", 2), stepEnd(2.1), .speechStarted(id: 1, at: 3))
+        #expect(turn.takeCutAtEnd(position: SpeechPosition(id: 1, fraction: 1)) == [
+            HeardReply(reply: reply, why: .end, heard: "Uno due.")])
+        var whole = asked()
+        _ = whole.run(draft("Uno due.", 2), stepEnd(2.1), ended(2.2), .speechStarted(id: 1, at: 3))
+        #expect(whole.takeCutAtEnd(position: SpeechPosition(id: 1, fraction: 1)).isEmpty)
+    }
+
+    /// The engine stopped, or the speech stopped coming: that sentence ended without being heard whole.
+    @Test func nothingAfterASentenceNotPlayedWholeCountsAsHeard() {
+        var turn = asked()
+        _ = turn.run(draft("Uno due. Tre quattro. Cinque sei. Sette otto.", 2), stepEnd(2.1),
+                     .speechStarted(id: 1, at: 3), .speechFinished(id: 1, at: 4), .speechStarted(id: 2, at: 4),
+                     .speechFinished(id: 2, at: 5), .speechStarted(id: 3, at: 5))
+        #expect(turn.takeCutAtEnd(position: SpeechPosition(id: 3, fraction: 0.9, lost: [2])) == [
+            HeardReply(reply: reply, why: .end, heard: "Uno due.", cut: " Tre quattro.")])
+    }
+
+    /// Cut after what it said before a tool, with the answer queued and not begun: nothing of the answer was heard.
+    @Test func aStepNotBegunIsNotHeard() {
+        var turn = asked()
+        _ = turn.run(draft("Guardo il calendario.", 2), stepEnd(2.1), .speechStarted(id: 1, at: 3),
+                     .speechFinished(id: 1, at: 4), draft("Hai due impegni.", 5), stepEnd(5.1))
+        #expect(turn.takeCutAtEnd(position: SpeechPosition(id: 1, fraction: 1)) == [
+            HeardReply(reply: reply, why: .end, before: "Guardo il calendario.")])
+    }
+}
+
+struct VoiceEchoTests {
+    private let sentence = "Domani hai la riunione con il gruppo alle nove, poi il pranzo con i colleghi."
+
+    /// Speaking `sentence` since 3; a character takes 0.07 s, so "la riunione" is played at about 3.8 to 4.6.
+    private func speaking() -> VoiceTurn {
+        var turn = asked()
+        _ = turn.run(draft(sentence + " Altro da dire.", 2), stepEnd(2.1), .speechStarted(id: 1, at: 3))
+        precondition(turn.state == .speaking)
+        return turn
+    }
+
+    /// Issue 418: two words of its own were enough to stop it.
+    @Test func itsOwnWordsWhileTheyArePlayedStopNothing() {
+        var turn = speaking()
+        #expect(turn.run(heard("hai la riunione", 3.4...4.6), heard("hai la riunione con il gruppo", 3.4...5.6),
+                         heard("Hai la riunione con il gruppo alle nove.", 3.4...6.6, final: true),
+                         .tick(at: 9)) == [])
+        #expect(turn.state == .speaking)
+        #expect(turn.takeSoundRows().map(\.kind) == [.echo])
+    }
+
+    @Test func oneWordMisheardInALongLeakIsStillItsOwnVoice() {
+        var turn = speaking()
+        #expect(turn.run(heard("la riunione col gruppo alle", 3.6...6)) == [])
+    }
+
+    /// Issue 418: "Aggiungo…" said by the instance held its speech as if you had asked to add something.
+    @Test func itsOwnAddAndStopWordsAreNotCommands() {
+        var turn = asked()
+        _ = turn.run(draft("Aggiungo la nota. Basta così per oggi.", 2), stepEnd(2.1), .speechStarted(id: 1, at: 3))
+        #expect(turn.run(heard("Aggiungo", 3...3.6)) == [])
+        _ = turn.run(.speechFinished(id: 1, at: 4.3), .speechStarted(id: 2, at: 4.3))
+        #expect(turn.run(heard("Basta.", 4.4...4.8, final: true)) == [])
+        #expect(turn.state == .speaking)
+    }
+
+    /// Issue 418: its last words, transcribed after it finished, became a turn of yours.
+    @Test func itsLastWordsTranscribedAfterItFinishedAreNotATurn() {
+        var turn = asked()
+        _ = turn.run(draft(sentence, 2), stepEnd(2.1), ended(2.2), .speechStarted(id: 1, at: 3), .speechFinished(id: 1, at: 8.4))
+        #expect(turn.state == .listening)
+        #expect(turn.run(heard("pranzo con i colleghi", 6.8...8.5), .tick(at: 12)) == [])
+        #expect(turn.state == .listening)
+    }
+
+    @Test func otherWordsStopItAtOnce() {
+        var turn = speaking()
+        #expect(turn.run(heard("aspetta un attimo", 3.6...4.6)).contains(.stopSpeaking))
+        #expect(turn.takeSoundRows().map(\.kind) == [.barge])
+    }
+
+    @Test func itsWordsWithYoursAfterThemStopIt() {
+        var turn = speaking()
+        #expect(turn.run(heard("hai la riunione", 3.4...4.6)) == [])
+        #expect(turn.run(heard("hai la riunione no aspetta spostala", 3.4...6)).contains(.stopSpeaking))
+    }
+
+    /// You repeat what you have just heard: the same words, but after they were played.
+    @Test func repeatingWordsJustSpokenStopsIt() {
+        var turn = asked()
+        _ = turn.run(draft("La riunione è alle nove. " + sentence, 2), stepEnd(2.1), .speechStarted(id: 1, at: 3),
+                     .speechFinished(id: 1, at: 4.7), .speechStarted(id: 2, at: 4.7))
+        #expect(turn.run(heard("alle nove", 5.9...6.8)).contains(.stopSpeaking))
+    }
+
+    @Test func theSameWordsAfterItFinishedAreYours() {
+        var turn = asked()
+        _ = turn.run(draft("La riunione è alle nove.", 2), stepEnd(2.1), ended(2.2), .speechStarted(id: 1, at: 3), .speechFinished(id: 1, at: 4.7))
+        #expect(turn.run(heard("alle nove", 6.5...7.2)).contains(.state(.userTalking)))
+    }
+
+    @Test func aFinalResultTellsHowLateItsVoiceCameBack() {
+        var turn = speaking()
+        _ = turn.run(.speechFinished(id: 1, at: 3 + 0.07 * Double(sentence.count + 1)))
+        let from = 3 + 0.07 * 10.0 + 0.25
+        _ = turn.run(heard("la riunione", from...from + 1, final: true, words: [
+            .init(text: "la ", said: from...from + 0.2), .init(text: "riunione", said: from + 0.21...from + 0.8)]))
+        let lag = turn.takeSoundRows().first?.lag_s
+        #expect(lag.map { abs($0 - 0.25) < 0.1 } == true, "\(String(describing: lag))")
+    }
+
+    /// Its words and yours in one result: yours alone are the turn, and a command at the end is one.
+    @Test func yourWordsAfterItsOwnAreTakenAlone() {
+        var turn = speaking()
+        #expect(turn.run(heard("hai la riunione no aspetta spostala", 3.4...6)).contains(.showTranscript("no aspetta spostala")))
+        var stopped = speaking()
+        #expect(stopped.run(heard("hai la riunione basta", 3.4...5, final: true)).contains(.stopSpeaking))
+        #expect(stopped.state == .listening)
+    }
+
+    /// "Aggiungo" said by the instance, then your words: you talk over it, you add nothing.
+    @Test func itsOwnAddWordBeforeYourWordsIsNotACommand() {
+        var turn = asked()
+        _ = turn.run(draft("Aggiungo la nota al documento di oggi.", 2), stepEnd(2.1), .speechStarted(id: 1, at: 3))
+        let actions = turn.run(heard("Aggiungo la nota no aspetta", 3...5))
+        #expect(actions.contains(.stopSpeaking))
+        #expect(!actions.contains(.holdSpeaking(true)))
+    }
+
+    /// The speech held for something you add goes on later: its words are still its own.
+    @Test func speechThatWasHeldIsStillItsOwnVoice() {
+        var turn = speaking()
+        _ = turn.run(heard("Aggiungi il pane", 3.6...4.2, final: true, late: 0.1), .submit(at: 9.3))
+        precondition(turn.state == .speaking)
+        // Held at 4.3, 1.3 s in, for 5 s: "il gruppo alle nove" is due at about 10.4 to 11.6.
+        #expect(turn.run(heard("gruppo alle nove", 10.4...11.6)) == [])
+        #expect(turn.state == .speaking)
+    }
+
+    /// "Stop" over a long sentence that has the word somewhere far from there.
+    @Test func aCommandIsNotLostToTheSameWordSaidAtAnUnknownTime() {
+        var turn = asked()
+        _ = turn.run(draft("Il treno per il mare parte alle nove e dieci dal binario due, poi basta cambiare a Pisa.", 2),
+                     stepEnd(2.1), .speechStarted(id: 1, at: 3))
+        #expect(turn.run(heard("Basta.", 6...6.4, final: true)).contains(.stopSpeaking))
+    }
+}

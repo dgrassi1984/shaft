@@ -126,6 +126,47 @@ final class ServerSpeechTests: XCTestCase {
         XCTAssertEqual(events.values.last, "finish 9")
     }
 
+    /// Issue 417: what was heard is what was played. Ahead of it, the server had already sent all of it.
+    func testThePositionFollowsWhatWasPlayed() async throws {
+        let server = StubServer { _ in
+            var answer = Self.audio()
+            answer.pieces = Array(repeating: Data(repeating: 0, count: 4800), count: 20)          // two seconds
+            return answer
+        }
+        let (output, graph) = try await output(server)
+        defer { graph.stop() }
+        XCTAssertNil(output.position)
+        let events = Events()
+        speak(output, 1, "Una frase abbastanza lunga da misurare.", events)
+        try await wait(10) { events.values.contains("start 1") }
+        try await Task.sleep(for: .seconds(1))
+        let middle = try XCTUnwrap(output.position)
+        XCTAssertEqual(middle.id, 1)
+        XCTAssertGreaterThan(try XCTUnwrap(middle.fraction), 0.2)
+        XCTAssertLessThan(try XCTUnwrap(middle.fraction), 0.8)
+        try await wait(10) { events.values.contains("finish 1") }
+        XCTAssertEqual(output.position, SpeechPosition(id: 1, fraction: 1), "between two: the last one, heard whole")
+        output.stopAll()
+        XCTAssertNil(output.position)
+    }
+
+    /// Issue 417 (review): a sentence the server left halfway ended like any other, and all of it counted as heard;
+    /// while the rest was still awaited, all that had come was taken for the whole of it.
+    func testASentenceThatNeverCameWholeIsNotHeardWhole() async throws {
+        let server = StubServer { _ in
+            Self.audio(holding: { index in if index == 3 { try? await Task.sleep(for: .seconds(30)) } })
+        }
+        let (output, graph) = try await output(server)
+        defer { graph.stop() }
+        let events = Events()
+        speak(output, 1, "Ciao, come stai oggi?", events)
+        try await wait(10) { events.values.contains("start 1") }
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(output.position, SpeechPosition(id: 1, fraction: nil))
+        try await wait(15) { events.values.contains("finish 1") }
+        XCTAssertEqual(output.position, SpeechPosition(id: 1, fraction: nil, lost: [1]))
+    }
+
     /// Bug (review, 2026-12-10): speech that came during a call counted as played.
     func testSpeechThatComesDuringACallIsPlayedAfterIt() async throws {
         let server = StubServer { _ in Self.audio() }

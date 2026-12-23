@@ -130,6 +130,7 @@ final class TranscriberPipeline: @unchecked Sendable {
     }
 
     var voicedUntil: TimeInterval? { lock.withLock { meter.voicedUntil } }
+    var recentLevel: Float { lock.withLock { meter.recentLevel } }
 
     /// End the input and drain the final results. Cancel analysis and result delivery if the drain takes 3 seconds.
     func finish() async {
@@ -229,6 +230,7 @@ public final class MicTranscriber: RecoverableTranscriptSource, @unchecked Senda
     }
 
     public var voicedUntil: TimeInterval? { lock.withLock { pipeline }?.voicedUntil }
+    public var recentLevel: Float? { lock.withLock { pipeline }?.recentLevel }
 
     private func removeMicrophone() -> TranscriberPipeline? {
         lock.withLock {

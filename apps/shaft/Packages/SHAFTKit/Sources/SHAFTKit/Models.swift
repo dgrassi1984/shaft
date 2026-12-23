@@ -846,11 +846,20 @@ public struct AssistantItem: Codable, Sendable, Equatable {
     public var last: Bool
     /// Where the reply's time went (§4.6), shown under "⏱ <whole>" (none before 0.158, nor on older answers).
     public var timing: ReplyTiming?
+    public var spoken: SpokenPart?
     public var reactions: [Reaction]
+
+    public var unheard: String? {
+        // The server counts Unicode code points, even within a grapheme cluster.
+        let scalars = content.unicodeScalars
+        guard let chars = spoken?.chars, chars >= 0, chars < scalars.count else { return nil }
+        let rest = String(scalars.dropFirst(chars).drop(while: { CharacterSet.whitespacesAndNewlines.contains($0) }))
+        return rest.isEmpty ? nil : rest
+    }
 
     private enum CodingKeys: String, CodingKey {
         case key, k, ts, content, activity, incomplete, failure, docs, artifacts, attachments, answered, opened, rating,
-             last, watchMids, timing, delivery, reactions, model, maps
+             last, watchMids, timing, spoken, delivery, reactions, model, maps
     }
 
     public init(from decoder: any Decoder) throws {
@@ -881,8 +890,14 @@ public struct AssistantItem: Codable, Sendable, Equatable {
         rating = try c.decodeIfPresent(Rating.self, forKey: .rating)
         last = try c.decode(Bool.self, forKey: .last)
         timing = try? c.decodeIfPresent(ReplyTiming.self, forKey: .timing)
+        spoken = try? c.decodeIfPresent(SpokenPart.self, forKey: .spoken)
         reactions = try c.decodeIfPresent([Reaction].self, forKey: .reactions) ?? []
     }
+}
+
+public struct SpokenPart: Codable, Sendable, Equatable {
+    public var chars: Int?
+    public var line: String
 }
 
 /// Where one reply's time went (§4.6): the whole time as shown, and its phases' lines, longest first, as the server

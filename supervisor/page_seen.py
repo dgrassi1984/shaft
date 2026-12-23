@@ -19,17 +19,37 @@ def _path(name: str) -> Path:
     return core.SUP_DIR / "web" / "page-seen" / f"{name}.json"
 
 
+def _read(name: str) -> dict:
+    data = json.loads(_path(name).read_text())
+    kinds = {"artifacts", "docs"}
+
+    def valid(marks):
+        return (isinstance(marks, dict) and set(marks) == kinds
+                and all(isinstance(m, dict) and all(isinstance(v, str) for v in m.values())
+                        for m in marks.values()))
+
+    if (not isinstance(data, dict) or set(data) - kinds - {"opened"}
+            or not valid({k: v for k, v in data.items() if k != "opened"})
+            or ("opened" in data and not valid(data["opened"]))):
+        raise ValueError("invalid page marks")
+    return data
+
+
+def openings(name: str) -> dict:
+    """Explicit openings only. Atomic replacement lets readers skip the lock and the inventory."""
+    try:
+        return _read(name).get("opened", {})
+    except FileNotFoundError:
+        return {}
+
+
 def baseline(name: str) -> dict | None:
     """Read the marks, taking the first inventory even when it is empty."""
     from . import artifacts, docs
     with order._lock:
         path = _path(name)
         try:
-            data = json.loads(path.read_text())
-            if (not isinstance(data, dict) or set(data) != {"artifacts", "docs"}
-                    or not all(isinstance(m, dict) and all(isinstance(v, str) for v in m.values())
-                               for m in data.values())):
-                raise ValueError("invalid page marks")
+            data = _read(name)
             _baseline_retry.pop(path, None)
             return data
         except FileNotFoundError:
@@ -61,6 +81,10 @@ def listing(name: str, kind: str, rows: list[dict]) -> list[dict]:
 
 
 def mark(name: str, kind: str, item: str, version: str) -> bool:
+    return _mark(name, kind, item, version, saved=False)
+
+
+def _mark(name: str, kind: str, item: str, version: str, *, saved: bool) -> bool:
     from . import artifacts, docs
     with order._lock:
         data = baseline(name)
@@ -75,10 +99,19 @@ def mark(name: str, kind: str, item: str, version: str) -> bool:
             raise order.Refused("invalid page kind")
         if current is None:
             raise Missing(f"{item} is not there (any more).")
-        if data is None or current != version:
+        if data is None:
             return False
-        if data[kind].get(item) != version:
+        opened = data.setdefault("opened", {"artifacts": {}, "docs": {}})
+        if current != version:
+            # A successful save saw that version even if the instance has since changed the page.
+            # A newer explicit opening of the current version takes precedence.
+            if saved and opened[kind].get(item) not in (current, version):
+                opened[kind][item] = version
+                order._write(_path(name), data)
+            return False
+        if data[kind].get(item) != version or opened[kind].get(item) != version:
             data[kind][item] = version
+            opened[kind][item] = version
             order._write(_path(name), data)
         return True
 
@@ -87,7 +120,7 @@ def operator_saved(name: str, kind: str, item: str, version: str) -> None:
     """A concurrent instance write may have already replaced the operator's version."""
     from . import docs
     try:
-        mark(name, kind, item, version)
+        _mark(name, kind, item, version, saved=True)
     except (order.Refused, docs.Refused, OSError, SystemExit) as e:
         core.log(f"{name}: could not mark saved page {item}: {e}")
 
@@ -95,6 +128,9 @@ def operator_saved(name: str, kind: str, item: str, version: str) -> None:
 def forget(name: str, kind: str, item: str) -> None:
     with order._lock:
         data = baseline(name)
-        if data is not None and item in data[kind]:
-            del data[kind][item]
-            order._write(_path(name), data)
+        if data is not None:
+            opened = data.get("opened", {}).get(kind, {})
+            if item in data[kind] or item in opened:
+                data[kind].pop(item, None)
+                opened.pop(item, None)
+                order._write(_path(name), data)

@@ -67,9 +67,11 @@ private final class LoggedSpeech: SpeechOutput, @unchecked Sendable {
     private let standInName: String?
     private let finishes: Bool
     private var stops = 0
+    let position: SpeechPosition?
 
-    init(standInName: String? = nil, finishes: Bool = true) {
+    init(standInName: String? = nil, finishes: Bool = true, at position: SpeechPosition? = nil) {
         self.standInName = standInName
+        self.position = position
         self.finishes = finishes
     }
 
@@ -729,12 +731,49 @@ struct VoiceSessionOrderTests {
         let (spoken, paths) = try await run(firstFails: false)
         #expect(!spoken.contains("Old words."), "\(spoken)")
         #expect(spoken.contains("New words."))
-        #expect(paths == ["send", "stop", "send", "stream"], "\(paths)")       // in the order decided
+        // In the order decided; nothing of the stopped reply was heard, which the server knows before the next turn.
+        #expect(paths == ["send", "stop", "position", "send", "stream"], "\(paths)")
     }
 
     /// Bug: the first turn's send failing after the second was sent ended the second's wait, and its reply was dropped.
     @Test func aFailedSendTalkedOverDoesNotDropTheNextTurnsReply() async throws {
         let (spoken, _) = try await run(firstFails: true)
         #expect(spoken.contains("New words."), "\(spoken)")
+    }
+
+    /// Issue 417: a reply already written whole was talked over, and the server was never told: the instance's next
+    /// answer took its last paragraph as heard. Told once, before your next turn; the same when you close the
+    /// conversation over it.
+    @Test(arguments: [false, true])
+    func whatWasHeardOfAFinishedReplyGoesBeforeYourNextTurn(closing: Bool) async throws {
+        let server = StubServer { request in
+            let path = request.path
+            if path.hasSuffix("/send") { return .json(200, #"{"said":"sent","chat":"web-1","file":null}"#) }
+            if path.hasSuffix("/stream") { return events("aaaaaaaaaaaaaaaa", "First point. Second point. The end.") }
+            if path.hasSuffix("/position") { return .json(200, #"{"kept":true}"#) }
+            return .json(404, #"{"error":{"code":"not_found","message":"no such route"}}"#)
+        }
+        let transcriber = PushedTranscriber(), speech = LoggedSpeech(finishes: false, at: SpeechPosition(id: 2, fraction: 0.6))
+        let session = VoiceSession(client: server.client, instance: "tundra", instanceName: "Tundra", language: .en,
+                                   tuning: VoiceTuning(endpointS: 0.3, workingSound: false),
+                                   transcriber: transcriber, speech: speech, sounds: NoSounds())
+        try await session.start()
+        transcriber.say("What is the first question?")
+        try await waitFor("the reply spoken") { speech.said.contains("The end.") }
+        try await Task.sleep(for: .milliseconds(200))               // its stream has ended
+        if closing {
+            await session.end()
+        } else {
+            transcriber.say("Why is that so?")
+            try await waitFor("the next turn") { server.requests.filter { $0.path.hasSuffix("/send") }.count == 2 }
+            await session.end()
+        }
+        await session.waitForPendingSends()
+        let calls = server.requests.filter { ["send", "stop", "position"].contains($0.path.components(separatedBy: "/").last) }
+        #expect(calls.map { $0.path.components(separatedBy: "/").last } == (closing ? ["send", "position"] : ["send", "position", "send"]))
+        let told = try #require(calls.first { $0.path.hasSuffix("/position") })
+        let body = try #require(try JSONSerialization.jsonObject(with: told.body) as? [String: String])
+        #expect(body == ["cid": "web-1", "reply": "aaaaaaaaaaaaaaaa", "before": "", "heard": "First point.",
+                         "cut": " Second point.", "cut_heard": " Second", "why": closing ? "end" : "speech"])
     }
 }

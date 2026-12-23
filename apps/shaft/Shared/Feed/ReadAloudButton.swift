@@ -89,10 +89,11 @@ final class ReadAloudRequests {
 struct ReadAloudButton: View {
     let id: String
     let source: String
+    var readLabel: LocalizedStringKey = "Read aloud"
     @Environment(ChatScreenModel.self) private var screen
     @Environment(InstancesStore.self) private var store
     private var playing: Bool { ReadAloudRequests.shared.isActive(id) }
-    private var label: LocalizedStringKey { playing ? "Stop reading" : "Read aloud" }
+    private var label: LocalizedStringKey { playing ? "Stop reading" : readLabel }
 
     var body: some View {
         Button {

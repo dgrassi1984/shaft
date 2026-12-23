@@ -31,9 +31,9 @@ from .watch import CONFIG_KEYS as WATCH_KEYS, MODES as WATCH_MODES
 # LLM_CONTEXT_TOKENS, which a first, looser pattern hid as secrets (live, 2026-10-19).
 SECRET_KEY = re.compile(r"(?:^|_)(?:KEY|TOKEN)$|SECRET|PASSWORD|PASSPHRASE")
 LOCAL_URL = "http://127.0.0.1:8780/v1"              # SHAFT's own model server (the template's default)
-# Voice turns: what an instance whose config.env does not set them has. The app shows its Talk button
+# Voice and progress settings: defaults when config.env does not set them. The app shows its Talk button
 # only for VOICE_MODE "on"; "" for VOICE_REASONING_EFFORT means its LLM_REASONING_EFFORT.
-VOICE_DEFAULTS = {"VOICE_MODE": "off", "VOICE_REASONING_EFFORT": ""}
+VOICE_DEFAULTS = {"VOICE_MODE": "off", "VOICE_REASONING_EFFORT": "", "READING_PROGRESS": "on"}
 VOICE_MODES = ("on", "off")
 
 
@@ -191,6 +191,8 @@ def fields(name: str) -> list[dict]:
         secret = bool(SECRET_KEY.search(key))
         own_help, has_block = helps.get(key, ("", False))
         known_help = tmpl_helps.get(key) or VOICE_HELP.get(key) or WATCH_HELP.get(key) or ""
+        if key == "READING_PROGRESS":
+            known_help = f"Tell {name} what you have opened. {known_help}"
         help_text = own_help or known_help
         if own_help and not has_block and known_help:
             help_text = f"{known_help} {own_help}"
@@ -205,7 +207,7 @@ def fields(name: str) -> list[dict]:
             f["groups"] = {m: backend_label(backend(m)) for m in f["choices"] + [f["value"]] if m}
         elif key == "LLM_REASONING_EFFORT" and efforts is not None:
             f["choices"] = list(efforts)
-        elif key == "VOICE_MODE":
+        elif key in ("VOICE_MODE", "READING_PROGRESS"):
             f["choices"] = list(VOICE_MODES)
         elif key == "VOICE_REASONING_EFFORT" and efforts is not None:
             f["choices"] = [""] + list(efforts)
@@ -216,7 +218,9 @@ def fields(name: str) -> list[dict]:
 
 
 VOICE_HELP = {"VOICE_MODE": "Voice mode offered for this instance: on shows the Talk button in the apps.",
-              "VOICE_REASONING_EFFORT": "Reasoning effort on spoken turns; empty: its LLM_REASONING_EFFORT."}
+              "VOICE_REASONING_EFFORT": "Reasoning effort on spoken turns; empty: its LLM_REASONING_EFFORT.",
+              "READING_PROGRESS": "Which answers reached a screen, which documents you opened, which proposals you "
+                                  "answered. Never taken as read or approved."}
 
 
 _WAKE = "wake (the note also wakes it, at most once per SHAFT_WATCH_WAKE_MIN"
@@ -245,8 +249,8 @@ def _check(name: str, root: Path, key: str, value: str, model: str | None) -> No
         raise Refused(f"{model} takes no reasoning effort its shaft/config.py accepts: unset {key}, not {value!r}")
     if key == "LLM_REASONING_EFFORT" and (efforts := effort_choices(root, model)) is not None and value not in efforts:
         raise Refused(f"LLM_REASONING_EFFORT must be one of {', '.join(efforts)} (its shaft/config.py and {model}), not {value!r}")
-    if key == "VOICE_MODE" and value not in VOICE_MODES:
-        raise Refused(f"VOICE_MODE is on or off, not {value!r}")
+    if key in ("VOICE_MODE", "READING_PROGRESS") and value not in VOICE_MODES:
+        raise Refused(f"{key} is on or off, not {value!r}")
     if key in WATCH_KEYS.values() and value not in WATCH_MODES:
         raise Refused(f"{key} is {', '.join(WATCH_MODES[:-1])} or {WATCH_MODES[-1]}, not {value!r}")
     if key == "VOICE_REASONING_EFFORT" and value and (efforts := effort_choices(root, model)) is not None and value not in efforts:

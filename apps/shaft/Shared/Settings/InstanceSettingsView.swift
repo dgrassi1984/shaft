@@ -1703,6 +1703,17 @@ private struct VoiceSettingsSection: View {
                         .sheetFrame()
                 }
             }
+            if settings.readingProgress != nil {
+                VStack(alignment: .leading, spacing: Design.Space.s4) {
+                    Toggle("Tell \(store.instance) what you have opened", isOn: Binding(
+                        get: { store.settings?.readingProgress?.value == "on" },
+                        set: { save(.readingProgress, value: $0 ? "on" : "off") }
+                    ))
+                    Text("Which answers reached a screen, which documents you opened, which proposals you answered. Never taken as read or approved.")
+                        .font(.footnote).foregroundStyle(Color.textSecondary)
+                    errorRow(SettingField.readingProgress.rawValue)
+                }
+            }
             VStack(alignment: .leading, spacing: Design.Space.s4) {
                 if let choices = settings.voiceEffort.choices {
                     Picker("Voice-turn effort", selection: Binding(

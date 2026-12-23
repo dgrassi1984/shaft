@@ -109,6 +109,7 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     private var restartHandlers: [@Sendable () -> Void] = []
     /// The system stopped the engine and the players were stopped for it, and the restart handlers have not run since:
     /// kept across a start that failed, so the start that succeeds still runs them.
+    private var drops = 0
     private var playersDropped = false
     /// The speech waits where it is (`holdSpeech`), and whether it was let go while the engine was not running: the next
     /// start plays it on.
@@ -241,6 +242,26 @@ public final class VoiceAudioGraph: @unchecked Sendable {
         lock.withLock { if !speechHeld { speechToResume = true } }
     }
 
+    /// Where the sound goes and comes from now ("Speaker < MicrophoneBuiltIn"), for the voice log; nil on the Mac.
+    static var routeName: String? {
+        #if os(iOS)
+        let route = AVAudioSession.sharedInstance().currentRoute
+        return route.outputs.map(\.portType.rawValue).joined(separator: "+") + " < "
+            + route.inputs.map(\.portType.rawValue).joined(separator: "+")
+        #else
+        return nil
+        #endif
+    }
+
+    /// The device's volume, 0…1; nil on the Mac.
+    static var playbackVolume: Double? {
+        #if os(iOS)
+        return Double(AVAudioSession.sharedInstance().outputVolume)
+        #else
+        return nil
+        #endif
+    }
+
     /// Pause the speech player in place, or let it play on: at once, or with a call under way once the engine runs again.
     func holdSpeech(_ on: Bool) {
         lock.withLock {
@@ -370,12 +391,16 @@ public final class VoiceAudioGraph: @unchecked Sendable {
         callback?()
     }
 
+    /// How many times the speech player lost what it had queued: a buffer queued before one of them was not all played.
+    var dropCount: Int { lock.withLock { drops } }
+
     /// Under `lock`, the engine stopped by the system: stop the players that still say they play (their queued audio
     /// is gone), so their owners see they must queue again. True when there was one.
     private func stopDroppedPlayers() -> Bool {
         var any = false
         for player in [speechPlayer, workingPlayer, earconPlayer]
             where player.isPlaying || (player === speechPlayer && (speechHeld || speechToResume)) {
+            if player === speechPlayer { drops += 1 }
             player.stop()
             any = true
         }

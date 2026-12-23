@@ -2626,7 +2626,7 @@ class Warm:
         and the process is still up for the next, its exit code when the process ended, REFUSED when the run could
         not start (its code could not be checked), Warm.CLOSED when the session was ended before taking it.
         For a warm request, returns Warm.BUSY if either lock is held, or Warm.ALREADY if the process is alive and the
-        request brings no `text` (words being spoken now, to prepare for) and does not ask to prepare `again`. While
+        request brings no `text` (words being spoken now, to prepare for), `changed` history or `again`. While
         `on_wait()` is true it waits for a busy instance, but never past a reply to this conversation."""
         warming = request.get("type") == "warm"
         waited = time.monotonic()
@@ -2658,7 +2658,7 @@ class Warm:
                 return None
             try:
                 if warming:
-                    if self.alive() and not (request.get("text") or request.get("again")):
+                    if self.alive() and not (request.get("text") or request.get("again") or request.get("changed")):
                         return Warm.ALREADY
                     self.turn.try_begin_warm(self.talk_id, lambda: not self.wanted and not self.closed
                                              and not cancelled() and on_wait is not None and on_wait())
