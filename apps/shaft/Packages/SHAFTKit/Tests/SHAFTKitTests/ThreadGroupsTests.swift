@@ -137,6 +137,61 @@ struct ThreadGroupsTests {
         #expect(!ThreadGroups([row("a"), row("b")], now: now).showsHeaders)
     }
 
+    @Test func latestMixesAllThreadsOnceAndKeepsPinOrder() throws {
+        let custom = CustomThreadGroup(id: "grp-a", name: "Plan")
+        let event = ThreadEvent(start: now.addingTimeInterval(86400), end: now.addingTimeInterval(90000),
+                                cancelled: nil, link: nil)
+        let rows = [
+            row("p2", daysAgo: 3, pinned: true, group: custom.id),
+            row("p1", daysAgo: 1, pinned: true),
+            row("upcoming", kind: "meeting", daysAgo: 8, movable: false, event: event),
+            row("quiet", daysAgo: 20),
+            row("grouped", kind: "meeting", daysAgo: 2, group: custom.id),
+            row("reminder", kind: "reminder", daysAgo: 1, unread: true),
+            row("topic", daysAgo: 4),
+        ]
+        var answer = ThreadsResponse(threads: rows, from: FromRow(line: "", last: nil, unread: false))
+        answer.groups = [custom]
+        answer.order = "hand"
+        let grouped = ThreadGroups(answer, now: now)
+        let latest = ThreadGroups.latest(answer)
+        let section = try #require(latest.sections.first)
+        #expect(latest.sections.count == 1)
+        #expect(section.group == .latest && section.id == "latest")
+        #expect(section.threads.map(\.id) == ["p2", "p1", "reminder", "grouped", "topic", "upcoming", "quiet"])
+        #expect(Set(section.threads.map(\.id)) == Set(rows.map(\.id)))
+        #expect(section.unreadCount == 1)
+        #expect(latest.home(of: "p2") == .latest)
+        #expect(!latest.showsHeaders && !section.group.foldedByDefault)
+        #expect(latest.move("grouped", by: -1) == nil)
+        #expect(latest.move("grouped", by: 1, in: .latest) == nil)
+        #expect(latest.move("grouped", by: nil) == nil)
+        #expect(latest.drop(in: .latest, from: 3, to: 0) == nil)
+        #expect(answer.isHandOrdered && answer.threads == rows)
+        #expect(ThreadGroups(answer, now: now) == grouped)
+    }
+
+    @Test func latestUsesDateFallbacksAndKeepsServerOrderForTies() {
+        var last = row("last", daysAgo: 2), created = row("created", daysAgo: 2)
+        last.updated = nil
+        last.created = now.addingTimeInterval(-10 * 86400)
+        created.updated = nil
+        created.last = nil
+        var updated = row("updated", daysAgo: 2)
+        updated.last = now
+        updated.created = now
+        let answer = ThreadsResponse(threads: [row("old", daysAgo: 3), created, updated, last, row("new", daysAgo: 1)],
+                                     from: FromRow(line: "", last: nil, unread: false))
+        #expect(ThreadGroups.latest(answer).sections.first?.threads.map(\.id) == ["new", "created", "updated", "last", "old"])
+    }
+
+    @Test func latestWithNoThreadsHasNoSectionEvenWithCustomGroups() {
+        var answer = ThreadsResponse(threads: [], from: FromRow(line: "", last: nil, unread: false))
+        answer.groups = [CustomThreadGroup(id: "grp-a", name: "Plan")]
+        let latest = ThreadGroups.latest(answer)
+        #expect(latest.sections.isEmpty && !latest.showsHeaders)
+    }
+
     @Test func oldServerKindsComeFromEventAndTitle() {
         let event = ThreadEvent(start: now, end: now.addingTimeInterval(3600), cancelled: nil, link: nil)
         #expect(row("e", kind: nil, event: event).kind == .meeting)

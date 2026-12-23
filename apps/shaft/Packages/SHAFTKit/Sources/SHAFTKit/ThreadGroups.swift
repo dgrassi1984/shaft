@@ -55,7 +55,7 @@ public enum ThreadGroup: Sendable, Hashable, Identifiable {
     case pinned
     case custom(CustomThreadGroup)
     /// `other`: the threads of the sections this device does without (`ThreadGroups.init`'s `hidden`), in one list.
-    case topics, meetings, reminders, other, older
+    case topics, meetings, reminders, other, older, latest
 
     public var id: String {
         switch self {
@@ -66,6 +66,7 @@ public enum ThreadGroup: Sendable, Hashable, Identifiable {
         case .reminders: "reminders"
         case .other: "other"
         case .older: "older"
+        case .latest: "latest"
         }
     }
 
@@ -152,6 +153,21 @@ public struct ThreadGroups: Equatable, Sendable {
         self.init(answer.threads, groups: answer.groups ?? [], hidden: hidden, now: now)
     }
 
+    /// One list: pins in the server's order, then every other thread by last update. Swift's sort preserves ties.
+    public static func latest(_ answer: ThreadsResponse) -> ThreadGroups {
+        let pinned = answer.threads.filter(\.isPinned)
+        let others = answer.threads.filter { !$0.isPinned }.sorted {
+            ($0.updated ?? $0.last ?? $0.created) > ($1.updated ?? $1.last ?? $1.created)
+        }
+        let rows = pinned + others
+        return ThreadGroups(sections: rows.isEmpty ? [] : [Section(group: .latest, threads: rows)], movable: [])
+    }
+
+    private init(sections: [Section], movable: [String]) {
+        self.sections = sections
+        self.movable = movable
+    }
+
     /// Group headers are worth their room when the threads fall in more than one section, or when the operator has a
     /// group of their own (its name is the header, even while it is the only section).
     public var showsHeaders: Bool { sections.count > 1 || sections.contains { $0.group.custom != nil } }
@@ -173,7 +189,7 @@ public struct ThreadGroups: Equatable, Sendable {
     /// (nil: on top of that group's movable threads). `group` nil is the thread's home.
     public func move(_ id: String, by offset: Int?, in group: ThreadGroup? = nil) -> ThreadsResponse.Move? {
         let group = group ?? home(of: id)
-        guard let group, let section = sections.first(where: { $0.group == group }) else { return nil }
+        guard let group, group != .latest, let section = sections.first(where: { $0.group == group }) else { return nil }
         let ids = section.threads.filter { $0.movable == true }.map(\.id)
         guard let index = ids.firstIndex(of: id) else { return nil }
         let target = offset.map { index + $0 } ?? 0
@@ -185,7 +201,7 @@ public struct ThreadGroups: Equatable, Sendable {
     /// A drag within one group's rows (a List's onMove indices over `group`'s threads): the movable row it then sits
     /// right below, or none (on top of the movable ones).
     public func drop(in group: ThreadGroup, from source: Int, to destination: Int) -> ThreadsResponse.Move? {
-        guard var rows = sections.first(where: { $0.group == group })?.threads, rows.indices.contains(source),
+        guard group != .latest, var rows = sections.first(where: { $0.group == group })?.threads, rows.indices.contains(source),
               rows[source].movable == true else { return nil }
         let row = rows.remove(at: source)
         let target = min(max(0, destination > source ? destination - 1 : destination), rows.count)

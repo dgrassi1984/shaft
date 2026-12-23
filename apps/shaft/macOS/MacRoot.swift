@@ -117,7 +117,7 @@ final class MacState {
 
     /// Sort Threads by Last Update: the shown instance's unpinned threads leave the hand order.
     func sortThreadsByUpdate() {
-        guard let store, let name = shownSelection?.instance else { return }
+        guard ThreadListStyle.stored() == .groups, let store, let name = shownSelection?.instance else { return }
         Task { await store.sortThreadsByUpdate(name) }
     }
 
@@ -311,6 +311,7 @@ struct MacChats: View {
     @Environment(\.openSettings) private var openSettings
     @Environment(ContactsStore.self) private var contactsStore
     @Environment(MeetingPrompter.self) private var meetingPrompts
+    @AppStorage(ThreadListStyle.storageKey) private var styleRaw = ThreadListStyle.groups.rawValue
     @State private var contactsVisit = 0
     @State private var presence = MacPresence()
     @State private var closing: PageCloseDelegate?
@@ -476,7 +477,10 @@ struct MacChats: View {
             state.contactOpen = nil                          // a contact of this pairing, not of the next one
             state.menu.publish(MacMenu.Snapshot())
         }
-        .onChange(of: MacMenu.snapshot(state, hasContacts: contactsStore.hasConversations), initial: true) { _, now in state.menu.publish(now) }
+        .onChange(of: MacMenu.snapshot(state, hasContacts: contactsStore.hasConversations, styleRaw: styleRaw), initial: true) {
+            _, now in state.menu.publish(now)
+        }
+        .onChange(of: styleRaw) { MacMenu.refreshItems() }
         .onChange(of: store.instances.map(\.name) + store.paused.map(\.name)) {
             restore()
             guard store.loaded else { return }
