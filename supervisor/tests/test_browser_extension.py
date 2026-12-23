@@ -85,7 +85,68 @@ socket.onopen = async () => {
 """
 
 
+
+STOP = """
+const [port, path] = require("fs").readFileSync(process.argv[1] + "/DevToolsActivePort", "utf8").split("\\n");
+const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
+let last = 0;
+const waiting = new Map();
+const send = (method, params, sessionId) => new Promise(resolve => {
+  waiting.set(++last, resolve);
+  socket.send(JSON.stringify({id: last, method, params, sessionId}));
+});
+socket.onmessage = event => {
+  const m = JSON.parse(event.data);
+  waiting.get(m.id)?.(m);
+};
+socket.onopen = async () => {
+  const {result: {targetId}} = await send("Target.createTarget", {
+    url: "chrome-extension://jpofceidghbgfjeknkjklabphjpnlnhc/popup.html", background: true
+  });
+  const {result: {sessionId}} = await send("Target.attachToTarget", {targetId, flatten: true});
+  await send("Emulation.setFocusEmulationEnabled", {enabled: true}, sessionId);
+  let point;
+  for (;;) {
+    const response = await send("Runtime.evaluate", {
+      expression: `(() => {
+        const button = document.querySelector("#stop");
+        if (!button || !button.getClientRects().length) return null;
+        const r = button.getBoundingClientRect();
+        return {x: r.x + r.width / 2, y: r.y + r.height / 2};
+      })()`, returnByValue: true
+    }, sessionId);
+    if (point = response.result?.result?.value) break;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  await send("Runtime.evaluate", {expression: 'document.querySelector("#stop").click()'}, sessionId);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const synthetic = await send("Runtime.evaluate", {
+    expression: 'document.querySelector("#acting").hidden', returnByValue: true
+  }, sessionId);
+  if (synthetic.result?.result?.value !== false) throw Error("synthetic stop was accepted");
+  for (const type of ["mousePressed", "mouseReleased"]) {
+    const response = await send("Input.dispatchMouseEvent", {...point, type, button: "left", clickCount: 1}, sessionId);
+    if (response.error) throw Error(JSON.stringify(response.error));
+  }
+  for (;;) {
+    const response = await send("Runtime.evaluate", {
+      expression: 'document.querySelector("#acting").hidden', returnByValue: true
+    }, sessionId);
+    if (response.result?.result?.value === true) break;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  console.log("stopped");
+  process.exit(0);
+};
+"""
+
 class Site(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        self.server.posts.append((self.path, body))
+        self.send_response(200)
+        self.end_headers()
+
     def do_GET(self):
         self.server.seen.append((self.headers["Host"], self.path))
         if self.path == "/to-local":
@@ -94,6 +155,48 @@ class Site(BaseHTTPRequestHandler):
             self.end_headers()
             return
         body = b"<title>News</title><p>Front page text</p>"
+        if self.path == "/act":
+            body = b"""<!doctype html><title>Act</title>
+            <style>#covered {position:absolute;top:130px;left:600px}
+            #overlay {position:absolute;top:120px;left:580px;width:200px;height:60px;background:white}</style>
+            <h1>Actions</h1>
+            <button onclick="this.textContent = event.isTrusted ? 'Trusted click' : 'Untrusted click'">Click me</button>
+            <form method="get" action="/default" target="sink">
+              <label>Message <input name="message" value="before" oninput="document.querySelector('#typed').textContent =
+                (event.isTrusted ? 'Trusted input ' : 'Untrusted input ') + this.value"></label>
+              <input type="hidden" name="hidden" value="never-shown">
+              <button formaction="/override" formmethod="post" formtarget="sink">Submit override</button>
+            </form>
+            <p id="typed"></p>
+            <label>Choice <select name="choice"><option value="a">Alpha</option><option value="b">Beta</option></select></label>
+            <label>Duplicate <select><option>Same</option><option>Same</option></select></label>
+            <button onclick="this.hidden = true">Hide me</button>
+            <label>Password <input type="password" value="private-password"></label>
+            <label>Code <input autocomplete="one-time-code" value="private-code"></label>
+            <label>Card <input autocomplete="cc-number" value="private-card"></label>
+            <button id="covered">Covered</button><div id="overlay"></div>
+            <button onclick="this.textContent = confirm('Please confirm') ? 'Accepted' : 'Dismissed'">Dialog</button>
+            <form id="post" method="post" action="/posted" target="sink"><input name="payload" value="send"></form>
+            <button onclick="fetch('/clicked');setTimeout(() => document.querySelector('#post').submit(), 750)">Script post</button>
+            <iframe name="sink"></iframe>
+            <div style="height:3000px"></div><a href="/file">Get file</a>
+            <widget-box></widget-box>
+            <script>customElements.define("widget-box", class extends HTMLElement {
+              connectedCallback() {
+                this.attachShadow({mode: "open"}).innerHTML = '<label>Inner <input value="inside"></label>' +
+                  '<label>Inner code <input autocomplete="one-time-code" value="private-inner"></label>' +
+                  '<button>Inner button</button>';
+                this.shadowRoot.querySelector("button").onclick = event => event.target.textContent = "Inner done";
+              }
+            })</script>
+            """
+        if self.path == "/file":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/csv")
+            self.send_header("Content-Disposition", 'attachment; filename="shaft-test-download.csv"')
+            self.end_headers()
+            self.wfile.write(b"a,b")
+            return
         if self.path == "/go":
             body = b"go" if self.server.go else b"wait"
         if self.path == "/later":   # goes to a local address only when the test says so
@@ -124,7 +227,7 @@ class ChromiumTest(unittest.TestCase):
         self.dir = Path(os.path.realpath(tempfile.mkdtemp(prefix="shaft-ext-")))
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
         self.site = ThreadingHTTPServer(("127.0.0.1", 0), Site)
-        self.site.seen, self.site.go = [], False
+        self.site.seen, self.site.posts, self.site.go = [], [], False
         threading.Thread(target=self.site.serve_forever, daemon=True).start()
         self.addCleanup(self.site.server_close)
         self.addCleanup(self.site.shutdown)
@@ -193,11 +296,163 @@ class ChromiumTest(unittest.TestCase):
             time.sleep(0.05)
         self.fail(f"the extension did not say it; it said {rows}")
 
-    def ask(self, n, op, **args):
+    def send(self, n, op, **args):
         name = self.dir / "ask" / str(n)
         name.write_text(json.dumps({"id": f"{n:032x}", "op": op, "args": args}))
         name.rename(name.with_suffix(".json"))
-        return self.said(lambda row: row.get("id") == f"{n:032x}", 40)
+        return f"{n:032x}"
+
+    def ask(self, n, op, **args):
+        request = self.send(n, op, **args)
+        return self.said(lambda row: row.get("id") == request, 40)
+
+    def test_acting_in_an_inactive_tab(self):
+        self.put()
+        self.start()
+        self.said(lambda row: row.get("hello"))
+        tab = self.ask(1, "open", url="http://news.example/act")["result"]["tab"]
+        n = 1
+
+        def request(op, run="run-one", **args):
+            nonlocal n
+            n += 1
+            return self.ask(n, op, tab=tab, run=run, who="example",
+                            expires=args.pop("expires", int(time.time() * 1000) + 60_000), **args)
+
+        def result(op, **args):
+            response = request(op, **args)
+            self.assertTrue(response["ok"], response)
+            return response["result"]
+
+        def lookup():
+            return result("look")
+
+        def ref(look, name):
+            return next(row["ref"] for row in look["outline"] if row.get("name") == name)
+
+        def facts(action, name, look, **args):
+            return result("facts", action=action, ref=ref(look, name), **args)
+
+        def act(action, name, look, approved=False, **args):
+            ident = ref(look, name)
+            digest = result("facts", action=action, ref=ident, **args)["digest"]
+            return request("act", action=action, ref=ident, digest=digest, approved=approved, **args)
+
+        look = lookup()
+        serialized = json.dumps(look)
+        for secret in ("private-password", "private-code", "private-card", "private-inner"):
+            self.assertNotIn(secret, serialized)
+        self.assertEqual(next(row["value"] for row in look["outline"] if row.get("name") == "Password"), "(hidden)")
+        self.assertEqual(next(row["value"] for row in look["outline"] if row.get("name") == "Message"), "before")
+        stale = facts("click", "Submit override", look)
+        form = stale["facts"]
+        self.assertEqual(form["form"], {"method": "post", "action": "http://news.example/override", "sensitive": False})
+        self.assertEqual(form["target"], "sink")
+        self.assertEqual(form["hidden_fields"], 1)
+        self.assertEqual(form["fields"], [{"label": "Message", "value": "before", "cut": False}])
+        self.assertNotIn("never-shown", json.dumps(stale))
+        self.assertEqual(form["doc"], look["doc"])
+        page_facts = facts("click", "Script post", look)["facts"]
+        self.assertTrue(page_facts["page_sensitive_card"])
+        values = {field["label"]: field["value"] for field in page_facts["fields"]}
+        for label in ("Password", "Code", "Card"):
+            self.assertEqual(values[label], "(hidden)")
+        for secret in ("private-password", "private-code", "private-card", "private-inner"):
+            self.assertNotIn(secret, json.dumps(page_facts))
+        self.assertEqual(request("facts", action="click", ref=999999999)["error"], "no-element")
+        hidden_ref = ref(look, "Hide me")
+        hidden = act("click", "Hide me", look)
+        self.assertTrue(hidden["ok"], hidden)
+        self.assertTrue(act("click", "Click me", look)["ok"])
+        self.assertTrue(act("type", "Message", look, text="new\nvalue")["ok"])
+        look = lookup()
+        self.assertEqual(request("facts", action="click", ref=hidden_ref)["error"], "no-element")
+        self.assertIn("Trusted click", [row.get("name") for row in look["outline"]])
+        self.assertIn("Trusted input newvalue", [row.get("text") for row in look["outline"]])
+        self.assertEqual(next(row["value"] for row in look["outline"] if row.get("name") == "Message"), "newvalue")
+        n += 1
+        self.assertFalse(next(row["active"] for row in self.ask(n, "tabs")["result"]["tabs"] if row["tab"] == tab))
+        response = request("act", action="click", ref=ref(look, "Submit override"),
+                           digest=stale["digest"], approved=True)
+        self.assertEqual(response.get("error"), "changed", response)
+        self.assertEqual(self.site.posts, [])
+        response = act("click", "Covered", look)
+        self.assertEqual(response.get("error"), "covered", response)
+        digest = facts("click", "Script post", look)["digest"]
+        response = request("act", action="click", ref=ref(look, "Script post"), digest=digest,
+                           approved=True, expires=int(time.time() * 1000) + 1000)
+        self.assertEqual(response.get("error"), "expired", response)
+        response = act("click", "Dialog", look)
+        self.assertTrue(response["ok"], response)
+        self.assertEqual(response["result"]["dialog"], "Please confirm")
+        self.assertNotIn(("news.example", "/clicked"), self.site.seen)
+        self.assertEqual(request("facts", action="select", ref=ref(look, "Duplicate"), option="Same")["error"], "not-allowed")
+        selection = facts("select", "Choice", look, option="Beta")
+        self.assertEqual(selection["facts"]["select"], {"value": "b", "text": "Beta"})
+        self.assertTrue(act("select", "Choice", look, option="Beta")["ok"])
+        look = lookup()
+        self.assertEqual(next(row["value"] for row in look["outline"] if row.get("name") == "Choice"), "Beta")
+
+        self.assertIn("Dismissed", [row.get("name") for row in look["outline"]])
+        # Inside a web component.
+        self.assertNotIn("private-inner", json.dumps(look))
+        self.assertIn({"label": "Inner code", "value": "(hidden)", "cut": False},
+                      facts("click", "Inner button", look)["facts"]["fields"])
+        self.assertTrue(act("type", "Inner", look, text="typed")["ok"])
+        response = act("click", "Inner button", look)
+        self.assertTrue(response["ok"], response)
+        look = lookup()
+        self.assertEqual(next(row["value"] for row in look["outline"] if row.get("name") == "Inner"), "typed")
+        self.assertIn("Inner done", [row.get("name") for row in look["outline"]])
+        # A file the site sends is refused, also when the click was approved.
+        response = act("click", "Get file", look, approved=True)
+        self.assertTrue(response["ok"], response)
+        self.assertTrue(response["result"].get("blocked"), response)
+        self.assertNotIn("downloaded", response["result"])
+        self.assertEqual(response["result"]["url"], "http://news.example/act")
+        self.assertIn("Get file", [row.get("name") for row in lookup()["outline"]])
+
+    @unittest.skipUnless(NODE, "node")
+    def test_submit_guard_and_stop(self):
+        self.put()
+        self.start()
+        self.said(lambda row: row.get("hello"))
+        tab = self.ask(1, "open", url="http://news.example/act")["result"]["tab"]
+
+        def control(n, op, run="run-one", **args):
+            return self.ask(n, op, tab=tab, run=run, who="example",
+                            expires=int(time.time() * 1000) + 60_000, **args)
+
+        look = control(2, "look")["result"]
+        ident = next(row["ref"] for row in look["outline"] if row.get("name") == "Script post")
+        digest = control(3, "facts", action="click", ref=ident)["result"]["digest"]
+        # Open another tab while the delayed form submission is protected.
+        pending = self.send(4, "act", tab=tab, run="run-one", who="example", action="click",
+                            ref=ident, digest=digest, approved=False, expires=int(time.time() * 1000) + 60_000)
+        until = time.monotonic() + 5
+        while ("news.example", "/clicked") not in self.site.seen and time.monotonic() < until:
+            time.sleep(0.01)
+        self.assertIn(("news.example", "/clicked"), self.site.seen)
+        other = self.ask(5, "open", url="http://news.example/to-local")
+        self.assertTrue(other["ok"], other)
+        self.assertTrue(self.said(lambda row: row.get("id") == pending)["ok"])
+        time.sleep(3)   # a background tab may run the page's timer late
+        self.assertEqual(self.site.posts, [])
+        self.assertNotIn("/secret", [path for _, path in self.site.seen])
+        digest = control(6, "facts", action="click", ref=ident)["result"]["digest"]
+        approved = control(7, "act", action="click", ref=ident, digest=digest, approved=True)
+        self.assertTrue(approved["ok"], approved)
+        until = time.monotonic() + 10
+        while not self.site.posts and time.monotonic() < until:
+            time.sleep(0.05)
+        self.assertEqual(self.site.posts, [("/posted", b"payload=send")])
+
+        r = subprocess.run([NODE, "-e", STOP, str(self.dir / "profile")], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.stdout.strip(), "stopped", r.stderr)
+        self.assertEqual(control(8, "look").get("error"), "stopped")
+        self.assertEqual(control(9, "facts", action="click", ref=ident).get("error"), "stopped")
+        self.assertEqual(control(10, "act", action="click", ref=ident, digest=digest, approved=True).get("error"), "stopped")
+        self.assertTrue(control(11, "look", run="run-two")["ok"])
 
     def test_opens_a_public_page_in_the_background_and_never_a_local_one(self):
         version = self.put()
@@ -233,8 +488,14 @@ class ChromiumTest(unittest.TestCase):
         r = subprocess.run([NODE, "-e", DEVELOPER_MODE, str(self.dir / "profile")], capture_output=True, text=True, timeout=30)
         self.assertEqual(r.stdout.strip(), "true", r.stderr)
         tab = self.ask(1, "open", url="http://news.example/later")["result"]["tab"]
+        args = {"tab": tab, "run": "stopped-before-reload", "who": "example"}
+        looked = self.ask(10, "look", **args, expires=int(time.time() * 1000) + 60_000)
+        self.assertTrue(looked["ok"], looked)
+        r = subprocess.run([NODE, "-e", STOP, str(self.dir / "profile")], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.stdout.strip(), "stopped", r.stderr)
         version = self.put()
         self.said(lambda row: row.get("version") == version)
+        self.assertEqual(self.ask(11, "look", **args, expires=int(time.time() * 1000) + 60_000).get("error"), "stopped")
         self.assertTrue(self.ask(2, "open", url="http://news.example/")["ok"])
         # The tab opened before the reload is still SHAFT's, and still kept from local addresses.
         row = next(r for r in self.ask(3, "tabs")["result"]["tabs"] if r["tab"] == tab)
