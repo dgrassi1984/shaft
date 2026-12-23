@@ -409,9 +409,21 @@ class ChannelTest(unittest.TestCase):
 
     def test_step_timeout(self):
         self.scenario(mode='hang')
-        with mock.patch.object(claude, 'TIMEOUT_S', .2):
+        dispatch = self.channel._dispatch
+        received = threading.Event()
+
+        def shorten_after_prompt(message):
+            dispatch(message)
+            if message.get('type') == 'system' and message.get('subtype') == 'init':
+                claude.TIMEOUT_S = .2
+                received.set()
+
+        # Start-up keeps the usual limit: on a loaded Mac it ran out first (2026-12-23). The patch puts it back.
+        with mock.patch.object(claude, 'TIMEOUT_S', claude.TIMEOUT_S), \
+                mock.patch.object(self.channel, '_dispatch', side_effect=shorten_after_prompt):
             with self.assertRaisesRegex(planchannel.ChannelFailure, 'Claude step timeout') as caught:
                 self.channel.complete(body())
+        self.assertTrue(received.is_set())
         self.assertIs(caught.exception.step_timeout, True)   # #241: the broker retries only a step marked so
 
     def test_images_and_malformed_image_refusal(self):

@@ -34,7 +34,8 @@ Run the supervisor tests from the repository root:
 python3 -m unittest discover -s supervisor/tests -t .
 ```
 
-A run keeps its temporary files in one folder of its own and removes it at the end. A test still removes what it makes
+A run keeps its temporary files in one folder of its own, `/private/tmp/sgt-<pid>-…` on a Mac, and removes it at the
+end. The next run removes the folder of one that was killed. A test still removes what it makes
 (`self.addCleanup(shutil.rmtree, folder, True)`): the gate's log names the modules that leave something.
 
 Before proposing a merge, commit your change and run:

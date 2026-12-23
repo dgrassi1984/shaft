@@ -8,12 +8,16 @@ The variable's name is spelled through gate_suite.UNDER_TEST here: as a literal 
 instance part."""
 from __future__ import annotations
 
+import os
+import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from supervisor import gate_suite
 
@@ -42,7 +46,13 @@ class Tree:
         tests = self.root / "supervisor" / "tests"
         tests.mkdir(parents=True)
         (self.root / "supervisor" / "__init__.py").write_text("")
-        shutil.copy(PROJECT / "supervisor" / "gate_suite.py", self.root / "supervisor" / "gate_suite.py")
+        self.temp_home = self.root / "temp"
+        self.temp_home.mkdir()
+        # A standalone scratch runner must sweep only its own temporary home.
+        source = (PROJECT / "supervisor" / "gate_suite.py").read_text()
+        source = source.replace('\nif __name__ == "__main__":',
+                                f'\nTEMP_HOME = {str(self.temp_home)!r}\n\nif __name__ == "__main__":')
+        (self.root / "supervisor" / "gate_suite.py").write_text(source)
         (tests / "__init__.py").write_text("")
         for name, text in modules.items():
             (tests / name).parent.mkdir(parents=True, exist_ok=True)
@@ -401,6 +411,97 @@ class OwnTemp(unittest.TestCase):
               "        pid = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True).stdout\n"
               "        print('PID=' + pid.strip(), flush=True)\n")
 
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(gate_suite, "TEMP_HOME", str(self.home)))
+
+    def waiting_child(self, code, env):
+        child = subprocess.Popen([sys.executable, "-c", code], cwd=PROJECT, env=env,
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+        def cleanup():
+            if child.poll() is None:
+                child.kill()
+            child.communicate(timeout=30)
+
+        self.addCleanup(cleanup)
+        self.assertTrue(select.select([child.stdout], [], [], 30)[0], "child did not signal readiness")
+        return child, child.stdout.readline().strip()
+
+    def killed_run(self):
+        env = {k: v for k, v in os.environ.items() if k not in (gate_suite.RUN_TEMP, "SHAFT_SUPERVISOR_DIR")}
+        code = ("import os, sys, unittest\nfrom supervisor import gate_suite\n"
+                f"gate_suite.TEMP_HOME = {str(self.home)!r}\nimport supervisor.tests\n"
+                "class Held(unittest.TestCase):\n"
+                "    def test_wait(self):\n"
+                "        print(os.environ[gate_suite.RUN_TEMP], flush=True)\n"
+                "        sys.stdin.read()\n"
+                "unittest.main()\n")
+        child, folder = self.waiting_child(code, env)
+        self.assertRegex(Path(folder).name, rf"^sgt-{child.pid}-[a-z0-9_]{{8}}$")
+        self.assertEqual(Path(folder).parent, self.home)
+        child.kill()
+        self.assertEqual(child.wait(timeout=30), -signal.SIGKILL)
+        self.assertTrue(Path(folder).is_dir())
+        return child.pid, Path(folder)
+
+    def test_next_run_removes_only_abandoned_owned_directories(self):
+        pid, abandoned = self.killed_run()
+        locked = abandoned / "locked"
+        (locked / "deep").mkdir(parents=True)
+        locked.chmod(0)
+        self.addCleanup(gate_suite.remove_temp, str(abandoned))
+        living = self.home / f"sgt-{os.getpid()}-abcdefgh"
+        living.mkdir()
+        old = self.home / "sgt-abcdefgh"
+        unrelated = self.home / f"sgt-{pid}-abcdefghi"
+        for folder in (old, unrelated):
+            folder.mkdir()
+        link = self.home / f"sgt-{pid}-ijklmnop"
+        link.symlink_to(old)
+        new = Path(gate_suite.new_run_temp())
+        self.assertRegex(new.name, rf"^sgt-{os.getpid()}-[a-z0-9_]{{8}}$")
+        self.assertFalse(abandoned.exists())
+        self.assertTrue(living.is_dir())
+        self.assertTrue(old.is_dir())
+        self.assertTrue(unrelated.is_dir())
+        self.assertTrue(link.is_symlink())
+
+    def test_dead_owners_folder_is_kept_while_another_process_uses_it(self):
+        _, abandoned = self.killed_run()
+        child, ready = self.waiting_child("import sys; print('ready', flush=True); sys.stdin.read()",
+                                          {**os.environ, gate_suite.RUN_TEMP: str(abandoned)})
+        self.assertEqual(ready, "ready")
+        gate_suite.new_run_temp()
+        self.assertTrue(abandoned.is_dir())
+        self.assertIsNone(child.poll())
+        child.kill()
+        child.wait(timeout=30)
+        gate_suite.new_run_temp()
+        self.assertFalse(abandoned.exists())
+
+    def test_failed_ps_keeps_abandoned_folders(self):
+        _, abandoned = self.killed_run()
+        with mock.patch.object(subprocess, "run", side_effect=PermissionError) as ps:
+            gate_suite.new_run_temp()
+        ps.assert_called_once()
+        self.assertTrue(abandoned.is_dir())
+
+    def test_owner_we_cannot_signal_is_kept_without_listing_processes(self):
+        living = Path(gate_suite.new_run_temp())
+        with mock.patch.object(os, "kill", side_effect=PermissionError), \
+                mock.patch.object(subprocess, "run") as ps:
+            gate_suite.new_run_temp()
+        ps.assert_not_called()
+        self.assertTrue(living.is_dir())
+
+    def test_refused_temp_home_listing_does_not_prevent_a_new_run(self):
+        with mock.patch.object(os, "listdir", side_effect=PermissionError), \
+                mock.patch.object(subprocess, "run") as ps:
+            new = Path(gate_suite.new_run_temp())
+        ps.assert_not_called()
+        self.assertTrue(new.is_dir())
+
     def value(self, out: str, key: str) -> str:
         return next(l for l in out.splitlines() if l.startswith(key + "="))[len(key) + 1:]
 
@@ -428,7 +529,7 @@ class OwnTemp(unittest.TestCase):
         out = t.run("shared", workers=2, env=env)
         self.assertEqual(out.returncode, 0, out.stderr)            # named, never the verdict
         left = Path(self.value(out.stdout, "TEMP"))
-        self.assertEqual(left.parents[2], Path(gate_suite.TEMP_HOME))   # <home>/<run>/<worker>/forgotten-…
+        self.assertEqual(left.parents[2], t.temp_home)   # <home>/<run>/<worker>/forgotten-…
         self.assertFalse(left.parents[1].exists())
         self.assertTrue(self.gone(int(self.value(out.stdout, "PID"))), "the detached process outlived the run")
         named = [l for l in out.stderr.splitlines() if l.startswith(gate_suite.LEFT)]
