@@ -3101,6 +3101,10 @@ def group_context_page(name: str, ctx: dict, docs_list: list[dict], art_list: li
              'Only what you write or confirm here.</p></header>',
              n=q(name), name=name, gname=gname)
 
+    if any(ctx.get(key) for key in ("people", "questions", "replaced", "proposals")):
+        head += Html('<p class="dim">People, open questions, replaced decisions and proposals of this group '
+                     'are in the SHAFT apps.</p>')
+
     instructions = section(
         "Instructions",
         h('<form class="groupctx-instructions-form" data-post="{base}/instructions" '

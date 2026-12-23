@@ -18,8 +18,13 @@ class ReviewFollowupsTest(unittest.TestCase):
         score = attention.score(ep)
         self.assertEqual((score["calls"], score["on_named"], score["share"]), (1, 1, 1.0))
 
+    def test_job_repair_touches_jobs_and_is_not_a_plugin_call(self):
+        touched = attention.touches({"tool": "job_fixed", "args": '{"plugin": "watch", "how": "checked"}'})
+        self.assertEqual(touched, {"job_fixed", "jobs"})
+        self.assertTrue(attention.matches("jobs", touched))
+
     def test_exam_disables_withdrawal_and_standing_orders_on_live_instance(self):
-        self.assertTrue({"withdraw_held", "record_order", "drop_order"} <= battery.EXAM_OFF)
+        self.assertTrue({"withdraw_held", "record_order", "drop_order", "job_fixed"} <= battery.EXAM_OFF)
 
     def test_withdrawal_is_inward_in_supervisor_mirror(self):
         self.assertTrue(surprise.inward({"observed": "withdraw_held accepted the request"}))

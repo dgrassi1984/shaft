@@ -18,6 +18,23 @@ struct CoworkSessionTests {
     }
 
     @Test(arguments: CoworkSession.Mode.allCases)
+    func talkWhileCoworkIsOffCannotStartARequest(mode: CoworkSession.Mode) async throws {
+        try await withLiveSession(mode: mode, waitForReady: false, enableForTest: false) { session, system, feed in
+            session.hold(true)
+            session.hold(false)
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(session.state == .off)
+            #expect(system.starts == 0)
+            #expect(system.transcriber.stopped)
+            #expect(system.cues.isEmpty)
+            #expect(!session.canCancelTalk)
+            #expect(session.notSent.isEmpty)
+            #expect(session.queue.active.isEmpty)
+            #expect(feed.sendCount == 0)
+        }
+    }
+
+    @Test(arguments: CoworkSession.Mode.allCases)
     func missingModelRefusesAndKeepsFix(mode: CoworkSession.Mode) async throws {
         let problem = VoiceStartProblem(message: "Missing English model.", fix: .downloadModel(.en))
         try await withLiveSession(mode: mode, configure: { $0.startProblem = problem }, waitForReady: false) { session, system, _ in
@@ -472,6 +489,57 @@ struct CoworkSessionTests {
         }
     }
 
+    @Test(arguments: [true, false])
+    func ownVoiceCannotCutOffAReplyOrStartAFollowUp(streamed: Bool) async throws {
+        try await withLiveSession(mode: .auto) { session, system, feed in
+            let id = try await request(session, system: system, feed: feed)
+            let body = "Example will check this now."
+            if streamed {
+                system.emit(.draft, text: "[voice] " + body)
+                system.emit(.stepEnd, answer: true)
+            } else {
+                system.failStream()
+                feed.saved(id, body: "[voice] " + body)
+            }
+            try await waitUntil { system.sentenceWasHeard && session.state == .speaking }
+            let started = try #require(system.playbackStartedAt)
+            if streamed { feed.saved(id, body: "[voice] " + body) }
+            try await Task.sleep(for: .milliseconds(1250))
+            system.transcriber.say(body, audio: started...VoiceClock.now(), final: false)
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(session.state == .speaking)
+            #expect(system.playbackStartedAt != nil)
+            system.finishSentence()
+            try await waitUntil { session.answers.count == 1 }
+            #expect(session.answers.first?.route == .voice)
+
+            // The last words can leak into the microphone even after the player has finished.
+            system.transcriber.say("this now", at: VoiceClock.now())
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(session.state == .listening)
+            #expect(session.notSent.isEmpty)
+            #expect(session.queue.active.isEmpty)
+            #expect(feed.sendCount == 1)
+
+            system.transcriber.say("another question", at: VoiceClock.now())
+            try await waitUntil { feed.sendCount == 2 }
+        }
+    }
+
+    @Test func ownVoiceDoesNotPreventTheOperatorsStopCommand() async throws {
+        try await withLiveSession(mode: .auto) { session, system, feed in
+            let id = try await request(session, system: system, feed: feed)
+            system.emit(.draft, text: "[voice] The next steps are all ready to go now.")
+            system.emit(.stepEnd, answer: true)
+            try await waitUntil { system.sentenceWasHeard && session.state == .speaking }
+            system.transcriber.say("stop", at: VoiceClock.now())
+            try await waitUntil { system.playbackStartedAt == nil }
+            feed.saved(id, body: "[voice] The next steps are all ready to go now.")
+            try await waitUntil { session.answers.first?.route == .note }
+            #expect(feed.sendCount == 1)
+        }
+    }
+
     @Test func interruptionBecomesANote() async throws {
         try await withLiveSession { session, system, feed in
             let id = try await request(session, system: system, feed: feed)
@@ -535,7 +603,7 @@ struct CoworkSessionTests {
                                  transcription: SetupStub.Answer = .init(200, #"{"text":"refined words"}"#),
                                  sendDelay: Duration? = nil,
                                  configure: (TestCoworkSystem) -> Void = { _ in }, waitForReady: Bool = true,
-                                 initiallyEnabled: Bool = false,
+                                 initiallyEnabled: Bool = false, enableForTest: Bool = true,
                                  _ test: (CoworkSession, TestCoworkSystem, LiveFeedStub) async throws -> Void) async throws {
         let suite = "shaft-cowork-live-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -593,7 +661,7 @@ struct CoworkSessionTests {
         defaults.set(initiallyEnabled, forKey: "cowork.enabled")
         let session = CoworkSession(defaults: defaults, system: system, unsentFile: folder.appending(path: "unsent.json")) { store }
         defer { session.shutdown() }
-        if !initiallyEnabled { session.setEnabled(true) }
+        if !initiallyEnabled, enableForTest { session.setEnabled(true) }
         session.startMonitoring()
         if waitForReady, mode != .hold { try await waitUntil { session.showsBadge } }
         try await test(session, system, feed)
@@ -734,8 +802,12 @@ private final class TestCoworkTranscriber: RecoverableTranscriptSource, @uncheck
     func stop() async { lock.withLock { onResult = nil; onFailure = nil } }
 
     func say(_ text: String, at: TimeInterval, final: Bool = true) {
+        say(text, audio: at...at, final: final)
+    }
+
+    func say(_ text: String, audio: ClosedRange<TimeInterval>, final: Bool = true) {
         let deliver = lock.withLock { onResult }
-        deliver?(TranscriptEvent(text: text, isFinal: final, at: VoiceClock.now(), audio: at...at))
+        deliver?(TranscriptEvent(text: text, isFinal: final, at: VoiceClock.now(), audio: audio))
     }
 }
 
@@ -790,6 +862,9 @@ private final class TestCoworkSystem: CoworkSystem {
     var sentenceWasHeard = false
     private var playback: Task<Void, Never>?
     private var finish: (@MainActor (Bool, Bool) -> Void)?
+    var onUtterance: (@MainActor (CoworkPlaybackEvent) -> Void)?
+    private var utteranceID = 0
+    private(set) var playbackStartedAt: TimeInterval?
 
     func followReply(client: APIClient, target: ChatTarget) -> AsyncThrowingStream<ChatStreamEvent, Error> {
         let (events, continuation) = AsyncThrowingStream<ChatStreamEvent, Error>.makeStream()
@@ -812,17 +887,17 @@ private final class TestCoworkSystem: CoworkSystem {
     func speak(id: String, body: String, voice: String?, speed: Double, language: VoiceLanguage, client: APIClient,
                waitToPlay: @escaping @MainActor () async -> Bool, onFinish: @escaping @MainActor (Bool) -> Void) {
         wholeReplies.append(body)
-        begin(waitToPlay: waitToPlay) { _, finished in onFinish(finished) }
+        begin(body: body, waitToPlay: waitToPlay) { _, finished in onFinish(finished) }
     }
 
     func speakSentence(id: String, body: String, voice: String?, speed: Double, language: VoiceLanguage, client: APIClient,
                        waitToPlay: @escaping @MainActor () async -> Bool,
                        onFinish: @escaping @MainActor (Bool, Bool) -> Void) {
         sentences.append(body)
-        begin(waitToPlay: waitToPlay, onFinish: onFinish)
+        begin(body: body, waitToPlay: waitToPlay, onFinish: onFinish)
     }
 
-    private func begin(waitToPlay: @escaping @MainActor () async -> Bool,
+    private func begin(body: String, waitToPlay: @escaping @MainActor () async -> Bool,
                        onFinish: @escaping @MainActor (Bool, Bool) -> Void) {
         sentenceWasHeard = false
         finish = onFinish
@@ -830,7 +905,12 @@ private final class TestCoworkSystem: CoworkSystem {
             let admitted = await waitToPlay()
             guard !Task.isCancelled else { return }
             sentenceWasHeard = admitted
-            if !admitted {
+            if admitted {
+                utteranceID += 1
+                let now = VoiceClock.now()
+                playbackStartedAt = now
+                onUtterance?(.started(id: utteranceID, text: body, at: now))
+            } else {
                 finish = nil
                 onFinish(false, false)
             }
@@ -838,6 +918,10 @@ private final class TestCoworkSystem: CoworkSystem {
     }
 
     func finishSentence() {
+        if playbackStartedAt != nil {
+            onUtterance?(.finished(id: utteranceID, at: VoiceClock.now()))
+            playbackStartedAt = nil
+        }
         let callback = finish
         finish = nil
         callback?(true, true)
@@ -845,6 +929,7 @@ private final class TestCoworkSystem: CoworkSystem {
 
     func stopOutput() {
         playback?.cancel()
+        playbackStartedAt = nil
         finish = nil
     }
     func notify(id: String, target: ChatTarget, line: String) {}

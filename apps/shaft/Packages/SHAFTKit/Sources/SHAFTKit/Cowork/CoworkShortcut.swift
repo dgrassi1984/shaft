@@ -33,7 +33,19 @@ public struct CoworkShortcut: Codable, Equatable, Hashable, Sendable {
     }
 
     public func matchesSymbolicHotKey(keyCode: UInt32, modifiers: UInt32, enabled: Bool) -> Bool {
-        enabled && self == CoworkShortcut(keyCode: keyCode, modifiers: modifiers)
+        // Function and navigation keys carry the fn bit even when fn is not held.
+        if (modifiers & (1 << 17)) != 0 && !Self.keysWithImplicitFn.contains(keyCode) { return false }
+        return enabled && self == CoworkShortcut(keyCode: keyCode, modifiers: modifiers)
+    }
+
+    public func isUsedByMacOS(symbolicHotKeys: [CoworkSymbolicHotKey]) -> Bool {
+        let matches = symbolicHotKeys.filter {
+            matchesSymbolicHotKey(keyCode: $0.keyCode, modifiers: $0.modifiers, enabled: $0.enabled)
+        }.count
+        // macOS still lists the removed Dashboard's F12 and Shift-F12 shortcuts without their symbolic IDs.
+        // Discount one enabled match for each of those chords.
+        if keyCode == 0x6F && (modifiers == 0 || modifiers == Self.shift) { return matches > 1 }
+        return matches > 0
     }
 
     public var isFunctionKey: Bool { Self.functionKeyCodes.contains(keyCode) }
@@ -97,6 +109,12 @@ public struct CoworkShortcut: Codable, Equatable, Hashable, Sendable {
         0x7A, 0x78, 0x63, 0x76, 0x60, 0x61, 0x62, 0x64, 0x65, 0x6D,
         0x67, 0x6F, 0x69, 0x6B, 0x71, 0x6A, 0x40, 0x4F, 0x50, 0x5A,
     ]
+
+    private static let keysWithImplicitFn = functionKeyCodes.union([
+        0x7B, 0x7C, 0x7D, 0x7E, // Arrows
+        0x73, 0x77, 0x74, 0x79, // Home, End, PageUp, PageDown
+        0x75, 0x72,             // Forward Delete, Help
+    ])
 
     /// Layout-independent key names (control keys, arrows, F1–F20, keypad).
     private static let specialKeyNames: [UInt32: String] = [
@@ -165,6 +183,18 @@ public struct CoworkShortcut: Codable, Equatable, Hashable, Sendable {
         0x25: "L", 0x26: "J", 0x27: "'", 0x28: "K", 0x29: ";", 0x2A: "\\",
         0x2B: ",", 0x2C: "/", 0x2D: "N", 0x2E: "M", 0x2F: ".", 0x32: "`",
     ]
+}
+
+public struct CoworkSymbolicHotKey: Sendable {
+    public let keyCode: UInt32
+    public let modifiers: UInt32
+    public let enabled: Bool
+
+    public init(keyCode: UInt32, modifiers: UInt32, enabled: Bool) {
+        self.keyCode = keyCode
+        self.modifiers = modifiers
+        self.enabled = enabled
+    }
 }
 
 public enum CoworkShortcutAction: String, CaseIterable, Codable, Hashable, Sendable, Identifiable {

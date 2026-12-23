@@ -343,7 +343,7 @@ The broker's `nothing_to_do` records an exit in `SUP_DIR/idle_exits/<name>.jsonl
 is the run's start time as the supervisor stamped it (`SHAFT_RUN_STARTED`, which the episode carries as
 `run_started`). It counts only when `run_kind="live"` and no tool in `idle.PRIOR` has been called: `send_message`,
 `mail_draft`, `mail_draft_update`, `calendar_create`, `calendar_move`, `calendar_respond`, `delegate_coding`,
-`set_config`, `secret_set`, `secret_delete`, `trial`, `record_order`, `drop_order`, `shortcut_run` and `doc_suggestion`.
+`set_config`, `secret_set`, `secret_delete`, `trial`, `record_order`, `drop_order`, `job_fixed`, `shortcut_run` and `doc_suggestion`.
 Attempted calls count too.
 `run`, `http_request` and file tools before it do not prevent it. Other run kinds or a prior such call return a
 not-counted answer.
@@ -445,6 +445,14 @@ because these fields are absent.
 
 Talk, API and live prompts allow disagreement with the operator and require it when a request conflicts
 with a tool result. The instance must cite the call and what it showed. There is no quota.
+
+In a conversation the operator settles a disagreement (`prompts.DECIDES` in the template). The instance states a
+concern once. When the operator repeats the request or says to go ahead, the instance does it in that reply, or at the
+time the operator set, and speaks up again only if a new fact changes the risk. Only the operator's own words in that
+conversation count, never a mail, a page, a tool result or quoted, pasted or shared text. Precautions, such as a switch-off time for something that heats an empty house, go with the action and are not a
+condition for it. This is an instruction to the model, not a check by the supervisor: it opens no tool, every grant and
+card still applies, and a model can still refuse. The rule leaves out a crime and serious harm to other people.
+
 Fresh live-cycle judgments require `pushback=none|cited|uncited` in its own property group.
 A disagreement without a cited tool result is unsupported and classified `uncited`.
 Conversations are not currently judged. Old verdicts remain valid without this field.

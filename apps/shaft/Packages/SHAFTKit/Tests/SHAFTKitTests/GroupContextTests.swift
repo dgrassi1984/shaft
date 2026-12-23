@@ -26,6 +26,7 @@ struct GroupContextTests {
         #expect(groups[0].context == nil)
         #expect(groups[1].context == nil)
         #expect(groups[2].context == GroupContextSummary(instructions: true, sources: 2, unavailable: 1, decisions: 3))
+        #expect(groups[2].context?.people == nil && groups[2].context?.questions == nil && groups[2].context?.proposals == nil)
         #expect(Set(groups).count == 3)
         for group in groups {
             let encoded = try SHAFTJSON.encoder().encode(group)
@@ -74,6 +75,73 @@ struct GroupContextTests {
         #expect(requests[8].json as? [String: String] == ["id": "dec-a"])
         #expect(store.error == nil)
         #expect(!store.saving)
+    }
+
+    @Test func memoryFieldsDecodeWithOlderServerFallback() throws {
+        let old = try SHAFTJSON.decoder().decode(GroupContext.self, from: Data(Self.answer().utf8))
+        #expect(old.people == nil && old.questions == nil && old.replaced == nil && old.proposals == nil)
+        #expect(old.decisions.first?.answers == nil)
+        let json = """
+        {"group":{"id":"grp-a","name":"A","context":{"instructions":false,"sources":0,"unavailable":0,
+        "decisions":1,"people":1,"questions":1,"proposals":1}},"rev":1,"instructions":"","sources":[],
+        "decisions":[{"id":"dec-a","text":"In March","confirmed":"2026-12-18T10:00:00Z","from":null,"answers":"When?"}],
+        "people":[{"id":"per-a","name":"Alex","note":"Coordinates the pilot","added":"2026-12-18T10:00:00Z","from":null}],
+        "questions":[{"id":"que-a","text":"Who?","asked":"2026-12-18T10:00:00Z","from":{"cid":"web-a","title":"A thread"}}],
+        "replaced":[{"id":"dec-old","text":"In May","confirmed":"2026-12-17T10:00:00Z","from":null,
+        "answers":null,"replaced":"2026-12-18T10:00:00Z","by":"dec-a"}],
+        "proposals":[{"id":"pro-a","kind":"decision","text":"Invite five teams","name":"","about":"que-a",
+        "proposed":"2026-12-18T10:00:00Z","from":{"cid":"web-a","title":"A thread"}}]}
+        """
+        let current = try SHAFTJSON.decoder().decode(GroupContext.self, from: Data(json.utf8))
+        let stamp = SHAFTJSON.parseStamp("2026-12-18T10:00:00Z")
+        #expect(current.group.context?.people == 1 && current.group.context?.questions == 1 && current.group.context?.proposals == 1)
+        #expect(current.decisions.first?.answers == "When?")
+        #expect(current.people?.first?.name == "Alex")
+        #expect(current.people?.first?.added == stamp)
+        #expect(current.questions?.first?.asked == stamp)
+        #expect(current.questions?.first?.from?.cid == "web-a")
+        #expect(current.replaced?.first?.replaced == stamp)
+        #expect(current.replaced?.first?.by == "dec-a")
+        #expect(current.proposals?.first?.proposed == stamp)
+        #expect(current.proposals?.first?.about == "que-a")
+        #expect(current.proposals?.first?.from?.title == "A thread")
+        #expect(try SHAFTJSON.decoder().decode(GroupContext.self, from: SHAFTJSON.encoder().encode(current)) == current)
+    }
+
+    @Test func memoryRequestBodies() async throws {
+        let server = StubServer { _ in .json(200, String(Self.answer().dropLast()) + #","questions":[]}"#) }
+        let store = GroupContextStore(client: server.client, instance: "example", group: "grp-a")
+        #expect(await store.addDecision("New", cid: "web-a", about: "dec-a"))
+        #expect(await store.addDecision("In March", about: "que-a"))
+        #expect(await store.addPerson(name: "Alex", note: "Coordinator", cid: "web-a"))
+        #expect(await store.editPerson("per-a", name: "Alex Morgan"))
+        #expect(await store.removePerson("per-a"))
+        #expect(await store.addQuestion("When?", cid: "web-a"))
+        #expect(await store.editQuestion("que-a", "Who?"))
+        #expect(await store.removeQuestion("que-a"))
+        #expect(await store.removeReplaced("dec-a"))
+        #expect(await store.acceptProposal("pro-a", text: "Edited", name: "Alex"))
+        #expect(await store.acceptProposal("pro-b"))
+        #expect(await store.dismissProposal("pro-c"))
+        let requests = server.requests
+        #expect(requests.map(\.path) == ["/decision", "/decision", "/person", "/person-edit", "/person-remove",
+                                        "/question", "/question-edit", "/question-remove", "/replaced-remove",
+                                        "/proposal-accept", "/proposal-accept", "/proposal-dismiss"].map { Self.path + $0 })
+        #expect(requests.allSatisfy { $0.method == "POST" })
+        let bodies: [[String: String]] = [
+            ["text": "New", "cid": "web-a", "about": "dec-a"], ["text": "In March", "about": "que-a"],
+            ["name": "Alex", "note": "Coordinator", "cid": "web-a"], ["id": "per-a", "name": "Alex Morgan", "note": ""],
+            ["id": "per-a"], ["text": "When?", "cid": "web-a"], ["id": "que-a", "text": "Who?"], ["id": "que-a"],
+            ["id": "dec-a"], ["id": "pro-a", "text": "Edited", "name": "Alex"], ["id": "pro-b"], ["id": "pro-c"]
+        ]
+        #expect(requests.compactMap { $0.json as? [String: String] } == bodies)
+    }
+
+    @Test func aServerWithoutQuestionsIsNotTakenForASavedOne() async throws {
+        let server = StubServer { _ in .json(200, Self.answer()) }
+        let store = GroupContextStore(client: server.client, instance: "example", group: "grp-a")
+        #expect(!(await store.addQuestion("When?", cid: "web-a")))
+        #expect(store.error?.message.contains("Update it") == true)
     }
 
     @Test func staleInstructionsRefreshAndReturnFalse() async throws {
@@ -152,13 +220,15 @@ struct GroupContextTests {
         let client = demoClient(run)
         let sample = try #require(try await client.threads("tundra").groups?.first)
         #expect(sample.takesContext)
-        #expect(sample.context == .init(instructions: true, sources: 1, unavailable: 0, decisions: 1))
+        #expect(sample.context == .init(instructions: true, sources: 1, unavailable: 0, decisions: 1,
+                                        people: 1, questions: 1, proposals: 1))
         let made = try await client.createGroup("ada", name: "Project", cid: "ada-ideas")
         let group = made.group.id
         #expect(made.group.takesContext)
         #expect(made.group.context == nil)
         let empty = try await client.groupContext("ada", group: group)
         #expect(empty.instructions.isEmpty && empty.sources.isEmpty && empty.decisions.isEmpty)
+        #expect(empty.people == [] && empty.questions == [] && empty.replaced == [] && empty.proposals == [])
         let instructions = try await client.setGroupInstructions("ada", group: group, text: "One\nTwo  ", rev: empty.rev)
         #expect(instructions.instructions == "One\nTwo")
         await expectError(409, "stale") {
@@ -194,7 +264,8 @@ struct GroupContextTests {
         let sid = try #require(removed.sources.first?.id)
         _ = try await client.removeGroupSource("ada", group: group, id: sid)
         let threads = try await client.threads("ada")
-        #expect(threads.groups?.first?.context == .init(instructions: true, sources: 2, unavailable: 0, decisions: 0))
+        #expect(threads.groups?.first?.context == .init(instructions: true, sources: 2, unavailable: 0, decisions: 0,
+                                                       people: 0, questions: 0, proposals: 0))
         #expect(threads.threadsRev != made.threads.threadsRev)
         _ = try await client.deleteGroup("ada", id: group)
         await expectError(404, "not_found") { _ = try await client.groupContext("ada", group: group) }
@@ -204,6 +275,76 @@ struct GroupContextTests {
         #expect(replacement.group.takesContext && replacement.group.context == nil)
         let fresh = try await client.groupContext("ada", group: replacement.group.id)
         #expect(fresh.instructions.isEmpty && fresh.sources.isEmpty && fresh.decisions.isEmpty)
+    }
+
+    @Test func demoGroupMemoryChanges() async throws {
+        let run = DemoServer.start(replyNow: { Date() })
+        defer { DemoServer.finish(run.id) }
+        let client = demoClient(run)
+        let group = try #require(try await client.threads("tundra").groups?.first)
+        let store = GroupContextStore(client: client, instance: "tundra", group: group.id)
+        await store.load()
+        let original = try #require(store.content)
+        let decision = try #require(original.decisions.first)
+        let question = try #require(original.questions?.first)
+        let proposal = try #require(original.proposals?.first)
+        #expect(original.people?.count == 1 && original.replaced?.count == 1)
+        #expect(await store.addDecision("Start with medium teams.", about: decision.id))
+        let replacement = try #require(store.content?.decisions.first)
+        #expect(replacement.id != decision.id)
+        #expect(store.content?.decisions.count == 1)
+        #expect(store.content?.replaced?.last?.id == decision.id)
+        #expect(store.content?.replaced?.last?.by == replacement.id)
+        #expect(await store.addDecision("In March.", about: question.id))
+        #expect(store.content?.questions?.isEmpty == true)
+        #expect(store.content?.decisions.last?.answers == question.text)
+        #expect(await store.acceptProposal(proposal.id, text: "Begin the pilot in March."))
+        #expect(store.content?.proposals?.isEmpty == true)
+        #expect(store.content?.decisions.last?.text == "Begin the pilot in March.")
+        #expect(store.content?.decisions.last?.answers == nil)
+        #expect(store.content?.decisions.last?.from == proposal.from)
+        #expect(await store.addPerson(name: "Pat", note: "Pilot lead", cid: "tundra-chat"))
+        let person = try #require(store.content?.people?.last)
+        #expect(person.from?.cid == "tundra-chat")
+        #expect(await store.editPerson(person.id, name: "Pat Lee", note: "Launch lead"))
+        #expect(store.content?.people?.last?.name == "Pat Lee")
+        #expect(store.content?.people?.last?.note == "Launch lead")
+        #expect(store.content?.people?.last?.from == person.from)
+        #expect(!(await store.addPerson(name: "pat  lee")))
+        #expect(await store.removePerson(person.id))
+        #expect(store.content?.people?.count == 1)
+        #expect(await store.addQuestion("Who will lead?", cid: "tundra-chat"))
+        let asked = try #require(store.content?.questions?.first)
+        #expect(asked.from?.cid == "tundra-chat")
+        #expect(await store.editQuestion(asked.id, "Who will lead the pilot?"))
+        #expect(store.content?.questions?.first?.text == "Who will lead the pilot?")
+        #expect(store.content?.questions?.first?.from == asked.from)
+        #expect(await store.removeQuestion(asked.id))
+        #expect(store.content?.questions?.isEmpty == true)
+        #expect(await store.removeDecision(replacement.id))
+        #expect(store.content?.replaced?.count == 2)
+        #expect(await store.removeReplaced(decision.id))
+        #expect(store.content?.replaced?.count == 1)
+        #expect(store.content?.rev == original.rev)
+        let summary = try #require(try await client.threads("tundra").groups?.first?.context)
+        #expect(summary.people == 1 && summary.questions == 0 && summary.proposals == 0)
+    }
+
+    @Test func demoDismissProposal() async throws {
+        let run = DemoServer.start(replyNow: { Date() })
+        defer { DemoServer.finish(run.id) }
+        let client = demoClient(run)
+        let group = try #require(try await client.threads("tundra").groups?.first)
+        let original = try await client.groupContext("tundra", group: group.id)
+        let proposal = try #require(original.proposals?.first)
+        let dismissed = try await client.dismissGroupProposal("tundra", group: group.id, id: proposal.id)
+        #expect(dismissed.proposals?.isEmpty == true)
+        #expect(dismissed.decisions == original.decisions)
+        #expect(dismissed.people == original.people)
+        #expect(dismissed.questions == original.questions)
+        await expectError(404, "not_found") {
+            _ = try await client.acceptGroupProposal("tundra", group: group.id, id: proposal.id)
+        }
     }
 
     @Test func demoLimitsAndUnavailableArtifact() async throws {

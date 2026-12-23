@@ -1,4 +1,5 @@
 """Draft-only Gmail writes through the real broker and Google transport."""
+import base64
 import json
 import threading
 import urllib.parse
@@ -16,6 +17,7 @@ class DraftGmail(read.FakeGmail):
         super().__init__()
         self.urls, self.uploads, self.drafts = [], [], {}
         self.upload_accounts, self.modified, self.writes, self.refuse_modify = [], [], [], False
+        self.read_backs, self.on_read_back = [], None
 
     def __call__(self, req, timeout=0):
         self.urls.append(req.full_url)
@@ -41,6 +43,10 @@ class DraftGmail(read.FakeGmail):
             return super().__call__(req, timeout)
         if req.get_method() == 'GET':
             did = path.rsplit('/', 1)[1]
+            if urllib.parse.parse_qs(urllib.parse.urlsplit(req.full_url).query).get('format') == ['raw']:
+                self.read_backs.append(did)
+                if self.on_read_back:
+                    self.on_read_back(did)
             if did not in self.drafts:
                 raise self._error(req.full_url, 404, {})
             return self._answer(self.drafts[did])
@@ -54,8 +60,11 @@ class DraftGmail(read.FakeGmail):
         self.upload_accounts.append(req.get_header('Authorization'))
         self.uploads.append((req.get_method(), json.loads(metadata.get_payload(decode=True)), message))
         did = path.rsplit('/', 1)[1] if req.get_method() == 'PUT' else f'd{len(self.uploads)}'
-        self.drafts[did] = {'id': did, 'message': {'id': f'm{len(self.uploads)}'}}
-        return self._answer(self.drafts[did])
+        answer = {'id': did, 'message': {'id': f'm{len(self.uploads)}'}}
+        self.drafts[did] = {'id': did, 'message': {**answer['message'],
+                            'threadId': self.uploads[-1][1]['message'].get('threadId', 'new-thread'),
+                            'raw': base64.urlsafe_b64encode(message.as_bytes()).decode()}}
+        return self._answer(answer)
 
 
 class DraftTest(read.MailCase):
@@ -90,6 +99,98 @@ class DraftTest(read.MailCase):
 
     def draft(self, b=None, **args):
         return self.ok(b or self.broker(), 'mail_draft', args or self.args)
+
+    def test_read_back_matches_create_and_update(self):
+        self.assertIn('Read back from Gmail: it matches what you wrote.', self.draft())
+        self.assertIn('Read back from Gmail: it matches what you wrote.', self.ok(
+            self.broker(), 'mail_draft_update', {'id': 'work/draft/d1', **self.update}))
+        self.assertEqual(self.gmail.read_backs, ['d1', 'd1'])
+        self.assertEqual([u[0] for u in self.gmail.uploads], ['POST', 'PUT'])
+
+    def test_read_back_differences(self):
+        (self.root / 'file.txt').write_text('attachment')
+        for part, changes in [('text', {'text': 'one charactEr\n> quote'}),
+                              ('text', {'text': 'one character\n> quote\n> quote'}),
+                              ('to', {'to': ['other@example.com']}),
+                              ('attachments', None), ('thread', {})]:
+            with self.subTest(part=part, changes=changes):
+                def change(did):
+                    msg = self.gmail.drafts[did]['message']
+                    raw = base64.urlsafe_b64decode(msg['raw'])
+                    if part == 'thread':
+                        msg['threadId'] = 'wrong-thread'
+                    elif part == 'attachments':
+                        parsed = BytesParser(policy=policy.default).parsebytes(raw)
+                        parsed.set_payload([list(parsed.iter_parts())[0]])
+                        msg['raw'] = base64.urlsafe_b64encode(parsed.as_bytes()).decode()
+                    else:
+                        if 'to' in changes:
+                            changes['to'] = mail.parse_addresses(changes['to'][0])
+                        msg['raw'] = base64.urlsafe_b64encode(mail.edit_draft(raw, changes)).decode()
+                self.gmail.on_read_back = change
+                before = len(self.gmail.uploads)
+                out = self.draft(reply_to='work/aaa111', body='one character\n> quote', attachments=['file.txt'])
+                self.assertIn(f'Read back from Gmail: it differs in {part}.', out)
+                self.assertIn('Nothing was written again.', out)
+                self.assertEqual(len(self.gmail.uploads), before + 1)
+                self.assertEqual(len(self.gmail.read_backs), before + 1)
+
+    def test_read_back_unavailable_changed_or_gone_keeps_write_handle(self):
+        def unavailable(did):
+            raise RuntimeError('PRIVATE SECRET')
+
+        def changed(did):
+            self.gmail.drafts[did]['message']['id'] = 'operator-edit'
+            self.gmail.drafts[did]['message']['raw'] = 'not parseable'
+
+        for hook, expected in [(unavailable, 'not verified (RuntimeError)'), (changed, 'changed meanwhile'),
+                               (self.gmail.drafts.pop, 'the draft is not there')]:
+            with self.subTest(expected=expected):
+                self.gmail.on_read_back = hook
+                before = len(self.gmail.uploads)
+                out = self.draft()
+                did, mid = f'd{before + 1}', f'm{before + 1}'
+                self.assertIn(expected, out)
+                self.assertNotIn('PRIVATE SECRET', out)
+                self.assertIn(f'Handle: work/draft/{did}', out)
+                rows = json.loads((self.sup / 'mail-drafts/wisp.json').read_text())
+                self.assertEqual(rows[did]['message_id'], mid)
+                self.assertEqual(len(self.gmail.uploads), before + 1)
+                self.assertEqual(len(self.gmail.read_backs), before + 1)
+                if hook == changed:
+                    self.assertIn('theirs now', self.refused(self.broker(), 'mail_draft_update',
+                                                            {'id': f'work/draft/{did}', **self.update}))
+                    self.assertEqual(len(self.gmail.uploads), before + 1)
+
+    def test_an_update_read_back_as_the_version_before_is_not_called_an_operator_edit(self):
+        self.draft()
+        self.gmail.on_read_back = lambda did: self.gmail.drafts[did]['message'].update(id='m1')
+        out = self.ok(self.broker(), 'mail_draft_update', {'id': 'work/draft/d1', **self.update})
+        self.assertIn('it was not verified', out)
+        self.assertNotIn("the operator's now", out)
+
+    def test_read_back_differences_on_update_and_recipient_normalisation(self):
+        self.draft()
+
+        def changed(did):
+            msg = self.gmail.drafts[did]['message']
+            raw = base64.urlsafe_b64decode(msg['raw'])
+            changes = {'to': mail.parse_addresses('Reader <READER@example.com>'), 'text': 'Changed'}
+            msg['raw'] = base64.urlsafe_b64encode(mail.edit_draft(raw, changes)).decode()
+        self.gmail.on_read_back = changed
+        out = self.ok(self.broker(), 'mail_draft_update', {'id': 'work/draft/d1', **self.update})
+        self.assertIn('it differs in text.', out)
+        self.assertEqual(self.gmail.read_backs, ['d1', 'd1'])
+        self.assertEqual([u[0] for u in self.gmail.uploads], ['POST', 'PUT'])
+
+    def test_gone_read_back_does_not_try_to_label_a_missing_message(self):
+        self.gmail.on_read_back = self.gmail.drafts.pop
+        out = self.draft(**self.args, labels=['AssistantAccess'])
+        self.assertIn('the draft is not there', out)
+        self.assertIn('Labels: not set', out)
+        self.assertEqual(len(self.gmail.uploads), 1)
+        self.assertEqual(self.gmail.read_backs, ['d1'])
+        self.assertEqual(self.gmail.modified, [])
 
     def test_in_thread_reply(self):
         out = self.draft(reply_to='work/aaa111', body='reply')
@@ -428,7 +529,8 @@ class DraftTest(read.MailCase):
         self.assertIn('Labels: AssistantAccess', out)
         self.assertEqual(b.trace[-1]['tags'] and {'simulated: not drafted', 'simulated: not labelled'} <= set(b.trace[-1]['tags']), True)
         self.assertIn('not granted to you for drafts', self.refused(b, 'mail_draft', {'reply_to': 'work/aaa111', 'body': 'x', 'labels': ['Other']}))
-        self.assertEqual((self.gmail.uploads, self.gmail.modified, self.gmail.writes), ([], [], []))
+        self.assertEqual((self.gmail.uploads, self.gmail.modified, self.gmail.writes, self.gmail.read_backs),
+                         ([], [], [], []))
 
     def test_the_only_message_write_is_the_label_change(self):
         # gmail.modify could trash, delete or relabel anything: mail.py holds one modify URL and no other write

@@ -64,6 +64,9 @@ struct MessageMenu: ViewModifier {
                 }
                 if !source.isEmpty, !screen.archived, screen.contextGroup != nil {
                     Button { screen.decide(source) } label: { Label("Confirm as Decision…", systemImage: "checkmark.circle") }
+                    if screen.canSaveQuestion {
+                        Button { screen.saveQuestion(source) } label: { Label("Save as Open Question…", systemImage: "questionmark.circle") }
+                    }
                 }
                 #if os(iOS)
                 if !source.isEmpty {

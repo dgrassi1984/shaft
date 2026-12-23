@@ -75,6 +75,15 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
     private var readingAloud = false
     private var coworkAdmission: Task<Void, Never>?
     public var coworkPlaybackGate: (@MainActor () async -> Bool)?
+    public var onCoworkUtterance: (@MainActor (CoworkPlaybackEvent) -> Void)?
+    private var nextCoworkUtteranceID = 0
+    private var coworkDeviceUtterances: [ObjectIdentifier: Int] = [:]
+    private var coworkServerUtterances: Set<Int> = []
+
+    private func coworkUtteranceID() -> Int {
+        nextCoworkUtteranceID += 1
+        return nextCoworkUtteranceID
+    }
     public private(set) var coworkSpoke = false
     public private(set) var coworkCompleted = false
 
@@ -231,10 +240,32 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
             speakPending()
             return
         }
-        for (id, text) in texts.enumerated() {
-            output.speak(id: id, text: text, onStart: { _ in }, onFinish: { [weak self, weak output] _ in
-                Task { @MainActor in
+        for (index, text) in texts.enumerated() {
+            #if os(macOS)
+            let id = coworkPlayback ? coworkUtteranceID() : index
+            let onStart: @Sendable (Int) -> Void = { [weak self, weak output] id in
+                let at = VoiceClock.now()
+                DispatchQueue.main.async { [weak self, weak output] in
+                    guard let self, let output, self.output === output, self.coworkPlayback else { return }
+                    self.coworkServerUtterances.insert(id)
+                    self.onCoworkUtterance?(.started(id: id, text: text, at: at))
+                }
+            }
+            #else
+            let id = index
+            let onStart: @Sendable (Int) -> Void = { _ in }
+            #endif
+            output.speak(id: id, text: text, onStart: onStart, onFinish: { [weak self, weak output] id in
+                #if os(macOS)
+                let at = VoiceClock.now()
+                #endif
+                DispatchQueue.main.async { [weak self, weak output] in
                     guard let self, let output, self.output === output else { return }
+                    #if os(macOS)
+                    if self.coworkServerUtterances.remove(id) != nil {
+                        self.onCoworkUtterance?(.finished(id: id, at: at))
+                    }
+                    #endif
                     self.left -= 1
                     if self.left == 0 {
                         #if os(macOS)
@@ -329,7 +360,20 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
     public nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer,
                                              didStart utterance: AVSpeechUtterance) {
         let id = ObjectIdentifier(utterance)
+        #if os(macOS)
+        let at = VoiceClock.now()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if self.coworkPlayback, let utterance = self.pending.first(where: { ObjectIdentifier($0) == id }) {
+                let speechID = self.coworkUtteranceID()
+                self.coworkDeviceUtterances[id] = speechID
+                self.onCoworkUtterance?(.started(id: speechID, text: utterance.speechString, at: at))
+            }
+            self.progressed(id)
+        }
+        #else
         Task { @MainActor [weak self] in self?.progressed(id) }
+        #endif
     }
 
     public nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer,
@@ -350,18 +394,34 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
     public nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer,
                                              didFinish utterance: AVSpeechUtterance) {
         let id = ObjectIdentifier(utterance)
+        #if os(macOS)
+        let at = VoiceClock.now()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if let speechID = self.coworkDeviceUtterances.removeValue(forKey: id) {
+                self.onCoworkUtterance?(.finished(id: speechID, at: at))
+            }
+            self.completed(id, spoken: true)
+        }
+        #else
         Task { @MainActor [weak self] in self?.completed(id, spoken: true) }
+        #endif
     }
 
     public nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer,
                                              didCancel utterance: AVSpeechUtterance) {
         let id = ObjectIdentifier(utterance)
+        #if os(macOS)
+        DispatchQueue.main.async { [weak self] in self?.completed(id, spoken: false) }
+        #else
         Task { @MainActor [weak self] in self?.completed(id, spoken: false) }
+        #endif
     }
 
     private func completed(_ id: ObjectIdentifier, spoken: Bool) {
         guard let index = pending.firstIndex(where: { ObjectIdentifier($0) == id }) else { return }
         #if os(macOS)
+        coworkDeviceUtterances.removeValue(forKey: id)
         if coworkPlayback, spoken { coworkSpoke = true }
         #endif
         pending.remove(at: index)
@@ -380,6 +440,8 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
         clip = nil
         clipDelegate = nil
         #if os(macOS)
+        coworkDeviceUtterances.removeAll()
+        coworkServerUtterances.removeAll()
         if coworkPlayback, output?.hasPlayedBuffer == true { coworkSpoke = true }
         #endif
         output?.stopAll()

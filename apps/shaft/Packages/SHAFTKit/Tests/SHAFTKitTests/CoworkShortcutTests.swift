@@ -12,6 +12,46 @@ struct CoworkShortcutTests {
         #expect(shortcut.matchesSymbolicHotKey(keyCode: 0x31, modifiers: CoworkShortcut.option | (1 << 10), enabled: true))
     }
 
+    @Test func symbolicHotKeyConflictsIgnoreObsoleteDashboardAndExplicitFnChords() {
+        let dashboard = [
+            CoworkSymbolicHotKey(keyCode: 111, modifiers: 0x20000, enabled: true),
+            CoworkSymbolicHotKey(keyCode: 111, modifiers: 0x20200, enabled: true),
+        ]
+        let f12 = CoworkShortcut(keyCode: 111, modifiers: 0)
+        let shiftF12 = CoworkShortcut(keyCode: 111, modifiers: CoworkShortcut.shift)
+        #expect(!f12.isUsedByMacOS(symbolicHotKeys: dashboard))
+        #expect(!shiftF12.isUsedByMacOS(symbolicHotKeys: dashboard))
+        #expect(f12.isUsedByMacOS(symbolicHotKeys: dashboard + [dashboard[0]]))
+        #expect(shiftF12.isUsedByMacOS(symbolicHotKeys: dashboard + [dashboard[1]]))
+        #expect(!f12.isUsedByMacOS(symbolicHotKeys: dashboard + [
+            CoworkSymbolicHotKey(keyCode: 111, modifiers: 0x20000, enabled: false),
+        ]))
+
+        let f11 = CoworkShortcut(keyCode: 103, modifiers: 0)
+        #expect(f11.isUsedByMacOS(symbolicHotKeys: [
+            CoworkSymbolicHotKey(keyCode: 103, modifiers: 0x20000, enabled: true),
+        ]))
+        let controlF = CoworkShortcut(keyCode: 3, modifiers: CoworkShortcut.control)
+        #expect(!controlF.isUsedByMacOS(symbolicHotKeys: [
+            CoworkSymbolicHotKey(keyCode: 3, modifiers: 0x21000, enabled: true),
+        ]))
+        #expect(controlF.isUsedByMacOS(symbolicHotKeys: [
+            CoworkSymbolicHotKey(keyCode: 3, modifiers: 0x1000, enabled: true),
+        ]))
+        let commandBackslash = CoworkShortcut(keyCode: 42, modifiers: CoworkShortcut.command)
+        #expect(!commandBackslash.isUsedByMacOS(symbolicHotKeys: [
+            CoworkSymbolicHotKey(keyCode: 42, modifiers: 0x20100, enabled: true),
+        ]))
+        let controlLeft = CoworkShortcut(keyCode: 123, modifiers: CoworkShortcut.control)
+        #expect(controlLeft.isUsedByMacOS(symbolicHotKeys: [
+            CoworkSymbolicHotKey(keyCode: 123, modifiers: 0x21000, enabled: true),
+        ]))
+        let optionF12 = CoworkShortcut(keyCode: 111, modifiers: CoworkShortcut.option)
+        #expect(optionF12.isUsedByMacOS(symbolicHotKeys: dashboard + [
+            CoworkSymbolicHotKey(keyCode: 111, modifiers: 0x20800, enabled: true),
+        ]))
+    }
+
     @Test func defaultsMatchHistoricalBindingsAndDisplayStrings() {
         #expect(CoworkShortcut.defaultToggle == CoworkShortcut(keyCode: 0x08, modifiers: CoworkShortcut.control | CoworkShortcut.option | CoworkShortcut.command))
         #expect(CoworkShortcut.defaultToggle.displayString == "⌃⌥⌘C")

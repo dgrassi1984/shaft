@@ -139,7 +139,7 @@ def _job_runs(name: str, start: datetime, end: datetime) -> set[str]:
             continue
         # a job that ran and exited 0: one skipped or refused before launch, timed out or failed is no use
         if (isinstance(r, dict) and isinstance(r.get("plugin"), str) and r.get("exit") == 0 and not r.get("timed_out")
-                and not r.get("refused") and not r.get("skipped") and (at := _at(r.get("ts"))) and start < at <= end):
+                and "fixed" not in r and not r.get("refused") and not r.get("skipped") and (at := _at(r.get("ts"))) and start < at <= end):
             out.add(r["plugin"])
     return out
 

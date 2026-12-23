@@ -383,7 +383,13 @@ private final class DemoState: @unchecked Sendable {
             instructions: "Use the spring launch as the basis for the plan.",
             sources: [.init(id: "src-demo", kind: "link", ref: "https://example.com/market",
                             title: "Market reference", added: now, available: true, why: nil)],
-            decisions: [.init(id: "dec-demo", text: "Focus the first release on small teams.", confirmed: now, from: nil)])
+            decisions: [.init(id: "dec-demo", text: "Focus the first release on small teams.", confirmed: now, from: nil)],
+            people: [.init(id: "per-demo", name: "Alex Morgan", note: "Coordinates the launch.", added: now, from: nil)],
+            questions: [.init(id: "que-demo", text: "When should the pilot begin?", asked: now, from: nil)],
+            replaced: [.init(id: "dec-old", text: "Focus the first release on large teams.", confirmed: now,
+                             from: nil, replaced: now, by: "dec-demo")],
+            proposals: [.init(id: "pro-demo", kind: "decision", text: "Begin the pilot in April.", name: "", about: "que-demo",
+                              proposed: now, from: .init(cid: "tundra-chat", title: "Build speed"))])
         groupMembership["tundra-chat"] = group.id
         meetingThreads.insert(eventID)
         order["ada"]?.append(eventID)
@@ -999,7 +1005,8 @@ private final class DemoState: @unchecked Sendable {
     }
 
     private func context(_ name: String, _ group: CustomThreadGroup) -> GroupContext {
-        var result = groupContexts[group.id] ?? GroupContext(group: group, rev: 0, instructions: "", sources: [], decisions: [])
+        var result = groupContexts[group.id] ?? GroupContext(group: group, rev: 0, instructions: "", sources: [], decisions: [],
+                                                             people: [], questions: [], replaced: [], proposals: [])
         result.group = group
         for index in result.sources.indices {
             let source = result.sources[index]
@@ -1013,9 +1020,12 @@ private final class DemoState: @unchecked Sendable {
     private func groupJSON(_ name: String, _ group: CustomThreadGroup) -> [String: Any] {
         let value = context(name, group)
         let hasContext = !value.instructions.isEmpty || !value.sources.isEmpty || !value.decisions.isEmpty
+            || !(value.people ?? []).isEmpty || !(value.questions ?? []).isEmpty
+            || !(value.replaced ?? []).isEmpty || !(value.proposals ?? []).isEmpty
         let summary: [String: Any] = ["instructions": !value.instructions.isEmpty, "sources": value.sources.count,
                                       "unavailable": value.sources.filter { !$0.available }.count,
-                                      "decisions": value.decisions.count]
+                                      "decisions": value.decisions.count, "people": value.people?.count ?? 0,
+                                      "questions": value.questions?.count ?? 0, "proposals": value.proposals?.count ?? 0]
         return ["id": group.id, "name": group.name, "context": hasContext ? summary as Any : NSNull()]
     }
 
@@ -1048,6 +1058,42 @@ private final class DemoState: @unchecked Sendable {
         var value = context(name, group)
         let previous = value
         let stamp = Date()
+        var people = value.people ?? []
+        var questions = value.questions ?? []
+        var replaced = value.replaced ?? []
+        var proposals = value.proposals ?? []
+        var op = op
+        var json = json
+        var origin: GroupContext.Origin?
+        // Accepting a proposal goes through the same entry validation, preserving its original thread.
+        if op == "proposal-accept" {
+            guard let id = json["id"] as? String,
+                  json["text"] == nil || json["text"] is String,
+                  json["name"] == nil || json["name"] is String else { return bad }
+            guard let index = proposals.firstIndex(where: { $0.id == id }) else {
+                return .error(404, code: "not_found", message: "Proposal not found.")
+            }
+            let proposal = proposals.remove(at: index)
+            var entry: [String: Any] = ["text": json["text"] as? String ?? proposal.text,
+                                        "name": json["name"] as? String ?? proposal.name]
+            entry["note"] = entry["text"]
+            if let about = proposal.about,
+               value.decisions.contains(where: { $0.id == about }) || questions.contains(where: { $0.id == about }) {
+                entry["about"] = about
+            }
+            origin = proposal.from
+            op = proposal.kind
+            json = entry
+        } else if op == "decision" || op == "question" || op == "person" {
+            guard json["cid"] == nil || json["cid"] is String else { return bad }
+            if let cid = json["cid"] as? String {
+                guard ownsThread(name, cid) else {
+                    return .error(404, code: "not_found", message: "Thread not found.")
+                }
+                guard groupMembership[cid] == gid else { return refused("The thread is not in this group.") }
+                origin = .init(cid: cid, title: chat(cid)["title"] as? String ?? "New thread")
+            }
+        }
         switch op {
         case nil: break
         case "instructions":
@@ -1110,18 +1156,90 @@ private final class DemoState: @unchecked Sendable {
                 }
                 value.decisions[index].text = text
             } else {
-                guard value.decisions.count < 50 else { return refused("At most 50 decisions are allowed.") }
-                guard json["cid"] == nil || json["cid"] is String else { return bad }
-                var origin: GroupContext.Origin?
-                if let cid = json["cid"] as? String {
-                    guard ownsThread(name, cid) else {
-                        return .error(404, code: "not_found", message: "Thread not found.")
+                guard json["about"] == nil || json["about"] is String else { return bad }
+                let about = json["about"] as? String
+                let id = "dec-" + UUID().uuidString
+                var answers: String?
+                if let about {
+                    if let index = value.decisions.firstIndex(where: { $0.id == about }) {
+                        guard replaced.count < 200 else { return refused("Remove an old replaced decision first.") }
+                        let old = value.decisions.remove(at: index)
+                        replaced.append(.init(id: old.id, text: old.text, confirmed: old.confirmed, from: old.from,
+                                              answers: old.answers, replaced: stamp, by: id))
+                    } else if let index = questions.firstIndex(where: { $0.id == about }) {
+                        answers = questions.remove(at: index).text
+                    } else {
+                        return .error(404, code: "not_found", message: "Decision or question not found.")
                     }
-                    guard groupMembership[cid] == gid else { return refused("The thread is not in this group.") }
-                    origin = .init(cid: cid, title: chat(cid)["title"] as? String ?? "New thread")
                 }
-                value.decisions.append(.init(id: "dec-" + UUID().uuidString, text: text, confirmed: stamp, from: origin))
+                guard value.decisions.count < 50 else { return refused("At most 50 decisions are allowed.") }
+                value.decisions.append(.init(id: id, text: text, confirmed: stamp, from: origin, answers: answers))
             }
+        case "person", "person-edit":
+            guard let raw = json["name"] as? String, json["note"] == nil || json["note"] is String else { return bad }
+            let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let note = json["note"] as? String ?? ""
+            guard !name.isEmpty, raw.unicodeScalars.count <= 200, !name.contains(where: \.isNewline),
+                  note.unicodeScalars.count <= 500 else { return refused("A person needs a name (1–200 characters) and a note of up to 500 characters.") }
+            let id = json["id"] as? String
+            func comparison(_ text: String) -> String {
+                text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                    .precomposedStringWithCanonicalMapping.folding(options: [.caseInsensitive], locale: nil)
+            }
+            guard !people.contains(where: { $0.id != id && comparison($0.name) == comparison(name) }) else {
+                return refused("That person is already in the group.")
+            }
+            if op == "person-edit" {
+                guard let id else { return bad }
+                guard let index = people.firstIndex(where: { $0.id == id }) else {
+                    return .error(404, code: "not_found", message: "Person not found.")
+                }
+                people[index].name = name
+                people[index].note = note
+            } else {
+                guard people.count < 50 else { return refused("At most 50 people are allowed.") }
+                people.append(.init(id: "per-" + UUID().uuidString, name: name, note: note, added: stamp, from: origin))
+            }
+        case "question", "question-edit":
+            guard let raw = json["text"] as? String else { return bad }
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, raw.unicodeScalars.count <= 1000 else {
+                return refused("A question must have 1–1000 characters.")
+            }
+            if op == "question-edit" {
+                guard let id = json["id"] as? String else { return bad }
+                guard let index = questions.firstIndex(where: { $0.id == id }) else {
+                    return .error(404, code: "not_found", message: "Question not found.")
+                }
+                questions[index].text = text
+            } else {
+                guard questions.count < 50 else { return refused("At most 50 questions are allowed.") }
+                questions.append(.init(id: "que-" + UUID().uuidString, text: text, asked: stamp, from: origin))
+            }
+        case "person-remove":
+            guard let id = json["id"] as? String else { return bad }
+            guard let index = people.firstIndex(where: { $0.id == id }) else {
+                return .error(404, code: "not_found", message: "Person not found.")
+            }
+            people.remove(at: index)
+        case "question-remove":
+            guard let id = json["id"] as? String else { return bad }
+            guard let index = questions.firstIndex(where: { $0.id == id }) else {
+                return .error(404, code: "not_found", message: "Question not found.")
+            }
+            questions.remove(at: index)
+        case "replaced-remove":
+            guard let id = json["id"] as? String else { return bad }
+            guard let index = replaced.firstIndex(where: { $0.id == id }) else {
+                return .error(404, code: "not_found", message: "Replaced decision not found.")
+            }
+            replaced.remove(at: index)
+        case "proposal-dismiss":
+            guard let id = json["id"] as? String else { return bad }
+            guard let index = proposals.firstIndex(where: { $0.id == id }) else {
+                return .error(404, code: "not_found", message: "Proposal not found.")
+            }
+            proposals.remove(at: index)
         case "decision-remove":
             guard let id = json["id"] as? String else { return bad }
             guard let index = value.decisions.firstIndex(where: { $0.id == id }) else {
@@ -1130,8 +1248,12 @@ private final class DemoState: @unchecked Sendable {
             value.decisions.remove(at: index)
         default: return .unavailable
         }
+        value.people = people
+        value.questions = questions
+        value.replaced = replaced
+        value.proposals = proposals
         if value != previous {
-            value.rev += 1
+            if value.instructions != previous.instructions { value.rev += 1 }
             revision += 1
             groupContexts[gid] = value
         }
@@ -1143,8 +1265,26 @@ private final class DemoState: @unchecked Sendable {
         }, "decisions": value.decisions.map { decision -> [String: Any] in
             ["id": decision.id, "text": decision.text,
              "confirmed": decision.confirmed.map(DemoData.stamp) as Any? ?? NSNull(),
-             "from": decision.from.map { ["cid": $0.cid, "title": $0.title] } as Any? ?? NSNull()]
+             "from": originJSON(decision.from), "answers": decision.answers as Any? ?? NSNull()]
+        }, "people": people.map { person -> [String: Any] in
+            ["id": person.id, "name": person.name, "note": person.note,
+             "added": person.added.map(DemoData.stamp) as Any? ?? NSNull(), "from": originJSON(person.from)]
+        }, "questions": questions.map { question -> [String: Any] in
+            ["id": question.id, "text": question.text,
+             "asked": question.asked.map(DemoData.stamp) as Any? ?? NSNull(), "from": originJSON(question.from)]
+        }, "replaced": replaced.map { decision -> [String: Any] in
+            ["id": decision.id, "text": decision.text, "confirmed": decision.confirmed.map(DemoData.stamp) as Any? ?? NSNull(),
+             "from": originJSON(decision.from), "answers": decision.answers as Any? ?? NSNull(),
+             "replaced": decision.replaced.map(DemoData.stamp) as Any? ?? NSNull(), "by": decision.by]
+        }, "proposals": proposals.map { proposal -> [String: Any] in
+            ["id": proposal.id, "kind": proposal.kind, "name": proposal.name, "text": proposal.text,
+             "about": proposal.about as Any? ?? NSNull(), "proposed": proposal.proposed.map(DemoData.stamp) as Any? ?? NSNull(),
+             "from": originJSON(proposal.from)]
         }])
+    }
+
+    private func originJSON(_ origin: GroupContext.Origin?) -> Any {
+        origin.map { ["cid": $0.cid, "title": $0.title] } as Any? ?? NSNull()
     }
 
     /// The demo accepts the same single-file form as the client sends; the bytes never leave this run.

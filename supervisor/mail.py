@@ -640,6 +640,25 @@ def draft_fields(raw: bytes) -> dict:
             "formatted": bool(_FORMATTED.search(markup)), "attachments": files}
 
 
+def draft_differences(sent: bytes, saved: bytes, thread: str | None, saved_thread: str) -> list[str]:
+    """The parts of a draft that Gmail did not save as they were sent, by name: never any of its content."""
+    before, after = draft_fields(sent), draft_fields(saved)
+
+    def addresses(line):
+        return {address.casefold() for _, address in getaddresses([line])}
+
+    different = [key for key in ("to", "cc", "bcc") if addresses(before[key]) != addresses(after[key])]
+    for f in (before, after):
+        f["text"] = [" ".join(line.split()) for line in f["text"].split("\n")]   # runs of spaces, &nbsp;: the same
+    different += [key for key in ("subject", "text") if before[key] != after[key]]
+    if sorted((a["name"], a["size"]) for a in before["attachments"]) != sorted(
+            (a["name"], a["size"]) for a in after["attachments"]):
+        different.append("attachments")
+    if thread and thread != saved_thread:
+        different.append("thread")
+    return different
+
+
 def edit_draft(raw: bytes, changes: dict) -> bytes:
     """The message with `changes` (to, cc, bcc: lists of Address; subject; text) and everything else as it was: its
     attachments, reply headers and, while the text is not changed, its formatting."""

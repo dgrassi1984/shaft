@@ -237,7 +237,7 @@ def find_group(name, ref):
 
 def describe(name, group):
     if group:
-        return group_context.prompt_block(name, find_group(name, group), work=[]) or "This group has no context."
+        return group_context.prompt_block(name, find_group(name, group), work=[], full=True) or "This group has no context."
     linked = _linked(name, datetime.now())
     contexts = group_context.summary(name)
     return "\n".join(f"{g['name']} ({g['id']}): {'has context' if g['id'] in contexts else 'no context'}; "

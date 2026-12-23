@@ -828,16 +828,43 @@ def _group_context(req: Request, n: str, gid: str, op: str | None = None) -> Res
                 group_context.add_source(n, gid, _str(data, "kind"), _str(data, "ref"), _str(data, "title", ""))
             elif op == "source-remove":
                 group_context.remove_source(n, gid, _str(data, "id"))
-            elif op == "decision":
+            elif op in ("decision", "person", "question"):
                 cid = _str(data, "cid") if "cid" in data else None
-                group_context.add_decision(n, gid, _str(data, "text"), cid)
+                if op == "decision":
+                    about = _str(data, "about") if "about" in data else None
+                    group_context.add_decision(n, gid, _str(data, "text"), cid, about)
+                elif op == "person":
+                    group_context.add_person(n, gid, _str(data, "name"), _str(data, "note", ""), cid)
+                else:
+                    group_context.add_question(n, gid, _str(data, "text"), cid)
             elif op == "decision-edit":
                 group_context.edit_decision(n, gid, _str(data, "id"), _str(data, "text"))
             elif op == "decision-remove":
                 group_context.remove_decision(n, gid, _str(data, "id"))
+            elif op == "person-edit":
+                group_context.edit_person(n, gid, _str(data, "id"), _str(data, "name"), _str(data, "note", ""))
+            elif op == "person-remove":
+                group_context.remove_person(n, gid, _str(data, "id"))
+            elif op == "question-edit":
+                group_context.edit_question(n, gid, _str(data, "id"), _str(data, "text"))
+            elif op == "question-remove":
+                group_context.remove_question(n, gid, _str(data, "id"))
+            elif op == "replaced-remove":
+                group_context.remove_replaced(n, gid, _str(data, "id"))
+            elif op == "proposal-accept":
+                text = _str(data, "text") if "text" in data else None
+                person = _str(data, "name") if "name" in data else None
+                group_context.accept_proposal(n, gid, _str(data, "id"), text, person)
+            elif op == "proposal-dismiss":
+                group_context.dismiss_proposal(n, gid, _str(data, "id"))
         context = group_context.get(n, gid)
-        return _json(200, {**context, "sources": [{**s, "added": stamp(s["added"])} for s in context["sources"]],
-                           "decisions": [{**d, "confirmed": stamp(d["confirmed"])} for d in context["decisions"]]})
+        for key, fields in (("sources", ("added",)), ("decisions", ("confirmed",)), ("people", ("added",)),
+                            ("questions", ("asked",)), ("replaced", ("confirmed", "replaced")),
+                            ("proposals", ("proposed",))):
+            for item in context[key]:
+                for field in fields:
+                    item[field] = stamp(item[field])
+        return _json(200, context)
     except group_context.Stale as e:
         raise Refusal(409, "stale", str(e), rev=e.rev) from None
     except group_context.Missing as e:
@@ -4138,7 +4165,9 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/threads/{N}/groups/(?P<op>create|rename|move|delete|assign)", {"POST": _thread_group}),
     (rf"/threads/{N}/groups/(?P<gid>[^/]+)/context", {"GET": _group_context}),
     (rf"/threads/{N}/groups/(?P<gid>[^/]+)/context/"
-     r"(?P<op>instructions|source|source-remove|decision|decision-edit|decision-remove|file)", {"POST": _group_context}),
+     r"(?P<op>instructions|source|source-remove|decision|decision-edit|decision-remove|file|person|person-edit|"
+     r"person-remove|question|question-edit|question-remove|replaced-remove|proposal-accept|proposal-dismiss)",
+     {"POST": _group_context}),
     (rf"/from/{N}", {"GET": _from}),
     (rf"/file/chat/{CID}/(?P<k>\d+)/(?P<j>\d+)", {"GET": _chat_file}),
     (r"/file/message/(?P<file>[^/]+)/(?P<j>\d+)", {"GET": _message_file}),

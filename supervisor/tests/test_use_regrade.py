@@ -76,7 +76,8 @@ class UseRegradeTest(IsolatedCase):
         day = lambda n: (BUILT + timedelta(days=n)).isoformat()   # noqa: E731
         self.write(self.sup / "jobs/ember.jsonl", [
             {"ts": day(1), "plugin": "stale_rows", "refused": "layout", "done": day(1)},   # Codex's review: never ran
-            {"ts": day(2), "plugin": "stale_rows", "exit": 1, "timed_out": False}])
+            {"ts": day(2), "plugin": "stale_rows", "exit": 1, "timed_out": False},
+            {"ts": day(3), "plugin": "stale_rows", "hash": "schedule", "fixed": "checked repair"}])
         self.assertEqual(self.regrade()[1]["value"], 1)
         (self.sup / "use_regrade/ember.jsonl").unlink()
         with (self.sup / "jobs/ember.jsonl").open("a") as f:

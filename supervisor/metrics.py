@@ -2213,7 +2213,8 @@ def _unused_code_section(name: str) -> list[str]:
                     if path in modules:
                         mark(path, when)
     for row in jobs._parsed(jsonl_lines(safe_read(SUP_DIR, f"jobs/{name}.jsonl", "", errors="replace"))):
-        if row["plugin"] in plugins and "skipped" not in row and "refused" not in row and (when := _ts(row["ts"])):
+        if (row["plugin"] in plugins and "fixed" not in row and "skipped" not in row
+                and "refused" not in row and (when := _ts(row["ts"]))):
             mark(plugins[row["plugin"]], when)
 
     # Current source gives one import hop and one transitive hop.

@@ -279,6 +279,11 @@ struct MessageTextView: NSViewRepresentable {
                 bottom.append(MenuAction.item(String(localized: "Confirm as Decision…"), symbol: "checkmark.circle") {
                     [weak self] in self?.screen?.decide(selected ?? source)
                 })
+                if screen?.canSaveQuestion == true {
+                    bottom.append(MenuAction.item(String(localized: "Save as Open Question…"), symbol: "questionmark.circle") {
+                        [weak self] in self?.screen?.saveQuestion(selected ?? source)
+                    })
+                }
             }
             if let cancel = self.menu?.cancel {
                 bottom.append(MenuAction.item(String(localized: "Cancel"), symbol: "xmark", cancel))
