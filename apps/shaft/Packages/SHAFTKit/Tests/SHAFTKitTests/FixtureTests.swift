@@ -74,7 +74,7 @@ struct FixtureTests {
     @Test func theChatListCarriesTheMeetingMarks() throws {
         let decoder = SHAFTJSON.decoder()
         let listed = try decoder.decode(InstancesResponse.self, from: DecodingTests.fixture("instances"))
-        #expect(listed.meetings == MeetingCounts(processing: 0, unfiled: 0))
+        #expect(listed.meetings == MeetingCounts(processing: 0, unfiled: 0, waiting: 0))
         let marked = try decoder.decode(InstancesResponse.self, from: Data(
             #"{"instances": [], "badge": 0, "meetings": {"processing": 2, "unfiled": 1}}"#.utf8))
         #expect(marked.meetings == MeetingCounts(processing: 2, unfiled: 1))
