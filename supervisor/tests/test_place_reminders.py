@@ -7,7 +7,7 @@ from contextlib import redirect_stdout
 from datetime import datetime, timedelta
 from unittest import mock
 
-from supervisor import broker, core, location, reminder_threads, reminders
+from supervisor import broker, core, location, reminder_threads, reminders, webpush
 from supervisor.__main__ import main
 from supervisor.tests import test_app_api
 
@@ -75,7 +75,10 @@ class PlaceRemindersTest(test_app_api.AppTest):
         self.assertEqual(row["place"]["radius_m"], reminders.DEFAULT_RADIUS_M)
         self.report(FAR)
         self.assertIsNone(reminders.get(row["id"])["fired_for"], "a report 2 km away fired it")
+        webpush.notify.assert_not_called()
         self.report(NEAR)
+        webpush.notify.assert_called_once()
+        self.assertEqual(reminders.reminder_of(webpush.notify.call_args.args[0]), row["id"])
         fired = reminders.get(row["id"])
         self.assertIsNotNone(fired["fired_for"], "an arrival inside the circle did not fire it")
         self.assertEqual(fired["due_at"], fired["fired_for"])
@@ -87,6 +90,7 @@ class PlaceRemindersTest(test_app_api.AppTest):
         # it fires once: a second arrival changes nothing
         self.report(NEAR)
         self.assertEqual(reminders.get(row["id"])["fired_for"], fired["fired_for"])
+        webpush.notify.assert_called_once()
 
     def test_the_mac_a_departure_a_late_report_or_location_off_never_fire_it(self):
         self.on()
@@ -110,6 +114,7 @@ class PlaceRemindersTest(test_app_api.AppTest):
         row = self.make(for_operator=False)
         self.assertFalse(row["notify_operator"])
         self.report(NEAR)
+        webpush.notify.assert_not_called()
         fired = reminders.get(row["id"])
         self.assertFalse(reminders._needs_push({**fired, "told_for": None, "pushed_for": None}))
         self.assertIn("note to yourself", reminders._instance_note(fired))

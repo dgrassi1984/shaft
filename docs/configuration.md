@@ -98,7 +98,8 @@ Defaults below are source defaults, not values read from this checkout's private
 | `SHAFT_INBOX_WAKES_PER_HOUR` | `4` | wakes per hour inbox messages may start for one instance | [api.py](../supervisor/api.py) |
 | `SHAFT_VOICE_SESSION_IDLE_S` | `300` | seconds a voice conversation keeps its instance's process up between spoken turns (its model session and memory stay warm); 0: none, every spoken turn starts its own process | [api.py](../supervisor/api.py) |
 | `SHAFT_COWORK_SESSION_IDLE_S` | `1800` | seconds a Co-work conversation (the Mac's always-listening mode) keeps its instance's process up between requests, which come minutes apart; capped by SHAFT_IDLE_MINUTES | [api.py](../supervisor/api.py) |
-| `SHAFT_TALK_HOLD_S` | `120` | seconds an instance's cycles wait after the last sign of a conversation the operator is having with it aloud (Talk); 0: they wait only while it replies | [api.py](../supervisor/api.py) |
+| `SHAFT_TALK_HOLD_S` | `120` | seconds an instance's cycles wait after the last sign of a conversation the operator is having with it aloud (Talk), and no longer go on beside it (SHAFT_CYCLES_WHILE_TALKING); 0: only its replies count as the conversation | [api.py](../supervisor/api.py) |
+| `SHAFT_CYCLES_WHILE_TALKING` | `on` | an instance's cycle goes on while the operator talks with it aloud, if it thinks with a cloud model; off: it waits until the conversation is over | [alongside.py](../supervisor/alongside.py) |
 | `SHAFT_DICTATION_TIMEOUT_S` | `60` | seconds a dictated clip may take to be transcribed again on this Mac (the first one loads the model) before the app keeps its own text | [dictation.py](../supervisor/dictation.py) |
 | `SHAFT_PARALLEL_REPLIES` | `2` | replies one instance writes at once, each in its own thread (a conversation or a chat thread); replies in the same thread always wait for each other. 1: one reply at a time, as before | [api.py](../supervisor/api.py) |
 | `SHAFT_API_HTTPS_PORT` | `8443` | the API's https port on the tailnet (tailscale serve) | [api.py](../supervisor/api.py) |
@@ -188,8 +189,7 @@ Defaults below are source defaults, not values read from this checkout's private
 | `SHAFT_EVENT_THREADS_AHEAD_H` | `24` | hours ahead of an event its thread opens, for the instance to prepare it | [event_threads.py](../supervisor/event_threads.py) |
 | `SHAFT_EVENT_THREADS_KEEP_H` | `12` | hours after an event ends that its thread closes, when the operator never wrote in it nor pinned it | [event_threads.py](../supervisor/event_threads.py) |
 | `SHAFT_EVENT_THREADS_ARCHIVE_DAYS` | `7` | quiet days after an event ends before a meeting thread the operator wrote in closes (unless pinned) | [event_threads.py](../supervisor/event_threads.py) |
-| `SHAFT_REMINDER_THREADS_EVERY_S` | `30` | seconds between two web server passes that open threads for due reminders | [reminder_threads.py](../supervisor/reminder_threads.py) |
-| `SHAFT_REMINDER_THREADS_GRACE_S` | `600` | seconds an instance has to notify the operator after receiving a reminder in its thread | [reminder_threads.py](../supervisor/reminder_threads.py) |
+| `SHAFT_REMINDER_THREADS_EVERY_S` | `30` | maximum seconds between web server passes that fire reminders and open their threads | [reminder_threads.py](../supervisor/reminder_threads.py) |
 | `SHAFT_REMINDER_THREADS_KEEP_H` | `12` | hours after a reminder finishes or goes missing (and quiet hours when written in) before an unpinned thread closes | [reminder_threads.py](../supervisor/reminder_threads.py) |
 | `SHAFT_JOB_LONG_TIMEOUT_S` | `900` | seconds one run of a long scheduled job (`"long": true` in its schedule) may take before it is stopped (and resumed if it wrote its checkpoint); positive integer | [jobs.py](../supervisor/jobs.py) |
 | `SHAFT_JOB_LONG_CALLS` | `200` | supervisor tool calls one run of a long scheduled job may make; positive integer | [jobs.py](../supervisor/jobs.py) |

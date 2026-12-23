@@ -1131,8 +1131,9 @@ every few seconds helps; one made while the last still prepares is skipped.
 When a voice position changes the saved history (§6.5), the server also requests preparation with that history and
 the internal `changed` flag, which opens a new model session.
 
-From the first call until voice mode is closed, the instance's cycles wait: a running one pauses, and none starts, so no
-turn waits for a cycle. Call with `over` when voice mode closes. Without it the cycles go on `SHAFT_TALK_HOLD_S` (120)
+From the first call until voice mode is closed, no cycle holds the instance, so no turn waits for one: a cycle on a cloud
+model goes on beside the conversation, any other pauses. Call with `over` when voice mode closes. Without it the
+conversation counts as closed `SHAFT_TALK_HOLD_S` (120)
 seconds after the last call or answer. In a Co-work thread only a call with `text` does this, for 30 seconds.
 
 - **Body:** `{"cid": str, "text": str, "over": bool}`, all optional. Omit `cid` for Main. `text` is what was heard so
@@ -1153,7 +1154,8 @@ seconds after the last call or answer. In a Co-work thread only a call with `tex
   client connection cancels generation.
 - **Before audio:** `400 bad_request` for an invalid body, `409 refused` for an unknown voice or an engine
   that is off, and `503 unavailable` with the reason if the engine fails or is still busy after 10 seconds.
-  If the engine fails after audio starts, the stream ends.
+  If the engine fails after audio starts, the chunked stream ends in an invalid chunk, so the client reports an error:
+  what was played is not the whole sentence.
 
 The request carries no tone. When the instance gave the sentence one in a spoken reply (§17, `emotion`), the server
 finds it again from the text and the voice, for an hour after it was written. A sentence it does not find is neutral.
@@ -1897,8 +1899,8 @@ the same approval when none is queued. An invalid reminder or approval ID return
 | `badge` | int | as §12 |
 
 Reminder events use `/reminders?reminder=<id>` as their URL. Their APNs payload carries a top-level `reminder` ID.
-SHAFT sends these events when an unassigned reminder falls due or when an assigned reminder needs a fallback push.
-The instance's own notification uses the standard message event. Its URL opens the thread.
+SHAFT sends these events when any reminder with operator notifications enabled fires.
+The instance's later message uses the standard message event. Its URL opens the thread.
 
 Approval events use `/calendar/proposals?proposal=<id>` as their URL. The APNs payload carries a top-level
 `approval` ID. A tap opens the proposal in Approvals in the app or the web UI.
@@ -3123,10 +3125,10 @@ the day window expiring at midnight. An account that cannot be read is logged an
 
 ### `GET /app/v1/reminders`
 
-Reminders are for the operator. SHAFT pushes an unassigned reminder when it falls due. For an assigned reminder,
-the web server opens or reuses a thread and asks the instance to notify the operator there. SHAFT pushes the
-reminder if it sends an inbox note instead or if the reminder is still active and the instance has sent no message
-in the thread within the grace period (600 seconds by default).
+Reminders are for the operator. SHAFT pushes a reminder when it fires if operator notifications are enabled.
+For an assigned reminder, the web server opens or reuses a thread and tells the instance whether devices were
+notified. If thread delivery fails or is unclaimed for ten minutes, the scheduler sends an inbox note.
+The push does not complete the reminder.
 An undated reminder stays in the list without firing, notifying the operator, or opening a thread. Snoozing one
 makes the chosen time its due time.
 

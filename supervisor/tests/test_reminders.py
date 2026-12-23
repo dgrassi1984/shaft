@@ -191,11 +191,11 @@ class RemindersTest(test_app_api.AppTest):
     def inbox(self) -> list[str]:
         return [p.read_text() for p in sorted((self.inst / INSTANCE / "inbox").glob("*.md"))]
 
-    def test_falling_due_defers_instance_delivery_and_the_operator_push(self):
+    def test_falling_due_pushes_at_once_and_defers_instance_delivery(self):
         row = self.due_now()
         fired, wakes, notify = self.fire()
         self.assertEqual((fired, wakes), (1, []))
-        notify.assert_not_called()
+        notify.assert_called_once()
         self.assertEqual(self.inbox(), [])
         claimed, = reminders.claim_untold(datetime.now().astimezone() + timedelta(minutes=6))
         self.assertEqual((claimed["id"], claimed["told_for"]), (row["id"], row["due_at"]))
@@ -355,10 +355,12 @@ class RemindersTest(test_app_api.AppTest):
 
     def test_regression_a_deleted_instance_is_never_recreated_by_its_reminder(self):
         row = reminders.create("gone", "x", iso(timedelta(minutes=5)), by="operator")
-        self.assertEqual(self.fire()[0], 1)
+        fired, _, notify = self.fire()
+        self.assertEqual(fired, 1)
+        self.assertEqual(reminders.reminder_of(notify.call_args.args[0]), row["id"])
         fired, wakes, notify = self.fire(timedelta(minutes=17))
         self.assertEqual((fired, wakes), (0, []))
-        self.assertEqual(reminders.reminder_of(notify.call_args.args[0]), row["id"])
+        notify.assert_not_called()
         self.assertFalse((self.inst / "gone").exists())
 
     # -- trial replays -------------------------------------------------------------------------------------------------

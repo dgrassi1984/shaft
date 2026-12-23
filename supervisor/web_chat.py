@@ -33,7 +33,7 @@ import socket
 import threading
 import time
 from collections.abc import Callable
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
@@ -1525,6 +1525,33 @@ def _group_note(chat: dict) -> str:
         return ""
 
 
+def _reminder_note(chat: dict) -> str:
+    """Recent active firings for this instance, with their recorded notification results."""
+    from . import reminders
+    try:
+        now = reminders._now()
+        recent = []
+        with reminders._store() as rows:
+            for row in rows.values():
+                try:
+                    if row.get("instance") != chat["instance"] or not reminders._is_active(row, row.get("fired_for")):
+                        continue
+                    fired = datetime.fromisoformat(row["fired_at"])
+                    if now - timedelta(hours=12) <= fired <= now:
+                        title = " ".join(row["title"].split())
+                        recent.append((fired, f"- {title} ({row['id']}, fired {fired.astimezone():%H:%M}). "
+                                              + reminders._push_status(row)))
+                except (KeyError, TypeError, ValueError, AttributeError):
+                    continue
+        if recent:
+            recent.sort(reverse=True)
+            return ("Recent reminders (information only; mention only if relevant):\n"
+                    + "\n".join(line for _, line in recent[:5]))
+    except Exception as e:
+        log(f"{chat['instance']}: recent reminders not given to the reply ({type(e).__name__}: {e})")
+    return ""
+
+
 # How the digest of the other open threads begins. A voice session's agent knows it by this (template
 # talk.THREADS_DIGEST, the same words): it reads the digest beside the message, never in its kept prompt, since every
 # move of another thread would otherwise cost the next spoken reply its model session.
@@ -1560,6 +1587,8 @@ def _api_messages(chat: dict, voiced: bool | None = None) -> list[dict]:
                     "The operator's comments on it are sent here. Do the work on that artifact here."}]
     if context := _group_note(chat):
         prefix += [{"role": "system", "content": context}]
+    if reminder := _reminder_note(chat):
+        prefix += [{"role": "system", "content": reminder}]
     if pinned := _pinned_note(chat):
         prefix += [{"role": "system", "content": pinned}]
     if is_from(chat):

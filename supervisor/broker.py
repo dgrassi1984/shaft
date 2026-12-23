@@ -15,7 +15,6 @@ import fcntl
 import hashlib
 import http.client
 import ipaddress
-import itertools
 import json
 import re
 import secrets
@@ -62,7 +61,6 @@ OPERATOR_DAILY_LIMIT, _ = knob(
     "SHAFT_OPERATOR_PER_DAY", "0", whole, "messages per day one instance may send the operator (0: no limit)",
     group="Runs and conversations", services=("runs", "api"))
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
-_config_write_sequence = itertools.count(1)    # shared by all brokers in this process
 
 
 tailnet_grants = tailnet.parse   # SHAFT_TAILNET_GRANTS's parser (tailnet.py, which `shaft tailnet` edits)
@@ -1080,8 +1078,8 @@ SPECS["reminder_on_arrival"] = _spec(
     "reports it (only while he lets you see his location). Give the place's centre: from his location reports, "
     "which show coordinates, or looked up yourself (a map search, a geocoder). When he gets there you are woken "
     "with it in a thread of its own. for_operator true (the default): it is his reminder, shown in his list; do "
-    "your part, then tell him in that thread (he is notified only through you, or by the supervisor if you stay "
-    "silent). for_operator false: it is your own note for that moment (something to check, prepare or bring up "
+    "your part; SHAFT notifies his devices at arrival. Write in its thread when you add something he needs. "
+    "for_operator false: it is your own note for that moment (something to check, prepare or bring up "
     "when he is there); he is not notified unless you message him. It fires once, only on a later arrival (not "
     "if he is already there): reminder_cancel drops it. Counts with reminder_create: 5 per run, 50 active.",
     {"title": {"type": "string", "description": "one line, at most 140 characters"},
@@ -3801,7 +3799,7 @@ class Broker:
             text = safe_read(self._root(), "config.env", "")
             old = config_line(text, key)
             safe_write(self._root(), "config.env", config_with(text, key, new))
-            self.config_writes.append({"key": key, "old": old, "new": new, "sequence": next(_config_write_sequence)})
+            self.config_writes.append({"key": key, "old": old, "new": new, "sequence": time.time_ns()})
         was = repr(config_values(old)[key]) if old else "not set"
         return f"config.env: {key} is now {value!r} (was {was}); your own settings take effect from your next run"
 
@@ -4487,7 +4485,7 @@ class Broker:
             p = row["place"]
             return (f"Reminder {row['id']} {verb}: {row['title']!r}, fires when he arrives at {p['label']} "
                     f"(within {p['radius_m']} m)."
-                    + (" You are woken with it then; tell him in its thread." if row["notify_operator"] else
+                    + (" SHAFT notifies him then and you are woken with it." if row["notify_operator"] else
                        " A note to yourself: you are woken with it then; he is not notified."))
         if when is None:
             return f"Reminder {row['id']} {verb}: {row['title']!r}, no date. The operator is not notified."

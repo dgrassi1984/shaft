@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import tempfile
 import urllib.error
 import urllib.parse
@@ -548,11 +549,18 @@ def timed_phases(what: str):
 MIND_LOCK_WAIT_S = 30.0
 
 
+_mind_mine = threading.local()       # .held: this thread has an instance's mind write lock
+
+
 @contextlib.contextmanager
 def mind_writes(root: Path):
     """The instance's mind write lock (its agent's state.mind_lock: .tmp/mind-writes.lock), held while the mind is
     committed: replies of the instance run at once, and a commit beside an episode being appended stored half a line.
-    Taken through the folder's descriptor, never through a link; a missing or linked .tmp holds nothing."""
+    Taken through the folder's descriptor, never through a link; a missing or linked .tmp holds nothing. Within itself
+    it is held already."""
+    if getattr(_mind_mine, "held", None) == str(root):
+        yield
+        return
     try:
         fd_dir = dir_beneath(root, [".tmp"])
     except (FileNotFoundError, UnsafePath, OSError):
@@ -577,8 +585,10 @@ def mind_writes(root: Path):
                     log(f"{root.name}: its mind write lock was held for {MIND_LOCK_WAIT_S:.0f}s: committed without it")
                     break
                 time.sleep(0.05)
+        _mind_mine.held = str(root)
         yield
     finally:
+        _mind_mine.held = None
         os.close(fd)
 
 
@@ -2183,8 +2193,9 @@ def journal_note(root: Path, title: str, body: str) -> None:
     """Supervisor's own minimal journal append (deliberately not the agent's code). A journal the instance swapped
     for a link (or whose folder it did) gets no note — never one written through the link — and the log says so."""
     try:
-        safe_write(root, "memory/journal.md",
-                   f"\n---\n## {datetime.now():%Y-%m-%d %H:%M} — {title}\n\n{body.strip()}\n", append=True)
+        with mind_writes(root):          # an agent may be writing it, or a scrub rewriting it, beside this one
+            safe_write(root, "memory/journal.md",
+                       f"\n---\n## {datetime.now():%Y-%m-%d %H:%M} — {title}\n\n{body.strip()}\n", append=True)
     except UnsafePath as e:
         log(f"{Path(root).name}: journal note {title!r} NOT written: {e}")
 
@@ -2311,7 +2322,7 @@ def changed_vs_head(root: Path, project: Path | None = None) -> list[str]:
 
 
 def commit_state(name: str, kind: str, kept_code: list[str], root: Path | None = None,
-                 project: Path | None = None, note: str = "", gated: dict | None = None) -> bool:
+                 project: Path | None = None, note: str = "", gated: dict | None = None, last_look=None) -> bool:
     """Commit the instance's mind to its mind store, then its skills and the code changes that passed the gate
     to its branch — the same message on both sides. A mind path is never staged on the branch, whatever its
     .gitignore says.
@@ -2319,6 +2330,7 @@ def commit_state(name: str, kind: str, kept_code: list[str], root: Path | None =
     Only files git actually staged are named in the branch commit: an empty directory (skills/ on a young
     instance) is unknown to git and would fail as a pathspec. Returns False — after logging git's own error —
     if either commit failed; the mind is committed first, so a failure there leaves the branch untouched too.
+    `last_look`: called with the mind's write lock held, right before the mind is committed.
     `gated` (the gate's snapshot): kept code paths are committed with those bytes, never the working tree's
     (_commit_gated).
     """
@@ -2335,6 +2347,8 @@ def commit_state(name: str, kind: str, kept_code: list[str], root: Path | None =
         if note:
             msg += "\n\n" + note
         with timed_phase("mind commit"), mind_writes(root):
+            if last_look is not None:
+                last_look()
             minded = mind.commit(name, msg, root, project)
         try:      # the supervisor's own copy of the commitments ledger
             from . import ledger_mirror

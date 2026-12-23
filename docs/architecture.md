@@ -267,7 +267,10 @@ becomes ready or is filed. [Meeting access](meetings.md#instance-access).
 The operator can use the terminal, API, web UI, Telegram, or native apps.
 Conversation replies take priority over autonomous work on the same local model service.
 An instance pauses its cycle while replying and resumes it when the reply ends;
-a quiet open conversation does not prevent cycles. A live cycle still preparing, before its first model call or tool
+a quiet open conversation does not prevent cycles. While the operator talks aloud, a cycle on a cloud model goes on beside
+the conversation instead ([web and API](web-and-api.md), `supervisor/alongside.py`): it locks `locks/<name>.alongside` and
+gives the run lock up, only replies may take the lock meanwhile, and commits take turns on `locks/<name>.settling`: a reply never waits for one, its changes go with the next. A cycle
+that ends beside the conversation keeps its marker until nothing a reply left to it is unchecked (`runner._hand_over`). A live cycle still preparing, before its first model call or tool
 (`runner._unbegun`, for models asked through the broker), gives the instance to the reply at once and goes on
 reading: it waits for the reply at its first step, then rebuilds its opening prompt (context, open promises,
 conversations not written up yet, briefing) before its first model call (`runner._pause` with `preparing`, the agent's

@@ -1,4 +1,4 @@
-"""Open reminder threads in the web process, push if the instance has not replied in time, and close finished unpinned
+"""Fire due reminders, open their threads in the web process, and close finished unpinned
 threads KEEP_H hours after the reminder finishes or goes missing (and after KEEP_H quiet hours when written in)."""
 from __future__ import annotations
 
@@ -15,10 +15,7 @@ from .core import knob, positive_int
 from .event_threads import _noted_in, _parse_ts, _save
 
 EVERY_S = knob("SHAFT_REMINDER_THREADS_EVERY_S", "30", positive_int,
-               "seconds between two passes that open threads for due reminders",
-               group="Inbox and benchmarks", services=("web",))[0]
-GRACE_S = knob("SHAFT_REMINDER_THREADS_GRACE_S", "600", positive_int,
-               "seconds an instance has to notify the operator after receiving a reminder in its thread",
+               "maximum seconds between passes that fire reminders and open their threads",
                group="Inbox and benchmarks", services=("web",))[0]
 KEEP_H = knob("SHAFT_REMINDER_THREADS_KEEP_H", "12", positive_int,
               "hours after a reminder finishes or goes missing (and quiet hours when written in) before an unpinned thread closes",
@@ -80,11 +77,11 @@ def _tell(name: str, row: dict, cid: str) -> None:
     at = datetime.fromisoformat(row["fired_for"]).astimezone()
     text = reminders._instance_note(row, threaded=row["notify_operator"])
     if row["notify_operator"]:
-        text += ("\n\nThe operator has NOT been notified: you tell them. Do your part first. Use the tools you have "
-                 "to check mail, look something up, or prepare what the operator needs. "
+        text += ("\n\nDo your part first with the tools you have. "
                  f"Read the thread with read_thread(id='{cid}'), then send_message(to='operator', conversation='{cid}') "
-                 "with what you found and what only the operator can do. That message is what reaches their devices. "
-                 "Always send it, even if you could add nothing (then just remind them in one line).")
+                 "only when you add something he needs: what you found or prepared, or what only he can do. "
+                 "Never merely repeat the reminder. Unless his devices were notified, always send it, "
+                 "even if you have nothing to add.")
     messages.deliver_background(name, text, shown=f"⏰ {title} · due {at:%H:%M} — {name} looks at it here",
                                 thread=(cid, title), settled=True)
 
@@ -106,40 +103,15 @@ def _deliver(row: dict, now: datetime) -> None:
             chat = web_chat.load(entry["cid"]) if entry and not entry.get("closed") else None
             if not chat or chat.get("state") == "ended":
                 entry = entries[rid] = _open(name, current, now)
-            _tell(name, row, entry["cid"])
+            _tell(name, current, entry["cid"])
             delivered = True
             current["delivered_for"] = row["fired_for"]
             reminders._save(rows)
             entry["fired"].append(row["fired_for"])
-            entry.update(told_at=now.isoformat(timespec="seconds"), fired_at=row.get("fired_at"))
     except (Exception, SystemExit) as e:
         core.log(f"reminder threads: {name}: {rid}: {type(e).__name__}: {e}")
         if not delivered:
             reminders._tell_inbox(row)
-        else:
-            reminders._notify_firing(row)  # the note went out but the thread state could not be saved
-
-
-def _notify(name: str, entry: dict, row: dict, now: datetime, history: list[dict]) -> None:
-    from . import web_alerts
-
-    if (not reminders._needs_push(row) or row.get("instance") != name or not entry.get("told_at")
-            or entry["fired"][-1:] != [row["fired_for"]] or entry.get("fired_at") != row.get("fired_at")):
-        return
-    told = datetime.fromisoformat(entry["told_at"])
-    deadline = told + timedelta(seconds=GRACE_S)
-    for message in history:
-        if message.get("from") != name or message.get("to") != "operator":
-            continue
-        try:
-            sent = datetime.fromisoformat(message["ts"]).astimezone()
-        except (KeyError, TypeError, ValueError):
-            continue
-        if told <= sent <= min(deadline, now) and web_alerts._cid_of_message(message) == entry["cid"]:
-            reminders._notify_firing(row, replied=True)
-            return
-    if now >= deadline:
-        reminders._notify_firing(row)
 
 
 def _tidy(name: str, entry: dict, row: dict | None, now: datetime) -> None:
@@ -183,8 +155,6 @@ def _tidy(name: str, entry: dict, row: dict | None, now: datetime) -> None:
 
 
 def run_pass(now: datetime | None = None) -> None:
-    from . import messages
-
     clock = reminders._now if now is None else lambda: now
     now = clock()
     try:
@@ -197,7 +167,6 @@ def run_pass(now: datetime | None = None) -> None:
         with reminders._store() as rows:
             pass
         now = clock()
-        history = messages.history() if any(r.get("instance") and reminders._needs_push(r) for r in rows.values()) else []
     except (Exception, SystemExit) as e:
         core.log(f"reminder threads: pass failed: {type(e).__name__}: {e}")
         return
@@ -207,8 +176,6 @@ def run_pass(now: datetime | None = None) -> None:
             with _locked(name) as entries:
                 for rid, entry in list(entries.items()):
                     row = rows.get(rid)
-                    if row:
-                        _notify(name, entry, row, now, history)
                     _tidy(name, entry, row, now)
                     if (closed := entry.get("closed")) and now - datetime.fromisoformat(closed) >= FORGET_AFTER:
                         del entries[rid]
@@ -222,14 +189,18 @@ def start() -> threading.Event:
 
     def loop():
         while not stop.is_set():
+            wait = EVERY_S
             try:
+                reminders.fire_due()
                 run_pass()
+                if (delay := reminders.seconds_until_next_fire()) is not None:
+                    wait = min(wait, delay)
             except (Exception, SystemExit) as e:
                 try:
                     core.log(f"reminder threads: pass failed: {type(e).__name__}: {e}")
                 except (Exception, SystemExit):
                     pass
-            stop.wait(EVERY_S)
+            stop.wait(max(1, wait))
 
     threading.Thread(target=loop, daemon=True, name="reminder-threads").start()
     return stop

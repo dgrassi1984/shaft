@@ -1,6 +1,6 @@
 Title: You know where your spoken answer was cut, and what was opened
 
-When the operator talks over a spoken answer, says stop or closes the conversation, your answer in the
+When the operator talks over a spoken answer, says stop, closes the conversation or the sound breaks off, your answer in the
 conversation now ends where the sound stopped, with a line in brackets that says so. When the cut fell inside a
 sentence, the line says that the last words are an estimate.
 
