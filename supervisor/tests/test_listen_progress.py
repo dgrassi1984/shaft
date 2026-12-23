@@ -31,11 +31,14 @@ class ProgressETATest(unittest.TestCase):
                 self.assertEqual(self.write.call_args.args[1]["eta_seconds"], eta)
 
     def test_eta_uses_measured_pace_after_a_minute_of_expected_work(self):
-        progress = listen_worker.Progress({**self.row, "ended": "2026-01-01T01:00:00Z"})
-        progress.step("decode")
-        self.now = 1.0
-        progress.step("segment")
-        self.now = 180.0
-        progress.within(1.0)
-        # 90 expected seconds took 180 wall seconds, so the remaining 684 seconds double.
-        self.assertEqual(self.write.call_args.args[1]["eta_seconds"], 1368)
+        for decode_seconds in (1, 18, 780):
+            with self.subTest(decode_seconds=decode_seconds):
+                self.now = 0.0
+                progress = listen_worker.Progress({**self.row, "ended": "2026-01-01T01:00:00Z"})
+                progress.step("decode")
+                self.now = float(decode_seconds)
+                progress.step("segment")
+                self.now += 144.0
+                progress.within(1.0)
+                # 72 expected post-decode seconds took 144 wall seconds, so the remaining 684 seconds double.
+                self.assertEqual(self.write.call_args.args[1]["eta_seconds"], 1368)

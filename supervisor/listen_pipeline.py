@@ -6,9 +6,11 @@ import os
 import shutil
 import struct
 import subprocess
+import tempfile
 import zlib
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
+from collections.abc import Callable
 from pathlib import Path
 
 SAMPLE_RATE = 16_000
@@ -86,14 +88,18 @@ def normalize_caf(path: Path) -> bool:
         return False
 
 
-def decode(audio: Path, work: Path, mode: str) -> list[Path]:
-    """Decode the first audio stream to 16 kHz mono PCM for each meeting channel."""
+def decode(audio: Path, work: Path, mode: str, progress: Callable[[float], None] | None = None,
+           audio_seconds: float = 0.0) -> list[Path]:
+    """Decode the first audio stream to 16 kHz mono PCM for each meeting channel.
+
+    Report the fraction decoded when the recording length is known."""
     normalize_caf(audio)
     try:
         binary = ffmpeg()
     except FfmpegMissing as e:
         raise FfmpegMissing(f"Audio decode failed: {e}") from None
-    command = [binary, "-nostdin", "-v", "error", "-xerror", "-abort_on", "empty_output_stream", "-i", str(audio)]
+    command = [binary, "-nostdin", "-v", "error", "-xerror", "-abort_on", "empty_output_stream",
+               "-progress", "pipe:1", "-nostats", "-i", str(audio)]
     paths = []
     for index in range(2 if mode == "online" else 1):
         path = work / f"ch{index + 1}.wav"
@@ -102,13 +108,32 @@ def decode(audio: Path, work: Path, mode: str) -> list[Path]:
         if mode == "online":
             command += ["-af", f"channelmap=map={index}:channel_layout=mono"]
         command += ["-ac", "1", "-ar", str(SAMPLE_RATE), "-c:a", "pcm_s16le", str(path)]
-    try:
-        result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    except FileNotFoundError:   # removed since ffmpeg() found it
-        raise FfmpegMissing(f"Audio decode failed: {NO_FFMPEG}") from None
-    if result.returncode:
-        tail = result.stderr[-2000:].decode(errors="replace").strip()
-        raise ValueError(f"Audio decode failed (ffmpeg exit {result.returncode}): {tail}")
+    # Drain progress as it arrives. A file keeps even a flood of ffmpeg errors from blocking its stdout.
+    with tempfile.TemporaryFile() as stderr:
+        try:
+            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=stderr)
+        except FileNotFoundError:   # removed since ffmpeg() found it
+            raise FfmpegMissing(f"Audio decode failed: {NO_FFMPEG}") from None
+        with process:
+            try:
+                for line in process.stdout:
+                    key, _, value = line.partition(b"=")
+                    if progress is None or not audio_seconds or key != b"out_time_us":
+                        continue
+                    try:
+                        fraction = int(value) / 1_000_000 / audio_seconds
+                    except (ValueError, OverflowError):
+                        continue
+                    progress(min(1.0, max(0.0, fraction)))
+                process.wait()
+            except BaseException:
+                process.kill()
+                process.wait()
+                raise
+        if process.returncode:
+            stderr.seek(max(0, stderr.seek(0, os.SEEK_END) - 2000))
+            tail = stderr.read().decode(errors="replace").strip()
+            raise ValueError(f"Audio decode failed (ffmpeg exit {process.returncode}): {tail}")
     return paths
 
 
@@ -246,10 +271,12 @@ def transcribe_meeting(meeting: dict, audio: Path, work: Path, sidecar: dict, en
 
     Engine word timestamps use seconds from the start of the recording. `hints` (names and terms) prompt the ASR.
     `max_speakers` ({channel: n}) caps a channel's speakers when the calendar says how many there can be.
-    A reporter can also provide `decoded(wav)` to read the recording length before diarisation."""
+    A reporter can provide `audio_seconds` for decode progress and `decoded(wav)` to read the recording length
+    before diarisation."""
     if progress is not None:
         progress.step("decode")
-    wavs = decode(audio, work, meeting["mode"])
+    audio_seconds = getattr(progress, "audio_seconds", 0) or 0
+    wavs = decode(audio, work, meeting["mode"], progress.within if audio_seconds > 0 else None, audio_seconds)
     if (decoded := getattr(progress, "decoded", None)) is not None:
         decoded(wavs[0])
     turns = []  # (start, end, speaker, channel)
