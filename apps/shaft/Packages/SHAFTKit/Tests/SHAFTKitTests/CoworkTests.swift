@@ -213,9 +213,9 @@ extension CoworkTests {
         voice.started(1, text: "Example will tell you about the next steps we should take together now.", at: 10)
         var speech = CoworkSpeechInterruption(playbackStartedAt: 10)
         let event = TranscriptEvent(text: heard, isFinal: true, at: 15, audio: 10...15)
-        #expect(!speech.shouldStop(for: event, name: "example", ownVoice: voice))
+        do { let stops = speech.shouldStop(for: event, name: "example", ownVoice: voice); #expect(!stops) }
         let other = TranscriptEvent(text: "hello", isFinal: false, at: 15.2, audio: 15...15.2)
-        #expect(!speech.shouldStop(for: other, name: "example", ownVoice: voice))
+        do { let stops = speech.shouldStop(for: other, name: "example", ownVoice: voice); #expect(!stops) }
     }
 
     @Test func ownVoiceSayingItsNameAndBastaCannotInterruptPlayback() {
@@ -228,7 +228,7 @@ extension CoworkTests {
             TranscriptEvent(text: "Example", isFinal: true, at: 10.2, audio: 10...10.2),
             TranscriptEvent(text: "basta", isFinal: true, at: 11, audio: 10.8...11)
         ] {
-            #expect(!speech.shouldStop(for: event, name: "example", ownVoice: voice))
+            do { let stops = speech.shouldStop(for: event, name: "example", ownVoice: voice); #expect(!stops) }
         }
     }
 
@@ -240,7 +240,7 @@ extension CoworkTests {
         for heard in [command, "The next steps \(command) are all ready to go now."] {
             var speech = CoworkSpeechInterruption(playbackStartedAt: 10)
             let event = TranscriptEvent(text: heard, isFinal: true, at: 13, audio: 10...13)
-            #expect(speech.shouldStop(for: event, name: "example", ownVoice: voice))
+            do { let stops = speech.shouldStop(for: event, name: "example", ownVoice: voice); #expect(stops) }
         }
     }
 
@@ -251,10 +251,10 @@ extension CoworkTests {
         var speech = CoworkSpeechInterruption(playbackStartedAt: 10)
         let scattered = TranscriptEvent(text: "The best steps are quite ready to go tomorrow.",
                                         isFinal: true, at: 13, audio: 10...13)
-        #expect(!speech.shouldStop(for: scattered, name: "example", ownVoice: voice))
+        do { let stops = speech.shouldStop(for: scattered, name: "example", ownVoice: voice); #expect(!stops) }
         let together = TranscriptEvent(text: "The next steps let me speak are all ready to go now.",
                                        isFinal: true, at: 13, audio: 10...13)
-        #expect(speech.shouldStop(for: together, name: "example", ownVoice: voice))
+        do { let stops = speech.shouldStop(for: together, name: "example", ownVoice: voice); #expect(stops) }
     }
 
     @Test func ownVoiceMatchKeepsUnmatchedWordsInHeardOrder() {
@@ -277,7 +277,7 @@ extension CoworkTests {
         let late = TranscriptEvent(text: "check this now", isFinal: true, at: 14, audio: 11...12.1)
         #expect(voice.isOwn(late))
         var speech = CoworkSpeechInterruption(playbackStartedAt: 12)
-        #expect(!speech.shouldStop(for: late, name: "example", ownVoice: voice))
+        do { let stops = speech.shouldStop(for: late, name: "example", ownVoice: voice); #expect(!stops) }
     }
 
     @Test func ownVoiceDoesNotHideOneSecondOfOtherSpeech() {
@@ -286,8 +286,8 @@ extension CoworkTests {
         var speech = CoworkSpeechInterruption(playbackStartedAt: 10)
         let first = TranscriptEvent(text: "hello", isFinal: false, at: 10.4, audio: 10...10.4)
         let second = TranscriptEvent(text: "hello there", isFinal: true, at: 11, audio: 10...11)
-        #expect(!speech.shouldStop(for: first, name: "example", ownVoice: voice))
-        #expect(speech.shouldStop(for: second, name: "example", ownVoice: voice))
+        do { let stops = speech.shouldStop(for: first, name: "example", ownVoice: voice); #expect(!stops) }
+        do { let stops = speech.shouldStop(for: second, name: "example", ownVoice: voice); #expect(stops) }
     }
 
     @Test func ownVoiceWordsHeardMuchLaterBelongToTheOperator() {
@@ -299,7 +299,7 @@ extension CoworkTests {
         #expect(voice.isOwn(tail))
         #expect(!voice.isOwn(later))
         var speech = CoworkSpeechInterruption(playbackStartedAt: 40)
-        #expect(speech.shouldStop(for: later, name: "example", ownVoice: voice))
+        do { let stops = speech.shouldStop(for: later, name: "example", ownVoice: voice); #expect(stops) }
     }
 
     @Test func ownVoiceMatchingKeepsThePlaybackBoundaryForCommands() {
@@ -308,13 +308,13 @@ extension CoworkTests {
         let event = TranscriptEvent(text: "stop We", isFinal: true, at: 10.4, audio: 9...10.4,
                                     words: [.init(text: "stop ", said: 9...9.5), .init(text: "We", said: 10...10.4)])
         var speech = CoworkSpeechInterruption(playbackStartedAt: 10)
-        #expect(!speech.shouldStop(for: event, name: "example", ownVoice: voice))
+        do { let stops = speech.shouldStop(for: event, name: "example", ownVoice: voice); #expect(!stops) }
 
         voice = CoworkOwnVoice()
         voice.started(1, text: "stop now", at: 10)
         let repeated = TranscriptEvent(text: "stop stop", isFinal: true, at: 10.4, audio: 9...10.4,
                                        words: [.init(text: "stop ", said: 9...9.5), .init(text: "stop", said: 10...10.4)])
-        #expect(!speech.shouldStop(for: repeated, name: "example", ownVoice: voice))
+        do { let stops = speech.shouldStop(for: repeated, name: "example", ownVoice: voice); #expect(!stops) }
     }
 
     @Test func ownVoiceTailDoesNotSwallowTheOperatorsAnswer() {
@@ -334,9 +334,9 @@ extension CoworkTests {
                                              .init(text: "wreck ", said: 10.8...11.2), .init(text: "Then", said: 12...12.2)]
         let late = TranscriptEvent(text: "sample bill wreck Then", isFinal: true, at: 12.4, audio: 10...12.2, words: words)
         var speech = CoworkSpeechInterruption(playbackStartedAt: 12)
-        #expect(!speech.shouldStop(for: late, name: "example", ownVoice: voice))
+        do { let stops = speech.shouldStop(for: late, name: "example", ownVoice: voice); #expect(!stops) }
         let volatile = TranscriptEvent(text: "sample bill wreck Then", isFinal: false, at: 12.4, audio: 10...12.2)
-        #expect(!speech.shouldStop(for: volatile, name: "example", ownVoice: voice))
+        do { let stops = speech.shouldStop(for: volatile, name: "example", ownVoice: voice); #expect(!stops) }
     }
 
     @Test func onlyThreadFailuresQualifyForAThreadRefresh() {
