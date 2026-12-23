@@ -304,8 +304,9 @@ The broker holds privileged tools and credentials, including web search (ScrapeB
 (public destinations are re-checked on every redirect; `fetch_page` and public `http_request` connect to the very
 address they checked, with TLS still verifying the name asked for, so a name that answers public for the
 check and private for the connection reaches nothing), messages between instances and to
-you (no daily limit unless `SHAFT_OPERATOR_PER_DAY`; a macOS notification, and a push on the web UI or Telegram,
-whichever reaches you for that instance: integrations.md), with
+you (no daily limit unless `SHAFT_OPERATOR_PER_DAY`; a push on the web UI or Telegram,
+whichever reaches you for that instance, with a macOS notification as a fallback when the chosen channel has no push
+recipient (web) or cannot reach you (Telegram): integrations.md), with
 files attached from the sender's folder (up to 10, 20 MB each, 50 MB in all; never `secrets/`, `.git/`, `logs/` or
 a file reached through a link); another instance finds them in its `attachments/` (not
 committed), the operator's copy is in `.supervisor/operator-inbox/attachments/`.

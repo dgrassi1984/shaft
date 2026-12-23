@@ -1283,18 +1283,31 @@ MAX_COMMANDS_PER_RUN = 40
 # 100 MB until 2026-10-18, which killed `uv pip install playwright` (its bundled node is 122 MB) with SIGXFSZ, exit
 # 153 and no message — and with it any package shipping a bigger file (torch's libraries).
 RUN_MAX_FILE_BYTES = 1024 ** 3
+OSASCRIPT = "/usr/bin/osascript"
 
 
 def notify(title: str, text: str) -> None:
-    """macOS notification; never fails the call that triggered it."""
+    """Last-resort macOS notification when no other channel can reach the operator. Best effort."""
     def q(s: str) -> str:
         return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
     body = " ".join(text.split())[:220]
     try:
-        subprocess.run(["osascript", "-e", f"display notification {q(body)} with title {q(title)} sound name \"Glass\""],
+        subprocess.run([OSASCRIPT, "-e", f"display notification {q(body)} with title {q(title)} sound name \"Glass\""],
                        capture_output=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         pass
+
+
+def _needs_desktop_notification(channel: str = "web", name: str = "") -> bool:
+    """Check the routed channel (web for provider alerts). Push recipients count even during a web restart."""
+    from .core import log
+    try:
+        from . import telegram, webpush
+        return not telegram.reachable(name) if channel == "telegram" else not webpush.can_wake()
+    except Exception as e:
+        with contextlib.suppress(OSError):
+            log(f"Could not check notification recipients: {type(e).__name__}: {e}")
+        return True
 
 
 class BlockedAddress(Exception):
@@ -1539,10 +1552,13 @@ class Broker:
 
     def _channel_notify(self, title: str, text: str, provider="codex") -> None:
         # Either device path may fail independently; model replies must still reach the instance.
+        def desktop():
+            if _needs_desktop_notification():
+                notify(title, text)
         def phone():
             from . import webpush
             webpush.notify({"title": title, "body": text, "url": "/overview", "tag": f"provider:{provider}"})
-        for send in (lambda: notify(title, text), phone):
+        for send in (desktop, phone):
             try:
                 send()
             except Exception as e:
@@ -3227,7 +3243,7 @@ class Broker:
             from . import pushes
             row = next((r for r in pushes.records(self.project / ".supervisor") if r["file"] == path.name), {})
             held = (row["push_due"], row.get("push_held") or "held") if row.get("push_due") else None
-            if not held:
+            if not held and _needs_desktop_notification(alert[0], self.name):
                 shown = messages.text_without_attachments({"text": text, "attachments": attachments})
                 notify(f"SHAFT · {self.name} {'asks' if kind == 'question' else 'says'}", shown or "(a file)")
             self._answer_comments(path.name, text)

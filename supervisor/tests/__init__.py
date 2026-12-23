@@ -74,6 +74,11 @@ from supervisor import printing   # noqa: E402
 printing.LPSTAT = "/nonexistent/lpstat"
 printing.LP = "/nonexistent/lp"
 
+# Nor real macOS notifications: tests that deliver messages must never show a banner on the operator's screen.
+from supervisor import broker   # noqa: E402
+
+broker.OSASCRIPT = "/nonexistent/osascript"
+
 
 # And out of the operator's Signal and WhatsApp: a test that shows an instance's access would otherwise start the SHAFT
 # app installed on this Mac and ask it. A test of the reader names an app of its own.
