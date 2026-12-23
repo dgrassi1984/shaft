@@ -213,10 +213,14 @@ public protocol SpeechChunking: Sendable {
     mutating func finish() -> [String]
     /// What is still open reads as a finished sentence: it only waits for the next character to be sure.
     var restsOnASentence: Bool { get }
+    /// The markdown behind each sentence the last `feed` or `finish` returned, with what was skipped before it: joined,
+    /// they are the text received so far. Empty from a chunker that does not keep it.
+    var sources: [String] { get }
 }
 
 public extension SpeechChunking {
     var restsOnASentence: Bool { false }
+    var sources: [String] { [] }
 }
 
 /// The microphone and transcriber, or a recorded file standing in for them (Debug test hook).
@@ -229,17 +233,37 @@ public protocol TranscriptSource: AnyObject, Sendable {
     func stop() async
     /// When a voice was last picked up, on VoiceClock; nil when nothing was yet, or the source cannot tell.
     var voicedUntil: TimeInterval? { get }
+    /// The loudest the microphone picked up in the last moments (RMS, 0…1), after echo cancellation; nil when the
+    /// source cannot tell.
+    var recentLevel: Float? { get }
 }
 
 public extension TranscriptSource {
     func finish() async { await stop() }
     var voicedUntil: TimeInterval? { nil }
+    var recentLevel: Float? { nil }
 }
 
 /// A long-lived source can report an analyzer failure that happens after start returns.
 public protocol RecoverableTranscriptSource: TranscriptSource {
     func start(language: VoiceLanguage, onFailure: @escaping @Sendable (String) -> Void,
                onResult: @escaping @Sendable (TranscriptEvent) -> Void) async throws
+}
+
+/// Where the speech is: the utterance playing now, or between two the last one played, and how much of it was heard.
+public struct SpeechPosition: Sendable, Equatable {
+    public var id: Int
+    /// 1 only when all of it was played; nil when it cannot be told (the utterance is still being generated, and no
+    /// earlier one says how fast this voice speaks).
+    public var fraction: Double?
+    /// Utterances that ended without being played whole: the audio engine was down, or their speech stopped coming.
+    public var lost: Set<Int>
+
+    public init(id: Int, fraction: Double?, lost: Set<Int> = []) {
+        self.id = id
+        self.fraction = fraction
+        self.lost = lost
+    }
 }
 
 /// Speech out in the instance's voice. Utterances play in the order queued.
@@ -258,10 +282,13 @@ public protocol SpeechOutput: AnyObject, Sendable {
     func stopAll()
     /// Pause in place: nothing plays, and what is queued meanwhile waits. Off: it carries on from there.
     func hold(_ on: Bool)
+    /// The utterance that has begun and not finished, as played, never as generated; between two, the last one played.
+    var position: SpeechPosition? { get }
 }
 
 public extension SpeechOutput {
     func hold(_ on: Bool) {}
+    var position: SpeechPosition? { nil }
 
     func prepareVoice(identifier: String?, name: String?, language: VoiceLanguage) async
         -> (message: String?, standInName: String?) {

@@ -903,7 +903,7 @@ class Handler(BaseHTTPRequestHandler):
                                                     for m in history):
                 return self._error(400, "history is the conversation so far: user and assistant messages")
             return self._warm(model, messages + history, app, cid, channel, body.get("cowork") is True, pick,
-                              text.strip(), body.get("tones") is True)
+                              text.strip(), body.get("tones") is True, changed=body.get("changed") is True)
         messages = body.get("messages") or []
         if route == "/v1/chat/end":
             return self._end(model, messages, cid)
@@ -932,9 +932,9 @@ class Handler(BaseHTTPRequestHandler):
                 **({"cowork": True} if voice and cowork else {}), **({"tones": True} if voice and tones else {})}
 
     def _warm(self, model: str, messages: list[dict], app: str, cid: str, channel: str, cowork: bool = False,
-              pick: dict | None = None, text: str = "", tones: bool = False) -> None:
+              pick: dict | None = None, text: str = "", tones: bool = False, changed: bool = False) -> None:
         """`text`: the operator is speaking, and this is what was heard so far. A running session then prepares again
-        (template talk.prepare); without it, one already up is left as it is."""
+        (template talk.prepare); `changed` reopens it after an interrupted spoken answer."""
         start = time.monotonic()
         why = None
         if Handler.voice is None or VOICE_SESSION_IDLE_S <= 0:
@@ -949,7 +949,7 @@ class Handler(BaseHTTPRequestHandler):
                     talk_id = self.conversations.talk_id(
                         model, [m for m in messages if m.get("role") == "system"], cid, channel)
                 request = {**self._request(messages, talk_id, app, voice=True, cowork=cowork, tones=tones), "type": "warm",
-                           **({"text": text} if text else {})}
+                           **({"text": text} if text else {}), **({"changed": True} if changed else {})}
                 if not cowork or text:            # Co-work listens all day: only a request being said holds
                     self.holds.keep(model, talk_id, COWORK_HOLD_S if cowork else TALK_HOLD_S)
 

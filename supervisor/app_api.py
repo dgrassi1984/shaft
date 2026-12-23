@@ -28,6 +28,8 @@ memory (web_chat.Relay.events), on its own thread of the same server for as long
 Held, it counts as watching the chat.
 POST /app/v1/chat/<n>/voice/warm prepares the conversation's voice process in the background (§6.2).
 POST /app/v1/chat/<n>/voice/heard keeps how long a spoken turn took to be answered aloud (§6.4).
+POST /app/v1/chat/<n>/voice/position keeps where a spoken answer was interrupted (§6.5).
+POST /app/v1/chat/<n>/voice/log keeps device audio observations (§6.6).
 """
 from __future__ import annotations
 
@@ -1470,7 +1472,7 @@ def _voice_warm(req: Request, n: str) -> Response:
         why = "there is no open chat"
         log(f"{n}: voice session not warmed ({why})")
         return _json(200, {"warming": False, "why": why})
-    threading.Thread(target=web_chat.warm_voice, args=(chat, text, over), daemon=True).start()
+    web_chat.schedule_voice_warm(chat, text, over)
     return _json(202, {"warming": not over})
 
 
@@ -1496,6 +1498,70 @@ def _voice_heard(req: Request, n: str) -> Response:
     if not chat or not web_chat.voice_heard(n, chat["id"], mid, *map(float, spent), marks=marks):
         raise Refusal(404, "not_found", "There is no such spoken message in this chat.")
     return _json(200, {"kept": True})
+
+
+def _voice_position(req: Request, n: str) -> Response:
+    from . import web_chat
+    body = _body(req)
+    position = {k: _str(body, k) for k in ("cid", "reply", "before", "heard", "cut", "cut_heard", "why")}
+    if any(len(s) > 100000 for s in position.values()):
+        raise Refusal(400, "bad_request", "Voice position strings are at most 100000 characters each.")
+    for value in position.values():
+        _voice_utf8(value)
+    if position["why"] not in ("speech", "stop", "end", "sound"):
+        raise Refusal(400, "bad_request", "why is speech, stop, end or sound.")
+    try:
+        chat = web_chat.target(n, position["cid"], writing=False)
+    except web_chat.Refused:
+        chat = None
+    if not chat or not web_chat.voice_position(n, chat["id"], position):
+        raise Refusal(404, "not_found", "There is no such reply in this chat.")
+    return _json(200, {"kept": True})
+
+
+def _voice_utf8(value: str) -> None:
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise Refusal(400, "bad_request", "Voice strings must be valid UTF-8.") from None
+
+
+VOICE_LOG_FIELDS = ("kind", "state", "heard", "playing", "route", "words", "matched", "lag_s", "level_db", "volume", "at_s")
+
+
+def _voice_log(req: Request, n: str) -> Response:
+    from . import web_chat
+    body = _body(req)
+    cid, rows = _str(body, "cid"), body.get("rows")
+    _voice_utf8(cid)
+    try:
+        chat = web_chat.target(n, cid, writing=False)
+    except web_chat.Refused:
+        chat = None
+    if not chat:
+        raise Refusal(404, "not_found", "There is no such chat.")
+    if not isinstance(rows, list) or len(rows) > 50:
+        raise Refusal(400, "bad_request", "rows is a list of at most 50 audio observations.")
+    kept = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("kind") not in ("barge", "echo", "stop", "add"):
+            raise Refusal(400, "bad_request", "Each row needs a kind: barge, echo, stop or add.")
+        clean = {}
+        for k in VOICE_LOG_FIELDS:
+            if k not in row:
+                continue
+            value = row[k]
+            if isinstance(value, str):
+                _voice_utf8(value)
+                value = value[:300]
+            elif isinstance(value, float) and not math.isfinite(value):
+                raise Refusal(400, "bad_request", "Audio observation numbers must be finite.")
+            elif value is not None and not isinstance(value, (int, float, bool)):
+                raise Refusal(400, "bad_request", "Audio observation fields must be scalar values.")
+            clean[k] = value
+        kept.append(clean)
+    web_chat.voice_log(n, chat["id"], kept)
+    return _json(200, {"kept": len(kept)})
 
 
 def _speech(req: Request) -> Response:
@@ -2658,6 +2724,7 @@ def _reminder_action(req: Request, rid: str, act: str) -> Response:
 CONFIG_FIELDS = {"model": "LLM_MODEL", "effort": "LLM_REASONING_EFFORT",
                  "wake_interval": "WAKE_INTERVAL_MINUTES", "operator_name": "OPERATOR_NAME",
                  "voice_mode": "VOICE_MODE", "voice_effort": "VOICE_REASONING_EFFORT",
+                 "reading_progress": "READING_PROGRESS",
                  **{f"watch_{kind}": key for kind, key in CONFIG_KEYS.items()}}
 
 
@@ -2715,6 +2782,8 @@ def _settings(n: str, cfg: dict | None = None) -> dict:
             # As config.env has them (the defaults when it does not), so `expect` compares what was shown
             "voice_mode": {"value": cfg.get("VOICE_MODE", opconfig.VOICE_DEFAULTS["VOICE_MODE"]),
                            "choices": list(opconfig.VOICE_MODES)},
+            "reading_progress": {"value": cfg.get("READING_PROGRESS", opconfig.VOICE_DEFAULTS["READING_PROGRESS"]),
+                                 "choices": list(opconfig.VOICE_MODES)},
             "voice_effort": {"value": cfg.get("VOICE_REASONING_EFFORT", opconfig.VOICE_DEFAULTS["VOICE_REASONING_EFFORT"]),
                              "choices": [""] + list(efforts) if efforts is not None else None}}
 
@@ -4054,6 +4123,8 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/chat/{N}/stream", {"GET": _stream}),
     (rf"/chat/{N}/voice/warm", {"POST": _voice_warm}),
     (rf"/chat/{N}/voice/heard", {"POST": _voice_heard}),
+    (rf"/chat/{N}/voice/position", {"POST": _voice_position}),
+    (rf"/chat/{N}/voice/log", {"POST": _voice_log}),
     (r"/speech", {"POST": _speech}),
     (rf"/chat/{N}/(?P<act>new|cowork|rename|unqueue|requeue|uncycle|recycle|stop|end|reopen|clear|model|seen|away)", {"POST": _action}),
     (rf"/chat/{N}/{CID}", {"GET": _feed}),

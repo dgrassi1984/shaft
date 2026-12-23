@@ -771,6 +771,32 @@ struct DecodingTests {
         #expect(content.canEnd)
     }
 
+    @Test func assistantSpokenDecodesTolerantly() throws {
+        let fields = #""key":"a1","k":1,"ts":"2026-12-14T09:00:00Z","content":"👩‍💻e\u0301 \n Rest  ","activity":[],"incomplete":false,"docs":[],"answered":[],"opened":[],"last":true"#
+        let decoder = SHAFTJSON.decoder()
+        let old = try decoder.decode(AssistantItem.self, from: Data("{\(fields)}".utf8))
+        #expect(old.spoken == nil)
+        #expect(old.unheard == nil)
+        for invalid in ["null", "{}", #"{"chars":"five","line":"Interrupted aloud"}"#] {
+            let answer = try decoder.decode(AssistantItem.self, from: Data(#"{\#(fields),"spoken":\#(invalid)}"#.utf8))
+            #expect(answer.spoken == nil)
+            #expect(answer.unheard == nil)
+        }
+
+        let cases: [(String, String?)] = [
+            ("5", "Rest  "), ("4", "\u{0301} \n Rest  "), ("0", "👩‍💻e\u{0301} \n Rest  "),
+            ("null", nil), ("-1", nil), ("12", nil), ("14", nil), ("100", nil),
+        ]
+        for (chars, rest) in cases {
+            let spoken = #"{"chars":\#(chars),"exact":false,"why":"speech","line":"Interrupted aloud"}"#
+            let answer = try decoder.decode(AssistantItem.self, from: Data(#"{\#(fields),"spoken":\#(spoken)}"#.utf8))
+            #expect(answer.spoken?.chars == Int(chars))
+            #expect(answer.spoken?.line == "Interrupted aloud")
+            #expect(answer.unheard == rest)
+            #expect(try decoder.decode(AssistantItem.self, from: SHAFTJSON.encoder().encode(answer)) == answer)
+        }
+    }
+
     @Test func aPartialFeedKeepsWhatItLeavesOut() throws {
         let full = try SHAFTJSON.decoder().decode(Feed.self, from: Self.fixture("queued"))
         let partial = try SHAFTJSON.decoder().decode(Feed.self, from: Self.fixture("live-partial"))

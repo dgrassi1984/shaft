@@ -490,6 +490,22 @@ public final class APIClient: Sendable {
                                                   marks: marks.isEmpty ? nil : marks.mapValues { min(max(0, $0), 3600) }))
     }
 
+    /// How much of a reply said aloud was heard when it was cut (§6.5).
+    public func voicePosition(_ instance: String, cid: String, _ heard: HeardReply) async throws {
+        struct Body: Encodable { let cid, reply, before, heard, cut, cut_heard, why: String }
+        struct Answer: Decodable { let kept: Bool }
+        let _: Answer = try await post("/app/v1/chat/\(instance)/voice/position",
+                                       json: Body(cid: cid, reply: heard.reply, before: heard.before, heard: heard.heard,
+                                                  cut: heard.cut, cut_heard: heard.cutHeard, why: heard.why.rawValue))
+    }
+
+    /// What the microphone heard while the instance spoke (§6.6).
+    public func voiceLog(_ instance: String, cid: String, rows: [VoiceSoundRow]) async throws {
+        struct Body: Encodable { let cid: String; let rows: [VoiceSoundRow] }
+        struct Answer: Decodable { let kept: Int }
+        let _: Answer = try await post("/app/v1/chat/\(instance)/voice/log", json: Body(cid: cid, rows: rows))
+    }
+
     /// Refine a dictated 16 kHz mono 16-bit WAV clip on the server Mac (§28).
     /// Throws `APIError` (422/503 refusals mean the caller keeps the on-device text).
     public func transcribe(clip: Data, language: VoiceLanguage, instance: String? = nil) async throws -> String {

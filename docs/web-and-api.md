@@ -760,8 +760,8 @@ and chat design. The native chat apps talk to the same service through a JSON AP
 - In the web UI, each instance's other pages sit behind the chat's ⋯ menu: **Summary**, **Config** (its **standing orders** first — each in force
   with its Drop, the recent dropped orders with Restore, the corrections its messages are still checked against, a field to add one, all through `shaft orders`
   ([architecture](architecture.md)) — then `config.env`, a field per key; each value is named for its key; the voice
-  keys `VOICE_MODE` (on/off: the apps' Talk button) and `VOICE_REASONING_EFFORT` (empty: its own effort) are always
-  listed, with their choices, as the apps' Settings show them),
+  keys `VOICE_MODE` (on/off: the apps' Talk button), `VOICE_REASONING_EFFORT` (empty: its own effort) and
+  `READING_PROGRESS` (on/off: app progress signals) are always listed, with their choices, as the apps' Settings show them),
   **Drive** (`drive.md` for that instance: the diff is shown in full, then Apply saves it and Back keeps your text; an
   unsaved edit is kept in this browser and restored after a reload, and leaving asks first, as it does for an
   unsaved Config or Settings value),

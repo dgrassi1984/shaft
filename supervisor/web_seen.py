@@ -6,6 +6,7 @@ that comparison until the conversation is read again. Stdlib only.
 """
 from __future__ import annotations
 
+import json
 import threading
 from datetime import datetime
 
@@ -48,6 +49,17 @@ def _marks(device: str, name: str) -> dict:
         if data != old:
             web._write(STORE, data)
         return data["operator"].get(name, {})
+
+
+def shared_mark(name: str, cid: str) -> dict | None:
+    """Read an actual shared mark, without pairing fallbacks or migrating the store on a reply."""
+    from . import core
+    try:
+        data = json.loads((core.SUP_DIR / "web" / STORE).read_text())
+    except FileNotFoundError:
+        return None
+    # The file is atomically replaced. Legacy folding can consult chats, so do it outside the seen lock.
+    return _operator(data)["operator"].get(name, {}).get(cid)
 
 
 def _advance(name: str, cid: str, mark: dict) -> None:

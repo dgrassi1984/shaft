@@ -1,0 +1,192 @@
+import Foundation
+
+/// Tells the instance's own voice, leaking into the microphone past echo cancellation, from the operator's.
+///
+/// The leak has two marks together: it says the words being played, and it says them while they are played. The operator
+/// repeating words just heard says them later; the operator talking over the speech says other words. So neither is
+/// held back, and the microphone is never closed while the instance speaks.
+struct SpokenTimeline: Sendable {
+    private struct Utterance: Sendable {
+        var id: Int
+        var text: String
+        /// `at`: characters said before it; `held`: how long the speech was held before it was played.
+        var words: [(text: String, at: Double, held: TimeInterval)]
+        var length: Double
+        var start: TimeInterval
+        var end: TimeInterval?
+        /// How long it was held in all.
+        var held: TimeInterval = 0
+    }
+
+    struct Match: Equatable {
+        /// Words heard, and those of them that were playing when they were heard.
+        var words = 0, matched = 0
+        /// How many of the first words heard are its own, in a row: yours may follow.
+        var leading = 0
+        /// The first word alone is known closely enough to be its own (`loneSpread`).
+        var leadsForSure = false
+        /// The last word heard is not one that was playing, and is a command ("stop", "add").
+        var endsInCommand = false
+        /// From a word being played to being heard, in the middle of the matched ones.
+        var lag: TimeInterval?
+
+        /// Its own voice: every word was playing, one wrong allowed in four or more (a leak is faint, and misheard).
+        var isEcho: Bool { matched > 0 && !endsInCommand && words - matched <= (words >= 4 ? 1 : 0) }
+    }
+
+    private var utterances: [Utterance] = []
+    /// Seconds this voice takes for a character, once an utterance was heard whole.
+    private var pace: Double?
+    /// The speech is held since then.
+    private var heldAt: TimeInterval?
+
+    /// A usual pace, and how far from it a voice not heard yet may be; a known one varies less.
+    static let usualPace = 0.07, unknownSpread = 1.4, knownSpread = 1.15
+    /// A word is heard at most this long after it is played (the way out through Bluetooth, the way in), and this much
+    /// before it (the time an utterance began is not exact).
+    static let latest: TimeInterval = 0.7, earliest: TimeInterval = 0.2
+    /// The transcriber's results come this late at most: what was played before is of no use any more.
+    static let kept: TimeInterval = 15
+    /// A word heard alone is its own only when it is known this closely when it was played: a lone word interrupts
+    /// nothing unless it is a command, and a command said over a long sentence must not be lost.
+    static let loneSpread: TimeInterval = 1
+    /// A pace outside these is no voice's: something stopped the sound midway (a call).
+    static let paces = 0.03...0.15
+
+    var isEmpty: Bool { utterances.isEmpty }
+    /// What was playing last, for the log.
+    var lastText: String { utterances.last?.text ?? "" }
+
+    mutating func started(_ id: Int, text: String, at: TimeInterval) {
+        utterances.removeAll { ($0.end ?? at) < at - Self.kept }
+        var said = 0.0
+        var words: [(String, Double, TimeInterval)] = []
+        for token in text.split(whereSeparator: \.isWhitespace) {
+            for word in VoiceTurn.normalized(String(token)).split(separator: " ") { words.append((String(word), said, 0)) }
+            said += Double(token.count + 1)
+        }
+        utterances.append(Utterance(id: id, text: text, words: words, length: max(said, 1), start: at))
+    }
+
+    mutating func finished(_ id: Int, at: TimeInterval) {
+        guard let index = utterances.firstIndex(where: { $0.id == id && $0.end == nil }) else { return }
+        utterances[index].end = at
+        let whole = utterances[index]
+        let taken = (at - whole.start - whole.held) / whole.length
+        if whole.length >= 20, Self.paces.contains(taken) { pace = taken }
+    }
+
+    /// The speech is held in place, or goes on from there: what is left of it is played that much later.
+    mutating func hold(_ on: Bool, at: TimeInterval) {
+        if on { heldAt = heldAt ?? at; return }
+        guard let since = heldAt else { return }
+        heldAt = nil
+        for index in utterances.indices where utterances[index].end == nil {
+            let said = (since - utterances[index].start - utterances[index].held) / (pace ?? Self.usualPace)
+            for word in utterances[index].words.indices where utterances[index].words[word].at > said {
+                utterances[index].words[word].held += at - since
+            }
+            utterances[index].held += at - since
+        }
+    }
+
+    /// The speech was cut: what was playing stopped there.
+    mutating func cut(at: TimeInterval) {
+        let at = heldAt ?? at
+        heldAt = nil
+        for index in utterances.indices where utterances[index].end == nil {
+            // Its words up to here were played at the pace, not squeezed into the time it had.
+            let pace = pace ?? Self.usualPace
+            let spoken = at - utterances[index].start - utterances[index].held
+            let reached = spoken / pace * Self.unknownSpread
+            utterances[index].words.removeAll { $0.at > reached }
+            utterances[index].length = max(1, spoken / pace)
+            utterances[index].end = at
+        }
+    }
+
+    /// How a transcriber's result compares with what was playing while it was said.
+    func match(_ event: TranscriptEvent, text: String) -> Match {
+        let heard = VoiceTurn.normalized(text).split(separator: " ").map(String.init)
+        var match = Match(words: heard.count)
+        guard !heard.isEmpty, !utterances.isEmpty else { return match }
+        // A volatile result's range may begin with a silence: its words take half a second each at most, and come up
+        // to a second late.
+        let until = event.audio?.upperBound ?? event.at
+        let from = max(event.audio?.lowerBound ?? -.infinity, until - Double(heard.count) * 0.5 - 1)
+        let played = utterances.flatMap { played($0) }
+        // Word times, one per word, when the final result says them.
+        let times: [ClosedRange<TimeInterval>]? = {
+            let each = event.words.flatMap { word in
+                VoiceTurn.normalized(word.text).split(separator: " ").map { _ in word.said }
+            }
+            return each.count == heard.count ? each : nil
+        }()
+        func canBe(_ word: Int, _ spoken: (text: String, from: TimeInterval, to: TimeInterval)) -> Bool {
+            let said = times?[word] ?? min(from, until)...until
+            return heard[word] == spoken.text && (heard.count > 1 || spoken.to - spoken.from <= Self.loneSpread)
+                && said.upperBound >= spoken.from - Self.earliest
+                && said.lowerBound <= spoken.to + Self.latest
+        }
+        // The longest run of heard words found in the played ones in the same order.
+        var best = [[(count: Int, lags: [TimeInterval])]](
+            repeating: Array(repeating: (0, []), count: played.count + 1), count: heard.count + 1)
+        for i in heard.indices {
+            for j in played.indices {
+                if canBe(i, played[j]) {
+                    let lag = times.map { [$0[i].lowerBound - (played[j].from + played[j].to) / 2] } ?? []
+                    best[i + 1][j + 1] = (best[i][j].count + 1, best[i][j].lags + lag)
+                } else {
+                    best[i + 1][j + 1] = best[i][j + 1].count >= best[i + 1][j].count ? best[i][j + 1] : best[i + 1][j]
+                }
+            }
+        }
+        let found = best[heard.count][played.count]
+        match.matched = found.count
+        // Every one of the first words found, up to the first that is not.
+        while match.leading < heard.count, best[match.leading + 1][played.count].count == match.leading + 1 {
+            match.leading += 1
+        }
+        match.leadsForSure = match.leading > 0 && played.indices.contains {
+            canBe(0, played[$0]) && played[$0].to - played[$0].from <= Self.loneSpread
+        }
+        if heard.count > 1, best[heard.count - 1][played.count].count == found.count {
+            match.endsInCommand = VoiceTurn.isStopWord(heard[heard.count - 1]) || VoiceTurn.addsToReply(heard[heard.count - 1]) == true
+        }
+        if !found.lags.isEmpty { match.lag = found.lags.sorted()[found.lags.count / 2] }
+        return match
+    }
+
+    /// When each word of an utterance may have been played: exact in proportion for one heard whole, else at the pace.
+    private func played(_ utterance: Utterance) -> [(text: String, from: TimeInterval, to: TimeInterval)] {
+        utterance.words.map { word in
+            if let end = utterance.end {
+                let at = utterance.start + word.held
+                    + (end - utterance.start - utterance.held) * min(1, word.at / utterance.length)
+                return (word.text, at, at)
+            }
+            let spread = pace == nil ? Self.unknownSpread : Self.knownSpread
+            let after = word.at * (pace ?? Self.usualPace)
+            return (word.text, utterance.start + word.held + after / spread, utterance.start + word.held + after * spread)
+        }
+    }
+}
+
+/// One thing the microphone heard while the instance spoke, or just after: kept on the server (§6.6), to tell from a real
+/// iPhone what is its own voice and what is yours.
+public struct VoiceSoundRow: Sendable, Equatable, Encodable {
+    public enum Kind: String, Sendable, Encodable { case barge, echo, stop, add }
+
+    public var kind: Kind
+    public var state: String
+    public var heard: String
+    public var playing: String
+    public var words: Int
+    public var matched: Int
+    public var lag_s: Double?
+    /// Filled in by the session: the audio route, the microphone's level and the playback volume then.
+    public var route: String?
+    public var level_db: Double?
+    public var volume: Double?
+    public var at_s: Double
+}

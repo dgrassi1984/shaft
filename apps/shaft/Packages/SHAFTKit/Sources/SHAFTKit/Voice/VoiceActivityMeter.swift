@@ -7,6 +7,8 @@ import Foundation
 /// of a turn needs the transcriber's words too (VoiceTurn.quiet).
 struct VoiceActivityMeter {
     private(set) var voicedUntil: TimeInterval?
+    /// The loudest of the last moments: it halves in about a second of anything quieter.
+    private(set) var recentLevel: Float = 0
     /// The background's level: it falls at once to anything quieter, and rises slowly under anything louder.
     private var background: Float = 0.002
 
@@ -16,6 +18,7 @@ struct VoiceActivityMeter {
     static let windowS: TimeInterval = 0.02
     /// The background doubles in about two seconds of unbroken louder sound.
     static let rise: Float = 1.007
+    static let fade: Float = 0.986
 
     mutating func hear(_ buffer: AVAudioPCMBuffer, endingAt end: TimeInterval) {
         let frames = Int(buffer.frameLength), rate = buffer.format.sampleRate
@@ -38,6 +41,7 @@ struct VoiceActivityMeter {
 
     mutating func hear(level: Float, endingAt end: TimeInterval) {
         if level > max(background * Self.above, Self.faintest) { voicedUntil = end }
+        recentLevel = max(level, recentLevel * Self.fade)
         background = level < background ? max(level, 0.0005) : min(background * Self.rise, level)
     }
 }

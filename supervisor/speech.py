@@ -515,8 +515,7 @@ class Manager:
             # Exception payloads from engines can contain the text. Only use our own messages.
             reason = str(exc) if isinstance(exc, Unavailable) else "The speech engine process failed."
             core.log(f"speech {self.engine} ({len(text)} characters): {reason}")
-            if not started:
-                raise Unavailable(reason) from None
+            raise Unavailable(reason) from None
         finally:
             with self.lock:
                 self.idle_since = time.monotonic()

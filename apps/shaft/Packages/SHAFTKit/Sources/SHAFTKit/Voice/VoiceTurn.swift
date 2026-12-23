@@ -20,6 +20,10 @@ import Foundation
 ///   (`addWords`), the speech is held where it is, what you say goes to the server as a message of the running reply
 ///   (read at the instance's next step, or answered right after it), and the speech carries on. What the reply says
 ///   meanwhile is queued, not dropped. Add with nothing said after it is given up, and "stop" still stops.
+/// - **Its own voice is not you.** Words heard while the very same words are played are its own voice leaking into the
+///   microphone (`SpokenTimeline`): they stop nothing, add nothing and are never your turn, however many they are and
+///   also when they are transcribed only after it finished speaking. Yours are heard as before, a repeated word of its
+///   too, since you say it after it was played.
 /// - **Backchannels and echo are not interjections.** Words heard while it thinks or speaks that never reach that
 ///   many words (an "okay" while it speaks) are dropped at the end of their turn and never sent. The one exception is
 ///   a stop word.
@@ -74,6 +78,16 @@ public struct VoiceTurn: Sendable {
     private var waiting = false
     private var ducked = false
     private var shown = ""
+
+    /// What the replies said aloud and how far it got; when its words were played.
+    private var spoken = SpokenRecord()
+    private var timeline = SpokenTimeline()
+    /// The speech was cut for this reason, and `takeCut` has not told yet what was heard.
+    private var cutFor: HeardReply.Why?
+    private var cutRunning: String?
+    /// For the log (`takeSoundRows`).
+    private var soundRows: [VoiceSoundRow] = []
+    private var loggedEcho = -1
 
     private var heard = Heard()
     /// What you are saying is added to the reply under way: its speech is held, not dropped.
@@ -146,9 +160,9 @@ public struct VoiceTurn: Sendable {
         case .announceVoiceSubstitution(let line):
             voiceAnnouncement = line
             if state == .idle || state == .listening { speakVoiceAnnouncement() }
-        case .end:
+        case .end(let at):
             out.append(.stopSpeaking)
-            endAdding()
+            endAdding(at: at)
             queued.removeAll()
             statusIds.removeAll()
             if working {
@@ -164,6 +178,37 @@ public struct VoiceTurn: Sendable {
             if case .tick(let at) = input { syncWaiting(at: at) } else { syncWaiting(at: nil) }
         }
         return out
+    }
+
+    /// What was heard of each reply just cut, once, right after the input that cut the speech (`.stopSpeaking`), with the
+    /// output's position read before it is stopped. Empty when nothing was cut.
+    mutating func takeCut(position: SpeechPosition?) -> (why: HeardReply.Why?, replies: [HeardReply]) {
+        guard let why = cutFor else { return (nil, []) }
+        defer { cutFor = nil; cutRunning = nil }
+        return (why, spoken.cut(why: why, position: position, running: cutRunning))
+    }
+
+    /// The conversation closes: what was heard of what it was saying. Read before the output is stopped.
+    mutating func takeCutAtEnd(position: SpeechPosition?) -> [HeardReply] {
+        guard state != .ended else { return [] }
+        return spoken.cut(why: .end, position: position, running: replyOpen && reply.running ? reply.id : nil)
+    }
+
+    /// Before your next turn: what was heard of the replies whose sound broke off (`lost`, SpeechPosition) though nobody
+    /// talked over them.
+    mutating func takeLost(_ lost: Set<Int>) -> [HeardReply] { spoken.lost(lost) }
+
+    /// What the microphone heard over the speech since the last call.
+    mutating func takeSoundRows() -> [VoiceSoundRow] {
+        defer { soundRows = [] }
+        return soundRows
+    }
+
+    private mutating func log(_ kind: VoiceSoundRow.Kind, _ text: String, _ match: SpokenTimeline.Match, at: TimeInterval) {
+        guard !timeline.isEmpty else { return }
+        soundRows.append(VoiceSoundRow(kind: kind, state: state.rawValue, heard: String(text.suffix(300)),
+                                       playing: String(timeline.lastText.prefix(300)), words: match.words,
+                                       matched: match.matched, lag_s: match.lag, at_s: at))
     }
 
     // MARK: - Inputs
@@ -226,6 +271,8 @@ public struct VoiceTurn: Sendable {
             lastSpoken = text
             speechEndedAt = nil
             speakingID = id
+            timeline.started(id, text: text, at: at)
+            spoken.started(id)
             guard !statusIds.contains(id) else { return }
             if state == .thinking { setState(.speaking) }
             if let from = latencyFrom, id >= from, let sentAt {
@@ -236,6 +283,8 @@ public struct VoiceTurn: Sendable {
         case .speechFinished(let id, let at):
             guard queued.removeValue(forKey: id) != nil else { return }
             statusIds.remove(id)
+            timeline.finished(id, at: at)
+            spoken.finished(id)
             if speakingID == id {
                 speakingID = nil
                 speechEndedAt = at
@@ -254,7 +303,7 @@ public struct VoiceTurn: Sendable {
                     if autoSend { submit(at: at) }
                     else if !heard.volatile.isEmpty { promoteVolatile() }
                 } else {
-                    abandonTurn()
+                    abandonTurn(at: at)
                 }
                 forgetPromoted()       // this capture has ended, so there is no late final to match
             }
@@ -265,7 +314,7 @@ public struct VoiceTurn: Sendable {
             heard = Heard()                // what was heard of it so far was its own voice, or a backchannel
             heard.interrupting = true
             heard.lastSpeechAt = at
-            startAdding()
+            startAdding(at: at)
         case .autoSend(let on, _):
             autoSend = on              // the next tick ends a turn already paused long enough
         case .replyStopped(let id, let at):
@@ -330,6 +379,25 @@ public struct VoiceTurn: Sendable {
                 }
             }
         }
+        // Its own voice, whenever the transcriber tells. Once you are talking its speech is cut or held, and a result
+        // that is all its own is still taken for yours: your words are never lost.
+        let match = timeline.match(event, text: text)
+        if !heard.visible, match.isEcho {
+            heard.volatile = ""
+            if loggedEcho != nextId {                 // once for what was queued then: a leak repeats at every result
+                loggedEcho = nextId
+                log(.echo, text, match, at: event.at)
+            }
+            return
+        }
+        // Its words and then yours, in one result: yours alone count, for a command as for the turn.
+        // One word of its own is left out only where it would make a command of yours, or hide one: you may be repeating it.
+        if match.leading > 0, match.leading < match.words {
+            let yours = Self.dropping(match.leading, wordsOf: text)
+            let first = String(text.prefix { !$0.isWhitespace })
+            if match.leading >= 2 || match.leadsForSure
+                && (Self.isStopWord(yours) || Self.isStopWord(first) || Self.addsToReply(first) == true) { text = yours }
+        }
         // A final result for a short echo can arrive after the speech has finished.
         if !heard.visible, queued.isEmpty, let speechEndedAt, let audio = event.audio,
            Self.wordCount(text) < tuning.bargeWords, !isPastSpeech(text, audio: audio, endedAt: speechEndedAt) { return }
@@ -356,6 +424,7 @@ public struct VoiceTurn: Sendable {
         }
         // Checked before barge-in, so "Stop it." (two words) stops at once instead of first showing you talking.
         if event.isFinal && heard.interrupting && Self.isStopWord(heard.finalText) {
+            log(.stop, heard.live, match, at: event.at)
             stop(at: event.at)
             return
         }
@@ -364,9 +433,15 @@ public struct VoiceTurn: Sendable {
                 becomeVisible()
             } else if state == .thinking || state == .speaking {
                 switch moreAdded ? true : Self.addsToReply(heard.live) {
-                case true?: startAdding()
+                case true?:
+                    log(.add, heard.live, match, at: event.at)
+                    startAdding(at: event.at)
                 case nil where !event.isFinal: break   // one word that may become "aggiungi": the next result says
-                default: if Self.wordCount(heard.live) >= bargeWords { bargeIn(at: event.at) }
+                default:
+                    if Self.wordCount(heard.live) >= bargeWords {
+                        log(.barge, heard.live, match, at: event.at)
+                        bargeIn(at: event.at)
+                    }
                 }
             }
         }
@@ -383,15 +458,17 @@ public struct VoiceTurn: Sendable {
     }
 
     /// Your words go to the reply under way: its speech waits for you.
-    private mutating func startAdding() {
+    private mutating func startAdding(at: TimeInterval) {
         adding = true
+        timeline.hold(true, at: at)
         out.append(.holdSpeaking(true))
         becomeVisible()
     }
 
-    private mutating func endAdding() {
+    private mutating func endAdding(at: TimeInterval) {
         guard adding else { return }
         adding = false
+        timeline.hold(false, at: at)
         out.append(.holdSpeaking(false))
     }
 
@@ -407,7 +484,7 @@ public struct VoiceTurn: Sendable {
     /// You talk over the instance: its speech stops at once, and so does the reply (nothing of it is spoken any
     /// more). What you are saying becomes your next turn, answered by a new reply.
     private mutating func bargeIn(at: TimeInterval) {
-        out.append(.stopSpeaking)
+        cutSpeech(.speech, at: at)
         queued.removeAll()
         statusIds.removeAll()
         stopServerReply()
@@ -415,6 +492,13 @@ public struct VoiceTurn: Sendable {
         chunker = makeChunker()
         syncWorking(at: at)
         becomeVisible()
+    }
+
+    private mutating func cutSpeech(_ why: HeardReply.Why, at: TimeInterval) {
+        cutFor = why
+        cutRunning = replyOpen && reply.running ? reply.id : nil
+        timeline.cut(at: at)
+        out.append(.stopSpeaking)
     }
 
     /// Ask the server to stop the reply you talk over, or the one that may be starting to answer what you added.
@@ -477,7 +561,7 @@ public struct VoiceTurn: Sendable {
         guard !heard.isEmpty || heard.visible else { return }
         if heard.isEmpty {
             // Shown, then taken back by the transcriber, and nothing more said.
-            if at - heard.lastSpeechAt >= tuning.endpointS * 3 { abandonTurn() }
+            if at - heard.lastSpeechAt >= tuning.endpointS * 3 { abandonTurn(at: at) }
             return
         }
         // Send sends a turn; a backchannel or echo heard while it replied is still dropped at its pause (Codex review:
@@ -524,7 +608,7 @@ public struct VoiceTurn: Sendable {
         out.append(added && replyOpen ? .sendAddition(text: text) : .send(text: text))
         show("")
         unduck()
-        endAdding()
+        endAdding(at: at)
         // Still speaking what it had: your words wait their turn at the server, the speech does not.
         setState(added && !queued.isEmpty ? .speaking : .thinking)
         promotedAdded = added && promoted != nil
@@ -546,21 +630,21 @@ public struct VoiceTurn: Sendable {
     }
 
     /// Discard an empty turn or words that never became a turn.
-    private mutating func abandonTurn() {
+    private mutating func abandonTurn(at: TimeInterval) {
         let visible = heard.visible
         heard = Heard()
         guard visible else { return }
         show("")
         unduck()
         let added = adding
-        endAdding()
+        endAdding(at: at)
         setState(added && !queued.isEmpty ? .speaking : replyOpen ? .thinking : .listening)
     }
 
     /// "Stop" said alone while it replied.
     private mutating func stop(at: TimeInterval) {
-        out.append(.stopSpeaking)
-        endAdding()
+        cutSpeech(.stop, at: at)
+        endAdding(at: at)
         queued.removeAll()
         statusIds.removeAll()
         stopServerReply()
@@ -582,6 +666,7 @@ public struct VoiceTurn: Sendable {
         var id: String?
         var drafts = false
         var stepHasText = false
+        var step = 0
         /// The step in progress was cut off by you: its text is not spoken.
         var dropStep = false
         /// Stopped by you, or left after a failure: none of it is spoken.
@@ -621,15 +706,16 @@ public struct VoiceTurn: Sendable {
             }
             guard !reply.dropStep else { return }
             draftAt = at
-            speak(chunker.feed(text), status: false)
+            speakReply(chunker.feed(text), chunker.sources)
         case .stepEnd:
             reply.waiting = false
             if talkingOver || reply.dropStep {
                 reply.dropStep = false
             } else {
-                speak(chunker.finish(), status: false)
+                speakReply(chunker.finish(), chunker.sources)
             }
             chunker = makeChunker()
+            reply.step += 1
             reply.stepHasText = false
             syncWorking(at: at)
         case .status:
@@ -659,11 +745,13 @@ public struct VoiceTurn: Sendable {
             // A stream with no drafts (a typed-only reply) is still spoken, from the answer the chat keeps.
             guard !reply.drafts, !talkingOver else { return }
             var fresh = makeChunker()
-            let sentences = fresh.feed(event.text ?? "") + fresh.finish()
+            var sentences = fresh.feed(event.text ?? ""), sources = fresh.sources
+            sentences += fresh.finish()
+            sources += fresh.sources
             if sentences.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
                 textSinceSend = true
             }
-            speak(sentences, status: false)
+            speakReply(sentences, sources)
         case .end:
             finishReply(at: at, failure: event.failure, flush: event.failure == nil)
         }
@@ -703,7 +791,7 @@ public struct VoiceTurn: Sendable {
 
     private mutating func finishReply(at: TimeInterval, failure: String?, flush: Bool) {
         if flush && reply.running && !reply.dropStep && !talkingOver {
-            speak(chunker.finish(), status: false)
+            speakReply(chunker.finish(), chunker.sources)
         }
         chunker = makeChunker()
         if let id = reply.id {
@@ -736,7 +824,7 @@ public struct VoiceTurn: Sendable {
         guard let since = draftAt, at - since >= Self.restS else { return }
         draftAt = nil
         guard reply.running, reply.stepHasText, !reply.dropStep, !talkingOver, chunker.restsOnASentence else { return }
-        speak(chunker.finish(), status: false)
+        speakReply(chunker.finish(), chunker.sources)
     }
 
     /// With nobody talking for this long the conversation is closed, after saying so: while it is open the instance's
@@ -781,7 +869,7 @@ public struct VoiceTurn: Sendable {
     private mutating func promotePastSpeech() {
         guard !heard.visible, !heard.isEmpty, let speechEndedAt, let audio = heard.audio else { return }
         guard isPastSpeech(heard.live, audio: audio, endedAt: speechEndedAt) else {
-            abandonTurn()
+            abandonTurn(at: speechEndedAt)
             return
         }
         if replyOpen { bargeIn(at: audio.upperBound) } else { becomeVisible() }
@@ -793,7 +881,7 @@ public struct VoiceTurn: Sendable {
         if queued.isEmpty && !replyOpen && (state == .thinking || state == .speaking) {
             if !heard.visible, let audio = heard.audio, let speechEndedAt,
                !isPastSpeech(heard.live, audio: audio, endedAt: speechEndedAt) {
-                abandonTurn()
+                abandonTurn(at: speechEndedAt)
             }
             setState(.listening)
         }
@@ -902,6 +990,17 @@ public struct VoiceTurn: Sendable {
             queued[id] = text
             if status { statusIds.insert(id) }
             out.append(.speak(id: id, text: text, isStatus: status))
+        }
+    }
+
+    /// Sentences of the reply, each with the markdown it was made of (a chunker that does not keep it: the sentence).
+    private mutating func speakReply(_ sentences: [String], _ sources: [String]) {
+        for (index, sentence) in sentences.enumerated() {
+            let id = nextId
+            speak([sentence], status: false)
+            guard nextId > id, let reply = reply.id else { continue }
+            spoken.queued(id: id, reply: reply, step: self.reply.step,
+                          source: sources.count == sentences.count ? sources[index] : sentence + " ")
         }
     }
 

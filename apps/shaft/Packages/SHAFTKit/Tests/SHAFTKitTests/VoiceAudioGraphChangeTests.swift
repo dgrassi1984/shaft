@@ -183,6 +183,9 @@ final class VoiceAudioGraphChangeTests: XCTestCase {
         XCTAssertTrue(done, "speech stalled after a configuration change: \(events.values)")
         XCTAssertEqual(events.values, ["start 1", "finish 1", "start 2", "finish 2"])
         XCTAssertEqual(graph.restarts, 1)
+        // Issue 417 (review): what the stopped engine dropped counted as heard.
+        // The second was dropped too when it was already on the player.
+        XCTAssertEqual(output.position?.lost.contains(1), true)
     }
 
     func testAConfigurationChangeAfterTheSessionStoppedLeavesTheGraphStopped() async throws {

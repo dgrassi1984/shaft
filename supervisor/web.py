@@ -2568,13 +2568,16 @@ class Handler(BaseHTTPRequestHandler):
         if chunk:
             r.headers["Connection"] = "close"
         _compress(r, self.headers.get("Accept-Encoding", ""))
+        chunked_audio = r.stream is not None and r.headers.get("Content-Type") == "audio/pcm"
+        if chunked_audio:
+            self.protocol_version = "HTTP/1.1"
         try:
             self.send_response(r.status)
             for k, v in r.headers.items():
                 for one in v if isinstance(v, list) else [v]:
                     self.send_header(k, one)
             if r.stream is not None:
-                self._pour(r.stream)
+                self._pour(r.stream, chunked=chunked_audio)
                 return
             self.send_header("Content-Length", str(len(r.body)))
             self.end_headers()
@@ -2585,21 +2588,33 @@ class Handler(BaseHTTPRequestHandler):
             if r._after_send is not None:
                 r._after_send()
 
-    def _pour(self, stream: Iterator[bytes]) -> None:
+    def _pour(self, stream: Iterator[bytes], *, chunked: bool = False) -> None:
         """Write a streamed response piece by piece, flushed each time, on this request's own thread (the server is a
         ThreadingHTTPServer: other requests go on meanwhile). It ends when the stream does or the client leaves: a
         write that fails, or a socket the client closed (readable with nothing to read) — then the stream is closed,
         so its `finally` runs at once."""
+        from .speech import Unavailable
         self.close_connection = True
         self.send_header("Connection", "close")
+        if chunked:
+            self.send_header("Transfer-Encoding", "chunked")
         try:
             self.end_headers()
             self.wfile.flush()
             for piece in stream:
-                self.wfile.write(piece)
-                self.wfile.flush()
+                if piece:
+                    self.wfile.write(f"{len(piece):x}\r\n".encode() + piece + b"\r\n" if chunked else piece)
+                    self.wfile.flush()
                 if _client_gone(self.connection):
                     break
+            else:
+                if chunked:
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+        except Unavailable:             # synthesis broke off: a chunk no client accepts, for URLSession takes a stream
+            with contextlib.suppress(OSError):          # that only lacks its last chunk for a whole one
+                self.wfile.write(b"!\r\n")
+                self.wfile.flush()
         except OSError:                           # BrokenPipeError, ConnectionResetError: it left mid-write
             pass
         finally:

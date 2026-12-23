@@ -624,6 +624,7 @@ Native apps normalize this only for drawing; Copy and Reply keep the source.
 | `activity` | list of str | what it did during the reply ("what it did (n)"), oldest first, at most 200 |
 | `model` | object | optional: `{model, name, effort, once?, fallback?}` when this reply ran on a picked model (`chatmodel.shown`). `name` is the display name, `effort` is the chosen effort or null, `once` is `true` for a one-message pick, and `fallback` is the display name of the model that answered when the picked plan channel was unavailable. Absent when the instance answered on its own model |
 | `timing` | object | where the reply's time went, when the API measured it (absent on older answers): `whole` ("2m 01s", from the send to the saved answer) and `lines`, its phases longest first ("1m 10s model, 9 calls, first token 3.2s"), shown as they are under "⏱ <whole>", collapsed; also the numbers they come from (`total_s`, `waited_s`, `waited`, `startup_s`, `prompt_s`, `memory_s`, `model_s`, `model_calls`, `first_token_s`, `first_token_median_s`, `tools_s`, `tools`, `finish_s`, `other_s`, `web_s`) |
+| `spoken` | object | optional, when interrupted aloud (§6.5): `{chars, exact, why, line}`. `chars` is the number of characters of `content` heard, or null when unknown. `exact` is true between sentences, false within one. `line` is a short description to show under the answer |
 | `incomplete` | bool | a partial answer that then failed (content and a failure both) |
 | `failure` | object or null | why it failed and how to recover (below); null for a reply that ended normally |
 | `docs` | list | documents its own tool calls created or changed: `{path, created}` (`created` false: changed); never what another thread or the operator wrote while it ran. In an archived chat a card opens the current document ("Open in the current chat to edit or comment") |
@@ -756,7 +757,8 @@ of `items`, and its reaction shows on the operator's message.
 | `said` | list of str | live | its working lines, oldest first, at most 20: what it said it is about to check or do before its tools ran, in its own words. Shown above the status line while it runs; the finished reply keeps them among its `activity` |
 
 The reply's Stop is `POST /app/v1/chat/<n>/stop` (§7.2), offered when `can_stop`. When the reply ends, the answer
-becomes an `assistant` item and `version` moves. For Watch turns, the running reply can include
+becomes an `assistant` item and `version` moves. Its stream id (§6.1) is kept on the saved turn so that an interruption
+can be reported after the reply ends (§6.5). For Watch turns, the running reply can include
 `stream_id` and `watch_mids` for the messages that started it. A completed assistant item can include
 `watch_mids` for the messages it answered. A user item can include `after`, the index of the reply it missed,
 or `watch_mids` if it combines queued Watch messages.
@@ -1114,6 +1116,7 @@ data: {"seq": 9, "type": "end", "reply": "3f0c9e21a4b7d658", "failure": null}
 A voice turn: send with `voice=1` and `mode=now`, then open the stream with no `after` once the send has answered.
 The send starts the reply before it answers, so the stream has it. When the send was an interjection, the stream is
 the reply already running: continue it with the `reply` and `after` you hold.
+Keep the source of the drafts played aloud, by step, to report where playback was interrupted (§6.5).
 
 ### 6.2 `POST /app/v1/chat/<n>/voice/warm` — prepare the voice session
 
@@ -1125,6 +1128,8 @@ when the instance is busy or there is no open chat. The chat stays as it was.
 Call it again while the operator is speaking, with `text`: the process starts if it is not up, its prompt is brought
 up to date, and memory is searched for those words, so the reply does not wait for any of it. At most one such call
 every few seconds helps; one made while the last still prepares is skipped.
+When a voice position changes the saved history (§6.5), the server also requests preparation with that history and
+the internal `changed` flag, which opens a new model session.
 
 From the first call until voice mode is closed, no cycle holds the instance, so no turn waits for one: a cycle on a cloud
 model goes on beside the conversation, any other pauses. Call with `over` when voice mode closes. Without it the
@@ -1149,7 +1154,8 @@ seconds after the last call or answer. In a Co-work thread only a call with `tex
   client connection cancels generation.
 - **Before audio:** `400 bad_request` for an invalid body, `409 refused` for an unknown voice or an engine
   that is off, and `503 unavailable` with the reason if the engine fails or is still busy after 10 seconds.
-  If the engine fails after audio starts, the stream ends.
+  If the engine fails after audio starts, the chunked stream ends in an invalid chunk, so the client reports an error:
+  what was played is not the whole sentence.
 
 The request carries no tone. When the instance gave the sentence one in a spoken reply (§17, `emotion`), the server
 finds it again from the text and the voice, for an hour after it was written. A sentence it does not find is neutral.
@@ -1169,6 +1175,42 @@ Call once per spoken turn, when the first sound of its answer plays (the instanc
 - **Response 200:** `{"kept": true}`. The answer's `timing.lines` (§4.6) then begin with it.
 - **Errors:** `400 bad_request`, `404 not_found` if the chat has no such spoken message. A second report of the
   same message changes nothing.
+
+### 6.5 `POST /app/v1/chat/<n>/voice/position` — where playback was interrupted
+
+Send before `/stop` (§7.2), or on its own if the reply has already finished. Voice mode need not be enabled.
+
+- **Auth:** §1.2.
+- **Body:** `{"cid": str, "reply": str, "before": str, "heard": str, "cut": str, "cut_heard": str, "why": str}`.
+  `reply` is the stream's reply id (§6.1). `before` is the Markdown source of earlier steps played to the end,
+  joined with blank lines. `heard` is the source prefix of the current step already played. `cut` is the source of
+  the sentence interrupted, or `""` between sentences. `cut_heard` is its estimated source prefix played (empty when
+  unknown or nothing played). `why` is `"speech"`, `"stop"`, `"end"` or `"sound"` (playback broke off on its own).
+- **Response 200:** `{"kept": true}`. The first report for a reply wins, even when it reports the whole answer heard.
+- **Errors:** `400 bad_request` for invalid fields, strings that cannot be encoded as UTF-8 or strings over 100000
+  characters, `404 not_found` if the reply is neither running nor saved in the chat.
+
+The written answer stays readable in the feed, with a `spoken` field (§4.4) when playback was interrupted. When
+Stop left no saved answer, the text heard aloud becomes its content. The instance reads the heard text and an
+interruption marker. For `why: "speech"`, `"stop"` or `"sound"`, requests omit the remaining written text if at least one
+subsequent operator turn exists and every message in those turns was spoken. A voice warm-up before the next
+operator turn also omits it. Hidden and retried turns do not count. Otherwise requests include the remainder below
+`[Written in the chat, not heard aloud:]`, as `read_thread` always does. The boundary matches whitespace runs and
+ignores the Co-work tag. An unmatched prefix has `chars: null`. The marker notes when code blocks or tables were
+only announced aloud. For `"sound"`, the marker says the sound broke off without an operator interruption.
+When the chat is idle, the server prepares a fresh model session in the background with the updated conversation,
+except for `why: "end"`, cleared or retried turns, or if Talk has since closed.
+
+### 6.6 `POST /app/v1/chat/<n>/voice/log` — audio observations
+
+- **Auth:** §1.2.
+- **Body:** `{"cid": str, "rows": [object]}`, at most 50 rows. Each row requires `kind` (`"barge"`, `"echo"`,
+  `"stop"` or `"add"`). Other retained fields are `state`, `heard`, `playing`, `route`, `words`, `matched`, `lag_s`,
+  `level_db`, `volume` and `at_s`. Strings are cut to 300 characters and numbers must be finite. Unknown keys are dropped.
+- **Response 200:** `{"kept": n}` with the number of rows saved. The server periodically trims to the latest 5000 rows in
+  `voice_audio.jsonl` under the supervisor's state directory, with `ts`, `instance` and `chat` on each row.
+- **Errors:** `400 bad_request` for an invalid body or row, including strings that cannot be encoded as UTF-8.
+  `404 not_found` if the chat does not belong to this instance.
 
 ## 7. Chat actions
 
@@ -1203,9 +1245,9 @@ in a cycle: it can't be edited", a running cycle or reply, a note that did somet
 
 `{"cid": str}`: stop the running reply; the conversation stays open. `200 {said, reply}`: `reply` is the stopped
 reply's id as its stream events name it (§6.1), so a voice session that stops a reply before hearing any of it leaves
-that stream unspoken. A message sent while the reply is still stopping is not an interjection: it waits for the stop and
-starts the next reply, as `mode=queue` would (`said`: "<n> answers this once its reply stops"). `409 refused` "no reply
-is running".
+that stream unspoken. Report the spoken position (§6.5) before stopping. A message sent while the reply is still
+stopping is not an interjection: it waits for the stop and starts the next reply, as `mode=queue` would (`said`:
+"<n> answers this once its reply stops"). `409 refused` "no reply is running".
 
 ### 7.3 `POST /app/v1/chat/<n>/end`
 
@@ -2014,6 +2056,7 @@ plugin grants or global settings (those are §15.4's).
 | `channel` | `{"value": str, "choices": ["auto", "web", "telegram"]}` |
 | `operator_name` | `{"value": str}` |
 | `voice_mode` | `{"value": str, "choices": ["on", "off"]}`: `VOICE_MODE`, `"off"` when its `config.env` has none |
+| `reading_progress` | `{"value": str, "choices": ["on", "off"]}`: `READING_PROGRESS`, `"on"` when unset. Gives replies progress signals from SHAFT apps: answers shown, pages explicitly opened, and proposal decisions. Missing signals are unknown. Opening a page does not imply reading or approval. |
 | `voice_effort` | `{"value": str, "choices": [str] or null}`: `VOICE_REASONING_EFFORT`, the reasoning effort on spoken turns. `""` (also when not set) means its `effort`. Choices are `""` and the effort choices; null when those are |
 | `watch_mail`, `watch_calendar`, `watch_gchat`, `watch_messenger`, `watch_meetings` | Each has `{"value": str, "choices": ["off", "inbox", "wake"]}`. Defaults to `"off"`. |
 
@@ -2055,6 +2098,7 @@ the same write and reports each reset in `notes`. The fresh settings include the
 | `channel` | `channel.set_preference` with `expect`; only `auto`, `web`, `telegram` | `now` |
 | `operator_name` | `opconfig.set_values` | `next run` |
 | `voice_mode` | `opconfig.set_values`; only `on` or `off`, else `409 refused` | `now` |
+| `reading_progress` | `opconfig.set_values`; only `on` or `off`, else `409 refused` | `now` |
 | `voice_effort` | `opconfig.set_values`; only `""` or an effort choice, else `409 refused` | `next run` |
 | `watch_mail`, `watch_calendar`, `watch_gchat`, `watch_messenger`, `watch_meetings` | `opconfig.set_values` | `now` |
 
@@ -2465,6 +2509,8 @@ language, an unavailable voice, or a voice another instance holds.
 | POST | `/voices/report` | `{"platform": "ios" or "macos", "voices": [{identifier, name, language, quality}]}`: the device's installed voices (`AVSpeechSynthesisVoice.speechVoices()`), replacing that platform's list | 200, `{"available": …}` |
 | POST | `/chat/<n>/voice/warm` | Optional `cid`, `text`, `over` (§6.2) | 200 or 202, preparation status |
 | POST | `/chat/<n>/voice/heard` | `cid`, `mid`, `turn_end_s`, `total_s` (§6.4) | 200 |
+| POST | `/chat/<n>/voice/position` | `cid`, `reply`, `before`, `heard`, `cut`, `cut_heard`, `why` (§6.5) | 200 |
+| POST | `/chat/<n>/voice/log` | `cid`, `rows` (§6.6) | 200 |
 | POST | `/speech` | `{"voice": str, "text": str}` (§6.3) | 200, streamed PCM |
 
 Any other shape: `400 bad_request`. `/voices/report` is matched before `/voices/<n>`, so an instance named `report`

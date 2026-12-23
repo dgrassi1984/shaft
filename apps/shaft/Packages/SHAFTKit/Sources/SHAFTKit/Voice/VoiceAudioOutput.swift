@@ -21,6 +21,12 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
         var started = false
         var scheduled = 0
         var played = 0
+        var framesScheduled = 0.0
+        var framesPlayed = 0.0
+        /// What renders it: a pace learned from one voice says nothing of another.
+        var renderer = ""
+        /// Part of it was never played, or never came.
+        var lost = false
     }
 
     private let graph: VoiceAudioGraph
@@ -30,12 +36,17 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     private let callbacks = DispatchQueue(label: "shaft.voice.speech.callbacks")
     private var items: [Item] = []
     /// Ids of the buffers on the player, in play order; each buffer's completion pops the first.
-    private var onPlayer: [(id: Int, frames: AVAudioFrameCount)] = []
+    private var onPlayer: [(id: Int, frames: AVAudioFrameCount, drops: Int)] = []
     private var converter: PCMStreamConverter?
     private var voice: AVSpeechSynthesisVoice?
     private var generation = 0
     private var held = false
     private var playedBuffer = false
+    /// Frames a voice takes for a character, from the last utterance played whole.
+    private var pace: (renderer: String, framesPerCharacter: Double)?
+    /// The last utterance finished, and those not played whole, since the last `stopAll`.
+    private var last: SpeechPosition?
+    private var lost: Set<Int> = []
     /// What generates the speech when the voice is one of the server's; this device's `voice` stands in.
     private let client: APIClient?
     private var server: ServerSpeech?
@@ -135,6 +146,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
         do {
             try graph.start()
         } catch {
+            queue.sync { _ = lost.insert(id) }
             callbacks.async { onFinish(id) }
             return
         }
@@ -150,6 +162,8 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
             let dropped = items
             items.removeAll()
             onPlayer.removeAll()
+            last = nil
+            lost = []
             converter = nil
             serverTask?.cancel()
             serverTask = nil
@@ -165,6 +179,23 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
             held = on
             graph.holdSpeech(on)
             if !on { settle() }                // an utterance rendered meanwhile begins now
+        }
+    }
+
+    public var position: SpeechPosition? {
+        queue.sync {
+            guard let head = items.first, head.started else {
+                return last.map { SpeechPosition(id: $0.id, fraction: $0.fraction, lost: lost) }
+                    ?? lost.max().map { SpeechPosition(id: $0, fraction: nil, lost: lost) }
+            }
+            var whole: Double? = head.framesScheduled
+            if !head.rendered {
+                // Longer than the pace says: how much is still to come cannot be told.
+                whole = pace.flatMap { $0.renderer == head.renderer ? $0.framesPerCharacter * Double(head.text.count) : nil }
+                if let expected = whole, expected <= head.framesScheduled { whole = nil }
+            }
+            return SpeechPosition(id: head.id, fraction: head.lost ? nil : whole.flatMap { $0 > 0 ? head.framesPlayed / $0 : nil },
+                                  lost: lost)
         }
     }
 
@@ -185,6 +216,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
 
     private func renderOnServer(_ item: Item, with server: ServerSpeech) {
         let current = generation
+        setRenderer("server " + server.voice, of: item.id)
         serverAnswered = false
         let task = Task { [weak self] in
             var failed = false
@@ -240,11 +272,13 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
         if failed && !serverAnswered && standsIn {
             renderHere(item)
         } else {
+            if failed, let index = items.firstIndex(where: { $0.id == item.id }) { items[index].lost = true }
             endRendering(generation: generation)
         }
     }
 
     private func renderHere(_ item: Item) {
+        setRenderer(voice?.identifier ?? "default", of: item.id)
         let utterance = AVSpeechUtterance(item.text, spokenBy: voice)
         let current = generation
         synthesizer.write(utterance) { [weak self] buffer in
@@ -253,6 +287,10 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
             nonisolated(unsafe) let copy = Self.copy(buffer)
             self.queue.async { self.received(copy, generation: current) }
         }
+    }
+
+    private func setRenderer(_ renderer: String, of id: Int) {
+        if let index = items.firstIndex(where: { $0.id == id }) { items[index].renderer = renderer }
     }
 
     /// One buffer from the synthesizer: an empty one ends the utterance.
@@ -282,12 +320,14 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     /// under it, the buffer counts as played: there is nothing to play it on.
     private func enqueue(_ pcm: AVAudioPCMBuffer, index: Int, generation: Int) {
         items[index].scheduled += 1
+        items[index].framesScheduled += Double(pcm.frameLength)
         let running = graph.isRunning
         guard running || graph.isInterrupted else {
             items[index].played += 1
+            items[index].lost = true
             return
         }
-        onPlayer.append((items[index].id, pcm.frameLength))
+        onPlayer.append((items[index].id, pcm.frameLength, graph.dropCount))
         let player = graph.speechPlayer
         player.scheduleBuffer(pcm, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             guard let self else { return }
@@ -322,7 +362,15 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
         guard generation == self.generation, !onPlayer.isEmpty else { return }
         playedBuffer = true
         let buffer = onPlayer.removeFirst()
-        if let index = items.firstIndex(where: { $0.id == buffer.id }) { items[index].played += 1 }
+        if let index = items.firstIndex(where: { $0.id == buffer.id }) {
+            items[index].played += 1
+            // An engine the system stopped drops what it had, and says it played.
+            if buffer.drops == graph.dropCount, graph.isRunning || graph.isInterrupted {
+                items[index].framesPlayed += Double(buffer.frames)
+            } else {
+                items[index].lost = true
+            }
+        }
         if let onPlayed { callbacks.async { onPlayed() } }
         if let onPlayedFrames { callbacks.async { onPlayedFrames(buffer.id, buffer.frames) } }
         settle()
@@ -341,6 +389,12 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
                 callbacks.async { head.onStart(head.id) }
             }
             guard head.rendered, head.played == head.scheduled else { return }
+            if head.lost {
+                lost.insert(head.id)
+            } else if head.text.count >= 20 {
+                pace = (head.renderer, head.framesPlayed / Double(head.text.count))
+            }
+            last = SpeechPosition(id: head.id, fraction: head.lost ? nil : 1)
             items.removeFirst()
             callbacks.async { head.onFinish(head.id) }
             renderNext()

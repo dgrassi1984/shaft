@@ -2538,6 +2538,8 @@ def _answer_item(name: str, cid: str, it: dict, archived: bool, seen: str | None
     body = markdown(it["content"]) if it["content"] else Html("")
     if not it["content"] and not it["failure"] and not it.get("maps"):
         body = Html('<p class="dim">(no answer)</p>')
+    if it.get("spoken"):
+        body = join([body, h('<p class="dim small">{line}</p>', line=it["spoken"]["line"])])
     current = name if archived else ""
     cards = join([doc_cards(it["docs"], current), artifact_cards(it.get("artifacts"), current),
                   _map_cards(it.get("maps") or []),

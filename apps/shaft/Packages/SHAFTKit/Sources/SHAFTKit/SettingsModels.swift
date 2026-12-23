@@ -39,6 +39,7 @@ public struct InstanceSettings: Codable, Sendable, Equatable {
     public var channel: Channel
     public var operatorName: OperatorName
     public var voiceMode: VoiceMode
+    public var readingProgress: VoiceMode?  // nil from older servers
     public var voiceEffort: VoiceEffort
     /// WATCH_MAIL / WATCH_CALENDAR / WATCH_GCHAT / WATCH_MEETINGS (off, inbox or wake); nil from a server without them.
     public var watchMail: Watch?
@@ -126,6 +127,7 @@ public struct InstanceSettings: Codable, Sendable, Equatable {
         case .channel: .string(channel.value)
         case .operatorName: .string(operatorName.value)
         case .voiceMode: .string(voiceMode.value)
+        case .readingProgress: .string(readingProgress?.value ?? "on")
         case .voiceEffort: .string(voiceEffort.value)
         case .watchMail, .watchCalendar, .watchGchat, .watchMessenger, .watchMeetings: .string(watch(field)?.value ?? "off")
         }
@@ -138,6 +140,7 @@ public enum SettingField: String, Codable, Sendable, CaseIterable {
     case cloudCap = "cloud_cap"
     case operatorName = "operator_name"
     case voiceMode = "voice_mode"
+    case readingProgress = "reading_progress"
     case voiceEffort = "voice_effort"
     case watchMail = "watch_mail"
     case watchCalendar = "watch_calendar"

@@ -395,6 +395,16 @@ struct AssistantItemView: View {
                      ?? String(localized: "Answered by \(name)"))
                     .font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
             }
+            if let spoken = answer.spoken {
+                HStack(spacing: Design.Space.s4) {
+                    Label(spoken.line, systemImage: "waveform")
+                        .font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
+                    if let unheard = answer.unheard {
+                        ReadAloudButton(id: screen.readAloudID(answer.key) + "-rest", source: unheard,
+                                        readLabel: "Read the rest aloud")
+                    }
+                }
+            }
             AnswerFooter(id: screen.readAloudID(answer.key), ts: answer.ts, source: answer.content,
                          rating: answer.rating, k: answer.k, file: nil,
                          keepActions: answer.last, key: answer.key, hovering: hovering,

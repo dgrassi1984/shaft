@@ -347,8 +347,21 @@ struct InstanceSettingsView: View {
             Text("While a conversation is open, messages arrive there anyway.").foregroundStyle(Color.textSecondary)
         }
         .listRowBackground(Color.elevated)
-        Section("You") {
+        Section {
             SettingTextRow(store: store, field: .operatorName, label: "Your name")
+            if settings.readingProgress != nil {
+                savingRow(.readingProgress) {
+                    Toggle("Tell \(store.instance) what you have opened", isOn: Binding(
+                        get: { store.settings?.readingProgress?.value == "on" },
+                        set: { on in Task { await store.save(.readingProgress, value: .string(on ? "on" : "off")) } }
+                    ))
+                }
+            }
+        } header: { Text("You") } footer: {
+            if settings.readingProgress != nil {
+                Text("Which answers reached a screen, which documents you opened, which proposals you answered. Never taken as read or approved.")
+                    .foregroundStyle(Color.textSecondary)
+            }
         }
         .listRowBackground(Color.elevated)
         if !usualRoads.isEmpty {
