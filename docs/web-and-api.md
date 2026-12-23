@@ -1023,10 +1023,9 @@ should receive a note when the reminder falls due. When the reminder has an open
 to read the instance's report.
 Use **Done**, **Cancel**, or **Snooze** on an active reminder, and **Reopen** on a finished one.
 The snooze choices are 15 minutes, 1 hour, tomorrow at 09:00, 3 days, and 1 week.
-The instance tells the operator in the thread. Its web or app notification opens the thread. If the instance sends
-no message within the grace period (ten minutes by default), SHAFT pushes the active reminder. When SHAFT sends
-an inbox note as a fallback, it pushes the reminder at the same time. A push from SHAFT opens the Reminders page
-at the reminder.
+SHAFT pushes the reminder at its fire time, and the notification opens the Reminders page at the reminder.
+The instance receives a note and writes in its thread when it has something to add or no device was notified.
+Its message's web or app notification opens the thread.
 
 ### Reply feedback
 

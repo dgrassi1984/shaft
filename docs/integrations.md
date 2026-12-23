@@ -894,17 +894,16 @@ in the instance's web **Access** page, in **Settings → Access** in the Mac, iP
 `reminder_update`, `reminder_complete`, and `reminder_cancel`, and `reminder_on_arrival` when the instance may also see
 [the operator's location](#the-operators-location-shaft-location). An instance can create up to 5 reminders per run
 and keep up to 50 active.
-SHAFT pushes an unassigned reminder as soon as it falls due. For an assigned reminder, the web server opens
-a thread in the instance's sidebar. The instance uses its tools to do what it can, then tells the operator
-in the thread what it found and what only the operator can do. Its message uses the normal notification channel.
-An instance that is paused reads the note after it resumes.
-
-If the instance sends no message in the thread within `SHAFT_REMINDER_THREADS_GRACE_S` seconds of receiving the
-note (600 by default), SHAFT pushes the reminder while it is still active. If thread delivery fails or the web
-server leaves delivery unclaimed for ten minutes, SHAFT pushes the reminder when it sends the inbox note.
+SHAFT pushes every reminder that notifies the operator as soon as it falls due, even while the instance is busy.
+For an assigned reminder, the web server opens a thread in the instance's sidebar and sends a note that says
+whether the devices were notified. The instance does its part with its tools, then writes in the thread only
+when it adds something the operator needs. Unless the devices were notified, it always writes to him.
+An instance that is paused reads the note after it resumes. If thread delivery fails or the web server leaves
+delivery unclaimed for ten minutes, SHAFT sends an inbox note. The push is independent of this delivery.
 Older reminders can retain their opt-out from operator notifications.
 
-The web server checks for due reminders every `SHAFT_REMINDER_THREADS_EVERY_S` seconds (30 by default). A snoozed
+The web server checks for due reminders at most every `SHAFT_REMINDER_THREADS_EVERY_S` seconds (30 by default),
+waking sooner for the next known fire time. A snoozed
 reminder uses the same open thread when it fires again. If the thread is archived, the next firing opens a new one.
 After a reminder is done or cancelled, SHAFT leaves the thread open for `SHAFT_REMINDER_THREADS_KEEP_H` hours
 (12 by default). It then archives the thread if it is idle, unpinned, and has no queued messages; a thread the operator
