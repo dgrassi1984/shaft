@@ -51,6 +51,9 @@ final class ArtifactThumbnails {
         }
     }
 
+    /// What a card shows of a page, in points: narrower than a window, so that its text can still be read when it is small.
+    private static let pageSize = CGSize(width: 800, height: 500)
+
     private let memory = NSCache<NSString, CGImage>()
     private var failed: [Key: ContinuousClock.Instant] = [:]
     private var jobs: [Job] = []
@@ -178,7 +181,12 @@ final class ArtifactThumbnails {
                                      space: CGColorSpaceCreateDeviceRGB(),
                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
         else { throw RenderError.snapshot }
-        bitmap.draw(image, in: CGRect(x: 0, y: 0, width: 640, height: 400))
+        // A slide has another shape than the card: it is drawn whole, over itself enlarged, so that no bars show.
+        let size = CGSize(width: image.width, height: image.height)
+        for scale in [max(640 / size.width, 400 / size.height), min(640 / size.width, 400 / size.height)] {
+            bitmap.draw(image, in: CGRect(x: 320 - size.width * scale / 2, y: 200 - size.height * scale / 2,
+                                          width: size.width * scale, height: size.height * scale))
+        }
         // ImageRenderer can return an image even when a view could not actually draw its contents.
         if needsContent, let data = bitmap.data {
             let pixels = UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt32.self),
@@ -212,15 +220,16 @@ final class ArtifactThumbnails {
             let renderer = ImageRenderer(content:
                 MarkdownText(source: source)
                     .environment(\.fitDocumentTables, true)
-                    .padding(Design.Space.s24)
-                    .frame(width: 640, alignment: .leading)
+                    .padding(Design.Space.s16)
+                    .frame(width: 400, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(width: 640, height: 400, alignment: .topLeading)
+                    .frame(width: 400, height: 250, alignment: .topLeading)
                     .clipped()
                     .background(Color.canvas)
                     .environment(\.colorScheme, scheme)
                     .environment(\.dynamicTypeSize, .large)
             )
+            renderer.scale = 1.6
             guard let image = renderer.cgImage else { throw RenderError.snapshot }
             return image
         }
@@ -280,7 +289,11 @@ final class ArtifactThumbnails {
     private func snapshot(_ artifact: ArtifactWebView, scheme: ColorScheme, readFailure: () -> Error?) async throws -> CGImage {
         let coordinator = artifact.makeCoordinator()
         let view = artifact.makeWebView(coordinator, captureKeys: false, thumbnail: true)
-        let host = try Host(view, scheme: scheme)
+        var size = Self.pageSize
+        if let deck = artifact.deckState {
+            size.height = size.width / (deck.size == "4:3" ? 4.0 / 3 : 16.0 / 9)
+        }
+        let host = try Host(view, size: size, scheme: scheme)
         defer {
             view.stopLoading()
             coordinator.discardEdits()
@@ -301,6 +314,11 @@ final class ArtifactThumbnails {
                     while !(try await coordinator.slidePainted(slide)) {
                         try await Task.sleep(for: .milliseconds(50))
                     }
+                    // The presentation's own buttons are not part of the slide.
+                    view?.evaluateJavaScript("""
+                        for (const button of document.querySelectorAll("button"))
+                            if (!button.closest(".deck-canvas")) button.style.visibility = "hidden";
+                        """, completionHandler: nil)
                 } else {
                     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                         guard let view else { continuation.resume(throwing: CancellationError()); return }
@@ -360,10 +378,10 @@ final class ArtifactThumbnails {
         private let window: NSWindow
         #endif
 
-        init(_ view: WKWebView, scheme: ColorScheme) throws {
+        init(_ view: WKWebView, size: CGSize, scheme: ColorScheme) throws {
             self.view = view
             #if os(macOS)
-            window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 1024, height: 640),
+            window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -20000, y: -20000), size: size),
                               styleMask: .borderless, backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
@@ -380,7 +398,7 @@ final class ArtifactThumbnails {
             view.underPageBackgroundColor = UIColor(Color.canvas)
             view.backgroundColor = UIColor(Color.canvas)
             view.isOpaque = true
-            view.frame = CGRect(x: 0, y: 0, width: 1024, height: 640)
+            view.frame = CGRect(origin: .zero, size: size)
             view.alpha = 0.01
             view.isUserInteractionEnabled = false
             view.accessibilityElementsHidden = true
