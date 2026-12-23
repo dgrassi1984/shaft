@@ -350,7 +350,7 @@ class DeleteTest(unittest.TestCase):
                  "evals/distinct-kdx-20261020-101010.json", "datasets/kdx-20261020-101010/a.jsonl",
                  "web/comments/kdx.json", "tools/kdx.json",
                  "orders/kdx.jsonl", "orders/kdx-checks.jsonl", "orders/corrections/kdx.jsonl",
-                 "urgent-alerts/kdx.jsonl",
+                 "urgent-alerts/kdx.jsonl", "urgent-alerts/kdx-notes.jsonl",
                  # Delete once left these behind (anchoring, reply expectations, kill tests)
                  "judgments/kdx-anchoring.jsonl", "expectations/kdx.jsonl", "expectations/kdx-scored.jsonl",
                  "expectations/kdx-baselines.jsonl", "experiments/kdx.jsonl",
@@ -489,11 +489,15 @@ class DeleteTest(unittest.TestCase):
         expires = (urgent_alerts.now_at() + timedelta(days=1)).isoformat()
         mine = urgent_alerts.add("kdx", "Parcel arrives", ["parcel arrives"], expires, "Tell me at once", "api-example")
         theirs = urgent_alerts.add("kdx-2", "Parcel arrives", ["parcel arrives"], expires, "Tell me at once", "api-example")
+        urgent_alerts.note("kdx", "Parcel alert note")
+        urgent_alerts.note("kdx-2", "Parcel alert note")
         self.assertEqual(urgent_alerts.listing("kdx"), [mine])
 
         self.assertEqual(delete.delete("kdx", keep_archive=False, say=lambda s: None), 0)
         self.assertEqual(urgent_alerts.listing("kdx"), [])
         self.assertEqual(urgent_alerts.listing("kdx-2"), [theirs])
+        self.assertFalse(urgent_alerts.note_path("kdx").exists())
+        self.assertTrue(urgent_alerts.note_path("kdx-2").exists())
 
     def test_delete_removes_ledger_mirror_and_served_records(self):
         """A recreated instance inherited the old ledger copy and fingerprints."""
