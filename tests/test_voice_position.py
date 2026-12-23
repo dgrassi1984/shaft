@@ -1,9 +1,21 @@
 """A changed spoken history must open the model session again before the next reply."""
+import importlib
+import sys
 import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from shaft import talk
+
+def setUpModule():
+    """The real module, whatever stub of `shaft` another test file left in sys.modules; put back at the end."""
+    global talk
+    modules = mock.patch.dict(sys.modules)
+    modules.start()
+    unittest.addModuleCleanup(modules.stop)
+    for name in list(sys.modules):
+        if name == "shaft" or name.startswith("shaft."):
+            del sys.modules[name]
+    talk = importlib.import_module("shaft.talk")
 
 
 class ChangedWarmTest(unittest.TestCase):
