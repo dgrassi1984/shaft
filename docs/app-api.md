@@ -1174,7 +1174,7 @@ the internal `changed` flag, which opens a new model session.
 From the first call until voice mode is closed, no cycle holds the instance, so no turn waits for one: a cycle on a cloud
 model goes on beside the conversation, any other pauses. Call with `over` when voice mode closes. Without it the
 conversation counts as closed `SHAFT_TALK_HOLD_S` (120)
-seconds after the last call or answer. In a Co-work thread only a call with `text` does this, for 30 seconds.
+seconds after the last call or answer. In a Co-work thread only a call with `text` does this, for 30 seconds, and the spoken request itself until it is answered.
 
 - **Body:** `{"cid": str, "text": str, "over": bool}`, all optional. Omit `cid` for Main. `text` is what was heard so
   far, at most 4000 characters.
