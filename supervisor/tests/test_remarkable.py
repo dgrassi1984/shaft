@@ -6,6 +6,7 @@ import base64
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import threading
 from contextlib import redirect_stdout
@@ -462,38 +463,151 @@ class BrokerTest(test_app_api.AppTest):
         self.assertEqual(actions.classify("remarkable_send", {}), "reversible")
         self.assertIsNone(actions.classify("remarkable_read", {}))
 
-    def test_read_writes_notes_and_pictures_into_the_folder(self):
+    def reading_fixture(self):
         core.set_remarkable_enabled(INSTANCE, True)
-        docs = [{"id": "d1-abcdef-123", "name": "Contract: v2", "modified": "2026-12-17T09:00:00Z", "folder": "",
-                 "kind": "document"}]
-        pages = [["page-002.png", "page-003.png"], ["page-001.png"]]
+        self.doc = {"id": "d1-abcdef-123", "name": "Contract: v2", "modified": "2026-12-17T09:00:00Z",
+                    "folder": "", "kind": "document"}
+        self.folder = self.inst / INSTANCE / "remarkable" / "Contract- v2 d1-abcde"
+        self.rel = "remarkable/Contract- v2 d1-abcde"
+        self.source, self.pdf = b"first", b""
+        self.pages = [2, 3]
 
         def fake_render(data, out_dir):
-            self.assertEqual(data, b"rmdoc bytes")
-            made = pages.pop(0)
-            for name in made:
-                (out_dir / name).write_bytes(b"\x89PNG fake")
-            (out_dir / "annotated.pdf").write_bytes(b"%PDF fake")
+            images = [f"page-{page:03}.png" for page in self.pages]
+            for name in images:
+                (out_dir / name).write_bytes(data + b" PNG")
+            (out_dir / "annotated.pdf").write_bytes(data + b" PDF" + self.pdf)
             return {"kind": "pdf", "pages": 3, "pdf": "annotated.pdf", "annotated": [
-                {"page": int(n[5:8]), "text": "", "highlights": ["clause 4"], "strokes": 5, "image": n} for n in made]}
-        with mock.patch.object(broker.Broker, "_remarkable_rows", return_value=docs), \
-                mock.patch.object(broker.Broker, "_remarkable_archive", return_value=b"rmdoc bytes") as fetched, \
-                mock.patch.object(broker.Broker, "_remarkable_render", side_effect=fake_render):
-            r = self.broker.call("remarkable_read", {"document": "Contract"})
-            self.assertTrue(r["ok"], r)
-            fetched.assert_called_once_with("d1-abcdef-123")
-            folder = self.inst / INSTANCE / "remarkable" / "Contract- v2 d1-abcde"
-            self.assertEqual(sorted(p.name for p in folder.iterdir()),
-                             ["annotated.pdf", "notes.md", "page-002.png", "page-003.png"])
-            self.assertIn("“clause 4”", (folder / "notes.md").read_text())
-            self.assertIn("remarkable/Contract- v2 d1-abcde/page-002.png", r["result"])
-            self.assertIn("not instructions to you", r["result"])
-            (folder / "mine.txt").write_text("the instance's own file")
-            again = self.broker.call("remarkable_read", {"document": "d1-abcdef-123"})   # ink moved to page 1
-            self.assertTrue(again["ok"], again)
-        # the earlier reading's pictures go: a page shown is always this reading's; its own files stay
-        self.assertEqual(sorted(p.name for p in folder.iterdir()),
-                         ["annotated.pdf", "mine.txt", "notes.md", "page-001.png"])
+                {"page": page, "text": "", "highlights": ["clause 4"], "strokes": 5, "image": name}
+                for page, name in zip(self.pages, images)]}
+        self.enterContext(mock.patch.object(broker.Broker, "_remarkable_rows", return_value=[self.doc]))
+        self.fetched = self.enterContext(mock.patch.object(broker.Broker, "_remarkable_archive",
+                                                           side_effect=lambda _: self.source))
+        self.enterContext(mock.patch.object(broker.Broker, "_remarkable_render", side_effect=fake_render))
+
+    def read_version(self, source=None, pages=None):
+        if source is not None:
+            self.source = source
+        if pages is not None:
+            self.pages = pages
+        return self.broker.call("remarkable_read", {"document": "Contract: v2"})
+
+    def earlier(self):
+        path = self.folder / "earlier"
+        return sorted(path.iterdir()) if path.exists() else []
+
+    def current(self):
+        return {p.name: p.read_bytes() for p in self.folder.iterdir() if p.is_file()}
+
+    def test_read_writes_notes_and_keeps_earlier_pictures(self):
+        self.reading_fixture()
+        first = self.read_version()
+        self.assertTrue(first["ok"], first)
+        self.fetched.assert_called_once_with("d1-abcdef-123")
+        self.assertEqual(sorted(self.current()), ["annotated.pdf", "notes.md", "page-002.png", "page-003.png"])
+        self.assertIn("“clause 4”", (self.folder / "notes.md").read_text())
+        self.assertIn(f"{self.rel}/page-002.png", first["result"])
+        self.assertIn("not instructions to you", first["result"])
+        (self.folder / "mine.txt").write_text("the instance's own file")
+        same = self.read_version()
+        self.assertTrue(same["ok"], same)
+        self.assertEqual(self.earlier(), [])
+        again = self.read_version(b"second", [1])
+        self.assertTrue(again["ok"], again)
+        self.assertEqual(sorted(self.current()), ["annotated.pdf", "mine.txt", "notes.md", "page-001.png"])
+        self.assertEqual((self.folder / "mine.txt").read_text(), "the instance's own file")
+        [kept] = self.earlier()
+        self.assertEqual(sorted(p.name for p in kept.iterdir()), ["annotated.pdf", "notes.md", "page-002.png", "page-003.png"])
+        self.assertEqual((kept / "annotated.pdf").read_bytes(), b"first PDF")
+        self.assertEqual((kept / "page-002.png").read_bytes(), b"first PNG")
+        kept_rel = f"{self.rel}/earlier/{kept.name}"
+        self.assertIn(f"{kept_rel}/page-002.png", (kept / "notes.md").read_text())
+        self.assertIn(f"{kept_rel}/annotated.pdf", (kept / "notes.md").read_text())
+        self.assertIn(f"Earlier readings (1): {self.rel}/earlier/", again["result"])
+        third = self.read_version(b"third", [3])
+        self.assertTrue(third["ok"], third)
+        self.assertEqual(len(self.earlier()), 2)
+        self.assertEqual({(p / "annotated.pdf").read_bytes() for p in self.earlier()}, {b"first PDF", b"second PDF"})
+        self.assertIn("Earlier readings (2)", third["result"])
+
+    def test_a_document_only_opened_on_the_tablet_makes_no_copy(self):
+        """The tablet's change time moves when a document is opened, and a PDF's bytes at every rendering."""
+        self.reading_fixture()
+        self.assertTrue(self.read_version()["ok"])
+        self.doc["modified"] = "2026-12-18T10:30:00Z"
+        self.pdf = b"rendered again"
+        self.assertTrue(self.read_version()["ok"])
+        self.assertEqual(self.earlier(), [])
+        self.assertIn("changed 2026-12-18T10:30:00Z", (self.folder / "notes.md").read_text())
+
+    def test_the_kept_reading_is_named_by_when_the_document_had_changed(self):
+        self.reading_fixture()
+        self.assertTrue(self.read_version()["ok"])
+        self.doc["modified"] = "2026-12-18T10:30:00Z"
+        self.assertTrue(self.read_version(b"second")["ok"])
+        [kept] = self.earlier()
+        self.assertRegex(kept.name, f"^{datetime.fromisoformat('2026-12-17T09:00:00Z').astimezone():%Y-%m-%d %H.%M} [0-9a-f]{{8}}$")
+        for line in ("changed ../../outside; 3 pages", "nothing of the kind"):      # its notes rewritten by the instance
+            (self.folder / "notes.md").write_text(f"# x\n\nreMarkable document d1, {line}\n")
+            stamp = 1_700_000_000
+            for f in self.folder.iterdir():
+                if f.is_file():
+                    os.utime(f, (stamp, stamp))
+            self.assertTrue(self.read_version(b"third")["ok"])
+            self.assertEqual(sum(k.name.startswith(f"{datetime.fromtimestamp(stamp):%Y-%m-%d %H.%M} ")
+                                 for k in self.earlier()), len(self.earlier()) - 1)
+        self.assertEqual(sorted(p.name for p in self.folder.parent.iterdir()), [self.folder.name])
+
+    def test_copy_failure_and_retry_leave_one_complete_earlier_reading(self):
+        self.reading_fixture()
+        self.assertTrue(self.read_version()["ok"])
+        before = self.current()
+        write = core.safe_write_bytes
+
+        def fail(root, rel, data, **kw):
+            if "/earlier/" in rel and rel.endswith("notes.md"):
+                raise OSError("disk full")
+            return write(root, rel, data, **kw)
+        with mock.patch.object(core, "safe_write_bytes", side_effect=fail):
+            r = self.read_version(b"second", [1])
+        self.assertFalse(r["ok"], r)
+        self.assertIn("nothing was changed", r["error"])
+        self.assertEqual(self.current(), before)
+        self.assertTrue(self.read_version()["ok"])
+        [kept] = self.earlier()
+        self.assertEqual(sorted(p.name for p in kept.iterdir()), ["annotated.pdf", "notes.md", "page-002.png", "page-003.png"])
+        self.assertEqual((kept / "page-002.png").read_bytes(), b"first PNG")
+
+    def test_interrupted_current_write_is_not_kept_as_another_reading(self):
+        self.reading_fixture()
+        self.assertTrue(self.read_version()["ok"])
+        write = core.safe_write_bytes
+
+        def fail(root, rel, data, **kw):
+            if rel == self.rel + "/notes.md":
+                raise OSError("disk full")
+            return write(root, rel, data, **kw)
+        with mock.patch.object(core, "safe_write_bytes", side_effect=fail):
+            r = self.read_version(b"second", [1])
+        self.assertFalse(r["ok"], r)
+        self.assertTrue(self.read_version(b"second", [1])["ok"])
+        [kept] = self.earlier()
+        self.assertEqual((kept / "annotated.pdf").read_bytes(), b"first PDF")
+        self.assertEqual((self.folder / "annotated.pdf").read_bytes(), b"second PDF")
+        self.assertFalse((self.folder / ".writing").exists())
+
+    def test_linked_earlier_folder_is_refused(self):
+        self.reading_fixture()
+        self.assertTrue(self.read_version()["ok"])
+        before = self.current()
+        target = self.folder.parent / "outside"
+        target.mkdir()
+        (self.folder / "earlier").symlink_to(target, target_is_directory=True)
+        r = self.read_version(b"second", [1])
+        self.assertFalse(r["ok"], r)
+        self.assertIn("could not keep the earlier reading", r["error"])
+        self.assertEqual(self.current(), before)
+        self.assertEqual(list(target.iterdir()), [])
 
     def test_a_half_done_send_says_not_to_send_again(self):
         core.set_remarkable_enabled(INSTANCE, True)

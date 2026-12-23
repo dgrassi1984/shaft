@@ -36,6 +36,7 @@ import tempfile
 import time
 import zipfile
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 
 from . import core, remarkable_sync
@@ -764,6 +765,68 @@ def notes_markdown(doc: dict, answer: dict, folder: str) -> str:
     if answer.get("pdf"):
         lines.append(f"The whole document with the annotations drawn on it: {folder}/{answer['pdf']}")
     return "\n".join(lines).rstrip() + "\n"
+
+
+_READING = re.compile(r"annotated\.pdf|page-\d+\.png|notes\.md")      # what a reading writes; the rest is the instance's
+_CHANGED = re.compile(r"^reMarkable document \S+, changed (.+?); \d+ pages", re.M)
+_KEPT = re.compile(r"\d{4}-\d\d-\d\d \d\d\.\d\d [0-9a-f]{8}")
+_WRITING = ".writing"                    # there while a reading is being written: what is in the folder is no whole one
+
+
+def _reading_digest(files: dict[str, bytes]) -> str:
+    """What the operator wrote, as the notes and the pictures have it. Not the tablet's change time, which moves when a
+    document is only opened, nor annotated.pdf, whose bytes differ at every rendering."""
+    h = hashlib.sha256()
+    for name in sorted(files.keys() - {"annotated.pdf"}):
+        data = files[name]
+        if name == "notes.md":
+            data = _CHANGED.sub("", data.decode("utf-8", "replace"), count=1).encode("utf-8")
+        h.update(name.encode() + b"\0" + hashlib.sha256(data).digest())
+    return h.hexdigest()
+
+
+def _keep_reading(root: Path, folder: str, files: dict[str, bytes], digest: str) -> None:
+    """Copy the reading in `folder` to earlier/<when the document had changed> <digest>/, whole or not at all: it is
+    written beside and then renamed."""
+    notes = files.get("notes.md", b"").decode("utf-8", "replace")
+    try:
+        at = datetime.fromisoformat(_CHANGED.search(notes)[1]).astimezone()
+    except (TypeError, ValueError, OverflowError, OSError):       # no such line, or no time in it: when it was written
+        at = datetime.fromtimestamp(core.file_stamp(root, f"{folder}/{min(files)}")[2] / 1e9)
+    earlier, name = f"{folder}/earlier", f"{at:%Y-%m-%d %H.%M} {digest[:8]}"
+    core.safe_mkdir(root, earlier)                                # refused when it is a link
+    if name in core.list_beneath(root, earlier):                  # kept by a reading that then stopped midway
+        return
+    for old in core.list_beneath(root, f"{earlier}/.new"):
+        core.unlink_beneath(root, f"{earlier}/.new/{old}")
+    for file, data in files.items():
+        if file == "notes.md":                                    # its links lead to the kept pictures
+            data = notes.replace(f"{folder}/", f"{earlier}/{name}/").encode("utf-8")
+        core.safe_write_bytes(root, f"{earlier}/.new/{file}", data)
+    core.set_aside(root, f"{earlier}/.new", name)
+
+
+def store_reading(root: Path, folder: str, made: dict[str, bytes]) -> int:
+    """Write a reading's files into `folder`, after keeping the one there if it says something else (#425). Returns how
+    many earlier readings are kept. If that one cannot be kept, nothing is changed."""
+    there = core.list_beneath(root, folder)
+    old = [name for name in there if _READING.fullmatch(name)]
+    if old and _WRITING not in there:
+        try:
+            files = {name: core.safe_read_bytes(root, f"{folder}/{name}") for name in old}
+            if (digest := _reading_digest(files)) != _reading_digest(made):
+                _keep_reading(root, folder, files, digest)
+        except (OSError, ValueError, core.UnsafePath) as e:
+            raise RemarkableError(f"could not keep the earlier reading in {folder}/earlier ({type(e).__name__}): "
+                                  "nothing was changed") from None
+    core.safe_write_bytes(root, f"{folder}/{_WRITING}", b"")
+    for name in old:
+        if name not in made:
+            core.unlink_beneath(root, f"{folder}/{name}")
+    for name, data in made.items():
+        core.safe_write_bytes(root, f"{folder}/{name}", data)
+    core.unlink_beneath(root, f"{folder}/{_WRITING}")
+    return sum(1 for name in core.list_beneath(root, f"{folder}/earlier") if _KEPT.fullmatch(name))
 
 
 def remove_install() -> None:

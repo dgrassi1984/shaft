@@ -182,7 +182,12 @@ message keeps its To and Cc), `Re:` subject, `In-Reply-To` and `References`. Fro
 goes into that thread, which needs a granted label with the draft flag; from another drafted account it is a draft in
 that account with the reply headers, outside the original thread. Without `reply_to`, `account`, `to` and `subject`
 are required. Attachments are paths in the instance's folder (its `mail/` and `gdrive/` downloads included; links and
-reserved paths refused), 25 MB in all. The result gives the draft's handle and its Gmail link. `mail_draft_update`
+reserved paths refused), 25 MB in all. The result gives the draft's handle and its Gmail link. The broker reads the
+saved draft back once and reports whether its recipients, subject, text, attachments and reply thread match. The card
+shows the saved version if Gmail still holds it. If anything differs, the instance tells the operator or uses
+`mail_draft_update` to fix it. If the read fails, the draft was still accepted and the instance must not write it again
+for that. If Gmail holds a different version, it is the operator's now; if it does not show the draft, it was sent,
+deleted or is not visible yet, and the instance does not write it again. `mail_draft_update`
 replaces a draft the instance created, only while Gmail still holds the version it wrote (an edit by the operator, or
 a send, makes the draft theirs). `labels` puts Gmail labels on the draft: only labels granted to the instance for
 drafts on the draft's account (the tool's description lists them), by name, so a label renamed since is refused. An
@@ -1212,7 +1217,10 @@ reMarkable**) and the instance's Access settings in the apps change the per-inst
   `remarkable/<name> <id prefix>/` in the instance's folder: `notes.md` (highlighted passages and typed text, page by
   page), `page-NNN.png` for every page with handwriting or pen marks (drawn over its PDF page, for `view_image` or
   `describe_image` to read the handwriting) and `annotated.pdf`, the whole document with the pen marks and highlights
-  drawn on it (typed text is in `notes.md`). A later reading of the same document replaces its pictures.
+  drawn on it (typed text is in `notes.md`). When the operator has written more
+  since, the reading that was there is kept whole in `earlier/<when the document had changed> <digest>/` of that folder,
+  and the usual paths have the current one. A document read again with nothing new on it makes no copy. Nothing kept is
+  ever removed.
 - **Files**: as for printing, relative paths inside the folder only, never `secrets/`, `.git/` or `logs/`; up to
   100 MB (the cloud's upload limit).
 - **Limits**: 5 `remarkable_send`, 5 `remarkable_read`, 20 `remarkable_move` and 20 `remarkable_trash` calls per run, at
