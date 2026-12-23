@@ -50,13 +50,7 @@ struct MessageMarkdown: View {
 
     var body: some View {
         MarkdownText(source: source)
-            .environment(\.openURL, OpenURLAction { url in
-                if let path = ChatLink.document(url, instance: screen.instance) {
-                    screen.openDocument(path)
-                    return .handled
-                }
-                return ChatLink.opensOutside(url) ? .systemAction : .discarded
-            })
+            .environment(\.openURL, ChatLink.action(instance: screen.instance) { screen.openDocument($0) })
     }
 }
 

@@ -215,6 +215,50 @@ struct ChatMapTests {
         #expect(URLComponents(url: waze, resolvingAgainstBaseURL: false)?.queryItems?.map(\.name) == ["ll", "navigate"])
     }
 
+    @Test func appleDirectionsFromHereOmitFixedStart_450() throws {
+        var object = try #require(JSONSerialization.jsonObject(with: Data(mapJSON.utf8)) as? [String: Any])
+        var start = try #require(object["start"] as? [String: Any])
+        start["here"] = false
+        object["start"] = start
+        let map = try SHAFTJSON.decoder().decode(ChatMap.self, from: JSONSerialization.data(withJSONObject: object))
+        let fromHere = try #require(MapLinks.apple(map, road: 1, stops: [], fromHere: true))
+        let items = try #require(URLComponents(url: fromHere, resolvingAgainstBaseURL: false)?.queryItems)
+        #expect(!items.contains { $0.name == "source" })
+        #expect(!items.contains { $0.name == "source-place-id" })
+        #expect(items.first { $0.name == "destination" }?.value == "43.252,-126.453")
+        #expect(items.first { $0.name == "destination-place-id" }?.value == "b")
+        #expect(items.first { $0.name == "mode" }?.value == "cycling")
+        #expect(items.filter { $0.name == "waypoint" }.compactMap(\.value) == ["42.0,-125.0"])
+
+        let fixedStart = try #require(MapLinks.apple(map, road: 1, stops: []))
+        let fixedItems = try #require(URLComponents(url: fixedStart, resolvingAgainstBaseURL: false)?.queryItems)
+        #expect(fixedItems.first { $0.name == "source" }?.value == "38.5,-120.2")
+        #expect(fixedItems.first { $0.name == "source-place-id" }?.value == "a")
+    }
+
+    @Test func appleMapLinkShapeOmitsLocationDetails_450() throws {
+        let fixed = try #require(URL(string: "https://maps.apple.com/directions?source=123%20Example%20Street"
+            + "&destination=46.123,9.456&destination-place-id=example-id&name=Example%20Cafe"
+            + "&waypoint=Station&waypoint=47.123,9.234&mode=driving&departure-time=2026-12-22T14:00:00Z"))
+        #expect(MapLinks.shape(fixed) == "directions start=yes time=yes waypoints=2 mode=driving")
+        let here = try #require(URL(string: "https://maps.apple.com/directions?destination=46.123,9.456&waypoint=Station&mode=cycling"))
+        #expect(MapLinks.shape(here) == "directions start=no time=no waypoints=1 mode=cycling")
+        let legacy = try #require(URL(string: "https://maps.apple.com/?saddr&arrivalTime=2026-12-22T14:00:00Z"))
+        #expect(MapLinks.shape(legacy) == "other start=yes time=yes waypoints=0 mode=other")
+    }
+
+    @Test func appleMapLinkShapeAllowsOnlyKnownPathsAndModes_450() throws {
+        let unknown = try #require(URL(string: "https://maps.apple.com/Example%20Street?mode=Example%20Cafe"
+            + "&coordinate=46.123,9.456&place-id=example-id"))
+        #expect(MapLinks.shape(unknown) == "other start=no time=no waypoints=0 mode=other")
+        let place = try #require(URL(string: "https://maps.apple.com/place?name=Example%20Cafe&place-id=example-id"))
+        #expect(MapLinks.shape(place) == "place start=no time=no waypoints=0 mode=other")
+        let search = try #require(URL(string: "https://maps.apple.com/search?query=Example%20Cafe"))
+        #expect(MapLinks.shape(search) == "search start=no time=no waypoints=0 mode=other")
+        let otherHost = try #require(URL(string: "https://maps.apple.com.example.org/directions?mode=driving"))
+        #expect(MapLinks.shape(otherHost) == nil)
+    }
+
     @Test func expiredPlacesUseNameAndIDWithoutOldTimes() throws {
         let json = """
             {"id":"m-12345678","title":"Places","mode":"walk","created":"2026-12-22T14:00:00Z",
