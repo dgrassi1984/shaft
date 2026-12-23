@@ -5922,12 +5922,13 @@ class Broker:
         outcome = self._browser_wire("act", tab, action=action, **args, digest=digest, approved=False)
         if not outcome.get("done"):
             raise tabs.ActionError("unknown")
+        new = ""
         try:
-            browser_act.remember_result(self.name, tab, self.talk_id, facts, outcome)
+            new = browser_act.remember_result(self.name, tab, self.talk_id, facts, outcome)
             look = self._browser_look(tab)
         except (tabs.Refused, OSError) as e:
             look = f"Look failed: {e}"
-        note = "Action done. "
+        note = "Action done. " + (new.strip() + " " if new else "")
         if outcome.get("dialog"):
             note += "A dialog was dismissed; the operator must handle it himself. " + self._browser_quote(outcome["dialog"]) + " "
         if refused := browser_act.refused_text(outcome):

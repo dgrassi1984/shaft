@@ -221,6 +221,8 @@ class Site(BaseHTTPRequestHandler):
                   clearInterval(timer); document.forms[0].action = "/second"; await fetch("/swapped"); } }, 100)</script>""",
             "/links": """<title>Links</title><a href="/to-never">Weather</a> <a href="/to-bank">Sport</a> <a href="/slow">Slow</a>
                 <a href="/to-never?new" target="_blank">Culture</a> <a href="http://localhost/new" target="_blank">Travel</a>""",
+            "/new-tab": """<title>New tab</title><a href="/sizes" target="_blank">Sizes</a>
+                <button onclick="window.open('/bank-page')">Show details</button>""",
             "/secret-page": "<title>Secret page</title><p>Secret page</p>",
             "/hidden": """<title>Hidden</title><form method="post" action="/first"><input type="hidden" name="to" value="friend">
                 <button>Send</button></form>

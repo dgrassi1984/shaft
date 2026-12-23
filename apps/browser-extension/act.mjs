@@ -105,14 +105,31 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     state.dismissal = raw(state, "Page.handleJavaScriptDialog", { accept: false })
       .catch(() => { state.dialogFailed = true; });
   }
+  if (method === "Page.windowOpen") {
+    state.windows += 1;
+    claimOpened(state);
+  }
   if (method === "Page.fileChooserOpened") state.blocked = true;
   // A file the page made itself has no response to refuse: it is reported, not blocked.
   if (method === "Page.downloadWillBegin") state.downloaded = true;
   if (method === "Network.loadingFailed" && params.errorText === "net::ERR_BLOCKED_BY_CLIENT") state.blocked = true;
 });
 
+// The browser names the selected tab as the opener, not the one that opened it, so the page's own word that it opens a
+// window is what makes a new tab the action's. It comes up selected: the operator's tab goes back in front at once.
+function claimOpened(state) {
+  while (state.created.length && state.windows > state.opened.length) {
+    const tab = state.created.shift();
+    state.opened.push(tab.id);
+    const before = state.selected.get(tab.windowId);
+    if (tab.active && before !== undefined) void chrome.tabs.update(before, { active: true }).catch(() => {});
+  }
+}
+
 chrome.tabs.onCreated.addListener(tab => {
-  if (current?.dispatched && tab.openerTabId === current.target.tabId) current.opened.push(tab.id);
+  if (!current?.dispatched) return;
+  current.created.push(tab);
+  claimOpened(current);
 });
 chrome.tabs.onRemoved.addListener(tab => {
   refs.delete(tab);
@@ -357,13 +374,15 @@ async function goBack(state) {
 
 async function settled(state) {
   const end = Date.now() + 4000;
-  let tab;
+  let tab, loading;
   do {
     await new Promise(resolve => setTimeout(resolve, 200));
     check(state);
     tab = await chrome.tabs.get(state.target.tabId);
+    loading = tab.status !== "complete";
+    for (const id of state.opened) loading ||= (await chrome.tabs.get(id).catch(() => null))?.status === "loading";
     check(state);
-  } while (tab.status !== "complete" && Date.now() < end);
+  } while (loading && Date.now() < end);
   return tab;
 }
 
@@ -460,7 +479,9 @@ async function operation(state, op, getTab) {
   try {
     if (op === "act") {
       await prepareSubmit(state);
-      const others = (await chrome.tabs.query({})).map(tab => tab.id);
+      const open = await chrome.tabs.query({});
+      const others = open.map(tab => tab.id);
+      state.selected = new Map(open.filter(tab => tab.active).map(tab => [tab.windowId, tab.id]));
       clearTimeout(refusalTimer);
       state.refusing = true;
       await refuseDuringAction(actRules(tab.id, tab.url, others, state.args.never ?? [], state.args.approved === true));
@@ -514,7 +535,7 @@ async function operation(state, op, getTab) {
 }
 
 export function browserOperation(op, args, getTab) {
-  const state = { args, target: { tabId: args?.tab }, deadline: Date.now() + 21_000, opened: [] };
+  const state = { args, target: { tabId: args?.tab }, deadline: Date.now() + 21_000, opened: [], created: [], windows: 0 };
   if (!args || typeof args.run !== "string" || typeof args.who !== "string" || !Number.isFinite(args.expires)) {
     return Promise.reject(new TabError("not-allowed"));
   }

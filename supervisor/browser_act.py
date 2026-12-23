@@ -218,6 +218,8 @@ def card_text(facts, action, args):
 
 
 def remember_result(name, tab, talk, facts, result):
+    """Record where the action left the tab, and say which tabs it opened."""
+    mine = []
     control = tabs.controls(name).get(tab, {})
     if control.get("opened") or origin(result["url"]) == origin(facts["url"]):
         tabs.remember(name, tab, talk, result["url"])
@@ -232,6 +234,8 @@ def remember_result(name, tab, talk, facts, result):
                 except tabs.Refused:
                     continue
                 tabs.remember(name, row["handle"], talk, row["url"], opened=True)
+                mine.append(row["handle"])
+    return f" It opened {', '.join(mine)} in the background." if mine else ""
 
 
 def execute(name, draft, picked, other=None):
@@ -275,7 +279,7 @@ def execute(name, draft, picked, other=None):
             raise tabs.ActionError("unknown")
         state, outcome = "done", "Browser action done. Look again."
         try:
-            remember_result(name, act["tab"], row["talk"], act["facts"], result)
+            outcome += remember_result(name, act["tab"], row["talk"], act["facts"], result)
         except (tabs.Refused, OSError, ValueError, KeyError):
             outcome += " The new tab state could not be recorded."
         if result.get("dialog"):

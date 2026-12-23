@@ -170,6 +170,19 @@ class EndToEndTest(ActCase):
         self.assertIn("covered", call("browser_act", tab=handle, action="click", ref=ref("Story", look)).lower())
         self.assertNotIn(("frame.example", "/frame-clicked"), self.browser.site.seen)
 
+    def test_a_new_tab_stays_behind_and_is_the_instances(self):
+        call, ref, handle, look = self.visit("/new-tab")
+        core.set_browser_tabs("example", "never", "never.example")
+
+        def selected():
+            return [row["tab"] for row in tabs.call("tabs", {})["tabs"] if row["active"]]
+        before = selected()
+        result = call("browser_act", tab=handle, action="click", ref=ref("Sizes", look))
+        self.assertEqual(selected(), before)
+        new = next(row["handle"] for row in tabs.call("tabs", {})["tabs"] if row["url"].endswith("/sizes"))
+        self.assertIn(new, result)
+        self.assertIn("Action done", call("browser_act", tab=new, action="scroll", key="PageDown"))
+
     def test_a_field_that_refuses_text(self):
         call, ref, handle, look = self.visit("/stubborn")
         self.assertNotIn("private-plain", look)
