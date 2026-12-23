@@ -640,13 +640,41 @@ class MappingTest(unittest.TestCase):
     def test_bug8_bridge_death_before_first_ping_is_detected(self):
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.object(grok.socket, 'socket') as socket_factory, \
-                mock.patch.object(grok.threading, 'Thread'):
-            socket_factory.return_value.accept.side_effect = grok.socket.timeout
+                mock.patch.object(grok.threading, 'Thread'), \
+                mock.patch.object(grok, 'TIMEOUT_S', 20):
+            socket_factory.return_value.accept.side_effect = [grok.socket.timeout, OSError]
             with mock.patch.object(grok.time, 'monotonic', return_value=10):
                 bridge = REAL_BRIDGE(self.channel, [], Path(folder) / 'bridge')
-            self.assertEqual(bridge.last_ping, 10)
-            with mock.patch.object(grok.time, 'monotonic', return_value=14):
+            self.assertEqual(bridge.created, 10)
+            self.assertIsNone(bridge.last_ping)
+            with mock.patch.object(grok.time, 'monotonic', return_value=31):
                 bridge._accept()
+            self.assertEqual(str(self.channel._fatal), 'Grok bridge died')
+            bridge.close()
+
+    def test_slow_bridge_start_allows_late_first_ping(self):
+        # Bug: a cold Grok CLI and relay could take longer than the 3 s liveness gap to start.
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(grok.socket, 'socket') as socket_factory, \
+                mock.patch.object(grok.threading, 'Thread'), \
+                mock.patch.object(grok, 'TIMEOUT_S', 20), \
+                mock.patch.object(grok.time, 'monotonic', return_value=10) as clock:
+            bridge = REAL_BRIDGE(self.channel, [], Path(folder) / 'bridge')
+            clock.return_value = 14
+            socket_factory.return_value.accept.side_effect = [grok.socket.timeout, OSError]
+            bridge._accept()
+            self.assertIsNone(self.channel._fatal)
+
+            clock.return_value = 15
+            connection = mock.MagicMock()
+            connection.makefile.return_value.__enter__.return_value.readline.return_value = b'{"type":"ping"}\n'
+            bridge._call(connection)
+            self.assertEqual(bridge.last_ping, 15)
+            self.assertIsNone(self.channel._fatal)
+
+            clock.return_value = 19
+            socket_factory.return_value.accept.side_effect = [grok.socket.timeout, OSError]
+            bridge._accept()
             self.assertEqual(str(self.channel._fatal), 'Grok bridge died')
             bridge.close()
 
