@@ -585,10 +585,10 @@ class ProgressTest(unittest.TestCase):
         self.assertEqual([update["stage"] for update in updates],
                          ["decoding", "speakers", "speakers", "speakers",
                           "transcribing", "transcribing", "transcribing", "finishing", "finishing"])
-        # Completed steps took less time than expected. The current step keeps its historical pace as a floor,
-        # and the steps to come keep theirs.
-        self.assertEqual([update["eta_seconds"] for update in updates], [None, 293, 283, 213, 133, 70, 70, 10, 0])
-        fractions = (0, 5 / 298, 7 / 290, 9 / 222, 11 / 144, 13 / 83, 15 / 85, 16 / 26, 1)
+        # The current step keeps its historical pace as a floor. After a minute of expected post-decode work,
+        # the steps to come run at the measured pace. The fraction cannot go back when the ETA increases.
+        self.assertEqual([update["eta_seconds"] for update in updates], [None, 293, 283, 29, 7, 60, 60, 10, 0])
+        fractions = (0, 5 / 298, 7 / 290, 9 / 38.65, 11 / 18.875, 11 / 18.875, 11 / 18.875, 16 / 26, 1)
         for update, expected in zip(updates, fractions, strict=True):
             self.assertAlmostEqual(update["fraction"], expected)
 

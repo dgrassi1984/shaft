@@ -45,6 +45,8 @@ STAGES = {"decode": "decoding", "segment": "speakers", "embed": "speakers", "mix
           "transcribe": "transcribing", "finish": "finishing"}
 RATE_HISTORY = 5
 PROGRESS_INTERVAL = 2
+# Measure the pace of post-decode work only after a minute of expected work is done.
+PACE_AFTER_SECONDS = 60
 
 
 def _read_rates(path: Path) -> dict:
@@ -132,11 +134,15 @@ class Progress:
             # extrapolation from its first few percent, when startup time can dominate the measured pace.
             current_total = max(current, (now - self.step_started) / max(0.05, self.step_fraction))
             remaining = current_total * (1 - self.step_fraction)
-            total = elapsed + remaining + future
+            # Decode's CPU and disk pace says little about the steps that follow it.
+            if self.position > 0:
+                expected_done = sum(expected[1:self.position]) + current * self.step_fraction
+                if expected_done >= PACE_AFTER_SECONDS:
+                    future *= (elapsed - self.durations[0]) / expected_done
+            remaining += future
+            total = elapsed + remaining
             self.fraction = min(1.0, max(self.fraction, elapsed / total)) if total else self.fraction
-            # The steps to come keep their usual pace: one slow decode must not multiply all of them (2026-12-23: a
-            # recording with twenty minutes left showed over two hours).
-            eta = int(remaining + future) if elapsed > 0 else None
+            eta = int(remaining) if elapsed > 0 else None
             meetings.set_progress(self.meeting_id, {"stage": stage, "fraction": self.fraction, "eta_seconds": eta})
         except meetings.Missing:
             pass
