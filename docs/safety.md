@@ -552,7 +552,17 @@ read the change still run. When that timeout is the only failure, the change's c
 (`on_code`): not reverted, not approved, not committed; the held record keeps their base bytes too. A run starts from
 them (`runner._reconcile` does not gate them), and the re-gate gates them where they stand: kept and committed, put
 back to their base if a check of them fails, still held on the code if the clock runs out again, or taken off the code
-and held as below if the baseline is red. A held change whose files changed since is dropped as superseded: whatever the
+and held as below if the baseline is red.
+
+A gate also **gives way** to a reply to the operator that comes to wait for the instance (`gate.giving_way`,
+`runner.waiting_replies`). Its shared part stops whatever the change. When the change is only `plugins/` and `tests/`,
+which run in processes of their own, every check stops, the change is held on the code unchecked, and the reply starts;
+the instance is told in its journal. The scheduler gates it again once the instance is idle, a minute after the last
+attempt instead of an hour, and a re-gate that gives way spends no try. A later change made before that is judged together with it, as if one run
+had made both. A change to `shaft/`, the environment files or
+config lines keeps the reply waiting for the checks that read it, because the next reply runs on that code.
+
+A held change whose files changed since is dropped as superseded: whatever the
 code holds is gated like any change. A later run's passing gate, whose tree carries the held change, commits it with that run's
 change; a settle that did not gate and commit it never records it as approved. A re-gate whose commit fails keeps it held. Config lines are never held on the code: a change that set any is reverted and
 held as below. On any other baseline failure the change's code files are

@@ -7442,7 +7442,8 @@ class ReplayBroker(Broker):
             hid = row.get("held")
             if row.get("outcome") == "held" and hid:
                 # The gate row includes reverted config too; only code files were held.
-                held[hid] = {"id": hid, "files": [p for p in row.get("files", []) if p != "config.env"]}
+                held[hid] = {"id": hid, "files": [p for p in row.get("files", []) if p != "config.env"],
+                             "gave_way": bool(row.get("gave_way"))}
             elif row.get("outcome") == "re-gated" and row.get("result") != "held":
                 # Some re-gates recorded only files: pending changes are tried oldest first.
                 if not hid:

@@ -1146,8 +1146,12 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
 
-        def driver(proc):
+        def has_it() -> None:                    # the instance: this reply no longer waits for it
             log_wait()
+            reply.served()
+
+        def driver(proc):
+            has_it()
             events.put({"type": "status", "phase": "started"})
             procs.append(proc)
             proc.stdin.write(json.dumps(request))
@@ -1241,7 +1245,7 @@ class Handler(BaseHTTPRequestHandler):
                 waits.mark("start-up")
                 if warm:
                     code, err = self._warm_turn(model, talk_id, request, live, events, answered, errored, stops,
-                                                cancelled, started=log_wait, **({"pick": pick} if pick else {}))
+                                                cancelled, started=has_it, **({"pick": pick} if pick else {}))
                 else:
                     code = run_agent(model, "api", ["answer"], interactive=True, driver=driver, talk_id=talk_id,
                                      shared=True, **({"model": pick} if pick else {}))
