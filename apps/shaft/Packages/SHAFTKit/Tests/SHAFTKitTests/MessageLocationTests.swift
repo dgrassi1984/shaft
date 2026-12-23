@@ -59,11 +59,17 @@ struct MessageLocationTests {
 
     @Test func queuedMessagesDoNotAccumulateLocationDeadlines() async throws {
         let (entered, entry) = AsyncStream<String>.makeStream()
+        let (gate, open) = AsyncStream<Void>.makeStream()
         var sent: [String] = []
-        let location = MessageLocation(limit: .milliseconds(500), giveUp: .milliseconds(20)) { _ in
+        var deadlines: [ContinuousClock.Instant] = []
+        let location = MessageLocation(limit: .seconds(60), giveUp: .milliseconds(20), wait: {
+            deadlines.append($0)
+            if deadlines.count == 1 {
+                for await _ in gate {}
+            }
+        }) { _ in
             try await Task.sleep(for: .seconds(10))
         }
-        let start = ContinuousClock.now
         var reader = entered.makeAsyncIterator()
         var messages: [Task<Bool, any Error>] = []
         for name in ["first", "second", "third"] {
@@ -76,12 +82,16 @@ struct MessageLocationTests {
             })
             _ = await reader.next()
         }
+        let allEntered = ContinuousClock.now
+        open.finish()
         for message in messages {
             _ = try await message.value
         }
         entry.finish()
         #expect(sent == ["first", "second", "third"])
-        #expect(start.duration(to: .now) < .milliseconds(1200))
+        #expect(deadlines.count == 3)
+        // A limit counted from the previous message's end would start after allEntered.
+        #expect(deadlines.allSatisfy { $0 <= allEntered + .seconds(60) })
     }
 
     @Test func missingFixDoesNotHoldMessage() async throws {
