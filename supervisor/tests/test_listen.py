@@ -163,14 +163,78 @@ class ListenTest(unittest.TestCase):
             self.assertEqual(audio.read_bytes()[0x4C:0x50], b"free")
             return mock.Mock(returncode=0, stdout=bytes(2))
 
+        def popen(command, **kwargs):
+            ffmpeg(command, **kwargs)
+            return mock.MagicMock(returncode=0, stdout=[])
+
         with mock.patch.object(listen_pipeline.subprocess, "run", side_effect=ffmpeg) as run, \
+                mock.patch.object(listen_pipeline.subprocess, "Popen", side_effect=popen) as start, \
                 mock.patch.object(listen_pipeline, "ffmpeg", return_value="ffmpeg"):
             audio.write_bytes(mac_ima4_caf())
             listen_pipeline.decode(audio, self.root, "online")
             audio.write_bytes(mac_ima4_caf())
             with mock.patch.object(meetings, "_locked", return_value=contextlib.nullcontext((self.root, metadata))):
                 speakers.clip("example", "M1", 0)
-            self.assertEqual(run.call_count, 2)
+            self.assertEqual((start.call_count, run.call_count), (1, 1))
+
+    def fake_ffmpeg(self, body):
+        binary = self.root / "ffmpeg"
+        # A regression that blocks on a pipe should fail the test in bounded time.
+        binary.write_text(f"#!{sys.executable}\nimport signal, sys\nsignal.alarm(5)\n" + body)
+        binary.chmod(0o755)
+        self.enterContext(mock.patch.object(listen_pipeline, "ffmpeg", return_value=str(binary)))
+
+    def test_decode_reports_live_progress_20261223(self):
+        # 2026-12-23: Listen showed 0% for eleven minutes while decoding.
+        marker = self.root / "reported"
+        self.fake_ffmpeg(
+            "import time\nfrom pathlib import Path\n"
+            "assert sys.argv[sys.argv.index('-progress') + 1] == 'pipe:1' and '-nostats' in sys.argv\n"
+            "print('out_time_us=2000000', flush=True)\n"
+            f"while not Path({str(marker)!r}).exists():\n    time.sleep(0.01)\n"
+            "print('out_time_us=N/A\\nout_time_us=bad\\nprogress=continue\\nout_time_us=6000000')\n"
+            "print('out_time_us=11000000\\nprogress=end')\n")
+        fractions = []
+
+        def report(fraction):
+            fractions.append(fraction)
+            marker.touch()
+
+        self.assertEqual(listen_pipeline.decode(self.audio, self.root, "inperson", report, 10),
+                         [self.root / "ch1.wav"])
+        self.assertEqual(fractions, [0.2, 0.6, 1.0])
+
+    def test_decode_no_progress_without_recording_length_20261223(self):
+        self.fake_ffmpeg("print('out_time_us=500000\\nprogress=end')\n")
+        for length in ({}, {"audio_seconds": 0}, {"audio_seconds": 1}):
+            with self.subTest(length=length):
+                reporter = mock.Mock(spec=["step", "within", *length], **length)
+                # Stop after decode and diarisation so no ASR progress can hide a decode update.
+                with self.assertRaisesRegex(ValueError, "Diarisation detected no speech"):
+                    listen_pipeline.transcribe_meeting({"mode": "inperson"}, self.audio, self.root, {},
+                                                       FakeEngines({}, {}), progress=reporter)
+                expected = [mock.call.step("decode")]
+                if length.get("audio_seconds"):
+                    expected.append(mock.call.within(0.5))
+                self.assertEqual(reporter.mock_calls, expected + [mock.call.step("segment"), mock.call.step("embed")])
+
+    def test_decode_large_stderr_keeps_the_error_tail_20261223(self):
+        self.fake_ffmpeg("sys.stderr.buffer.write(b'x' * 131072 + b'\\ninvalid audio')\n"
+                         "sys.exit(17)\n")
+        with self.assertRaises(ValueError) as error:
+            listen_pipeline.decode(self.audio, self.root, "inperson", lambda _: None, 10)
+        tail = (b"x" * 131072 + b"\ninvalid audio")[-2000:].decode()
+        self.assertEqual(str(error.exception), f"Audio decode failed (ffmpeg exit 17): {tail}")
+
+    def test_decode_reaps_ffmpeg_when_callback_raises(self):
+        process = mock.MagicMock(stdout=[b"out_time_us=500000\n"])
+        callback = mock.Mock(side_effect=RuntimeError("callback failed"))
+        with mock.patch.object(listen_pipeline, "ffmpeg", return_value="ffmpeg"), \
+                mock.patch.object(listen_pipeline.subprocess, "Popen", return_value=process), \
+                self.assertRaisesRegex(RuntimeError, "callback failed"):
+            listen_pipeline.decode(self.audio, self.root, "inperson", callback, 1)
+        process.kill.assert_called_once_with()
+        process.wait.assert_called_once_with()
 
     @requires_tool("ffmpeg")
     def test_online_worker_mixes_channels_and_gives_each_word_to_its_speaker(self):
@@ -521,9 +585,37 @@ class ProgressTest(unittest.TestCase):
         self.assertEqual([update["stage"] for update in updates],
                          ["decoding", "speakers", "speakers", "speakers",
                           "transcribing", "transcribing", "transcribing", "finishing", "finishing"])
-        self.assertEqual([update["eta_seconds"] for update in updates], [None, 293, 283, 22, 8, 3, 4, 0, 0])
-        for update, expected in zip(updates, (0, 5, 15, 85, 165, 228, 228, 288, 298), strict=True):
-            self.assertAlmostEqual(update["fraction"], expected / 298)
+        # Completed steps took less time than expected. The current step keeps its historical pace as a floor,
+        # and the steps to come keep theirs.
+        self.assertEqual([update["eta_seconds"] for update in updates], [None, 293, 283, 213, 133, 70, 70, 10, 0])
+        fractions = (0, 5 / 298, 7 / 290, 9 / 222, 11 / 144, 13 / 83, 15 / 85, 16 / 26, 1)
+        for update, expected in zip(updates, fractions, strict=True):
+            self.assertAlmostEqual(update["fraction"], expected)
+
+    def test_slow_decode_counts_measured_time_20261223(self):
+        # 2026-12-23: after eleven minutes decoding still showed 0%. Decode's history is only five seconds here.
+        progress = listen_worker.Progress(self.row)
+        progress.step("decode")
+        self.now = 2.0
+        progress.within(0.000001)
+        # A tiny fraction must not turn a couple of seconds of startup into weeks of estimated decode time.
+        self.assertEqual(self.write.call_args.args[1]["eta_seconds"], 332)
+        self.now = 80.0
+        progress.within(0.8)       # twenty times slower than the historical pace
+        update = self.write.call_args.args[1]
+        self.assertAlmostEqual(update["fraction"], 80 / (100 + 293))
+        self.assertEqual(update["eta_seconds"], 313)
+        self.now = 100.0
+        progress.step("segment")
+        update = self.write.call_args.args[1]
+        self.assertAlmostEqual(update["fraction"], 100 / (100 + 293))
+        self.assertEqual(update["eta_seconds"], 293)
+        # The other steps run at their usual pace: the slow decode must not inflate what is left (the same recording
+        # showed over two hours with twenty minutes to go).
+        for at, step in ((120, "embed"), (180, "segment"), (200, "embed"), (260, "mix")):
+            self.now = float(at)
+            progress.step(step)
+        self.assertEqual(self.write.call_args.args[1]["eta_seconds"], 133)
 
     def test_a_step_the_plan_does_not_know_stops_reporting_and_learns_nothing(self):
         # Progress never fails a transcription: an unplanned step (a pipeline change the plan missed) silences it.
