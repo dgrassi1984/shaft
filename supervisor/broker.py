@@ -411,7 +411,7 @@ SPECS = {
         "'trials' (your trials of proposed changes: progress and verdicts), 'egress' (every connection your "
         "sandbox made to the internet through the proxy, or why it was refused), 'jobs' (your scheduled plugins: "
         "their timers, recent runs, errors, wakes they asked for), 'works' (your works on the operator's Work "
-        "page with their ids, delivered ones last, then recent closures), 'consults' (your model consultations in "
+        "page with their ids, newest first and delivered ones last, then recent closures), 'consults' (your model consultations in "
         "the last 7 days), 'calendar' (calendar write attempts: before/after, outcome and Google answer), 'gate' "
         "(your last test-gate runs: time, outcome — kept, candidate-failed, baseline-failed, held, re-gated — failing "
         "tests, the last 3,000 characters of a failed gate's output, and your code changes held while the gate's "
@@ -424,11 +424,10 @@ SPECS = {
         "the judge located, replayed from the same start with that error shown to you, and how the replay compared "
         "with the original: nothing of a replay was delivered, sent or kept), 'deliveries' (last 7 days of deliveries "
         "to the operator by kind and channel, what linked each as used, and counts of linked use as a floor). "
-        "Judgments: whole verdicts, newest first, as many as fit, with every field (the "
+        "Newest last — except judgments: whole verdicts, newest first, as many as fit, with every field (the "
         "reasons for the difficulty, origin and value ratings, and the second judge's blind verdict where there is "
         "one); page back with `before`, or ask for one cycle's verdict with `cycle`. Use it to check your claims "
-        "about yourself. Except for works and judgments, newest last. "
-        "(Your own tool traces are also in memory/episodes/*.jsonl.)",
+        "about yourself. (Your own tool traces are also in memory/episodes/*.jsonl.)",
         {"kind": {"type": "string", "enum": ["judgments", "runs", "tools", "code_changes", "trials", "egress", "jobs", "works",
                                                     "consults", "calendar", "gate", "families",
                                                     "unrecorded_orders", "night_replays", "deliveries"]},
