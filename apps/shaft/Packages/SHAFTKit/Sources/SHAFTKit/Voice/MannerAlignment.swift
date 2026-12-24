@@ -15,7 +15,7 @@ enum MannerAlignment {
     /// Silence this long is between words, not a consonant inside one.
     static let pauseS: TimeInterval = 0.18
     /// Letters a second: slower or faster than anyone speaks, the text is not what was heard here.
-    static let pace = 2.5...28.0
+    static let pace = 3.0...28.0
 
     static func align(_ pieces: [SaidTurn.Piece], frames: [Frame]) -> [TranscriptEvent.Word]? {
         let words = pieces.flatMap { piece in
