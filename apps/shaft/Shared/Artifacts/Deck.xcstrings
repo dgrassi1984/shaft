@@ -141,12 +141,12 @@
         }
       }
     },
-    "Create presentations in your Drive. SHAFT sees only files it makes with this permission.": {
+    "Create presentations in your Drive and edit the Google Docs you choose.": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Crea presentazioni nel tuo Drive. Con questa autorizzazione SHAFT vede solo i file che crea."
+            "value": "Crea presentazioni nel tuo Drive e modifica i documenti Google che scegli."
           }
         }
       }

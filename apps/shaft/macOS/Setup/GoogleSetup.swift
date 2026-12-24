@@ -454,7 +454,7 @@ enum GoogleScopes {
                 return "Send a Chat draft as you, only when you press Send on its card or ask for it."
             }
             guard name == "drive.file" else { return nil }
-            return String(localized: "Create presentations in your Drive. SHAFT sees only files it makes with this permission.",
+            return String(localized: "Create presentations in your Drive and edit the Google Docs you choose.",
                           table: "Deck")
         }
     }
@@ -487,11 +487,13 @@ enum GoogleScopes {
         }
     }
 
+    private static let driveAPI = API(title: "Google Drive API", id: "drive.googleapis.com")
+
     static func api(_ row: AccessRow) -> API? {
         switch row {
         case .mail: API(title: "Gmail API", id: "gmail.googleapis.com")
         case .calendar: API(title: "Google Calendar API", id: "calendar-json.googleapis.com")
-        case .drive: API(title: "Google Drive API", id: "drive.googleapis.com")
+        case .drive: driveAPI
         case .chat: API(title: "Google Chat API", id: "chat.googleapis.com")
         case .folder, .browser, .messengers, .web, .telegram, .reminders, .appleReminders, .location, .printers, .remarkable: nil
         }
@@ -510,6 +512,15 @@ enum GoogleScopes {
     /// The chosen grants' scopes, in the order the Access step shows the rows.
     static func needed(by chosen: Set<AccessRow>) -> [Scope] {
         AccessRow.google.filter(chosen.contains).flatMap(scopes)
+    }
+
+    static func documentAPIs(for chosen: Set<AccessRow>) -> [API] {
+        // The picker verifies the selected account through Drive's about endpoint.
+        let drive = chosen.contains(.drive) ? [] : [driveAPI]
+        return drive + [
+            API(title: "Google Docs API", id: "docs.googleapis.com"),
+            API(title: "Google Picker API", id: "picker.googleapis.com"),
+        ]
     }
 
     static func apis(for chosen: Set<AccessRow>) -> [API] {

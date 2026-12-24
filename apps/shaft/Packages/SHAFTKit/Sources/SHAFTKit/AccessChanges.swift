@@ -81,6 +81,14 @@ public enum AccessChanges {
         return [.drive(alias: alias, all: reach == .all, action: reach == .off ? "revoke" : "grant")]
     }
 
+    public static func docs(alias: String, current: AccessResponse) -> [AccessResponse.DocGrant] {
+        (current.docs ?? []).filter { $0.account == alias }
+    }
+
+    public static func document(alias: String, linkOrID: String, on: Bool) -> AccessGrant {
+        AccessGrant(grant: "docs", action: on ? "grant" : "revoke", alias: alias, what: linkOrID)
+    }
+
     public static func chat(alias: String, on: Bool) -> [AccessGrant] {
         [.chat(alias: alias, action: on ? "grant" : "revoke")]
     }
@@ -109,12 +117,12 @@ public enum AccessChanges {
     public static func accounts(current: AccessResponse) -> [AccessResponse.GoogleAccount] {
         let signedIn = Set(current.googleAccounts.map(\.alias))
         let held = current.mail.map(\.account) + current.calendar.map(\.account) + current.drive.map(\.account)
-            + current.chat.map(\.account) + (current.meetings ?? []).map(\.account)
+            + (current.docs ?? []).map(\.account) + current.chat.map(\.account) + (current.meetings ?? []).map(\.account)
         let orphans = Set(held).subtracting(signedIn).sorted()
         return current.googleAccounts + orphans.map { AccessResponse.GoogleAccount(alias: $0, address: "", scopes: []) }
     }
 
-    /// What one Google account grants, as short parts in the order its rows show them (Mail, Calendar, Drive, Chat,
+    /// What one Google account grants, as short parts in the order its rows show them (Mail, Calendar, Drive, Docs, Chat,
     /// Meetings); empty when it grants nothing. The account card's header line, open or folded.
     public static func summary(alias: String, current: AccessResponse) -> [String] {
         var parts: [String] = []
@@ -134,6 +142,10 @@ public enum AccessChanges {
         case .off: break
         case .own: parts.append("Drive: its own files")
         case .all: parts.append("Drive: also shared files")
+        }
+        let documents = docs(alias: alias, current: current).count
+        if documents > 0 {
+            parts.append(documents == 1 ? "changes to 1 document" : "changes to \(documents) documents")
         }
         if current.chat.contains(where: { $0.account == alias }) {
             parts.append(chatDraftsOn(alias: alias, current: current) ? "Google Chat + drafts" : "Google Chat")
