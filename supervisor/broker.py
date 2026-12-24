@@ -2789,10 +2789,10 @@ class Broker:
             # Each line names who wrote it: the setup's opening of a new instance is not the operator's.
             lines = [f"operator ({ts}): {text}" if who["kind"] == web_chat.OPERATOR else
                      f"setup, on the operator's behalf ({ts}): {text}" if who["kind"] == web_chat.SETUP else
-                     f"{who['name']} ({ts}): " + (f"[{who['id']}] " if who.get("id") else "")
-                     + (text if len(text) <= READ_THREAD_ITEM_CHARS else
+                     f"{who['name']} ({ts}): " + (text if len(text) <= READ_THREAD_ITEM_CHARS else
                                                 text[:READ_THREAD_ITEM_CHARS]
                                                 + f" … [{len(text) - READ_THREAD_ITEM_CHARS} more characters cut]")
+                     + (f" [{who['id']}]" if who.get("id") else "")          # what record(kind="receipts") takes
                      for ts, role, text, who in items]
             out = "\n\n".join(lines)
             said = [k for k, (_, _, _, who) in enumerate(items) if who["kind"] == web_chat.OPERATOR]
