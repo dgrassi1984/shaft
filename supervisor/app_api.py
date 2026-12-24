@@ -1162,7 +1162,7 @@ def answer_question(n: str, login: str, data: dict) -> dict:
 
 
 def _answer_question(n: str, login: str, data: dict, *, client: str, source: str = "") -> dict:
-    from . import messages, outbox, questions, receipts, reply_links, web_chat
+    from . import docs_card, messages, outbox, questions, receipts, reply_links, web_chat
     from .core import SUP_DIR
     import fcntl
     mid, cid, file = (data.get(k) for k in ("mid", "cid", "file"))
@@ -1178,8 +1178,9 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
     with (SUP_DIR / "question-answers.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         stored = dict(questions.answers())
-        draft = outbox.of_card(n, file) or outbox.mail_of(n, question) or outbox.browser_of(n, question)
-        if draft and draft.get("app") not in ("gchat", "gmail", "browser"):
+        draft = outbox.of_card(n, file) or outbox.mail_of(n, question) or outbox.browser_of(n, question) \
+            or docs_card.of_message(n, question)
+        if draft and draft.get("app") not in ("gchat", "gmail", "browser", "gdoc"):
             draft = None
         if data.get("mail") is not None and not (draft and draft["app"] == "gmail"):
             raise Refusal(400, "bad_answer", "mail is only accepted on an email draft.")
@@ -1187,6 +1188,8 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
             raise Refusal(400, "bad_answer", "text is only accepted on a Google Chat draft.")
         if draft and draft["app"] == "browser" and data.get("picked") == [0] and data.get("other"):
             raise Refusal(400, "bad_answer", "Do it cannot include extra text.")
+        if draft and draft["app"] == "gdoc" and data.get("picked") == [0] and data.get("other"):
+            raise Refusal(400, "bad_answer", "Apply cannot include extra text.")
         if old := stored.get(file):
             if old["mid"] == mid or draft and draft["app"] == "browser":
                 return {"said": old["said"], "answer": {**old["answer"], "ts": stamp(old["answer"]["ts"])}}
@@ -1213,6 +1216,7 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
         # keeps nothing, and the card stays to try again.
         text = questions.reply_text(question, answer) + (
             _mail_answered(n, draft, answer, data.get("mail")) if draft and draft["app"] == "gmail"
+            else _doc_answered(n, draft, answer) if draft and draft["app"] == "gdoc"
             else _draft_answered(n, draft, answer, data.get("text")))
         # Recorded before it is delivered: a store that cannot be written stops the delivery, so a second device can
         # never deliver a different answer because the first one's was not kept. A refused delivery takes it back.
@@ -1228,6 +1232,8 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
         except BaseException as e:
             if isinstance(e, web_chat.Refused) and draft and draft["app"] == "gmail" and answer["picked"] == [0]:
                 said = f"The email was sent. {n} was not told: {e}"   # nothing is left to press: the card closes
+            elif isinstance(e, web_chat.Refused) and draft and draft["app"] == "gdoc" and answer["picked"] == [0]:
+                said = f"{docs_card.said(outbox.get(n, draft['id']))} {n} was not told: {e}"
             elif isinstance(e, web_chat.Refused) and draft and draft["app"] == "browser":
                 said = outbox.get(n, draft["id"])["outcome"] + f" The instance was not told: {e}"
             else:
@@ -1245,6 +1251,10 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
         if draft and draft["app"] == "browser":
             outcome = outbox.get(n, draft["id"]).get("outcome", "")
             if outcome and not said.startswith(outcome):
+                said = outcome
+        if draft and draft["app"] == "gdoc" and answer["picked"] == [0]:
+            outcome = docs_card.said(outbox.get(n, draft["id"]))
+            if not said.startswith(outcome):
                 said = outcome
         stored[file] = {"mid": mid, "said": said, "answer": answer}
         questions.save_answers(stored)
@@ -1352,6 +1362,26 @@ def _mail_answered(n: str, draft: dict, answer: dict, value) -> str:
         what = str(e) if isinstance(e, google.ApiError) else f"{type(e).__name__}: {e}"
         raise Refusal(502, "not_sent", f"Not sent: {what}", **fix_of(e)) from None
     return "\n\n" + mail_card.sent_note(sent, text)
+
+
+def _doc_answered(n: str, draft: dict, answer: dict) -> str:
+    """What a Google Doc card's answer did (docs_card.py), said to the instance after the answer. Any answer but Apply
+    closes the proposal with the document as it is."""
+    from . import docs_card, google, outbox
+    if answer["picked"] != [0]:
+        return "\n\n" + docs_card.told(outbox.discard(n, draft["id"], answer["ts"]))
+    try:
+        return "\n\n" + docs_card.told(docs_card.apply(n, draft["id"]))
+    except outbox.Refused as e:
+        raise Refusal(409, "not_applied", f"Not applied: {e}") from None
+    except google.ForbiddenWrite:
+        raise
+    except docs_card.Unknown as e:
+        raise Refusal(502, "not_applied", f"{e} The change may be in the document. Press Apply again: it checks first, "
+                                          "and never makes it twice.") from None
+    except Exception as e:   # Google's refusal or a network failure: said as it is, so he can retry or log in again
+        what = str(e) if isinstance(e, (google.ApiError, google.AccountError)) else f"{type(e).__name__}: {e}"
+        raise Refusal(502, "not_applied", f"Not applied: {what}", **fix_of(e)) from None
 
 
 def _mail_draft(req: Request, n: str) -> Response:

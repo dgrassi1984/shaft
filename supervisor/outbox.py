@@ -12,6 +12,9 @@ answer.
 Email: the draft is in the operator's Gmail and only the operator sends it, on its card (mail_card.py); its row here,
 with app "gmail", holds the version the card shows under `mail`.
 
+Google Docs: a change the operator applies, on its card (docs_card.py); its row here, with app "gdoc", holds the change
+and the paragraphs the card shows under `doc`.
+
   new(name, app, ...)          a pending draft, with its id
   get(name, id) / of_card(name, file)
   update(name, id, **fields)   under the store's lock
@@ -34,7 +37,7 @@ from urllib.parse import quote
 from . import core
 
 ID_RE = re.compile(r"d-[0-9a-f]{12}")
-APPS = ("gchat", "whatsapp", "gmail", "browser")
+APPS = ("gchat", "whatsapp", "gmail", "browser", "gdoc")
 SEND, DISCARD = "Send as me", "Don't send"      # the card's options: a label is what the answer carries back
 TEXT_MAX = 4_000
 KEEP = 200                                # drafts kept per instance: the oldest settled ones go first
@@ -80,14 +83,15 @@ def _save(name: str, drafts: list[dict]) -> None:
 
 
 def new(name: str, app: str, *, conversation: str, label: str, text: str, account: str = "", space: str = "",
-        talk: str | None = None, turn: str = "", mail: dict | None = None, act: dict | None = None, now: datetime | None = None) -> dict:
+        talk: str | None = None, turn: str = "", mail: dict | None = None, act: dict | None = None, doc: dict | None = None,
+        now: datetime | None = None) -> dict:
     """A pending draft. `conversation` is the instance's handle, `label` the conversation's name as the operator
     knows it; `talk`/`turn` say in which conversation and which reply of it the draft was made (sendable)."""
     if app not in APPS:
         raise ValueError(f"app is one of {', '.join(APPS)}")
     text = text.strip()
-    if app == "gmail":
-        text = ""   # its text is in `mail`; an email may have none
+    if app in ("gmail", "gdoc"):
+        text = ""   # its text is in `mail` (an email may have none) or in `doc`
     elif not text:
         raise Refused("a draft needs text")
     if len(text) > (7000 if app == "browser" else TEXT_MAX):
@@ -95,7 +99,8 @@ def new(name: str, app: str, *, conversation: str, label: str, text: str, accoun
     draft = {"id": f"d-{secrets.token_hex(6)}", "app": app, "conversation": conversation, "label": label,
              "text": text, "state": "pending", "created": (now or datetime.now()).isoformat(timespec="seconds"),
              "talk": talk, "turn": turn, **({"account": account, "space": space} if app == "gchat" else {}),
-             **({"account": account, "mail": mail} if app == "gmail" else {})}
+             **({"account": account, "mail": mail} if app == "gmail" else {}),
+             **({"account": account, "doc": doc} if app == "gdoc" else {})}
     if app == "browser":
         draft["act"] = act
     with _locked(name):
@@ -148,12 +153,17 @@ def pending_mail(name: str, gmail_id: str) -> list[dict]:
 
 
 def mail_of(name: str, message: dict) -> dict | None:
-    """The email draft whose card a logged message is, or None. At its push the draft does not name its card yet: until
-    it does, the message's topic names the draft."""
+    """The email draft whose card a logged message is, or None."""
+    return typed_of(name, message, "gmail")
+
+
+def typed_of(name: str, message: dict, app: str) -> dict | None:
+    """The draft of `app` whose card a logged message is, or None. At its push the draft does not name its card yet:
+    until it does, the message's topic names the draft."""
     if found := of_card(name, message["file"]):
-        return found if found["app"] == "gmail" else None
+        return found if found["app"] == app else None
     m = re.fullmatch(r"draft (d-[0-9a-f]{12})", str(message.get("topic") or ""))
-    return next((d for d in _load(name) if d["id"] == m[1] and d["app"] == "gmail" and not d.get("card")), None) \
+    return next((d for d in _load(name) if d["id"] == m[1] and d["app"] == app and not d.get("card")), None) \
         if m else None
 
 

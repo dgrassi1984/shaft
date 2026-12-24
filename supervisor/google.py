@@ -1,6 +1,7 @@
 """The operator's Google accounts, shared by every Google service an instance may be granted.
 
-One login (`shaft google login`) covers Gmail, Drive and Chat reads, Gmail drafts and Calendar reads/writes.
+One login (`shaft google login`) covers Gmail, Drive and Chat reads, Gmail drafts and Calendar reads/writes. Editing a
+Google Doc needs no wider scope: the operator picks each document in Google's file picker (`pick_documents`).
 The supervisor keeps each account's refresh token in .supervisor/google/<alias>.json (0600, outside every sandbox) with the OAuth client that
 issued it and the scopes Google actually granted; instances never hold a credential. mail.py and calendar.py enforce
 their own grants on top of an `Account`; nothing here knows about labels or calendars.
@@ -73,6 +74,7 @@ SCOPE_NAMES = {GMAIL: "gmail.readonly", GMAIL_COMPOSE: "gmail.compose", CALENDAR
 # An ID is plain (no escape that could hide a path), and never the word Gmail's own send URL puts in its place.
 _GMAIL_WRITES = re.compile(r"(?:POST|PUT) /upload/gmail/v1/users/me/drafts(?:/(?!send$)[A-Za-z0-9_-]+)?"
                            r"|POST /gmail/v1/users/me/messages/(?!send/)[A-Za-z0-9_-]+/modify")
+GOOGLE_DOCS = "https://docs.googleapis.com/v1/documents"
 GMAIL_DRAFT_SEND = "https://gmail.googleapis.com/upload/gmail/v1/users/me/drafts/send"
 
 
@@ -114,7 +116,7 @@ def check_drive_write(method: str, url: str) -> None:
 
 # What still works without a scope that was added to the consent later, said before its missing-scope message.
 LATER_SCOPES = {GMAIL_COMPOSE: "Drafting needs Log in again. ", GMAIL_MODIFY: "Labelling drafts needs Log in again. ",
-                DRIVE_FILE: "Exporting to Google Slides needs Log in again. ",
+                DRIVE_FILE: "Exporting to Google Slides and changing Google Docs need Log in again. ",
                 CHAT_SEND: "Sending Google Chat drafts needs Log in again. "}
 # What an instance's own Google key may be granted (a bundle of scopes, all or nothing), and the hosts its token is
 # good for (the key is bound to them).
@@ -496,7 +498,18 @@ class Account:
                 or f'"id": "{draft_id}"'.encode() not in body.split(b"message/rfc822", 1)[0]:
             raise ForbiddenWrite("refused: only an existing draft can be sent")
         return self._response("POST", GMAIL_DRAFT_SEND, body, json.load, 60, headers={"Content-Type": content_type},
-                              operator_send=True, uploadType="multipart")
+                              pressed=True, uploadType="multipart")
+
+    def edit_google_doc(self, file: str, revision: str, requests: list[dict]) -> dict:
+        """Insert and delete text in one Google Doc (gdoc_edit.apply): the operator's Apply on the card that shows the
+        change, and the only change this account makes to a file. Google refuses it unless the document is still at
+        `revision`, so sending it again after a lost connection can never apply it twice."""
+        if not re.fullmatch(r"[A-Za-z0-9_-]{10,}", str(file or "")) or not revision or not requests \
+                or any(len(r) != 1 or not set(r) <= {"insertText", "deleteContentRange"} for r in requests):
+            raise ForbiddenWrite("refused: only text changes to one revision of a Google Doc")
+        return self._response("POST", f"{GOOGLE_DOCS}/{file}:batchUpdate",
+                              {"requests": requests, "writeControl": {"requiredRevisionId": revision}}, json.load, 60,
+                              pressed=True)
 
     def patch(self, url: str, body: dict, *, etag: str = "", **params) -> dict:
         return self._request("PATCH", url, body, headers={"If-Match": etag} if etag else {}, **params)
@@ -519,9 +532,10 @@ class Account:
 
         return self._response("GET", url, None, read, timeout, **params)
 
-    def _response(self, method, url, body, read, timeout, *, headers=None, operator_send=False, **params):
-        """JSON and byte reads share refresh and quota handling; transport errors propagate unchanged."""
-        if not (operator_send and (method, url) == ("POST", GMAIL_DRAFT_SEND)):
+    def _response(self, method, url, body, read, timeout, *, headers=None, pressed=False, **params):
+        """JSON and byte reads share refresh and quota handling; transport errors propagate unchanged. `pressed`: one of
+        the two writes that follow only the operator's press on a card, made by their own methods above."""
+        if not (pressed and method == "POST" and (url == GMAIL_DRAFT_SEND or url.startswith(GOOGLE_DOCS + "/"))):
             check_gmail_write(method, url)
             check_drive_write(method, url)
         drive_create = method == "POST" and url == DRIVE_CREATE
@@ -622,14 +636,11 @@ def instance_key_login(address: str, client: str, scope: str, secrets_env: dict[
     return {"kind": "google", **data, "hosts": list(hosts)}
 
 
-def consent(address: str, client: str, wanted: tuple[str, ...], secrets_env: dict[str, str], open_url=None,
-            timeout_s: int = 300, incremental: bool = True, announce: bool = True) -> dict:
-    """Google's consent flow with OAuth client `client` for `wanted` scopes, on a loopback redirect with PKCE and a
-    state check, signed in as `address`: {address, client, refresh_token, scope, created}. `incremental` keeps
-    scopes this client was granted before (an operator login); an instance key asks only for what it needs."""
+def _browser(client: str, secrets_env: dict[str, str], asked: dict, invite: str, open_url, timeout_s: int,
+             announce: bool) -> tuple[dict, dict]:
+    """One trip through Google's page in the operator's browser, on a loopback redirect with PKCE and a state check:
+    (the token answer, what the redirect carried)."""
     import webbrowser
-    if "@" not in (address or ""):
-        raise AccountError(f"{address!r} is not an email address")
     cid, secret = _client(client, secrets_env)
     got: dict = {}
     done = threading.Event()
@@ -646,7 +657,7 @@ def consent(address: str, client: str, wanted: tuple[str, ...], secrets_env: dic
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.end_headers()
-            self.wfile.write("SHAFT: the login finished; you can close this tab.".encode())
+            self.wfile.write("SHAFT: Google answered; you can close this tab.".encode())
 
     server = HTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -654,13 +665,12 @@ def consent(address: str, client: str, wanted: tuple[str, ...], secrets_env: dic
     verifier = secrets.token_urlsafe(64)
     state = secrets.token_urlsafe(16)
     url = AUTH_URL + "?" + urllib.parse.urlencode({
-        "client_id": cid, "redirect_uri": redirect, "response_type": "code", "scope": " ".join(wanted),
-        "include_granted_scopes": "true" if incremental else "false", "access_type": "offline", "prompt": "consent", "login_hint": address,
+        "client_id": cid, "redirect_uri": redirect, "response_type": "code", **asked,
         "state": state, "code_challenge_method": "S256",
         "code_challenge": base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()})
     try:
         if announce:
-            print(f"Sign in as {address} in the browser (it opens now; otherwise open this):\n{url}", flush=True)
+            print(f"{invite} in the browser (it opens now; otherwise open this):\n{url}", flush=True)
         (open_url or webbrowser.open)(url)
         if not done.wait(timeout_s):
             raise AccountError(f"no answer from the browser in {timeout_s} s: nothing saved")
@@ -677,6 +687,20 @@ def consent(address: str, client: str, wanted: tuple[str, ...], secrets_env: dic
                                      "redirect_uri": redirect})
     except urllib.error.HTTPError as e:
         raise AccountError(f"Google refused the login code ({_error_text(e)}): nothing saved") from None
+    return tok, got
+
+
+def consent(address: str, client: str, wanted: tuple[str, ...], secrets_env: dict[str, str], open_url=None,
+            timeout_s: int = 300, incremental: bool = True, announce: bool = True) -> dict:
+    """Google's consent flow with OAuth client `client` for `wanted` scopes, on a loopback redirect with PKCE and a
+    state check, signed in as `address`: {address, client, refresh_token, scope, created}. `incremental` keeps
+    scopes this client was granted before (an operator login); an instance key asks only for what it needs."""
+    if "@" not in (address or ""):
+        raise AccountError(f"{address!r} is not an email address")
+    tok, _ = _browser(client, secrets_env, {"scope": " ".join(wanted), "login_hint": address, "access_type": "offline",
+                                            "prompt": "consent",
+                                            "include_granted_scopes": "true" if incremental else "false"},
+                      f"Sign in as {address}", open_url, timeout_s, announce)
     if not tok.get("refresh_token"):
         raise AccountError("Google gave no refresh token (remove SHAFT's access at myaccount.google.com/permissions "
                            "and log in again): nothing saved")
@@ -695,3 +719,38 @@ def consent(address: str, client: str, wanted: tuple[str, ...], secrets_env: dic
         raise AccountError(f"signed in as {me or 'an unknown account'}, not {address}: nothing saved")
     return {"address": me, "client": client, "refresh_token": tok["refresh_token"],
             "scope": " ".join(s for s in sorted(granted)), "created": datetime.now().isoformat(timespec="seconds")}
+
+
+# -- choosing documents to edit: Google's own file picker ----------------------------------------------------------
+# With drive.file alone, Google lets SHAFT change only the files it made and the ones the operator picks here. The
+# picker is Google's consent page with `trigger_onepick`; it takes no other scope.
+def pick_request(address: str, file: str = "") -> dict:
+    """What a picker page asks for, beyond the client and the redirect. `file` shows that one document only."""
+    return {"scope": DRIVE_FILE, "login_hint": address, "access_type": "online", "prompt": "consent",
+            "trigger_onepick": "true", "allow_multiple": "true", "mimetypes": "application/vnd.google-apps.document",
+            **({"file_ids": file} if file else {})}
+
+
+def picked(answer: dict, tok: dict, address: str) -> list[str]:
+    """The documents chosen, once Google says the operator's account chose them."""
+    try:
+        me = _signed_in_as(tok["access_token"], {DRIVE_FILE})
+    except (urllib.error.HTTPError, OSError, KeyError) as e:
+        raise AccountError(f"Google would not say who chose the documents ({type(e).__name__}): nothing granted") from None
+    if me.casefold() != address.casefold():
+        raise AccountError(f"chosen as {me or 'an unknown account'}, not {address}: nothing granted")
+    files = [f for f in re.split(r"[,\s]+", str(answer.get("picked_file_ids") or "")) if re.fullmatch(r"[A-Za-z0-9_-]{10,}", f)]
+    if not files:
+        raise AccountError("no document was chosen")
+    return files
+
+
+def pick_documents(alias: str, secrets_env: dict[str, str], file: str = "", open_url=None, timeout_s: int = 300,
+                   announce: bool = True) -> list[str]:
+    """Open Google's file picker for an account already logged in, and return the IDs of the documents chosen. The
+    login SHAFT keeps does not change; Google adds the documents to what SHAFT may edit with it."""
+    saved = Account(alias, secrets_env).require(DRIVE_FILE)._saved()
+    client = (saved.get("client") or alias).removesuffix(":web")
+    tok, answer = _browser(client, secrets_env, pick_request(saved["address"], file),
+                           f"Choose the documents as {saved['address']}", open_url, timeout_s, announce)
+    return picked(answer, tok, saved["address"])

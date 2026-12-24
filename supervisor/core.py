@@ -1185,6 +1185,40 @@ def set_gdrive_grants(name: str, grants: list[dict]) -> list[dict]:
     return result
 
 
+# -- the Google Docs an instance may propose changes to (gdoc_edit.py) ------------------------------------------------
+def gdocs_grants(name: str) -> list[dict]:
+    """[{account, file, name}]: each a document the operator chose; `name` is its title when chosen."""
+    return _gdocs_rows(_tool_settings(name).get("gdocs"))
+
+
+def _gdocs_rows(raw) -> list[dict]:
+    from . import gdrive, google
+    keep: dict[tuple[str, str], dict] = {}
+    for g in raw if isinstance(raw, list) else []:
+        if isinstance(g, dict) and isinstance(g.get("account"), str) and google.ALIAS_RE.fullmatch(g["account"]) \
+                and isinstance(g.get("file"), str) and gdrive.FILE_RE.fullmatch(g["file"]):
+            keep[g["account"], g["file"]] = {"account": g["account"], "file": g["file"],
+                                             "name": " ".join(str(g.get("name") or g["file"]).split())[:200]}
+    return list(keep.values())
+
+
+def change_gdocs_grants(name: str, change) -> list[dict]:
+    """Replace the grants by change(current), read and written under the settings' lock."""
+    result: list[dict] = []
+
+    def edit(data: dict) -> None:
+        nonlocal result
+        result = _gdocs_rows(change(_gdocs_rows(data.get("gdocs"))))
+        data["gdocs"] = result or None
+    with gdocs_lock(name):      # a revoke waits for a change being applied, and holds from then on
+        _modify_tool_settings(name, edit)
+    return result
+
+
+def gdocs_lock(name: str):
+    return _grant_lock(name, "gdocs")
+
+
 @contextlib.contextmanager
 def _grant_lock(name: str, lock_name: str):
     """Serialize grants and copy removal with broker download publication across processes."""
