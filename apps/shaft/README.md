@@ -351,6 +351,15 @@ got is kept in `setup.state` (never the JSON); a ticked Google row still off sto
 fixture server those two commands cannot run (nothing is installed): `fixture_server.py act google` signs the account
 in on the fixture's folder instead, so the pickers and grants can be driven.
 
+### How a spoken message was said
+
+Talk, Co-work and the watch relay measure pauses, the pitch at the end of a phrase, stressed words, loudness and pace
+from the sound the transcriber gets (`MannerListener`, `MannerTracker`), and send them beside the text as `manner`.
+The transcriber gives a word's times only some seconds after a turn is sent, so `MannerAlignment` estimates them from
+the pauses and the length of the words. The text is never changed, only numbers are kept, and what was not clear (noise,
+the instance's own voice, text that does not fit the sound) is left out. **Notice how I say it**, in an instance's
+Settings → Voice, switches it off. Dictation into a text field, the web and the Android app do not measure it.
+
 ### Voice against the fixture server
 
 Voice mode asks for the microphone and speech recognition the first time it opens, and needs the
