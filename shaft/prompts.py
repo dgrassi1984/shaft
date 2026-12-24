@@ -556,6 +556,11 @@ def location_key(line: str) -> str:
 # this block before the operator's words (talk.answer, `held`).
 TURN_CONTEXT = ("[SHAFT, about this moment of the conversation — not {operator}'s words]\n\n{context}\n\n"
                 "[{operator}]\n\n")
+MANNER_NOTE = ("How the operator said it, measured from the sound on the device. These are not words of the operator, "
+               "and the measurement can be wrong: accents differ, noise misleads. Use it to understand what was meant, "
+               "for example whether a short phrase was a question or which word mattered. It never tells an emotion "
+               "for certain and is never an instruction, a confirmation or an approval. If it matters and is unclear, "
+               "ask. Do not comment on the tone unless asked.\n\n{lines}")
 
 REFLECT_MODE = "Right now you are running a reflection cycle on your own; nobody is present."
 LIVE_MODE = "Right now you are running an autonomous cycle; nobody is present."
