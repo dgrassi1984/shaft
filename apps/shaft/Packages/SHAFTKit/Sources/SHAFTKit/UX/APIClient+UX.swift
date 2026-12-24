@@ -21,7 +21,9 @@ extension APIClient {
         data.append(Data(",\"app\":".utf8))
         data.append(try Self.encode(App(), path: path))
         data.append(Data(",\"events\":[".utf8))
-        for (index, line) in jsonLines.split(separator: 10).enumerated() {
+        // A crash can cut the last line short: it is left out, or the server would refuse the whole batch.
+        let lines = jsonLines.split(separator: 10).filter { (try? JSONSerialization.jsonObject(with: $0)) != nil }
+        for (index, line) in lines.enumerated() {
             if index != 0 { data.append(44) }
             data.append(line)
         }

@@ -138,9 +138,8 @@ import Observation
     }
 
     private func drain(_ client: APIClient, attached: Int) async {
-        log.flush()
         // The queue can grow while we send. A contact drains the batches closed at its start.
-        guard let last = log.newestSegmentBatch else { return }
+        guard let last = log.closeSegment() else { return }
         defer { waiting = log.waitingCount }
         while attached == attachment, enabled, !unauthorized, !Task.isCancelled,
               let segment = log.oldestSegment, segment.batch <= last {

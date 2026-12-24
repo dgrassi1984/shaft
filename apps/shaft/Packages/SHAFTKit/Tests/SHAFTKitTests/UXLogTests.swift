@@ -116,6 +116,28 @@ struct UXLogTests {
         #expect(try fixture.rows().count == 2)
     }
 
+    /// Each write made a file of its own: a minute of use was thirty requests (review 2026-12-24).
+    @Test func writesFillOneSegmentUntilItIsClosed() throws {
+        let fixture = UXFixture()
+        fixture.defaults.set(true, forKey: "uxlog.override")
+        let log = fixture.makeLog()
+        for _ in 0..<3 {
+            log.record(.control, "button")
+            log.flush()
+        }
+        #expect(try fixture.files().count == 1)
+        #expect(try fixture.rows().count == 4)            // with the session's start
+        let first = log.closeSegment()
+        log.record(.control, "link")
+        log.flush()
+        #expect(try fixture.files().count == 2)
+        #expect(log.oldestSegment?.batch == first)
+        #expect(log.oldestSegment?.count == 4)
+        for _ in 0..<450 { log.record(.control, "button") }
+        log.flush()
+        #expect(try fixture.files().count == 4)           // 4, then 200 + 200 + 51
+    }
+
     @Test func capEvictsOldestBatches() throws {
         let fixture = UXFixture(on: true)
         let log = fixture.makeLog(limit: 500)

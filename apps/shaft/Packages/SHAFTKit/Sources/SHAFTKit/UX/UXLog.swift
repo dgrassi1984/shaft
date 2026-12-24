@@ -45,6 +45,8 @@ public final class UXLog: @unchecked Sendable {
     private var change: (@Sendable () -> Void)?
     private var becameActive: (@Sendable () -> Void)?
     private var segments: [Segment]?
+    /// The segment rows are still added to; sending closes it first.
+    private var open: URL?
     private var lastBatch = 0
     private var purgePending = false
     private var revision = 0
@@ -204,6 +206,7 @@ public final class UXLog: @unchecked Sendable {
         }
         if defaults.bool(forKey: Self.pendingKey) != purgePending { defaults.set(purgePending, forKey: Self.pendingKey) }
         segments = nil
+        open = nil
     }
 
     private func activeTime(at time: TimeInterval) -> TimeInterval {
@@ -272,7 +275,15 @@ extension UXLog {
         lock.withLock { isOn ? loadSegments().first : nil }
     }
 
-    var newestSegmentBatch: String? { lock.withLock { isOn ? loadSegments().last?.batch : nil } }
+    /// Write what is in memory and close the segment: what is sent and then deleted never gets another row. The
+    /// newest closed batch, nil with nothing to send.
+    func closeSegment() -> String? {
+        lock.withLock {
+            writeRows()
+            open = nil
+            return isOn ? loadSegments().last?.batch : nil
+        }
+    }
 
     func remove(_ segment: Segment) -> Bool {
         lock.withLock {
@@ -281,6 +292,8 @@ extension UXLog {
             return removed
         }
     }
+
+    private static let segmentRows = 200
 
     private static func originFile(in directory: URL) -> URL { directory.appending(path: "origin") }
 
@@ -319,11 +332,25 @@ extension UXLog {
             guard segments != nil else { throw CocoaError(.fileReadUnknown) }
             let encoder = JSONEncoder()
             while !rows.isEmpty {
-                let batch = rows.prefix(200)
+                // One request for up to 200 rows, not one for each write.
+                let filling = segments?.last.flatMap { $0.url == open && $0.count < Self.segmentRows ? $0 : nil }
+                let batch = rows.prefix(Self.segmentRows - (filling?.count ?? 0))
                 var data = Data()
                 for row in batch {
                     data.append(try encoder.encode(row))
                     data.append(10)
+                }
+                if let filling {
+                    let handle = try FileHandle(forWritingTo: filling.url)
+                    defer { try? handle.close() }
+                    try handle.seekToEnd()
+                    try handle.write(contentsOf: data)
+                    segments?.removeLast()
+                    segments?.append(Segment(url: filling.url, count: filling.count + batch.count,
+                                             bytes: filling.bytes + data.count))
+                    rows.removeFirst(batch.count)
+                    trimSegments()
+                    continue
                 }
                 lastBatch = max(lastBatch + 1, Int(now().timeIntervalSince1970 * 1000))
                 let name = String(format: "%019lld", Int64(lastBatch)) + "-" + UUID().uuidString.lowercased()
@@ -333,11 +360,13 @@ extension UXLog {
                 #else
                 try data.write(to: url, options: .atomic)
                 #endif
+                open = url
                 segments?.append(Segment(url: url, count: batch.count, bytes: data.count))
                 rows.removeFirst(batch.count)
                 trimSegments()
             }
         } catch {
+            open = nil                    // a write cut short is never continued
             // Keep a bounded buffer if the storage is temporarily unavailable.
             if rows.count > 200 { rows.removeFirst(rows.count - 200) }
             let work = DispatchWorkItem { [weak self] in self?.flush() }

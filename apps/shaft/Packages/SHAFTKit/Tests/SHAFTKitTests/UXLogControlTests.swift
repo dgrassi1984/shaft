@@ -96,9 +96,9 @@ struct UXLogControlTests {
         await control.sendNow()
         #expect(posts(server).count == 1)
         log.record(.control, "button")
-        log.flush()
+        _ = log.closeSegment()
         log.record(.control, "link")
-        log.flush()
+        _ = log.closeSegment()
         _ = try fixture.rows()
         let batches = try fixture.files().map { $0.deletingPathExtension().lastPathComponent }
         #expect(batches.count == 3)
@@ -147,7 +147,7 @@ struct UXLogControlTests {
             #expect(await eventually(within: .seconds(5)) { control.isOn })
             await control.sendNow()
             log.record(.control, "button")
-            log.flush()
+            _ = log.closeSegment()
             _ = try fixture.rows()
         }
         let saved = try fixture.files().map { $0.deletingPathExtension().lastPathComponent }
