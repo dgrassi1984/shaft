@@ -72,12 +72,16 @@ All Google credentials stay with the supervisor; the broker checks the grant on 
   involves other attendees, and every reply to an invitation, becomes a proposal that waits for your approval. For
   instances listed in `SHAFT_ACTION_INSTANCES`, an action you mark as over-reach also demotes that class of action to
   approval-only or refused until you restore it.
-- **Operator Drive:** instance grants are read-only per account. The supervisor holds a whole-Drive read token. `own` reach covers files
+- **Operator Drive:** Drive read grants are per account. The supervisor holds a whole-Drive read token. `own` reach covers files
   the account owns, its Shared Drives, and same-domain files only when Drive reports that the account can create
   Shared Drives. `--all` adds external shares. Content an instance reads goes to whichever model serves that call;
-  with a cloud model, it leaves your Mac. The operator's Google Slides export uses `drive.file` to create one
-  presentation from a PowerPoint upload. The operator account's Google session permits that Drive create endpoint.
-  It refuses Drive updates, deletion and permission changes. The broker exposes no export tool.
+  with a cloud model, it leaves your Mac. The operator's Google Slides and Google Docs exports use `drive.file`
+  and the Drive create endpoint. The operator account's Google session refuses Drive API updates, deletion and
+  permission changes. The broker exposes no export tool.
+- **Operator Google Docs:** `drive.file` also covers files SHAFT made and documents chosen in Google's picker.
+  A per-document grant lets the instance read and propose text changes. Only the operator's **Apply** on the
+  card can write through the Docs API. The supervisor checks the grant and the displayed paragraphs again.
+  Google must accept the exact revision the supervisor just read. See [Google Docs grants](docs/safety.md#google-docs-grants).
 - **Operator Google Chat:** read-only per account, covering every conversation with no hide list. Every call checks
   the grant; messages and watch deliveries name their senders and mark their instructions as not the operator's.
   Colleagues' messages reach model providers and can carry injected instructions. Revoke deletes downloaded copies

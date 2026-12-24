@@ -20,6 +20,8 @@
   its card (`mail_card.send`, reached only from the card's answer) or in Gmail, and the card sends only what it shows.
 - An instance reads the operator's Drive only through the broker's Drive tools: it never holds a Drive credential on
   the operator's account, and the supervisor checks the grant and reach on every file.
+- An instance reads and proposes changes to the operator's chosen Google Docs through the broker's Docs tools.
+  Only the operator's Apply on the full card writes. The supervisor rechecks the grant, paragraphs and revision.
 - An instance reads the operator's Google Chat only through the broker's Chat tools: it never holds a Chat credential on the operator's account, and the supervisor checks the grant on every call and marks every message as written by its sender.
 - An instance reads and changes the operator's Apple Reminders only through the broker and the signed SHAFT reader, checking list grants on every call and write.
 - An instance reads the operator's Signal and WhatsApp only through the broker's messenger tools: the supervisor reads the desktop apps' archives through the SHAFT app's reader, never writes to them, checks the grant on every call and marks every message as written by its sender.

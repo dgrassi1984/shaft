@@ -78,6 +78,12 @@ The broker holds credentials and exposes a limited tool menu through an authenti
 loopback service. Each run has its own token, call budget, and log. The instance calls
 SHAFT tools instead of receiving the operator's provider keys (`supervisor/broker.py`, `Broker`).
 
+The action policy classifies `gdoc_list` and `gdoc_read` as reads and `gdoc_edit` as reversible
+(`actions.OPERATOR_TOOLS`). `Broker._gdoc_edit` creates a proposal through `docs_card.propose`.
+The operator's Apply goes through `app_api._doc_answered` to `docs_card.apply`.
+`gdoc_edit.apply` compares the paragraphs with the card and passes the revision it just read to
+`google.Account.edit_google_doc`.
+
 Local inference uses the configured local model service. Cloud calls use the operator's
 allowed model menu and provider policy in `supervisor/cloudllm.py`. Self-hosted models
 use `supervisor/selfhosted.py` and the servers named in `SHAFT_SELF_HOSTED`.
