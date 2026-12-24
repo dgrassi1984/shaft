@@ -25,6 +25,7 @@ struct ChatScreen: View {
     @Environment(InstancesStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.chatCovered) private var externallyCovered
+    @Environment(\.chatFrontmost) private var frontmost
     @Environment(\.pageChrome) private var pageChrome
     @Environment(\.windowTitle) private var windowTitle
     @Environment(\.openApprovals) private var openApprovals
@@ -450,7 +451,8 @@ struct ChatScreen: View {
     @ViewBuilder
     private var content: some View {
         if let feed = chat.feed {
-            FeedView(feed: feed, rows: FeedRows.rows(feed, unsent: chat.unsent), openThread: openThread) { visible in
+            FeedView(feed: feed, rows: FeedRows.rows(feed, unsent: chat.unsent), openThread: openThread,
+                     receiptWatching: watched && frontmost) { visible in
                 newestOnScreen = visible
                 if !visible { stopMarkingSeen() }
                 markSeen()

@@ -522,10 +522,11 @@ def _route(req: Request) -> Response:
         from . import web_google
         return web_google.route(req)
     if req.path == "/push/latest":                  # what this device's push shows: what waits for it (webpush.take)
-        from . import webpush
+        from . import web_alerts, webpush
         if req.headers.get("sec-fetch-site") != "same-origin":   # it takes them: never a link from another site
             return _refused("This request did not come from this page.")
-        return Response(200, json.dumps({"events": webpush.take(dev)}).encode(),
+        events = web_alerts.delivered(webpush.take(dev), "web")
+        return Response(200, json.dumps({"events": events}).encode(),
                         {"Content-Type": "application/json", "Cache-Control": "no-store"})
     if req.path == "/push/status":                  # #23: "on" is SHAFT holding this device, not only the browser —
         from . import webpush                       # with the endpoint and key it holds, which the page compares (W5)
@@ -622,7 +623,8 @@ def feedback_action(name: str, login: str, form: dict) -> tuple[str, dict | None
         if op not in ("rate", "clear", "send", "unpend"):
             raise ValueError("Choose rate, clear, send or unpend.")
         if form.get("kind") == "chat":
-            chat = web_chat.load(form.get("cid", ""))
+            cid = form.get("cid", "")
+            chat = web_chat.from_chat(name) if cid == web_chat.FROM else web_chat.load(cid)
             try:
                 k = int(form.get("k", ""))
             except ValueError:
@@ -710,6 +712,15 @@ def _post(req: Request, dev: str) -> Response:
         if m[1] not in _names():
             return app_api.error(404, "not_found", f"No instance named {m[1]}.")
         return app_api.deck_route(req, m[1], m[2] or "")
+    if m := re.fullmatch(r"/(?:receipts/([A-Za-z0-9_-]+)|chat/([A-Za-z0-9_-]+)/react)", req.path):
+        from . import app_api
+        name = m[1] or m[2]
+        if name not in _names():
+            return app_api.error(404, "not_found", f"No instance named {name}.")
+        try:
+            return (app_api._receipts if m[1] else app_api._react)(req, name)
+        except app_api.Refusal as e:
+            return e.response
     if req.path == "/seen":
         from . import web_seen
         form = req.form()
@@ -735,7 +746,11 @@ def _post(req: Request, dev: str) -> Response:
         if name not in _names():
             return _not_found(req.path)
         try:
-            said, item = feedback_action(name, (req.headers.get("tailscale-user-login") or "").lower(), req.form())
+            from . import receipts
+            form = req.form()
+            said, item = feedback_action(name, (req.headers.get("tailscale-user-login") or "").lower(), form)
+            if form.get("op") == "rate" and item:
+                receipts.note(name, receipts.target_of(item["target"]), "web", "thumb")
         except ValueError as e:
             return _html(409, web_pages.h("<p>{t}</p>", t=str(e)))
         return _html(200, web_pages.h("<p>{t}</p>", t=said),
@@ -773,7 +788,7 @@ def _post(req: Request, dev: str) -> Response:
                             for k in ("version", "to", "cc", "bcc", "subject", "text")}
         try:
             result = app_api._answer_question(m[1], (req.headers.get("tailscale-user-login") or "").lower(),
-                                              data, client="web")
+                                              data, client="web", source="web")
         except app_api.Refusal as e:
             error = json.loads(e.response.body)["error"]
             return _html(e.response.status, web_pages.h("<p>{t}</p>", t=error["message"]))
@@ -792,7 +807,7 @@ def _post(req: Request, dev: str) -> Response:
                          {"X-Shaft-Artifact": card["open"].rpartition("/")[2]})
         return _html(200, web_pages.h("<p>{t}</p>", t="Card closed" if card["state"] == "closed" else "Card reopened"))
     if m := re.match(r"^/chat/([A-Za-z0-9_-]+)/send$", req.path):
-        from . import web_chat, reply_links
+        from . import receipts, reply_links, web_chat
         if m[1] not in _names():
             return _not_found(req.path)
         try:
@@ -811,8 +826,11 @@ def _post(req: Request, dev: str) -> Response:
                 extra["cid"] = fields.get("cid") or fields.get("thread") or ""
             _, said = send(m[1], (req.headers.get("tailscale-user-login") or "").lower(),
                            fields.get("text", ""), files, mid=fields.get("mid", ""), **extra)
-            reply_links.record(m[1], fields.get("in_reply_to"),
-                               f"send:{m[1]}:{fields.get('mid') or secrets.token_hex(16)}", client="web")
+            target = receipts.reply_target(fields.get("in_reply_to"))
+            if "file" in target:
+                reply_links.record(m[1], target["file"], f"send:{m[1]}:{fields.get('mid') or secrets.token_hex(16)}",
+                                   client="web")
+            receipts.note(m[1], target, "web", "reply")
         except web_chat.Refused as e:
             return _html(409, web_pages.h("<p>{t}</p>", t=str(e)))
         return _html(200, web_pages.h("<p>{t}</p>", t=said))

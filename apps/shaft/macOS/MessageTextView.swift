@@ -201,7 +201,8 @@ struct MessageTextView: NSViewRepresentable {
             if let document {
                 document.actions.reply(selected)
             } else if let screen {
-                screen.quote(Quote.selectionText(selected, source: quoteSource), dictate: dictate)
+                screen.quote(Quote.selectionText(selected, source: quoteSource), dictate: dictate,
+                             replyTo: screen.replyIdentity(file: menu?.file, k: menu?.k))
             } else {
                 inPlace?.quote(Quote.selectionText(selected, source: quoteSource), dictate)
             }
@@ -257,10 +258,15 @@ struct MessageTextView: NSViewRepresentable {
                 })
                 if screen?.archived == false {
                     bottom.append(MenuAction.item(String(localized: "Reply to message"), symbol: "arrowshape.turn.up.left") {
-                        [weak self] in self?.screen?.reply(with: source, file: context.file)
+                        [weak self] in
+                        guard let screen = self?.screen else { return }
+                        screen.reply(with: source, file: screen.replyIdentity(file: context.file, k: context.k))
                     })
                     bottom.append(MenuAction.item(String(localized: "Reply by Dictating"), symbol: "mic") {
-                        [weak self] in self?.screen?.reply(with: source, file: context.file, dictate: true)
+                        [weak self] in
+                        guard let screen = self?.screen else { return }
+                        screen.reply(with: source, file: screen.replyIdentity(file: context.file, k: context.k),
+                                     dictate: true)
                     })
                 } else if screen == nil, let inPlace, inPlace.canReply {
                     bottom.append(MenuAction.item(String(localized: "Reply to message"), symbol: "arrowshape.turn.up.left") {
@@ -289,6 +295,18 @@ struct MessageTextView: NSViewRepresentable {
             }
             if let cancel = self.menu?.cancel {
                 bottom.append(MenuAction.item(String(localized: "Cancel"), symbol: "xmark", cancel))
+            }
+            if let item = self.menu?.reactionItem, let chat = screen?.chat, let target = chat.readTarget(for: item) {
+                if chat.isRead(item) {
+                    let read = NSMenuItem(title: String(localized: "Read"), action: nil, keyEquivalent: "")
+                    read.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)
+                    read.isEnabled = false
+                    bottom.append(read)
+                } else {
+                    bottom.append(MenuAction.item(String(localized: "Mark as Read")) { [weak chat] in
+                        chat?.markRead(target)
+                    })
+                }
             }
             if let item = self.menu?.reactionItem, screen?.chat.canReact(to: item) == true {
                 let current = item.reactions.first(where: { $0.by == "operator" })?.emoji

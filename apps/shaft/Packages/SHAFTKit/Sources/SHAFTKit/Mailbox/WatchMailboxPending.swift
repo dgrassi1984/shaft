@@ -4,6 +4,7 @@ import Foundation
 public struct WatchMailboxPending: Codable, Equatable, Sendable {
     public enum Target: Codable, Equatable, Sendable {
         case instances
+        case receipt(ReceiptEvent)
         case latest(String)
         case latestTurn(instance: String, mid: String)
         case send(instance: String, mid: String)
@@ -23,6 +24,7 @@ public struct WatchMailboxPending: Codable, Equatable, Sendable {
         self.envelope = envelope
         switch request {
         case .instances: target = .instances
+        case .receipt(let event): target = .receipt(event)
         case .latest(let instance): target = .latest(instance)
         case .latestTurn(let instance, let mid, _): target = .latestTurn(instance: instance, mid: mid)
         case .send(let instance, _, let mid): target = .send(instance: instance, mid: mid)
@@ -32,7 +34,7 @@ public struct WatchMailboxPending: Codable, Equatable, Sendable {
     public var pollUntil: Date {
         let duration: TimeInterval = switch target {
         case .send, .latestTurn: 24 * 60 * 60
-        case .instances, .latest: 15 * 60
+        case .instances, .latest, .receipt: 15 * 60
         }
         return (pollStarted ?? created).addingTimeInterval(duration)
     }
@@ -70,7 +72,7 @@ public struct WatchMailboxPending: Codable, Equatable, Sendable {
             return value.reply.map { $0.instance == instance && $0.mid == nil } ?? true
         case (.latestTurn(let instance, let mid), .immediate(let value)):
             return value.reply.map { $0.instance == instance && $0.mid == mid } ?? true
-        case (.instances, .immediate(let value)):
+        case (.instances, .immediate(let value)), (.receipt, .immediate(let value)):
             return value.reply == nil && value.said == nil
         default:
             return false

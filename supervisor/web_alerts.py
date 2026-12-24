@@ -55,12 +55,27 @@ def event(m: dict) -> dict:
     first = first_line(messages.text_without_attachments(m)) or "(a file)"   # the text, not its Markdown
     out = {"title": f"{name} {'asks' if m.get('kind') == 'question' else 'says'}", "body": first[:160],
             "url": f"/i/{name}/chat" if cid == "from" else f"/i/{name}/chat?id={cid}",
-            "cid": cid, "tag": f"{name}-{m['file']}"}   # its own: a second never replaces it
+            "cid": cid, "tag": f"{name}-{m['file']}", "_receipt": {"file": m["file"]}}
     if m.get("time_sensitive") is True:
         out.update(title=f"Urgent from {name}", time_sensitive=True)
     # An email is never sent from a notification's button, which shows only its first line: the card is opened.
     if m.get("kind") == "question" and m.get("choices") and not outbox.mail_of(name, m):
         out["question"] = {"file": m["file"], "cid": cid, "choices": m["choices"]}
+    return out
+
+
+def delivered(events: list[dict], source: str) -> list[dict]:
+    """Record the notification's message, then return its public fields."""
+    import re
+    from urllib.parse import urlsplit
+    from . import receipts
+
+    out = []
+    for event in events:
+        target = event.get("_receipt")
+        if target and (match := re.fullmatch(r"/i/([A-Za-z0-9_-]+)/(?:chat|from)", urlsplit(event["url"]).path)):
+            receipts.note(match[1], target, source, "notification", state="delivered")
+        out.append({k: v for k, v in event.items() if k != "_receipt"})
     return out
 
 

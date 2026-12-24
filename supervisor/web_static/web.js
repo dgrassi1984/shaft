@@ -2072,7 +2072,8 @@
     if (!composer && !chat) return null;
     const card = feed.dataset.cardId ? feed : null;
     if (card && (card.hidden || !card.querySelector("[data-card-reply]"))) return null;
-    return { text: s.toString(), range, composer, chat, doc: feed.dataset.doc || "", card: card?.dataset };
+    return {text: s.toString(), range, composer, chat, doc: feed.dataset.doc || "", card: card?.dataset,
+      receipt: replyIdentity(host.closest(".turn[data-receipt-target]"))};
   }
 
   function placeQuoteButton() {
@@ -2107,7 +2108,7 @@
     }
     // Not on a phone or tablet: its keyboard would cover half the chat just as the next piece to quote is looked for;
     // a tap on the field brings it.
-    quoteText(q.text, q.composer, q.doc, !touchOnly(), null, q.card);
+    quoteText(q.text, q.composer, q.doc, !touchOnly(), q.receipt || null, q.card);
   }
   function receiveDocQuote(text, doc) {
     const box = document.querySelector("form.composer textarea[name=text]");
@@ -2263,7 +2264,8 @@
     if (card && box) quoteText(card.dataset.raw, box, "", !touchOnly(), null, card.dataset);
     if (b && box) {   // one tap to answer it: the keyboard comes, on a phone too
       const raw = b.closest("[data-raw]").dataset.raw;
-      quoteText(raw || (b.dataset?.replyMessage ? "(a file)" : ""), box, "", true, b.dataset?.replyMessage);
+      const id = b.dataset?.replyMessage || replyIdentity(b.closest(".turn[data-receipt-target]"));
+      quoteText(raw || (id ? "(a file)" : ""), box, "", true, id);
     }
   });
   // Retry sends the message that failed again, in one tap when the failed request cannot have run anything
@@ -2491,8 +2493,14 @@
     if (!acts.length) return false;
     const m = msgMenuBox();
     m.textContent = "";
-    const items = acts.map(b => [b.dataset.feedbackSend !== undefined ? "Send feedback…" : b.dataset.thumb ? (b.getAttribute("aria-pressed") === "true" ? "Clear thumbs " : "Thumbs ") +
-      (b.dataset.thumb === "up" ? "up" : "down") : b.dataset.copy !== undefined ? "Copy" : b.dataset.confirmDecision !== undefined ? "Confirm as decision…" : "Reply", b.dataset.feedbackSend !== undefined ? "" : b.innerHTML, () => b.click()]);
+    const items = acts.map(b => {
+      if (b.dataset.markRead !== undefined) return ["Mark as read", "", () => b.click()];
+      const d = b.dataset;
+      const label = d.feedbackSend !== undefined ? "Send feedback…" : d.thumb
+        ? (b.getAttribute("aria-pressed") === "true" ? "Clear thumbs " : "Thumbs ") + (d.thumb === "up" ? "up" : "down")
+        : d.copy !== undefined ? "Copy" : d.confirmDecision !== undefined ? "Confirm as decision…" : "Reply";
+      return [label, d.feedbackSend !== undefined ? "" : b.innerHTML, () => b.click()];
+    });
     if (touchOnly()) items.push(["Select text", selectIcon, () => selectText(turn)]);
     for (const [label, svg, run] of items) {
       const b = document.createElement("button");
@@ -2569,6 +2577,135 @@
   document.addEventListener("selectionchange", () => {
     clearTimeout(quoteTimer);
     quoteTimer = setTimeout(placeQuoteButton, 120);    // after the selection settles (a drag, a phone's handles)
+  });
+
+  function replyIdentity(item) {
+    if (!item?.dataset?.receiptTarget) return null;
+    const target = JSON.parse(item.dataset.receiptTarget);
+    return target.file || `chat:${target.cid}:${target.k}`;
+  }
+
+  const receiptStorage = "shaft.receipts", shownReceipts = new Set();
+  const receiptSelector = "[data-receipt-target]";
+  let receiptMemory = [], receiptTimer, receiptSending = false, receiptVolatile = false;
+  function queuedReceipts() {
+    if (receiptVolatile) return receiptMemory;
+    try {
+      const rows = JSON.parse(localStorage.getItem(receiptStorage));
+      return Array.isArray(rows) ? rows : [];
+    } catch (e) { return receiptMemory; }
+  }
+  function saveReceipts(rows) {
+    receiptMemory = rows;
+    try {
+      if (rows.length) localStorage.setItem(receiptStorage, JSON.stringify(rows));
+      else localStorage.removeItem(receiptStorage);
+    } catch (e) { receiptVolatile = true; }
+  }
+  function scheduleReceipts(delay = 150) {
+    clearTimeout(receiptTimer);
+    receiptTimer = setTimeout(flushReceipts, delay);
+  }
+  function queueReceipts(items, state) {
+    const rows = queuedReceipts(), at = new Date().toISOString();
+    const queued = new Set(rows.map(row => row.id));
+    for (const item of items) {
+      const inst = item.dataset.receiptInst, target = JSON.parse(item.dataset.receiptTarget);
+      const id = JSON.stringify([inst, target, state]);
+      if (state === "shown") shownReceipts.add(item.dataset.receiptInst + item.dataset.receiptTarget);
+      if (queued.has(id)) continue;
+      queued.add(id);
+      rows.push({id, inst, event: {...target, at, state}});
+    }
+    saveReceipts(rows.slice(-200));
+    scheduleReceipts();
+  }
+  async function flushReceipts() {
+    if (receiptSending || navigator.onLine === false) return;
+    receiptSending = true;
+    let retry = false, refresh = false, reload = false, refused = true;
+    try {
+      const rows = queuedReceipts();
+      for (const inst of new Set(rows.map(row => row.inst))) {
+        const batch = rows.filter(row => row.inst === inst).slice(0, 100);
+        const ids = new Set(batch.map(row => row.id));
+        const ctl = new AbortController(), limit = setTimeout(() => ctl.abort(), POLL_LIMIT_MS);
+        try {
+          const r = await fetch(`/receipts/${encodeURIComponent(inst)}`, {method: "POST", credentials: "same-origin",
+            signal: ctl.signal, headers: {"X-CSRF-Token": csrf(), "Content-Type": "application/json"},
+            body: JSON.stringify({events: batch.map(row => row.event)})});
+          pairAgain(r);
+          // Kept for the next page, which may be paired again (401, 403), or for later (408, 429)
+          if (r.status === 401 || r.status === 403) return;
+          if (r.ok || (r.status >= 400 && r.status < 500 && r.status !== 408 && r.status !== 429)) {
+            saveReceipts(queuedReceipts().filter(row => !ids.has(row.id)));
+            if (r.ok && batch.some(row => row.event.state === "read")) {
+              const detail = document.querySelector(".message-detail[data-receipt-target]");
+              const id = detail && JSON.stringify([detail.dataset.receiptInst,
+                JSON.parse(detail.dataset.receiptTarget), "read"]);
+              if (ids.has(id)) reload = true;
+              refresh = true;
+            }
+          } else retry = true;
+        } catch (e) { retry = true; }
+        finally { clearTimeout(limit); }
+      }
+      refused = false;
+    } finally {
+      receiptSending = false;
+      if (reload) window.location.reload();
+      else if (refresh) document.dispatchEvent(new Event("shaft:refresh"));
+      if (!refused && queuedReceipts().length) scheduleReceipts(retry ? 5000 : 150);
+    }
+  }
+  function visibleReceiptText(item) {
+    if (item.closest("[inert]")) return false;
+    const box = item.closest("[data-scroll]")?.getBoundingClientRect();
+    const view = window.visualViewport;
+    const left = Math.max(box?.left ?? 0, view?.offsetLeft ?? 0);
+    const top = Math.max(box?.top ?? 0, view?.offsetTop ?? 0);
+    const right = Math.min(box?.right ?? innerWidth, view ? view.offsetLeft + view.width : innerWidth);
+    const bottom = Math.min(box?.bottom ?? innerHeight, view ? view.offsetTop + view.height : innerHeight);
+    for (const body of item.querySelectorAll(".receipt-text")) {
+      const rect = body.getBoundingClientRect();
+      if (rect.left >= right || rect.right <= left || rect.top >= bottom || rect.bottom <= top) continue;
+      const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT), range = document.createRange();
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (!node.textContent.trim() || node.parentElement.checkVisibility?.(
+          {opacityProperty: true, visibilityProperty: true}) === false) continue;
+        range.selectNodeContents(node);
+        for (const r of range.getClientRects()) {
+          const x1 = Math.max(r.left, left), x2 = Math.min(r.right, right);
+          const y1 = Math.max(r.top, top), y2 = Math.min(r.bottom, bottom);
+          if (x1 >= x2 || y1 >= y2) continue;
+          for (const fraction of [.1, .5, .9]) {
+            const hit = document.elementFromPoint(x1 + (x2 - x1) * fraction, (y1 + y2) / 2);
+            if (hit && (hit === node.parentElement || node.parentElement.contains(hit))) return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+  let receiptScan = null;
+  function scanReceipts() {
+    if (receiptScan) return;                       // at most one look every 200 ms while a chat scrolls
+    receiptScan = setTimeout(() => {
+      receiptScan = null;
+      if (sheet || document.visibilityState !== "visible" || !document.hasFocus()) return;
+      const visible = [...document.querySelectorAll(receiptSelector)].filter(item =>
+        !shownReceipts.has(item.dataset.receiptInst + item.dataset.receiptTarget) && visibleReceiptText(item));
+      if (visible.length) queueReceipts(visible, "shown");
+    }, 200);
+  }
+  window.addEventListener("online", () => scheduleReceipts(0));
+  window.addEventListener("focus", scanReceipts);
+  window.addEventListener("resize", scanReceipts);
+  window.visualViewport?.addEventListener("resize", scanReceipts);
+  document.addEventListener("click", ev => {
+    const button = ev.target.closest?.("[data-mark-read]");
+    const item = button?.closest("[data-receipt-target]");
+    if (item) queueReceipts([item], "read");
   });
 
   // Read marks belong to the operator. Browser storage is read only to migrate old marks.
@@ -3153,6 +3290,7 @@
     feed._pinned.observe(feed);
   }
   function unreadState() {
+    scanReceipts();
     seenFeed();                                    // only rendered current-chat replies carry these attributes
     const rail = document.querySelector("nav .rail");
     if (rail) markRail(rail);
@@ -3300,6 +3438,7 @@
   window.addEventListener("pagehide", away);
   let seenTimer = null;                            // scrolled down to a reply: it is seen now, not at the next refresh
   document.addEventListener("scroll", (ev) => {
+    scanReceipts();
     if (!ev.target.matches || !ev.target.matches("[data-scroll]")) return;
     clearTimeout(seenTimer);
     seenTimer = setTimeout(unreadState, 250);
@@ -5506,6 +5645,7 @@
     const heartbeat = document.querySelector(".heartbeat[data-poll]");
     if (heartbeat) bindHeartbeat(heartbeat);
     document.querySelectorAll("[data-follow]").forEach(el => { decorate(el); openFeed(el); syncQueue(el); });
+    if (queuedReceipts().length) scheduleReceipts(0);
     unreadState();                                  // after openFeed: what it scrolled past is now seen
     document.querySelectorAll(".docview").forEach(decorate);
     document.querySelectorAll(".docview").forEach(initDocView);

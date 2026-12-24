@@ -452,16 +452,20 @@ def reply_event(chat: dict) -> dict:
     """What the push for this chat's reply shows: its first line. A reply that failed says so (a stopped one is never
     pushed): on 2026-10-29 tundra's upstream timeout reached the phone as "tundra replied"."""
     name = chat["instance"]
-    t = next((t for t in reversed(chat.get("turns") or []) if t["role"] == "assistant"), {})
+    turns = chat.get("turns") or []
+    k = next((k for k in range(len(turns) - 1, -1, -1) if turns[k]["role"] == "assistant"), -1)
+    t = turns[k] if k >= 0 else {}
     interrupted = t.get("note_kind") == "interrupted"
     first = first_line(t.get("content") or "") or (FAILURE_WHY["interrupted"] if interrupted else t.get("note") or "")
     if not first:
         first = "(a file)" if t.get("attachments") else "(a map)" if t.get("maps") else ""
     title = (f"{name}'s reply was interrupted" if interrupted else
              f"{name}'s reply failed" if t.get("note") else f"{name} replied")
-    if is_from(chat):                          # its reply opens From, as a message from a cycle does
-        return {"title": title, "body": first[:160], "url": f"/i/{name}/chat", "cid": FROM, "tag": name}
-    return {"title": title, "body": first[:160], "url": f"/i/{name}/chat?id={chat['id']}", "cid": chat["id"], "tag": name}
+    main = is_from(chat)
+    url = f"/i/{name}/chat" if main else f"/i/{name}/chat?id={chat['id']}"
+    cid = FROM if main else chat["id"]
+    return {"title": title, "body": first[:160], "url": url, "cid": cid, "tag": name,
+            "_receipt": {"cid": cid, "k": k}}
 
 
 def _instance_stamps(chat: dict | None, sent: list[dict]) -> list[str]:
@@ -617,14 +621,14 @@ def wait_change(timeout: float) -> None:
 def inputs(name: str, cid: str | None) -> tuple:
     """What moves when a feed of `name` does: the stamps of the records build reads, and the replies running here. A
     held long-poll builds its feed again only when one moved (app_api._poll), not at every look."""
-    from . import feedback, messages, questions, reactions
+    from . import feedback, messages, reactions, receipts
     web = SUP_DIR / "web"
     record = cid if cid and cid != FROM else (from_chat(name) or {}).get("id")
     return (messages.revision(), file_stamp(_dir()), file_stamp(web), file_stamp(web / "cards" / f"{record}.json"),
             file_stamp(SUP_DIR / "maps" / f"{name}.json"), file_stamp(web / "thread-pins" / f"{name}.json"), file_stamp(SUP_DIR / "event-threads"),
             file_stamp(feedback.FILE), file_stamp(reactions._file()), file_stamp(SUP_DIR / "question-answers.json"),
             file_stamp(SUP_DIR / "drafts" / f"{name}.json"), file_stamp(SUP_DIR / "tools" / f"{name}.json"),
-            tuple((key, relay.id, relay.ended) for key, relay in list(_relays.items())))
+            receipts.read_version(name), tuple((key, relay.id, relay.ended) for key, relay in list(_relays.items())))
 
 
 def _rev(obj) -> str:
@@ -759,7 +763,7 @@ def message_item(name: str, m: dict, ratings: dict, pending: set[str] = frozense
                 "edited": m.get("edited") or None,
                 "comments": [{"id": c["id"], "doc": c["doc"]} for c in m.get("comments") or []],
                 "reactions": reactions.listed(held)}
-    from . import core, mail_card, outbox, questions
+    from . import core, mail_card, outbox, questions, receipts
     answer = questions.answers().get(m["file"], {}).get("answer")
     opened = m.get("kind") == "question" and not m.get("read") and answer is None
     draft = None
@@ -772,6 +776,8 @@ def message_item(name: str, m: dict, ratings: dict, pending: set[str] = frozense
     mail = outbox.mail_of(name, m) if m.get("choices") else None
     opened = opened and not (mail and mail["state"] != "pending")   # settled in Gmail, or sent and its answer not kept
     re_chat = load(m["re"]) if m.get("re") else None
+    target = {"kind": "message", "file": m["file"]}
+    read = receipts.read_marks(name).get(feedback.key(target))
     return {"key": f"s{f}", "type": "sent", "file": m["file"], "ts": m["ts"],
             "kind": "question" if m.get("kind") == "question" else "message", "read": bool(m.get("read")),
             "text": messages.text_without_attachments(m), "attachments": atts,
@@ -781,17 +787,18 @@ def message_item(name: str, m: dict, ratings: dict, pending: set[str] = frozense
             # an answer from a cycle to work queued in this thread; in From, the ended thread it was for
             "from_cycle": bool(m.get("thread")) and not m.get("talk"),
             "re": {"cid": re_chat["id"], "title": title(re_chat)} if re_chat and re_chat.get("instance") == name else None,
-            "rating": _rating(ratings.get(feedback.key({"kind": "message", "file": m["file"]})), pending),
+            **({"receipt": read} if read else {}), "rating": _rating(ratings.get(feedback.key(target)), pending),
             "reactions": reactions.listed(held)}
 
 
 def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: set[str],
                 reacted: dict | None = None) -> list[dict]:
-    from . import chatmodel, feedback, maps, reactions
+    from . import chatmodel, feedback, maps, reactions, receipts
     reacted = reactions.by_target(name) if reacted is None else reacted
 
     def held(k: int) -> list[dict]:
         return reactions.listed(reacted.get(reactions.key({"kind": "chat", "chat": chat["id"], "k": k})))
+    reads = receipts.read_marks(name)
     turns = chat["turns"]
     last_answer = max((k for k, t in enumerate(turns) if t["role"] != "user" and not t.get("retried")
                        and not t.get("reaction_only")), default=-1)
@@ -823,7 +830,8 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
             continue
         boxes = maps.items(name, t["maps"]) if t.get("maps") else []
         position = _valid_spoken(t)
-        items.append({"key": f"a{k}", "type": "assistant",
+        read = reads.get(feedback.key({"kind": "chat", "chat": chat["id"], "k": k}))
+        items.append({"key": f"a{k}", "type": "assistant", **({"receipt": read} if read else {}),
                       **({"maps": boxes} if boxes else {}), "k": k, "ts": t["ts"], "content": t.get("content") or "",
                       **({"spoken": _spoken_item(position)} if position is not None else {}),
                       **({"watch_mids": t["watch_mids"]} if "watch_mids" in t else {}),
@@ -1736,11 +1744,12 @@ def _spoken_text(turn: dict, omit_remainder: bool) -> str:
 
 
 def _dialogue(chat: dict, history: list[dict] | None = None, *,
-              fresh: bool = False, voiced: bool = False) -> list[tuple[str, str, str, bool, str]]:
+              fresh: bool = False, voiced: bool = False,
+              identities: bool = False) -> list[tuple[str, str, str, bool, dict]]:
     """dialogue(), each item also saying whether it was routed in (True) or is a turn of the thread (False), and who
     wrote it. `fresh`: only what came after the chat's last clear (clear) — what a reply's request carries. `voiced`:
     that request is a spoken turn's, and its answers keep their tone marks; a typed reply would copy them."""
-    from . import reactions
+    from . import reactions, receipts
     name = chat["instance"]
     turns = chat.get("turns") or []
     mark = (chat.get("clears") or [None])[-1] if fresh else None
@@ -1752,8 +1761,9 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
     own = []
     for k, t in enumerate(turns):
         position = _valid_spoken(t)
-        if t.get("retried") or not (t.get("content") or t["role"] == "user" or t.get("reaction_only") or position is not None
-                                    or (fresh and t.get("tag"))):
+        if t.get("retried") or not (t.get("content") or t["role"] == "user" or t.get("reaction_only")
+                                    or position is not None or (fresh and t.get("tag"))
+                                    or (identities and receipts.written_reply(t))):
             continue
         if mark and k < mark["turn"]:
             continue
@@ -1777,8 +1787,13 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
                                                                     and k <= u["after"] < len(turns)))]
                 omit_remainder = (bool(following) or voiced) and all(u.get("all_spoken", u.get("via") == "voice") for u in following)
             text = _spoken_text(t, omit_remainder)
+        who = _turn_sender(name, t)
+        if identities and receipts.written_reply(t):
+            who["id"] = f"turn {k}"
+            if not text:
+                text = "(a map)" if t.get("maps") else "(a file)"
         own.append((at, pos, t.get("ts", ""), t["role"], said(text, {"kind": "chat", "chat": chat["id"], "k": k}),
-                    False, _turn_sender(name, t)))
+                    False, who))
     own.sort(key=lambda x: x[1])                       # in the order written, never the clock's (in_time, #16)
     items = []
     for m in routed(name, chat["id"], history):
@@ -1795,6 +1810,8 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
         else:
             role, who = "user", _sender(OPERATOR)
             text = f"[left for my next cycle at {m['ts'][11:16]}, not answered then]\n{m['text']}"
+        if identities and who["kind"] == INSTANCE:
+            who["id"] = f"message_file {m['file']}"
         items.append((m["ts"], 0, m["ts"], role, said(text, {"kind": "message", "file": m["file"]}), True, who))
     return [tuple(it[2:]) for it in in_time(own, items, lambda x: x[0])]
 
@@ -2224,6 +2241,7 @@ def _apply_voice_position(turn: dict, position: dict) -> None:
         chars = len(text)
     elif chars == len(content) and position["cut_heard"] == position["cut"]:
         turn["position_reported"] = True    # even a report of the whole answer wins over later reports
+        turn["position_reported_at"] = position["at"]
         return
     turn["spoken"] = {"text": text, "chars": chars, "exact": not position["cut"],
                       "why": position["why"], "at": position["at"]}
@@ -2364,7 +2382,7 @@ def operator_react(name: str, login: str, emoji: str, *, cid: str = "", k: int |
             raise ValueError("That message is not in this instance's chat.")
         target = {"kind": "message", "file": file}
     else:
-        chat = load(cid) if cid else None
+        chat = from_chat(name) if cid == FROM else load(cid) if cid else None
         if not chat or chat.get("instance") != name or type(k) is not int or not 0 <= k < len(chat.get("turns") or []):
             raise ValueError("That message is not in this instance's chat.")
         t = chat["turns"][k]

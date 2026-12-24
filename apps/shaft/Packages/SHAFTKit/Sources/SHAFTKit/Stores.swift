@@ -62,6 +62,8 @@ public final class InstancesStore {
     @ObservationIgnored public let client: APIClient
     @ObservationIgnored public let outbox: Outbox
     @ObservationIgnored public let drafts: DraftStore
+    @ObservationIgnored var receipts: ReceiptQueue?
+    @ObservationIgnored private var receiptTask: Task<Void, Never>?
     /// Called when the server says this device is not paired (`401 unpaired`): the app shows its pairing screen.
     @ObservationIgnored public var onUnpaired: (@MainActor () -> Void)?
     /// Reapply the server's count to the icon even when a push changed the icon but not this store.
@@ -120,8 +122,25 @@ public final class InstancesStore {
         unread.onUnpaired = { [weak self] error in self?.report(error) }
     }
 
+    public func retryReceipts() {
+        guard receiptTask == nil, let receipts, !receipts.events.isEmpty else { return }
+        receiptTask = Task { [weak self, client] in
+            defer { self?.receiptTask = nil }
+            await receipts.flush { instance, events in
+                await client.deliverReceipts(instance, events: events)
+            }
+        }
+    }
+
+    func discardReceipts() {
+        receiptTask?.cancel()
+        receipts?.clear()
+        receipts = nil
+    }
+
     /// Load the list once (`If-None-Match`: a `304` confirms the known badge too).
     public func refresh() async {
+        retryReceipts()
         defer { if !Task.isCancelled { refreshHeartbeatIfDue() } }
         let generation = seenGeneration
         let listGeneration = self.listGeneration
@@ -1647,6 +1666,49 @@ public final class ChatStore {
     public func removeQuote(at index: Int) {
         guard draft.quotes.indices.contains(index) else { return }
         draft.quotes.remove(at: index)
+    }
+
+    // Screen observations never invalidate the feed's views.
+    @ObservationIgnored private var shownReceipts: Set<ReceiptTarget> = []
+    private var markedRead: Set<ReceiptTarget> = []
+
+    private func receiptCID(_ feedCID: String?) -> String? {
+        // Use Main's concrete conversation ID when known, including when it is opened from the archive.
+        feedCID ?? ref.cid ?? ref.seenID
+    }
+
+    private func receiptTarget(_ item: FeedItem) -> ReceiptTarget? {
+        item.receiptTarget(cid: receiptCID(polledFeed?.content?.chat?.id))
+    }
+
+    public func isRead(_ item: FeedItem) -> Bool {
+        if item.readReceipt != nil { return true }
+        guard let target = receiptTarget(item) else { return false }
+        return markedRead.contains(target) || owner?.receipts?.events.contains {
+            $0.instance == instance && $0.target == target && $0.state == .read
+        } == true
+    }
+
+    public func readTarget(for item: FeedItem) -> ReceiptTarget? {
+        guard owner?.receipts != nil else { return nil }
+        return receiptTarget(item)
+    }
+
+    public func markRead(_ target: ReceiptTarget) {
+        guard let owner, let queue = owner.receipts, markedRead.insert(target).inserted else { return }
+        queue.enqueue(ReceiptEvent(instance: instance, target: target, state: .read))
+        owner.retryReceipts()
+    }
+
+    public func reportShown(_ items: [FeedItem], feedCID: String?) {
+        guard polledFeed?.content?.chat?.id == feedCID, let owner, let queue = owner.receipts else { return }
+        let cid = receiptCID(feedCID)
+        let at = Date()
+        let events = items.compactMap { item -> ReceiptEvent? in
+            guard let target = item.receiptTarget(cid: cid), shownReceipts.insert(target).inserted else { return nil }
+            return ReceiptEvent(instance: instance, target: target, state: .shown, at: at)
+        }
+        if queue.enqueue(events) { owner.retryReceipts() }
     }
 
     public func canReact(to item: FeedItem) -> Bool {

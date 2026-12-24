@@ -301,10 +301,19 @@ struct TalkView: View {
             if !reply.text.isEmpty || reply.map == nil {
                 Text(reply.text.isEmpty ? AttributedString("(no words in the reply)") : reply.screenText)
                     .font(.footnote)
+                    .modifier(ReplyVisibility(reply: reply))
+                    .id(reply.receiptTarget)
             }
             if let map = reply.map { WatchReplyMapView(map: map) }
             if let failure = reply.failure {
                 Text(failure).font(.caption2).foregroundStyle(.orange)
+            }
+            if reply.receiptTarget != nil {
+                if model.isRead(reply) {
+                    Button("Read", systemImage: "checkmark") {}.disabled(true)
+                } else {
+                    Button("Mark as Read") { model.markRead(reply) }
+                }
             }
         case .failed(let message, let retry):
             Text(message)
@@ -362,5 +371,21 @@ private struct WatchReplyMapView: View {
                 Button("Open in Maps") { openURL(url) }
             }
         }
+    }
+}
+
+private struct ReplyVisibility: ViewModifier {
+    let reply: WatchReplyPayload
+    @Environment(WatchModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var visible = false
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
+            .task(id: visible && scenePhase == .active) {
+                guard !Task.isCancelled, visible, scenePhase == .active, !reply.text.isEmpty else { return }
+                model.reportShown(reply)
+            }
     }
 }

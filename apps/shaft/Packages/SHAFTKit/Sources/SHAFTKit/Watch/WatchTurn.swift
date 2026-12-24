@@ -25,16 +25,17 @@ public enum WatchTurn {
                              fallback: VoiceLanguage) async throws -> WatchReplyPayload? {
         while true {
             switch try await look(to: mid, in: instance, chat: chat, client: client) {
-            case .finished(let reply):
+            case .finished(let reply, let cid):
                 return await payload(reply.content, failure: reply.failure?.detail, instance: instance, mid: mid,
-                                     client: client, fallback: fallback, map: reply.maps.last)
+                                     client: client, fallback: fallback, map: reply.maps.last,
+                                     cid: cid, turn: reply)
             case .running(let id):
                 if let id, let (text, failure) = try await follow(instance, cid: chat, client: client, exactReply: id) {
                     // Map boxes are joined onto the saved assistant item, not carried by the stream.
-                    if case .finished(let reply) = try? await look(to: mid, in: instance, chat: chat, client: client) {
+                    if case .finished(let reply, let cid) = try? await look(to: mid, in: instance, chat: chat, client: client) {
                         return await payload(reply.content, failure: reply.failure?.detail ?? failure,
                                              instance: instance, mid: mid, client: client,
-                                             fallback: fallback, map: reply.maps.last)
+                                             fallback: fallback, map: reply.maps.last, cid: cid, turn: reply)
                     }
                     return await payload(text, failure: failure, instance: instance, mid: mid,
                                          client: client, fallback: fallback)
@@ -47,7 +48,7 @@ public enum WatchTurn {
     }
 
     private enum Look {
-        case finished(AssistantItem)
+        case finished(AssistantItem, cid: String?)
         case running(String?)
         case nothing
     }
@@ -84,7 +85,7 @@ public enum WatchTurn {
         }
         if let reply = replies.first(where: { $0.watchMids?.contains(mid) == true })
             ?? byPosition.flatMap({ $0.watchMids == nil ? $0 : nil }) {
-            return .finished(reply)
+            return .finished(reply, cid: feed.content?.chat?.id ?? chat)
         }
         if feed.reply?.watchMids?.contains(mid) == true {
             return .running(feed.reply?.streamId)
@@ -98,10 +99,10 @@ public enum WatchTurn {
     static func check(to mid: String, in instance: String, chat: String?, client: APIClient,
                       fallback: VoiceLanguage) async throws -> WatchAnswer {
         switch try await look(to: mid, in: instance, chat: chat, client: client) {
-        case .finished(let reply):
+        case .finished(let reply, let cid):
             return WatchAnswer(reply: await payload(reply.content, failure: reply.failure?.detail,
                                                     instance: instance, mid: mid, client: client, fallback: fallback,
-                                                    map: reply.maps.last))
+                                                    map: reply.maps.last, cid: cid, turn: reply))
         case .running: return WatchAnswer(running: true)
         case .nothing: return WatchAnswer()
         }
@@ -115,7 +116,8 @@ public enum WatchTurn {
             if case .value(let feed, _) = try? await client.feed(instance, watch: false),
                let reply = lastWrittenItem(in: feed), reply.content == text {
                 return await payload(text, failure: reply.failure?.detail ?? failure, instance: instance, mid: nil,
-                                     client: client, fallback: fallback, map: reply.maps.last)
+                                     client: client, fallback: fallback, map: reply.maps.last,
+                                     cid: feed.content?.chat?.id, turn: reply)
             }
             if !text.isEmpty || failure != nil {
                 return await payload(text, failure: failure, instance: instance, mid: nil, client: client,
@@ -131,7 +133,8 @@ public enum WatchTurn {
         guard case .value(let feed, _) = try await client.feed(instance, watch: false),
               let reply = lastWrittenItem(in: feed) else { return nil }
         return await payload(reply.content, failure: nil, instance: instance, mid: nil, client: client,
-                             fallback: fallback, map: reply.maps.last)
+                             fallback: fallback, map: reply.maps.last,
+                             cid: feed.content?.chat?.id, turn: reply)
     }
 
     /// The last message the instance wrote in this feed: its newest reply with words or a map in it.
@@ -175,6 +178,13 @@ public enum WatchTurn {
     /// the instance's voice for that language when it has one, and the sentences to speak.
     static func payload(_ text: String, failure: String?, instance: String, mid: String?, client: APIClient,
                         fallback: VoiceLanguage, map: ChatMap? = nil) async -> WatchReplyPayload {
+        await payload(text, failure: failure, instance: instance, mid: mid, client: client, fallback: fallback,
+                      map: map, cid: nil, turn: nil)
+    }
+
+    private static func payload(_ text: String, failure: String?, instance: String, mid: String?, client: APIClient,
+                                fallback: VoiceLanguage, map: ChatMap?, cid: String?,
+                                turn: AssistantItem?) async -> WatchReplyPayload {
         let language = ReadAloudLanguage.detect(text) ?? fallback
         var chunker = SpeechChunker(language: language)
         let spoken = chunker.feed(text) + chunker.finish()
@@ -184,6 +194,11 @@ public enum WatchTurn {
                                       language: language.bcp47, voice: voice,
                                       speed: speed == VoiceSpeed.normal ? nil : speed, failure: failure)
         reply.map = map.flatMap(WatchMapPayload.init)
+        if let cid, let turn {
+            reply.cid = cid
+            reply.k = turn.k
+            reply.isRead = turn.receipt != nil
+        }
         return reply
     }
 

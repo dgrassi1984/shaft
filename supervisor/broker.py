@@ -418,14 +418,18 @@ SPECS = {
         "order, in his quoted words), 'night_replays' (each night, up to three of the day's cycles whose first error "
         "the judge located, replayed from the same start with that error shown to you, and how the replay compared "
         "with the original: nothing of a replay was delivered, sent or kept), 'deliveries' (last 7 days of deliveries "
-        "to the operator by kind and channel, what linked each as used, and counts of linked use as a floor). "
+        "to the operator by kind and channel, what linked each as used, and counts of linked use as a floor), "
+        "'receipts' (per-message delivery, screen and explicit read signals, with separate voice playback). "
         "Newest last — except judgments: whole verdicts, newest first, as many as fit, with every field (the "
         "reasons for the difficulty, origin and value ratings, and the second judge's blind verdict where there is "
         "one); page back with `before`, or ask for one cycle's verdict with `cycle`. Use it to check your claims "
         "about yourself. (Your own tool traces are also in memory/episodes/*.jsonl.)",
         {"kind": {"type": "string", "enum": ["judgments", "runs", "tools", "code_changes", "trials", "egress", "jobs",
                                                     "consults", "calendar", "gate", "families",
-                                                    "unrecorded_orders", "night_replays", "deliveries"]},
+                                                    "unrecorded_orders", "night_replays", "deliveries", "receipts"]},
+         "message": {"type": "string", "description": "receipts: a message file from read_thread"},
+         "thread": {"type": "string", "description": "receipts: a web thread id or from"},
+         "turn": {"type": "integer", "description": "receipts: one reply in the thread, by its turn index"},
          "limit": {"type": "integer", "description": "entries, default 20, max 200"},
          "cycle": {"type": "string", "description": "judgments: one cycle's verdict in full, by its time "
                                                     "('2026-10-13 17:42')"},
@@ -2777,7 +2781,8 @@ class Broker:
         if id:
             chat = web_chat.thread_of(self.name, self._thread_id(id) or id, writing=False)
             history = messages.history()
-            items = web_chat.dialogue(chat, history, senders=True)
+            items = [(ts, role, text, who)
+                     for ts, role, text, _, who in web_chat._dialogue(chat, history, identities=True)]
             # Its own long answers are cut, and the view never starts after the operator's latest message: reading
             # a thread is what lets send_message answer in it (thread_reads), so what the operator said last is
             # always in what it returns (a review found a long answer pushing it out of a plain 12,000-char tail).
@@ -2787,6 +2792,7 @@ class Broker:
                      f"{who['name']} ({ts}): " + (text if len(text) <= READ_THREAD_ITEM_CHARS else
                                                 text[:READ_THREAD_ITEM_CHARS]
                                                 + f" … [{len(text) - READ_THREAD_ITEM_CHARS} more characters cut]")
+                     + (f" [{who['id']}]" if who.get("id") else "")          # what record(kind="receipts") takes
                      for ts, role, text, who in items]
             out = "\n\n".join(lines)
             said = [k for k, (_, _, _, who) in enumerate(items) if who["kind"] == web_chat.OPERATOR]
@@ -3764,7 +3770,7 @@ class Broker:
         return datetime.now()
 
     def _record(self, kind: str, limit: int = 20, cycle: str = "", before: str = "", since: str = "",
-                format: str = "text") -> str:
+                format: str = "text", *, message: str = "", thread: str = "", turn: int | None = None) -> str:
         from .core import SUP_DIR
         if kind == "commitment_source":   # review I10: did I deliver this message to the operator?
             from . import commitments
@@ -3774,6 +3780,10 @@ class Broker:
                 return ""
             return "To: operator\n\n" if commitments.operator_message(self.name, cycle) else ""
         limit = max(1, min(int(limit), 200))
+        if kind == "receipts":
+            from . import receipts
+            return receipts.record_text(self.name, limit, self.as_of, message=message, thread=thread,
+                                        turn=turn) or "(nothing recorded, or the operator keeps these signals off)"
         # A trial replay sees the record as it stood when the replayed cycle started, never what came after.
         cut = f"{self.as_of:%Y-%m-%d %H:%M:%S}" if self.as_of else None
         known = (lambda stamp: stamp < cut) if cut else (lambda stamp: True)
@@ -3882,7 +3892,8 @@ class Broker:
             text = module.record_text(self.name, limit=limit, as_of=self.as_of)
         else:
             raise ValueError("kind must be judgments, runs, tools, code_changes, trials, egress, jobs, consults, calendar, "
-                             "gate, " + " or ".join([", ".join(list(LEDGER_KINDS)[:-1]), list(LEDGER_KINDS)[-1]]))
+                             "gate, receipts, " + " or ".join([", ".join(list(LEDGER_KINDS)[:-1]),
+                                                                 list(LEDGER_KINDS)[-1]]))
         text = text or "(nothing recorded yet)"
         return text if len(text) <= RUN_OUTPUT_CHARS else "[... older entries cut]\n" + text[-RUN_OUTPUT_CHARS:]
 

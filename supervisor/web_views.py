@@ -1328,14 +1328,22 @@ def message_page(m: dict, texts: dict, names: list[str], csrf: str) -> Html:
         atts.append(h('<div class="att">{i}</div>', i=join(item)))
     alert = (h('<p class="dim">notified on {c}: {why}</p>', c="the web UI" if m["alert"] == "web" else "Telegram",
                why=m.get("alert_why", "")) if m.get("alert") else Html(""))      # channel.py: where it alerted you
-    from . import feedback
-    rating = (_feedback_buttons(m["from"], {"kind": "message", "file": m["file"]}, feedback.by_target(m["from"]))
-              if m["from"] in names and m["to"] == "operator" else Html(""))
+    from . import feedback, receipts
+    instance, target = m["from"], {"kind": "message", "file": m["file"]}
+    own = instance in names and m["to"] == "operator"
+    rating, read, receipt = Html(""), Html(""), Html("")
+    if own:
+        if m["read"]:
+            status = "left the operator's inbox"
+        rating = _feedback_buttons(instance, target, feedback.by_target(instance))
+        read = _receipt_button({"receipt": receipts.read_marks(instance).get(feedback.key(target))})
+        receipt = _receipt_attrs(instance, {"file": m["file"]})
     body = h('<p><a href="/messages">← every message</a></p><h1>{who}</h1>'
              '<p class="dim">{ts} · {kind} · {status} · {file}</p>{alert}'
-             '<section class="panel">{text}{feedback}</section>{atts}',
-             who=f"{m['from']} → {m['to']}", ts=m["ts"].replace("T", " "), kind=m.get("kind") or "note", status=status,
-             file=m["file"], text=pre(m["text"], "wrap"), alert=alert, feedback=rating,
+             '<section class="panel message-detail"{receipt}><div class="receipt-text">{text}</div>'
+             '<div class="receipt-actions">{feedback}{read}</div></section>{atts}',
+             who=f"{instance} → {m['to']}", ts=m["ts"].replace("T", " "), kind=m.get("kind") or "note", status=status,
+             file=m["file"], text=pre(m["text"], "wrap"), alert=alert, feedback=rating, read=read, receipt=receipt,
              atts=section(f"Attachments ({len(atts)})", join(atts)) if atts else Html(""))
     return frame("Message", body, names, csrf, current="/messages")
 
@@ -2260,7 +2268,7 @@ def _question_card(name: str, cid: str, it: dict) -> Html:
     if not it.get("open"):
         return h('<p class="dim question-answer">No longer waiting for an answer.</p>')
     options = join(h('<label class="question-option"><input type="{type}" name="{field}" value="{i}">'
-                     '<span>{label}{detail}</span></label>',
+                     '<span class="receipt-text">{label}{detail}</span></label>',
                      type="checkbox" if choices["multiple"] else "radio",
                      field="picked[]" if choices["multiple"] else "picked", i=i, label=option["label"],
                      detail=h('<span class="dim question-detail">{t}</span>', t=option["detail"])
@@ -2286,6 +2294,16 @@ def _question_card(name: str, cid: str, it: dict) -> Html:
              '{mic}</div></div>'
              '<button type="submit">Send</button></form>',
              n=q(name), cid=cid, file=it["file"], options=options, mic=_DICTATE, editor=editor)
+
+
+def _receipt_attrs(name: str, target: dict) -> Html:
+    return h(' data-receipt-inst="{name}" data-receipt-target="{target}"', name=name, target=json.dumps(target))
+
+
+def _receipt_button(it: dict) -> Html:
+    if it.get("receipt"):
+        return Html('<span class="dim small receipt-read">Read</span>')
+    return Html('<button type="button" class="small" data-mark-read>Mark as read</button>')
 
 
 def _message_item(name: str, it: dict, archived: bool, key: str | None = None, gid: str = "") -> Html:
@@ -2319,12 +2337,15 @@ def _message_item(name: str, it: dict, archived: bool, key: str | None = None, g
               h(' <a class="laterchip reply-chip" href="/i/{n}/chat?id={c}" title="It answers this archived thread">re: «{t}»</a>',
                 n=q(name), c=it["re"]["cid"], t=it["re"]["title"]) if it.get("re") else Html(""))
     decision = _decision_button(name, key or "", gid) if it.get("text") and gid and key and key != "from" else Html("")
-    return h('<div class="turn sent" data-k="{key}" data-raw="{raw}"{at}><div class="who">{n} sent you '
-             '{what}{origin} <span class="dim">{ts}</span></div>{t}{question}<div class="atts">{a}</div><div class="sentactions"><button type="button" '
+    return h('<div class="turn sent" data-k="{key}" data-raw="{raw}"{at}{receipt}><div class="who">{n} sent you '
+             '{what}{origin} <span class="dim">{ts}</span></div><div class="receipt-text">{t}</div>{question}'
+             '<div class="atts">{a}</div><div class="sentactions"><button type="button" '
              'class="reply small icon" data-reply-message="{identity}" title="Reply to the message" '
-             'aria-label="Reply to the message">{reply}</button>{decision}{feedback}</div></div>', key=it["key"], n=name, raw=it["text"], what=what,
+             'aria-label="Reply to the message">{reply}</button>{decision}{feedback}{read}</div></div>',
+             key=it["key"], n=name, raw=it["text"], what=what,
              ts=_turn_time(it["ts"]), identity=it["file"], reply=ICONS["reply"], decision=decision, t=markdown(it["text"]), a=atts,
-             origin=origin, question=_question_card(name, key or "from", it),
+             origin=origin, question=_question_card(name, key or "from", it), read=_receipt_button(it),
+             receipt=_receipt_attrs(name, {"file": it["file"]}),
              feedback=_thumbs(name, {"kind": "message", "file": it["file"]}, it["rating"]),
              at=_seen_attrs(name, key, "sent-at", it["ts"]) if not archived else "")
 
@@ -2531,11 +2552,16 @@ def _answer_item(name: str, cid: str, it: dict, archived: bool, seen: str | None
     """`seen`: the feed it is marked seen under, when not its chat's id ("from": the From conversation)."""
     k = it["k"]
     # The last answer keeps Copy in view. Failed replies keep recovery actions without rating controls.
-    controls = h('<div class="msgactions">{own}{feedback}</div>', own=_own_buttons(name, cid, gid) if it["content"] else Html(""),
-                 feedback=Html("") if it["failure"] else _thumbs(name, {"kind": "chat", "chat": cid, "k": k}, it["rating"]))
+    written = any(it.get(key) for key in ("content", "maps", "docs", "artifacts", "attachments"))
+    feedback = Html("") if it["failure"] else _thumbs(name, {"kind": "chat", "chat": cid, "k": k}, it["rating"])
+    # Mark as read is one of the actions (web.js msgMenu on touch); once done, "Read" stays in view beside them.
+    mark_read, done = (Html(""), _receipt_button(it)) if it.get("receipt") else (_receipt_button(it), Html(""))
+    controls = h('<div class="receipt-actions"><div class="msgactions">{own}{feedback}{mark}</div>{done}</div>',
+                 own=_own_buttons(name, cid, gid) if it["content"] else Html(""), feedback=feedback,
+                 mark=mark_read if written else Html(""), done=done)
     # Keep partial answers readable; put the failure and recovery below them.
     mark = h(' <span class="warn incomplete">incomplete</span>') if it["incomplete"] else Html("")
-    body = markdown(it["content"]) if it["content"] else Html("")
+    body = h('<div class="receipt-text">{text}</div>', text=markdown(it["content"])) if it["content"] else Html("")
     if not it["content"] and not it["failure"] and not it.get("maps"):
         body = Html('<p class="dim">(no answer)</p>')
     if it.get("spoken"):
@@ -2547,10 +2573,11 @@ def _answer_item(name: str, cid: str, it: dict, archived: bool, seen: str | None
                   _comment_chips(it["answered"], "answered", current),
                   _comment_chips(it["opened"], "opened", current)])
     seen = _seen_attrs(name, seen or cid, "seen-reply", it["ts"]) if not archived else Html("")
-    return h('<div class="turn it" data-k="{key}" data-raw="{raw}"{seen}{last}><div class="who">{n} '
+    return h('<div class="turn it" data-k="{key}" data-raw="{raw}"{seen}{last}{receipt}><div class="who">{n} '
              '<span class="dim">{ts}</span>{mark}</div>{act}{spent}{body}{cards}{recovery}{model}{copy}</div>',
              key=it["key"], raw=it["content"], n=name, ts=_turn_time(it["ts"]), seen=seen,
              last=Html(" data-last") if it["last"] else "",
+             receipt=_receipt_attrs(name, {"cid": cid, "k": k}) if written else Html(""),
              mark=mark, copy=controls, act=_activity(it["activity"], f"t{k}"), spent=_timing(it.get("timing"), f"w{k}"),
              body=body, cards=cards, recovery=_reply_failure(it["failure"]), model=_answer_model(it.get("model")))
 

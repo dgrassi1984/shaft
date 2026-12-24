@@ -16,6 +16,13 @@ public enum WatchDesk {
         mailboxKeyID: String?, answer: (WatchAnswer) -> Void
     ) async -> WatchReplyPayload? {
         switch request {
+        case .receipt(let event):
+            let watch = ReceiptEvent(instance: event.instance, target: event.target, state: event.state,
+                                     at: event.at, source: .watch)
+            switch await client.deliverReceipts(event.instance, events: [watch]) {
+            case .remove: answer(WatchAnswer())
+            case .retry: answer(.failed("The receipt could not be sent yet."))
+            }
         case .instances:
             do {
                 guard case .value(let list, _) = try await client.instances() else {

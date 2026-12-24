@@ -887,6 +887,8 @@ details.earliermenu .earlier .lines a { display: block; padding: .35rem 0; }
 .chat-day { font-size: .72rem; text-transform: uppercase; letter-spacing: .06em; }
 /* A message's actions: under it, on hover or focus; the last answer's always (they are a menu on touch: web.js msgMenu) */
 .msgactions { display: flex; gap: 2px; margin-top: .2rem; opacity: 0; transition: opacity .12s; }
+.receipt-actions { display: flex; align-items: center; gap: .35rem; }
+.receipt-read { padding: .2rem .4rem; }
 .turn.me .msgactions { justify-content: flex-end; margin: .1rem -.45rem -.3rem 0; }
 .turn:hover .msgactions, .turn:focus-within .msgactions, .turn[data-last] .msgactions { opacity: 1; }
 .msgactions button.icon { opacity: .75; width: 32px; height: 32px; padding: 0; border: 0; background: transparent;

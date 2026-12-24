@@ -219,8 +219,8 @@ def fields(name: str) -> list[dict]:
 
 VOICE_HELP = {"VOICE_MODE": "Voice mode offered for this instance: on shows the Talk button in the apps.",
               "VOICE_REASONING_EFFORT": "Reasoning effort on spoken turns; empty: its LLM_REASONING_EFFORT.",
-              "READING_PROGRESS": "Which answers reached a screen, which documents you opened, which proposals you "
-                                  "answered. Never taken as read or approved."}
+              "READING_PROGRESS": "Which messages reached a screen or were marked read, which documents you opened, "
+                                  "which proposals you answered. Never taken as read or approved."}
 
 
 _WAKE = "wake (the note also wakes it, at most once per SHAFT_WATCH_WAKE_MIN"

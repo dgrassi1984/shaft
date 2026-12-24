@@ -1641,7 +1641,8 @@ class SendTest(AppTest):
         from supervisor import web_views
         row = self.message(datetime.now().isoformat(), "raw identity.md", "Hi")
         item = web_chat.message_item("wisp", row, {})
-        self.assertIsInstance(item["read"], bool)
+        self.assertIsInstance(item["read"], bool)      # released apps refuse the feed without it
+        self.assertNotIn("receipt", item)
         self.assertEqual(item["kind"], "message")
         self.assertEqual(item["file"], "raw identity.md")
         html = str(web_views._message_item("wisp", item, False))

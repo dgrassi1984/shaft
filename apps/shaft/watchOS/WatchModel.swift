@@ -53,6 +53,12 @@ final class WatchModel: NSObject {
     private var answers: [UUID: @MainActor (WatchAnswer) -> Void] = [:]
     private static let pendingKey = "watchMailboxPending"
 
+    @ObservationIgnored private let receipts = ReceiptQueue(
+        file: URL.applicationSupportDirectory.appending(path: "watch-receipts.json"), limit: 100)
+    @ObservationIgnored private var sendingReceipt: ReceiptEvent?
+    @ObservationIgnored private var shownReplies: [String: Set<ReceiptTarget>] = [:]
+    private var readReplies: [String: Set<ReceiptTarget>] = [:]
+
     let speaker: WatchSpeaker
     let voice: WatchVoiceSession
     let meetings = WatchMeetings()
@@ -131,7 +137,10 @@ final class WatchModel: NSObject {
             checkLoop = nil
             return                                  // a reply being read goes on (the audio background mode)
         }
-        if becameActive || becameForeground { checkWaiting(immediately: true) }
+        if becameActive || becameForeground {
+            checkWaiting(immediately: true)
+            retryReceipts()
+        }
         if let openTalk { speakDeferred(openTalk) }
         startChecks()
     }
@@ -146,6 +155,83 @@ final class WatchModel: NSObject {
         if openTalk == instance { openTalk = nil }
         voice.end()
         speaker.stop()
+    }
+
+    func reportShown(_ reply: WatchReplyPayload) {
+        guard openTalk == reply.instance, let target = reply.receiptTarget,
+              shownReplies[reply.instance, default: []].insert(target).inserted else { return }
+        receipts.enqueue(ReceiptEvent(instance: reply.instance, target: target, state: .shown, source: .watch))
+        retryReceipts()
+    }
+
+    func isRead(_ reply: WatchReplyPayload) -> Bool {
+        if reply.isRead { return true }
+        guard let target = reply.receiptTarget else { return false }
+        return readReplies[reply.instance]?.contains(target) == true || receipts.events.contains {
+            $0.instance == reply.instance && $0.target == target && $0.state == .read
+        }
+    }
+
+    func markRead(_ reply: WatchReplyPayload) {
+        guard sceneActive, openTalk == reply.instance, let target = reply.receiptTarget, !isRead(reply) else { return }
+        readReplies[reply.instance, default: []].insert(target)
+        receipts.enqueue(ReceiptEvent(instance: reply.instance, target: target, state: .read, source: .watch))
+        retryReceipts()
+    }
+
+    private func retryReceipts(preferMailbox: Bool = false) {
+        guard sceneActive, sendingReceipt == nil, let event = receipts.events.first else { return }
+        let request = WatchRequest.receipt(event)
+        let session = WCSession.default
+        if !preferMailbox, session.activationState == .activated, session.isReachable {
+            sendingReceipt = event
+            askPhone(request) { [weak self] answer in
+                guard let self, self.sendingReceipt == event else { return }
+                self.sendingReceipt = nil
+                // An iPhone app without receipts would refuse this one for ever, and hold up those behind it.
+                guard answer.error == nil || answer.error == WatchAnswer.olderPhone else {
+                    self.retryReceipts(preferMailbox: true)
+                    return
+                }
+                self.receipts.acknowledge(event)
+                if let entry = self.pending.values.first(where: { $0.target == .receipt(event) }) {
+                    self.forgetPending(entry.id)
+                }
+                self.retryReceipts()
+            }
+        } else if let key = mailboxKey, mailboxActive {
+            if let entry = pending.values.first(where: { $0.target == .receipt(event) }) {
+                if entry.pollUntil > Date() { return }
+                forgetPending(entry.id)
+            }
+            askMailbox(request, key: key) { _ in }
+        }
+    }
+
+    private func clearReceipts() {
+        receipts.clear()
+        sendingReceipt = nil
+        shownReplies.removeAll()
+        readReplies.removeAll()
+        for entry in pending.values {
+            if case .receipt = entry.target { forgetPending(entry.id) }
+        }
+        for (instance, value) in phase {
+            if case .reply(var reply) = value {
+                reply.cid = nil
+                reply.k = nil
+                reply.isRead = false
+                self.phase[instance] = .reply(reply)
+            }
+        }
+    }
+
+    private func receiveReceiptPairing(_ device: String?) {
+        guard let device else { return }
+        let key = "watchReceiptPairing"
+        let previous = UserDefaults.standard.string(forKey: key)
+        if previous != device, previous != nil || device.isEmpty { clearReceipts() }
+        UserDefaults.standard.set(device, forKey: key)
     }
 
     func speakDeferred(_ instance: String) {
@@ -275,6 +361,7 @@ final class WatchModel: NSObject {
     func phase(of instance: String) -> Phase { phase[instance] ?? .idle }
 
     func refreshInstances(retryMailbox: Bool = false) {
+        retryReceipts()
         if retryMailbox, !WCSession.default.isReachable,
            let entry = pending.values.first(where: { $0.target == .instances }) {
             forgetPending(entry.id)
@@ -345,6 +432,7 @@ final class WatchModel: NSObject {
 
     /// On opening an idle screen, show the latest reply. Waiting turns have their own checks.
     func loadLatest(_ instance: String) {
+        retryReceipts()
         if phase(of: instance).isWaiting {
             checkTurn(instance, immediately: true)
             return
@@ -464,6 +552,7 @@ final class WatchModel: NSObject {
         guard let data else { return }  // a companion that has never sent a key
         let key = try? JSONDecoder().decode(MailboxKey.self, from: data)
         guard mailboxKey != key else { return }
+        if mailboxKey != nil { clearReceipts() }
         mailboxPoll?.cancel()
         mailboxPoll = nil
         mailboxKey = key
@@ -620,6 +709,13 @@ final class WatchModel: NSObject {
 
     private func take(_ answer: MailboxItem.Answer, for entry: WatchMailboxPending,
                       callback: (@MainActor (WatchAnswer) -> Void)?) {
+        if case .receipt(let event) = entry.target {
+            if case .immediate(let value) = answer, value.error == nil {
+                receipts.acknowledge(event)
+                retryReceipts()
+            }
+            return
+        }
         switch answer {
         case .pushed(let reply):
             received(reply)
@@ -630,6 +726,7 @@ final class WatchModel: NSObject {
             }
             if let callback { callback(value); return }
             switch entry.target {
+            case .receipt: break
             case .instances:
                 if let error = value.error { listProblem = error }
                 else { instances = value.instances; listProblem = nil }
@@ -646,11 +743,15 @@ final class WatchModel: NSObject {
     }
 
     private func updateMailboxStatus() {
-        if pending.isEmpty {
+        let visible = pending.values.filter {
+            if case .receipt = $0.target { return false }
+            return true
+        }
+        if visible.isEmpty {
             mailboxStatus = nil
         } else if let mailboxProblem {
             mailboxStatus = mailboxProblem
-        } else if pending.values.contains(where: { $0.pollUntil.timeIntervalSinceNow > 0 }) {
+        } else if visible.contains(where: { $0.pollUntil.timeIntervalSinceNow > 0 }) {
             mailboxStatus = "Through iCloud…"
         } else {
             mailboxStatus = "The reply will show when you open SHAFT again."
@@ -689,8 +790,10 @@ extension WatchModel: WCSessionDelegate {
     nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState,
                              error: (any Error)?) {
         let data = session.receivedApplicationContext["mailboxKey"] as? Data
+        let paired = session.receivedApplicationContext["receiptPairing"] as? String
         Task { @MainActor in
             if activationState == .activated {
+                self.receiveReceiptPairing(paired)
                 self.receiveMailboxKey(data)
                 self.meetings.scan()
                 self.refreshInstances()
@@ -701,13 +804,19 @@ extension WatchModel: WCSessionDelegate {
 
     nonisolated func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
         let data = applicationContext["mailboxKey"] as? Data
-        Task { @MainActor in self.receiveMailboxKey(data) }
+        let paired = applicationContext["receiptPairing"] as? String
+        Task { @MainActor in
+            self.receiveReceiptPairing(paired)
+            self.receiveMailboxKey(data)
+            self.retryReceipts()
+        }
     }
 
     nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
         let reachable = session.isReachable
         Task { @MainActor in
             if reachable, self.instances.isEmpty { self.refreshInstances() }
+            self.retryReceipts()
             self.checkWaiting(immediately: true)
         }
     }

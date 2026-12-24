@@ -10,6 +10,7 @@ struct FeedView: View {
     let feed: Feed
     let rows: [FeedRow]
     let openThread: (ChatRef) -> Void
+    let receiptWatching: Bool
     /// The end of the newest item is on screen (or not): the chat screen marks the chat seen.
     var newestVisible: (Bool) -> Void
     @Environment(ChatScreenModel.self) private var screen
@@ -36,6 +37,9 @@ struct FeedView: View {
     /// can miss its report with the row in full view (operator's Mac, 2026-12-23): the feed then went up and down for nine
     /// seconds, 160 moves. Measuring each row instead made long chats open blank more often.
     @State private var visible = OSAllocatedUnfairLock(initialState: Set<String>())
+    /// The feed is moving by itself (a jump's animation): the rows it passes were not shown to anyone. Kept as `visible`
+    /// is, without updating the view.
+    @State private var gliding = OSAllocatedUnfairLock(initialState: false)
     /// Whether any row is on screen: `visible` changes without updating the view, and `stranded` must hear of a feed left blank.
     @State private var showsRows = false
     /// The last row when a landing gave up on it with other rows on screen: going to it again would only move what is read.
@@ -94,6 +98,9 @@ struct FeedView: View {
             end.jumped()
             withAnimation(reduceMotion ? nil : .default) { position.scrollTo(id: Self.bottomID, anchor: .bottom) }
             landings += 1
+        }
+        .onChange(of: canReportShown, initial: true) { _, ready in
+            if ready { reportShown(visible.withLock { $0 }) }
         }
         .task(id: landings) { await land() }
         .task(id: stranded) {
@@ -204,6 +211,7 @@ struct FeedView: View {
             if end.follows { stickToBottom() }
         }
         .onScrollPhaseChange { _, phase, context in
+            gliding.withLock { $0 = phase == .animating }
             switch phase {
             case .tracking: end.moving(touched: true)
             case .interacting:
@@ -215,6 +223,7 @@ struct FeedView: View {
             case .idle, .decelerating: if end.released(at: Self.distance(context.geometry)) { stickToBottom() }
             default: end.animating()
             }
+            if phase == .idle { reportShown(visible.withLock { $0 }) }
         }
         .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { [visible, made = rebuild.count] ids in
             let ids = Set(ids)
@@ -223,8 +232,20 @@ struct FeedView: View {
             let shows = rows.contains { ids.contains($0.id) }
             if shows != showsRows { showsRows = shows }
             if !shows { lastOnScreen = nil }                    // a row taken away may never say it left
+            reportShown(ids)
         }
         .id(rebuild.count)
+    }
+
+    private var canReportShown: Bool { receiptWatching && !end.landing }
+
+    private func reportShown(_ ids: Set<String>) {
+        guard canReportShown, !ids.isEmpty, !gliding.withLock({ $0 }) else { return }
+        let items = rows.compactMap { row -> FeedItem? in
+            guard case .item(let item) = row, ids.contains(item.key) else { return nil }
+            return item
+        }
+        screen.chat.reportShown(items, feedCID: feed.content?.chat?.id)
     }
 
     @ViewBuilder

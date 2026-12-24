@@ -192,12 +192,14 @@ public final class SHAFTSession {
         let drafts = try DraftStore(directory: LocalFiles.namespaced(self.drafts.directory, origin: credential.baseURL))
         store?.onBadge = nil
         store?.stop()
+        store?.discardReceipts()
         registeredTimeSensitive = nil
         registeringTimeSensitive = nil
         self.credential = credential
         let store = InstancesStore(client: APIClient(credential: credential, session: session,
                                                       cache: try? ResponseCache.standard(origin: credential.baseURL)), outbox: outbox,
                                    drafts: drafts)
+        store.receipts = ReceiptQueue(file: outbox.directory.appending(path: "receipts.json"))
         store.onUnpaired = { [weak self] in self?.lostPairing() }
         store.onBadge = { [weak self] count in self?.onBadge?(count) }
         self.store = store
@@ -210,6 +212,7 @@ public final class SHAFTSession {
         store?.onBadge = nil
         store?.stop()
         store?.outbox.sender = nil
+        store?.discardReceipts()
         store = nil
         credential = nil
         registeredTimeSensitive = nil

@@ -616,6 +616,56 @@ public final class APIClient: Sendable {
         return response.reactions
     }
 
+    public func postReceipts(_ instance: String, events: [ReceiptEvent]) async throws {
+        struct Event: Encodable {
+            let file: String?
+            let cid: String?
+            let k: Int?
+            let state: ReceiptState
+            let at: String
+            let source: ReceiptEvent.Source?
+
+            init(_ event: ReceiptEvent, at: String) {
+                switch event.target {
+                case .message(let file):
+                    self.file = file
+                    cid = nil
+                    k = nil
+                case .chat(let cid, let k):
+                    file = nil
+                    self.cid = cid
+                    self.k = k
+                }
+                state = event.state
+                self.at = at
+                source = event.source
+            }
+        }
+        struct Response: Decodable {
+            let ok: Bool
+            let recorded: Int
+        }
+        let path = "/app/v1/receipts/\(instance)"
+        let clock = ISO8601DateFormatter()
+        clock.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let payload = events.map { Event($0, at: clock.string(from: $0.at)) }
+        let answer: Response = try await post(path, json: ["events": payload], timeout: 15)
+        guard answer.ok else { throw APIError.decoding(path: path, message: "Receipts were not accepted.") }
+    }
+
+    func deliverReceipts(_ instance: String, events: [ReceiptEvent]) async -> ReceiptQueue.Disposition {
+        do {
+            try await postReceipts(instance, events: events)
+            return .remove
+        } catch {
+            // Refused, or a server without receipts (404): the same events would be refused again. Not so once the
+            // device is paired again (401, 403) or the server has time (408, 429).
+            if let status = (error as? APIError)?.status, (400..<500).contains(status),
+               ![401, 403, 408, 429].contains(status) { return .remove }
+            return .retry
+        }
+    }
+
     /// Mark the chat seen up to `version` (§7.5). `409 stale_version` means the feed moved since it was drawn. `cid`:
     /// the thread shown, or `"from"`; nil for the shown chat (a server before threads).
     public func seen(_ instance: String, version: String, cid: String? = nil) async throws -> SeenResponse {
