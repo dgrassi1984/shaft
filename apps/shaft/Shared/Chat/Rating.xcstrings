@@ -1,0 +1,26 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "Notification not needed": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notifica non necessaria"
+          }
+        }
+      }
+    },
+    "The work was useful; it just didn't need a message.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il lavoro era utile, ma non serviva un messaggio."
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

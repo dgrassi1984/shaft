@@ -1714,6 +1714,8 @@ def _feedback(req: Request, n: str) -> Response:
         raise Refusal(400, "bad_request", "op is rate, clear, send or unpend.")
     # web.feedback_action reads a form: every field a string, as a browser posts it
     form = {k: str(v) for k, v in data.items() if isinstance(v, (str, int)) and not isinstance(v, bool)}
+    if op == "rate" and "about" in data and not isinstance(data["about"], str):
+        raise Refusal(409, "refused", "About must be a string.")
     try:
         said, item = web.feedback_action(n, _login(req), form)
     except ValueError as e:

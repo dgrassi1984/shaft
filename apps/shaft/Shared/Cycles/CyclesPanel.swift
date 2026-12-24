@@ -266,7 +266,7 @@ struct CycleRatingControls: View {
             ThumbButton(thumb: "up", rating: rating) { tap("up") }
             ThumbButton(thumb: "down", rating: rating) { tap("down") }
             if let rating {
-                RatingState(rating: rating) { target = actions.sending(rating) }
+                RatingState(rating: rating) { if let sheet = actions.sending(rating) { target = sheet } }
                     .padding(.leading, Design.Space.s4)
             }
         }
@@ -279,7 +279,7 @@ struct CycleRatingControls: View {
 
     private var actions: RatingActions {
         RatingActions(
-            rate: { thumb, reason in await cycles.rate(ts: ts, thumb: thumb, reason: reason) },
+            rate: { thumb, reason, _ in await cycles.rate(ts: ts, thumb: thumb, reason: reason) },
             clear: { id in await cycles.clearRating(id, ts: ts) },
             send: { id, reason in await cycles.sendRating(id, ts: ts, reason: reason) },
             error: { cycles.ratingError?.message }

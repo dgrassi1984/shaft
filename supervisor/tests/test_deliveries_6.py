@@ -95,6 +95,61 @@ class DeliveriesTest(IsolatedCase):
                 self.drafts.write_bytes(raw)
                 self.assertEqual(outcomes.draft_records("ember", NOW), [])
 
+    def test_delivery_feedback_is_counted_by_channel_without_linking_a_thumb(self):
+        """Issue #486: delivery marks remove earlier thumbs but preserve replies and quotes."""
+        reply_at = SENT + timedelta(hours=1)
+        self.write(self.sup / "messages.jsonl", [
+            message("inbox.md"),
+            message("doc.md", attachments=[{"path": "notes/docs/report.md"}], alert="telegram"),
+            message("quoted.md", text="A distinct delivery about notification timing."),
+            message("reply.md", reply_at, in_reply_to="doc.md", **{"from": "operator", "to": "ember"}),
+            message("quote.md", reply_at, text="> A distinct delivery about notification timing.",
+                    **{"from": "operator", "to": "ember"}),
+        ])
+        stamp = reply_at.isoformat()
+        with mock.patch.object(feedback, "datetime") as clock:
+            clock.now.return_value = reply_at
+            targets = [{"kind": "message", "file": f} for f in ("inbox.md", "doc.md", "quoted.md")]
+            feedback.rate("ember", "operator", targets[0], "down", "", stamp, BODY)
+            for target in targets:
+                feedback.rate("ember", "operator", target, "down", "", stamp, BODY, about="delivery")
+            rows = {r["file"]: r for r in outcomes.records("ember", NOW)}
+            self.assertEqual(rows["inbox.md"]["outcome"], "no_link")
+            self.assertEqual(rows["inbox.md"]["evidence"], "")
+            self.assertEqual(rows["doc.md"]["evidence"], "message:reply.md")
+            self.assertTrue(rows["quoted.md"]["quoted"])
+            report = outcomes.record_text("ember", as_of=NOW)
+            self.assertRegex(report, r"message · app/web: [^\n]+notification not needed 2")
+            self.assertRegex(report, r"document · telegram: [^\n]+notification not needed 1")
+            self.assertIn("· no_link · Notification not needed · " + BODY, report)
+            clock.now.return_value = reply_at + timedelta(minutes=1)
+            plain = feedback.rate("ember", "operator", targets[0], "down", "", stamp, BODY)
+            [row] = [r for r in outcomes.records("ember", NOW) if r["file"] == "inbox.md"]
+            self.assertEqual(row["evidence"], f"feedback:{plain['id']}")
+            self.assertNotIn("notification_unneeded", row)
+
+    def test_issue_486_clearing_delivery_feedback_does_not_restore_the_earlier_thumb(self):
+        """Reverting the fix makes the earlier thumb count as use again after clearing the delivery rating."""
+        self.write(self.sup / "messages.jsonl", [message()])
+        rated_at = SENT + timedelta(hours=1)
+        stamp = rated_at.isoformat()
+        target = {"kind": "message", "file": "item.md"}
+        with mock.patch.object(feedback, "datetime") as clock:
+            clock.now.return_value = rated_at
+            feedback.rate("ember", "operator", target, "up", "", stamp, BODY)
+            clock.now.return_value += timedelta(minutes=1)
+            delivery = feedback.rate("ember", "operator", target, "down", "", stamp, BODY, about="delivery")
+            clock.now.return_value += timedelta(minutes=1)
+            feedback.clear(delivery["id"], "operator")
+
+        [row] = outcomes.records("ember", NOW)
+        self.assertEqual(row["outcome"], "no_link")
+        self.assertEqual(row["evidence"], "")
+        self.assertNotIn("notification_unneeded", row)
+        report = outcomes.record_text("ember", as_of=NOW)
+        self.assertIn("linked as used 0", report)
+        self.assertNotIn("notification not needed", report.lower())
+
     def test_issue_6_delivery_lines_count_groups_and_only_show_rates_with_enough_rows(self):
         """Without grouped counts, delivery channels and small samples are indistinguishable."""
         self.assertEqual(outcomes.delivery_lines("ember", NOW), [])

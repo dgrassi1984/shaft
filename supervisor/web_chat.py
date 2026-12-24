@@ -738,7 +738,7 @@ def _rating(item: dict | None, pending: set[str]) -> dict | None:
     if not item:
         return None
     return {"id": item["id"], "thumb": item["thumb"], "reason": item.get("reason") or "", "sent": item.get("sent"),
-            "pending": item["id"] in pending}
+            "pending": item["id"] in pending, **({"about": item["about"]} if item.get("about") else {})}
 
 
 def message_item(name: str, m: dict, ratings: dict, pending: set[str] = frozenset(),
@@ -1245,7 +1245,7 @@ def send_feedback(name: str, item: dict, text: str) -> str:
     """Called under the instance lock, after validating the recorded reply."""
     from . import feedback
     target = item["target"]
-    chat = load(target["chat"]) if target["kind"] == "chat" else None   # a chat gone or not this instance's: delivered
+    chat = load(target["chat"]) if target["kind"] == "chat" and feedback.is_content_down(item) else None
     if item["sent"]:
         raise ValueError("That feedback was already delivered.")
     if chat and chat.get("instance") == name and chat.get("state") != "ended":
@@ -1253,10 +1253,9 @@ def send_feedback(name: str, item: dict, text: str) -> str:
             chat = load(chat["id"])
             if any(p["id"] == item["id"] for p in pending_feedback(chat)):
                 raise ValueError("That feedback is already queued for your next message.")
-            if item["thumb"] == "down":
-                chat["pending_feedback"] = pending_feedback(chat) + [{"id": item["id"], "note": text}]
-                save(chat)
-                return "Feedback goes with your next message."
+            chat["pending_feedback"] = pending_feedback(chat) + [{"id": item["id"], "note": text}]
+            save(chat)
+            return "Feedback goes with your next message."
     feedback.deliver(item, text)
     return "Feedback delivered to its inbox."
 
@@ -2968,6 +2967,10 @@ def uncycle(name: str, login: str, mid: str = "", file: str = "") -> str:
     """Take back a next-cycle note no run has read: its inbox file goes, its logged row is marked cancelled. Refused
     while a run of the instance holds its lock or a cycle is alive (a paused one read its inbox already), and for a
     note that did something when it was sent (takes_back)."""
+    return _uncycle(name, login, mid, file)
+
+
+def _uncycle(name: str, login: str, mid: str, file: str = "", *, delivery_feedback: bool = False) -> str:
     from . import messages, runner
     from .core import instance_root, unlink_beneath
     if file and (Path(file).name != file or file in (".", "..")):
@@ -2982,7 +2985,7 @@ def uncycle(name: str, login: str, mid: str = "", file: str = "") -> str:
                     raise Refused("next-cycle note not found")
                 if row.get("cancelled"):
                     return "already cancelled"
-                if not takes_back(row):
+                if not takes_back(row) and not (delivery_feedback and mid and row.get("kind") == "feedback"):
                     raise Refused("this note did something when it was sent (an answer, a comment, a rating or a "
                                   "decision): it can't be taken back")
                 if _cycle_alive(name):
@@ -2998,6 +3001,30 @@ def uncycle(name: str, login: str, mid: str = "", file: str = "") -> str:
             raise Refused(f"a cycle or reply of {name} is running and may have read it: it can't be cancelled now") from None
     log(f"web: {login or 'operator'} cancelled {name}'s next-cycle note ({file})")
     return "next-cycle note cancelled"
+
+
+def withdraw_delivery_feedback(name: str, login: str, item: dict) -> str:
+    """Undo an inbox note for the current delivery rating, under the instance lock."""
+    from . import feedback, messages
+    fid = item["id"]
+    row = messages.sent_mid(name, fid)
+    if not row:
+        return ""
+    correction = f"withdraw-{fid}"
+    if messages.sent_mid(name, correction):
+        return " A correction was sent to its inbox."
+    try:
+        if not row.get("cancelled"):
+            _uncycle(name, login, fid, delivery_feedback=True)
+    except Refused:
+        # A run could already have the note. Use a stable id if the request has to retry.
+        target = item["target"]
+        where = f"web chat {target['chat']}, turn {target['k']}" if target["kind"] == "chat" else f"message {target['file']}"
+        messages.deliver_feedback(name, f"The operator took back the “{feedback.DELIVERY_REASON}” feedback about "
+                                  f"your reply of {item['reply_ts'][:16].replace('T', ' ')} ({where}).",
+                                  shown=f"{feedback.DELIVERY_REASON} feedback taken back", mid=correction)
+        return " A correction was sent to its inbox."
+    return " The note was withdrawn before it was read."
 
 
 def _replace_inbox(root: Path, file: str, text: str, name: str) -> None:

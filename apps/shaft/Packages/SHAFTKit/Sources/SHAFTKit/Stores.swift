@@ -1755,12 +1755,13 @@ public final class ChatStore {
 
     /// Thumbs on an answer (`k` in this chat) or a message the instance sent (`file`). Returns the rating's id.
     @discardableResult
-    public func rate(k: Int? = nil, file: String? = nil, thumb: String, reason: String? = nil) async -> String? {
+    public func rate(k: Int? = nil, file: String? = nil, thumb: String, reason: String? = nil,
+                     about: String? = nil) async -> String? {
         let body: FeedbackRequest
         if let file {
-            body = .rateMessage(file: file, thumb: thumb, reason: reason)
+            body = .rateMessage(file: file, thumb: thumb, reason: reason, about: about)
         } else if let k, let cid = ref.cid ?? feed?.content?.chat?.id {
-            body = .rateChat(cid: cid, k: k, thumb: thumb, reason: reason)
+            body = .rateChat(cid: cid, k: k, thumb: thumb, reason: reason, about: about)
         } else {
             return nil
         }

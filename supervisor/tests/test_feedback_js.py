@@ -11,6 +11,7 @@ JS = (Path(__file__).resolve().parents[1] / "web_static" / "web.js").read_text()
 @requires_node
 class FeedbackJsTest(unittest.TestCase):
     def test_down_sheet_cancel_keep_and_delegation_after_refresh(self):
+        """Issue #486: one tap rates and sends fixed delivery feedback from either sheet."""
         source = JS[JS.index('  // Feedback stays in the supervisor.'):JS.index("  // A message's actions as a menu")]
         script = r'''
 const assert = require('node:assert/strict');
@@ -24,11 +25,12 @@ const document = {
   body:{appendChild(d){modal=d;dialogs.push(d);}},
   createElement(tag) {
     assert.equal(tag, 'dialog');
-    const handlers = {}, save = {}, reason = {value:'',focus(){focused++;}}, cancel = {};
+    const handlers = {}, save = {}, reason = {value:'',focus(){focused++;}}, cancel = {}, delivery = {};
     const form = {addEventListener(t,fn){handlers[t]=fn;},querySelector(){return save;}};
     cancel.addEventListener = (t,fn)=>{handlers.cancel=fn;};
+    delivery.addEventListener = (t,fn)=>{handlers.delivery=fn;};
     return {handlers, reason, save, setAttribute(){},
-      querySelector(sel){return sel==='form'?form:sel==='textarea'?reason:cancel;},
+      querySelector(sel){return sel==='form'?form:sel==='textarea'?reason:sel==='[data-feedback-delivery]'?delivery:cancel;},
       addEventListener(t,fn){handlers[t]=fn;},showModal(){},
       close(){handlers.close();},remove(){modal=null;}};
   }
@@ -105,6 +107,7 @@ eval(process.argv[1]);
   const sendLink={dataset:{feedbackSend:''},closest:()=>lit.group,isConnected:true,focus(){}};
   click(sendLink);
   assert.match(modal.innerHTML,/What was good\? \(optional\)/);
+  assert.doesNotMatch(modal.innerHTML,/Notification not needed/);
   assert.match(modal.innerHTML,/Send to wisp/);
   assert.doesNotMatch(modal.innerHTML,/Just keep it/);
   assert.equal(modal.reason.value,'earlier reason');
@@ -123,6 +126,34 @@ eval(process.argv[1]);
   assert.equal(requests[count+1].opts.body.get('id'),'f-new');
   await settle();await sendingDown;
   assert.equal(modal,null);
+  for (const kind of ['chat', 'message']) {
+    const {group,down} = controls(kind === 'chat' ? 'true' : 'false');
+    if (kind === 'chat') {
+      group.dataset.feedbackThumb='down';
+      click({dataset:{feedbackSend:''},closest:()=>group,focus(){}});
+    } else {
+      group.dataset.feedbackTarget=JSON.stringify({kind,file:'note.md'});
+      click(down);
+    }
+    assert.match(modal.innerHTML,/Notification not needed/);
+    modal.reason.value='ignored';
+    count=requests.length;
+    const sendingDelivery=modal.handlers.delivery();
+    assert.equal(requests[count].opts.body.get('op'),'rate');
+    assert.equal(requests[count].opts.body.get('reason'),'Notification not needed');
+    assert.equal(requests[count].opts.body.get('about'),'delivery');
+    await settle();
+    assert.equal(requests[count+1].opts.body.get('op'),'send');
+    assert.equal(requests[count+1].opts.body.get('id'),'f-new');
+    assert.equal(requests[count+1].opts.body.get('reason'),'Notification not needed');
+    await settle();await sendingDelivery;
+    assert.equal(modal,null);
+  }
+  const cycle = controls();
+  cycle.group.dataset.feedbackTarget=JSON.stringify({kind:'cycle',ts:'2026-12-24T12:00:00'});
+  click(cycle.down);
+  assert.doesNotMatch(modal.innerHTML,/Notification not needed/);
+  modal.handlers.cancel();
   assert.equal(listeners.click.length,1);
 })().then(()=>console.log('ok')).catch(e=>{console.error(e);process.exitCode=1;});
 '''
