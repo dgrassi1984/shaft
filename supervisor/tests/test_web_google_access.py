@@ -175,10 +175,10 @@ class GoogleAccessTest(ActionsTest):
             self.assertNotIn('<select name="alias"', panel)
             self.assertNotIn('name="op" value="off"', panel)
             self.assertNotIn("Unfiled meetings", panel)
-            kinds = ("mail", "calendar", "gdrive", "gchat", "meetings", "sign-in")
+            kinds = ("mail", "calendar", "gdrive", "docs", "gchat", "meetings", "sign-in")
             positions = [panel.index(f'id="access-{kind}-{alias}"') for kind in kinds]
             self.assertEqual(positions, sorted(positions))
-            for kind in kinds[:-1]:
+            for kind in ("mail", "calendar", "gdrive", "gchat", "meetings"):
                 block = panel.split(f'id="access-{kind}-{alias}"')[1].split("</div>")[0]
                 grant = block.split('name="op" value="grant"')[1].split("</form>")[0]
                 self.assertIn(f'<input type="hidden" name="alias" value="{alias}">', grant)

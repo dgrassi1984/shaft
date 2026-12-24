@@ -763,7 +763,7 @@ def message_item(name: str, m: dict, ratings: dict, pending: set[str] = frozense
                 "edited": m.get("edited") or None,
                 "comments": [{"id": c["id"], "doc": c["doc"]} for c in m.get("comments") or []],
                 "reactions": reactions.listed(held)}
-    from . import core, mail_card, outbox, questions, receipts
+    from . import core, docs_card, mail_card, outbox, questions, receipts
     answer = questions.answers().get(m["file"], {}).get("answer")
     opened = m.get("kind") == "question" and not m.get("read") and answer is None
     draft = None
@@ -775,6 +775,8 @@ def message_item(name: str, m: dict, ratings: dict, pending: set[str] = frozense
                      "signature": outbox.signed_text(name, "").strip() if signed else None, "max": outbox.TEXT_MAX}
     mail = outbox.mail_of(name, m) if m.get("choices") else None
     opened = opened and not (mail and mail["state"] != "pending")   # settled in Gmail, or sent and its answer not kept
+    doc = docs_card.of_message(name, m) if m.get("choices") else None
+    opened = opened and not (doc and doc["state"] != "pending")
     re_chat = load(m["re"]) if m.get("re") else None
     target = {"kind": "message", "file": m["file"]}
     read = receipts.read_marks(name).get(feedback.key(target))
@@ -783,6 +785,7 @@ def message_item(name: str, m: dict, ratings: dict, pending: set[str] = frozense
             "text": messages.text_without_attachments(m), "attachments": atts,
             "choices": m.get("choices"), "answer": answer, "draft": draft,
             **({"mail_draft": mail_card.shown(mail)} if mail else {}),
+            **({"doc_edit": docs_card.shown(doc)} if doc else {}),
             "open": opened,
             # an answer from a cycle to work queued in this thread; in From, the ended thread it was for
             "from_cycle": bool(m.get("thread")) and not m.get("talk"),

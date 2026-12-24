@@ -173,6 +173,8 @@ public struct AccessResponse: Codable, Sendable, Equatable {
     public var mailWatch: [MailWatch]?
     public var calendar: [CalendarGrant]
     public var drive: [DriveGrant]
+    /// Documents the instance may propose changes to, nil on older servers.
+    public var docs: [DocGrant]?
     public var chat: [ChatGrant]
     public var meetings: [MeetingGrant]?
     public var meetingsUnfiled: Bool?
@@ -316,6 +318,12 @@ public struct AccessResponse: Codable, Sendable, Equatable {
         public var account: String
         /// `own` (its own files) or `all` (also those shared with it).
         public var reach: String
+    }
+
+    public struct DocGrant: Codable, Sendable, Equatable {
+        public var account: String
+        public var file: String
+        public var name: String
     }
 
     public struct ChatGrant: Codable, Sendable, Equatable {

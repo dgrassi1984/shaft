@@ -836,7 +836,7 @@ class AccessTest(SetupTest):
     def test_get_shape(self):
         got = self.get("/app/v1/access/wisp")
         self.assertEqual(got, {"instance": "wisp", "folders": [], "folder": None, "browser": {"installed": "1.64.0", "run": True},
-                               "web_search": False, "telegram": False, "mail": [], "mail_watch": [], "calendar": [], "drive": [],
+                               "web_search": False, "telegram": False, "mail": [], "mail_watch": [], "calendar": [], "drive": [], "docs": [],
                                "chat": [], "meetings_unfiled": False, "claude_notes": False, "reminders": False,
                                "event_threads": False, "event_threads_quiet": False, "location": False,
                                "printing": False, "printers": [],
@@ -951,6 +951,10 @@ class AccessTest(SetupTest):
                  ({"grant": "drive", "action": "grant", "alias": "work", "all": True},
                   [["gdrive", "wisp", "grant", "work", "--all"]]),
                  ({"grant": "drive", "action": "revoke", "alias": "work"}, [["gdrive", "wisp", "revoke", "work"]]),
+                 ({"grant": "docs", "action": "grant", "alias": "example", "what": "example-document"},
+                  [["gdocs", "wisp", "grant", "example", "example-document"]]),
+                 ({"grant": "docs", "action": "revoke", "alias": "example", "what": "example-document"},
+                  [["gdocs", "wisp", "revoke", "example", "example-document"]]),
                  ({"grant": "chat", "action": "grant", "alias": "work"}, [["gchat", "wisp", "grant", "work"]]),
                  ({"grant": "chat", "action": "revoke", "alias": "work"}, [["gchat", "wisp", "revoke", "work"]]),
                  ({"grant": "chat", "action": "grant", "alias": "work", "signed": True},
@@ -1331,6 +1335,8 @@ class SetupFixturesTest(SetupTest):
         core.set_calendar_grants("wisp", [{"account": "work", "calendar": "me@example.com", "name": "me@example.com",
                                            "write": True}])
         core.set_gdrive_grants("wisp", [{"account": "work", "reach": "own"}])
+        core.change_gdocs_grants("wisp", lambda _: [
+            {"account": "work", "file": "example-document", "name": "Example document"}])
         core.set_gchat_grants("wisp", [{"account": "work"}])
         core.set_claude_notes("wisp", True)
         reminder = {"id": "AAAAAAAA-0000-4000-8000-000000000001", "name": "Make reminder"}

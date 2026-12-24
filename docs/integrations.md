@@ -95,7 +95,7 @@ The message log records `topic`, `urgent`, and `push_due` when applicable. Judge
 
 ## Google accounts (`shaft google …`)
 
-Mail, Calendar, Drive, and Google Chat share your Google accounts. An instance never holds a
+Mail, Calendar, Drive, Google Docs, and Google Chat share the operator's Google accounts. An instance never holds a
 Google credential: these scopes cannot be limited to one label or one calendar, so the supervisor keeps each account's
 refresh token in `.supervisor/google/<alias>.json` (0600) and enforces every grant itself. One login per account asks
 for `gmail.readonly`, `gmail.compose`, `gmail.modify`, `calendar.readonly`, `calendar.events`, `drive.readonly`, `drive.file`, `chat.spaces.readonly`,
@@ -448,16 +448,16 @@ The instance reads nothing more than its calendar grant already shows it, and it
 ## The operator's Drive (`shaft gdrive`)
 
 An instance may search, read, and download files from your Google accounts through `drive_search`, `drive_read`,
-and `drive_download`. Access is read-only. The supervisor holds the credential and checks the account grant and
+and `drive_download`. These tools are read-only. The supervisor holds the credential and checks the account grant and
 file reach before returning content. This is separate from [an instance's own Drive](#an-instances-own-drive-sheets-docs-and-slides-shaft-secret-name-google----scope-drive).
 See [Drive tools](../supervisor/broker.py), [Drive access checks](../supervisor/gdrive.py), and the plan.
 
 Enable the **Google Drive API** in each account's OAuth project. In Google Auth Platform → **Data Access**, add
 `https://www.googleapis.com/auth/drive.readonly`. Run `shaft google login` again and tick Drive on the consent page.
 The login requests this scope alongside mail and calendar scopes ([Google scopes](../supervisor/google.py)).
-To export a deck to Google Slides, also add `https://www.googleapis.com/auth/drive.file` under **Data Access** in
+To export a deck to Google Slides or use Google Docs proposals, also add `https://www.googleapis.com/auth/drive.file` under **Data Access** in
 the same project. Use **Log in again** on Access or run `shaft google login <alias> <address>` again and grant the
-scope on Google's consent page. SHAFT uses it to create the converted presentation in the operator's Drive.
+scope on Google's consent page. SHAFT uses it for the converted presentation and for the Google Docs access below.
 For Workspace accounts, check both admin settings:
 
 - In the Admin console's API controls, Drive must not be Restricted for this app, or the app must be trusted.
@@ -527,6 +527,39 @@ It does not erase memories or copies the instance made elsewhere.
 3. **Reads may leave a mark in a Workspace audit log.** On Workspace, Drive API reads should appear in the admin
    audit log as "Item content accessed", with the app's OAuth client ID, per Google's documentation. A read is
    not expected to change "last viewed" (`viewedByMeTime`) or "modified" (`modifiedTime`).
+
+### Changes to Google Docs
+
+On the Mac that runs SHAFT, open the instance's **Settings → Access**. Under the Google account, use
+**Choose documents** to select Google Docs in Google's own file picker. The account must be able to edit each
+document. The grant lets the instance list the chosen documents with `gdoc_list`, read their current text
+with `gdoc_read`, and propose exact text replacements with `gdoc_edit`.
+
+The picker uses the existing `drive.file` scope. Google limits this scope to files SHAFT made and files the
+operator chose in the picker. Enable the [Google Docs API](https://console.cloud.google.com/apis/library/docs.googleapis.com)
+and [Google Picker API](https://console.cloud.google.com/apis/library/picker.googleapis.com) in the account's
+Google Cloud project. If the login lacks `drive.file`, use **Log in again** and grant it. Features that use
+other scopes keep working. Drive read grants and Docs grants are independent. SHAFT never changes sharing,
+trashes or deletes the operator's Drive files.
+
+Each proposal is a card with every changed paragraph before and after. Only the operator's **Apply** on the
+card writes to the document. **Don't apply** closes the card. Notifications and **Waiting for You** lead to
+the card. A notification button, a Telegram reply or typed words cannot apply the proposal.
+
+On **Apply**, SHAFT reads the document again. It writes only if the paragraphs still match the card, and only
+on the revision it just read (`requiredRevisionId`). Changes elsewhere can still allow the proposal to apply
+if the passages match uniquely. If the paragraphs no longer match, the card closes without writing and
+the instance is told to read again. If Google's response is lost, the next press checks the document first
+and records a change it finds already applied without writing it again.
+
+Proposals change text only. Words that stay keep their formatting and comments. Headers, footers, footnotes,
+images, chips and other people's suggestions cannot be changed. One proposal can contain up to 20 edits and
+6,000 characters across the before and after paragraphs combined. Each run allows up to five proposals and
+30 Google Docs calls. The tools are unavailable in trial replays and exams.
+
+To undo a change, use Google Docs' version history or ask the instance for a reverse proposal. The Google
+Docs API cannot restore a version. See [the CLI commands](cli.md#access-grants) and
+[`gdoc_edit.plan` and `gdoc_edit.apply`](../supervisor/gdoc_edit.py).
 
 ## The operator's Google Chat (`shaft gchat`)
 

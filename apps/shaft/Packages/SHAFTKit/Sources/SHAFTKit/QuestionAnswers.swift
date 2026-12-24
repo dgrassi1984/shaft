@@ -77,6 +77,7 @@ public final class QuestionAnswers {
         public var sending: Bool
         public var error: APIError?
         public var answer: ChoiceAnswer?
+        public internal(set) var said: String?
         var isDraft = false
     }
 
@@ -157,6 +158,7 @@ public final class QuestionAnswers {
         guard let entry = pending[file] else { return }
         do {
             let response = try await client.answer(instance, entry.request)
+            pending[file]?.said = response.said
             receiveAnswer(file: file, answer: response.answer)
         } catch {
             // An ambiguous cancellation can have reached the server, so preserve the request for manual Retry too.

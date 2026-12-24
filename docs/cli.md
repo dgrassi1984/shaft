@@ -239,6 +239,7 @@ shaft gdrive <name> grant <alias> [--all]
 shaft gdrive <name> revoke <alias>
 shaft gdrive <name> off
 shaft gdrive [name]
+shaft gdocs [name] [pick <alias> | grant <alias> <link-or-id> | revoke <alias> <link-or-id> | off] [--json]
 shaft gchat <name> grant <alias>
 shaft gchat <name> revoke <alias>
 shaft gchat <name> grant-send <alias>
@@ -268,7 +269,8 @@ shaft secret <name> google <key> <address> --client <client> [--scope gmail.modi
 `shaft google client <name>` keeps a Desktop app OAuth client from the JSON Google Cloud downloads, read on stdin
 (`--json`: one line, `{"ok": true, "client", "login_again": [aliases]}`, naming accounts logged in with the client's
 earlier ID). `shaft google login` authorizes an account for Gmail read and drafts, Calendar read and write,
-Drive read, and Google Chat read. With `--json` it opens no browser and prints `{"url"}` (the consent page) and then `{"ok": true, "alias",
+Drive read, per-file access for Google exports and Docs proposals (`drive.file`), and Google Chat read.
+With `--json` it opens no browser and prints `{"url"}` (the consent page) and then `{"ok": true, "alias",
 "address", "client", "granted", "missing"}` or `{"ok": false, "error"}`. The Mac app's "Set up Google…" runs both.
 `shaft google` lists accounts, clients, and scopes. `migrate` moves older mail-account files. See
 [integrations](integrations.md).
@@ -285,6 +287,11 @@ grant selection.
 
 Drive grants use the account's own reach by default. `--all` includes external shares. Revoking an account
 deletes its local `gdrive/<alias>/` copies. `off` revokes all Drive grants and deletes their copies.
+
+Run `shaft gdocs` to list Docs grants, or supply `<name>` to list that instance's grants. `pick <alias>` opens
+Google's picker and grants the selected documents to the instance. `grant <alias> <link-or-id>` adds a document
+Google already lets SHAFT edit. `revoke <alias> <link-or-id>` removes one Docs grant. `off` removes all Docs
+grants for the instance. See [Changes to Google Docs](integrations.md#changes-to-google-docs).
 
 Google Chat grants cover every conversation on the account, read-only. Grant checks Chat access before saving.
 Revoking an account deletes its local `gchat/<alias>/` downloads; `off` revokes all Chat grants and deletes `gchat/`.

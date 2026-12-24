@@ -29,13 +29,16 @@ class ClassificationTest(unittest.TestCase):
 
     def test_table(self):
         self.assertEqual(set(actions.OPERATOR_TOOLS),
-                         set(broker.MAIL_ALL_TOOLS + broker.CALENDAR_TOOLS + broker.DRIVE_TOOLS + broker.GCHAT_TOOLS
-                             + broker.MESSENGER_TOOLS + broker.BROWSER_TAB_TOOLS + broker.BROWSER_ACT_TOOLS + broker.SCREEN_TOOLS
+                         set(broker.MAIL_ALL_TOOLS + broker.CALENDAR_TOOLS + broker.DRIVE_TOOLS + broker.GDOC_TOOLS
+                             + broker.GCHAT_TOOLS + broker.MESSENGER_TOOLS + broker.BROWSER_TAB_TOOLS + broker.BROWSER_ACT_TOOLS + broker.SCREEN_TOOLS
                              + broker.SHORTCUT_TOOLS + broker.PRINT_TOOLS + broker.REMARKABLE_TOOLS + broker.APPLE_REMINDERS_TOOLS + broker.DRAFT_TOOLS + broker.MAP_TOOLS))
         # a Chat draft only shows the operator a card; sending it posts as the operator to someone else
         self.assertEqual(actions.classify('gchat_draft', {}), 'reversible')
         self.assertEqual(actions.classify('whatsapp_draft', {}), 'reversible')
         self.assertEqual(actions.classify('gchat_send', {}), 'irreversible')
+        self.assertEqual(actions.classify('gdoc_edit', {}), 'reversible')
+        for tool in ('gdoc_list', 'gdoc_read'):
+            self.assertIsNone(actions.classify(tool, {}))
         # a shortcut runs as the operator and may send or delete: never direct for a conservative instance
         self.assertEqual(actions.classify('shortcut_run', {}), 'irreversible')
         self.assertIsNone(actions.classify('shortcut_list', {}))

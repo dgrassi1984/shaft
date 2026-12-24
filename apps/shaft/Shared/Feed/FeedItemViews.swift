@@ -1006,15 +1006,21 @@ struct SentItemView: View {
         let draft = activeDraft
         let mail = activeMailDraft
         let sentMail = message.mailDraft.flatMap { $0.state == "sent" ? $0 : nil }
-        let source = mail.map { draft in
-            mailSource(message.file.flatMap { screen.chat.questionAnswers.mailEdits[$0] } ?? MailEdit(from: draft))
-        }
+        let docSource = message.docEdit.map { [$0.title, $0.note].filter { !$0.isEmpty }.joined(separator: "\n") }
+        let source = docSource ?? mail.map { draft in
+                mailSource(message.file.flatMap { screen.chat.questionAnswers.mailEdits[$0] } ?? MailEdit(from: draft))
+            }
             ?? sentMail.map { mailSource(MailEdit(from: $0)) }
             ?? draft.map { draft in
                 message.file.flatMap { screen.chat.questionAnswers.edits[$0] } ?? draft.text
             } ?? message.text
         VStack(alignment: .leading, spacing: Design.Space.inTurn) {
-            if let mail, let file = message.file, let choices = message.choices {
+            if let doc = message.docEdit {
+                header.messageMenu(source, rating: message.rating, file: message.file, rateable: true,
+                                   key: message.key, reactionItem: .sent(message))
+                DocEditCard(edit: doc, file: message.file, choices: message.choices,
+                            open: message.open && message.answer == nil)
+            } else if let mail, let file = message.file, let choices = message.choices {
                 header.messageMenu(source, rating: message.rating, file: file, rateable: true,
                                    key: message.key, reactionItem: .sent(message))
                 MailDraftCard(draft: mail, file: file, choices: choices)
@@ -1044,7 +1050,7 @@ struct SentItemView: View {
                     let answer = message.answer ?? message.file.flatMap { screen.chat.questionAnswers.pending[$0]?.answer }
                     MailDraftStatus(draft: mailDraft, picked: answer?.picked.first)
                 }
-            } else if draft == nil, let choices = message.choices {
+            } else if message.docEdit == nil, draft == nil, let choices = message.choices {
                 QuestionCard(message: message, choices: choices)
             }
             AttachmentsView(attachments: message.attachments)

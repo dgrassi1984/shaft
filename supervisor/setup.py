@@ -14,7 +14,7 @@ from . import core
 
 
 def access(name: str) -> dict:
-    """{instance, folders: [{label, path}], folder, browser: {installed, run}, web_search, telegram, mail, calendar, drive, chat, meetings, meetings_unfiled,
+    """{instance, folders: [{label, path}], folder, browser: {installed, run}, web_search, telegram, mail, calendar, drive, docs, chat, meetings, meetings_unfiled,
     claude_notes, reminders, event_threads, event_threads_quiet, location, printing, printers, printers_problem,
     browser_tabs, screen, messengers, shortcuts, shortcuts_available, shortcuts_problem, google_accounts, mail_watch}: mail_watch the labels chosen for its mail watch; meetings lists granted filed accounts
     when present; claude_notes is whether its inbox takes notes from the operator's Claude sessions; shortcuts are the
@@ -37,6 +37,7 @@ def access(name: str) -> dict:
             "calendar": [{"account": g["account"], "calendar": g["calendar"], "name": g["name"],
                           "write": bool(g.get("write"))} for g in a["calendar"]],
             "drive": [{"account": g["account"], "reach": g["reach"]} for g in a["gdrive"]],
+            "docs": a["docs"],
             # send: drafts it may write for the operator to send as himself, on his request (outbox.py)
             "chat": [{"account": g["account"], "send": bool(g.get("send")), "signed": bool(g.get("signed"))}
                      for g in a["gchat"]],
@@ -116,6 +117,9 @@ def _granted(a: dict) -> list[str]:
               for g in a["calendar"]]
     lines += [f"the Drive of {g['account']}: " + ("its own files and those shared with it" if g["reach"] == "all"
                                                   else "its own files") for g in a["drive"]]
+    if docs := a.get("docs"):
+        noun = "Doc" if len(docs) == 1 else "Docs"
+        lines.append(f"permission to propose changes to {len(docs)} Google {noun}, which the operator applies")
     lines += [f"the Google Chat of {g['account']}" + (", where you may draft messages for them to send as themselves "
                                                       "(sent only when they ask)" if g.get("send") else "")
               for g in a["chat"]]

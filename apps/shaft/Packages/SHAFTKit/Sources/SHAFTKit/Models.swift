@@ -990,13 +990,14 @@ public struct SentItem: Codable, Sendable, Equatable {
     public var choices: Choices?
     public var draft: MessageDraft?
     public var mailDraft: MailDraft?
+    public var docEdit: DocEdit?
     public var answer: ChoiceAnswer?
     public var open: Bool
     public var reactions: [Reaction]
 
     private enum CodingKeys: String, CodingKey {
         case key, file, ts, kind, fromCycle, re, read, text, attachments, rating, choices, draft, mailDraft,
-             answer, open, reactions, receipt
+             docEdit, answer, open, reactions, receipt
     }
 
     /// Older servers omit thread links and structured questions. Missing `open` means false.
@@ -1015,6 +1016,7 @@ public struct SentItem: Codable, Sendable, Equatable {
         choices = try container.decodeIfPresent(Choices.self, forKey: .choices)
         draft = try container.decodeIfPresent(MessageDraft.self, forKey: .draft)
         mailDraft = try container.decodeIfPresent(MailDraft.self, forKey: .mailDraft)
+        docEdit = try container.decodeIfPresent(DocEdit.self, forKey: .docEdit)
         answer = try container.decodeIfPresent(ChoiceAnswer.self, forKey: .answer)
         open = try container.decodeIfPresent(Bool.self, forKey: .open) ?? false
         receipt = try? container.decodeIfPresent(MessageRead.self, forKey: .receipt)

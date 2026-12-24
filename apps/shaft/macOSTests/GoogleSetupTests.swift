@@ -49,6 +49,18 @@ struct GoogleSetupTests {
         #expect(GoogleScopes.apis(for: [.chat, .mail]).map(\.id) == ["gmail.googleapis.com", "chat.googleapis.com"])
     }
 
+    @Test func theAPIsCardLinksToTheOptionalDocumentAPIs() {
+        let apis = GoogleScopes.documentAPIs(for: [.drive])
+        #expect(apis.map(\.title) == ["Google Docs API", "Google Picker API"])
+        #expect(apis.map { $0.library.absoluteString } == [
+            "https://console.cloud.google.com/apis/library/docs.googleapis.com",
+            "https://console.cloud.google.com/apis/library/picker.googleapis.com",
+        ])
+        #expect(GoogleScopes.documentAPIs(for: [.calendar]).map(\.id) == [
+            "drive.googleapis.com", "docs.googleapis.com", "picker.googleapis.com",
+        ])
+    }
+
     // MARK: - Chat alone
 
     @Test func chatAloneIsExplainedAndCannotSignIn() async throws {

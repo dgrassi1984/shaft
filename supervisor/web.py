@@ -519,7 +519,7 @@ def _route(req: Request) -> Response:
         return _post(req, dev)
     if req.method != "GET":
         return _html(405, web_pages.message_page("Not allowed", f"{req.method} is not supported."))
-    if req.path in ("/google/login", "/google/callback"):
+    if req.path in ("/google/login", "/google/documents", "/google/callback"):
         from . import web_google
         return web_google.route(req)
     if req.path == "/push/latest":                  # what this device's push shows: what waits for it (webpush.take)

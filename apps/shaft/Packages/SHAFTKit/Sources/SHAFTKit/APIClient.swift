@@ -1395,6 +1395,17 @@ public final class APIClient: Sendable {
         try await get("/app/v1/google/\(alias)/login")
     }
 
+    /// Open Google's document picker on the server Mac, then poll for the grants it made.
+    public func startGoogleDocuments(_ alias: String, instance: String) async throws -> URL {
+        struct Response: Decodable { let url: URL }
+        let response: Response = try await post("/app/v1/google/\(alias)/documents", json: ["name": instance], timeout: 40)
+        return response.url
+    }
+
+    public func googleDocuments(_ alias: String) async throws -> GoogleDocumentsState {
+        try await get("/app/v1/google/\(alias)/documents")
+    }
+
     public func messengerChats(_ app: String) async throws -> MessengerChats {
         try await get("/app/v1/messengers/\(app)/chats")
     }

@@ -43,6 +43,7 @@ fakes is what lies outside the web service, as supervisor/tests/test_app_api.py 
 `act` (run while `serve` runs, on the same folder; pass the same --simctl): `google [address]` (the operator's Google
 account `google` signed in, as the app's local `shaft google login` would), `messenger <app> <state>`
 (the state of an invented Signal or WhatsApp reader), `message <instance> [text]` and
+`docedit wisp [note]` sends an example Google Docs proposal that can be applied in the fixture.
 `question <instance> [text]` (the instance sends you one, with a push; `choice` and `choices` the same with
 single- and multiple-choice options), `chatdraft <instance> [text]` (a Google Chat draft's card with Send and Don't
 send; Send "posts" it to <dir>/chat-sent.jsonl, a text containing "fail" is refused as Google would),
@@ -102,6 +103,8 @@ PAIR_AFTER_S = 3.0          # a pairing code "sent to the bot" this long after t
 TOPIC = os.environ.get("SHAFT_APNS_TOPIC", "")
 INSTANCES = ("tundra", "wisp", "ada")
 # As many as a long-lived mailbox holds, nested ones too, so the label lists in settings fold and filter as they do there.
+GOOGLE_DOC_ID = "example-document"
+GOOGLE_DOC_TITLE = "Example document"
 GOOGLE_LABELS = [  # sorted, as the server lists them
     "Assistant", "Bank", "Bills", "Books", "Car", "Clients/Acme", "Clients/Globex", "Clients/Initech", "Conferences",
     "Family", "Friends", "Health", "Home", "Insurance", "Kids/School", "Kids/Sport", "Newsletters", "Notifications",
@@ -229,6 +232,7 @@ def setup(base: Path, port: int):
                             webpush, web_settings)
     from supervisor import __main__ as shaft_cli       # the real `first-reply` verb, on this folder (SUP_DIR below)
     from supervisor import setup as setup_access       # GET/POST /access answers (§18.6)
+    from supervisor import gdoc_edit
     from supervisor import calendar as calendar_mod, google as google_mod, mail as mail_mod   # never Google here
     from supervisor import telegram as telegram_mod    # the real pairing state, on this folder (SUP_DIR above)
     from supervisor import contacts, contacts_messages, redact
@@ -928,7 +932,28 @@ def setup(base: Path, port: int):
                 "backends": [{"id": backend, "label": opconfig.backend_label(backend)}
                              for backend in ("codex", "claudecode")], "choices": choices}
 
+    document_picks = {}
+
+    def google_documents(req, alias):
+        app_api._local_only(req)
+        empty = {"state": "none", "granted": [], "refused": [], "error": None}
+        if req.method == "GET":
+            return app_api._json(200, document_picks.get(alias, empty))
+        data = app_api._body(req)
+        if set(data) != {"name"}:
+            raise app_api.Refusal(400, "bad_request", "Send the instance name.")
+        name = app_api._text(data, "name")
+        if name not in names():
+            raise app_api.Refusal(404, "not_found", f"No instance named {name!r}.")
+        try:
+            granted, refused = gdoc_edit.add(name, alias, [GOOGLE_DOC_ID], {})
+        except google_mod.AccountError as e:
+            raise app_api.Refusal(409, "refused", str(e), **app_api.fix_of(e)) from None
+        document_picks[alias] = {**empty, "state": "done", "granted": granted, "refused": refused}
+        return app_api._json(200, {"url": "about:blank"})
+
     fixture_routes = {
+        rf"/google/{app_api.ALIAS}/documents": {"GET": google_documents, "POST": google_documents},
         r"/messengers/(?P<app>signal|whatsapp)/chats": {"GET": messenger_chats},
         r"/apple-reminders/allow": {"POST": allow_reminders},
         r"/messengers/signal/allow": {"POST": allow_signal},
@@ -973,7 +998,7 @@ def setup(base: Path, port: int):
                 return 2, [{"ok": False, "error": f"instance {name!r} already exists"}]
             if then:                                   # as `shaft new`: paused before its folders exist
                 core.set_paused(name, True, reason="waiting for the operator's first reply", note=False)
-                shaft_cli._write_first_reply(name, then)
+                core.write_first_reply(name, then)
             root = make_instance(name)
             (root / "drive.md").write_text((template / "drive.md").read_text())
             state["created"] = sorted({*state.get("created", []), name})      # `new` finished: its mind store's commit
@@ -1231,6 +1256,24 @@ def setup(base: Path, port: int):
             return mail_watch_choice(args)
         if verb == "gchat" and len(args) == 4 and args[2] in ("sign", "unsign"):
             return google_grant(args)
+        if verb == "gdocs" and len(args) == 5:
+            _, name, op, alias, what = args
+            if name not in names():
+                return False, f"no instance named {name!r}"
+            try:
+                file = gdoc_edit.parse_id(what)
+                if op == "grant":
+                    granted, refused = gdoc_edit.add(name, alias, [file], {})
+                    if not granted:
+                        return False, " ".join(refused)
+                elif op == "revoke":
+                    core.change_gdocs_grants(name, lambda rows: [
+                        g for g in rows if (g["account"], g["file"]) != (alias, file)])
+                else:
+                    return False, "Choose grant or revoke"
+            except (gdoc_edit.Refused, google_mod.AccountError) as e:
+                return False, str(e)
+            return True, f"{name}: Google Docs {op} {alias}/{file}"
         if verb in ("mail", "calendar", "gdrive", "gchat") and len(args) >= 4 and args[2].startswith(("grant", "revoke")):
             return google_grant(args)
         if args[:2] == ["telegram", "token"] and len(args) == 3:
@@ -1456,6 +1499,9 @@ def setup(base: Path, port: int):
               mock.patch.object(mail_mod, "labels",
                                 side_effect=lambda acct: {n: f"Label_{i}" for i, n in enumerate(GOOGLE_LABELS)}),
               mock.patch.object(calendar_mod, "calendars", side_effect=lambda acct: [dict(c) for c in GOOGLE_CALENDARS]),
+              mock.patch.object(gdoc_edit, "check_file", return_value=GOOGLE_DOC_TITLE),
+              # The real answer flow settles the card, with a simulated Google write.
+              mock.patch.object(gdoc_edit, "apply", return_value=None),
               mock.patch.object(google_mod, "urlopen", pretend_gmail(base)),
               mock.patch.object(google_mod.Account, "token", return_value="fixture"),
               mock.patch.object(calendar_proposals, "_submit", side_effect=lambda row, secrets:
@@ -2489,9 +2535,23 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
         webpush.notify(event, skip=web_chat.watchers(name, event["cid"]))
         with web_chat.chat_saved:
             web_chat.chat_saved.notify_all()
-    elif what in ("chatdraft", "whatsappdraft"):        # a draft the instance wrote, as its broker shows it (outbox.py)
-        from supervisor import core as core_mod, outbox, questions
-        if what == "chatdraft":
+    elif what in ("chatdraft", "whatsappdraft", "docedit"):        # a draft the instance wrote, as its broker shows it (outbox.py)
+        from supervisor import core as core_mod, docs_card, google, outbox, questions
+        if what == "docedit":
+            alias = "example"
+            if not google.account(alias):
+                google._save_account(alias, {"address": "example@example.com", "client": alias,
+                                             "refresh_token": "fixture", "scope": google.DRIVE_FILE, "created": now})
+            before, after = "The example report is nearly ready.", "The example report is ready."
+            doc = {"file": GOOGLE_DOC_ID, "title": GOOGLE_DOC_TITLE, "note": text or "Update the report status.",
+                   "edits": [{"old": before, "new": after}],
+                   "changes": [{"tab": "", "before": before, "after": after}]}
+            core_mod.change_gdocs_grants(name, lambda rows: rows + [
+                {"account": alias, "file": GOOGLE_DOC_ID, "name": GOOGLE_DOC_TITLE}])
+            draft = outbox.new(name, "gdoc", conversation=f"{alias}/{GOOGLE_DOC_ID}", label=GOOGLE_DOC_TITLE,
+                               text="", account=alias, doc=doc)
+            body, choices = docs_card.card_text(doc, alias, doc["note"]), questions.validate_choices(docs_card.CHOICES)
+        elif what == "chatdraft":
             grants = core_mod.gchat_grants(name)
             prior = next((g for g in grants if g["account"] == "google"), {})
             core_mod.set_gchat_grants(name, [g for g in grants if g["account"] != "google"]
@@ -2644,7 +2704,7 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
         print(f"approval {row['id']} is pending")
     else:
         raise SystemExit(f"unknown act {what!r}: google, messenger, message, question, state, doc, card, long, rich, "
-                         "meeting, reminder, approval, contact, contact-ended, crowd, map, mapstops, work")
+                         "meeting, reminder, approval, contact, contact-ended, crowd, docedit, map, mapstops, work")
 
 
 def _act_crowd(name: str, web_chat) -> None:

@@ -35,6 +35,7 @@ TOOL_SOURCES = {
     **{t: ("maps",) for t in ("map_search", "map_route", "map_along", "map_show", "map_usual")},
     "web_search": ("web",), "fetch_page": ("web",), "http_request": ("web",), "browse": ("web",),
     "drive_search": ("drive",), "drive_read": ("drive",), "drive_download": ("drive",),
+    "gdoc_list": ("drive",), "gdoc_read": ("drive",), "gdoc_edit": ("drive",),
     "gchat_search": ("gchat",), "gchat_read": ("gchat",), "gchat_download": ("gchat",),
     "messenger_search": ("messenger",), "messenger_read": ("messenger",), "messenger_download": ("messenger",),
     "gchat_draft": ("gchat",), "gchat_send": ("gchat",), "whatsapp_draft": ("messenger",),

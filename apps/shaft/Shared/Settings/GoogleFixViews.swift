@@ -31,6 +31,12 @@ extension GoogleFix {
     }
 }
 
+enum GoogleDocumentsAccessCopy {
+    static var title: LocalizedStringKey { "Google Docs it may propose changes to" }
+    static var explanation: LocalizedStringKey { "The instance can propose changes to the documents you choose. A change is made only when you press Apply on its card." }
+    static var chooseOnServer: LocalizedStringKey { "Choose new documents in SHAFT on the Mac that runs it or on the web Access page." }
+}
+
 /// The steps as buttons, for an alert's actions or a row. `report` says how a login ended.
 struct GoogleFixButtons: View {
     let fix: GoogleFix
@@ -75,6 +81,7 @@ struct GoogleFixCapability {
 /// A fix in a list (Access): what is wrong, what to do, the buttons, and how the last login ended.
 struct GoogleFixRow: View {
     let fix: GoogleFix
+    var refresh: (() async -> Void)?
     @State private var outcome: String?
     #if os(macOS)
     @Environment(\.googleRelogin) private var relogin
@@ -90,7 +97,10 @@ struct GoogleFixRow: View {
             Text(fix.steps(canLogIn: canLogIn))
                 .font(.footnote).foregroundStyle(Color.textSecondary)
             HStack(spacing: Design.Space.s16) {
-                GoogleFixButtons(fix: fix) { outcome = $0 }
+                GoogleFixButtons(fix: fix) {
+                    outcome = $0
+                    if let refresh { Task { await refresh() } }
+                }
             }
             .buttonStyle(.borderless)
             .foregroundStyle(Color.brand)
@@ -126,38 +136,109 @@ final class GoogleRelogin {
         self.locate = locate
     }
 
+    func localClient() async -> APIClient? { await locate() }
+
+    private enum BrowserFailure {
+        case notLocal, invalidPage, lost, timedOut
+        case request(APIError)
+    }
+
     func start(_ fix: GoogleFix, openURL: @escaping @MainActor (URL) -> Void, report: @escaping @MainActor (String) -> Void) {
-        guard !running, fix.loginArguments != nil else { return }
+        guard fix.loginArguments != nil else { return }
+        follow(
+            start: { try await $0.startGoogleLogin(fix.alias) },
+            status: { client in
+                let state = try await client.googleLogin(fix.alias)
+                return (state.state, state)
+            },
+            openURL: openURL,
+            finish: { state in
+                if state.state == "done" {
+                    report(Self.done(missing: state.missing ?? [], fix: fix))
+                } else {
+                    report(String(localized: "Log in again failed: \(state.error ?? "")", table: "Fix"))
+                }
+            },
+            failed: { failure in
+                let message = switch failure {
+                case .notLocal:
+                    String(localized: "Log in again works in the SHAFT app on the Mac that runs SHAFT. Copy the command and run it there.",
+                           table: "Fix")
+                case .invalidPage:
+                    String(localized: "Log in again failed: the server did not give Google's page.", table: "Fix")
+                case .lost:
+                    String(localized: "Log in again failed: the server lost the login.", table: "Fix")
+                case .timedOut:
+                    String(localized: "Log in again failed: no answer from the browser.", table: "Fix")
+                case .request(let error):
+                    String(localized: "Log in again failed: \(error.message)", table: "Fix")
+                }
+                report(message)
+            }
+        )
+    }
+
+    func chooseDocuments(alias: String, instance: String, openURL: @escaping @MainActor (URL) -> Void,
+                         finish: @escaping @MainActor (GoogleDocumentsState) async -> Void,
+                         failed: @escaping @MainActor (String?, GoogleFix?) -> Void) {
+        follow(
+            start: { try await $0.startGoogleDocuments(alias, instance: instance) },
+            status: { client in
+                let state = try await client.googleDocuments(alias)
+                return (state.state, state)
+            },
+            openURL: openURL, finish: finish,
+            failed: { failure in
+                switch failure {
+                case .notLocal: failed(nil, nil)
+                case .invalidPage: failed(String(localized: "The server did not give Google's page."), nil)
+                case .lost: failed(String(localized: "The server lost the document picker."), nil)
+                case .timedOut: failed(String(localized: "No answer from the browser."), nil)
+                case .request(let error):
+                    let fix: GoogleFix?
+                    if case .server(_, let refusal) = error { fix = refusal.fix } else { fix = nil }
+                    failed(error.message, fix)
+                }
+            }
+        )
+    }
+
+    private func follow<Result>(
+        start: @escaping @MainActor (APIClient) async throws -> URL,
+        status: @escaping @MainActor (APIClient) async throws -> (String, Result),
+        openURL: @escaping @MainActor (URL) -> Void,
+        finish: @escaping @MainActor (Result) async -> Void,
+        failed: @escaping @MainActor (BrowserFailure) -> Void
+    ) {
+        guard !running else { return }
         running = true
         task = Task {
             defer { self.running = false }
             guard let client = await locate() else {
-                report(String(localized: "Log in again works in the SHAFT app on the Mac that runs SHAFT. Copy the command and run it there.",
-                              table: "Fix"))
+                failed(.notLocal)
                 return
             }
             do {
-                let url = try await client.startGoogleLogin(fix.alias)
+                let url = try await start(client)
                 guard url.scheme == "https", url.host() == "accounts.google.com" else {
-                    report(String(localized: "Log in again failed: the server did not give Google's page.", table: "Fix"))
+                    failed(.invalidPage)
                     return
                 }
                 openURL(url)
                 for _ in 0..<Self.waitSeconds / 2 {
                     try await Task.sleep(for: .seconds(2))
-                    let state = try await client.googleLogin(fix.alias)
-                    switch state.state {
-                    case "done": report(Self.done(missing: state.missing ?? [], fix: fix)); return
-                    case "failed": report(String(localized: "Log in again failed: \(state.error ?? "")", table: "Fix")); return
+                    let (state, result) = try await status(client)
+                    switch state {
+                    case "done", "failed": await finish(result); return
                     case "waiting": continue
-                    default: report(String(localized: "Log in again failed: the server lost the login.", table: "Fix")); return
+                    default:
+                        failed(.lost)
+                        return
                     }
                 }
-                report(String(localized: "Log in again failed: no answer from the browser.", table: "Fix"))
+                failed(.timedOut)
             } catch {
-                guard !APIError.isCancellation(error) else { return }
-                let said = APIError.from(error)?.message ?? error.localizedDescription
-                report(String(localized: "Log in again failed: \(said)", table: "Fix"))
+                if let error = APIError.from(error) { failed(.request(error)) }
             }
         }
     }
@@ -171,6 +252,84 @@ final class GoogleRelogin {
                           table: "Fix")
         }
         return String(localized: "Logged in again. Try again now.", table: "Fix")
+    }
+}
+
+/// The browser picker is available only through the paired server's loopback connection.
+struct GoogleDocumentsPicker: View {
+    let alias: String
+    let instance: String
+    let hasScope: Bool
+    var refresh: (() async -> Void)?
+    @Environment(\.googleRelogin) private var relogin
+    @Environment(\.openURL) private var openURL
+    @State private var local: Bool?
+    @State private var choosing = false
+    @State private var result: GoogleDocumentsState?
+    @State private var error: String?
+    @State private var fix: GoogleFix?
+
+    var body: some View {
+        Group {
+            switch local {
+            case true?:
+                Button("Choose Documents…", action: choose)
+                    .disabled(!hasScope || relogin?.running != false)
+            case false?:
+                Text(GoogleDocumentsAccessCopy.chooseOnServer)
+                    .font(.footnote).foregroundStyle(Color.textSecondary)
+            case nil:
+                ProgressView().controlSize(.small)
+            }
+        }
+        .task {
+            local = (await relogin?.localClient()) != nil
+        }
+        .onChange(of: relogin?.running) { _, running in
+            if running != true { choosing = false }
+        }
+        if choosing {
+            ProgressView("Waiting for Google…").controlSize(.small)
+        }
+        if let result {
+            if let granted = result.granted, !granted.isEmpty {
+                Text("Documents granted: \(granted.map(\.name).joined(separator: ", "))")
+                    .font(.footnote).foregroundStyle(Color.textSecondary)
+            }
+            ForEach(Array((result.refused ?? []).enumerated()), id: \.offset) { _, refusal in
+                Text(verbatim: refusal).font(.footnote).foregroundStyle(Color.warning)
+            }
+        }
+        if let error {
+            Text(verbatim: error).font(.footnote).foregroundStyle(Color.warning)
+        }
+        if let fix { GoogleFixRow(fix: fix, refresh: refresh) }
+    }
+
+    private func choose() {
+        guard let relogin, !relogin.running else { return }
+        choosing = true
+        result = nil
+        error = nil
+        fix = nil
+        relogin.chooseDocuments(alias: alias, instance: instance, openURL: { openURL($0) }, finish: { answer in
+            result = answer
+            if answer.state == "done" {
+                await refresh?()
+            } else {
+                error = answer.error.flatMap { $0.isEmpty ? nil : $0 }
+                    ?? String(localized: "Google did not grant any documents.")
+            }
+            choosing = false
+        }, failed: { reason, repair in
+            if let reason {
+                error = reason
+            } else {
+                local = false
+            }
+            fix = repair
+            choosing = false
+        })
     }
 }
 #endif

@@ -150,6 +150,20 @@ shows no same-domain files under `own` unless they qualify as owned files or fil
 `gdrive/` and reports any deletion failure. Memories remain. See [integrations](integrations.md),
 `supervisor/broker.py`, `Broker.gdrive_grants` and `Broker._drive_read`, `supervisor/gdrive.py`, `visible`, and `supervisor/__main__.py`, `cmd_gdrive`.
 
+### Google Docs grants
+
+The operator chooses individual documents in Google's picker. The supervisor checks the document grant before
+reading or proposing changes, and checks it again on Apply. The operator's Google session permits only text
+insertions and deletions through this path (`google.Account.edit_google_doc`). Only the operator's **Apply**
+on the full card reaches that write. Notifications and the waiting list lead to the card. Telegram replies and
+typed words cannot apply it.
+
+`gdoc_edit.apply` reads the current document and compares every affected paragraph with the card. If the
+paragraphs still match, Google must also accept the exact revision SHAFT just read (`requiredRevisionId`).
+A mismatch closes the card without a write and asks the instance to read again. After a lost response,
+`docs_card.apply` checks for the result on the next press before attempting a write.
+See [Changes to Google Docs](integrations.md#changes-to-google-docs).
+
 ### Google Chat grants
 
 `shaft gchat <name> grant <alias>` enables `gchat_search`, `gchat_read`, and `gchat_download`

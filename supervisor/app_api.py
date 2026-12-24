@@ -1163,7 +1163,7 @@ def answer_question(n: str, login: str, data: dict) -> dict:
 
 
 def _answer_question(n: str, login: str, data: dict, *, client: str, source: str = "") -> dict:
-    from . import messages, outbox, questions, receipts, reply_links, web_chat
+    from . import docs_card, messages, outbox, questions, receipts, reply_links, web_chat
     from .core import SUP_DIR
     import fcntl
     mid, cid, file = (data.get(k) for k in ("mid", "cid", "file"))
@@ -1179,8 +1179,9 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
     with (SUP_DIR / "question-answers.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         stored = dict(questions.answers())
-        draft = outbox.of_card(n, file) or outbox.mail_of(n, question) or outbox.browser_of(n, question)
-        if draft and draft.get("app") not in ("gchat", "gmail", "browser"):
+        draft = outbox.of_card(n, file) or outbox.mail_of(n, question) or outbox.browser_of(n, question) \
+            or docs_card.of_message(n, question)
+        if draft and draft.get("app") not in ("gchat", "gmail", "browser", "gdoc"):
             draft = None
         if data.get("mail") is not None and not (draft and draft["app"] == "gmail"):
             raise Refusal(400, "bad_answer", "mail is only accepted on an email draft.")
@@ -1188,6 +1189,8 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
             raise Refusal(400, "bad_answer", "text is only accepted on a Google Chat draft.")
         if draft and draft["app"] == "browser" and data.get("picked") == [0] and data.get("other"):
             raise Refusal(400, "bad_answer", "Do it cannot include extra text.")
+        if draft and draft["app"] == "gdoc" and data.get("picked") == [0] and data.get("other"):
+            raise Refusal(400, "bad_answer", "Apply cannot include extra text.")
         if old := stored.get(file):
             if old["mid"] == mid or draft and draft["app"] == "browser":
                 return {"said": old["said"], "answer": {**old["answer"], "ts": stamp(old["answer"]["ts"])}}
@@ -1212,8 +1215,11 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
                 raise Refusal(404, "not_found", "No such thread from this instance.")
         # A Chat draft's card: Send sends it now, as the operator, before the answer is kept — a send that fails
         # keeps nothing, and the card stays to try again.
-        text = questions.reply_text(question, answer) + (
+        # A Google Doc's card is quoted by its first line: which change it was, not all of it again.
+        asked = {**question, "text": question["text"].split("\n", 1)[0]} if draft and draft["app"] == "gdoc" else question
+        text = questions.reply_text(asked, answer) + (
             _mail_answered(n, draft, answer, data.get("mail")) if draft and draft["app"] == "gmail"
+            else _doc_answered(n, draft, answer) if draft and draft["app"] == "gdoc"
             else _draft_answered(n, draft, answer, data.get("text")))
         # Recorded before it is delivered: a store that cannot be written stops the delivery, so a second device can
         # never deliver a different answer because the first one's was not kept. A refused delivery takes it back.
@@ -1227,8 +1233,10 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
             else:
                 _, said = web_chat.send(n, login, text, [], mid=mid, cid=cid, quoted=False)
         except BaseException as e:
-            if isinstance(e, web_chat.Refused) and draft and draft["app"] == "gmail" and answer["picked"] == [0]:
+            if isinstance(e, Exception) and draft and draft["app"] == "gmail" and answer["picked"] == [0]:
                 said = f"The email was sent. {n} was not told: {e}"   # nothing is left to press: the card closes
+            elif isinstance(e, Exception) and draft and draft["app"] == "gdoc" and answer["picked"] == [0]:
+                said = f"{docs_card.said(outbox.get(n, draft['id']))} {n} was not told: {e}"
             elif isinstance(e, web_chat.Refused) and draft and draft["app"] == "browser":
                 said = outbox.get(n, draft["id"])["outcome"] + f" The instance was not told: {e}"
             else:
@@ -1246,6 +1254,10 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
         if draft and draft["app"] == "browser":
             outcome = outbox.get(n, draft["id"]).get("outcome", "")
             if outcome and not said.startswith(outcome):
+                said = outcome
+        if draft and draft["app"] == "gdoc" and answer["picked"] == [0]:
+            outcome = docs_card.said(outbox.get(n, draft["id"]))
+            if not said.startswith(outcome):
                 said = outcome
         stored[file] = {"mid": mid, "said": said, "answer": answer}
         questions.save_answers(stored)
@@ -1353,6 +1365,28 @@ def _mail_answered(n: str, draft: dict, answer: dict, value) -> str:
         what = str(e) if isinstance(e, google.ApiError) else f"{type(e).__name__}: {e}"
         raise Refusal(502, "not_sent", f"Not sent: {what}", **fix_of(e)) from None
     return "\n\n" + mail_card.sent_note(sent, text)
+
+
+def _doc_answered(n: str, draft: dict, answer: dict) -> str:
+    """What a Google Doc card's answer did (docs_card.py), said to the instance after the answer. Any answer but Apply
+    closes the proposal with the document as it is."""
+    from . import docs_card, google, outbox
+    if answer["picked"] != [0]:
+        return "\n\n" + docs_card.told(docs_card.decline(n, draft["id"], answer["ts"]))
+    # after a press whose answer was lost, "not applied" would be more than SHAFT knows
+    no = "Nothing more was written" if draft.get("attempt") else "Not applied"
+    try:
+        return "\n\n" + docs_card.told(docs_card.apply(n, draft["id"]))
+    except outbox.Refused as e:
+        raise Refusal(409, "not_applied", f"{no}: {e}") from None
+    except google.ForbiddenWrite:
+        raise
+    except docs_card.Unknown as e:
+        raise Refusal(502, "not_applied", f"{e} The change may be in the document. Press Apply again: it checks first, "
+                                          "and never makes it twice.") from None
+    except Exception as e:   # Google's refusal or a network failure: said as it is, so he can retry or log in again
+        what = str(e) if isinstance(e, (google.ApiError, google.AccountError)) else f"{type(e).__name__}: {e}"
+        raise Refusal(502, "not_applied", f"{no}: {what}", **fix_of(e)) from None
 
 
 def _mail_draft(req: Request, n: str) -> Response:
@@ -3653,12 +3687,12 @@ def _setup_hello(req: Request, n: str) -> Response:
 # -- access (§18.6) ---------------------------------------------------------------------------------------------------
 GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", "all", "writable"},
                 "mail_watch": {"alias", "what"},
-                "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "chat": {"alias", "writable", "signed"},
+                "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "docs": {"alias", "what"}, "chat": {"alias", "writable", "signed"},
                 "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
                 "messenger": {"app", "what", "all"}, "reminders": set(), "event_threads": set(),
                 "event_threads_quiet": set(), "location": set(), "printing": set(), "printer": {"what"}, "apple_reminders": {"what", "all"}, "remarkable": set(), "browser_tabs": set(), "browser_tabs_alone": set(), "browser_act": set(),
                 "browser_never": {"what"}, "screen": set(), "screen_alone": set(), "screen_never": {"what"}, "tailnet": {"what"}}
-GRANT_VERBS = {"mail": "mail", "mail_watch": "mail", "calendar": "calendar", "drive": "gdrive", "chat": "gchat", "meetings": "meetings"}
+GRANT_VERBS = {"mail": "mail", "mail_watch": "mail", "calendar": "calendar", "drive": "gdrive", "docs": "gdocs", "chat": "gchat", "meetings": "meetings"}
 
 
 def _get_access(req: Request, n: str) -> Response:
@@ -3782,6 +3816,14 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
         return [[verb, n, action + ("-send" if data.get("writable") else ""), alias]]
     if grant == "drive":
         return [[verb, n, action, alias] + (["--all"] if action == "grant" and data.get("all") else [])]
+    if grant == "docs":
+        from . import gdoc_edit
+        what = _text(data, "what")
+        try:
+            gdoc_edit.parse_id(what)
+        except gdoc_edit.Refused as e:
+            raise Refusal(400, "bad_request", str(e)) from None
+        return [[verb, n, action, alias, what.strip()]]
     op = action
     if data.get("writable") and not (grant == "calendar" and action == "grant"):   # granted first, then upgraded
         op += "-draft" if grant == "mail" else "-write"
@@ -3948,6 +3990,75 @@ def _google_login(req: Request, alias: str) -> Response:
     if row["state"] == "failed":
         raise Refusal(409, "refused", row.get("error") or "the Google login failed")
     raise Refusal(409, "refused", "Google's sign-in page did not come up: try again.")
+
+
+_document_picks: dict[str, dict] = {}
+_document_picks_lock = threading.Lock()
+
+
+def _google_documents(req: Request, alias: str) -> Response:
+    """Start a loopback picker or report the last pick for this alias."""
+    from . import core, gdoc_edit, google, web
+    _local_only(req)
+    empty = {"state": "none", "granted": [], "refused": [], "error": None}
+    if req.method == "GET":
+        with _document_picks_lock:
+            row = _document_picks.get(alias, empty)
+            return _json(200, {key: row[key] for key in empty})
+    data = _body(req)
+    if set(data) != {"name"}:
+        raise Refusal(400, "bad_request", "Send the instance name.")
+    name = _text(data, "name")
+    if name not in web._names():
+        raise Refusal(404, "not_found", f"No instance named {name!r}.")
+    with _document_picks_lock:
+        row = _document_picks.get(alias)
+        if row and row["state"] == "waiting":
+            if row["name"] != name:
+                raise Refusal(409, "refused", "This account is already choosing documents for another instance.")
+            started = False
+        else:
+            saved = google.account(alias)
+            if not saved or not saved.get("address"):
+                raise Refusal(404, "not_found", f"No Google account {alias!r} is logged in: set it up in Access first.")
+            row = _document_picks[alias] = {**empty, "state": "waiting", "name": name, "url": None,
+                                             "ready": threading.Event()}
+            started = True
+    if started:
+        who = _who(req)
+
+        def opened(url: str) -> None:
+            row["url"] = url
+            row["ready"].set()
+
+        def run() -> None:
+            try:
+                env = core.secrets_env()
+                ids = google.pick_documents(alias, env, open_url=opened, announce=False)
+                current = google.account(alias)
+                if (not current or current.get("address", "").casefold() != saved["address"].casefold()
+                        or current.get("client") != saved.get("client")):
+                    raise google.AccountError("The Google account changed while the picker was open.")
+                if name not in web._names():
+                    raise ValueError("The instance no longer exists.")
+                granted, refused = gdoc_edit.add(name, alias, ids, env)
+            except Exception as e:
+                why = str(e) if isinstance(e, (google.AccountError, google.ApiError, OSError, ValueError)) else type(e).__name__
+                result = {"state": "failed", "error": why}
+            else:
+                for g in granted:
+                    log(f"{who}: {name}: gdocs grant {g['account']}/{g['file']} added by the operator")
+                result = {"state": "done" if granted else "failed", "granted": granted, "refused": refused,
+                          "error": None if granted else "No document was granted."}
+            with _document_picks_lock:
+                row.update(result)
+                row["ready"].set()
+
+        threading.Thread(target=run, name=f"google-documents-{alias}", daemon=True).start()
+    row["ready"].wait(LOGIN_URL_WAIT_S)
+    if row["url"]:
+        return _json(200, {"url": row["url"]})
+    raise Refusal(409, "refused", row["error"] or "Google's picker did not come up: try again.")
 
 
 def _google_labels(req: Request, alias: str) -> Response:
@@ -4454,5 +4565,6 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/messengers/signal/allow", {"POST": _allow_signal}),
     (rf"/google/{ALIAS}/labels", {"GET": _google_labels}),
     (rf"/google/{ALIAS}/login", {"GET": _google_login, "POST": _google_login}),
+    (rf"/google/{ALIAS}/documents", {"GET": _google_documents, "POST": _google_documents}),
     (rf"/google/{ALIAS}/calendars", {"GET": _google_calendars}),
 ]

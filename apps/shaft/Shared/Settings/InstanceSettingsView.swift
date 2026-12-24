@@ -727,7 +727,8 @@ private struct InstanceAccessSection: View {
             .buttonStyle(.plain)
             .accessibilityHint(open ? "Folds this account's access" : "Shows this account's access")
             if open {
-                GoogleAccountAccess(client: client, instance: instance, account: account, access: access) {
+                GoogleAccountAccess(client: client, instance: instance, account: account, access: access,
+                                    refresh: load, addDocument: { setGrant($0, onSuccess: $1) }) {
                     setGrants($0)
                 }
                 .disabled(saving)
@@ -1304,6 +1305,8 @@ private struct GoogleAccountAccess: View {
     let instance: String
     let account: AccessResponse.GoogleAccount
     let access: AccessResponse
+    let refresh: () async -> Void
+    let addDocument: (AccessGrant, @escaping () -> Void) -> Void
     let setGrants: ([AccessGrant]) -> Void
 
     @State private var choosingLabels = false
@@ -1318,6 +1321,7 @@ private struct GoogleAccountAccess: View {
     @State private var lookupFix: GoogleFix?
     @State private var confirmingMailbox = false
     @State private var confirmingDrive = false
+    @State private var documentLink = ""
 
     private static func fix(of error: any Error) -> GoogleFix? {
         if case .server(_, let refusal)? = error as? APIError { return refusal.fix }
@@ -1335,7 +1339,7 @@ private struct GoogleAccountAccess: View {
     private var driveReach: AccessChanges.DriveReach { AccessChanges.driveReach(alias: alias, current: access) }
 
     var body: some View {
-        if let fix = account.fix ?? lookupFix { GoogleFixRow(fix: fix) }
+        if let fix = account.fix ?? lookupFix { GoogleFixRow(fix: fix, refresh: refresh) }
         mailRows
         DisclosureGroup(isExpanded: $showsCalendars.uxDisclosure()) {
             calendarRows
@@ -1346,6 +1350,7 @@ private struct GoogleAccountAccess: View {
             if showsCalendars, calendars == nil { await loadCalendars() }
         }
         driveRow
+        documentsRows
         VStack(alignment: .leading, spacing: Design.Space.s4) {
             Toggle(isOn: Binding(
                 get: { access.chat.contains { $0.account == alias } },
@@ -1563,6 +1568,48 @@ private struct GoogleAccountAccess: View {
                 Text("Files that strangers share with \(account.address) will also reach \(instance).")
             }
             footer("Revoking Drive deletes its downloaded copies.")
+        }
+    }
+
+    private var documentsRows: some View {
+        let hasScope = account.scopes.contains("drive.file")
+        let link = documentLink.trimmingCharacters(in: .whitespacesAndNewlines)
+        return VStack(alignment: .leading, spacing: Design.Space.s8) {
+            Label(GoogleDocumentsAccessCopy.title, systemImage: "doc.text")
+            footer(GoogleDocumentsAccessCopy.explanation)
+            ForEach(AccessChanges.docs(alias: alias, current: access), id: \.file) { document in
+                HStack {
+                    Text(verbatim: document.name)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Remove") {
+                        setGrants([AccessChanges.document(alias: alias, linkOrID: document.file, on: false)])
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Remove \(document.name)")
+                }
+            }
+            #if os(macOS)
+            GoogleDocumentsPicker(alias: alias, instance: instance, hasScope: hasScope, refresh: refresh)
+                .buttonStyle(.borderless)
+            #else
+            footer(GoogleDocumentsAccessCopy.chooseOnServer)
+            #endif
+            if account.address.isEmpty {
+                footer("Sign in to this Google account to add documents.")
+            }
+            HStack {
+                TextField("Google Doc link or ID", text: $documentLink)
+                Button("Add") {
+                    addDocument(AccessChanges.document(alias: alias, linkOrID: link, on: true)) {
+                        if documentLink.trimmingCharacters(in: .whitespacesAndNewlines) == link { documentLink = "" }
+                    }
+                }
+                .buttonStyle(.borderless)
+                .disabled(link.isEmpty)
+                .accessibilityLabel("Add Google Doc")
+            }
+            .disabled(!hasScope)
         }
     }
 

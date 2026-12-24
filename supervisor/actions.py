@@ -43,7 +43,7 @@ ACTION_INSTANCES, _ = core.knob(
     group='Runs and conversations', services=('runs', 'api', 'web', 'scheduler'))
 CLASSES = ('reversible', 'staged', 'irreversible')
 # #142: the complete operator-tool table. Reads retain their existing per-call grants. Mail writes only leave
-# drafts. There are no operator Notion writes, Docs writes or delete tools today; a granted shortcut may do
+# drafts. There are no operator Notion writes or delete tools today; a granted shortcut may do
 # anything. http_request uses instance-owned keys, not
 # operator credentials. New operator write tools must be added here before being offered by the broker.
 OPERATOR_TOOLS = {
@@ -59,6 +59,8 @@ OPERATOR_TOOLS = {
     'mail_draft': 'reversible', 'mail_draft_update': 'reversible',
     # a Chat or WhatsApp draft only puts a card in front of the operator; gchat_send posts as the operator
     'gchat_draft': 'reversible', 'whatsapp_draft': 'reversible', 'gchat_send': 'irreversible',
+    # a proposed change to a Google Doc only puts a card in front of the operator, who applies it
+    'gdoc_list': 'read', 'gdoc_read': 'read', 'gdoc_edit': 'reversible',
     'mail_drafts': 'read', 'mail_search': 'read', 'mail_read': 'read', 'mail_attachment': 'read',
     'calendar_events': 'read', 'calendar_event': 'read',
     'calendar_create': 'calendar', 'calendar_move': 'calendar', 'calendar_respond': 'staged',

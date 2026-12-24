@@ -199,6 +199,10 @@ struct GoogleSetupSheet: View {
                          + "Chat works only with a Google Workspace account.")
                 link("Chat API configuration", "https://console.cloud.google.com/apis/api/chat.googleapis.com/hangouts-chat")
             }
+            sentence("To let the instance propose changes to Google Docs, also enable these APIs.")
+            ForEach(GoogleScopes.documentAPIs(for: chosen), id: \.id) { api in
+                link(api.title, api.library.absoluteString)
+            }
             markButton(.apis)
         }
     }
@@ -404,6 +408,9 @@ struct GoogleSetupSheet: View {
                 if chosen.contains(.mail) { labelsPicker }
                 if chosen.contains(.calendar) { calendarsPicker }
                 if chosen.contains(.drive) { drivePicker }
+                if let instance = setup.state.createdInstance {
+                    documentsPicker(instance: instance)
+                }
                 if chosen.contains(.chat) {
                     Toggle("Google Chat: every conversation of the account, read-only", isOn: $google.chatOn)
                         .toggleStyle(.checkbox)
@@ -479,6 +486,24 @@ struct GoogleSetupSheet: View {
             .labelsHidden()
             Text("Read-only, every file in reach: Drive cannot be limited to one folder.")
                 .font(.callout).foregroundStyle(Color.textSecondary)
+        }
+        .disabled(google.applying.running)
+    }
+
+    private func documentsPicker(instance: String) -> some View {
+        let hasScope = google.granted.contains("drive.file")
+            || (google.granted.isEmpty && steps.access?.googleAccounts.contains {
+                $0.alias == GoogleSetup.alias && $0.scopes.contains("drive.file")
+            } == true)
+        return VStack(alignment: .leading, spacing: Design.Space.s4) {
+            Text(GoogleDocumentsAccessCopy.title).font(.headline).foregroundStyle(Color.textPrimary)
+            Text(GoogleDocumentsAccessCopy.explanation).font(.callout).foregroundStyle(Color.textSecondary)
+            GoogleDocumentsPicker(alias: GoogleSetup.alias, instance: instance, hasScope: hasScope)
+                .environment(\.googleRelogin, setup.googleRelogin(for: session))
+            if !hasScope {
+                Text("To choose documents, sign in with the drive.file permission.")
+                    .font(.footnote).foregroundStyle(Color.textSecondary)
+            }
         }
         .disabled(google.applying.running)
     }
