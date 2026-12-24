@@ -1152,6 +1152,21 @@ public struct Rating: Codable, Sendable, Equatable {
     public var reason: String
     public var sent: RatingSent?
     public var pending: Bool
+    /// Optional subject of the rating: `"delivery"` for "Notification not needed", nil for an ordinary rating.
+    public var about: String? = nil
+
+    public init(id: String, thumb: String, reason: String = "", sent: RatingSent? = nil, pending: Bool = false,
+                about: String? = nil) {
+        self.id = id
+        self.thumb = thumb
+        self.reason = reason
+        self.sent = sent
+        self.pending = pending
+        self.about = about
+    }
+
+    /// Whether this rating is about delivery ("Notification not needed") rather than content quality.
+    public var isAboutDelivery: Bool { about == "delivery" }
 }
 
 public struct RatingSent: Codable, Sendable, Equatable {
@@ -1270,10 +1285,11 @@ public struct FeedbackRequest: Codable, Sendable, Equatable {
     public var ts: String?
     public var thumb: String?
     public var reason: String?
+    public var about: String?
     public var id: String?
 
     public init(op: String, kind: String? = nil, cid: String? = nil, k: Int? = nil, file: String? = nil,
-                thumb: String? = nil, reason: String? = nil, id: String? = nil) {
+                thumb: String? = nil, reason: String? = nil, id: String? = nil, about: String? = nil) {
         self.op = op
         self.kind = kind
         self.cid = cid
@@ -1281,15 +1297,18 @@ public struct FeedbackRequest: Codable, Sendable, Equatable {
         self.file = file
         self.thumb = thumb
         self.reason = reason
+        self.about = about
         self.id = id
     }
 
-    public static func rateChat(cid: String, k: Int, thumb: String, reason: String? = nil) -> FeedbackRequest {
-        FeedbackRequest(op: "rate", kind: "chat", cid: cid, k: k, thumb: thumb, reason: reason)
+    public static func rateChat(cid: String, k: Int, thumb: String, reason: String? = nil,
+                                about: String? = nil) -> FeedbackRequest {
+        FeedbackRequest(op: "rate", kind: "chat", cid: cid, k: k, thumb: thumb, reason: reason, about: about)
     }
 
-    public static func rateMessage(file: String, thumb: String, reason: String? = nil) -> FeedbackRequest {
-        FeedbackRequest(op: "rate", kind: "message", file: file, thumb: thumb, reason: reason)
+    public static func rateMessage(file: String, thumb: String, reason: String? = nil,
+                                   about: String? = nil) -> FeedbackRequest {
+        FeedbackRequest(op: "rate", kind: "message", file: file, thumb: thumb, reason: reason, about: about)
     }
 
     public static func rateCycle(ts: String, thumb: String, reason: String? = nil) -> FeedbackRequest {

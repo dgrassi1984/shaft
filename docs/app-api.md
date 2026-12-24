@@ -785,7 +785,8 @@ the last one (what came before is `earlier`).
 |---|---|---|
 | `id` | str | `f-…`: what `clear`, `send` and `unpend` name (§9) |
 | `thumb` | str | `"up"` or `"down"` |
-| `reason` | str | `""` when none |
+| `reason` | str | `""` when none. `"Notification not needed"` for a delivery rating |
+| `about` | str, optional | `"delivery"` for feedback on the decision to send. Absent for plain ratings |
 | `sent` | object or null | delivered: `{ts, via, message}` (`via` `"chat"` or `"inbox"`; shows "sent HH:MM"). Null: kept, not sent (offer Send…) |
 | `pending` | bool | waiting for the next message in this chat (§4.8) |
 
@@ -1508,15 +1509,22 @@ See [Reply feedback](web-and-api.md#reply-feedback).
 
   | `op` | Other fields | |
   |---|---|---|
-  | `rate` | One target below, `thumb: "up"\|"down"`, and optional `reason` (at most 2000 characters) | a new rating (it replaces this target's) |
+  | `rate` | One target below, `thumb: "up"\|"down"`, optional `reason` (at most 2000 characters), optional `about: "delivery"` for a thumbs down on a chat reply or message | a new rating (it replaces this target's) |
   | `clear` | `id` | remove the rating |
-  | `send` | `id`, `reason` (optional: an updated reason makes a replacement rating first) | deliver it: thumbs down on a reply of the open chat waits for the next message; everything else goes to the inbox |
+  | `send` | `id`, `reason` (optional: an updated reason makes a replacement plain rating first) | a plain thumbs down on a reply of the open chat waits for the next message. Other ratings go to the inbox |
   | `unpend` | `id` | keep it but take it off the next message |
 
   A chat target takes `kind: "chat"`, `cid`, and `k`. A message target takes `kind: "message"` and `file`.
   A cycle target takes `kind: "cycle"` and `ts`, the raw `id` from §16 in `YYYY-MM-DDTHH:MM:SS` form.
   Use the cycle target for cycles, sleep, and reflections. Both thumbs go straight to the inbox on send.
-  `unpend` only applies to chat feedback.
+  `unpend` only applies to plain chat feedback.
+
+  For **Notification not needed**, rate with `about: "delivery"` and `reason: "Notification not needed"` and send
+  using the new id. The reason is included for older servers. An older server records an ordinary thumbs down
+  with that reason. The current server fixes the reason to this text, even on send. Unknown values of `about`,
+  or delivery feedback on a thumbs up or cycle, return 409.
+  Clearing or replacing a sent delivery rating withdraws the note if it can still be cancelled. Otherwise a
+  correction goes to the inbox. The response's `said` describes what happened.
 
 - **Response 200:** `{"said": str, "id": str or null}`: `id` is the current rating (a replacement after `send` with a
   new reason), null after `clear`. For a cycle target the answer also has `rating`: its rating as it now stands (§16.2),

@@ -652,6 +652,15 @@ def feedback_action(name: str, login: str, form: dict) -> tuple[str, dict | None
             text = cycles.rating_text(reply)
         else:
             raise ValueError("Choose a chat reply, a logged message or a cycle.")
+        withdrawn, previous = "", None
+        if op == "rate":
+            thumb, about = form.get("thumb", ""), form.get("about", "")
+            feedback.validate_rating(target, thumb, about)
+            previous = feedback.by_target(name).get(feedback.key(target))
+        undo = previous if op == "rate" else item if op == "clear" else None
+        if undo and undo.get("about") == "delivery":
+            # The next-cycle path re-enters the instance lock. Call it before taking a chat lock.
+            withdrawn = web_chat.withdraw_delivery_feedback(name, login, undo)
         # Serialize ratings/clears with the relay taking pending feedback.
         lock = web_chat._lock(target["chat"]) if target["kind"] == "chat" else web_chat._inst_lock(name)
         with lock:
@@ -666,11 +675,11 @@ def feedback_action(name: str, login: str, form: dict) -> tuple[str, dict | None
                     item = next(r for r in feedback.items(name) if r["id"] == item["id"])
             if op == "clear":
                 feedback.clear(item["id"], login)
-                said = ("Feedback cleared. The message was already delivered." if item["sent"]
-                        else "Feedback cleared.")
+                said = "Feedback cleared." + (withdrawn if item.get("about") == "delivery" else
+                                              " The message was already delivered." if item["sent"] else "")
             elif op == "rate":
-                item = feedback.rate(name, login, target, form.get("thumb", ""), form.get("reason", ""),
-                                     reply["ts"], text)
+                item = feedback.rate(name, login, target, thumb, form.get("reason", ""), reply["ts"], text, about)
+                said += withdrawn
             elif op == "send":
                 if item["sent"]:
                     raise ValueError("That feedback was already delivered.")
@@ -678,8 +687,11 @@ def feedback_action(name: str, login: str, form: dict) -> tuple[str, dict | None
                 if chat and any(p["id"] == item["id"] for p in web_chat.pending_feedback(chat)):
                     raise ValueError("That feedback is already queued for your next message.")
                 reason = form.get("reason", item["reason"])[:2000]
-                if reason != item["reason"]:
+                if reason != item["reason"] and item.get("about") != "delivery":
                     item = feedback.rate(name, login, target, item["thumb"], reason, reply["ts"], text)
+        if op == "rate" and about and previous and target["kind"] == "chat":
+            # Its id stopped being current at rate(), so it cannot accompany a turn even before this cleanup.
+            web_chat.unpend_feedback(name, previous)
         if op == "send":
             delivery = item
             if target["kind"] == "cycle":
@@ -687,6 +699,8 @@ def feedback_action(name: str, login: str, form: dict) -> tuple[str, dict | None
                 text = cycles.rating_text(reply, quote=True)
             said = web_chat.send_feedback(name, delivery, feedback.note(delivery, text))
         elif op == "unpend":
+            if item.get("about") == "delivery":
+                raise ValueError("That feedback is not pending in a chat.")
             web_chat.unpend_feedback(name, item)
             said = "Feedback kept; removed from your next message."
     return said, item

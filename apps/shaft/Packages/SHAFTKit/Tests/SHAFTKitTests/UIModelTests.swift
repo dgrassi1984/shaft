@@ -756,6 +756,30 @@ struct ChatStoreUITests {
         #expect(server.requests.allSatisfy { $0.path == "/app/v1/feedback/tundra" })
     }
 
+    /// Issue #486: `ChatStore.rate` forwards `about` when set and omits it for ordinary ratings.
+    @Test func deliveryRatingsSendAboutForChatAndMessageAndOmitItOtherwise() async throws {
+        let folder = try temporaryFolder("ui-delivery-rating")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let server = StubServer { _ in .json(200, #"{"said": "Feedback kept.", "id": "f-1"}"#) }
+        let store = try makeStore(server, folder: folder)
+        let chat = store.archivedChat("tundra", cid: "web-3f9a1c0d7e2b4a65")
+        #expect(await chat.rate(k: 3, thumb: "down", reason: "Notification not needed", about: "delivery") == "f-1")
+        #expect(await chat.rate(file: "m.md", thumb: "down", reason: "Notification not needed", about: "delivery") == "f-1")
+        #expect(await chat.rate(k: 3, thumb: "down", reason: "wrong month") == "f-1")
+        let bodies = server.requests.compactMap(\.json)
+        #expect(bodies.count == 3)
+        #expect(bodies[0]["kind"] as? String == "chat")
+        #expect(bodies[0]["cid"] as? String == "web-3f9a1c0d7e2b4a65")
+        #expect(bodies[0]["k"] as? Int == 3)
+        #expect(bodies[0]["reason"] as? String == "Notification not needed")
+        #expect(bodies[0]["about"] as? String == "delivery")
+        #expect(bodies[1]["kind"] as? String == "message")
+        #expect(bodies[1]["file"] as? String == "m.md")
+        #expect(bodies[1]["reason"] as? String == "Notification not needed")
+        #expect(bodies[1]["about"] as? String == "delivery")
+        #expect(bodies[2]["about"] == nil)
+    }
+
     @Test func aNotSentMessageGoesBackToTheComposerWithItsFilesAndLeavesTheOutbox() async throws {
         let folder = try temporaryFolder("ui")
         defer { try? FileManager.default.removeItem(at: folder) }

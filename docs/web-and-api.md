@@ -1069,8 +1069,13 @@ for cycles, sleep, and reflections. Thumbs up saves immediately. Thumbs down ope
 without sending it. A lit, unsent thumb has a **Send…** link that opens the sheet with its reason filled in;
 thumbs up asks "What was good? (optional)". Sending is always an explicit action.
 
+For a chat reply or a message, the thumbs-down sheet also offers **Notification not needed**, including
+under **Send…** on a kept thumbs down. Pick it when the work was useful and could have stayed where it
+belongs. One tap keeps this rating and sends it straight to the inbox. It replaces any previous thumb
+and removes any feedback from that thumb waiting for your next chat message.
+
 A sent thumbs up goes straight to the instance's inbox for its next cycle, never into a chat. A sent thumbs down
-on the instance's currently open web chat waits for your next message in that chat. A removable item in the feed
+about the content of a reply in the open web chat waits for your next message in that chat. A removable item in the feed
 shows which reply it concerns. Removing it keeps the rating without sending it. Feedback waits through
 interjections while the instance is replying; it joins the next ordinary or queued user turn, which shows a
 feedback chip. Pending feedback alone cannot send an empty message. Archiving or clearing that chat delivers its
@@ -1079,18 +1084,25 @@ also goes straight to the inbox. Both thumbs on a cycle record go straight to th
 Inbox deliveries are logged with `kind: "feedback"`.
 
 The chosen thumb stays lit and its tooltip shows the reason. Once delivered it shows "sent HH:MM". Tap a lit thumb
-to clear the rating. Clearing a sent rating records the clear and explains that the message was already delivered.
+to clear the rating. Clearing or replacing **Notification not needed** withdraws its note if the supervisor can
+still cancel it. Otherwise the instance receives a note saying you took back the feedback. Clearing other sent ratings
+records the clear and explains that the message was already delivered.
 The instance's note quotes the first 300 characters of its recorded reply and includes the optional reason.
 For cycles, the note names the episode by timestamp and quotes both the goal and what happened.
 For sleep and reflections, it quotes the recorded content.
-Thumbs down asks it to record a correction if appropriate; thumbs up states that this is information about what
-was useful, not a score, and changes no grade.
+A plain thumbs down asks it to record a correction if appropriate. **Notification not needed** asks it to keep
+the work, continue the task, and weigh this feedback when deciding whether to message next time. It leaves the
+reply in fine-tuning data. The delivery record reports these marks by kind and channel and on each marked message.
+While a message has this rating, only separate evidence such as a reply or quote can link it as used.
 
 `POST /feedback/<name>` uses the same pairing, origin and CSRF checks as chat posts. Form fields are `op=rate`,
 `clear`, `send`, or `unpend`. A chat rating takes `kind=chat`, `cid`, and `k` (the zero-based assistant turn index).
 A message rating takes `kind=message` and `file`. A cycle rating takes `kind=cycle` and the raw record timestamp
-`ts`. All ratings take `thumb=up|down` and optional `reason` (at most 2000 characters). Clear, send and unpend
-take the current rating's `id`. Send can supply an updated reason, which creates a replacement rating before
+`ts`. All ratings take `thumb=up|down` and optional `reason` (at most 2000 characters). A thumbs down on a chat reply
+or message accepts `about=delivery`. The client sends `reason=Notification not needed` for older servers.
+An older server records an ordinary thumbs down with that reason. The current server stores that fixed reason
+and ignores edits to it. Clear, send and unpend
+take the current rating's `id`. Send can supply an updated reason for a plain rating, which creates a replacement before
 sending. Unpend removes feedback from the next chat message while keeping the rating. A successful response's
 `X-Feedback-Id` header identifies the current rating, including a replacement. Sending an already pending or
 delivered rating returns 409 with an explanation.

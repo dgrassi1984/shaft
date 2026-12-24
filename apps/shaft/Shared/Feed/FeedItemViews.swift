@@ -634,14 +634,29 @@ struct ThumbButton: View {
     let rating: Rating?
     let action: () -> Void
 
+    private var displayedReason: String? {
+        guard let rating, rating.thumb == thumb else { return nil }
+        if rating.isAboutDelivery { return RatingCopy.notNeeded }
+        return rating.reason.isEmpty ? nil : rating.reason
+    }
+
     var body: some View {
         let lit = rating?.thumb == thumb
+        let fallback = thumb == "up" ? String(localized: "Thumbs up") : String(localized: "Thumbs down")
+        let value: LocalizedStringKey = if lit, let displayedReason {
+            "On: \(displayedReason)"
+        } else if lit {
+            "On"
+        } else {
+            "Off"
+        }
         Button(action: action) {
             QuietIcon(symbol: "hand.thumbs\(thumb)\(lit ? ".fill" : "")", colour: lit ? .brand : .textTertiary)
         }
         .buttonStyle(.plain)
+        .help(displayedReason ?? fallback)
         .accessibilityLabel(thumb == "up" ? "Thumbs up" : "Thumbs down")
-        .accessibilityValue(lit ? (rating?.reason.isEmpty == false ? "On: \(rating!.reason)" : "On") : "Off")
+        .accessibilityValue(value)
         .accessibilityHint(lit ? "Removes the rating" : "")
     }
 }
@@ -658,7 +673,8 @@ struct RatingState: View {
             Text("goes with your next message").font(Design.Text.metadata).foregroundStyle(Color.textTertiary)
         } else {
             Button(action: send) {
-                Text("Send…").font(Design.Text.pill).foregroundStyle(Color.brand).quietHitArea()
+                Text(rating.isAboutDelivery ? "Send" : "Send…")
+                    .font(Design.Text.pill).foregroundStyle(Color.brand).quietHitArea()
             }
             .buttonStyle(.plain)
             .accessibilityHint("Sends this rating to the instance")

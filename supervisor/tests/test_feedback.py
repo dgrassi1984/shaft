@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import urlencode
 
-from supervisor import core, feedback, messages, web, web_chat, web_views
+from supervisor import core, feedback, messages, runner, web, web_chat, web_views
 from supervisor.tests.test_web import WebTest
 
 
@@ -67,6 +67,19 @@ class FeedbackTest(unittest.TestCase):
         with mock.patch.object(Path, "open", side_effect=PermissionError), mock.patch.dict(feedback._cache, stamp=None):
             self.assertEqual(feedback.items(), [])
 
+    def test_delivery_rating_fold(self):
+        """Issue #486: old rows still count, unknown about values are skipped."""
+        plain = self.rate()
+        self.assertNotIn("about", plain)
+        delivery = feedback.rate("wisp", "operator", self.target, "down", "ignored", "reply time", "answer",
+                                 about="delivery")
+        self.assertEqual(feedback.items(), [delivery])
+        self.assertEqual(feedback.down_shas("wisp"), set())
+        feedback._append("rated", **{**delivery, "id": "bad", "about": "other"})
+        self.assertEqual(feedback.items(), [delivery])
+        replacement = self.rate()
+        self.assertEqual(feedback.down_shas("wisp"), {replacement["reply_sha"]})
+
 
 class FeedbackRouteTest(WebTest):
     def setUp(self):
@@ -80,6 +93,7 @@ class FeedbackRouteTest(WebTest):
                       mock.patch.object(messages, "OPERATOR_INBOX", self.sup / "operator-inbox"),
                       mock.patch.object(messages, "INSTANCES", self.inst),
                       mock.patch.object(core, "INSTANCES", self.inst),
+                      mock.patch.object(runner, "SUP_DIR", self.sup),
                       mock.patch.object(web, "_names", return_value=["wisp", "other"])):
             patch.start()
             self.addCleanup(patch.stop)
@@ -132,6 +146,7 @@ class FeedbackRouteTest(WebTest):
         outcome = "Found the discrepancy " + "o" * 300
         day.write_text(json.dumps({"kind": "live", "ts": ts, "intent": {"goal": goal},
                                    "finish": {"what_happened": outcome}}) + "\n")
+        self.assertEqual(self.post(op="rate", kind="cycle", ts=ts, thumb="down", about="delivery").status, 409)
         for thumb, emoji, why in (("up", "👍", "good"), ("down", "👎", "wrong")):
             with self.subTest(thumb=thumb):
                 fid = self.rated(thumb, kind="cycle", ts=ts, reply_text="forged", reply_sha="forged",
@@ -202,6 +217,87 @@ class FeedbackRouteTest(WebTest):
         self.assertIn(b'data-k="a1"', changed.body)
         self.assertIn(b'data-thumb="up" aria-pressed="true"', changed.body)
         self.assertNotEqual(changed.headers["ETag"], first.headers["ETag"])
+
+    def test_delivery_replaces_pending_content_feedback_and_goes_to_inbox(self):
+        """Issue #486: an open chat never carries the delivery note on its next turn."""
+        self.open()
+        plain = self.rated(reason="plain down")
+        self.sent(plain)
+        url = "/fragment/chat/wisp?id=web-abc"
+        first = self.req(url, cookie=self.cookie)
+        fid = self.rated(about="delivery", reason="forged")
+        changed = self.req(url, cookie=self.cookie, headers={"if-none-match": first.headers["ETag"]})
+        self.assertEqual(changed.status, 200)
+        self.assertIn(b'data-feedback-about="delivery"', changed.body)
+        self.assertNotIn(plain.encode(), changed.body)
+        self.assertFalse(web_chat.load("web-abc").get("pending_feedback"))
+        item = self.sent(fid, reason="edited reason")
+        self.assertEqual((item["id"], item["about"], item["reason"], item["sent"]["via"]),
+                         (fid, "delivery", "Notification not needed", "inbox"))
+        self.assertEqual(len(self.inbox()), 1)
+        note = messages.history()[-1]
+        self.assertEqual(note["shown"], "Notification not needed on its reply of 10:00")
+        for phrase in ("did not need to be sent as a separate message", "The work itself was useful",
+                       "Keep the result and use it where it belongs", "Do not stop the task or mute the topic",
+                       "do not record a correction for the content", "deciding whether to message next time"):
+            self.assertIn(phrase, note["text"])
+        self.assertNotIn("What was wrong", note["text"])
+        self.assertNotIn("record_correction", note["text"])
+        chat, _ = web_chat.send("wisp", "operator", "next", [], cid="web-abc")
+        self.assertEqual(chat["turns"][-1]["content"], "next")
+
+    def test_delivery_clear_and_replacement_withdraw_unread_notes(self):
+        """Issue #486: clearing or switching back to a plain down cancels unread feedback."""
+        fields = {"kind": "message", "file": "note.md", "thumb": "down"}
+        for clear in (True, False):
+            fid = self.rated(kind="message", file="note.md", about="delivery")
+            self.sent(fid)
+            # The generic next-cycle action must still refuse rating notes.
+            with self.assertRaises(web_chat.Refused):
+                web_chat.uncycle("wisp", "operator", mid=fid)
+            result = self.post(op="clear", id=fid) if clear else self.post(op="rate", **fields)
+            self.assertEqual(result.status, 200, result.body)
+            self.assertIn(b"The note was withdrawn before it was read.", result.body)
+            self.assertEqual(self.inbox(), [])
+            self.assertTrue(messages.sent_mid("wisp", fid)["cancelled"])
+            self.assertEqual(self.post(op="clear", id=fid).status, 409)
+        [plain] = feedback.items()
+        self.assertNotIn("about", plain)
+        self.assertEqual(feedback.down_shas("wisp"), {plain["reply_sha"]})
+
+    def test_delivery_undo_after_read_sends_one_correction(self):
+        """Issue #486: an archived note stays put and a retry cannot send another correction."""
+        for clear in (True, False):
+            fid = self.rated(about="delivery")
+            self.sent(fid)
+            [note] = self.inbox()
+            archive = note.parent.parent / "memory" / "messages"
+            archive.mkdir(parents=True, exist_ok=True)
+            note.rename(archive / note.name)
+            undo = ({"op": "clear", "id": fid} if clear else
+                    {"op": "rate", "kind": "chat", "cid": "web-abc", "k": 1, "thumb": "down"})
+            if clear:
+                # The inbox write can succeed before the feedback log records the clear.
+                with mock.patch.object(feedback, "clear", side_effect=OSError), self.assertRaises(OSError):
+                    web.feedback_action("wisp", "operator", undo.copy())
+            result = self.post(**undo)
+            self.assertEqual(result.status, 200, result.body)
+            self.assertIn(b"A correction was sent to its inbox.", result.body)
+            self.assertTrue((archive / note.name).is_file())
+            self.assertIn("The operator took back", self.inbox()[0].read_text())
+            self.post(**undo)
+            self.assertEqual(len(self.inbox()), 1)
+            self.inbox()[0].unlink()
+
+    def test_invalid_delivery_ratings_leave_the_current_one_in_place(self):
+        """Issue #486: a refused replacement does not undo current delivery feedback."""
+        fid = self.rated(about="delivery")
+        self.sent(fid)
+        for thumb, about in (("up", "delivery"), ("down", "other")):
+            response = self.post(op="rate", kind="chat", cid="web-abc", k=1, thumb=thumb, about=about)
+            self.assertEqual(response.status, 409, response.body)
+        self.assertEqual(feedback.items()[0]["id"], fid)
+        self.assertEqual(len(self.inbox()), 1)
 
     def test_feedback_requires_pairing_and_csrf(self):
         self.assertEqual(self.req("/feedback/wisp", "POST").status, 403)

@@ -46,9 +46,9 @@ class FeedbackF3Test(unittest.TestCase):
     def write_episodes(self, rows, day="test"):
         (self.episodes / f"{day}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
 
-    def rate(self, text, thumb="down", cid="web-abc", k=1, name="wisp", reason="wrong"):
+    def rate(self, text, thumb="down", cid="web-abc", k=1, name="wisp", reason="wrong", about=""):
         return feedback.rate(name, "operator", {"kind": "chat", "chat": cid, "k": k}, thumb,
-                             reason, "2026-10-29T12:00:00", text)
+                             reason, "2026-10-29T12:00:00", text, about=about)
 
     def dataset(self):
         out = io.StringIO()
@@ -160,6 +160,20 @@ class FeedbackF3Test(unittest.TestCase):
         self.rate("answer")
         self.rate("answer", "up")
         self.assertEqual(self.dataset()[0], before)
+
+    def test_delivery_rating_keeps_training_reply_and_shows_fixed_cli_reason(self):
+        """Issue #486: only a plain down cuts the conversation at the rated reply."""
+        self.write_episodes(self.talk("talk", "one", "answer", "two", "later"))
+        web_chat.save({"id": "web-abc", "instance": "wisp", "turns": [
+            {"role": "user", "content": "one"}, {"role": "assistant", "content": "answer"}]})
+        before, _ = self.dataset()
+        self.rate("answer", about="delivery")
+        self.assertEqual(self.dataset()[0], before)
+        self.rate("answer")
+        self.assertEqual(self.dataset()[0], [])
+        self.rate("answer", about="delivery")
+        self.assertEqual(self.dataset()[0], before)
+        self.assertIn("| 👎 | kept | answer | Notification not needed", self.run_cli("wisp")[1])
 
     def test_dataset_does_not_guess_from_partial_or_synthetic_replies(self):
         self.write_episodes(self.talk("talk", "one", "complete answer", "two", "later"))

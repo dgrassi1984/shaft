@@ -658,6 +658,51 @@ struct FixtureTests {
         }
     }
 
+    /// Issue #486: `Rating.about` decodes from current and older servers, and `FeedbackRequest.about` omits nil.
+    @Test func ratingsDecodeAboutAndFeedbackRequestsOmitNilAbout() throws {
+        let decoder = SHAFTJSON.decoder()
+        let encoder = SHAFTJSON.encoder()
+
+        let old = try decoder.decode(Rating.self, from: Data(
+            #"{"id":"r1","thumb":"down","reason":"Wrong date","pending":false}"#.utf8))
+        #expect(old.about == nil)
+        #expect(!old.isAboutDelivery)
+        let oldEncoded = try #require(JSONSerialization.jsonObject(with: encoder.encode(old)) as? [String: Any])
+        #expect(oldEncoded["about"] == nil)
+
+        let delivery = try decoder.decode(Rating.self, from: Data(
+            #"{"id":"r2","thumb":"down","reason":"Notification not needed","pending":false,"about":"delivery","sent":{"ts":"2026-11-03T14:06:00+01:00","via":"inbox"}}"#.utf8))
+        #expect(delivery.about == "delivery")
+        #expect(delivery.isAboutDelivery)
+        let deliveryData = try encoder.encode(delivery)
+        let deliveryEncoded = try #require(JSONSerialization.jsonObject(with: deliveryData) as? [String: Any])
+        #expect(deliveryEncoded["about"] as? String == "delivery")
+        #expect(try decoder.decode(Rating.self, from: deliveryData) == delivery)
+
+        let plainChat = try #require(JSONSerialization.jsonObject(
+            with: encoder.encode(FeedbackRequest.rateChat(cid: "c1", k: 2, thumb: "down", reason: "wrong"))) as? [String: Any])
+        #expect(plainChat["about"] == nil)
+
+        let deliveryChat = try #require(JSONSerialization.jsonObject(
+            with: encoder.encode(FeedbackRequest.rateChat(
+                cid: "c1", k: 2, thumb: "down", reason: "Notification not needed", about: "delivery"))) as? [String: Any])
+        #expect(deliveryChat["about"] as? String == "delivery")
+        #expect(deliveryChat["reason"] as? String == "Notification not needed")
+
+        let plainMessage = try #require(JSONSerialization.jsonObject(
+            with: encoder.encode(FeedbackRequest.rateMessage(file: "m.md", thumb: "down"))) as? [String: Any])
+        #expect(plainMessage["about"] == nil)
+
+        let deliveryMessage = try #require(JSONSerialization.jsonObject(
+            with: encoder.encode(FeedbackRequest.rateMessage(
+                file: "m.md", thumb: "down", reason: "Notification not needed", about: "delivery"))) as? [String: Any])
+        #expect(deliveryMessage["about"] as? String == "delivery")
+
+        let cycle = try #require(JSONSerialization.jsonObject(
+            with: encoder.encode(FeedbackRequest.rateCycle(ts: "2026-11-03T13:58:40", thumb: "down", reason: "wrong"))) as? [String: Any])
+        #expect(cycle["about"] == nil)
+    }
+
     @Test(arguments: fixtureFiles())
     func fixtureDecodes(_ url: URL) throws {
         let data = try Data(contentsOf: url)
