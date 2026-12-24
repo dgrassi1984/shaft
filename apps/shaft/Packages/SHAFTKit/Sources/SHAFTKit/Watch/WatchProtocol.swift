@@ -100,6 +100,8 @@ public struct WatchAnswer: Equatable, Sendable {
     }
 
     public static func failed(_ error: String) -> WatchAnswer { WatchAnswer(error: error) }
+    /// What an iPhone app answers to a request it does not know. Released apps say these words: keep them.
+    public static let olderPhone = "This iPhone app is older than the watch app: update it."
 
     public var dictionary: [String: Any] {
         var out: [String: Any] = ["instances": instances]

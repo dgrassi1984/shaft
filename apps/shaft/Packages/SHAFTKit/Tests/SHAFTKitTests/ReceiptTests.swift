@@ -67,6 +67,21 @@ struct ReceiptTests {
         #expect(ReceiptQueue(file: file).events.isEmpty)
     }
 
+    /// The operator's read must outlive a lapsed pairing: it goes once the device is paired again.
+    @Test(arguments: [401, 403, 408, 429])
+    func aLapsedPairingKeepsTheRead(_ status: Int) async throws {
+        let folder = try temporaryFolder("receipts")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "receipts.json")
+        let queue = ReceiptQueue(file: file)
+        let server = StubServer { _ in .json(status, "{}") }
+        let read = event(1, state: .read)
+        queue.enqueue(read)
+        await send(queue, to: server)
+        #expect(server.requests.count == 1)
+        #expect(ReceiptQueue(file: file).events == [read])
+    }
+
     /// A server without receipts, or an instance that is gone: only what was refused is dropped.
     @Test func aMissingRouteDropsWhatItRefused() async throws {
         let folder = try temporaryFolder("receipts")

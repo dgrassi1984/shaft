@@ -658,8 +658,10 @@ public final class APIClient: Sendable {
             try await postReceipts(instance, events: events)
             return .remove
         } catch {
-            // Refused, or a server without receipts (404): the same events would be refused again.
-            if let status = (error as? APIError)?.status, (400..<500).contains(status) { return .remove }
+            // Refused, or a server without receipts (404): the same events would be refused again. Not so once the
+            // device is paired again (401, 403) or the server has time (408, 429).
+            if let status = (error as? APIError)?.status, (400..<500).contains(status),
+               ![401, 403, 408, 429].contains(status) { return .remove }
             return .retry
         }
     }

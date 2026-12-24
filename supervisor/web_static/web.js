@@ -2623,7 +2623,7 @@
   async function flushReceipts() {
     if (receiptSending || navigator.onLine === false) return;
     receiptSending = true;
-    let retry = false, refresh = false, reload = false;
+    let retry = false, refresh = false, reload = false, refused = true;
     try {
       const rows = queuedReceipts();
       for (const inst of new Set(rows.map(row => row.inst))) {
@@ -2635,7 +2635,9 @@
             signal: ctl.signal, headers: {"X-CSRF-Token": csrf(), "Content-Type": "application/json"},
             body: JSON.stringify({events: batch.map(row => row.event)})});
           pairAgain(r);
-          if (r.ok || (r.status >= 400 && r.status < 500)) {
+          // Kept for the next page, which may be paired again (401, 403), or for later (408, 429)
+          if (r.status === 401 || r.status === 403) return;
+          if (r.ok || (r.status >= 400 && r.status < 500 && r.status !== 408 && r.status !== 429)) {
             saveReceipts(queuedReceipts().filter(row => !ids.has(row.id)));
             if (r.ok && batch.some(row => row.event.state === "read")) {
               const detail = document.querySelector(".message-detail[data-receipt-target]");
@@ -2648,11 +2650,12 @@
         } catch (e) { retry = true; }
         finally { clearTimeout(limit); }
       }
+      refused = false;
     } finally {
       receiptSending = false;
       if (reload) window.location.reload();
       else if (refresh) document.dispatchEvent(new Event("shaft:refresh"));
-      if (queuedReceipts().length) scheduleReceipts(retry ? 5000 : 150);
+      if (!refused && queuedReceipts().length) scheduleReceipts(retry ? 5000 : 150);
     }
   }
   function visibleReceiptText(item) {

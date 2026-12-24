@@ -292,7 +292,7 @@ extension WatchRelay: WCSessionDelegate {
             return
         }
         guard let request = WatchRequest(message) else {
-            answer(.failed("This iPhone app is older than the watch app: update it."))
+            answer(.failed(WatchAnswer.olderPhone))
             return
         }
         Task { @MainActor in self.handle(request, answer: answer) }

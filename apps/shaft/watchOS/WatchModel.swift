@@ -188,7 +188,8 @@ final class WatchModel: NSObject {
             askPhone(request) { [weak self] answer in
                 guard let self, self.sendingReceipt == event else { return }
                 self.sendingReceipt = nil
-                guard answer.error == nil else {          // includes older iPhones
+                // An iPhone app without receipts would refuse this one for ever, and hold up those behind it.
+                guard answer.error == nil || answer.error == WatchAnswer.olderPhone else {
                     self.retryReceipts(preferMailbox: true)
                     return
                 }
