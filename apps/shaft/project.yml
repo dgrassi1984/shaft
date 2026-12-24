@@ -307,6 +307,7 @@ targets:
     platform: macOS
     sources:
       - path: macOSTests
+      - path: Shared/UX/UXControls.swift
       - path: Shared/Chat/RatingSubmission.swift
       - path: macOS/LinkClick.swift
       - path: macOS/Tabs/TabStripLayout.swift

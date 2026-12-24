@@ -540,6 +540,14 @@ SIMCTL_CHILD_SHAFT_WATCH_SAY="How did October close?" \
 xcrun simctl io <watch-udid> screenshot /tmp/watch.png
 ```
 
+## Interaction log
+
+Use the app's `Button`, `Toggle`, `Picker` and `Link` as usual. They record their use automatically when logging
+is on. Add `.uxScreen("name")` to each new screen, using a fixed lowercase name.
+
+Never pass runtime text to the log or wrap it in `LocalizedStringKey`. Use a source literal for the catalog key.
+`UXSourceTests` checks that app code uses the logging controls and supplies source-defined keys and screen names.
+
 ## Tests
 
 ```bash

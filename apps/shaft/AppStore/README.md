@@ -55,7 +55,8 @@ listing. Apple leaves that judgement to the developer; revisit it if the app is 
 
 Answer **Data Not Collected**. Apple defines "collect" as sending data off the device in a way the developer or its
 partners can access. The app sends everything only to the server on the user's own Mac, which the developer cannot
-reach. It contains no analytics, advertising or third-party data SDKs. Voice mode transcribes speech on the device.
+reach. The optional interaction log goes only to that server, and the developer never receives it. The app contains
+no advertising or third-party data SDKs. Voice mode transcribes speech on the device.
 Meeting recordings go to the server on the user's Mac for transcription. The watch uses its microphone to record
 in-person meetings and transfers the recording to the iPhone app for upload. The privacy
 manifests in each bundle say the same (`iOS/`, `ShareExtension/`, `NotificationService/`, `watchOS/`

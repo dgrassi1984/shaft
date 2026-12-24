@@ -10,14 +10,14 @@
 <main>
 <p class="lang"><a href="privacy.html" hreflang="en">English</a></p>
 <h1>SHAFT: informativa sulla privacy</h1>
-<p class="meta">Per le app SHAFT per iPhone, iPad, Apple Watch e Mac. Ultimo aggiornamento: 16 novembre 2026.</p>
+<p class="meta">Per le app SHAFT per iPhone, iPad, Apple Watch e Mac. Ultimo aggiornamento: 24 dicembre 2026.</p>
 
 <p>SHAFT è un sistema open source che fa girare agenti AI ("istanze") sul tuo Mac. L'app SHAFT è un client per il
 server SHAFT che fai girare <em>tu</em>. Lo sviluppatore non gestisce alcun servizio attraverso cui passino i tuoi
 dati, e non ne riceve nessuno.</p>
 
 <h2>Cosa raccoglie lo sviluppatore</h2>
-<p>Nulla. L'app non ha account, statistiche d'uso, pubblicità, tracciamento, né SDK di terze parti che raccolgano dati.
+<p>Nulla. L'app non ha account, pubblicità, tracciamento né SDK di terze parti che raccolgano dati.
 Lo sviluppatore non può vedere i tuoi messaggi, le tue istanze, i tuoi file né come usi l'app.</p>
 <p>Se scegli, nelle impostazioni del dispositivo, di condividere le analisi con gli sviluppatori, Apple può
 trasmettere allo sviluppatore rapporti anonimi sugli arresti anomali e dati d'uso aggregati, secondo
@@ -35,6 +35,11 @@ un'istanza possa suggerirne una;</li>
 <li>la piattaforma del dispositivo (iPhone o iPad) quando lo abbini, e il suo token per le notifiche push, perché il
 server possa indirizzargli le notifiche.</li>
 </ul>
+<p>Il registro delle interazioni annota i tocchi, le schermate che apri e i tempi di attesa. Non contiene ciò che
+scrivi o dici, audio, nomi né il contenuto di chat e documenti. È disattivato per impostazione predefinita. Puoi
+attivarlo nell'app o nelle impostazioni del server. L'app lo invia solo al tuo server SHAFT e lo sviluppatore non lo
+riceve mai. Per interrompere la registrazione su questo dispositivo, disattiva <strong>Log everything</strong> in
+Settings → General. Per cancellare il registro salvato, esegui <code>shaft ux clear</code> sul tuo server.</p>
 <p>Cosa fa poi il tuo server con quei contenuti dipende da te e da come lo hai configurato. Le tue istanze usano i
 fornitori di modelli AI che scegli sul Mac (per esempio OpenRouter o OpenAI), e quei fornitori ricevono i contenuti che
 le istanze inviano loro, secondo i propri termini e le proprie informative. Lo sviluppatore non partecipa a questi
