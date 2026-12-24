@@ -53,7 +53,9 @@ struct DocEditCard: View {
                     diff += AttributedString("\u{2009}")
                 }
             }
-            var text = AttributedString(run.text)
+            // A line break that comes or goes shows as ¶: alone, it would look like nothing changed.
+            var text = AttributedString(run.kind == .same ? run.text
+                                        : run.text.replacingOccurrences(of: "\n", with: "¶\n"))
             switch run.kind {
             case .same: break
             case .removed:
