@@ -7,6 +7,7 @@ instance is told to read the document again.
 
   propose(broker, ...)     checks the change on the document as it is now, and shows its card
   apply(name, id)          the operator's Apply
+  decline(name, id, at)    any other answer
   shown(draft)             the feed's `doc_edit` (docs/app-api.md)
   of_message(name, m)      the proposal whose card a logged message is
 """
@@ -37,10 +38,10 @@ def card_text(doc: dict, account: str, note: str) -> str:
     for c in doc["changes"]:
         lines += [*([f"@@ tab: {c['tab']}"] if c["tab"] else ["@@"]),
                   *("- " + line for line in c["before"].split("\n")),
-                  *("+ " + line for line in c["after"].split("\n") if c["after"])]
+                  *("+ " + line for line in c["after"].split("\n"))]
     body = "\n".join(lines)
     fence = "`" * max(3, 1 + max((len(run) for run in re.findall("`+", body)), default=0))
-    title = re.sub(r"([\\`*_\[\]<>])", r"\\\1", doc["title"])
+    title, note = (re.sub(r"([\\`*_\[\]<>])", r"\\\1", s) for s in (doc["title"], note))
     return (f"Change to your Google Doc “{title}” ({account})" + (f": {note}" if note else "")
             + f"\n\n{fence}diff\n{body}\n{fence}\n\nApply it to the document?")
 
@@ -90,31 +91,44 @@ def apply(name: str, draft_id: str) -> dict:
         if not any(g["account"] == alias and g["file"] == doc["file"] for g in core.gdocs_grants(name)):
             raise outbox.Refused(f"{name} may no longer propose changes to this document")
         acct = google.Account(alias, core.secrets_env()).require(google.DRIVE_FILE)
-        tried = draft.get("attempt")
-        if tried and gdoc_edit.holds(gdoc_edit.read(acct, doc["file"]), doc["changes"]):
-            return outbox.update(name, draft_id, state="applied", applied=tried)
+        tried, wrote = draft.get("attempt"), False
+
+        def trying(digests: dict) -> None:
+            # The write may reach Google and its answer never us: what was tried is kept, to look for it first.
+            nonlocal wrote
+            outbox.update(name, draft_id, attempt=digests)
+            wrote = True
+
         try:
-            # The write may reach Google and its answer never us: that it was tried is kept, to look for it first.
-            outbox.update(name, draft_id, attempt=_now())
-            gdoc_edit.apply(acct, doc["file"], doc["edits"], doc["changes"])
-        except gdoc_edit.Stale as e:
-            return outbox.update(name, draft_id, state="unknown" if tried else "stale", why=str(e), settled=_now())
-        except google.ApiError as e:
-            if e.status < 500:       # refused: nothing was written by this press
+            gdoc_edit.apply(acct, doc["file"], doc["edits"], doc["changes"], tried, trying)
+        except (gdoc_edit.Stale, gdoc_edit.Unsure) as e:
+            return outbox.update(name, draft_id, state="stale" if isinstance(e, gdoc_edit.Stale) else "unknown",
+                                 why=str(e), settled=_now())
+        except (google.ApiError, google.AccountError, OSError, ValueError) as e:
+            refused = isinstance(e, google.AccountError) or isinstance(e, google.ApiError) and e.status < 500
+            if refused and wrote:        # nothing was written by this press
                 outbox.update(name, draft_id, attempt=tried)
+            if refused or not wrote and not tried:
                 raise
-            raise Unknown(f"Google's answer was lost ({e}).") from None
-        except google.AccountError:
-            outbox.update(name, draft_id, attempt=tried)
-            raise
-        except (OSError, ValueError) as e:
             raise Unknown(f"Google's answer was lost ({type(e).__name__}: {e}).") from None
-        return outbox.update(name, draft_id, state="applied", applied=_now())
+        try:
+            return outbox.update(name, draft_id, state="applied", applied=_now())
+        except OSError as e:
+            raise Unknown(f"The change is in the document, but SHAFT could not note it ({e}).") from None
+
+
+def decline(name: str, draft_id: str, at: str) -> dict:
+    """Close the proposal with the document as it is. One whose Apply lost its answer may be in there already."""
+    with core.gdocs_lock(name):
+        draft = outbox.get(name, draft_id)
+        if draft["state"] == "pending" and draft.get("attempt"):
+            return outbox.update(name, draft_id, state="unknown", settled=at)
+        return outbox.discard(name, draft_id, at)
 
 
 SAID = {"applied": "The change is in the document.",
         "stale": "Nothing was changed: someone edited those paragraphs after this was proposed.",
-        "unknown": "The document changed and SHAFT cannot tell whether this change went in. Check the document.",
+        "unknown": "Google's answer was lost, and SHAFT cannot tell whether this change went in. Check the document.",
         "discarded": "Not applied.", "failed": "This proposal was never shown."}
 
 

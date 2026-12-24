@@ -12,12 +12,13 @@ the press and writes only when the paragraphs are still the ones shown, and only
 
   read(acct, file)                     Doc: title, revision and its text in parts
   plan(doc, edits)                     (changes, requests)
-  apply(acct, file, edits, changes)    writes, or raises Stale
+  apply(acct, file, edits, changes, …) writes, or raises Stale
   add(name, alias, ids)                grants documents to an instance, after checking each with Google
 """
 from __future__ import annotations
 
 import difflib
+import hashlib
 import re
 from dataclasses import dataclass, field
 
@@ -28,12 +29,15 @@ HOLE = "\ufffc"            # stands in a part's text for what is not plain text:
 EDITS_MAX = 20
 DIFF_MAX = 6_000           # characters of the changed paragraphs, before and after: the card shows them all
 PAGE_CHARS = 6_000
+KEPT_CELLS = 1_000_000     # words of the old text times words of the new one, compared exactly up to here
 TRIES = 3                  # plans on a fresh copy when someone types between the read and the write
 MIME = gdrive.SEARCH_TYPES["doc"]
 _URL = re.compile(r"https://docs\.google\.com/document/(?:u/\d+/)?d/([A-Za-z0-9_-]{10,})(?:[/?#].*)?")
 # What must not reach a document unseen: controls, direction marks and zero-width characters do not show on the card
 # (the zero-width joiners stay: emoji and several scripts need them), and Google strips the private-use area.
-_HIDDEN = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\uffff\ud800-\udfff\ue000-\uf8ff]")
+_HIDDEN = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\xad\u061c\u180e\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\uffff\ud800-\udfff\ue000-\uf8ff]")
+# Characters of the document itself that would show its words on the card in another order
+_TURNED = re.compile("[\u202a-\u202e\u2066-\u2069]")
 _WORD = re.compile(r"\w+|\s|[^\w\s]")
 
 
@@ -42,18 +46,24 @@ class Refused(ValueError):
 
 
 class Stale(Refused):
-    """The document no longer holds the paragraphs the proposal was made on."""
+    """The document no longer holds the paragraphs the proposal was made on. Nothing was written."""
+
+
+class Unsure(Refused):
+    """An earlier try may have gone in, and the document changed since: nothing more is written."""
 
 
 @dataclass
 class Part:
     """A run of paragraphs with nothing between them: the body between two tables, or one table cell. `text` has one
-    character per character of the document, `at` its UTF-16 index there, `names` what each HOLE stands for."""
+    character per character of the document, `at` its UTF-16 index there, `names` what each HOLE stands for, `soft`
+    where a line break does not end the paragraph."""
     tab: str
     title: str
     text: str = ""
     at: list[int] = field(default_factory=list)
     names: dict[int, str] = field(default_factory=dict)
+    soft: set[int] = field(default_factory=set)
 
     def shown(self, start: int, end: int) -> str:
         return "".join(f"[{self.names[i]}]" if i in self.names else self.text[i] for i in range(start, end))
@@ -119,6 +129,8 @@ def _walk(content: list, tab: str, title: str, out: list[Part]) -> None:
                     at = int(el.get("startIndex") or 0)
                     for char in run.get("content", ""):
                         # A soft line break and a no-break space read as the plain ones an instance would write.
+                        if char == "\x0b":
+                            part.soft.add(len(part.text))
                         part.text += {"\x0b": "\n", "\xa0": " ", HOLE: "?"}.get(char, char)
                         part.at.append(at)
                         at += _width(char)
@@ -128,7 +140,7 @@ def _walk(content: list, tab: str, title: str, out: list[Part]) -> None:
                 for cell in row.get("tableCells") or []:
                     _walk(cell.get("content") or [], tab, title, out)
             part = Part(tab, title)
-        elif "tableOfContents" in block:
+        else:       # a section break or a table of contents: nothing may be replaced across it
             out.append(part)
             part = Part(tab, title)
     out.append(part)
@@ -235,13 +247,51 @@ def _find(doc: Doc, edit: dict, n: int) -> tuple[int, int]:
 
 
 def _pieces(old: str, new: str) -> list[tuple[int, int, str]]:
-    """The replacements, by word, that turn old into new: (start, end, text) in old."""
+    """The replacements, by word, that turn old into new: (start, end, text) in old. Every word that can stay does: it
+    keeps its formatting and the comments on it."""
     a, b = _WORD.findall(old), _WORD.findall(new)
     starts = [0]
     for token in a:
         starts.append(starts[-1] + len(token))
-    return [(starts[i], starts[j], "".join(b[k:m]))
-            for tag, i, j, k, m in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes() if tag != "equal"]
+    out, i, k = [], 0, 0
+    for x, y in [*_kept(a, b), (len(a), len(b))]:
+        if x > i or y > k:
+            out.append((starts[i], starts[x], "".join(b[k:y])))
+        i, k = x + 1, y + 1
+    return out
+
+
+def _kept(a: list[str], b: list[str]) -> list[tuple[int, int]]:
+    """The tokens of a that stay, as (index in a, index in b): the most letters that can, then the most of the rest."""
+    lead = 0
+    while lead < min(len(a), len(b)) and a[lead] == b[lead]:
+        lead += 1
+    tail = 0
+    while tail < min(len(a), len(b)) - lead and a[-1 - tail] == b[-1 - tail]:
+        tail += 1
+    mid_a, mid_b = a[lead:len(a) - tail], b[lead:len(b) - tail]
+    if len(mid_a) * len(mid_b) > KEPT_CELLS:     # two long, different texts: close to the best, and quick
+        mid = [(m.a + n, m.b + n) for m in difflib.SequenceMatcher(None, mid_a, mid_b, autojunk=False).get_matching_blocks()
+               for n in range(m.size)]
+    else:
+        best = [[0] * (len(mid_b) + 1) for _ in range(len(mid_a) + 1)]      # what the two rests can keep
+        for i in range(len(mid_a) - 1, -1, -1):
+            row, below = best[i], best[i + 1]
+            word = mid_a[i]
+            worth = 1000 * len(word) if word[0].isalnum() or word[0] == "_" else 1
+            for k in range(len(mid_b) - 1, -1, -1):
+                row[k] = worth + below[k + 1] if word == mid_b[k] else max(below[k], row[k + 1])
+        mid, i, k = [], 0, 0
+        while i < len(mid_a) and k < len(mid_b):
+            if mid_a[i] == mid_b[k]:
+                mid.append((i, k))
+                i, k = i + 1, k + 1
+            elif best[i + 1][k] >= best[i][k + 1]:
+                i += 1
+            else:
+                k += 1
+    return ([(n, n) for n in range(lead)] + [(lead + i, lead + k) for i, k in mid]
+            + [(len(a) - n, len(b) - n) for n in range(tail, 0, -1)])
 
 
 def plan(doc: Doc, edits: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -275,24 +325,27 @@ def plan(doc: Doc, edits: list[dict]) -> tuple[list[dict], list[dict]]:
             if e > s:
                 asked.append({"deleteContentRange": {"range": {"startIndex": part.at[s], "endIndex": where, **tab}}})
         requests = asked + requests
-        for start, end in _paragraphs(part.text, mine):
-            before = part.shown(start, end).rstrip("\n")
+        for start, end in _paragraphs(part, mine):
+            before = part.shown(start, end).removesuffix("\n")
             after, at = "", start
             for s, e, text in mine:
                 if start <= s < end:
                     after += part.shown(at, s) + text
                     at = e
-            after = (after + part.shown(at, end)).rstrip("\n")
+            after = (after + part.shown(at, end)).removesuffix("\n")     # an added blank paragraph stays in sight
             size += len(before) + len(after)
-            changes.append({"tab": part.title if doc.tabs > 1 else "", "before": before, "after": after})
+            changes.append({"tab": part.title if doc.tabs > 1 else "",
+                            **{k: _TURNED.sub(lambda m: f"[U+{ord(m[0]):04X}]", v)
+                               for k, v in (("before", before), ("after", after))}})
     if size > DIFF_MAX:
         raise Refused(f"the changed paragraphs are {size:,} characters, before and after; at most {DIFF_MAX:,} fit on "
                       "the operator's card: propose fewer changes at a time")
     return changes, requests
 
 
-def _paragraphs(text: str, ops: list[tuple[int, int, str]]) -> list[tuple[int, int]]:
+def _paragraphs(part: Part, ops: list[tuple[int, int, str]]) -> list[tuple[int, int]]:
     """The whole paragraphs the changes touch, runs that meet joined."""
+    text = "".join(" " if i in part.soft else c for i, c in enumerate(part.text))
     out: list[tuple[int, int]] = []
     for s, e, _ in ops:
         start = text.rfind("\n", 0, s) + 1
@@ -306,41 +359,57 @@ def _paragraphs(text: str, ops: list[tuple[int, int, str]]) -> list[tuple[int, i
 
 
 # -- writing ---------------------------------------------------------------------------------------------------------
-def holds(doc: Doc, changes: list[dict]) -> bool:
-    """Whether the document already reads as `changes` leave it: a write whose answer was lost went through."""
-    lines: dict[str, str] = {}
-    for part in doc.parts:
-        key = part.title if doc.tabs > 1 else ""
-        lines[key] = lines.get(key, "\n") + part.shown(0, len(part.text)) + "\n"
-    return all((not c["after"] or f"\n{c['after']}\n" in lines.get(c["tab"], "")) and f"\n{c['before']}\n" not in lines.get(c["tab"], "")
-               for c in changes)
+def _digest(parts: list[str]) -> str:
+    return hashlib.sha256("\x00".join(parts).encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def apply(acct: google.Account, file: str, edits: list[dict], changes: list[dict]) -> str:
-    """Make the changes the operator saw, and return the new revision. Raises Stale when the paragraphs are no longer
-    those: nothing is written then."""
+def _digests(doc: Doc, edits: list[dict]) -> dict:
+    """What the document's text is now and will be after the edits, to tell later whether a write went in."""
+    after = [p.text for p in doc.parts]
+    found = [(*_find(doc, e, n), e) for n, e in enumerate(edits, 1)]
+    for i, at, e in sorted(found, key=lambda f: f[:2], reverse=True):
+        after[i] = after[i][:at] + e["new"] + after[i][at + len(e["old"]):]
+    return {"before": _digest([p.text for p in doc.parts]), "after": _digest(after)}
+
+
+def apply(acct: google.Account, file: str, edits: list[dict], changes: list[dict], tried: dict | None = None,
+          trying=lambda digests: None) -> None:
+    """Make the changes the operator saw. Raises Stale when the paragraphs are no longer those: nothing is written then.
+
+    `trying` is called with the text's digests right before each write; when Google's answer is lost, they come back as
+    `tried` at the next press. The document then reads as that write left it (done, nothing to write), or as it was
+    before it (it never went in), or someone changed it since. In that last case the change is made only if the
+    paragraphs prove that it did not go in; otherwise Unsure is raised and nothing is written."""
     refused = None
     for _ in range(TRIES):
         doc = read(acct, file)
         if not doc.revision:
             raise google.AccountError(f"Google does not let SHAFT edit this document with account {acct.alias!r}: the "
                                       "operator chooses it again in Access")
+        text = _digest([p.text for p in doc.parts])
+        if tried and text == tried["after"]:
+            return
         if refused and refused[0] == doc.revision:     # nobody typed meanwhile: the refusal was about the change itself
             raise refused[1]
+        lost = tried is not None and text != tried["before"]
         try:
             now, requests = plan(doc, edits)
         except Refused as e:
-            raise Stale(str(e)) from None
+            raise (Unsure if lost else Stale)(str(e)) from None
         if now != changes:
-            raise Stale("the paragraphs it changes are not the ones on the card any more")
+            raise (Unsure if lost else Stale)("the paragraphs it changes are not the ones on the card any more")
+        # Once made, a change whose old passages are all still in the new text could be planned a second time.
+        if lost and all(any(e["old"] in c["after"] for c in changes) for e in edits):
+            raise Unsure("the document changed after a try whose answer was lost")
+        trying(_digests(doc, edits))
         try:
-            answer = acct.edit_google_doc(file, doc.revision, requests)
+            acct.edit_google_doc(file, doc.revision, requests)
         except google.ApiError as e:
             if e.status != 400:
                 raise _explained(e, acct.alias) from None
             refused = doc.revision, e
             continue
-        return str((answer.get("writeControl") or {}).get("requiredRevisionId") or "")
+        return
     raise google.ApiError(409, "the document kept changing while this was being applied; try again in a moment")
 
 
