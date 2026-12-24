@@ -32,9 +32,9 @@ extension GoogleFix {
 }
 
 enum GoogleDocumentsAccessCopy {
-    static let title: LocalizedStringKey = "Google Docs it may propose changes to"
-    static let explanation: LocalizedStringKey = "The instance can propose changes to the documents you choose. A change is made only when you press Apply on its card."
-    static let chooseOnServer: LocalizedStringKey = "Choose new documents in SHAFT on the Mac that runs it or on the web Access page."
+    static var title: LocalizedStringKey { "Google Docs it may propose changes to" }
+    static var explanation: LocalizedStringKey { "The instance can propose changes to the documents you choose. A change is made only when you press Apply on its card." }
+    static var chooseOnServer: LocalizedStringKey { "Choose new documents in SHAFT on the Mac that runs it or on the web Access page." }
 }
 
 /// The steps as buttons, for an alert's actions or a row. `report` says how a login ended.

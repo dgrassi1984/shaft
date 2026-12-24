@@ -2255,18 +2255,21 @@ def _doc_diff(before: str, after: str) -> tuple[Html, Html]:
     import difflib
 
     old, new = ([esc(token) for token in re.findall(r"\w+|[^\w\s]|\s+", value)] for value in (before, after))
-    ops = difflib.SequenceMatcher(None, old, new).get_opcodes()
+    ops = difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes()
     # A complete replacement is easier to read as two plain paragraphs.
     if not any(tag == "equal" and any(re.match(r"\w", word) for word in old[i:j]) for tag, i, j, _, _ in ops):
         return esc(before), esc(after)
     left, right = [], []
+
+    def mark(text: Html) -> Html:       # a line break that comes or goes: alone, it would look like nothing changed
+        return Html(text.replace("\n", "¶\n"))
     for tag, i, j, k, l in ops:
         if i < j:
             text = join(old[i:j])
-            left.append(text if tag == "equal" else h('<del>{text}</del>', text=text))
+            left.append(text if tag == "equal" else h('<del>{text}</del>', text=mark(text)))
         if k < l:
             text = join(new[k:l])
-            right.append(text if tag == "equal" else h('<ins>{text}</ins>', text=text))
+            right.append(text if tag == "equal" else h('<ins>{text}</ins>', text=mark(text)))
     return join(left), join(right)
 
 

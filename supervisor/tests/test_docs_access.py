@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import threading
+import unittest
 import urllib.parse
 from contextlib import redirect_stdout
 from html import escape
@@ -217,3 +218,11 @@ class DocsAccessTest(LocalTest):
         self.assertIn("The change is in the document.", html)
         self.assertIn(settled["applied"], html)
         self.assertNotIn('data-answer="1"', html)
+
+
+class DocDiffTest(unittest.TestCase):
+    def test_a_line_break_that_comes_shows_as_a_mark(self):
+        """Bug: an added blank paragraph looked like no change at all."""
+        from supervisor.web_views import _doc_diff
+        self.assertEqual(_doc_diff("One.", "One.\n"), ("One.", "One.<ins>¶\n</ins>"))
+        self.assertEqual(_doc_diff("One.\nTwo.", "One. Two."), ("One.<del>¶\n</del>Two.", "One.<ins> </ins>Two."))

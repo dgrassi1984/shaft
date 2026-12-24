@@ -1501,7 +1501,7 @@ def setup(base: Path, port: int):
               mock.patch.object(calendar_mod, "calendars", side_effect=lambda acct: [dict(c) for c in GOOGLE_CALENDARS]),
               mock.patch.object(gdoc_edit, "check_file", return_value=GOOGLE_DOC_TITLE),
               # The real answer flow settles the card, with a simulated Google write.
-              mock.patch.object(gdoc_edit, "apply", return_value="fixture-revision"),
+              mock.patch.object(gdoc_edit, "apply", return_value=None),
               mock.patch.object(google_mod, "urlopen", pretend_gmail(base)),
               mock.patch.object(google_mod.Account, "token", return_value="fixture"),
               mock.patch.object(calendar_proposals, "_submit", side_effect=lambda row, secrets:

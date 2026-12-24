@@ -12,6 +12,11 @@ struct DocEditCard: View {
         file.flatMap { screen.chat.questionAnswers.pending[$0] }
     }
 
+    /// What the server says to a second press, until the feed brings how the first one ended.
+    private var answeredElsewhere: String? {
+        pending?.answer == nil ? nil : pending?.error?.message
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s8) {
             Link(destination: edit.url) {
@@ -31,7 +36,7 @@ struct DocEditCard: View {
             ForEach(edit.changes.indices, id: \.self) { index in
                 paragraph(edit.changes[index])
             }
-            if let said = edit.said ?? pending?.said {
+            if let said = edit.said ?? pending?.said ?? answeredElsewhere {
                 Text(verbatim: said)
                     .font(.callout).foregroundStyle(Color.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
