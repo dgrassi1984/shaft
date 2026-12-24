@@ -60,8 +60,9 @@ final class TabWorkspace {
     }
 
     var layout: TabStripLayout {
-        let pinned = model.tabs.filter(\.pinned).count
-        return TabStripLayout(room: room, pinned: pinned, others: model.tabs.count - pinned)
+        let pinned = model.tabs.prefix(while: \.pinned).count
+        let naturals = model.tabs.dropFirst(pinned).map { TabMetrics.naturalWidth($0.title) }
+        return TabStripLayout(room: room, pinned: pinned, naturals: naturals)
     }
 
     /// The chat and a page are side by side on screen now.

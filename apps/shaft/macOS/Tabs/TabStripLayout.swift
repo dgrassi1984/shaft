@@ -5,35 +5,48 @@ import CoreGraphics
 struct TabStripLayout: Equatable {
     static let height: CGFloat = 36
     static let pinnedWidth: CGFloat = 38
-    static let least: CGFloat = 96
+    static let least: CGFloat = 104
     static let most: CGFloat = 220
 
-    /// The room for the tabs, the chat's own and the + button aside.
-    let room: CGFloat
-    let pinned: Int
-    let others: Int
+    private let pinned: Int
+    private let widths: [CGFloat]
 
-    /// The unpinned tabs share what is left, within bounds; past the least the strip scrolls.
-    var tabWidth: CGFloat {
-        guard others > 0 else { return Self.most }
-        let left = room - CGFloat(pinned) * Self.pinnedWidth
-        return min(Self.most, max(Self.least, (left / CGFloat(others)).rounded(.down)))
+    /// Keep the narrower tabs at their natural width. Past the least the strip scrolls.
+    init(room: CGFloat, pinned: Int, naturals: [CGFloat]) {
+        self.pinned = pinned
+        let naturalWidths = naturals.map { min($0, Self.most) }
+        let sorted = naturalWidths.sorted()
+        var left = room - CGFloat(pinned) * Self.pinnedWidth
+        var cap = Self.most
+        for (index, width) in sorted.enumerated() {
+            cap = max(Self.least, left / CGFloat(sorted.count - index))
+            if width > cap { break }
+            left -= width
+        }
+        widths = Array(repeating: Self.pinnedWidth, count: pinned)
+            + naturalWidths.map { min($0, cap).rounded(.down) }
     }
 
-    func width(at index: Int) -> CGFloat { index < pinned ? Self.pinnedWidth : tabWidth }
+    func width(at index: Int) -> CGFloat { widths[index] }
 
     /// A tab's left edge.
     func x(at index: Int) -> CGFloat {
-        CGFloat(min(index, pinned)) * Self.pinnedWidth + CGFloat(max(0, index - pinned)) * tabWidth
+        widths.prefix(index).reduce(0, +)
     }
 
-    /// The place a tab dragged with its centre at `x` takes among its own kind: a pinned tab stays among the pinned.
-    func index(at x: CGFloat, pinned isPinned: Bool) -> Int {
-        if isPinned {
-            return min(max(0, Int((x / Self.pinnedWidth).rounded(.down))), max(0, pinned - 1))
+    /// The slot nearest the dragged tab's left edge, laid out with that tab removed.
+    func index(at x: CGFloat, dragging index: Int) -> Int {
+        let kind = index < pinned ? 0..<pinned : pinned..<widths.count
+        let edge = x - width(at: index) / 2
+        var slot = kind.lowerBound
+        var start = self.x(at: slot)
+        for other in kind where other != index {
+            let width = width(at: other)
+            if edge < start + width / 2 { break }
+            start += width
+            slot += 1
         }
-        let start = CGFloat(pinned) * Self.pinnedWidth
-        return pinned + min(max(0, Int(((x - start) / tabWidth).rounded(.down))), max(0, others - 1))
+        return slot
     }
 }
 
