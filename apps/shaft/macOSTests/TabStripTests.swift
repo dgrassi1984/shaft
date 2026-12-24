@@ -2,28 +2,72 @@ import CoreGraphics
 import Testing
 
 struct TabStripTests {
-    @Test func tabsShareTheRoomWithinBounds() {
-        #expect(TabStripLayout(room: 1000, pinned: 0, others: 2).tabWidth == TabStripLayout.most)
-        #expect(TabStripLayout(room: 638, pinned: 1, others: 4).tabWidth == 150)
-        #expect(TabStripLayout(room: 300, pinned: 0, others: 12).tabWidth == TabStripLayout.least)
-        #expect(TabStripLayout(room: 0, pinned: 3, others: 0).tabWidth == TabStripLayout.most)
+    /// Regression (2026-12-24): short titles left a wide blank before the next tab.
+    @Test func shortTabsHugTheirTitles() {
+        let layout = TabStripLayout(room: 1000, pinned: 0, naturals: [110, 125])
+        #expect(layout.width(at: 0) == 110)
+        #expect(layout.width(at: 1) == 125)
+        #expect(layout.x(at: 1) == 110)
+    }
+
+    @Test func longTitlesAreCapped() {
+        let layout = TabStripLayout(room: 1000, pinned: 0, naturals: [300])
+        #expect(layout.width(at: 0) == 220)
+    }
+
+    @Test func onlyTheWidestTabsShrink() {
+        let layout = TabStripLayout(room: 555, pinned: 0, naturals: [220, 110, 125, 200])
+        #expect((0..<4).map { layout.width(at: $0) } == [160, 110, 125, 160])
+    }
+
+    @Test func tabsScrollPastTheLeastAndShorterTabsStayShort() {
+        let layout = TabStripLayout(room: 0, pinned: 1, naturals: [220, 80, 110])
+        #expect((0..<4).map { layout.width(at: $0) } == [38, 104, 80, 104])
+        #expect(TabStripLayout(room: 0, pinned: 0, naturals: []).x(at: 0) == 0)
+        #expect(TabStripLayout(room: 0, pinned: 3, naturals: []).x(at: 3) == 114)
+    }
+
+    @Test func widthsRoundDownToFitTheRoom() {
+        let layout = TabStripLayout(room: 392.5, pinned: 1, naturals: [105, 220, 220])
+        #expect((0..<4).map { layout.width(at: $0) } == [38, 105, 124, 124])
+        #expect(layout.x(at: 4) <= 392.5)
     }
 
     @Test func aDraggedTabTakesThePlaceUnderIt() {
-        let layout = TabStripLayout(room: 638, pinned: 1, others: 4)
+        let layout = TabStripLayout(room: 638, pinned: 1, naturals: [150, 150, 150, 150])
         #expect(layout.x(at: 0) == 0)
         #expect(layout.x(at: 1) == 38)
         #expect(layout.x(at: 3) == 338)
-        #expect(layout.index(at: 100, pinned: false) == 1)
-        #expect(layout.index(at: 345, pinned: false) == 3)
-        #expect(layout.index(at: 5000, pinned: false) == 4)
+        #expect(layout.index(at: 100, dragging: 2) == 1)
+        #expect(layout.index(at: 345, dragging: 2) == 3)
+        #expect(layout.index(at: 5000, dragging: 2) == 4)
     }
 
     @Test func aTabStaysAmongItsKind() {
-        let layout = TabStripLayout(room: 700, pinned: 2, others: 3)
-        #expect(layout.index(at: -50, pinned: false) == 2)
-        #expect(layout.index(at: 600, pinned: true) == 1)
-        #expect(layout.index(at: -5, pinned: true) == 0)
+        let layout = TabStripLayout(room: 700, pinned: 2, naturals: [100, 150, 200])
+        #expect(layout.x(at: 2) == 76)
+        #expect(layout.x(at: 3) == 176)
+        #expect(layout.index(at: -50, dragging: 4) == 2)
+        #expect(layout.index(at: 600, dragging: 0) == 1)
+        #expect(layout.index(at: -5, dragging: 1) == 0)
+    }
+
+    @Test func unequalTabsDoNotSwapBackUnderAStillPointer() {
+        let naturals: [CGFloat] = [100, 220]
+        let layout = TabStripLayout(room: 320, pinned: 0, naturals: naturals)
+        for index in naturals.indices {
+            #expect(layout.index(at: 159.5, dragging: index) == 0)
+            #expect(layout.index(at: 160, dragging: index) == 1)
+            for x in 0...320 {
+                let point = CGFloat(x)
+                let place = layout.index(at: point, dragging: index)
+                var moved = naturals
+                let width = moved.remove(at: index)
+                moved.insert(width, at: place)
+                let reordered = TabStripLayout(room: 320, pinned: 0, naturals: moved)
+                #expect(reordered.index(at: point, dragging: place) == place)
+            }
+        }
     }
 
     @Test func whereATabIsLetGoDecides() {

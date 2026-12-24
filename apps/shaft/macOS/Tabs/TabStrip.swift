@@ -1,9 +1,24 @@
 import AppKit
+import CoreText
 import SHAFTKit
 import SwiftUI
 
+/// What a titled tab is drawn with, the chat's own included, and so how wide its title makes it.
+enum TabMetrics {
+    static let iconSize: CGFloat = 16
+    static let gap = Design.Space.s4
+    static let padding = Design.Space.s12
+    static let margin: CGFloat = 2
+    static var titleFont: NSFont { .preferredFont(forTextStyle: .callout, options: [:]) }
+
+    static func naturalWidth(_ title: String) -> CGFloat {
+        let text = (title as NSString).size(withAttributes: [.font: titleFont]).width.rounded(.up)
+        return text + 1 + iconSize + gap + 2 * (padding + margin)
+    }
+}
+
 /// The main window's tabs, under its toolbar: the chat's first, which never closes, the pinned ones small, the others
-/// sharing the room, and + for the picker. A tab is dragged along the strip to its place, onto a side of the page to
+/// sized to their titles, and + for the picker. A tab is dragged along the strip to its place, onto a side of the page to
 /// show beside the chat, onto the sidebar to pin what it shows there, or out of the window to get one of its own.
 struct TabStrip: View {
     let state: MacState
@@ -17,20 +32,27 @@ struct TabStrip: View {
     private var hovered: String? { state.tabs.hovered }
 
     private var model: WorkspaceTabs { state.tabs.model }
-    private var layout: TabStripLayout { state.tabs.layout }
 
     var body: some View {
+        // The scroll view builds its content later: it takes the tabs this layout is of.
+        let tabs = model.tabs
+        let layout = state.tabs.layout
+        let trailing = titleTrails(in: layout)
         HStack(spacing: 0) {
             HomeTab(title: homeTitle, symbol: homeSymbol, selected: model.homeVisible) { model.select(nil) }
-                .padding(.leading, Design.Space.s8)
+                .padding(.leading, Design.Space.s8 - TabMetrics.margin)
             ScrollViewReader { reader in
                 ScrollView(.horizontal) {
                     HStack(spacing: 0) {
-                        ForEach(Array(model.tabs.enumerated()), id: \.element.id) { index, tab in
-                            item(tab, at: index)
+                        ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
+                            item(tab, at: index, in: layout)
                         }
                     }
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { state.tabs.origin = $0 }
+                    // A tab just opened is not laid out yet when it is chosen: once the row has its new width, all of it shows.
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in
+                        if state.tabs.drag == nil, let id = model.selected { reader.scrollTo(id) }
+                    }
                 }
                 .scrollIndicators(.never)
                 .scrollBounceBehavior(.basedOnSize)
@@ -52,7 +74,7 @@ struct TabStrip: View {
         .frame(height: TabStripLayout.height)
         .background(state.tabs.docking ? Color.brand.opacity(0.18) : Color.canvas)
         .overlay(alignment: .bottom) { Rectangle().fill(Color.hairline).frame(height: 1) }
-        .overlay(alignment: titleTrails ? .topTrailing : .topLeading) { title }
+        .overlay(alignment: trailing ? .topTrailing : .topLeading) { title(in: layout, trailing: trailing) }
         .onHover { if !$0 { state.tabs.hovered = nil } }      // out of the window, a tab is not always told
         .task(id: hovered) {
             // At rest over one tab first; once a title shows, the next tab's follows at once, so they can be read along.
@@ -75,16 +97,17 @@ struct TabStrip: View {
     }
 
     /// Past the middle of the strip the title ends where its tab does, so it never runs off the window.
-    private var titleTrails: Bool {
+    private func titleTrails(in layout: TabStripLayout) -> Bool {
         guard let index = model.tabs.firstIndex(where: { $0.id == hovered }) else { return false }
         return state.tabs.origin + layout.x(at: index) + layout.width(at: index) / 2 > state.tabs.strip.midX
     }
 
-    private func titleOffset(_ index: Int) -> CGFloat {
+    private func titleOffset(_ index: Int, in layout: TabStripLayout, trailing: Bool) -> CGFloat {
         let tabs = state.tabs
-        let left = max(tabs.visibleOrigin, tabs.origin + layout.x(at: index))
-        let right = min(tabs.visibleOrigin + tabs.room, tabs.origin + layout.x(at: index) + layout.width(at: index))
-        return titleTrails ? right - tabs.strip.maxX : left - tabs.strip.minX
+        let start = tabs.origin + layout.x(at: index)
+        let left = max(tabs.visibleOrigin, start)
+        let right = min(tabs.visibleOrigin + tabs.room, start + layout.width(at: index))
+        return trailing ? right - tabs.strip.maxX : left - tabs.strip.minX
     }
 
     private func hover(_ id: String, _ over: Bool) {
@@ -94,7 +117,7 @@ struct TabStrip: View {
     /// The whole title of the tab under the pointer: a pinned one shows only its icon, a long one is cut. Drawn by the
     /// strip: the system's tooltip was set on the tabs and the operator never saw one (2026-12-18).
     @ViewBuilder
-    private var title: some View {
+    private func title(in layout: TabStripLayout, trailing: Bool) -> some View {
         if titled, state.tabs.drag == nil, let index = model.tabs.firstIndex(where: { $0.id == hovered }) {
             let tab = model.tabs[index]
             VStack(alignment: .leading, spacing: 2) {
@@ -111,7 +134,7 @@ struct TabStrip: View {
             .background(Color.elevated, in: RoundedRectangle(cornerRadius: Design.Radius.pill, style: .continuous))
             .overlay { RoundedRectangle(cornerRadius: Design.Radius.pill, style: .continuous).strokeBorder(Color.hairline) }
             .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
-            .offset(x: titleOffset(index), y: TabStripLayout.height + 4)
+            .offset(x: titleOffset(index, in: layout, trailing: trailing), y: TabStripLayout.height + 4)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
@@ -125,7 +148,7 @@ struct TabStrip: View {
         return tab.content.instance.map { "\($0) · \(path)" }
     }
 
-    private func item(_ tab: WorkspaceTab, at index: Int) -> some View {
+    private func item(_ tab: WorkspaceTab, at index: Int, in layout: TabStripLayout) -> some View {
         let width = layout.width(at: index)
         let drag = state.tabs.drag?.id == tab.id ? state.tabs.drag : nil
         let shown = model.visible.contains(tab.id)
@@ -171,9 +194,10 @@ struct TabStrip: View {
                                       sidebar: state.tabs.sidebar)
                 if drop == .sidebar && !state.canPinToSidebar(tab) { drop = .none }
                 state.tabs.drag = TabDrag(id: tab.id, point: value.location, drop: drop)
-                if drop == .strip {
-                    let place = layout.index(at: value.location.x - state.tabs.origin, pinned: tab.pinned)
-                    if model.tabs.firstIndex(where: { $0.id == tab.id }) != place { model.move(tab.id, to: place) }
+                if drop == .strip, let index = model.tabs.firstIndex(where: { $0.id == tab.id }) {
+                    let layout = state.tabs.layout
+                    let place = layout.index(at: value.location.x - state.tabs.origin, dragging: index)
+                    if index != place { model.move(tab.id, to: place) }
                 }
             }
             .onEnded { _ in
@@ -199,12 +223,13 @@ private struct HomeTab: View {
 
     var body: some View {
         Button(action: select) {
-            HStack(spacing: Design.Space.s4) {
+            HStack(spacing: TabMetrics.gap) {
                 Image(systemName: symbol).font(.caption)
-                Text(title).font(.callout).lineLimit(1)
+                    .frame(width: TabMetrics.iconSize, height: TabMetrics.iconSize)
+                Text(title).font(Font(TabMetrics.titleFont as CTFont)).lineLimit(1)
             }
             .foregroundStyle(selected ? Color.textPrimary : Color.textSecondary)
-            .padding(.horizontal, Design.Space.s12)
+            .padding(.horizontal, TabMetrics.padding)
             .frame(height: 28)
             .frame(maxWidth: 160)
             .background(selected ? Color.rowSelected : .clear,
@@ -213,6 +238,7 @@ private struct HomeTab: View {
         }
         .buttonStyle(.plain)
         .fixedSize()
+        .padding(.horizontal, TabMetrics.margin)
         .help("\(title) (⌘1)")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -241,12 +267,12 @@ private struct TabItem: View {
     }
 
     var body: some View {
-        HStack(spacing: Design.Space.s4) {
+        HStack(spacing: TabMetrics.gap) {
             ZStack {
                 if hovering && !tab.pinned {
                     Button(action: close) {
                         Image(systemName: "xmark").font(.caption2.weight(.semibold))
-                            .frame(width: 16, height: 16).quietHitArea()
+                            .frame(width: TabMetrics.iconSize, height: TabMetrics.iconSize).quietHitArea()
                     }
                     .buttonStyle(.plain)
                     .help("Close Tab (⌘W)")
@@ -255,24 +281,23 @@ private struct TabItem: View {
                         .foregroundStyle(tab.icon?.tint.map { AnyShapeStyle($0.color) } ?? AnyShapeStyle(.foreground))
                 }
             }
-            .frame(width: 16, height: 16)
+            .frame(width: TabMetrics.iconSize, height: TabMetrics.iconSize)
             .overlay(alignment: .topTrailing) {
                 if changed { Circle().fill(Color.brand).frame(width: 6, height: 6).offset(x: 3, y: -2) }
             }
             if !tab.pinned {
                 // A file's end tells files apart, a thread's beginning threads.
-                Text(tab.title).font(.callout).lineLimit(1)
+                Text(tab.title).font(Font(TabMetrics.titleFont as CTFont)).lineLimit(1)
                     .truncationMode(tab.content.thread == nil ? .middle : .tail)
-                Spacer(minLength: 0)
             }
         }
         .foregroundStyle(shown ? Color.textPrimary : Color.textSecondary)
-        .padding(.horizontal, tab.pinned ? 0 : Design.Space.s8)
-        .frame(maxWidth: .infinity)
+        .padding(.horizontal, tab.pinned ? 0 : TabMetrics.padding)
+        .frame(maxWidth: .infinity, alignment: tab.pinned ? .center : .leading)
         .frame(height: 28)
         .background(shown ? Color.rowSelected : hovering ? Color.rowSelected.opacity(0.5) : .clear,
                     in: RoundedRectangle(cornerRadius: Design.Radius.pill, style: .continuous))
-        .padding(.horizontal, 2)
+        .padding(.horizontal, TabMetrics.margin)
         .contentShape(Rectangle())
         .onHover {
             hovering = $0
