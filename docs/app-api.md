@@ -1519,8 +1519,9 @@ See [Reply feedback](web-and-api.md#reply-feedback).
   `unpend` only applies to plain chat feedback.
 
   For **Notification not needed**, rate with `about: "delivery"` and `reason: "Notification not needed"` and send
-  using the new id. The reason is included for older servers. The current server fixes the reason to this text,
-  even on send. Unknown values of `about`, or delivery feedback on a thumbs up or cycle, return 409.
+  using the new id. The reason is included for older servers. An older server records an ordinary thumbs down
+  with that reason. The current server fixes the reason to this text, even on send. Unknown values of `about`,
+  or delivery feedback on a thumbs up or cycle, return 409.
   Clearing or replacing a sent delivery rating withdraws the note if it can still be cancelled. Otherwise a
   correction goes to the inbox. The response's `said` describes what happened.
 

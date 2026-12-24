@@ -30,7 +30,7 @@ def _plain(text: str) -> str:
 
 
 def _ratings(name: str, now: datetime) -> tuple[dict, set[str]]:
-    # Keep historical plain thumbs as evidence, except while the current rating marks delivery.
+    # Keep historical plain thumbs as evidence until a delivery rating discards them.
     try:
         lines = jsonl_lines(feedback.FILE.read_text())
     except FileNotFoundError:
@@ -50,7 +50,9 @@ def _ratings(name: str, now: datetime) -> tuple[dict, set[str]]:
             file = row["target"]["file"]
             files[fid] = file
             current[file] = row
-            if row.get("about") != "delivery":
+            if row.get("about") == "delivery":
+                ratings.pop(file, None)
+            else:
                 ratings.setdefault(file, []).append((row["ts"], "followed_up", f"feedback:{fid}", "thumb"))
         elif row.get("event") == "cleared" and fid in files:
             file = files[fid]
@@ -150,7 +152,7 @@ def records(name: str, now: datetime | None = None, since: datetime | None = Non
         sent = times[row["file"]]
         end = sent + window
         notification_unneeded = row["file"] in unneeded
-        links = replies.get(row["file"], []) + ([] if notification_unneeded else ratings.get(row["file"], []))
+        links = replies.get(row["file"], []) + ratings.get(row["file"], [])
         links = [(at, kind, evidence, via) for ts, kind, evidence, via in links
                  if (at := pushes._time(ts)) and sent <= at <= end and at <= now]
         if links:

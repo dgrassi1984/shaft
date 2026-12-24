@@ -1092,8 +1092,9 @@ While a message has this rating, only separate evidence such as a reply or quote
 `clear`, `send`, or `unpend`. A chat rating takes `kind=chat`, `cid`, and `k` (the zero-based assistant turn index).
 A message rating takes `kind=message` and `file`. A cycle rating takes `kind=cycle` and the raw record timestamp
 `ts`. All ratings take `thumb=up|down` and optional `reason` (at most 2000 characters). A thumbs down on a chat reply
-or message accepts `about=delivery`. The client sends `reason=Notification not needed` for older servers. The
-current server stores that fixed reason and ignores edits to it. Clear, send and unpend
+or message accepts `about=delivery`. The client sends `reason=Notification not needed` for older servers.
+An older server records an ordinary thumbs down with that reason. The current server stores that fixed reason
+and ignores edits to it. Clear, send and unpend
 take the current rating's `id`. Send can supply an updated reason for a plain rating, which creates a replacement before
 sending. Unpend removes feedback from the next chat message while keeping the rating. A successful response's
 `X-Feedback-Id` header identifies the current rating, including a replacement. Sending an already pending or
