@@ -29,21 +29,34 @@ def _plain(text: str) -> str:
     return " ".join(text.split())
 
 
-def _ratings(name: str) -> list[dict]:
-    # A cleared/replaced thumb still records that the operator acted on this item.
+def _ratings(name: str, now: datetime) -> tuple[dict, set[str]]:
+    # Keep historical plain thumbs as evidence, except while the current rating marks delivery.
     try:
         lines = jsonl_lines(feedback.FILE.read_text())
     except FileNotFoundError:
-        return []
-    rows = []
+        return {}, set()
+    ratings, current, files = {}, {}, {}
     for line in lines:
         try:
             row = json.loads(line)
         except ValueError:
             continue
-        if isinstance(row, dict) and row.get("event") == "rated" and row.get("instance") == name and feedback._valid_rating(row):
-            rows.append(row)
-    return rows
+        if (not isinstance(row, dict) or not isinstance(row.get("id"), str)
+                or not (at := pushes._time(row.get("ts"))) or at > now):
+            continue
+        fid = row["id"]
+        if (row.get("event") == "rated" and row.get("instance") == name and feedback._valid_rating(row)
+                and row["target"]["kind"] == "message"):
+            file = row["target"]["file"]
+            files[fid] = file
+            current[file] = row
+            if row.get("about") != "delivery":
+                ratings.setdefault(file, []).append((row["ts"], "followed_up", f"feedback:{fid}", "thumb"))
+        elif row.get("event") == "cleared" and fid in files:
+            file = files[fid]
+            if current.get(file, {}).get("id") == fid:
+                del current[file]
+    return ratings, {file for file, rating in current.items() if rating.get("about") == "delivery"}
 
 
 def records(name: str, now: datetime | None = None, since: datetime | None = None) -> list[dict]:
@@ -103,11 +116,7 @@ def records(name: str, now: datetime | None = None, since: datetime | None = Non
                 prefix, sep, _ = key.partition(":")
                 via = {"send": "app or web", "telegram": "telegram"}.get(prefix, "") if sep else ""
             replies.setdefault(target, []).append((link.get("ts"), "followed_up", f"reply:{key}", via))
-    ratings = {}
-    for rating in _ratings(name):
-        if rating["target"].get("kind") == "message":
-            ratings.setdefault(rating["target"].get("file"), []).append(
-                (rating["ts"], "followed_up", f"feedback:{rating['id']}", "thumb"))
+    ratings, unneeded = _ratings(name, now)
     try:
         comments = doc_comments.threads(name)
     except doc_comments.Refused:
@@ -140,7 +149,8 @@ def records(name: str, now: datetime | None = None, since: datetime | None = Non
     for row in delivered:
         sent = times[row["file"]]
         end = sent + window
-        links = replies.get(row["file"], []) + ratings.get(row["file"], [])
+        notification_unneeded = row["file"] in unneeded
+        links = replies.get(row["file"], []) + ([] if notification_unneeded else ratings.get(row["file"], []))
         links = [(at, kind, evidence, via) for ts, kind, evidence, via in links
                  if (at := pushes._time(ts)) and sent <= at <= end and at <= now]
         if links:
@@ -156,7 +166,8 @@ def records(name: str, now: datetime | None = None, since: datetime | None = Non
                     "quoted": any(link_evidence.startswith("quote:") for _, _, link_evidence, _ in links),
                     "delivery": "document" if isinstance(row.get("attachments"), list) and row["attachments"] else "message",
                     "channel": "telegram" if row.get("alert") == "telegram" else "app/web",
-                    "text": bodies[row["file"]]})
+                    "text": bodies[row["file"]],
+                    **({"notification_unneeded": True} if notification_unneeded else {})})
     return out
 
 
@@ -192,10 +203,14 @@ def _delivery_lines(rows: list[dict]) -> list[str]:
         return []
     groups = {}
     uses = Counter()
+    unneeded = Counter()
     for row in rows:
-        counts = groups.setdefault((row["delivery"], row["channel"]), Counter())
+        group = row["delivery"], row["channel"]
+        counts = groups.setdefault(group, Counter())
         status = "linked" if row["evidence"] else row["outcome"]
         counts[status] += 1
+        if row.get("notification_unneeded"):
+            unneeded[group] += 1
         if row["via"]:
             uses[row["via"]] += 1
     lines = [f"deliveries by kind and channel (last 7 days, {OUTCOME_WINDOW_H} h window). "
@@ -210,6 +225,8 @@ def _delivery_lines(rows: list[dict]) -> list[str]:
             line += " (too few to read a rate)"
         else:
             line += f"; used ≥ {100 * counts['linked'] // total}% of {total} (a floor)"
+        if count := unneeded[delivery, channel]:
+            line += f" · notification not needed {count}"
         lines.append(line)
     use_order = ("app", "web", "app or web", "telegram", "conversation", "inbox quote", "thumb", "doc comment")
     labels = {"app or web": "app or web (before per-client recording)"}
@@ -231,8 +248,9 @@ def record_text(name: str, limit: int = 20, as_of: datetime | None = None) -> st
     for row in newest:
         at = pushes._time(row["ts"])
         via = f" via {row['via']}" if row["via"] else ""
+        unneeded = " · Notification not needed" if row.get("notification_unneeded") else ""
         lines.append(f"{at:%Y-%m-%d %H:%M} · {row['delivery']} · {row['channel']} · "
-                     f"{row['outcome']}{via} · {row['text'][:80]}")
+                     f"{row['outcome']}{via}{unneeded} · {row['text'][:80]}")
     return "\n".join(lines)
 
 

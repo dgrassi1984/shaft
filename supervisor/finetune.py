@@ -92,7 +92,7 @@ def _thumbs_down(name: str, ratings: list[dict]) -> dict[str, list[datetime | No
     from . import web_chat
     down: dict[str, list[datetime | None]] = {}
     for item in ratings:
-        if item["thumb"] != "down" or item["target"]["kind"] == "cycle":
+        if not feedback.is_content_down(item) or item["target"]["kind"] == "cycle":
             continue
         shas, target = {item["reply_sha"]}, item["target"]
         if target["kind"] == "chat" and (chat := web_chat.load(target["chat"])) and chat["instance"] == name \
@@ -123,7 +123,7 @@ def build_dataset(name: str) -> tuple[Path, int]:
                 ({"role": "user" if e["role"] == "user" else "assistant", "content": e["content"]}, e.get("ts", "")))
     ratings = feedback.items(name)
     down = _thumbs_down(name, ratings)
-    down_cycles = {r["target"]["ts"] for r in ratings if r["thumb"] == "down" and r["target"]["kind"] == "cycle"}
+    down_cycles = {r["target"]["ts"] for r in ratings if feedback.is_content_down(r) and r["target"]["kind"] == "cycle"}
     examples, cut, dropped = [], 0, 0
     for said in talks.values():
         turns = [t for t, _ in said]

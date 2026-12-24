@@ -426,15 +426,17 @@ final class ChatScreenModel {
         if let target = ratingActions(k: k, file: file).tap(thumb, current: current) { rating = target }
     }
 
-    /// Send… on a kept rating: the sheet with its reason filled in.
+    /// Send… on a kept rating: a delivery rating sends at once; any other opens the sheet with its reason filled in.
     func sendRating(_ current: Rating, k: Int? = nil, file: String? = nil) {
         guard chat.confirmed else { return }
-        rating = ratingActions(k: k, file: file).sending(current)
+        if let target = ratingActions(k: k, file: file).sending(current) { rating = target }
     }
 
     private func ratingActions(k: Int?, file: String?) -> RatingActions {
         RatingActions(
-            rate: { [chat] thumb, reason in await chat.rate(k: k, file: file, thumb: thumb, reason: reason) },
+            rate: { [chat] thumb, reason, about in
+                await chat.rate(k: k, file: file, thumb: thumb, reason: reason, about: about)
+            },
             clear: { [chat] id in await chat.clearRating(id) },
             send: { [chat] id, reason in await chat.sendRating(id, reason: reason) },
             error: { [chat] in chat.actionError?.message }

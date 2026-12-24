@@ -2299,7 +2299,7 @@
 
   // Feedback stays in the supervisor. Only an explicit Send delivers it.
   const feedbackPending = new Set();
-  async function keepFeedback(group, thumb, reason, clear, send = false) {
+  async function keepFeedback(group, thumb, reason, clear, send = false, about = "") {
     const target = group.dataset.feedbackTarget;
     const name = group.dataset.feedbackName;
     const pending = name + ":" + target;
@@ -2314,18 +2314,20 @@
         body.set("id", group.dataset.feedbackId || "");
         body.set("thumb", thumb);
         body.set("reason", reason);
+        if (about) body.set("about", about);
         return fetch("/feedback/" + encodeURIComponent(name), {
           method: "POST", credentials: "same-origin", body, headers: { "X-CSRF-Token": csrf() }
         });
       };
-      // A new down rating must exist before Send can name its current id.
-      if (send && group.dataset.feedbackThumb !== thumb) {
+      // A new rating must exist before Send can name its current id.
+      if (send && (group.dataset.feedbackThumb !== thumb || (group.dataset.feedbackAbout || "") !== about)) {
         const kept = await post("rate");
         if (pairAgain(kept)) return false;
         if (!kept.ok) { toast(textOf(await kept.text()), true); return false; }
         group.dataset.feedbackId = kept.headers.get("X-Feedback-Id");
         group.dataset.feedbackThumb = thumb;
         group.dataset.feedbackReason = reason;
+        group.dataset.feedbackAbout = about;
       }
       const r = await post(clear ? "clear" : send ? "send" : "rate");
       if (pairAgain(r)) return false;
@@ -2350,29 +2352,40 @@
     dialog.className = "feedback-sheet";
     dialog.setAttribute("aria-labelledby", "feedback-label");
     const thumb = sending ? group.dataset.feedbackThumb : "down";
-    dialog.innerHTML = '<form><label id="feedback-label" for="feedback-reason">What was ' +
-      (thumb === "up" ? 'good' : 'wrong') + '? (optional)</label>' +
+    const about = sending ? group.dataset.feedbackAbout || "" : "";
+    const notification = thumb === "down" && !about && ["chat", "message"].includes(JSON.parse(group.dataset.feedbackTarget).kind);
+    const label = about ? "Feedback reason" : `What was ${thumb === "up" ? "good" : "wrong"}? (optional)`;
+    dialog.innerHTML = '<form><label id="feedback-label" for="feedback-reason">' + label + '</label>' +
       '<div class="dictation-field"><textarea id="feedback-reason" name="reason" maxlength="2000" rows="4"></textarea></div>' +
       '<div class="feedback-actions"><button type="submit" class="primary" value="send">Send to ' +
       group.dataset.feedbackName + '</button>' +
       (sending ? '' : '<button type="submit" value="keep">Just keep it</button>') +
+      (notification ? '<button type="button" data-feedback-delivery>Notification not needed</button>' : '') +
       '<button type="button" data-feedback-cancel>Cancel</button></div></form>';
     const form = dialog.querySelector("form");
     const reason = dialog.querySelector("textarea");
     reason.value = group.dataset.feedbackReason || "";
+    reason.readOnly = !!about;
+    const notificationButton = notification ? dialog.querySelector("[data-feedback-delivery]") : null;
     let saving = false;
-    form.addEventListener("submit", async ev => {
-      ev.preventDefault();
+    const submit = async (send, about) => {
       if (saving) return;
       saving = true;
       const save = form.querySelector("button[type=submit]");
       save.disabled = true;
-      // Only the Send button sends: a submit with no known button (Enter, an extension) just keeps it.
-      if (await keepFeedback(group, thumb, reason.value, false, !!ev.submitter && ev.submitter.value === "send"))
+      if (notificationButton) notificationButton.disabled = true;
+      if (await keepFeedback(group, thumb, about ? "Notification not needed" : reason.value, false, send, about))
         dialog.close();
       saving = false;
       save.disabled = false;
+      if (notificationButton) notificationButton.disabled = false;
+    };
+    form.addEventListener("submit", ev => {
+      ev.preventDefault();
+      // A submit with no known button just keeps the rating.
+      return submit(!!ev.submitter && ev.submitter.value === "send", about);
     });
+    if (notificationButton) notificationButton.addEventListener("click", () => submit(true, "delivery"));
     dialog.querySelector("[data-feedback-cancel]").addEventListener("click", () => dialog.close());
     dialog.addEventListener("keydown", ev => ev.stopPropagation());
     dialog.addEventListener("close", () => {

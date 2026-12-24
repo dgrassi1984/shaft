@@ -99,8 +99,37 @@ struct SelectTextSheet: View {
     }
 }
 
+/// Localised copy for delivery-only thumbs-down feedback (Rating.xcstrings, #486).
+enum RatingCopy {
+    static var notNeeded: String {
+        String(localized: "Notification not needed", table: "Rating")
+    }
+
+    static var notNeededNote: String {
+        String(localized: "The work was useful; it just didn't need a message.", table: "Rating")
+    }
+}
+
+/// A full-width secondary action beside `ProminentAction`: same 44 pt capsule, on `elevated` with a hairline border.
+private struct SecondaryAction: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.medium))
+            .foregroundStyle(enabled ? Color.textPrimary : Color.textTertiary)
+            .padding(.horizontal, Design.Space.s20)
+            .frame(minHeight: 44)
+            .background(Color.elevated, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.hairline))
+            .contentShape(Capsule())
+            .opacity(configuration.isPressed ? 0.8 : 1)
+    }
+}
+
 /// The reason for a thumb (§9): "What was wrong? (optional)" for thumbs down, "What was good? (optional)" for Send… on
-/// thumbs up; Send to <n>, Just keep it, Cancel.
+/// thumbs up; Send to <n>, Just keep it, Cancel. For a chat or message thumbs down, a one-tap "Notification not needed"
+/// action sends `about: "delivery"` without waiting for typed text or dictation (#486).
 struct RatingSheet: View {
     let target: RatingTarget
     let instance: String
@@ -111,13 +140,28 @@ struct RatingSheet: View {
     @State private var busy = false
     @State private var dictation = FieldDictation()
     @FocusState private var focused: Bool
-    /// A compact sheet (spec §4): the field, its note and the two actions, with no dead space under them.
-    private static let compactHeight: CGFloat = 340
+    private var showsNotNeeded: Bool { target.thumb == "down" && !cycle }
+    /// A compact sheet (spec §4): the actions and field without scrolling on iPhone, with no dead space under them.
+    private var compactHeight: CGFloat { showsNotNeeded ? 460 : 340 }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: Design.Space.s12) {
+                    if showsNotNeeded {
+                        VStack(alignment: .leading, spacing: Design.Space.s4) {
+                            Button { finishNotNeeded() } label: {
+                                Label(RatingCopy.notNeeded, systemImage: "bell.slash")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(SecondaryAction())
+                            Text(RatingCopy.notNeededNote)
+                                .font(.footnote)
+                                .foregroundStyle(Color.textSecondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        Divider()
+                    }
                     HStack(alignment: .bottom, spacing: Design.Space.s4) {
                         TextField(target.thumb == "down" ? "What was wrong? (optional)" : "What was good? (optional)",
                                   text: $reason, axis: .vertical)
@@ -162,8 +206,8 @@ struct RatingSheet: View {
                 focused = true
             }
         }
-        .sheetFrame(minWidth: 420, minHeight: 300)
-        .presentationDetents([.height(Self.compactHeight), .large])
+        .sheetFrame(minWidth: 420, minHeight: showsNotNeeded ? 400 : 300)
+        .presentationDetents([.height(compactHeight), .large])
     }
 
     private var deliveryNote: LocalizedStringKey {
@@ -180,6 +224,19 @@ struct RatingSheet: View {
             guard await dictation.finishForSend(timeout: .seconds(4)) else { return }
             var result = submission ?? RatingSubmission(target)
             await result.finish(reason: reason, send: send)
+            submission = result
+            if result.error == nil { dismiss() }
+        }
+    }
+
+    private func finishNotNeeded() {
+        guard !busy else { return }
+        busy = true
+        dictation.stopNow()
+        Task {
+            defer { busy = false }
+            var result = submission ?? RatingSubmission(target)
+            await result.submitNotNeeded()
             submission = result
             if result.error == nil { dismiss() }
         }

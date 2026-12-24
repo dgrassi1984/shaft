@@ -11,6 +11,7 @@ from datetime import datetime
 from .core import SUP_DIR
 
 FILE = SUP_DIR / "feedback.jsonl"
+DELIVERY_REASON = "Notification not needed"
 _cache: dict = {"stamp": None, "items": []}
 
 
@@ -36,11 +37,26 @@ def _append(event: str, **fields) -> dict:
     return row
 
 
-def rate(instance, login, target, thumb, reason, reply_ts, reply_text) -> dict:
+def _valid_about(target, thumb, about) -> bool:
+    return about == "" or (about == "delivery" and thumb == "down" and target.get("kind") in ("chat", "message"))
+
+
+def validate_rating(target, thumb, about) -> None:
     if thumb not in ("up", "down"):
         raise ValueError("Choose thumbs up or down.")
+    if about not in ("", "delivery"):
+        raise ValueError('The only feedback topic is "delivery".')
+    if not _valid_about(target, thumb, about):
+        raise ValueError("Feedback about delivery needs a thumbs down on a chat reply or message.")
+
+
+def rate(instance, login, target, thumb, reason, reply_ts, reply_text, about="") -> dict:
+    validate_rating(target, thumb, about)
+    if about:
+        reason = DELIVERY_REASON
     row = _append("rated", id="f-" + secrets.token_hex(12), instance=instance, login=login,
-                  target=target, thumb=thumb, reason=reason[:2000], reply_ts=reply_ts, reply_sha=reply_sha(reply_text))
+                  target=target, thumb=thumb, reason=reason[:2000], reply_ts=reply_ts, reply_sha=reply_sha(reply_text),
+                  **({"about": about} if about else {}))
     return {k: v for k, v in {**row, "sent": None}.items() if k != "event"}
 
 
@@ -57,7 +73,8 @@ def _valid_rating(row: dict) -> bool:
                ("id", "ts", "instance", "login", "reason", "reply_ts", "reply_sha")):
         return False
     target = row.get("target")
-    if not isinstance(target, dict) or row.get("thumb") not in ("up", "down"):
+    if (not isinstance(target, dict) or row.get("thumb") not in ("up", "down")
+            or not _valid_about(target, row["thumb"], row.get("about", ""))):
         return False
     return ((target.get("kind") == "chat" and isinstance(target.get("chat"), str)
              and type(target.get("k")) is int and target["k"] >= 0)
@@ -126,8 +143,12 @@ def shared_by_target(instance) -> dict[str, dict]:
     return held[instance]
 
 
+def is_content_down(item: dict) -> bool:
+    return item["thumb"] == "down" and item.get("about") != "delivery"
+
+
 def down_shas(instance) -> set[str]:
-    return {r["reply_sha"] for r in items(instance) if r["thumb"] == "down"}
+    return {r["reply_sha"] for r in items(instance) if is_content_down(r)}
 
 
 def note(item, reply_text) -> str:
@@ -142,6 +163,14 @@ def note(item, reply_text) -> str:
     else:
         where = f"web chat {target['chat']}" if target["kind"] == "chat" else f"message {target['file']}"
     up = item["thumb"] == "up"
+    if item.get("about") == "delivery":
+        return (f"[Operator feedback: {DELIVERY_REASON} for your {subject} of "
+                f"{item['reply_ts'][:16].replace('T', ' ')} ({where}):\n"
+                f" «{reply_text[:300]}{'…' if len(reply_text) > 300 else ''}»\n"
+                " This message did not need to be sent as a separate message. The work itself was useful. "
+                "Keep the result and use it where it belongs. Do not stop the task or mute the topic. "
+                "This feedback concerns the decision to send, so do not record a correction for the content. "
+                "Weigh it when deciding whether to message next time.]")
     ending = ("This is information about what was useful to the operator. It is not a score and changes no grade."
               if up else "If it names something you got wrong, record it with record_correction.")
     return (f"[Operator feedback: {'👍' if up else '👎'} on your {subject} of "
@@ -161,7 +190,7 @@ def deliver(item, text) -> None:
     name, fid = item["instance"], item["id"]
     subject = item.get("cycle_kind", "cycle") if item["target"]["kind"] == "cycle" else "reply"
     sent = messages.sent_mid(name, fid)
+    label = DELIVERY_REASON if item.get("about") == "delivery" else f"{'👍' if item['thumb'] == 'up' else '👎'} feedback"
     file = sent["file"] if sent else messages.deliver_feedback(
-        name, text, shown=f"{'👍' if item['thumb'] == 'up' else '👎'} feedback on its {subject} of "
-                         f"{item['reply_ts'][11:16]}", mid=fid).name
+        name, text, shown=f"{label} on its {subject} of {item['reply_ts'][11:16]}", mid=fid).name
     mark_sent(fid, "inbox", file)

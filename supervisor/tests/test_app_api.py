@@ -1915,6 +1915,29 @@ class SeenTest(AppTest):
 
 # -- feedback (§9) ---------------------------------------------------------------------------------------------------------
 class FeedbackTest(AppTest):
+    def test_delivery_feedback_wire_and_feed_version(self):
+        """Issue #486: a delivery rating keeps its about field and changes the feed version."""
+        self.chat([turn("user", "2026-11-03T13:58:40", "hi", shown="hi"),
+                   turn("assistant", "2026-11-03T14:00:00", "hello")])
+        route, feed = "/app/v1/feedback/wisp", f"/app/v1/chat/wisp/{CID}"
+        fields = {"op": "rate", "kind": "chat", "cid": CID, "k": 1, "thumb": "down"}
+        self.get(route, method="POST", data=fields)
+        first = self.get(feed)
+        self.assertNotIn("about", first["items"][-1]["rating"])
+        for invalid in ("other", True):
+            self.error(self.api(route, "POST", {**fields, "about": invalid}), 409, "refused")
+        got = self.get(route, method="POST", data={**fields, "about": "delivery", "reason": "ignored"})
+        second = self.get(feed)
+        self.assertNotEqual(first["version"], second["version"])
+        self.assertEqual(second["items"][-1]["rating"], {
+            "id": got["id"], "thumb": "down", "about": "delivery", "reason": "Notification not needed",
+            "sent": None, "pending": False})
+        sent = self.get(route, method="POST", data={"op": "send", "id": got["id"], "reason": "ignored again"})
+        self.assertEqual(sent, {"said": "Feedback delivered to its inbox.", "id": got["id"]})
+        third = self.get(feed)
+        self.assertEqual(third["pending_feedback"], [])
+        self.assertEqual(next(i["rating"] for i in third["items"] if i["type"] == "assistant")["sent"]["via"], "inbox")
+
     def test_rate_send_and_clear(self):
         self.chat([turn("user", "2026-11-03T13:58:40", "hi", shown="hi"),
                    turn("assistant", "2026-11-03T14:00:00", "hello")])

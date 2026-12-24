@@ -2155,9 +2155,11 @@ def _thumbs(name: str, target: dict, item: dict | None) -> Html:
     fields = ({"kind": "chat", "cid": target["chat"], "k": target["k"]} if target["kind"] == "chat"
               else target)
     return h('<span class="feedback" data-feedback-name="{n}" data-feedback-target="{target}" '
-             'data-feedback-id="{id}" data-feedback-reason="{reason}" data-feedback-thumb="{thumb}">{buttons}{send}</span>',
+             'data-feedback-id="{id}" data-feedback-reason="{reason}" data-feedback-thumb="{thumb}"{about}>'
+             '{buttons}{send}</span>',
              n=name, target=json.dumps(fields), id=item.get("id", ""), reason=item.get("reason", ""),
-             thumb=item.get("thumb", ""),
+             thumb=item.get("thumb", ""), about=h(' data-feedback-about="{about}"', about=item["about"])
+             if item.get("about") else Html(""),
              send=(h('<span class="dim small">sent {time}</span>', time=_turn_time(item["sent"]["ts"]))
                    if item.get("sent") else h('<button type="button" class="small" data-feedback-send>Send…</button>')
                    if item else Html("")),
