@@ -6,8 +6,7 @@ import WebKit
 
 /// The phone's conversations, a full-height panel that comes in from the leading side, where the button that opens it is,
 /// over the chat it leaves in place. A swipe to the right anywhere on the chat opens it too; a tap on the strip of chat
-/// beside it, a swipe back or a choice closes it. A sheet did this before: from the bottom, at half height, and its
-/// presentation once kept the app busy for a minute laying out the list (2026-12-23).
+/// beside it, a swipe back or a choice closes it. A sheet did this before: from the bottom, at half height.
 ///
 /// `opens` is false where a screen is pushed over the chat: there a swipe is Back. The panel exists only while any of it
 /// shows, so a closed drawer costs nothing as the chat streams.
