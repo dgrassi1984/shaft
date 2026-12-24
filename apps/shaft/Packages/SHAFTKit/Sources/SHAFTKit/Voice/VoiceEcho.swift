@@ -19,7 +19,7 @@ struct SpokenTimeline: Sendable {
     }
 
     struct Match: Equatable {
-        /// Words heard, and those of them that were playing when they were heard.
+        /// Words heard, and those of them that match what was playing when they were heard.
         var words = 0, matched = 0
         /// How many of the first words heard are its own, in a row: yours may follow.
         var leading = 0
@@ -34,7 +34,7 @@ struct SpokenTimeline: Sendable {
         var longestOther = 0
         var otherIndices: [Int] = []
 
-        /// Its own voice: every word was playing, one wrong allowed in four or more (a leak is faint, and misheard).
+        /// Its own voice: every word matched, one wrong allowed in four or more (a leak is faint, and misheard).
         var isEcho: Bool { matched > 0 && !endsInCommand && words - matched <= (words >= 4 ? 1 : 0) }
     }
 
@@ -110,6 +110,7 @@ struct SpokenTimeline: Sendable {
     }
 
     /// How a transcriber's result compares with what was playing while it was said.
+    /// The last word of a volatile result may be the start of a played word, except for "no" and commands.
     func match(_ event: TranscriptEvent, text: String) -> Match {
         let heard = VoiceTurn.normalized(text).split(separator: " ").map(String.init)
         var match = Match(words: heard.count)
@@ -133,7 +134,10 @@ struct SpokenTimeline: Sendable {
         }()
         func canBe(_ word: Int, _ spoken: (text: String, from: TimeInterval, to: TimeInterval)) -> Bool {
             let said = times?[word] ?? min(from, until)...until
-            return heard[word] == spoken.text && (heard.count > 1 || spoken.to - spoken.from <= Self.loneSpread)
+            let text = heard[word]
+            let matches = text == spoken.text || (!event.isFinal && word == heard.count - 1 && spoken.text.hasPrefix(text)
+                && text != "no" && !VoiceTurn.isStopWord(text) && VoiceTurn.addsToReply(text) != true)
+            return matches && (heard.count > 1 || spoken.to - spoken.from <= Self.loneSpread)
                 && said.upperBound >= spoken.from - Self.earliest
                 && said.lowerBound <= spoken.to + Self.latest
         }

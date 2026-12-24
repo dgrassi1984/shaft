@@ -280,6 +280,37 @@ struct VoiceEchoTests {
         #expect(!timeline.match(event("il pranzo con", 6...7.5), text: "il pranzo con").isEcho)
     }
 
+    @Test(arguments: ["no", "stop", "add"])
+    func aCommandIsNotTheStartOfAPlayedWord(word: String) {
+        var timeline = SpokenTimeline()
+        timeline.started(1, text: "Pane notte stopping addio.", at: 3)
+        let text = "pane \(word)"
+        let event = TranscriptEvent(text: text, isFinal: false, at: 4.5, audio: 3...4.5)
+        #expect(timeline.match(event, text: text).others == [word])
+    }
+
+    @Test func onlyTheLastWordOfAVolatileResultCanMatchByItsStart() {
+        var timeline = SpokenTimeline()
+        timeline.started(1, text: "Pane morbido alla salvia.", at: 3)
+        let text = "pane mor"
+        let volatile = TranscriptEvent(text: text, isFinal: false, at: 4, audio: 3...4)
+        let final = TranscriptEvent(text: text, isFinal: true, at: 4, audio: 3...4)
+        let middle = TranscriptEvent(text: "pane mor alla", isFinal: false, at: 4, audio: 3...4)
+        #expect(timeline.match(volatile, text: text).isEcho)
+        #expect(timeline.match(final, text: text).others == ["mor"])
+        #expect(timeline.match(middle, text: middle.text).others == ["mor"])
+    }
+
+    @Test func theStartOfAWordStillHasToBeHeardWhileItIsPlayed() {
+        var timeline = SpokenTimeline()
+        timeline.started(1, text: "Pane morbido alla salvia.", at: 3)
+        let text = "mor"
+        let onTime = TranscriptEvent(text: text, isFinal: false, at: 4, audio: 3.3...4)
+        let late = TranscriptEvent(text: text, isFinal: false, at: 8, audio: 7.3...8)
+        #expect(timeline.match(onTime, text: text).isEcho)
+        #expect(timeline.match(late, text: text).others == ["mor"])
+    }
+
     /// The speech held for something you add goes on later: its words are still its own.
     @Test func speechThatWasHeldIsStillItsOwnVoice() {
         var turn = speaking()
