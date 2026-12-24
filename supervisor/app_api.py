@@ -1094,7 +1094,7 @@ def _receipts(req: Request, n: str) -> Response:
 def _send(req: Request, n: str) -> Response:
     """The web's /chat/<n>/send path: web_chat.send (a new reply, or an interjection while one runs), queue (after the
     running reply) or background (its next cycle). The same `mid` again is not sent twice (web_chat)."""
-    from . import receipts, reply_links, web_chat
+    from . import manner, receipts, reply_links, voices, web_chat
     try:
         fields, files = web_chat.parse_multipart(req.headers.get("content-type", ""), req.body)
     except web_chat.Refused as e:
@@ -1112,6 +1112,15 @@ def _send(req: Request, n: str) -> Response:
     voice = voice == "1"
     if voice and mode == "background":
         raise Refusal(400, "bad_request", "voice is for a chat message (mode now or queue), not for its next cycle.")
+    raw_manner = fields.get("manner", "")
+    if raw_manner and not voice:
+        raise Refusal(400, "bad_request", "manner is only for spoken messages (voice=1).")
+    parsed_manner = None
+    if raw_manner and voices.hears_manner(n):
+        try:
+            parsed_manner = manner.parse(raw_manner, fields.get("text", ""))
+        except ValueError as e:
+            log(f"{n}: ignored spoken manner ({e})")
     key_id = fields.get("mailbox_key_id")
     if key_id is not None and (mode != "now" or not mid.startswith("watch-")):
         raise Refusal(400, "bad_request", "A mailbox key id is for a Watch send.")
@@ -1130,9 +1139,11 @@ def _send(req: Request, n: str) -> Response:
                 receipts.note(n, target, receipts.device_source(_platform(req)), "reply")
             return _said(said, chat=None, file=file or None)
         if mode == "queue":
-            chat, said = web_chat.queue(n, login, text, files, mid=mid, voice=voice, cid=fields.get("cid", ""), **context)
+            chat, said = web_chat.queue(n, login, text, files, mid=mid, voice=voice, cid=fields.get("cid", ""),
+                                        manner=parsed_manner, **context)
         else:
-            kwargs = dict(mid=mid, retry_of=retry_of, voice=voice, cid=fields.get("cid", ""), **context)
+            kwargs = dict(mid=mid, retry_of=retry_of, voice=voice, cid=fields.get("cid", ""),
+                          manner=parsed_manner, **context)
             if key_id is None:
                 chat, said = web_chat.send(n, login, text, files, **kwargs)
             else:
@@ -3059,7 +3070,7 @@ def _voices_of(n: str) -> dict:
         return row and {**row, **({"ts": stamp(row["ts"]) or row["ts"]} if row.get("ts") else {})}
     return {"voices": {lang: stamped(v) for lang, v in voices.get(n).items()},
             "proposals": [stamped(p) for p in voices.proposals(n)], "available": voices.available(),
-            "speed": voices.speed(n), "emotion": voices.emotion(n)}
+            "speed": voices.speed(n), "emotion": voices.emotion(n), "hears_manner": voices.hears_manner(n)}
 
 
 def _voices(req: Request, n: str) -> Response:
@@ -3072,7 +3083,8 @@ def _refused_voice(e: Exception) -> Refusal:
 
 def _set_voice(req: Request, n: str) -> Response:
     """The operator picks a voice for a language ({language, identifier}), clears it ({language, clear: true}),
-    sets the playback speed ({speed}), or switches emotion ({emotion})."""
+    sets the playback speed ({speed}), switches emotion ({emotion}), or switches spoken-manner notes
+    ({hears_manner})."""
     from . import voices
     data = _body(req)
     if set(data) == {"speed"}:
@@ -3087,6 +3099,12 @@ def _set_voice(req: Request, n: str) -> Response:
             raise Refusal(400, "bad_request", "emotion must be true or false.")
         act = lambda: voices.set_emotion(n, on)                                    # noqa: E731
         what = f"emotion for {n}: {'on' if on else 'off'}"
+    elif set(data) == {"hears_manner"}:
+        on = data["hears_manner"]
+        if not isinstance(on, bool):
+            raise Refusal(400, "bad_request", "hears_manner must be true or false.")
+        act = lambda: voices.set_hears_manner(n, on)                               # noqa: E731
+        what = f"hears_manner for {n}: {'on' if on else 'off'}"
     else:
         language = _str(data, "language")
         if data.get("clear") is True and set(data) == {"language", "clear"}:
@@ -3096,7 +3114,8 @@ def _set_voice(req: Request, n: str) -> Response:
             act = lambda: voices.assign(n, language, identifier, "operator")       # noqa: E731
         else:
             raise Refusal(400, "bad_request",
-                          "Send {language, identifier} to pick a voice, {language, clear: true}, {speed} or {emotion}.")
+                          "Send {language, identifier} to pick a voice, {language, clear: true}, {speed}, {emotion} "
+                          "or {hears_manner}.")
         what = f"{language} for {n}: {data.get('identifier') or 'cleared'}"
     log(f"{_who(req)}: operator voice {what}")
     try:

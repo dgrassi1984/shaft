@@ -278,6 +278,20 @@ supervisor, never the store; it is told the location is private. The supervisor 
 keeps reports `SHAFT_LOCATION_DAYS` (default 7), and deletes them all when sharing is turned off. See
 [Location](integrations.md#the-operators-location-shaft-location).
 
+### Spoken manner
+
+On spoken turns (`voice=1`), the native apps can send structured phrasing cues (`manner`) alongside the transcribed
+text: pauses, ending pitch, stress, pitch, loudness, pace, and a tentative reading as a question. They are
+measured on the device from audio already being transcribed; no audio is kept or sent for them.
+
+The supervisor checks the payload against the operator's own words before quotes (`supervisor/manner.py`) and keeps it
+apart from message text and episode content (`supervisor/web_chat.py`, `supervisor/api.py`). Malformed payloads are
+dropped and logged by reason only, never content, so a message is never lost. Chat history, `read_thread`, warm-up and
+`_api_messages` do not include it. The per-instance `hears_manner` switch (`supervisor/voices.py`, default on) is
+controlled only by the operator and is checked both on receipt and when building the request, so switching it off
+withholds stored measurements too. A reading may be wrong; it is never an emotion taken as certain, an instruction or
+an approval.
+
 ### Open browser tabs
 
 The operator can grant read access to open tabs in their own browser with `shaft tabs <name> on`. Conversation

@@ -232,6 +232,140 @@ class EditQueuedTest(QueueTest):
                                          f"mid=gone&cid={cid}&text=x".encode()), "device")
         self.assertEqual(response.status, 409)
 
+    def test_spoken_manner_storage_queue_merge_interject_switch_and_isolation(self):
+        """Spoken manner is stored apart from text, merged across queued turns, carried on _run (including unheard
+        interjections) and interject POSTs, suppressed when hears_manner is off, and absent from history, read_thread,
+        warm_voice and _api_messages."""
+        import json
+        from supervisor import manner, voices
+
+        m1 = manner.parse(json.dumps({"phrases": [
+            {"text": "va bene", "pause_before_s": 1.2, "ending": "rising", "ending_st": 4.1,
+             "stressed": ["bene"], "pace": "slower", "reads_as": "question", "reads_as_confidence": "medium",
+             "confidence": "high"},
+        ]}), "va bene")
+        m2 = manner.parse(json.dumps({"phrases": [
+            {"text": "dimmi tu", "loudness": "softer", "confidence": "medium"},
+        ]}), "dimmi tu")
+        m_late = manner.parse(json.dumps({"phrases": [
+            {"text": "aspetta un attimo", "pace": "faster", "confidence": "high"},
+        ]}), "aspetta un attimo")
+
+        chat = web_chat.new_thread("wisp", "")
+        cid = chat["id"]
+        # Typed send ignores manner even if passed directly.
+        web_chat.send("wisp", "", "typed", [], mid="t-1", voice=False, cid=cid, manner=m1)
+        self.assertNotIn("manner", web_chat.load(cid)["turns"][0])
+        with web_chat._inst_lock("wisp"):
+            web_chat._finish(self.started[-1], "ok", [], None, 0)
+
+        # Spoken send stores turn["manner"] without altering content or shown; duplicate mid does not add twice.
+        web_chat.send("wisp", "", "va bene", [], mid="v-1", voice=True, cid=cid, manner=m1)
+        web_chat.send("wisp", "", "va bene", [], mid="v-1", voice=True, cid=cid, manner=m1)
+        c = web_chat.load(cid)
+        u1 = c["turns"][-1]
+        self.assertEqual(u1["shown"], "va bene")
+        self.assertEqual(u1["content"], "va bene")
+        self.assertEqual(u1["manner"], m1)
+        self.assertEqual(web_chat._reply_manner(c), manner.lines(m1))
+
+        # Spoken interjection carries manner on the interject POST when switch is on; omits when switch is off.
+        with mock.patch.object(web_chat, "_post", return_value=(202, {})) as post:
+            web_chat.send("wisp", "", "aspetta un attimo", [], mid="v-int", voice=True, cid=cid, manner=m_late)
+        self.assertEqual(post.call_args.args[1], "interject")
+        self.assertEqual(post.call_args.args[2]["manner"], manner.lines(m_late))
+        self.assertTrue(post.call_args.args[2]["voice"])
+        self.assertEqual(post.call_args.args[2]["messages"][-1]["content"], "aspetta un attimo")
+
+        # Switching hears_manner off takes effect on interject POST and on already-stored turns.
+        voices.set_hears_manner("wisp", False)
+        with mock.patch.object(web_chat, "_post", return_value=(202, {})) as post_off:
+            web_chat.send("wisp", "", "dimmi tu", [], mid="v-int-off", voice=True, cid=cid, manner=m2)
+        self.assertNotIn("manner", post_off.call_args.args[2])
+        self.assertEqual(web_chat._reply_manner(web_chat.load(cid)), "")
+        voices.set_hears_manner("wisp", True)
+
+        # Queue two spoken messages with manners; finish reply with 0 interjections heard so both unheard interjections
+        # and the flushed queued turn are answered together in order.
+        web_chat.queue("wisp", "", "va bene", [], mid="q-m1", voice=True, cid=cid, manner=m1)
+        web_chat.queue("wisp", "", "dimmi tu", [], mid="q-m2", voice=True, cid=cid, manner=m2)
+        relay = self.started[-1]
+        with web_chat._inst_lock("wisp"):
+            web_chat._finish(relay, "first answer", [], None, 0)
+        c2 = web_chat.load(cid)
+        queued_turn = c2["turns"][-1]
+        self.assertEqual(queued_turn["shown"], "va bene\n\ndimmi tu")
+        self.assertEqual(queued_turn["content"], "va bene\n\ndimmi tu")
+        self.assertEqual([p["text"] for p in queued_turn["manner"]["phrases"]], ["va bene", "dimmi tu"])
+
+        # Follow-up reply's _reply_manner includes unheard interjections (in order) plus the merged queued turn.
+        lines = web_chat._reply_manner(c2)
+        self.assertEqual([l.split("«", 1)[1].split("»", 1)[0] for l in lines.splitlines()],
+                         ["aspetta un attimo", "dimmi tu", "va bene", "dimmi tu"])
+
+        # Verify _run puts body["manner"] on spoken request, and omits it when switch is off.
+        posted = []
+
+        class FakeConn:
+            sock = None
+
+            def request(self, method, path, body, headers):
+                posted.append(json.loads(body))
+
+            def getresponse(self):
+                raise OSError("stop test after capturing body")
+
+            def close(self):
+                pass
+
+        with mock.patch.object(web_chat, "_api_conn", return_value=FakeConn()), \
+                mock.patch.object(web_chat, "_headers", return_value={}):
+            web_chat._run(self.started[-1])
+        self.assertEqual(posted[-1]["manner"], lines)
+        self.assertIs(posted[-1]["voice"], True)
+        self.assertNotIn("semitones", json.dumps(posted[-1]["messages"]))
+
+        # Switch off after storage: _run omits body["manner"].
+        c3 = web_chat.load(cid)
+        c3["state"] = "replying"
+        c3["reply"] = {"started": web_chat._now(), "activity": [], "answer": "", "interjections": 0,
+                       "asked": [len(c3["turns"]) - 2], "turn_start": len(c3["turns"])}
+        web_chat.save(c3)
+        voices.set_hears_manner("wisp", False)
+        relay2 = web_chat.Relay(cid)
+        web_chat._relays[cid] = relay2
+        with mock.patch.object(web_chat, "_api_conn", return_value=FakeConn()), \
+                mock.patch.object(web_chat, "_headers", return_value={}):
+            web_chat._run(relay2)
+        self.assertNotIn("manner", posted[-1])
+        voices.set_hears_manner("wisp", True)
+
+        # History (build), read_thread (dialogue and broker._read_thread), warm_voice and _api_messages must NOT
+        # contain manner.
+        from supervisor import broker
+        c_final = web_chat.load(cid)
+        self.assertNotIn("manner", json.dumps(web_chat.build("wisp", c_final, [])))
+        self.assertNotIn("semitones", json.dumps(web_chat.dialogue(c_final, [])))
+        b = broker.Broker("wisp", web_chat.SUP_DIR, {}, web_chat.SUP_DIR / "broker.log", root=web_chat.SUP_DIR)
+        read_out = b._read_thread(cid)
+        self.assertIn("va bene", read_out)
+        self.assertNotIn("semitones", read_out)
+        self.assertNotIn("pause", read_out)
+        self.assertNotIn("semitones", json.dumps(web_chat._api_messages(c_final, voiced=True)))
+        with mock.patch.object(web_chat, "_post", return_value=(200, {})) as warm_post:
+            web_chat.warm_voice(c_final, text="va bene")
+        self.assertNotIn("manner", warm_post.call_args.args[2])
+        self.assertNotIn("semitones", json.dumps(warm_post.call_args.args[2]))
+
+        # A 409-refused interjection arriving before _run reads the chat is also answered by that reply's _reply_manner.
+        c4 = web_chat.new_thread("wisp", "")
+        web_chat.send("wisp", "", "va bene", [], mid="r409-1", voice=True, cid=c4["id"], manner=m1)
+        with mock.patch.object(web_chat, "_post", return_value=(409, {})):
+            web_chat.send("wisp", "", "dimmi tu", [], mid="r409-2", voice=True, cid=c4["id"], manner=m2)
+        c4_now = web_chat.load(c4["id"])
+        self.assertEqual([l.split("«", 1)[1].split("»", 1)[0] for l in web_chat._reply_manner(c4_now).splitlines()],
+                         ["va bene", "dimmi tu"])
+
 
 class RebodyTest(unittest.TestCase):
     def test_shapes(self):

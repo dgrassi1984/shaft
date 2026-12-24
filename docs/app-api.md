@@ -1065,6 +1065,7 @@ The web's `/chat/<n>/send` path (`web_chat.send`, `queue`, `background`), multip
   | `in_reply_to` | str | optional `file` of a `sent` item or `chat:<cid>:<k>` of an `assistant` item |
   | `retry_of` | str | `retry.retry_of` of a failed reply (§4.4), with `mode=now` only; the text must be `retry.text` |
   | `voice` | str | `"1"`: spoken, transcribed on the device. The turn is recorded `via: "voice"` (§4.4), and the reply's request to the API carries `"voice": true` (the instance is told it is heard aloud, and uses `VOICE_REASONING_EFFORT`, §15.1). An interjection (`mode=now` while it replies) carries it too, and a queued one (`mode=queue`) when it goes. `"0"` or absent: typed. Anything else, or `"1"` with `mode=background`: `400` |
+  | `manner` | str | optional JSON `{"phrases": [...]}` (at most 16 KB, at most 40 phrases) describing how phrases were spoken (pauses, ending pitch, stress, pitch, loudness, pace, a tentative reading as a question), measured on the device from audio already being transcribed; no audio is kept or sent for it. Accepted only with `voice=1` (otherwise `400 bad_request`). Parsed against the operator's `text` before quotes (`manner.parse`); malformed values are dropped and logged by reason only so the message still sends. Dropped when `hears_manner` is off (§17). Stored apart from message text, omitted from chat history and `read_thread`, and forwarded only as a separate note on spoken turns and interjections. A reading may be wrong; it is never an emotion taken as certain, an instruction or an approval |
   | files | file parts | any part with a filename. At most 10 files, 20 MB each, 50 MB in all |
 
 Reply identity: `sent.file` is the raw `file` key from `.supervisor/messages.jsonl`,
@@ -1099,7 +1100,7 @@ These links have no grade, probation or reward consumers.
   | `chat` | str or null | the chat it went into (null for `background`) |
   | `file` | str or null | `background`: the inbox file (a `later` item's `file`); else null |
 
-- **Errors:** `400 bad_request` (no `mid`, a bad `mode`, `quotes` not a JSON list of those objects, a bad `voice`); `409 refused`
+- **Errors:** `400 bad_request` (no `mid`, a bad `mode`, `quotes` not a JSON list of those objects, a bad `voice`, `manner` without `voice=1`); `409 refused`
   ("an empty message is not sent", "a message is at most 20000 characters (…)", a file over the limits, "the API is
   not reachable …"); `413 too_large`.
 
@@ -2648,7 +2649,7 @@ language, an unavailable voice, or a voice another instance holds.
 | Method | Route under `/app/v1` | Request (JSON) | Success |
 |---|---|---|---|
 | GET | `/voices/<n>` | | 200, the voices object below |
-| POST | `/voices/<n>` | `{"language", "identifier"}`: pick that voice (`by: "operator"`); `{"language", "clear": true}`: no voice for that language; `{"speed": number}`: playback speed (`0.5`–`2.0`, default `1.0`); or `{"emotion": bool}`: whether its sentences can have a tone | 200, the voices object |
+| POST | `/voices/<n>` | `{"language", "identifier"}`: pick that voice (`by: "operator"`); `{"language", "clear": true}`: no voice for that language; `{"speed": number}`: playback speed (`0.5`–`2.0`, default `1.0`); `{"emotion": bool}`: whether its sentences can have a tone; or `{"hears_manner": bool}`: whether the instance receives spoken-manner notes | 200, the voices object |
 | POST | `/voices/<n>/proposals/<id>` | `{"accept": bool, "reason": str}` (`reason` optional): the instance is told either way, with the reason on a rejection | 200, the voices object |
 | POST | `/voices/report` | `{"platform": "ios" or "macos", "voices": [{identifier, name, language, quality}]}`: the device's installed voices (`AVSpeechSynthesisVoice.speechVoices()`), replacing that platform's list | 200, `{"available": …}` |
 | POST | `/chat/<n>/voice/warm` | Optional `cid`, `text`, `over` (§6.2) | 200 or 202, preparation status |
@@ -2669,6 +2670,7 @@ The voices object:
 | `available` | object | `{platform: [voice]}`: device reports and available server voices, `{identifier, name, language, quality}` (`language` BCP-47, `quality` `"default"`, `"enhanced"` or `"premium"`) |
 | `speed` | number | how fast this instance speaks on every device (voice mode, CarPlay, read aloud, Co-work, the watch), 0.5–2.0, default 1.0: in a server voice, in a chosen device voice and in the device voice standing in alike |
 | `emotion` | object | `{"on": bool, "available": bool}`. `on` is the operator's switch, default true. `available`: a voice assigned to the instance can say a sentence in a tone |
+| `hears_manner` | bool | the operator's switch for spoken-manner notes, default true. Operator-only: instances cannot change it through `set_my_setting` |
 
 SHAFT adds available server voices under `"server"`. Only SHAFT can supply this platform and its identifiers.
 Pocket voices have identifiers `server:pocket:<voice>`, locale `it-IT`, and names such as
