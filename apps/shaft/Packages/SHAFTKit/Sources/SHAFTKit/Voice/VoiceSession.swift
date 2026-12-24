@@ -552,6 +552,8 @@ public final class VoiceSession {
                 latency = seconds
             case .waited(let turnEnd, let total):
                 latency = total                 // what you felt, where it can be told
+                UXLog.shared.record(.voice, "turn", ms: Int(total * 1000), surface: shownInCar ? .carplay : nil,
+                                    ["mode": .word("talk"), "turn_end": .int(Int(turnEnd * 1000))])
                 guard let sent, let chat = chat ?? cid else { break }
                 let sentAfter = turnEnd - sentAt     // the marks, counted from your last word as the rest is
                 let marks = marks.mapValues { $0 + sentAfter }
@@ -632,6 +634,8 @@ public final class VoiceSession {
         failedPhotos.removeAll()
         sendingPhotoCount += reserved.count
         let message = OutgoingMessage(text: text, mode: .now, files: reserved, voice: true, cid: cid)
+        UXLog.shared.beginSend(message, instance: instance, server: client.credential.baseURL,
+                              surface: shownInCar ? .carplay : nil)
         pendingSends.append((message.mid, text))
         if !adding {
             sent = message.mid

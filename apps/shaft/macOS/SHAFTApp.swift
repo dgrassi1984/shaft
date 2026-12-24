@@ -41,11 +41,13 @@ struct SHAFTApp: App {
                 // Pairing, unpairing or another server: sharing follows the session (iOS does the same).
                 .onChange(of: (delegate.model.session?.store?.client).map(ObjectIdentifier.init), initial: true) {
                     delegate.locationSharing.updateSession()
+                    UXApp.updateSession(delegate.model.session)
                 }
                 // As iOS at each return to the front: a permission reset since is asked again (once per opt-in).
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     delegate.locationSharing.becameActive()
                 }
+                .overlay { UXFirstDraw().frame(width: 1, height: 1).allowsHitTesting(false) }
                 .modifier(MacAppearance())
         }
         .defaultSize(width: 1100, height: 760)
@@ -56,15 +58,19 @@ struct SHAFTApp: App {
         }
 
         Window("Meetings", id: MeetingsWindow.windowID) {
-            if let client = delegate.model.session?.store?.client {
-                MeetingsWindow(client: client, recorder: delegate.meetings, model: delegate.model)
-                    .environment(delegate.meetingEnd)
-                    .id(ObjectIdentifier(client))
-                    .modifier(MacAppearance())
-            } else {
-                MarkMessage("Meetings unavailable", message: Text("Pair this Mac in the SHAFT window first."))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Group {
+                if let client = delegate.model.session?.store?.client {
+                    MeetingsWindow(client: client, recorder: delegate.meetings, model: delegate.model)
+                        .environment(delegate.meetingEnd)
+                        .id(ObjectIdentifier(client))
+                        .modifier(MacAppearance())
+                } else {
+                    MarkMessage("Meetings unavailable", message: Text("Pair this Mac in the SHAFT window first."))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
+            .uxScreen("meetings.window")
+            .uxWindow("meetings")
         }
         .defaultSize(width: 960, height: 700)
 
@@ -75,10 +81,12 @@ struct SHAFTApp: App {
                     .environment(store)
                     .environment(\.googleRelogin, delegate.model.session.flatMap { delegate.setup.googleRelogin(for: $0) })
                     .id(ObjectIdentifier(store.client))
+                    .uxWindow("artifact")
                     .modifier(MacAppearance())
             } else {
                 MarkMessage("Artifact unavailable", message: Text("Pair this Mac in the SHAFT window first."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .uxWindow("artifact")
             }
         }
         .defaultSize(width: 1000, height: 760)
@@ -90,10 +98,12 @@ struct SHAFTApp: App {
                 DocumentWindow(store: store, ref: ref, main: delegate.state)
                     .environment(\.googleRelogin, delegate.model.session.flatMap { delegate.setup.googleRelogin(for: $0) })
                     .id(ObjectIdentifier(store.client))
+                    .uxWindow("document")
                     .modifier(MacAppearance())
             } else {
                 MarkMessage("Document unavailable", message: Text("Pair this Mac in the SHAFT window first."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .uxWindow("document")
             }
         }
         .defaultSize(width: 900, height: 760)
@@ -105,10 +115,12 @@ struct SHAFTApp: App {
                 MeetingPage(client: store.client, id: id, instances: store)
                     .docksAsTab(delegate.state) { $0.openTab(.meeting(id: id)) }
                     .id(ObjectIdentifier(store.client))
+                    .uxWindow("meeting")
                     .modifier(MacAppearance())
             } else {
                 MarkMessage("Meeting unavailable", message: Text("Pair this Mac in the SHAFT window first."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .uxWindow("meeting")
             }
         }
         .defaultSize(width: 800, height: 760)
@@ -130,6 +142,7 @@ struct SHAFTApp: App {
                 .environment(\.macMailbox, delegate.mailbox)
                 .environment(delegate.screenHost)
                 .environment(\.coworkSession, delegate.cowork)
+                .uxWindow("settings")
                 .modifier(MacAppearance())
         }
         .defaultSize(width: 760, height: 560)
@@ -194,12 +207,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         LinkWindows.main = state
         let openChat: OpenInstanceChatIntent.ChatOpener = { [weak self] instance in
             guard let self else { return }
+            UXLog.shared.record(.notice, "shortcut", ["action": .word("open_chat")])
             model.notificationTapped(instance: instance)
             state.bringForward()
         }
         AppDependencyManager.shared.add(dependency: openChat)
         let meetingActions = MeetingIntentActions(
             start: { [weak self] online in
+                UXLog.shared.record(.notice, "shortcut", ["action": .word("record_meeting")])
                 guard let recorder = self?.meetings else { return "Open SHAFT to record a meeting." }
                 guard !recorder.isRecording else { return "A meeting is already recording." }
                 guard !recorder.starting else { return "A recording is already starting." }
@@ -209,6 +224,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 return "Could not start recording."
             },
             stop: { [weak self] in
+                UXLog.shared.record(.notice, "shortcut", ["action": .word("stop_meeting")])
                 guard let self, meetings.isRecording else { return "No meeting is recording." }
                 await meetings.stop()
                 if model.session?.store?.client == nil { return "Recording stopped. Pair with SHAFT to send it." }
@@ -219,12 +235,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        UXApp.start()
+        UXApp.updateSession(model.session)
         AppTheme.stored(rawTheme).apply()
         screenHost.trackWorkspace()
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        UXApp.presence(true)
         mailbox.refreshIfOff()
+    }
+
+    func applicationDidResignActive(_ notification: Notification) { UXApp.presence(false) }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        UXApp.presence(false)
+        UXLog.shared.flush()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -330,6 +356,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if cowork.shortcuts.isRecording { return false }
         if let window = event.window, MacRoot.isMain(window), state.store != nil, state.takesTabKey(event) { return true }
         if event.charactersIgnoringModifiers == "\u{1b}", cowork.canClearManually {
+            UXLog.shared.record(.control, "shortcut", ["action": .word("cowork_clear"), "via": .word("key")])
             cowork.clear()
             return true
         }
@@ -344,6 +371,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             return false
         }
         if let field = window.firstResponder as? NSTextView, field.isEditable { return false }
+        UXLog.shared.record(.control, "shortcut", ["action": .word("focus_composer"), "via": .word("key")])
         state.focusComposer()
         return true
     }
@@ -369,7 +397,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// A notification clicked: the window comes forward (opened again if it was closed) on that chat.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             didReceive response: UNNotificationResponse) async {
-        let userInfo = response.notification.request.content.userInfo
+        let content = response.notification.request.content
+        UXApp.notification(content, action: response.actionIdentifier)
+        let userInfo = content.userInfo
         let instance = NotificationContent.instance(from: userInfo)
         let cid = NotificationContent.cid(from: userInfo)
         let meeting = NotificationContent.meeting(from: userInfo)
@@ -460,5 +490,11 @@ private extension AppTheme {
         case .light: NSApp.appearance = NSAppearance(named: .aqua)
         case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
         }
+    }
+}
+
+private extension View {
+    func uxWindow(_ name: UXWord) -> some View {
+        onAppear { UXLog.shared.record(.notice, "window", ["kind": .word(name)]) }
     }
 }

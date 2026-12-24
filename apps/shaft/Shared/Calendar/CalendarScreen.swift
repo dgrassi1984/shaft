@@ -48,6 +48,7 @@ struct CalendarScreen: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .uxScreen("calendar")
         .background(Color.canvas)
         #if os(macOS)
         .navigationTitle(windowTitle ?? String(localized: "Calendar"))
@@ -163,6 +164,7 @@ private struct CalendarAgendaScreen: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .background(Color.canvas)
+                .uxScreen("event")
                 .navigationTitle("Event Details")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { detail = nil } } }
@@ -222,7 +224,10 @@ private struct CalendarAgendaScreen: View {
                     .padding(Design.Space.gutter)
                     .frame(maxWidth: .infinity)
                 }
-                .refreshable { await store.refresh(window) }
+                .refreshable {
+                    UXLog.shared.record(.control, "refresh", at: UXPlace(file: #fileID, line: #line, function: #function))
+                    await store.refresh(window)
+                }
                 .onChange(of: window) { proxy.scrollTo("calendar-agenda-top", anchor: .top) }
             }
 
@@ -274,6 +279,7 @@ private struct CalendarAgendaScreen: View {
                 .popover(isPresented: $pickingDate) {
                     DatePicker(mode == .week ? "Date" : "First day", selection: $date, displayedComponents: .date)
                         .labelsHidden()
+                        .uxScreen("calendar.date.picker")
                         .datePickerStyle(.graphical)
                         .padding(Design.Space.s16)
                         .frame(minWidth: 280, idealWidth: 310)

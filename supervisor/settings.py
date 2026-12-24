@@ -27,7 +27,7 @@ from .core import KNOB_GROUPS, KNOBS, SERVICE_NAMES, config_lock, log, resolve
 MODULES = ("core", "actions", "alongside", "api", "apns", "autonomy", "battery", "broker", "calendar_proposals", "event_threads", "cloudllm", "contacts_messages", "contacts_check", "effortcatalog", "codexcli", "grokcli", "claudecli", "agycli", "coder", "consult", "dictation",
            "finetune", "gate", "jobs", "judge", "listen_worker", "localmodel", "location", "maps", "metrics", "orders",
            "panel", "planchannel", "pushes", "recap", "work", "selfhosted", "speakers", "telegram", "trial",
-           "reminder_threads", "speech", "vision", "watch", "web")
+           "reminder_threads", "speech", "ux_log", "vision", "watch", "web")
 VALUE_MAX = 4000
 HEADER = ("# SHAFT's supervisor settings — written by `shaft settings set|unset` (and the web UI's Settings page).\n"
           "# KEY=value, the value verbatim to the end of its line (no quotes, no comments after it).\n"

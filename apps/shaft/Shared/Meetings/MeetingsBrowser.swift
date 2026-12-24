@@ -147,6 +147,7 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
             .sheet(isPresented: $showingIconLegend) {
                 NavigationStack {
                     ScrollView { iconLegend }
+                        .uxScreen("meetings.icons")
                         .navigationTitle("What the Icons Mean")
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar {
@@ -368,12 +369,13 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
                     .padding(Design.Space.s8)
                 list
             } else {
-                list.searchable(text: $filter, placement: .toolbar, prompt: "Filter Meetings")
+                list.uxSearchable(text: $filter, placement: .toolbar, prompt: Text("Filter Meetings"))
             }
             #else
             list
             #endif
         }
+        .uxScreen("meetings")
         .background(Color.canvas)
     }
 
@@ -390,7 +392,7 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
     }
 
     private var list: some View {
-        List(selection: $selection) {
+        List(selection: $selection.uxRows("meetings") { !$1.subtracting($0).isEmpty }) {
             ForEach(MeetingPresentation.sections(filtered), id: \.title) { section in
                 Section(section.title) {
                     ForEach(section.meetings) { meeting in
@@ -482,7 +484,12 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
         meetingRow(meeting)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
-            .onTapGesture { if !editing { open(meeting.id) } }
+            .onTapGesture {
+                guard !editing else { return }
+                UXLog.shared.record(.control, "row", at: UXPlace(file: #fileID, line: #line, function: #function),
+                                    ["list": .word("meetings")])
+                open(meeting.id)
+            }
             .tag(meeting.id)
             .listRowBackground(!editing && layout == .pane && shown == meeting.id
                                ? RoundedRectangle(cornerRadius: Design.Radius.card).fill(Color.rowSelected) : nil)
@@ -559,7 +566,7 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
             #if os(macOS)
             .help("What the Icons Mean")
             .popover(isPresented: $showingIconLegend, arrowEdge: .bottom) {
-                iconLegend.frame(width: 340)
+                iconLegend.frame(width: 340).uxScreen("meetings.icons")
             }
             #endif
     }
@@ -921,6 +928,7 @@ private struct MeetingDetail: View {
                 speakerFocus = nil
             }
         }
+        .uxScreen("meeting")
         .background(Color.canvas)
         .toolbar {
             if !usesPageActions { actions.toolbar }
@@ -1491,6 +1499,7 @@ private struct WordsAndPeopleSheet: View {
                 }
             }
             .formStyle(.grouped)
+            .uxScreen("meeting.words.and.people")
             .navigationTitle("Words and People")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
@@ -1733,6 +1742,7 @@ private struct SpeakerNamingPopover: View {
         }
         .padding(Design.Space.s12)
         .frame(width: 280)
+        .uxScreen("meeting.speaker.naming")
         .presentationCompactAdaptation(.popover)
         .onAppear { focused = true }
     }

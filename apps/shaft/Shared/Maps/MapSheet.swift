@@ -146,6 +146,7 @@ struct MapSheet: View {
                         .background(Color.canvas)
                 }
             }
+            .uxScreen("map")
             .navigationTitle(map.title)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)   // a large title lies over the map's place names

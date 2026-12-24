@@ -240,6 +240,7 @@ private struct HeartbeatDetail: View {
             }
         }
         .font(Design.Text.metadata)
+        .uxScreen("heartbeat.detail")
         .padding(Design.Space.s16)
     }
 

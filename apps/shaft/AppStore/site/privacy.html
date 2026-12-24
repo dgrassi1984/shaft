@@ -10,13 +10,13 @@
 <main>
 <p class="lang"><a href="privacy-it.html" hreflang="it">Italiano</a></p>
 <h1>SHAFT Privacy Policy</h1>
-<p class="meta">For the SHAFT apps for iPhone, iPad, Apple Watch and Mac. Last updated 16 November 2026.</p>
+<p class="meta">For the SHAFT apps for iPhone, iPad, Apple Watch and Mac. Last updated 24 December 2026.</p>
 
 <p>SHAFT is an open-source system that runs AI agents ("instances") on your own Mac. The SHAFT app is a client for the
 SHAFT server <em>you</em> run. The developer runs no service that your data passes through, and receives none of it.</p>
 
 <h2>What the developer collects</h2>
-<p>Nothing. The app has no accounts, no analytics, no advertising, no tracking and no third-party SDKs that collect
+<p>Nothing. The app has no accounts, no advertising, no tracking and no third-party SDKs that collect
 data. The developer cannot see your messages, your instances, your files or your use of the app.</p>
 <p>If you choose, in your device's settings, to share analytics with app developers, Apple may pass the developer
 anonymous crash reports and usage figures under <a href="https://www.apple.com/legal/privacy/">Apple's privacy
@@ -33,6 +33,11 @@ instance can suggest one;</li>
 <li>this device's platform (iPhone or iPad) when you pair it, and its push notification token, so your server can
 address notifications to it.</li>
 </ul>
+<p>The interaction log records taps, screens you open and how long things take. It never includes what you write or say,
+audio, names, or the contents of chats and documents. It is off by default. You or your server settings can turn it on.
+The app sends the log only to your own SHAFT server, and the developer never receives it. To stop logging on this
+device, turn off <strong>Log everything</strong> in Settings → General. On your server, run <code>shaft ux clear</code>
+to delete the saved log.</p>
 <p>What your server then does with that content is up to you and how you set it up. Your instances use the AI model
 providers you choose on your Mac (for example OpenRouter or OpenAI), and those providers receive the content your
 instances send them, under their own terms and privacy policies. The developer is not a party to those exchanges.</p>

@@ -134,7 +134,7 @@ extension GroupContextSheet {
 
     func replacedSection(_ replaced: [GroupContext.ReplacedDecision], decisions: [GroupContext.Decision]) -> some View {
         Section {
-            DisclosureGroup("Replaced decisions") {
+            UXDisclosure {
                 ForEach(replaced) { decision in
                     HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
                         VStack(alignment: .leading, spacing: Design.Space.s4) {
@@ -146,6 +146,8 @@ extension GroupContextSheet {
                         removeButton("Remove the replaced decision") { await $0.removeReplaced(decision.id) }
                     }
                 }
+            } label: {
+                Text("Replaced decisions")
             }
         }
     }

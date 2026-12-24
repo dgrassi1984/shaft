@@ -34,6 +34,7 @@ struct ContactConversation: View {
     var body: some View {
         transcript
             .safeAreaInset(edge: .bottom, spacing: 0) { footer }
+            .uxScreen("contact.conversation")
             .background(Color.canvas)
             #if os(macOS)
             .navigationTitle(Text(verbatim: windowTitle ?? current.conversationTitle))
@@ -124,7 +125,10 @@ struct ContactConversation: View {
         }
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .id(store.answer != nil)
-        .refreshable { await store.refresh() }
+        .refreshable {
+            UXLog.shared.record(.control, "refresh", at: UXPlace(file: #fileID, line: #line, function: #function))
+            await store.refresh()
+        }
     }
 
     /// A reply waiting for approval is outlined and grouped under the message it answers.
@@ -248,6 +252,7 @@ struct ContactConversation: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(Design.Space.s16)
             }
+            .uxScreen("contact.address")
             .navigationTitle("Open Address?")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { address = nil } }

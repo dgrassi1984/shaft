@@ -112,6 +112,7 @@ struct ContactsScreen: View {
     var body: some View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .uxScreen("contacts")
             .background(Color.canvas)
             #if os(macOS)
             .navigationTitle(windowTitle ?? String(localized: "Contacts"))
@@ -258,7 +259,10 @@ struct ContactsScreen: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .refreshable { await store.refresh() }
+        .refreshable {
+            UXLog.shared.record(.control, "refresh", at: UXPlace(file: #fileID, line: #line, function: #function))
+            await store.refresh()
+        }
         #endif
     }
 

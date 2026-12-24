@@ -222,6 +222,8 @@ Defaults below are source defaults, not values read from this checkout's private
 | `SHAFT_TRIAL_LOCAL_WAIT_H` | `6` | hours a trial waits for the local model's idle time before it runs on the fallback model | [trial.py](../supervisor/trial.py) |
 | `SHAFT_TRIAL_FALLBACK_MODEL` | `openrouter/xiaomi/mimo-v2.6-pro` | the cloud model a local-model trial runs on when the local model stays busy (any supervisor model), or `none`: its pairs wait for the local model, and a trial or probe that needs a cloud model is refused | [trial.py](../supervisor/trial.py) |
 | `SHAFT_TRIAL_PARALLEL` | `3` | replayed cycles a cloud-model trial runs at once | [trial.py](../supervisor/trial.py) |
+| `SHAFT_UX_LOG` | `0` | default interaction logging for paired native apps, with `1` to turn it on for devices that follow the server | [ux_log.py](../supervisor/ux_log.py) |
+| `SHAFT_UX_LOG_DAYS` | `180` | number of server-local arrival days of interaction logs to keep, pruned on the day's first write | [ux_log.py](../supervisor/ux_log.py) |
 | `SHAFT_MAX_IMAGES` | `4` | images one model call may carry | [vision.py](../supervisor/vision.py) |
 | `SHAFT_WEB_PORT` | `8785` | the web UI's local port (tailscale serve forwards to it) | [web.py](../supervisor/web.py) |
 | `SHAFT_WEB_HTTPS_PORT` | `8444` | the web UI's https port on the tailnet (tailscale serve) | [web.py](../supervisor/web.py) |

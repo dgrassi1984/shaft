@@ -68,6 +68,7 @@ struct MeetingsDeleteSheet: View {
                 .keyboardShortcut(.defaultAction)
             }
         }
+        .uxScreen("meetings.delete")
         .padding(Design.Space.gutter)
         #if os(macOS)
         .frame(width: 440)

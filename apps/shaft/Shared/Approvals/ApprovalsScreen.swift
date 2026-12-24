@@ -24,6 +24,7 @@ struct ApprovalsScreen: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .uxScreen("approvals")
         .background(Color.canvas)
         #if os(macOS)
         .navigationTitle(windowTitle ?? String(localized: "Approvals"))
@@ -76,7 +77,10 @@ struct ApprovalsScreen: View {
                 .padding(Design.Space.gutter)
                 .frame(maxWidth: .infinity)
             }
-            .refreshable { await store.refresh() }
+            .refreshable {
+                UXLog.shared.record(.control, "refresh", at: UXPlace(file: #fileID, line: #line, function: #function))
+                await store.refresh()
+            }
             .onChange(of: model.openApproval, initial: true) { _, target in
                 guard let target else { return }
                 if focus == target, store.approvals.contains(where: { $0.id == target }) {

@@ -1,3 +1,4 @@
+import Observation
 import SHAFTKit
 import SwiftUI
 #if os(iOS)
@@ -44,6 +45,8 @@ final class VoiceScreenModel {
     private var generation = 0
     private var stopping: Task<Void, Never>?
     private var began = false
+    @ObservationIgnored private var openedAt: TimeInterval?
+    private var logSurface: UXSurface? { inCar || shownInCar ? .carplay : nil }
     /// Closed for good (End anywhere, the screen or the car gone): whatever shows it lets go.
     private(set) var closed = false
     /// Started from CarPlay: nothing is asked that needs the iPhone's screen. A missing voice for the language is not
@@ -96,6 +99,8 @@ final class VoiceScreenModel {
     func begin() {
         guard !began else { return }
         began = true
+        openedAt = ProcessInfo.processInfo.systemUptime
+        UXLog.shared.record(.voice, "open", surface: logSurface)
         // Registered now so the car finds it while it starts; a model that then starts talking takes the place of any
         // other (start), and a second one never displaces the one that holds the audio.
         if Self.openModel?.session == nil { Self.current = self }
@@ -178,7 +183,9 @@ final class VoiceScreenModel {
     }
 
     func setMuted(_ on: Bool) async {
-        await session?.setMuted(on)
+        guard let session, session.muted != on else { return }
+        UXLog.shared.record(.voice, "mute", surface: logSurface, ["on": .flag(on)])
+        await session.setMuted(on)
     }
 
     /// Send what you said now (Send, in the car or on the screen).
@@ -211,9 +218,13 @@ final class VoiceScreenModel {
     }
 
     /// End, the screen closing, the chat changing: the session ends for good. The chat stays as it is.
-    func close() async {
+    func close(surface: UXSurface? = nil) async {
         guard !closed else { return }
         closed = true
+        if let openedAt {
+            let ms = Int((ProcessInfo.processInfo.systemUptime - openedAt) * 1000)
+            UXLog.shared.record(.voice, "end", ms: ms, surface: surface ?? logSurface)
+        }
         generation += 1
         await stopSession()
         if Self.current === self { Self.current = nil }
@@ -279,6 +290,24 @@ final class VoiceScreenModel {
         Self.current = self                          // it holds the audio: it is the conversation open now
         VoiceDebug.current = made
         phase = .running
+        trackVoiceState(made, previous: .idle)
+    }
+
+    private func trackVoiceState(_ made: VoiceSession, previous: VoiceState) {
+        guard session === made else { return }
+        let state = made.state
+        withObservationTracking {
+            _ = made.state
+        } onChange: { [weak self, weak made] in
+            Task { @MainActor in
+                if let made { self?.trackVoiceState(made, previous: state) }
+            }
+        }
+        if state == .speaking, previous != .speaking {
+            UXLog.shared.record(.voice, "speak", surface: logSurface)
+        } else if state == .userTalking, previous == .speaking || previous == .thinking {
+            UXLog.shared.record(.voice, "interrupt", surface: logSurface)
+        }
     }
 
     private func stopSession() async {
@@ -382,6 +411,7 @@ struct VoiceScreen: View {
             case .panel: VoicePanel(model: model, end: end)
             }
         }
+        .uxScreen("voice")
         .onAppear { model.draftOwner = draftOwner; model.begin() }
         // Ended elsewhere (End in CarPlay): the screen goes too.
         .onChange(of: model.closed) { _, closed in if closed { close() } }

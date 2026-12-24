@@ -284,6 +284,7 @@ struct MacRoot: View {
         #endif
         // shaft://chat/<instance>[/<cid>]: the chat a notification click opens, from a link too.
         .onOpenURL { url in
+            UXLog.shared.record(.notice, "link")
             if url.scheme?.lowercased() == "shaft", url.host?.lowercased() == "invite" {
                 if let link = ContactInvitationLink(url.absoluteString) { pendingInvitation = link }
                 return

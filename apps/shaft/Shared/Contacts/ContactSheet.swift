@@ -33,6 +33,7 @@ struct ContactSheet: View {
                     Text(error).foregroundStyle(Color.warning).padding(Design.Space.s12)
                 }
             }
+            .uxScreen(route.uxName)
             .navigationTitle(title)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

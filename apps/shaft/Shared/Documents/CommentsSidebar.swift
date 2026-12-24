@@ -75,7 +75,7 @@ struct CommentsSidebar: View {
                     ForEach(pending) { OutgoingCommentView(item: $0, outbox: docs.outbox) }
                     ForEach(open) { thread in card(thread).id(thread.id) }
                     if !resolved.isEmpty {
-                        DisclosureGroup(isExpanded: $showResolved) {
+                        DisclosureGroup(isExpanded: $showResolved.uxDisclosure()) {
                             VStack(spacing: Design.Space.s12) {
                                 ForEach(resolved) { thread in card(thread).id(thread.id) }
                             }
@@ -94,6 +94,7 @@ struct CommentsSidebar: View {
                 withAnimation(reduceMotion ? nil : Design.Motion.spring) { proxy.scrollTo(thread, anchor: .top) }
             }
         }
+        .uxScreen("comments")
         .background(Color.canvas)
     }
 

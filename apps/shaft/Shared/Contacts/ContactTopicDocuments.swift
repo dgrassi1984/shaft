@@ -139,6 +139,7 @@ private struct ContactDocumentPicker: View {
                 .listRowBackground(Color.elevated)
             }
             .settingsForm()
+            .uxScreen("contact.documents.picker")
             .navigationTitle("Choose Documents")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

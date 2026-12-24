@@ -480,7 +480,9 @@ public final class APIClient: Sendable {
         request.setValue(form.contentType, forHTTPHeaderField: "Content-Type")
         request.timeoutInterval = 300
         let (data, _) = try await send(request, path: path, upload: bodyURL)
-        return try Self.decode(data, path: path)
+        let answer: SendResponse = try Self.decode(data, path: path)
+        UXLog.shared.acceptedSend(message.mid, server: credential.baseURL)
+        return answer
     }
 
     /// Cancel a queued message; `cid` the thread it is queued in (without it, the server's most recently active one).
@@ -1537,6 +1539,17 @@ public final class APIClient: Sendable {
     /// Run a request; an error status becomes `APIError` with the server's message (§1.5). `304` passes through.
     static func perform(_ request: URLRequest, session: URLSession, path: String,
                         upload: URL? = nil) async throws -> (Data, HTTPURLResponse) {
+        let ux = UXLog.shared
+        let revision = ux.requestRevision(for: request.url)
+        let started = revision.map { _ in ContinuousClock.now }
+        func measure(status: Int?, bytes: Int) {
+            guard let started, let revision, !Task.isCancelled,
+                  let url = request.url, let method = request.httpMethod,
+                  let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
+            let path = components.percentEncodedPath + (components.percentEncodedQuery.map { "?" + $0 } ?? "")
+            ux.recordRequest(method: method, path: path, ms: UXWire.milliseconds(ContinuousClock.now - started),
+                             status: status, bytes: bytes, revision: revision)
+        }
         let data: Data
         let response: URLResponse
         let delegate = OriginRedirectDelegate(origin: request.url!)
@@ -1548,8 +1561,10 @@ public final class APIClient: Sendable {
             }
         } catch {
             guard let apiError = APIError.from(error), !Task.isCancelled else { throw CancellationError() }
+            measure(status: nil, bytes: 0)
             throw apiError
         }
+        measure(status: (response as? HTTPURLResponse)?.statusCode, bytes: data.count)
         return try checked(data, response, path: path)
     }
 

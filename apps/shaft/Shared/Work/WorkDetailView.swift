@@ -188,6 +188,7 @@ struct WorkDetailView: View {
             .frame(maxWidth: Design.measure, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .uxScreen("work.detail")
         .background(Color.canvas)
         .task(id: snapshot) {
             if let snapshot, snapshot.changed, snapshot.visible, isSelected() {
@@ -555,7 +556,8 @@ struct WorkMergeSheet: View {
                     Text("Merge “\(sourceTitle)” into:")
                 }
             }
-            .searchable(text: $query, prompt: "Filter works")
+            .uxSearchable(text: $query, prompt: Text("Filter works"))
+            .uxScreen("work.merge")
             .navigationTitle("Merge With…")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -648,6 +650,7 @@ struct WorkRoutinesView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(Color.canvas)
+        .uxScreen("routines")
         .navigationTitle("Routines")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -709,6 +712,7 @@ struct WorkUpkeepView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(Color.canvas)
+        .uxScreen("work.upkeep")
         .navigationTitle("Own upkeep")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
