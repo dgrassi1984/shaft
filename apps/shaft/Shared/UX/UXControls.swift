@@ -1,0 +1,244 @@
+import SHAFTKit
+import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
+
+// The apps' own Button, Toggle, Picker and Link. A type of this module hides SwiftUI's of the same name, so every
+// control written in the apps is one of these, with nothing to remember at the call site: it draws SwiftUI's control
+// and, while "Log everything" is on (Settings, This device), records its use in the interaction log (docs/app-api.md,
+// the interaction log) with its place in the source.
+//
+// What is recorded is the string catalog's key ("Delete %@?"), never the text shown: a name put into a title is an
+// argument, which the key does not hold. A title made at run time (a `String`) records no title, only the place.
+
+/// Recording a control's use.
+@MainActor
+enum UXControlLog {
+    static func used(_ name: UXWord, title: UXTitle?, at place: UXPlace, on: Bool? = nil) {
+        let log = UXLog.shared
+        guard log.isOn else { return }
+        #if os(macOS)
+        let via: UXWord = NSApp.currentEvent?.type == .keyDown ? "key" : "pointer"
+        if let on {
+            log.record(.control, name, title: title, at: place, ["via": .word(via), "on": .flag(on)])
+        } else {
+            log.record(.control, name, title: title, at: place, ["via": .word(via)])
+        }
+        #else
+        if let on {
+            log.record(.control, name, title: title, at: place, ["on": .flag(on)])
+        } else {
+            log.record(.control, name, title: title, at: place)
+        }
+        #endif
+    }
+}
+
+extension UXTitle {
+    /// The catalog key of a title written in the source: its format, without the arguments. SwiftUI has no public way to
+    /// read it, so it is read by reflection; if a later SwiftUI names it otherwise there is no title, never a wrong one
+    /// (UXControlsTests says so).
+    init?(_ key: LocalizedStringKey) {
+        guard let found = Mirror(reflecting: key).children.first(where: { $0.label == "key" })?.value as? String
+        else { return nil }
+        self.init(catalogKey: found)
+    }
+}
+
+struct Button<L: View>: View {
+    private let role: ButtonRole?
+    private let title: LocalizedStringKey?
+    private let place: UXPlace
+    private let action: @MainActor () -> Void
+    private let label: L
+
+    var body: some View {
+        SwiftUI.Button(role: role) {
+            UXControlLog.used("button", title: title.flatMap { UXTitle($0) }, at: place)
+            action()
+        } label: {
+            label
+        }
+    }
+
+    init(role: ButtonRole? = nil, action: @escaping @MainActor () -> Void, @ViewBuilder label: () -> L,
+         file: StaticString = #fileID, line: UInt = #line, function: StaticString = #function) {
+        self.init(role: role, title: nil, action: action, label: label(),
+                  place: UXPlace(file: file, line: line, function: function))
+    }
+
+    private init(role: ButtonRole?, title: LocalizedStringKey?, action: @escaping @MainActor () -> Void, label: L,
+                 place: UXPlace) {
+        self.role = role
+        self.title = title
+        self.action = action
+        self.label = label
+        self.place = place
+    }
+}
+
+extension Button where L == Text {
+    init(_ title: LocalizedStringKey, role: ButtonRole? = nil, file: StaticString = #fileID, line: UInt = #line,
+         function: StaticString = #function, action: @escaping @MainActor () -> Void) {
+        self.init(role: role, title: title, action: action, label: Text(title),
+                  place: UXPlace(file: file, line: line, function: function))
+    }
+
+    @_disfavoredOverload
+    init(_ title: some StringProtocol, role: ButtonRole? = nil, file: StaticString = #fileID, line: UInt = #line,
+         function: StaticString = #function, action: @escaping @MainActor () -> Void) {
+        self.init(role: role, title: nil, action: action, label: Text(title),
+                  place: UXPlace(file: file, line: line, function: function))
+    }
+}
+
+extension Button where L == SwiftUI.Label<Text, Image> {
+    init(_ title: LocalizedStringKey, systemImage: String, role: ButtonRole? = nil, file: StaticString = #fileID,
+         line: UInt = #line, function: StaticString = #function, action: @escaping @MainActor () -> Void) {
+        self.init(role: role, title: title, action: action, label: Label(title, systemImage: systemImage),
+                  place: UXPlace(file: file, line: line, function: function))
+    }
+
+    @_disfavoredOverload
+    init(_ title: some StringProtocol, systemImage: String, role: ButtonRole? = nil, file: StaticString = #fileID,
+         line: UInt = #line, function: StaticString = #function, action: @escaping @MainActor () -> Void) {
+        self.init(role: role, title: nil, action: action, label: Label(title, systemImage: systemImage),
+                  place: UXPlace(file: file, line: line, function: function))
+    }
+}
+
+extension Binding {
+    /// The same binding, telling `used` each value a control sets.
+    @MainActor
+    fileprivate func recording(_ used: @escaping @MainActor (Value) -> Void) -> Binding<Value> {
+        Binding(get: { wrappedValue }, set: { value, transaction in
+            used(value)
+            self.transaction(transaction).wrappedValue = value
+        })
+    }
+}
+
+struct Toggle<L: View>: View {
+    private let title: LocalizedStringKey?
+    private let place: UXPlace
+    private let isOn: Binding<Bool>
+    private let label: L
+
+    var body: some View {
+        SwiftUI.Toggle(isOn: isOn.recording { on in
+            UXControlLog.used("toggle", title: title.flatMap { UXTitle($0) }, at: place, on: on)
+        }) { label }
+    }
+
+    init(isOn: Binding<Bool>, @ViewBuilder label: () -> L, file: StaticString = #fileID, line: UInt = #line,
+         function: StaticString = #function) {
+        self.init(title: nil, isOn: isOn, label: label(), place: UXPlace(file: file, line: line, function: function))
+    }
+
+    private init(title: LocalizedStringKey?, isOn: Binding<Bool>, label: L, place: UXPlace) {
+        self.title = title
+        self.isOn = isOn
+        self.label = label
+        self.place = place
+    }
+}
+
+extension Toggle where L == Text {
+    init(_ title: LocalizedStringKey, isOn: Binding<Bool>, file: StaticString = #fileID, line: UInt = #line,
+         function: StaticString = #function) {
+        self.init(title: title, isOn: isOn, label: Text(title),
+                  place: UXPlace(file: file, line: line, function: function))
+    }
+
+    @_disfavoredOverload
+    init(_ title: some StringProtocol, isOn: Binding<Bool>, file: StaticString = #fileID, line: UInt = #line,
+         function: StaticString = #function) {
+        self.init(title: nil, isOn: isOn, label: Text(title),
+                  place: UXPlace(file: file, line: line, function: function))
+    }
+}
+
+/// The value picked is never recorded: it may be an instance, a calendar or a model.
+struct Picker<L: View, Selection: Hashable, Content: View>: View {
+    private let title: LocalizedStringKey?
+    private let place: UXPlace
+    private let selection: Binding<Selection>
+    private let content: Content
+    private let label: L
+
+    var body: some View {
+        SwiftUI.Picker(selection: selection.recording { _ in
+            UXControlLog.used("picker", title: title.flatMap { UXTitle($0) }, at: place)
+        }) { content } label: { label }
+    }
+
+    init(selection: Binding<Selection>, @ViewBuilder content: () -> Content, @ViewBuilder label: () -> L,
+         file: StaticString = #fileID, line: UInt = #line, function: StaticString = #function) {
+        self.init(title: nil, selection: selection, content: content(), label: label(),
+                  place: UXPlace(file: file, line: line, function: function))
+    }
+
+    private init(title: LocalizedStringKey?, selection: Binding<Selection>, content: Content, label: L,
+                 place: UXPlace) {
+        self.title = title
+        self.selection = selection
+        self.content = content
+        self.label = label
+        self.place = place
+    }
+}
+
+extension Picker where L == Text {
+    init(_ title: LocalizedStringKey, selection: Binding<Selection>, file: StaticString = #fileID,
+         line: UInt = #line, function: StaticString = #function, @ViewBuilder content: () -> Content) {
+        self.init(title: title, selection: selection, content: content(), label: Text(title),
+                  place: UXPlace(file: file, line: line, function: function))
+    }
+
+    @_disfavoredOverload
+    init(_ title: some StringProtocol, selection: Binding<Selection>, file: StaticString = #fileID,
+         line: UInt = #line, function: StaticString = #function, @ViewBuilder content: () -> Content) {
+        self.init(title: nil, selection: selection, content: content(), label: Text(title),
+                  place: UXPlace(file: file, line: line, function: function))
+    }
+}
+
+/// The address is never recorded.
+struct Link<L: View>: View {
+    private let title: LocalizedStringKey?
+    private let place: UXPlace
+    private let destination: URL
+    private let label: L
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        SwiftUI.Link(destination: destination) { label }
+            .environment(\.openURL, OpenURLAction { [openURL] url in
+                UXControlLog.used("link", title: title.flatMap { UXTitle($0) }, at: place)
+                openURL(url)
+                return .handled
+            })
+    }
+
+    init(destination: URL, @ViewBuilder label: () -> L, file: StaticString = #fileID, line: UInt = #line,
+         function: StaticString = #function) {
+        self.init(title: nil, destination: destination, label: label(),
+                  place: UXPlace(file: file, line: line, function: function))
+    }
+
+    private init(title: LocalizedStringKey?, destination: URL, label: L, place: UXPlace) {
+        self.title = title
+        self.destination = destination
+        self.label = label
+        self.place = place
+    }
+}
+
+extension Link where L == Text {
+    init(_ title: LocalizedStringKey, destination: URL, file: StaticString = #fileID, line: UInt = #line,
+         function: StaticString = #function) {
+        self.init(title: title, destination: destination, label: Text(title),
+                  place: UXPlace(file: file, line: line, function: function))
+    }
+}
