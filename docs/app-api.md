@@ -3875,6 +3875,10 @@ The remaining optional keys are `at` (a Swift source place such as `WorkScreen.s
 matching `[A-Za-z0-9_.-]{1,40}`. An unknown row key makes the row invalid. Request names use `*` in place of
 variable path parts. Catalog keys use format placeholders for arguments.
 
+The app records requests that change something or fail, and reads of 250 ms or more. A periodic read is recorded when
+it fails or takes over a second; one the server holds open is recorded only when it fails. An outage is one failed read,
+then a `wait` named `offline` with its length. Main-thread stalls are recorded while the app is in front.
+
 The server adds the platform, version and build as `p`, `v` and `b`. Reports read daily files by local arrival
 date and deduplicate by `(s, q)`. See [interaction log safety](safety.md#native-app-interaction-log).
 

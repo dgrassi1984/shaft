@@ -166,6 +166,15 @@ class UXReportTest(unittest.TestCase):
                     self.assertEqual(report["missed_taps"], {"List": missed})
                     self.assertEqual(report["repeated_taps"], repeated)
 
+    def test_a_tap_that_opens_a_field_or_a_page_had_an_effect(self):
+        for effect in (("compose", "focus", {}), ("voice", "open", {}), ("notice", "window", {}),
+                       ("screen", "Chat", {"phase": "in"}), ("screen", "List", {"phase": "out"})):
+            with self.subTest(effect=effect):
+                kind, name, fields = effect
+                report = ux_report.summarize([event(0, "pointer", "tap", scr="List", t=100),
+                                              event(1, kind, name, f=fields, t=600)])
+                self.assertEqual(report["missed_taps"], {"List": 1} if fields.get("phase") == "out" else {})
+
     def test_report_counts_and_timings(self):
         rows = [
             event(0, "session", "start"),

@@ -201,6 +201,8 @@ struct UXLogTests {
                           status: nil, bytes: 0)
         log.recordRequest(method: "GET", path: "/app/v1/chat/chat/stream?wait=0&since=private", ms: 1_001,
                           status: 200, bytes: 0)
+        log.recordRequest(method: "GET", path: "/app/v1/screen/work?host=mac&wait=25&idle=3", ms: 25_012, status: 200,
+                          bytes: 17)
         log.recordRequest(method: "GET", path: "/app/v1/waiting", ms: 1_000, status: 200, bytes: 0)
         log.recordRequest(method: "GET", path: "/app/v1/unread", ms: 1_001, status: 200, bytes: 0)
         log.recordRequest(method: "GET", path: "/app/v1/instances", ms: 249, status: 200, bytes: 0)
@@ -213,6 +215,19 @@ struct UXLogTests {
                 ["GET /chat/*/*/feed", "GET /file/*/*/*", "GET /chat/*/*", "GET /chat/*/*", "GET /unread", "POST /chat/*/seen"])
         #expect((requests[0]["f"] as? [String: Any])?["kb"] as? Double == 1)
         #expect((requests[2]["f"] as? [String: Any])?["failed"] as? Bool == true)
+    }
+
+    /// Bug 2026-12-24: a Mac window left behind the others logged a stall a second, on a busy Mac.
+    @Test func stallsCountOnlyWhileTheAppIsInFront() throws {
+        let fixture = UXFixture(on: true)
+        let log = fixture.makeLog()
+        log.foreground()
+        log.recordStall(ms: 200)
+        log.background()
+        log.recordStall(ms: 300)
+        log.flush()
+        let stalls = try fixture.rows().filter { $0["k"] as? String == "stall" }
+        #expect(stalls.compactMap { $0["ms"] as? Int } == [200])
     }
 
     /// Bug 2026-12-24: without the server, every poll of every few seconds left five failed rows.

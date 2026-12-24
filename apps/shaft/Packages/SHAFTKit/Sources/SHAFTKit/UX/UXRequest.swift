@@ -50,7 +50,9 @@ enum UXRequest {
         }
         let failed = status.map { !(200..<300).contains($0) && $0 != 304 } ?? true
         let periodic = method == "GET" && (feed || since || ["waiting", "unread", "heartbeat"].contains(root))
-        guard failed || !periodic || (!(held && since) && ms > 1_000) else { return nil }
+        // Held open by the server until something changes, or (screen/work) until there is something to look at.
+        let waiting = held && (since || route == "/app/v1/screen/work")
+        guard failed || !periodic || (!waiting && ms > 1_000) else { return nil }
         // The app asks for something every few seconds: what comes back at once is nothing the operator waited for.
         guard failed || method != "GET" || ms >= noticedMs else { return nil }
 

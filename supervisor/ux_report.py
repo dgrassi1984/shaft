@@ -27,13 +27,14 @@ def _tap_counts(session: list[dict], missed: Counter, repeated: Counter) -> None
                 gesture_starts.add(tap["q"])
 
     taps = []
-    next_control = None
+    next_effect = None
     for row in reversed(sorted(session, key=lambda row: (row["t"], row["q"]))):
-        if row["k"] == "control":
-            next_control = row["t"]
+        if (row["k"] in ("control", "compose", "voice") or (row["k"], row["n"]) == ("notice", "window")
+                or (row["k"] == "screen" and row.get("f", {}).get("phase") == "in")):
+            next_effect = row["t"]
         if row["k"] == "pointer" and row["n"] == "tap" and row["q"] not in gesture_starts:
             taps.append(row)
-            if next_control is None or next_control - row["t"] > 1000:
+            if next_effect is None or next_effect - row["t"] > 1000:
                 missed[row.get("scr", "(unknown screen)")] += 1
     # Merge overlapping windows of three taps into a single burst.
     for (_, screen), group in groupby(reversed(taps), lambda row: (row["srf"], row.get("scr", "(unknown screen)"))):
@@ -146,7 +147,7 @@ def format_report(report: dict) -> str:
         ("Slowest requests", [f"{row['name']}: {_time(row['ms'])}" for row in report["requests"]["slowest"]]),
         ("Failing requests", [f"{name}: {count}" for name, count in report["requests"]["failures"].items()]),
         ("Main thread stalls", [_timings(report["stalls"])]),
-        ("Taps that did nothing", [f"{name}: {count}" for name, count in report["missed_taps"].items()]),
+        ("Taps with no recorded effect (opening a menu is one)", [f"{name}: {count}" for name, count in report["missed_taps"].items()]),
         ("Repeated taps", [f"{name}: {count}" for name, count in report["repeated_taps"].items()]),
         ("Screen-to-screen steps", [f"{row['from']} → {row['to']}: {row['count']}" for row in report["steps"]]),
     ]

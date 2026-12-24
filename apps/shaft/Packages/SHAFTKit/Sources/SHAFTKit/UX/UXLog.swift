@@ -90,6 +90,16 @@ public final class UXLog: @unchecked Sendable {
         }
     }
 
+    /// A main-thread stall, while the app is in front: behind other windows the Mac gives it little time, and nobody
+    /// waits for it.
+    func recordStall(ms: Int) {
+        guard isOn else { return }
+        lock.withLock {
+            guard isOn, activeAt != nil else { return }
+            append(.stall, "main", ms: ms)
+        }
+    }
+
     public func screenIn(_ name: UXWord, surface: UXSurface? = nil) -> UUID? {
         lock.withLock {
             guard UXWire.matches(name.text, UXWire.name) else { return nil }
