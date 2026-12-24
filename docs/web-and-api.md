@@ -898,8 +898,10 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   `/i/<name>/transcript?id=<id>` view.
 - **Access** has one panel per Google account, sorted by alias (an account logged out since keeps its panel while it
   still holds grants, so they can be revoked). Each panel shows the account address,
-  a summary of the instance's grants, and controls for Mail, Calendar, Drive, Google Chat, and Meetings.
+  a summary of the instance's grants, and controls for Mail, Calendar, Drive, Google Docs, Google Chat, and Meetings.
   Mail grants cover a label or the whole mailbox, with a separate draft control.
+  The Google Docs section lists documents the instance may read and propose changes to. The picker starts
+  from **Choose documents** (`/google/documents`). See [Changes to Google Docs](integrations.md#changes-to-google-docs).
   **Personal** contains Reminders, Event threads, the operator's location, meetings without an account, and notes
   from Claude sessions. **Shared folders** lists read-only folders by their `shared/<label>/` references and lets the
   operator stop sharing one or all. Shortcuts have their own panel.
@@ -916,6 +918,9 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   Without those credentials, Access shows the setup steps instead of the button. There is no desktop-client fallback.
   The callback requires the same paired browser and a one-use state that expires after ten minutes; PKCE binds the code exchange.
   It checks the signed-in address before saving and returns to Access with a result. Restarting the web server cancels pending logins.
+- **Google Docs proposals** show every changed paragraph before and after on a card in the instance's feed.
+  Only the operator's **Apply** on that card writes. Notifications and **Waiting for You** lead to the card.
+  Telegram replies and typed words cannot apply the proposal.
 - **Approvals** (`/calendar/proposals`) lists pending actions by earliest expiry, followed by up to 30 recent decisions.
   The sidebar shows a pending count beside Reminders. Chats with pending actions link to the approval.
   Each proposal shows the change, calendar, who would be told, warnings, and the expiry in local time.
@@ -1174,7 +1179,7 @@ set by `SHAFT_APP_API_FIXTURES`.
   `/pause` and `/resume` share the web action. `GET /app/v1/services` shows API and scheduler status and the server's version.
   Instance settings have **General**, **Model**, **Usage**, **Voice**, **Access**, and **Server** panes, plus **Watches**
   when the server offers watch settings. The **Access** pane has a card per Google account (its initial, alias,
-  address and a one-line summary of what it grants; open, it shows Mail, Drafts, Calendar, Drive, Google Chat and
+  address and a one-line summary of what it grants; open, it shows Mail, Drafts, Calendar, Drive, Google Docs, Google Chat and
   Meetings for that account alone; with more than one account the cards start folded and stay as the operator left
   them), then **Personal** (Event threads, Reminders, location, meetings without an account, notes from Claude),
   **Shared folders** and **Shortcuts**. The Model pane picks the **Backend** first (Codex plan, Claude Code plan,
@@ -1191,7 +1196,7 @@ set by `SHAFT_APP_API_FIXTURES`.
   `drive`, created paused until your first answered reply; `/setup/autonomy/<name>` then sets whether that reply lets it
   work on its own, `shaft first-reply`), offers four starting drives, stores the provider and
   web-search keys (`/setup/secret`, on the verb's stdin), switches and checks the provider, grants folders, the
-  browser, Gmail labels, calendars, Drive and Chat (`/app/v1/access/<name>`), sets a Telegram bot, and last asks the
+  browser, Gmail labels, calendars, Drive, Google Docs and Chat (`/app/v1/access/<name>`), sets a Telegram bot, and last asks the
   instance for its welcome (`/setup/hello/<name>`). Each runs the CLI verb as the device. See
   [the contract](app-api.md#18-setup).
 - Documents and comments, feedback, attachments and archived threads are there too, each through the web UI's own
@@ -1267,6 +1272,7 @@ families from `supervisor/web.py`; `/app/v1` is specified separately.
 | GET | `/fragment/experiments`, `/fragment/trials`, `/fragment/trials/<n>/<id>`, `/fragment/settings`, `/fragment/services`, `/fragment/services/log` | Refreshable status and report fragments |
 | GET | `/chatfiles/<cid>/<k>/<j>`, `/files/<file>/<j>` | Chat and message attachments |
 | GET | `/google/login`, `/google/callback` | Re-login for existing Google accounts |
+| GET | `/google/documents` | Open Google's picker to grant Google Docs access to an instance |
 | GET | `/push/key`, `/push/status`, `/push/latest`, `/push/token` | Web Push JSON; latest/token additionally require `Sec-Fetch-Site: same-origin` |
 | POST | `/push/subscribe`, `/push/unsubscribe`, `/unpair` | Browser notification registration and revocation |
 | POST | `/seen` | Advance the operator's shared conversation read mark (`inst`, `key`, `last`, optional `count`; CSRF required) |

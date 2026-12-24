@@ -46,7 +46,8 @@ duplicate tests. The default gate timeout is 300 seconds.
   Trials never take an instance's time on the local model.
 - Operator mail, Drive, Google Chat, Signal and WhatsApp go only through broker tools. Instances hold no account
   credentials. Check label grants on every returned, read, or downloaded mail thread.
-  Check Drive grants and reach on every file.
+  Check Drive grants and reach on every file. For Google Docs proposals, check the per-document grant and write
+  only on the operator's Apply, against the displayed paragraphs and the revision just read.
 
 ## Hard boundaries
 

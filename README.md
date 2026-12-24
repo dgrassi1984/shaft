@@ -127,8 +127,8 @@ Settings lets you turn the check off.
    descriptions, that function stays off and the app says why.
 5. **Your instance**: its name, your name, and its drive (what it is for), started from one of four presets you can
    edit. It is created paused.
-6. **Access**: what it may read, each optional: a folder, the browser, web search (a ScrapeBadger key), a Telegram bot,
-   and your Gmail labels, calendars, Drive and Google Chat (a guided Google Cloud setup). Add more read-only folders
+6. **Access**: optional grants cover a folder, the browser, web search (a ScrapeBadger key), a Telegram bot,
+   and Gmail labels, calendars, Drive, chosen Google Docs and Google Chat (a guided Google Cloud setup). Add more read-only folders
    later in **Instance Settings → Access** or from the composer's **+ → Folder…**. Access also manages whole-mailbox
    Gmail, meeting transcripts, Shortcuts, Reminders, and notes from Claude.
 7. **How it works alone**: whether your first reply lets it work on its own on the scheduler or keeps it paused,
@@ -249,8 +249,9 @@ The developer path, from a terminal. It needs no local model, only cloud API key
 
 - **Local and self-hosted models**, and routing through a Codex, Grok, Claude or Antigravity plan: [local models](docs/local-model.md).
 - **Access grants** cover any number of read-only folders (`shared/<label>/`), Gmail labels or the whole mailbox
-  with optional drafts, calendars, Drive, Google Chat, meeting transcripts, Shortcuts, Reminders, and notes from
-  Claude. Calendar changes that involve other people wait for your approval. Manage grants in the instance's **Settings → Access**, the web **Access** page, or the CLI.
+  with optional drafts, calendars, Drive, chosen Google Docs, Google Chat, meeting transcripts, Shortcuts, Reminders, and notes from
+  Claude. Calendar changes that involve other people wait for the operator's approval. Changes to chosen Google Docs
+  wait for the operator's **Apply** on the proposal card. Manage grants in the instance's **Settings → Access**, the web **Access** page, or the CLI.
   [Integrations](docs/integrations.md) also covers instance-owned Google accounts, scheduled jobs, images,
   speaking voices, and shared Chromium.
 - **Meetings** can be recorded on Mac, iPhone, or iPad. Listen transcribes audio and identifies speakers on an
@@ -288,7 +289,7 @@ services, as [moving SHAFT to a new Mac](docs/migration.md) describes, including
 | [Web UI and API](docs/web-and-api.md) | Terminal client, web UI/PWA, chat API, inbox |
 | [App API](docs/app-api.md) | The `/app/v1` contract the native apps use |
 | [Native apps](apps/shaft/README.md) | Building, signing and installing the iOS and macOS apps |
-| [Integrations](docs/integrations.md) | Telegram, Google mail/calendar/Drive/Chat, jobs, images, browser |
+| [Integrations](docs/integrations.md) | Telegram, Gmail, Calendar, Drive, Google Docs, Google Chat, jobs, images, browser |
 | [Meetings](docs/meetings.md) | Recording, local transcription, speaker voiceprints, and transcript grants |
 | [Android device control](docs/android-device-control.md) | Feasibility of phone calls and other app actions from SHAFT Desk |
 | [Local models](docs/local-model.md) | Local MLX model, self-hosted servers, Codex, Grok, Claude and Antigravity plans |

@@ -706,11 +706,11 @@ else `confirm` is set (ask first) and the failed try is kept.
 | `file` | str | its file name in the message log: rating target, `/messages/<file>` in the web UI |
 | `ts` | timestamp | |
 | `kind` | str | `"message"` or `"question"` |
-| `choices` | object or null | `{options: [{label, detail}], multiple}`; 2–6 options, `detail` is text or null, `multiple` defaults to false. The web UI offers Other free text except on Google Docs proposals. |
+| `choices` | object or null | `{options: [{label, detail}], multiple}`. There are 2–6 options. `detail` is text or null. `multiple` defaults to false. The standard choice card offers Other text. |
 | `answer` | object or null | `{picked: [int], other: str or null, ts: timestamp}`; sorted zero-based option indices and the operator's answer time. Optional `text` is the unsigned text sent when the operator changed a Google Chat draft. |
 | `draft` | object or null | `{app: "gchat", label: str, text: str, signature: str or null, max: int}` for an open choice card with a pending Google Chat draft. The text excludes the added signature, which follows the current grant. `max` is 4000 Unicode code points. |
 | `mail_draft` | object, or absent | an email draft the instance left in the operator's Gmail, on its card: see below. Absent for every other message. |
-| `doc_edit` | object or absent | a proposed change to a Google Doc, shown with Apply and Don’t apply. See below. |
+| `doc_edit` | object, or absent | a proposed change to a Google Doc on its card, described below. |
 | `open` | bool | question still waiting in the operator inbox, neither answered nor archived; always false for a message. |
 | `from_cycle` | bool | written later, in a cycle, for work queued in this thread: part of the thread (shown "⏾ from its cycle") |
 | `re` | object or null | in From: `{"cid", "title"}` of the archived thread it answers (shown as a link to that archived thread) |
@@ -720,6 +720,17 @@ else `confirm` is set (ask first) and the failed try is kept.
 | `attachments` | list | `{name, bytes, image, text, url}` |
 | `rating` | object or null | §4.5 |
 
+`doc_edit` is `{state, account, title, note, url, changes: [{tab, before, after}], applied, said}`.
+`account` is the Google alias and `url` opens the document. `note` is the instance's reason and may be empty.
+Each change contains the full affected paragraphs before and after the edit. `tab` is the tab title, or an empty
+string for a single-tab document. Render every change on the card. The message's `text` says the same in
+Markdown, for a client that draws no card.
+
+`state` is `pending`, `applied`, `stale`, `unknown`, `discarded` or `failed`. `stale` means the paragraphs changed
+and SHAFT made no write. `unknown` means SHAFT could not confirm the result after losing Google's response.
+`discarded` means the proposal was declined. `failed` means the card was never shown. `applied` is the local
+ISO timestamp when applied, or null in other states. `said` is the outcome text, or null while pending.
+
 `mail_draft`: `{state, account, from, to, cc, bcc, subject, text, formatted, attachments: [{name, size}], version, max, url,
 sent, how}`. `state` is `pending` (editable while the item is `open`), `sent` (`sent`: ISO local time; `how`: `card`, or
 `gmail` when it was sent there), `gone` (no longer in Gmail's Drafts: sent or deleted there), `replaced` (the instance wrote it again: a newer card follows),
@@ -728,12 +739,6 @@ operator edits them (`Anna <a@example.com>, "Doe, Jane" <j@example.com>`); `""` 
 formatting or images made in Gmail, lost only if its text is changed here. `version` names the version shown and goes back
 with Send. `max` is the text's limit in Unicode code points (50000). `url` opens the draft in Gmail, null once it is not
 there. Once settled, `text` is cut to 4000 characters.
-
-`doc_edit` has `{state, account, title, note, url, changes, applied, said}`. Each change has
-`{tab, before, after}`. `tab` is empty for a document with one tab. `state` is `pending`, `applied`,
-`discarded`, `stale`, `unknown`, or `failed`. `applied` is the ISO local time of a successful
-application or null. `said` describes a settled proposal and is null while pending. The message's
-`text` carries a Markdown fallback.
 
 The span (`web_chat.sent_during`): from the chat's start, and after it ended too until the operator's next message
 starts a new chat; a past chat keeps its own span; with no chat, since the last one was cleared or ended, or, if it
@@ -1013,6 +1018,13 @@ refused or could not be reached (when its answer was lost the message says the e
 Send checks first), with `fix` (§1.5) when a login or a scope is missing. The card stays open after `400`,
 `changed` and `502`. Don't send (`picked: [1]`) leaves the draft in Gmail. `mail` on another question: `400 bad_answer`.
 
+For a Google Docs proposal (`doc_edit`), Apply is `picked: [0]` and Don't apply is `picked: [1]`.
+Apply with nonempty `other` returns `400 bad_answer`. Offer Apply only on the card that shows all changed
+paragraphs. A stale proposal closes with `200` and the outcome in `said`. A revoked grant returns
+`409 not_applied`. A Google refusal or an uncertain result returns `502 not_applied` with an optional
+`fix` (§1.5). The card stays open after these errors. If Google's response was lost, pressing Apply again
+checks the document before attempting a write.
+
 Returns `200 {said, answer: {picked, other, ts}}` with optional `answer.text` as described above. The same question and `mid` return the original result.
 A different `mid` after an answer returns `409 {error: {code: "answered", message, answer}}`. A question answered or
 closed another way (a quoted Reply, Telegram) returns `409 closed`. Send as me can also acknowledge a draft already
@@ -1022,7 +1034,8 @@ from another instance returns `404 not_found`.
 
 The reply quotes the question and states the selected labels under `Answer:`, with `Other:` on its own line. It
 answers its question by file (`In-Reply-To`), so it is final (no Cancel), and its quote closes no other question.
-The answer is recorded before it is delivered, and a refused delivery takes it back.
+The answer is recorded before it is delivered. A refused delivery usually takes it back. A Google Docs Apply
+outcome still closes the card if the instance could not be told.
 Open threads receive a normal operator turn. From and ended threads receive an inbox reply for the next cycle,
 which wakes the instance. The question leaves the operator inbox and its `open` becomes false. Structured answers
 persist in `.supervisor/question-answers.json`, keyed by question file, under a lock with atomic replacement.
@@ -2710,8 +2723,8 @@ verb's **stdin**, never into its arguments, a log line or an answer.
 | POST | `/urgent-alerts/<n>/cancel` | `{id}` | 200, the fresh urgent alerts object (§18.6.3) |
 | GET | `/google/<alias>/labels` | | 200, `{"alias", "labels": [str]}` (§18.7) |
 | GET | `/google/<alias>/calendars` | | 200, `{"alias", "calendars": [{id, title, primary, access}]}` (§18.7) |
-| POST | `/google/<alias>/documents` | `{"name": "example"}` | 200, `{"url"}` for Google's picker (loopback only) |
-| GET | `/google/<alias>/documents` | | 200, `{"state", "granted", "refused", "error"}` (loopback only) |
+| POST | `/google/<alias>/documents` | `{"name"}` | 200, `{"url"}` (§18.7.1) |
+| GET | `/google/<alias>/documents` | | 200, picker status (§18.7.1) |
 | POST | `/setup/hello/<n>` | (empty) | 200, `{"said", "chat": {"id", "title"}}` (§18.8) |
 | POST | `/setup/autonomy/<n>` | `{then}` | 200, `{"instance", "then"}` (§18.9) |
 
@@ -2875,7 +2888,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `mail_watch` | [{`account`, `label`}] | labels chosen for the mail watch (`WATCH_MAIL`): an account listed is watched under these alone, one not listed under every label it reads |
 | `calendar` | [{`account`, `calendar`, `name`, `write`: bool}] | calendars by id, with their title when granted |
 | `drive` | [{`account`, `reach`}] | `reach` `own` or `all` |
-| `docs` | [{`account`, `file`, `name`}] | Google Docs the instance may propose changes to, by account alias and document ID, with the title when granted |
+| `docs` | [{`account`, `file`, `name`}] | Google Docs the instance may read and propose changes to. `file` is the Google document ID. |
 | `chat` | [{`account`, `send`: bool, `signed`: bool}] | Google Chat accounts; `send`: it may write drafts the operator sends as himself (`gchat_draft`); `signed`: posts open with the instance's signature |
 | `messengers` | [{`app`, `name`, `state`, `problem`: str or null, `all`: bool, `chats`: [{`id`, `name`}]}] | Signal and WhatsApp on the server's Mac. `app`: `signal` or `whatsapp`; `state`: `ready`, `absent` (not set up there), `needs-app`, `needs-disk-access`, `needs-keychain`, `timeout` or `failed`; `problem`: what to do, in words, null when ready; `all`: every conversation is granted; `chats`: the conversations granted one by one, as named then |
 | `meetings` | [{`account`}] (optional) | Accounts whose published meeting transcripts the instance may read. Omitted when there are no filed-account grants. |
@@ -2909,7 +2922,7 @@ object:
 | `mail_watch` | `alias`, `what` (a label it reads; revoke: optional) | `mail <n> watch <alias> <what>` for grant, `mail <n> unwatch <alias> [<what>]` for revoke (without `what`: every label it reads is watched again); `what: "*"` or a grant without `what`: `400 bad_request`; a label it cannot read: `409 refused` |
 | `calendar` | `alias`, `what` (`primary`, a title or an id), `writable` | `calendar <n> grant|revoke <alias> <what>`; a writable grant first resolves `what` to the calendar's id once (`calendar.grant_id`; unresolvable: `409 refused`, nothing granted), then runs `grant` and `grant-write` with that id, so a concurrent grant on the same account never receives this request's write; `writable` revoke: `revoke-write` |
 | `drive` | `alias`, `all` | `gdrive <n> grant <alias> [--all]` / `revoke <alias>` |
-| `docs` | `alias`, `what` (Google Docs link or ID) | `gdocs <n> grant <alias> <link-or-id>` / `revoke <alias> <link-or-id>` |
+| `docs` | `alias`, `what` (Google Docs link or ID) | `gdocs <n> grant|revoke <alias> <what>` |
 | `chat` | `alias`, `writable`, `signed` | `gchat <n> grant|revoke <alias>`; `writable: true`: `grant-send|revoke-send` (drafts the operator sends; revoking them keeps reading); `signed: true`: `sign|unsign` (requires drafts to enable; cannot be combined with `writable`, 400) |
 | `messenger` | `app`, and either `what` (a conversation's id, §18.7) or `all` (`true`) | `messenger <n> grant|revoke <app> <what>|--all`; an archive that cannot be read: `409 refused` with what to do |
 | `meetings` | Either `alias` or `"unfiled": true` | `meetings grant` or `meetings revoke` uses the alias or `--unfiled`. |
@@ -2928,6 +2941,10 @@ object:
 | `browser_act` | None | `tabs <n> act on\|off` |
 | `browser_never` | `what` (a host name) | `tabs <n> never <what>` for grant and `tabs <n> allow <what>` for revoke |
 | `tailnet` | `what` (`host:port`; revoke: optional) | `tailnet <n> grant|revoke <what>`, edited in the settings file with compare-and-set on what the verb read; revoke without `what`: `tailnet <n> off`. A `what` that is not `host:port`: `400 bad_request` |
+
+For a Google Docs grant change, send `{"grant":"docs","action":"grant","alias":"example","what":"<link-or-id>"}`.
+Use `action: "revoke"` to remove it. Granting by link or ID requires Google to have already authorized SHAFT to
+edit that document.
 
 A folder grant adds `granted` to the fresh access object. It is the server-resolved `{label, path}`, or `null`
 if the path is no longer in the grants. Use the label as `shared/<label>/`.
@@ -3011,14 +3028,6 @@ What a mail or calendar grant may name, read live from Google with the operator'
 An account that is not logged in, or whose login lacks `gmail.readonly` / `calendar.readonly`, is `409 refused` with
 the command that fixes it; Google's own error (`Google answered HTTP …`) is `409 refused` too.
 
-`POST /google/<alias>/documents` starts Google's document picker for the named instance and returns `{"url"}`.
-While it waits, another POST for the same instance returns that URL. A POST for a different instance on the same
-alias returns 409. Both methods require a loopback connection.
-
-`GET /google/<alias>/documents` returns the last pick for the alias. `state` is `none`, `waiting`, `done`, or
-`failed`. `granted` is an array of `{account, file, name}` objects. `refused` is an array of strings for documents
-that could not be granted. `error` is a string on failure or null. A pick is done when at least one grant succeeds.
-
 `POST /app/v1/apple-reminders/allow` opens the macOS Reminders permission prompt on the server's Mac and returns
 `{said}` at once. Check the instance's access again to see the new state.
 
@@ -3031,6 +3040,18 @@ The account itself is not made through a route: the Mac app's setup wizard runs 
 (the Desktop app client's JSON on stdin) and `shaft google login google <address> --client google --json` as local
 processes of the installed server, since the consent's loopback listener lives in that process for the minutes it
 takes (docs/integrations.md, "Google accounts").
+
+#### 18.7.1 Google Docs picker
+
+`POST /app/v1/google/<alias>/documents` takes `{"name": str}`, where `name` is the instance that receives
+the grants. It returns `{"url": str}` for Google's picker, and the same URL again while that pick waits. A pick
+already waiting on that account for another instance returns `409`.
+
+`GET /app/v1/google/<alias>/documents` reports the last pick as `{state, granted, refused, error}`.
+`state` is `none`, `waiting`, `done` or `failed`. On completion, `granted` lists the
+`{account, file, name}` grants and `refused` lists reasons for rejected documents. A pick is `done` when at least one
+document was granted. `error` describes a failed
+pick. Both routes require a paired bearer over loopback. Other connections receive `403 local_only`.
 
 ### 18.8 `POST /setup/hello/<n>`
 
