@@ -92,6 +92,17 @@ class UXLogTest(AppTest):
         self.assertEqual(stat.S_IMODE(self.day_file().stat().st_mode), 0o600)
         self.assertEqual(stat.S_IMODE((self.folder / ".lock").stat().st_mode), 0o600)
 
+    def test_app_version_and_build_digit_limits(self):
+        for field, value in (("version", "10000.1.1"), ("version", "1.10000.1"),
+                             ("version", "1.1.10000"), ("build", "12345678901")):
+            with self.subTest(field=field, value=value):
+                data = {**batch(event()), "app": {**APP, field: value}}
+                self.error(self.api(PATH, "POST", data), 400, "bad_request")
+        app = {**APP, "version": "1234.5678.9012", "build": "1234567890"}
+        self.assertEqual(self.post({**batch(event()), "app": app}), {"kept": 1, "dropped": 0})
+        row, = ux_log.read()
+        self.assertEqual((row["v"], row["b"]), (app["version"], app["build"]))
+
     def test_retention_and_reader_skip_torn_lines_and_deduplicate_across_days(self):
         self.folder.mkdir()
         self.day_file(2).write_bytes(b"old")
@@ -135,6 +146,26 @@ class UXLogTest(AppTest):
 
 
 class UXReportTest(unittest.TestCase):
+    def test_mac_mouse_down_of_a_gesture_is_not_a_tap(self):
+        for kind in ("drag", "swipe", "press"):
+            for surface, end, session, intervening, missed, repeated in (
+                ("mac", (10, 20), SESSION, False, 2, {}),
+                ("mac", (10, 21), SESSION, False, 3, {"List": 1}),
+                ("mac", (10, 20), "fedcba9876543210", False, 3, {"List": 1}),
+                ("mac", (10, 20), SESSION, True, 3, {"List": 1}),
+                ("iphone", (10, 20), SESSION, False, 3, {"List": 1}),
+            ):
+                with self.subTest(kind=kind, surface=surface, end=end, session=session, intervening=intervening):
+                    rows = [event(q, "pointer", "tap", srf=surface, scr="List", f={"x": 10, "y": 20})
+                            for q in (1, 2, 3)]
+                    rows.append(event(4, "notice", "widget"))
+                    if intervening:
+                        rows.append(event(5, "pointer", "scroll", srf=surface, f={"x": 10, "y": 20}))
+                    rows.append(event(6, "pointer", kind, s=session, srf=surface, t=250, f={"x": end[0], "y": end[1]}))
+                    report = ux_report.summarize(rows[::-1])
+                    self.assertEqual(report["missed_taps"], {"List": missed})
+                    self.assertEqual(report["repeated_taps"], repeated)
+
     def test_report_counts_and_timings(self):
         rows = [
             event(0, "session", "start"),

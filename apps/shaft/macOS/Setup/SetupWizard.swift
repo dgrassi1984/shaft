@@ -28,7 +28,7 @@ struct SetupWizard: View {
                 Rectangle().fill(Color.hairline).frame(width: 1).ignoresSafeArea()
                 VStack(spacing: 0) {
                     content
-                        .uxScreen(logScreen)
+                        .uxScreen(uxName)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     footer
                 }
@@ -40,7 +40,7 @@ struct SetupWizard: View {
         }
     }
 
-    private var logScreen: UXWord {
+    private var uxName: UXWord {
         if connecting { return "setup.pairing" }
         return switch setup.state.step {
         case .welcome: "setup.welcome"

@@ -13,7 +13,7 @@ public final class UXLog: @unchecked Sendable {
     private struct Screen {
         let name: UXWord
         let surface: UXSurface
-        let entered: TimeInterval
+        var entered: TimeInterval
     }
 
     private let lock = NSLock()
@@ -90,13 +90,12 @@ public final class UXLog: @unchecked Sendable {
     }
 
     public func screenIn(_ name: UXWord, surface: UXSurface? = nil) -> UUID? {
-        guard isOn else { return nil }
-        return lock.withLock {
-            guard isOn, UXWire.matches(name.text, UXWire.name) else { return nil }
+        lock.withLock {
+            guard UXWire.matches(name.text, UXWire.name) else { return nil }
             let surface = surface ?? storedSurface
             let id = UUID()
-            screens.append((id, Screen(name: name, surface: surface, entered: activeTime(at: uptime()))))
-            append(.screen, name.text, surface: surface, ["phase": .word("in")])
+            screens.append((id, Screen(name: name, surface: surface, entered: isOn ? activeTime(at: uptime()) : 0)))
+            if isOn { append(.screen, name.text, surface: surface, ["phase": .word("in")]) }
             return id
         }
     }
@@ -104,8 +103,9 @@ public final class UXLog: @unchecked Sendable {
     public func screenOut(_ token: UUID?) {
         guard let token else { return }
         lock.withLock {
-            guard isOn, let index = screens.firstIndex(where: { $0.0 == token }) else { return }
+            guard let index = screens.firstIndex(where: { $0.0 == token }) else { return }
             let screen = screens.remove(at: index).1
+            guard isOn else { return }
             let ms = UXWire.milliseconds(activeTime(at: uptime()) - screen.entered)
             append(.screen, screen.name.text, ms: ms, surface: screen.surface, ["phase": .word("out")])
         }
@@ -183,6 +183,12 @@ public final class UXLog: @unchecked Sendable {
             recording.store(true, ordering: .relaxed)
             if activeAt == nil, backgroundAt == nil { activeAt = uptime() }
             append(.session, "enabled")
+            let entered = activeTime(at: uptime())
+            for index in screens.indices {
+                screens[index].1.entered = entered
+                let screen = screens[index].1
+                append(.screen, screen.name.text, surface: screen.surface, ["phase": .word("in")])
+            }
         }
     }
 
@@ -190,7 +196,6 @@ public final class UXLog: @unchecked Sendable {
         recording.store(false, ordering: .relaxed)
         revision += 1
         rows.removeAll()
-        screens.removeAll()
         sends.removeAll()
         streamTimings.removeAll()
         stopWrite()
@@ -256,12 +261,23 @@ public final class UXLog: @unchecked Sendable {
 }
 
 extension UXLog {
+    private static let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
+    private static let appBuild = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
+
     struct Segment {
         let url: URL
         let count: Int
         let bytes: Int
 
-        var batch: String { url.deletingPathExtension().lastPathComponent }
+        var batch: String { String(url.deletingPathExtension().lastPathComponent.prefix { $0 != "_" }) }
+
+        var release: (version: String, build: String) {
+            let parts = url.deletingPathExtension().lastPathComponent.split(separator: "_", omittingEmptySubsequences: false)
+            guard parts.count == 3, !parts[1].isEmpty, !parts[2].isEmpty else {
+                return (UXLog.appVersion, UXLog.appBuild)
+            }
+            return (String(parts[1]), String(parts[2]))
+        }
     }
 
     var waitingCount: Int {
@@ -354,7 +370,7 @@ extension UXLog {
                 }
                 lastBatch = max(lastBatch + 1, Int(now().timeIntervalSince1970 * 1000))
                 let name = String(format: "%019lld", Int64(lastBatch)) + "-" + UUID().uuidString.lowercased()
-                let url = directory.appending(path: name + ".jsonl")
+                let url = directory.appending(path: "\(name)_\(Self.appVersion)_\(Self.appBuild).jsonl")
                 #if os(iOS)
                 try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
                 #else
@@ -422,7 +438,7 @@ extension UXLog {
 }
 
 extension UXLog {
-    func beginSend(_ message: OutgoingMessage, instance: String, server: URL) {
+    func beginSend(_ message: OutgoingMessage, instance: String, server: URL, surface: UXSurface? = nil) {
         guard isOn else { return }
         lock.withLock {
             guard isOn, matches(server) else { return }
@@ -431,29 +447,29 @@ extension UXLog {
             if sends.count >= 256, let oldest = sends.min(by: { $0.value.started < $1.value.started }) {
                 sends[oldest.key] = nil
             }
-            sends[message.mid] = UXSendTiming(instance: instance, cid: message.sentCid, started: at,
-                                              expectsReply: message.mode != .background)
+            sends[message.mid] = UXSendTiming(instance: instance, started: at,
+                                              expectsReply: message.mode != .background, surface: surface)
         }
     }
 
-    func acceptedSend(_ mid: String, cid: String?, server: URL) {
+    func acceptedSend(_ mid: String, server: URL) {
         guard isOn else { return }
         lock.withLock {
             guard isOn, matches(server), var send = sends[mid], !send.accepted else { return }
-            append(.wait, "send", ms: UXWire.milliseconds(uptime() - send.started))
+            append(.wait, "send", ms: UXWire.milliseconds(uptime() - send.started), surface: send.surface)
             send.accepted = true
-            send.cid = cid ?? send.cid
             sends[mid] = send.ended || !send.expectsReply ? nil : send
         }
     }
 
+    /// The message's own id finds its reply: the chat's would not do (the main one is "from" where it is sent to, and
+    /// has another id in its feed).
     func observeReply(_ feed: Feed, server: URL) {
         guard isOn else { return }
         lock.withLock {
             guard isOn, matches(server) else { return }
             let observed = uptime()
             for (mid, var send) in sends where send.expectsReply && !send.ended && send.instance == feed.instance {
-                if let cid = send.cid, cid != feed.content?.chat?.id { continue }
                 if observed - send.started >= 86_400 { sends[mid] = nil; continue }
                 let match = feed.uxReply(to: mid)
                 if let reply = match.live {
@@ -496,11 +512,11 @@ extension UXLog {
 
     private func markReply(_ send: inout UXSendTiming, textAt: TimeInterval?, endAt: TimeInterval?) {
         if let textAt, textAt >= send.started, !send.firstText {
-            append(.wait, "first_text", ms: UXWire.milliseconds(textAt - send.started))
+            append(.wait, "first_text", ms: UXWire.milliseconds(textAt - send.started), surface: send.surface)
             send.firstText = true
         }
         if let endAt, endAt >= send.started {
-            append(.wait, "reply", ms: UXWire.milliseconds(endAt - send.started))
+            append(.wait, "reply", ms: UXWire.milliseconds(endAt - send.started), surface: send.surface)
             send.ended = true
         }
     }

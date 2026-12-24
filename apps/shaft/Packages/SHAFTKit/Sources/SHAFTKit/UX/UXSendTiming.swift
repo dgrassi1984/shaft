@@ -3,9 +3,9 @@ import Foundation
 /// Correlation lives in memory. Only the elapsed time reaches a row.
 struct UXSendTiming {
     let instance: String
-    var cid: String?
     let started: TimeInterval
     let expectsReply: Bool
+    let surface: UXSurface?
     var accepted = false
     var firstText = false
     var ended = false

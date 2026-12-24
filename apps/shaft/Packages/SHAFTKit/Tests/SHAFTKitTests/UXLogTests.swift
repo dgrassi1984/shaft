@@ -9,7 +9,8 @@ struct UXLogTests {
         let log = fixture.makeLog()
         #expect(!log.isOn)
         log.record(.control, "button", ["via": .word("key")])
-        #expect(log.screenIn("work") == nil)
+        let token = try #require(log.screenIn("work"))
+        log.screenOut(token)
         log.background()
         log.flush()
         #expect(log.waitingCount == 0)
@@ -24,6 +25,38 @@ struct UXLogTests {
         log.flush()
         #expect(log.waitingCount == 0)
         #expect(try fixture.files().isEmpty)
+    }
+
+    @Test func visibleScreensReturnWhenRecordingIsEnabled() throws {
+        let fixture = UXFixture()
+        let log = fixture.makeLog()
+        let work = try #require(log.screenIn("work", surface: .ipad))
+        let detail = try #require(log.screenIn("detail", surface: .ipad))
+        let settings = try #require(log.screenIn("settings", surface: .mac))
+        fixture.time.set(2)
+        log.setOn(true)
+        log.flush()
+        let first = try fixture.rows()
+        #expect(first.compactMap { $0["n"] as? String } == ["start", "enabled", "work", "detail", "settings"])
+        #expect(first.dropFirst(2).compactMap { $0["srf"] as? String } == ["ipad", "ipad", "mac"])
+
+        log.setOn(false)
+        log.screenOut(detail)
+        log.screenOut(settings)
+        log.flush()
+        #expect(try fixture.files().isEmpty)
+        fixture.time.set(10)
+        log.setOn(true)
+        log.setOn(true)
+        log.record(.control, "button", surface: .ipad)
+        fixture.time.set(11)
+        log.screenOut(work)
+        log.flush()
+
+        let rows = try fixture.rows()
+        #expect(rows.compactMap { $0["n"] as? String } == ["enabled", "work", "button", "work"])
+        #expect(rows.first { $0["n"] as? String == "button" }?["scr"] as? String == "work")
+        #expect(rows.last?["ms"] as? Int == 1_000)
     }
 
     @Test func wireShapeAndRestartReuseDiskButRotateSession() throws {
@@ -158,7 +191,7 @@ struct UXLogTests {
     @Test func requestTemplatingAndPollFiltering() throws {
         let fixture = UXFixture(on: true)
         let log = fixture.makeLog()
-        log.recordRequest(method: "GET", path: "/app/v1/chat/private-agent/cid-991/feed?op=me@example.com", ms: 14,
+        log.recordRequest(method: "GET", path: "/app/v1/chat/private-agent/cid-991/feed?op=me@example.com", ms: 314,
                           status: 200, bytes: 1_024)
         log.recordRequest(method: "GET", path: "/app/v1/file/notes/quarterly%20review.txt/me@example.com", ms: 99,
                           status: 403, bytes: 0)
@@ -170,24 +203,79 @@ struct UXLogTests {
                           status: 200, bytes: 0)
         log.recordRequest(method: "GET", path: "/app/v1/waiting", ms: 1_000, status: 200, bytes: 0)
         log.recordRequest(method: "GET", path: "/app/v1/unread", ms: 1_001, status: 200, bytes: 0)
+        log.recordRequest(method: "GET", path: "/app/v1/instances", ms: 249, status: 200, bytes: 0)
+        log.recordRequest(method: "POST", path: "/app/v1/chat/example/seen", ms: 5, status: 200, bytes: 0)
         log.recordRequest(method: "POST", path: "/app/v1/ux?private=1", ms: 1, status: 500, bytes: 0)
         log.flush()
 
         let requests = try fixture.rows().filter { $0["k"] as? String == "request" }
         #expect(requests.compactMap { $0["n"] as? String } ==
-                ["GET /chat/*/*/feed", "GET /file/*/*/*", "GET /chat/*/*", "GET /chat/*/*", "GET /unread"])
+                ["GET /chat/*/*/feed", "GET /file/*/*/*", "GET /chat/*/*", "GET /chat/*/*", "GET /unread", "POST /chat/*/seen"])
         #expect((requests[0]["f"] as? [String: Any])?["kb"] as? Double == 1)
         #expect((requests[2]["f"] as? [String: Any])?["failed"] as? Bool == true)
     }
 
-    @Test func onlyLocalSendsProduceReplyWaits() throws {
+    @Test(arguments: ["calendar", "work", "upcoming", "report", "stream"])
+    func routeWordsInIdentifiersAreTemplated(_ identifier: String) {
+        let templates = """
+            /access/* /approvals/*/approve /approvals/*/decline /approvals/*/overreach /artifacts/* /artifacts/*/delete
+            /artifacts/*/rename /artifacts/*/pin /artifacts/*/seen /artifacts/*/page /artifacts/*/word /artifacts/*/state
+            /artifacts/*/deck /artifacts/*/deck/image /artifacts/*/deck/versions /artifacts/*/deck/version
+            /artifacts/*/deck/restore /artifacts/*/deck/google /calendar/* /calendar/*/thread /calendar/*/mute
+            /chat/* /chat/*/model /chat/*/reopen /chat/*/new /chat/*/rename /chat/*/card /chat/*/answer
+            /chat/*/mail-draft /chat/*/send /chat/*/unqueue /chat/*/requeue /chat/*/uncycle /chat/*/recycle /chat/*/stop
+            /chat/*/voice/warm /chat/*/voice/heard /chat/*/voice/position /chat/*/voice/log /chat/*/end
+            /chat/*/clear /chat/*/react /chat/*/seen /chat/*/away /chat/*/stream /chat/*/cowork
+            /chat-models/* /chats/* /commitments/* /contacts/*/confirm /contacts/*/edit /contacts/*/block
+            /contacts/*/unblock /contacts/*/remove /contacts/*/reinvite /contacts/*/topics /contacts/*/topics/*
+            /contacts/*/topics/*/remove /contacts/*/topics/*/share /contacts/*/topics/*/document /contacts/*/messages
+            /contacts/*/messages/*/approve /contacts/*/messages/*/reject /contacts/*/messages/*/dismiss
+            /cycles/* /cycles/*/* /docs/* /docs/*/pin /docs/*/doc /docs/*/rename /docs/*/raw /docs/*/word /docs/*/google
+            /docs/*/save /docs/*/versions /docs/*/version /docs/*/restore /docs/*/suggestion /docs/*/overwritten
+            /docs/*/suggest /docs/*/delete /docs/*/favorite /docs/*/seen /docs/*/comment /docs/*/comment/edit
+            /docs/*/comment/delete /docs/*/comment/send /docs/*/comment/state /feedback/* /file/*/*/* /from/*
+            /google/*/labels /google/*/calendars /google/*/login /instances/*/delete /keys/* /keys/*/delete
+            /map/* /map/*/usual /map/*/forget /meetings/* /meetings/*/chunk/* /meetings/*/upload
+            /meetings/*/finish /meetings/*/reprocess /meetings/*/audio /meetings/*/speakers /meetings/*/clip
+            /meetings/*/transcript.md /meetings/*/transcript.txt /messengers/*/chats /notes/* /orders/* /orders/*/drop
+            /plan/* /receipts/* /reminders/*/complete /reminders/*/snooze /reminders/*/cancel /reminders/*/reopen
+            /reminders/*/update /services/*/restart
+            /settings/* /settings/*/pause /settings/*/resume /setup/telegram/status/* /setup/telegram/pair/*
+            /setup/autonomy/* /setup/hello/* /speakers/* /speakers/*/rename /threads/* /threads/*/pin
+            /threads/*/move /threads/*/sort /threads/*/groups/create /threads/*/groups/rename /threads/*/groups/move
+            /threads/*/groups/delete /threads/*/groups/assign /threads/*/groups/*/context
+            /threads/*/groups/*/context/instructions /threads/*/groups/*/context/source /threads/*/groups/*/context/file
+            /threads/*/groups/*/context/source-remove /threads/*/groups/*/context/decision
+            /threads/*/groups/*/context/decision-edit /threads/*/groups/*/context/decision-remove
+            /threads/*/groups/*/context/person /threads/*/groups/*/context/person-edit
+            /threads/*/groups/*/context/person-remove /threads/*/groups/*/context/question
+            /threads/*/groups/*/context/question-edit /threads/*/groups/*/context/question-remove
+            /threads/*/groups/*/context/replaced-remove /threads/*/groups/*/context/proposal-accept
+            /threads/*/groups/*/context/proposal-dismiss /urgent-alerts/* /urgent-alerts/*/cancel
+            /usage/* /voices/* /voices/*/proposals/* /work/* /work/*/* /work-group/*
+            """
+        func check(_ template: String, method: String, query: String = "") {
+            let path = "/app/v1" + template.replacingOccurrences(of: "*", with: identifier) + query
+            let event = UXRequest.event(method: method, path: path, ms: 14, status: 500, bytes: 0)
+            #expect(event?.name == "\(method) \(template)", "\(method) \(path)")
+        }
+        for template in templates.split(whereSeparator: \.isWhitespace) {
+            check(String(template), method: "POST")
+        }
+        check("/chat/*/*", method: "GET", query: "?wait=0&watch=1")
+        check("/meetings/*", method: "GET", query: "?page=0")
+    }
+
+    @Test(arguments: [UXSurface.iphone, .carplay])
+    func onlyLocalSendsProduceReplyWaits(on surface: UXSurface) throws {
         let fixture = UXFixture(on: true)
         let log = fixture.makeLog()
         let server = URL(string: "https://example.com")!
         let message = OutgoingMessage(text: "example", mode: .now)
-        log.beginSend(message, instance: "example", server: server)
+        log.surface = .iphone
+        log.beginSend(message, instance: "example", server: server, surface: surface == .iphone ? nil : surface)
         fixture.time.set(1)
-        log.acceptedSend(message.mid, cid: nil, server: server)
+        log.acceptedSend(message.mid, server: server)
         fixture.time.set(2)
         let reply = Reply(started: Date(), activity: [], answer: "example", streamId: "reply-id",
                           watchMids: ["remote-send", message.mid])
@@ -201,6 +289,53 @@ struct UXLogTests {
         let waits = try fixture.rows().filter { $0["k"] as? String == "wait" }
         #expect(waits.compactMap { $0["n"] as? String } == ["send", "first_text", "reply"])
         #expect(waits.compactMap { $0["ms"] as? Int } == [1_000, 2_000, 3_000])
+        #expect(waits.compactMap { $0["srf"] as? String } == Array(repeating: surface.rawValue, count: 3))
+    }
+
+    /// Bug 2026-12-24: a message sent in the main conversation (chat "from") never got its first_text and reply rows,
+    /// for the feed names that chat by another id.
+    @Test func aReplyInTheMainConversationIsTimed() throws {
+        let fixture = UXFixture(on: true)
+        let log = fixture.makeLog()
+        let server = URL(string: "https://example.com")!
+        let message = OutgoingMessage(text: "example", mode: .now, cid: "from")
+        log.beginSend(message, instance: "example", server: server)
+        fixture.time.set(1)
+        log.acceptedSend(message.mid, server: server)
+        fixture.time.set(4)
+        let feed = """
+        {"instance":"example","partial":false,"version":"v1","live":"","reply":null,
+         "chat":{"id":"web-1","title":"example","state":"idle","created":"2026-12-24T17:00:00+01:00"},
+         "archived":false,"earlier":0,"items":[
+          {"key":"u0","type":"user","k":0,"ts":"2026-12-24T17:00:00+01:00","text":"example","mid":"\(message.mid)",
+           "interjected":false,"via":null,"attachments":[],"edits":[],"deleted":[],"comments":[],"feedback":[],
+           "reactions":[]},
+          {"key":"a1","type":"assistant","k":1,"ts":"2026-12-24T17:00:04+01:00","content":"answer","activity":[],
+           "incomplete":false,"failure":null,"docs":[],"artifacts":[],"answered":[],"opened":[],"rating":null,
+           "reactions":[],"last":true}],
+         "queued":[],"pending_feedback":[],"pending_edits":[],"mids":["\(message.mid)"],"last":null,
+         "can_stop":false,"can_end":false,"can_clear":false}
+        """
+        log.observeReply(try SHAFTJSON.decoder().decode(Feed.self, from: Data(feed.utf8)), server: server)
+        log.flush()
+
+        let waits = try fixture.rows().filter { $0["k"] as? String == "wait" }
+        #expect(waits.compactMap { $0["n"] as? String } == ["send", "first_text", "reply"])
+        #expect(waits.compactMap { $0["ms"] as? Int } == [1_000, 4_000, 4_000])
+    }
+
+    @Test func composerEditsClearTimingWhenRecordingIsOff() throws {
+        let app = URL(filePath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: app.appending(path: "Shared/Composer/FieldDictation.swift"), encoding: .utf8)
+        // FieldDictation belongs to the app targets, outside SHAFTKit.
+        let clear = #"func clearComposeTiming\(\)\s*\{\s*firstTypedAt = nil\s+wroteDictation = false\s*\}"#
+        let edit = #"func noteEdit\([^\n]*\{\s*let main = of\(chat\)\s*guard UXLog\.shared\.isOn else \{\s*main\.clearComposeTiming\(\)\s*return\s*\}"#
+        let dictation = #"func writeDictation\([^\n]*\{[^\n]*\n(?:[^\n]*\n)*?\s*let main = Self\.of\(chat\)\s*if !UXLog\.shared\.isOn \{ main\.clearComposeTiming\(\) \}\s*else if"#
+        for pattern in [clear, edit, dictation] {
+            #expect(source.range(of: pattern, options: .regularExpression) != nil)
+        }
     }
 }
 
@@ -287,7 +422,7 @@ final class UXFixture {
 
     func rows() throws -> [[String: Any]] {
         try files().flatMap { file in
-            let batch = file.deletingPathExtension().lastPathComponent
+            let batch = file.deletingPathExtension().lastPathComponent.prefix { $0 != "_" }
             #expect(batch.range(of: #"\A[A-Za-z0-9-]{1,64}\z"#, options: .regularExpression) != nil)
             let lines = try Data(contentsOf: file).split(separator: 10)
             #expect((1...200).contains(lines.count))

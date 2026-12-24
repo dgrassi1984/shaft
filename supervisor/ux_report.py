@@ -17,12 +17,21 @@ def _stats(times: list[int]) -> dict:
 
 
 def _tap_counts(session: list[dict], missed: Counter, repeated: Counter) -> None:
+    pointers = sorted((row for row in session if row["k"] == "pointer"), key=lambda row: row["q"])
+    gesture_starts = set()
+    for tap, gesture in pairwise(pointers):
+        if (tap["srf"] == gesture["srf"] == "mac" and tap["n"] == "tap"
+                and gesture["n"] in ("drag", "swipe", "press")):
+            start, end = tap.get("f", {}), gesture.get("f", {})
+            if all(axis in start and start[axis] == end.get(axis) for axis in ("x", "y")):
+                gesture_starts.add(tap["q"])
+
     taps = []
     next_control = None
     for row in reversed(sorted(session, key=lambda row: (row["t"], row["q"]))):
         if row["k"] == "control":
             next_control = row["t"]
-        if row["k"] == "pointer" and row["n"] == "tap":
+        if row["k"] == "pointer" and row["n"] == "tap" and row["q"] not in gesture_starts:
             taps.append(row)
             if next_control is None or next_control - row["t"] > 1000:
                 missed[row.get("scr", "(unknown screen)")] += 1
