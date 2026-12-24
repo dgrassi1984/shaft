@@ -20,7 +20,12 @@ struct PhoneDrawer<Page: View, Panel: View>: View {
     @State private var progress: CGFloat = 0
     @State private var mounted = false
     @State private var dragging = false
-    @State private var window: CGFloat = 393
+    /// Opened or closed by something else (a notification) with the finger still down: what is left of that drag moves
+    /// nothing.
+    @State private var overruled = false
+    @State private var start: CGFloat = 0
+    @State private var drawn = Drawn()
+    @State private var span = Span(window: 393, leading: 0)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(isOpen: Binding<Bool>, opens: Bool, @ViewBuilder page: () -> Page, @ViewBuilder panel: () -> Panel) {
@@ -30,11 +35,14 @@ struct PhoneDrawer<Page: View, Panel: View>: View {
         self.panel = panel()
     }
 
-    private var width: CGFloat { DrawerMotion.width(window: window) }
+    private var width: CGFloat { DrawerMotion.width(window: span.window) }
 
     var body: some View {
         ZStack(alignment: .leading) {
             page
+                // Covered for as long as any of the panel shows, a drag held open too: the chat marks nothing read.
+                .transformEnvironment(\.chatCovered) { $0 = $0 || isOpen || mounted }
+                .transformEnvironment(\.pageCovered) { $0 = $0 || isOpen || mounted }
                 .accessibilityHidden(isOpen)
             if mounted {
                 Color.black.opacity(0.4 * progress)
@@ -45,8 +53,8 @@ struct PhoneDrawer<Page: View, Panel: View>: View {
                 panel
                     .frame(width: width)
                     .background(Color.elevated.ignoresSafeArea())
-                    // The whole window's width away when closed: past the cutout too, with the phone on its side.
-                    .offset(x: (progress - 1) * (progress > 0 ? width : window))
+                    // Away past the cutout too, with the phone on its side.
+                    .modifier(Slide(progress: progress, travel: width + span.leading, drawn: drawn))
                     .accessibilityElement(children: .contain)
                     .accessibilityAddTraits(.isModal)
                     .accessibilityAction(.escape) { isOpen = false }
@@ -54,12 +62,16 @@ struct PhoneDrawer<Page: View, Panel: View>: View {
                     .onAppear { if isOpen { settle() } }
             }
         }
-        .background {
-            Color.clear.ignoresSafeArea()
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { window = $0 }
-        }
+        .onGeometryChange(for: Span.self) {
+            Span(window: $0.size.width + $0.safeAreaInsets.leading + $0.safeAreaInsets.trailing,
+                 leading: $0.safeAreaInsets.leading)
+        } action: { span = $0 }
         .gesture(DrawerPan(open: isOpen, enabled: isOpen || opens, changed: follow, ended: release))
         .onChange(of: isOpen) { _, open in
+            if dragging {
+                dragging = false
+                overruled = true
+            }
             if open {
                 dismissKeyboard()
                 guard mounted else { mounted = true; return }
@@ -69,16 +81,19 @@ struct PhoneDrawer<Page: View, Panel: View>: View {
     }
 
     private func follow(_ translation: CGFloat) {
+        guard !overruled else { return }
         if !dragging {
             dragging = true
+            start = mounted ? drawn.progress : 0
             dismissKeyboard()
             mounted = true
         }
-        progress = DrawerMotion.progress(open: isOpen, translation: translation, width: width)
+        progress = DrawerMotion.progress(from: start, translation: translation, width: width)
     }
 
     /// The finger left: `velocity` nil when the system took the drag away, and the drawer goes back.
     private func release(_ velocity: CGFloat?) {
+        overruled = false
         guard dragging else { return }
         dragging = false
         let open = velocity.map { DrawerMotion.opens(progress: progress, velocity: $0, width: width) } ?? isOpen
@@ -96,6 +111,34 @@ struct PhoneDrawer<Page: View, Panel: View>: View {
     /// The composer's keyboard would stand over the list.
     private func dismissKeyboard() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+}
+
+/// The window's width and what its leading cutout takes of it.
+private struct Span: Equatable {
+    var window: CGFloat
+    var leading: CGFloat
+}
+
+/// Where the panel is on screen while it moves on its own: the state already holds where it is going.
+@MainActor
+private final class Drawn {
+    var progress: CGFloat = 0
+}
+
+private struct Slide: ViewModifier, Animatable {
+    var progress: CGFloat
+    let travel: CGFloat
+    let drawn: Drawn
+
+    nonisolated var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        drawn.progress = progress
+        return content.offset(x: (progress - 1) * travel)
     }
 }
 

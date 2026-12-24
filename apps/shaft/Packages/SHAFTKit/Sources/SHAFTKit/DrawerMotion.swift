@@ -21,9 +21,10 @@ public enum DrawerMotion {
         abs(velocity.x) > abs(velocity.y) * 1.5 && (open ? velocity.x < 0 : velocity.x > 0)
     }
 
-    public static func progress(open: Bool, translation: CGFloat, width: CGFloat) -> CGFloat {
-        guard width > 0 else { return open ? 1 : 0 }
-        return min(1, max(0, (open ? 1 : 0) + translation / width))
+    /// `start`: where the drawer stood as the finger took it, mid-way when it was still moving.
+    public static func progress(from start: CGFloat, translation: CGFloat, width: CGFloat) -> CGFloat {
+        guard width > 0 else { return start }
+        return min(1, max(0, start + translation / width))
     }
 
     /// Whether the drawer is open once the finger leaves: past the middle, or thrown past it.

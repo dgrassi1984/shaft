@@ -157,8 +157,9 @@ struct ChatsLayout: View {
             }
         }
         .environment(shell)
-        .environment(\.chatCovered, switching || settings || place != .chat)
-        .environment(\.pageCovered, switching || settings)
+        // The drawer adds itself (PhoneDrawer).
+        .environment(\.chatCovered, settings || place != .chat)
+        .environment(\.pageCovered, settings)
         .environment(\.openApprovals, { show(.approvals) })
         .environment(\.openWork, { instance in
             show(.work)

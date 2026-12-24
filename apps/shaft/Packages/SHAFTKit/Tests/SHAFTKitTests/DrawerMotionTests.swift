@@ -21,11 +21,13 @@ struct DrawerMotionTests {
     }
 
     @Test func itFollowsTheFingerAndStopsAtItsEnds() {
-        #expect(DrawerMotion.progress(open: false, translation: 150, width: 300) == 0.5)
-        #expect(DrawerMotion.progress(open: false, translation: -50, width: 300) == 0)
-        #expect(DrawerMotion.progress(open: true, translation: -75, width: 300) == 0.75)
-        #expect(DrawerMotion.progress(open: true, translation: 90, width: 300) == 1)
-        #expect(DrawerMotion.progress(open: true, translation: 90, width: 0) == 1)
+        #expect(DrawerMotion.progress(from: 0, translation: 150, width: 300) == 0.5)
+        #expect(DrawerMotion.progress(from: 0, translation: -50, width: 300) == 0)
+        #expect(DrawerMotion.progress(from: 1, translation: -75, width: 300) == 0.75)
+        #expect(DrawerMotion.progress(from: 1, translation: 90, width: 300) == 1)
+        #expect(DrawerMotion.progress(from: 1, translation: 90, width: 0) == 1)
+        // Caught half-way through its own movement, it goes on from there.
+        #expect(DrawerMotion.progress(from: 0.5, translation: -30, width: 300) == 0.4)
     }
 
     @Test func aFlickDecidesBeforeTheMiddle() {
