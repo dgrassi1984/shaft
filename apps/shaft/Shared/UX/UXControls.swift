@@ -17,9 +17,13 @@ import AppKit
 enum UXControlLog {
     static func used<L: View>(_ name: UXWord, title key: LocalizedStringKey?, label: L,
                               at place: UXPlace, on: Bool? = nil) {
+        guard UXLog.shared.isOn else { return }
+        used(name, title: key.map { UXTitle($0) } ?? UXTitle(label: label), at: place, on: on)
+    }
+
+    static func used(_ name: UXWord, title: UXTitle?, at place: UXPlace, on: Bool? = nil) {
         let log = UXLog.shared
         guard log.isOn else { return }
-        let title = if let key { UXTitle(key) } else { UXTitle(label: label) }
         #if os(macOS)
         let via: UXWord = NSApp.currentEvent?.type == .keyDown ? "key" : "pointer"
         if let on {

@@ -50,6 +50,7 @@ public final class UXLog: @unchecked Sendable {
     private var lastBatch = 0
     private var purgePending = false
     private var revision = 0
+    private var unreachableSince: TimeInterval?
 
     public convenience init(directory: URL?, defaults: UserDefaults,
                             now: @escaping @Sendable () -> Date = { Date() },
@@ -197,6 +198,7 @@ public final class UXLog: @unchecked Sendable {
         revision += 1
         rows.removeAll()
         sends.removeAll()
+        unreachableSince = nil
         streamTimings.removeAll()
         stopWrite()
         purgePending = false
@@ -431,8 +433,18 @@ extension UXLog {
 
     func recordRequest(method: String, path: String, ms: Int, status: Int?, bytes: Int, revision: Int?) {
         lock.withLock {
-            guard isOn, revision == nil || revision == self.revision,
-                  let event = UXRequest.event(method: method, path: path, ms: ms, status: status, bytes: bytes)
+            guard isOn, revision == nil || revision == self.revision else { return }
+            // Without its server the app asks again every few seconds: the first failure is recorded, then how long it
+            // lasted. What the operator does meanwhile (not a GET) is recorded each time.
+            let known = unreachableSince != nil
+            if status == nil {
+                unreachableSince = unreachableSince ?? uptime()
+                if known, method == "GET" { return }
+            } else if let since = unreachableSince {
+                unreachableSince = nil
+                append(.wait, "offline", ms: UXWire.milliseconds(uptime() - since))
+            }
+            guard let event = UXRequest.event(method: method, path: path, ms: ms, status: status, bytes: bytes)
             else { return }
             append(.request, event.name, ms: ms, event.fields)
         }

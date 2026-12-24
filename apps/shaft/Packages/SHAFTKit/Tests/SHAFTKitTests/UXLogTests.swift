@@ -215,6 +215,25 @@ struct UXLogTests {
         #expect((requests[2]["f"] as? [String: Any])?["failed"] as? Bool == true)
     }
 
+    /// Bug 2026-12-24: without the server, every poll of every few seconds left five failed rows.
+    @Test func anOutageIsOneFailureAndItsLength() throws {
+        let fixture = UXFixture(on: true)
+        let log = fixture.makeLog()
+        for second in 0..<30 {
+            fixture.time.set(Double(second))
+            log.recordRequest(method: "GET", path: "/app/v1/instances", ms: 2, status: nil, bytes: 0)
+        }
+        log.recordRequest(method: "POST", path: "/app/v1/chat/example/seen", ms: 2, status: nil, bytes: 0)
+        fixture.time.set(40)
+        log.recordRequest(method: "GET", path: "/app/v1/instances", ms: 2, status: 200, bytes: 0)
+        log.recordRequest(method: "GET", path: "/app/v1/instances", ms: 2, status: 200, bytes: 0)
+        log.flush()
+
+        let rows = try fixture.rows().filter { ["request", "wait"].contains($0["k"] as? String) }
+        #expect(rows.compactMap { $0["n"] as? String } == ["GET /instances", "POST /chat/*/seen", "offline"])
+        #expect(rows.last?["ms"] as? Int == 40_000)
+    }
+
     @Test(arguments: ["calendar", "work", "upcoming", "report", "stream"])
     func routeWordsInIdentifiersAreTemplated(_ identifier: String) {
         let templates = """
