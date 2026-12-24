@@ -3682,12 +3682,12 @@ def _setup_hello(req: Request, n: str) -> Response:
 # -- access (§18.6) ---------------------------------------------------------------------------------------------------
 GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", "all", "writable"},
                 "mail_watch": {"alias", "what"},
-                "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "chat": {"alias", "writable", "signed"},
+                "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "docs": {"alias", "what"}, "chat": {"alias", "writable", "signed"},
                 "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
                 "messenger": {"app", "what", "all"}, "reminders": set(), "event_threads": set(),
                 "event_threads_quiet": set(), "location": set(), "printing": set(), "printer": {"what"}, "apple_reminders": {"what", "all"}, "remarkable": set(), "browser_tabs": set(), "browser_tabs_alone": set(), "browser_act": set(),
                 "browser_never": {"what"}, "screen": set(), "screen_alone": set(), "screen_never": {"what"}, "tailnet": {"what"}}
-GRANT_VERBS = {"mail": "mail", "mail_watch": "mail", "calendar": "calendar", "drive": "gdrive", "chat": "gchat", "meetings": "meetings"}
+GRANT_VERBS = {"mail": "mail", "mail_watch": "mail", "calendar": "calendar", "drive": "gdrive", "docs": "gdocs", "chat": "gchat", "meetings": "meetings"}
 
 
 def _get_access(req: Request, n: str) -> Response:
@@ -3811,6 +3811,14 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
         return [[verb, n, action + ("-send" if data.get("writable") else ""), alias]]
     if grant == "drive":
         return [[verb, n, action, alias] + (["--all"] if action == "grant" and data.get("all") else [])]
+    if grant == "docs":
+        from . import gdoc_edit
+        what = _text(data, "what")
+        try:
+            gdoc_edit.parse_id(what)
+        except gdoc_edit.Refused as e:
+            raise Refusal(400, "bad_request", str(e)) from None
+        return [[verb, n, action, alias, what.strip()]]
     op = action
     if data.get("writable") and not (grant == "calendar" and action == "grant"):   # granted first, then upgraded
         op += "-draft" if grant == "mail" else "-write"
@@ -3977,6 +3985,75 @@ def _google_login(req: Request, alias: str) -> Response:
     if row["state"] == "failed":
         raise Refusal(409, "refused", row.get("error") or "the Google login failed")
     raise Refusal(409, "refused", "Google's sign-in page did not come up: try again.")
+
+
+_document_picks: dict[str, dict] = {}
+_document_picks_lock = threading.Lock()
+
+
+def _google_documents(req: Request, alias: str) -> Response:
+    """Start a loopback picker or report the last pick for this alias."""
+    from . import core, gdoc_edit, google, web
+    _local_only(req)
+    empty = {"state": "none", "granted": [], "refused": [], "error": None}
+    if req.method == "GET":
+        with _document_picks_lock:
+            row = _document_picks.get(alias, empty)
+            return _json(200, {key: row[key] for key in empty})
+    data = _body(req)
+    if set(data) != {"name"}:
+        raise Refusal(400, "bad_request", "Send the instance name.")
+    name = _text(data, "name")
+    if name not in web._names():
+        raise Refusal(404, "not_found", f"No instance named {name!r}.")
+    with _document_picks_lock:
+        row = _document_picks.get(alias)
+        if row and row["state"] == "waiting":
+            if row["name"] != name:
+                raise Refusal(409, "refused", "This account is already choosing documents for another instance.")
+            started = False
+        else:
+            saved = google.account(alias)
+            if not saved or not saved.get("address"):
+                raise Refusal(404, "not_found", f"No Google account {alias!r} is logged in: set it up in Access first.")
+            row = _document_picks[alias] = {**empty, "state": "waiting", "name": name, "url": None,
+                                             "ready": threading.Event()}
+            started = True
+    if started:
+        who = _who(req)
+
+        def opened(url: str) -> None:
+            row["url"] = url
+            row["ready"].set()
+
+        def run() -> None:
+            try:
+                env = core.secrets_env()
+                ids = google.pick_documents(alias, env, open_url=opened, announce=False)
+                current = google.account(alias)
+                if (not current or current.get("address", "").casefold() != saved["address"].casefold()
+                        or current.get("client") != saved.get("client")):
+                    raise google.AccountError("The Google account changed while the picker was open.")
+                if name not in web._names():
+                    raise ValueError("The instance no longer exists.")
+                granted, refused = gdoc_edit.add(name, alias, ids, env)
+            except Exception as e:
+                why = str(e) if isinstance(e, (google.AccountError, google.ApiError, OSError, ValueError)) else type(e).__name__
+                result = {"state": "failed", "error": why}
+            else:
+                for g in granted:
+                    log(f"{who}: {name}: gdocs grant {g['account']}/{g['file']} added by the operator")
+                result = {"state": "done" if granted else "failed", "granted": granted, "refused": refused,
+                          "error": None if granted else "No document was granted."}
+            with _document_picks_lock:
+                row.update(result)
+                row["ready"].set()
+
+        threading.Thread(target=run, name=f"google-documents-{alias}", daemon=True).start()
+    row["ready"].wait(LOGIN_URL_WAIT_S)
+    if row["url"]:
+        return _json(200, {"url": row["url"]})
+    raise Refusal(409, "refused", row["error"] or "Google's picker did not come up: try again.")
 
 
 def _google_labels(req: Request, alias: str) -> Response:
@@ -4464,5 +4541,6 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/messengers/signal/allow", {"POST": _allow_signal}),
     (rf"/google/{ALIAS}/labels", {"GET": _google_labels}),
     (rf"/google/{ALIAS}/login", {"GET": _google_login, "POST": _google_login}),
+    (rf"/google/{ALIAS}/documents", {"GET": _google_documents, "POST": _google_documents}),
     (rf"/google/{ALIAS}/calendars", {"GET": _google_calendars}),
 ]

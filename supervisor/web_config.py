@@ -22,7 +22,7 @@ from .web_actions import Refused, button, post_attrs
 from .web_pages import Html, h, join
 
 WHO = "web"
-VERBS = ("config-set", "config-unset", "drive-set", "drive-remove", "limit", "jobs", "share", "mail", "calendar", "gdrive", "gchat", "messenger",
+VERBS = ("config-set", "config-unset", "drive-set", "drive-remove", "limit", "jobs", "share", "mail", "calendar", "gdrive", "gdocs", "gchat", "messenger",
          "meetings", "shortcuts", "claude-notes", "reminders", "event-threads", "event-threads-quiet", "location", "printing", "remarkable", "apple-reminders", "tabs", "screen",
          "tailnet", "battery-switch", "channel", "orders-add", "orders-drop")
 DRIVE_MAX = 20000
@@ -104,6 +104,16 @@ def run(verb: str, name: str, form: dict) -> tuple[int, str]:
             raise Refused("gdrive grant or revoke needs an account")
         return _ran(["gdrive", name, op, alias] +
                     (["--all"] if op == "grant" and form.get("all") == "1" else []))
+    if verb == "gdocs":
+        from . import gdoc_edit, google
+        op, alias = form.get("op", ""), form.get("alias", "").strip()
+        if op not in ("grant", "revoke") or not google.ALIAS_RE.fullmatch(alias):
+            raise Refused("Google Docs grant or revoke needs an account")
+        try:
+            file = gdoc_edit.parse_id(form.get("what", ""))
+        except gdoc_edit.Refused as e:
+            raise Refused(str(e)) from None
+        return _ran(["gdocs", name, op, alias, file])
     if verb == "meetings":
         op, alias = form.get("op", ""), form.get("alias", "").strip()
         if "unfiled" in form:
@@ -742,6 +752,7 @@ def usage_panel(u: dict) -> Html:
 
 
 _GOOGLE_GRANTS = {"mail": "Mail", "calendar": "Calendar", "gdrive": "Drive",
+                  "docs": "Google Docs it may propose changes to",
                   "gchat": "Google Chat", "meetings": "Meetings"}
 
 
@@ -765,6 +776,8 @@ def account_summary(alias: str, a: dict) -> str:
     drive = _account_grants(alias, a, "gdrive")
     if drive:
         parts.append("Drive: also shared files" if any(g["reach"] == "all" for g in drive) else "Drive: its own files")
+    if docs := _account_grants(alias, a, "docs"):
+        parts.append(f"{len(docs)} Google {'Doc' if len(docs) == 1 else 'Docs'}")
     if _account_grants(alias, a, "gchat"):
         parts.append("Google Chat")
     if _account_grants(alias, a, "meetings"):
@@ -840,6 +853,35 @@ def _mail_watch_access(n: str, alias: str, a: dict, account_field: Html) -> Html
     return join([said, _grant_list(rows) if chosen else Html(""), every, add])
 
 
+def _docs_access(n: str, alias: str, data: dict | None, items: list[dict], account_field: Html) -> Html:
+    from . import core, google, web, web_google
+    rows = [h('<li><a href="https://docs.google.com/document/d/{file}/edit" target="_blank" rel="noopener">'
+              '{title}</a> {remove}</li>', file=g["file"], title=g["name"],
+              remove=button("gdocs", "Remove", f"Remove this Google Docs grant for {n}?",
+                            {"name": n, "op": "revoke", "alias": alias, "what": g["file"]}, cls="small"))
+            for g in items]
+    body = h('<p class="dim">Each change appears on a card, and only Apply writes it. Google lets SHAFT edit only '
+             'the documents chosen in its picker.</p>') + _grant_list(rows)
+    if not data:
+        return body
+    client = (data.get("client") or alias).removesuffix(":web")
+    env = core.secrets_env()
+    web_client = all(env.get(k) for k in google.client_keys(client + ":web"))
+    if not web_client:
+        body += h('<p>{s} You can also use the Mac app or <code>shaft gdocs {n} pick {alias}</code>.</p>',
+                  s=web_google.setup(client, web.url() + "/google/callback"), n=n, alias=alias)
+    if google.DRIVE_FILE not in google.scopes(data):
+        return body + h('<p>{s}</p>', s=google.missing_scope_message(alias, data, google.DRIVE_FILE))
+    if web_client:
+        body += h('<form method="get" action="/google/documents">{account}<input type="hidden" name="name" value="{n}">'
+                  '<button type="submit" class="small">Choose documents</button></form>', account=account_field, n=n)
+    return body + h('<form class="act" data-post="/action/gdocs"{a}><input type="hidden" name="name" value="{n}">'
+                    '<input type="hidden" name="op" value="grant">{account}<input name="what" '
+                    'placeholder="Google Docs link or ID" aria-label="Google Docs link or ID" required>'
+                    '<button type="submit" class="small">Add document</button></form>',
+                    a=post_attrs("Access", actions.RUN_NOW_S), n=n, account=account_field)
+
+
 def _google_grant_block(n: str, a: dict, kind: str, alias: str) -> Html:
     items = _account_grants(alias, a, kind)
     account_field = h('<input type="hidden" name="alias" value="{alias}">', alias=alias)
@@ -850,6 +892,9 @@ def _google_grant_block(n: str, a: dict, kind: str, alias: str) -> Html:
                             _scoped_access(n, kind, items, account_field))
     if kind == "calendar":
         return _grant_block(block_id, title, _scoped_access(n, kind, items, account_field))
+    if kind == "docs":
+        return _grant_block(block_id, title, _docs_access(n, alias, a.get("google_accounts", {}).get(alias),
+                                                        items, account_field))
     if kind == "gdrive":
         rows = [h('<li>{alias} ({reach}) {b}</li>', alias=g["account"], reach=g["reach"],
                   b=button("gdrive", "Revoke", f"revoke {n}'s Drive grant {g['account']} and delete its copies?",
@@ -922,6 +967,8 @@ def _google_access(name: str, a: dict) -> Html:
 
 def access_page(name: str, a: dict, row: str = "", alias: str | None = None) -> Html:
     from .web_actions import tool_switches
+    if row == "gdocs":
+        row = "docs"
     if alias and row in _GOOGLE_GRANTS:
         return _google_grant_block(name, a, row, alias) + _account_summary_line(alias, a)
     n = name
@@ -1337,7 +1384,7 @@ def access(name: str) -> dict:
     """What the Access page shows, from the readers the CLI verbs use."""
     from . import apple_reminders, battery, cloudllm, google, jobs
     from .core import event_threads_enabled, event_threads_quiet, location_enabled, reminders_enabled
-    from .core import (calendar_grants, claude_notes, gdrive_grants, gchat_grants, describe_key, disabled_tools, instance_root,
+    from .core import (calendar_grants, claude_notes, gdocs_grants, gdrive_grants, gchat_grants, describe_key, disabled_tools, instance_root,
                        mail_grants, mail_watch, read_secrets, meetings_grants, shared_folders)
     from . import channel, tailnet
     cap = cloudllm.daily_cap(name)
@@ -1348,7 +1395,7 @@ def access(name: str) -> dict:
             "cloud_cap_own": cap != cloudllm.DAILY_USD, "spent_today": cloudllm.spent_today(name),
             "jobs_off": jobs.jobs_off(name), "jobs_text": jobs.describe(name),
             "shared": [{"label": label, "path": str(p)} for label, p in shared_folders(name).items()],
-            "mail": mail_grants(name), "mail_watch": mail_watch(name), "calendar": calendar_grants(name), "gdrive": gdrive_grants(name), "gchat": gchat_grants(name), "accounts": sorted(accounts),
+            "mail": mail_grants(name), "mail_watch": mail_watch(name), "calendar": calendar_grants(name), "gdrive": gdrive_grants(name), "docs": gdocs_grants(name), "gchat": gchat_grants(name), "accounts": sorted(accounts),
             "meetings": meetings_grants(name), "claude_notes": claude_notes(name),
             "reminders": reminders_enabled(name), "event_threads": event_threads_enabled(name),
             "event_threads_quiet": event_threads_quiet(name),

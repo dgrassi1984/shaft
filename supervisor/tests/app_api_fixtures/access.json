@@ -31,6 +31,13 @@
       "reach": "own"
     }
   ],
+  "docs": [
+    {
+      "account": "work",
+      "file": "example-document",
+      "name": "Example document"
+    }
+  ],
   "chat": [
     {
       "account": "work",
