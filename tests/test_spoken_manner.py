@@ -1,12 +1,25 @@
+import importlib
 import json
 import os
+import sys
 import unittest
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
-from shaft import config, talk
+
+def setUpModule():
+    """The real module, whatever stub of `shaft` another test file left in sys.modules; put back at the end."""
+    global config, talk
+    modules = mock.patch.dict(sys.modules)
+    modules.start()
+    unittest.addModuleCleanup(modules.stop)
+    for name in list(sys.modules):
+        if name == "shaft" or name.startswith("shaft."):
+            del sys.modules[name]
+    config = importlib.import_module("shaft.config")
+    talk = importlib.import_module("shaft.talk")
 
 
 WORDS = "  The {blue} one? }\n"
