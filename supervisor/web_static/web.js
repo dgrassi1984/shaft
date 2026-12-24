@@ -2073,7 +2073,7 @@
     const card = feed.dataset.cardId ? feed : null;
     if (card && (card.hidden || !card.querySelector("[data-card-reply]"))) return null;
     return {text: s.toString(), range, composer, chat, doc: feed.dataset.doc || "", card: card?.dataset,
-      receipt: host.closest(".turn[data-receipt-target]")};
+      receipt: replyIdentity(host.closest(".turn[data-receipt-target]"))};
   }
 
   function placeQuoteButton() {
@@ -2108,7 +2108,7 @@
     }
     // Not on a phone or tablet: its keyboard would cover half the chat just as the next piece to quote is looked for;
     // a tap on the field brings it.
-    quoteText(q.text, q.composer, q.doc, !touchOnly(), replyIdentity(q.receipt), q.card);
+    quoteText(q.text, q.composer, q.doc, !touchOnly(), q.receipt || null, q.card);
   }
   function receiveDocQuote(text, doc) {
     const box = document.querySelector("form.composer textarea[name=text]");
@@ -2264,7 +2264,7 @@
     if (card && box) quoteText(card.dataset.raw, box, "", !touchOnly(), null, card.dataset);
     if (b && box) {   // one tap to answer it: the keyboard comes, on a phone too
       const raw = b.closest("[data-raw]").dataset.raw;
-      const id = replyIdentity(b.closest(".turn[data-receipt-target]"));
+      const id = b.dataset?.replyMessage || replyIdentity(b.closest(".turn[data-receipt-target]"));
       quoteText(raw || (id ? "(a file)" : ""), box, "", true, id);
     }
   });
@@ -2494,7 +2494,7 @@
     const m = msgMenuBox();
     m.textContent = "";
     const items = acts.map(b => {
-      if (b.hasAttribute("data-mark-read")) return ["Mark as read", "", () => b.click()];
+      if (b.dataset.markRead !== undefined) return ["Mark as read", "", () => b.click()];
       const d = b.dataset;
       const label = d.feedbackSend !== undefined ? "Send feedback…" : d.thumb
         ? (b.getAttribute("aria-pressed") === "true" ? "Clear thumbs " : "Thumbs ") + (d.thumb === "up" ? "up" : "down")
@@ -2580,7 +2580,7 @@
   });
 
   function replyIdentity(item) {
-    if (!item) return null;
+    if (!item?.dataset?.receiptTarget) return null;
     const target = JSON.parse(item.dataset.receiptTarget);
     return target.file || `chat:${target.cid}:${target.k}`;
   }
@@ -2684,16 +2684,16 @@
     }
     return false;
   }
-  let receiptFrame = 0;
+  let receiptScan = null;
   function scanReceipts() {
-    if (receiptFrame) return;
-    receiptFrame = requestAnimationFrame(() => {
-      receiptFrame = 0;
+    if (receiptScan) return;                       // at most one look every 200 ms while a chat scrolls
+    receiptScan = setTimeout(() => {
+      receiptScan = null;
       if (sheet || document.visibilityState !== "visible" || !document.hasFocus()) return;
       const visible = [...document.querySelectorAll(receiptSelector)].filter(item =>
         !shownReceipts.has(item.dataset.receiptInst + item.dataset.receiptTarget) && visibleReceiptText(item));
       if (visible.length) queueReceipts(visible, "shown");
-    });
+    }, 200);
   }
   window.addEventListener("online", () => scheduleReceipts(0));
   window.addEventListener("focus", scanReceipts);
@@ -2703,7 +2703,6 @@
     const button = ev.target.closest?.("[data-mark-read]");
     const item = button?.closest("[data-receipt-target]");
     if (item) queueReceipts([item], "read");
-    scanReceipts();
   });
 
   // Read marks belong to the operator. Browser storage is read only to migrate old marks.
