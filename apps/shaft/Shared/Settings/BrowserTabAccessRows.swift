@@ -188,6 +188,7 @@ private struct BrowserConnectionSheet: View {
             }
         }
         .padding(Design.Space.s20)
+        .uxScreen("settings.browser.connection")
         .frame(width: 480)
         .task {
             installed = BrowserLink.installed()

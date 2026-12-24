@@ -15,6 +15,7 @@ struct SendToInstanceIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        UXLog.shared.record(.notice, "shortcut", ["action": .word("send")])
         let directory = FileManager.default.temporaryDirectory.appending(path: "shaft-shortcut-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
         let items = try (files ?? []).enumerated().map { index, file in

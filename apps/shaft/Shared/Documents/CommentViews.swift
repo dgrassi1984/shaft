@@ -428,6 +428,7 @@ struct CommentThreadsSheet: View {
                 .padding(.vertical, Design.Space.s8)
             }
             .background(Color.canvas.ignoresSafeArea())
+            .uxScreen("comments")
             .navigationTitle(ids.count == 1 ? "Comment" : "Comments")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -516,6 +517,7 @@ struct CommentComposer: View {
         .padding(.horizontal, Design.Space.gutter)
         .frame(width: 540)
         .fixedSize(horizontal: false, vertical: true)
+        .uxScreen("comment.compose")
         .background(Color.canvas)
         .onAppear(perform: start)
         #else
@@ -527,6 +529,7 @@ struct CommentComposer: View {
             }
             .scrollBounceBehavior(.basedOnSize)
             .background(Color.canvas.ignoresSafeArea())
+            .uxScreen("comment.compose")
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

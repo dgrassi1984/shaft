@@ -21,7 +21,7 @@ struct ArtifactsPanel: View {
     private var canDelete: Bool { artifacts.list?.canDelete == true && !screen.archived }
 
     var body: some View {
-        NavigationStack(path: $path) {
+        NavigationStack(path: $path.uxRows("artifacts") { $1.count > $0.count }) {
             List(artifacts.list?.artifacts ?? []) { entry in
                 NavigationLink(value: entry.slug) {
                     ArtifactRow(entry: entry,
@@ -82,7 +82,11 @@ struct ArtifactsPanel: View {
                 guard canRename else { return }
                 Task { _ = await artifacts.rename(target.slug, title: title, updating: store) }
             }
-            .refreshable { await artifacts.refresh() }
+            .refreshable {
+                UXLog.shared.record(.control, "refresh", at: UXPlace(file: #fileID, line: #line, function: #function))
+                await artifacts.refresh()
+            }
+            .uxScreen("artifacts")
             .navigationTitle("Artifacts")
             .navigationDestination(for: String.self) { slug in
                 ArtifactDetail(slug: slug, artifacts: artifacts, canDelete: canDelete, deleting: deleting,
@@ -443,6 +447,7 @@ private struct ArtifactDetail: View {
             }, readOnly: screen.archived, covered: covered)
             ArtifactComments(slug: slug, artifacts: artifacts, selection: selection, deck: deck)
         }
+            .uxScreen("artifact", visible: !covered)
             .navigationTitle(title)
             .confirmDeckExit(deck)
             .artifactPrintAlert(deck)
@@ -546,10 +551,13 @@ struct ArtifactPopout: View {
     @State private var fullScreenPage = DeckHost()
     @State private var saver = DocumentSaver()
 
+    private var uxName: UXWord { embedded ? "artifact" : "artifact.popout" }
+
     var body: some View {
         Group {
             if embedded { content } else { NavigationStack { content } }
         }
+        .uxScreen(uxName, visible: !fullScreen && !presenting)
         .confirmDeckExit(deck)
         .artifactPrintAlert(deck)
         .documentSaver(saver)
@@ -566,6 +574,7 @@ struct ArtifactPopout: View {
                         ArtifactPrintButton(deck: fullScreenPage, loaded: artifacts.open?.slug == slug)
                     }
                 }
+                .uxScreen("artifact.fullscreen")
                 .artifactPrintAlert(fullScreenPage)
             }
         }
@@ -744,6 +753,7 @@ struct ArtifactComments: View {
                         }
                     }
                 }
+                .uxScreen("comments")
                 .frame(maxHeight: 320)
             }
         }
@@ -894,6 +904,13 @@ struct ArtifactPageView: View {
         }
     }
 
+    private var uxName: UXWord {
+        #if os(macOS)
+        if deck?.mode == .presenter { return "deck.notes" }
+        #endif
+        return "deck"
+    }
+
     var body: some View {
         let page = artifacts.open.flatMap { $0.slug == slug ? $0 : nil }
         VStack(spacing: 0) {
@@ -984,6 +1001,7 @@ struct ArtifactPageView: View {
         } message: { url in
             Text(url.absoluteString)
         }
+        .uxScreen(uxName, visible: presenting)
         .documentSaver(deckSaver)
         .overlay(alignment: .bottom) {
             if googleBusy {

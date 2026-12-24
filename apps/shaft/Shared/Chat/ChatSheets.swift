@@ -18,6 +18,7 @@ struct SelectTextSheet: View {
         NavigationStack {
             SelectableTextView(text: selecting.text, selection: $selection, quoteTitle: quoteTitle,
                                onQuote: screen.archived ? nil : { quote($0, dictate: $1) }, onComment: nil)
+                .uxScreen("select.text")
                 #if os(iOS)
                 .navigationTitle("Select text")
                 .navigationBarTitleDisplayMode(.inline)
@@ -148,6 +149,7 @@ struct RatingSheet: View {
                 .padding(.horizontal, Design.Space.gutter)
                 .padding(.vertical, Design.Space.s8)
             }
+            .uxScreen("rating")
             .navigationTitle(target.thumb == "down" ? "Thumbs down" : "Thumbs up")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -266,7 +268,8 @@ struct EarlierChatsSheet: View {
                                                                   set: { if !$0 { reopenError = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: { Text(reopenError ?? "") }
-            .searchable(text: $query, prompt: "Search the archive")
+            .uxSearchable(text: $query, prompt: Text("Search the archive"))
+            .uxScreen("archived.chats")
             .navigationTitle("Archived")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

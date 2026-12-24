@@ -84,6 +84,7 @@ struct ModelPickerView: View {
         #if os(iOS)
         .padding(.top, Design.Space.s12)            // clear of the sheet's grabber
         #endif
+        .uxScreen("compose.model_picker")
         .task {
             do {
                 menu = try await store.client.chatModels(chat.instance)

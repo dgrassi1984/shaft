@@ -11,6 +11,21 @@ enum InstanceSettingsPane: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    var uxName: UXWord {
+        switch self {
+        case .general: "settings.instance.general"
+        case .model: "settings.instance.model"
+        case .usage: "settings.instance.usage"
+        case .orders: "settings.instance.orders"
+        case .voice: "settings.instance.voice"
+        case .access: "settings.instance.access"
+        case .keys: "settings.instance.keys"
+        case .watches: "settings.instance.watches"
+        case .server: "settings.instance.server"
+        case .urgentAlerts: "settings.instance.urgent.alerts"
+        }
+    }
+
     /// The pane open the next time an instance's settings open on the Mac.
     static let storageKey = "instanceSettings.pane"
 
@@ -211,7 +226,7 @@ struct InstanceSettingsView: View {
         let shown = shownPanes(settings)
         let selection = selection(shown)
         return NavigationSplitView {
-            List(selection: selection) {
+            List(selection: selection.uxRows("settings.instance") { $1 != nil && $1 != $0 }) {
                 // A sheet on the Mac has no title bar: the instance's name heads its panes.
                 Section {
                     ForEach(shown) { pane in
@@ -225,6 +240,7 @@ struct InstanceSettingsView: View {
                     #endif
                 }
             }
+            .uxScreen("settings.instance")
             .navigationTitle(store.instance)
             #if os(macOS)
             .toolbar(removing: .sidebarToggle)
@@ -309,6 +325,7 @@ struct InstanceSettingsView: View {
                 ServerSection(store: services, restarter: instances.serverRestarter, confirming: $confirmingRestart)
             }
         }
+        .uxScreen(pane.uxName)
         .formStyle(.grouped)
         .disabled(store.saving != nil || pausing)
         .scrollContentBackground(.hidden)
@@ -1324,7 +1341,7 @@ private struct GoogleAccountAccess: View {
     var body: some View {
         if let fix = account.fix ?? lookupFix { GoogleFixRow(fix: fix, refresh: refresh) }
         mailRows
-        DisclosureGroup(isExpanded: $showsCalendars) {
+        DisclosureGroup(isExpanded: $showsCalendars.uxDisclosure()) {
             calendarRows
         } label: {
             Label("Calendar", systemImage: "calendar")

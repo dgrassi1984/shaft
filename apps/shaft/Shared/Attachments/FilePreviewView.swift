@@ -10,7 +10,7 @@ extension View {
     func filePreview(_ preview: FilePreview) -> some View {
         systemPreview(Binding(get: { preview.url }, set: { preview.url = $0 }))
             .sheet(item: Binding(get: { preview.page }, set: { preview.page = $0 })) { page in
-                MarkdownFileSheet(page: page)
+                MarkdownFileSheet(page: page).uxScreen("file.markdown.preview")
             }
     }
 
@@ -21,6 +21,7 @@ extension View {
             set: { url.wrappedValue = $0?.url }
         )) { file in
             MacFileSheet(url: file.url) { MacPreviewContent(url: file.url) }
+                .uxScreen("file.preview")
         }
         #else
         quickLookPreview(url)

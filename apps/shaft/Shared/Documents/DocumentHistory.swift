@@ -77,6 +77,7 @@ struct DocumentHistory: View {
             }
             .padding(.bottom, Design.Space.s8)
             .background(Color.canvas)
+            .uxScreen("document.history")
             .navigationTitle("Document history")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

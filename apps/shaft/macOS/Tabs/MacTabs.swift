@@ -331,25 +331,30 @@ extension MacState {
         if tabs.picking {
             // The picker is in front: ⌘W closes it, and the tabs under it stay as they are.
             guard flags == .command, event.charactersIgnoringModifiers == "w" else { return false }
+            UXLog.shared.record(.control, "shortcut", ["action": .word("tab_picker_close"), "via": .word("key")])
             tabs.picking = false
             return true
         }
         if event.keyCode == 48, flags == .control || flags == [.control, .shift] {
             guard !tabs.model.tabs.isEmpty else { return false }
+            UXLog.shared.record(.control, "shortcut", ["action": .word("tab_step"), "via": .word("key")])
             tabs.model.step(flags.contains(.shift) ? -1 : 1)
             return true
         }
         guard let key = event.charactersIgnoringModifiers?.lowercased() else { return false }
         if key == "t", flags == [.command, .shift], tabs.model.canReopen {
+            UXLog.shared.record(.control, "shortcut", ["action": .word("tab_reopen"), "via": .word("key")])
             reopenTab()
             return true
         }
         guard flags == .command else { return false }
         if key == "w", let tab = tabs.target {
+            UXLog.shared.record(.control, "shortcut", ["action": .word("tab_close"), "via": .word("key")])
             tabs.close(tab.id)
             return true
         }
         if let position = Int(key), (1...9).contains(position), !tabs.model.tabs.isEmpty {
+            UXLog.shared.record(.control, "shortcut", ["action": .word("tab_select"), "via": .word("key")])
             tabs.model.select(position: position)
             return true
         }
@@ -378,7 +383,10 @@ extension MacState {
             return tab != nil
         }
         guard let pressed else { return false }
-        if tab == pressed { tabs.close(pressed) }
+        if tab == pressed {
+            UXControlLog.used("tab_close", title: nil, at: UXPlace(file: #fileID, line: #line, function: #function))
+            tabs.close(pressed)
+        }
         return true
     }
 

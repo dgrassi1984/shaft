@@ -27,6 +27,8 @@ public enum TransitionClock {
         guard let current = started else { return }
         signposter.endInterval("transition", current.state)
         logger.notice("\(current.name, privacy: .public) cancelled")
+        UXLog.shared.record(.wait, uxName(current.name), ms: (ContinuousClock.now - current.at).milliseconds,
+                            ["mark": .word("cancelled")])
         started = nil
     }
 
@@ -44,11 +46,25 @@ public enum TransitionClock {
         started = current
         let ms = (ContinuousClock.now - current.at).milliseconds
         logger.notice("\(current.name, privacy: .public) \(mark, privacy: .public) after \(ms) ms")
+        let name = uxName(current.name)
+        switch mark {
+        case "shown": UXLog.shared.record(.wait, name, ms: ms, ["mark": .word("shown")])
+        case "loaded": UXLog.shared.record(.wait, name, ms: ms, ["mark": .word("loaded")])
+        default: break
+        }
         if mark == "loaded" {
             signposter.endInterval("transition", current.state)
             started = nil
         }
     }
+    private static func uxName(_ name: String) -> UXWord {
+        switch name {
+        case "open chat", "open_chat": "open_chat"
+        case "new thread", "new_thread": "new_thread"
+        default: "other"
+        }
+    }
+
 }
 
 extension Duration {

@@ -127,6 +127,7 @@ struct PairingView: View {
             .frame(maxWidth: Design.measure)
             .frame(maxWidth: .infinity)
         }
+        .uxScreen("pairing")
         .background(Color.canvas.ignoresSafeArea())
         #if os(iOS)
         .sheet(isPresented: $settings) { SettingsView(session: session) }
@@ -514,19 +515,20 @@ struct InstancesList: View {
     @FocusState private var searchFocused: Bool
 
     var body: some View {
-        List(selection: $selection) {
+        List(selection: $selection.uxRows("sidebar") { $1 != nil && $1 != $0 }) {
             if searching {
                 searchResults
             } else {
                 browseRows
             }
         }
+        .uxScreen("sidebar", visible: sidebarVisible)
         .tint(Color.brand)
         #if os(iOS)
-        .searchable(text: $query, prompt: "Search threads")
+        .uxSearchable(text: $query, prompt: Text("Search threads"))
         .searchFocused($searchFocused)
         #else
-        .searchable(text: $query, placement: .sidebar, prompt: "Search threads")
+        .uxSearchable(text: $query, placement: .sidebar, prompt: Text("Search threads"))
         #endif
         .task(id: searching) { if searching { await loadArchived() } }
         .task(id: pinnedArtifactInstances) { await loadArtifactRenameCapabilities() }
@@ -582,6 +584,7 @@ struct InstancesList: View {
                 #endif
         }
         .refreshable {
+            UXLog.shared.record(.control, "refresh", at: UXPlace(file: #fileID, line: #line, function: #function))
             await store.refresh()
             await loadArtifactRenameCapabilities()
             await loadDocumentRenameCapabilities()
@@ -776,6 +779,8 @@ struct InstancesList: View {
                             notes: store.pendingNotes[row.name]?.count ?? 0)
                 .contentShape(Rectangle())
                 .onTapGesture {
+                    UXLog.shared.record(.control, "row", at: UXPlace(file: #fileID, line: #line, function: #function),
+                                        ["list": .word("sidebar")])
                     SidebarDisclosure.set(row.name, expanded: true)
                     selection = tag
                 }
@@ -992,6 +997,8 @@ struct InstancesList: View {
             .onMove(perform: !canMove ? nil : { source, destination in
                 guard source.count == 1, let index = source.first,
                       let move = groups.drop(in: section.group, from: index, to: destination) else { return }
+                UXLog.shared.record(.control, "drop", at: UXPlace(file: #fileID, line: #line, function: #function),
+                                    ["kind": .word("thread.reorder")])
                 Task { await store.moveThread(name, id: move.id, after: move.after) }
                 selectionHaptic()
             })
@@ -1068,6 +1075,8 @@ struct InstancesList: View {
         })) { providers in
             ThreadDrag.thread(of: name, in: providers) { id in
                 guard store.threads(name)?.threads.first(where: { $0.id == id })?.groupID != group.id else { return }
+                UXLog.shared.record(.control, "drop", at: UXPlace(file: #fileID, line: #line, function: #function),
+                                    ["kind": .word("thread.group")])
                 groupActions.assign(name, thread: id, to: group.id, in: store)
             }
         }
@@ -1351,7 +1360,13 @@ private struct ThreadRowRole: ViewModifier {
         if home {
             content.tag(tag)
         } else {
-            content.contentShape(Rectangle()).onTapGesture { selection = tag }.selectionDisabled()
+            content.contentShape(Rectangle())
+                .onTapGesture {
+                    UXLog.shared.record(.control, "row", at: UXPlace(file: #fileID, line: #line, function: #function),
+                                        ["list": .word("sidebar")])
+                    selection = tag
+                }
+                .selectionDisabled()
                 .accessibilityAddTraits(.isButton)
         }
     }

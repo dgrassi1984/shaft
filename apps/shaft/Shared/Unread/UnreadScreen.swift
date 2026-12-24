@@ -30,6 +30,7 @@ struct UnreadScreen: View {
     var body: some View {
         scrolled(store)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .uxScreen("unread")
         .background(Color.canvas)
         #if os(macOS)
         .navigationTitle(windowTitle ?? String(localized: "Unread"))
@@ -113,6 +114,7 @@ struct UnreadScreen: View {
             .frame(maxWidth: .infinity)
         }
         .refreshable {
+            UXLog.shared.record(.control, "refresh", at: UXPlace(file: #fileID, line: #line, function: #function))
             await store.refresh()
             await instances.refresh()
         }
@@ -614,6 +616,7 @@ private struct UnreadSelectSheet: View {
                                    quote(picked, dictate)
                                    dismiss()
                                }, onComment: nil)
+                .uxScreen("select.text")
                 .navigationTitle("Quote")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {

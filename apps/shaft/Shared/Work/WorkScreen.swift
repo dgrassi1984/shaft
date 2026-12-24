@@ -224,7 +224,7 @@ struct WorkScreen: View {
         #else
         .navigationTitle("Work")
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query, prompt: "Search work")
+        .uxSearchable(text: $query, prompt: Text("Search work"))
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 toolbarControls(sections)
@@ -372,6 +372,7 @@ struct WorkScreen: View {
             macScrollList(sections)
             #endif
         }
+        .uxScreen("work")
         .background(Color.canvas)
     }
 
@@ -663,6 +664,7 @@ struct WorkScreen: View {
             }
         }
         .refreshable {
+            UXLog.shared.record(.control, "refresh", at: UXPlace(file: #fileID, line: #line, function: #function))
             await store.refresh(instances: instanceNames, manual: true)
             await instances.refresh()
         }
@@ -768,6 +770,7 @@ struct WorkScreen: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .refreshable {
+            UXLog.shared.record(.control, "refresh", at: UXPlace(file: #fileID, line: #line, function: #function))
             await store.refresh(instances: instanceNames, manual: true)
             await instances.refresh()
         }
@@ -1273,7 +1276,7 @@ private struct WorkToolbarSearch: ViewModifier {
 
     func body(content: Content) -> some View {
         if active {
-            content.searchable(text: $query, placement: .toolbar, prompt: "Search work")
+            content.uxSearchable(text: $query, placement: .toolbar, prompt: Text("Search work"))
         } else {
             content
         }
@@ -1350,6 +1353,7 @@ private struct WorkHistoryView: View {
                 }
             }
         }
+        .uxScreen("work.all")
         .navigationTitle("All work")
         .task(id: instances) { await load() }
     }

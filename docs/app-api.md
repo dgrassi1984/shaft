@@ -3884,6 +3884,44 @@ with the cloud's words when the code is refused (codes work once and expire).
 
 Loopback only: `remarkable unpair --json`, the status fields and `said`.
 
+## 30. Native app interaction log
+
+Both routes require the paired bearer (§1.2).
+
+### `GET /app/v1/ux`
+
+Returns `200 {"default": false}` when `SHAFT_UX_LOG` is off, and `{"default": true}` when it is on. The app uses
+this default until the operator chooses a value in Settings on that device.
+
+### `POST /app/v1/ux`
+
+Send `{"batch": "example-1", "app": {"platform": "ios", "version": "1.4.0", "build": "3162"}, "events": []}`.
+The batch id is 1–64 ASCII letters, digits or hyphens. The platform is `ios` or `macos`. The version is three
+dot-separated decimal numbers. The build is decimal digits. A batch holds up to 500 rows.
+The usual 1,000,000-byte body limit applies.
+
+The server accepts batches under either value of `SHAFT_UX_LOG`. A malformed envelope returns `400 bad_request`.
+The response is `200 {"kept": n, "dropped": m}`. The server drops and counts each invalid row. A retry of a
+recent batch id returns its original counts. The server keeps this retry history in memory.
+
+Each row requires a random 16-digit lowercase hexadecimal session id `s`, a nonnegative integer sequence `q`,
+integer epoch milliseconds `t`, kind `k`, name `n` and surface `srf`. The surfaces are `iphone`, `ipad`, `mac`
+and `carplay`. The kinds are `session`, `screen`, `control`, `pointer`, `compose`, `wait`, `request`, `stall`,
+`voice` and `notice`. Names and optional screen names (`scr`) are 1–80 characters from `[A-Za-z0-9_.:/* -]`.
+
+The remaining optional keys are `at` (a Swift source place such as `WorkScreen.swift:212 body`), `title`
+(a printable catalog key of up to 120 characters), `ms` (an integer duration from 0 to 86,400,000), and `f`
+(up to 12 fields). Field names match `[a-z][a-z0-9_]{0,23}`. Values are booleans, finite numbers or words
+matching `[A-Za-z0-9_.-]{1,40}`. An unknown row key makes the row invalid. Request names use `*` in place of
+variable path parts. Catalog keys use format placeholders for arguments.
+
+The app records requests that change something or fail, and reads of 250 ms or more. A periodic read is recorded when
+it fails or takes over a second; one the server holds open is recorded only when it fails. An outage is one failed read,
+then a `wait` named `offline` with its length. Main-thread stalls are recorded while the app is in front.
+
+The server adds the platform, version and build as `p`, `v` and `b`. Reports read daily files by local arrival
+date and deduplicate by `(s, q)`. See [interaction log safety](safety.md#native-app-interaction-log).
+
 ## Appendix A. Implementation notes
 
 These Python server refactor notes describe internal implementation, not additional wire fields.

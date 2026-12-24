@@ -82,6 +82,7 @@ struct ContactTopicEditor: View {
             }
             .disabled(store.busy)
             .settingsForm()
+            .uxScreen("contact.topic.editor")
             .navigationTitle(route.topicID == nil ? "Add Topic" : "Edit Topic")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -177,6 +178,7 @@ private struct ContactDocumentReview: View {
                 }
             }
             .settingsForm()
+            .uxScreen("contact.document.review")
             .navigationTitle(document.path)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

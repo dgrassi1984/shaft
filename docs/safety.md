@@ -387,6 +387,23 @@ itself. `broker.LEDGER_KINDS` also exposes `families` for judged goal chains,
 `unrecorded_orders` for future orders found in ended conversations, `night_replays` for its night replays, and
 `deliveries` for seven days of delivery counts and observed use links.
 
+### Native app interaction log
+
+The operator can enable interaction logging in a native app's Settings. The server default is off.
+A device follows `SHAFT_UX_LOG` until the operator sets its switch. The log holds source-defined event and
+screen names, source places, catalog keys with placeholders, times, measures, surface and app version.
+An event also has a random session id and a sequence number for deduplication.
+
+Message text, audio, typed keys, runtime titles, names of people, instances, chats or files, addresses,
+location, credentials and account or device identifiers are outside the interaction log contract.
+The app supplies source literals for event names and words. The server checks the shape of the rows and
+stores no pairing or login data with them.
+
+The server keeps daily JSON lines under `SUP_DIR/ux/` (`.supervisor/ux/` by default), with directory mode
+`0700` and file mode `0600`. Access is reserved for the operator and supervisor. Instances cannot read
+the log. `SHAFT_UX_LOG_DAYS` sets how many arrival days to keep. The first write of a local day prunes
+older files. The operator can delete the server's copy with `shaft ux clear`.
+
 ### Decision model
 
 `decide`: TypeSafe's Jev decision model through OpenRouter, on the supervisor's key; a `state` and typed

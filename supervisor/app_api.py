@@ -30,6 +30,7 @@ POST /app/v1/chat/<n>/voice/warm prepares the conversation's voice process in th
 POST /app/v1/chat/<n>/voice/heard keeps how long a spoken turn took to be answered aloud (§6.4).
 POST /app/v1/chat/<n>/voice/position keeps where a spoken answer was interrupted (§6.5).
 POST /app/v1/chat/<n>/voice/log keeps device audio observations (§6.6).
+GET /app/v1/ux gives the interaction logging default. POST /app/v1/ux accepts event batches (§30).
 """
 from __future__ import annotations
 
@@ -45,7 +46,7 @@ import time
 import urllib.parse
 from datetime import datetime
 
-from . import apns, group_context, meetings, order, page_seen, screen, speakers, tabs, thread_groups, web
+from . import apns, group_context, meetings, order, page_seen, screen, speakers, tabs, thread_groups, ux_log, web
 from .core import NAME_RE, log
 from .web import Request, Response
 from .watch import CONFIG_KEYS, MODES
@@ -4371,7 +4372,26 @@ def _forget_speaker(req: Request, pid: str) -> Response:
     return _json(200, {"id": pid, "deleted": True})
 
 
+def _ux_default(req: Request) -> Response:
+    return _json(200, {"default": ux_log.DEFAULT})
+
+
+def _ux_append(req: Request) -> Response:
+    if len(req.body) > web.DEFAULT_BODY_LIMIT:
+        raise Refusal(413, "too_large", "An interaction batch can be at most 1 MB.")
+    try:
+        data = _body(req)
+    except (Refusal, RecursionError):
+        raise Refusal(400, "bad_request", "Send an interaction batch as a JSON object.") from None
+    try:
+        kept, dropped = ux_log.append(data)
+    except ValueError as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    return _json(200, {"kept": kept, "dropped": dropped})
+
+
 ROUTES: list[tuple[str, dict]] = [
+    (r"/ux", {"GET": _ux_default, "POST": _ux_append}),
     (r"/meetings", {"GET": _list_meetings, "POST": _create_meeting}),
     (r"/meetings/proposals", {"GET": _meeting_proposals, "POST": _decide_meeting_proposal}),
     (r"/meetings/upcoming", {"GET": _upcoming_meetings}),

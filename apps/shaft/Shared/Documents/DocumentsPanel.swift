@@ -22,7 +22,7 @@ struct DocumentsPanel: View {
     @State private var creating = false
 
     var body: some View {
-        NavigationStack(path: $path) {
+        NavigationStack(path: $path.uxRows("documents") { $1.count > $0.count }) {
             DocsListView(folder: "", newDocument: { creating = true })
                 .navigationDestination(for: Route.self) { route in
                     // Handed on explicitly: a pushed page in the iPad's inspector did not inherit them (a crash).
@@ -191,8 +191,12 @@ struct DocsListView: View {
         )) {
             Button("OK", role: .cancel) {}
         } message: { Text(renameProblem ?? "") }
-        .refreshable { await docs.refresh() }
+        .refreshable {
+            UXLog.shared.record(.control, "refresh", at: UXPlace(file: #fileID, line: #line, function: #function))
+            await docs.refresh()
+        }
         // The root's name is the segment above it (SidePanel): only a folder has a title of its own
+        .uxScreen("documents")
         .navigationTitle(folder.isEmpty ? "" : (folder as NSString).lastPathComponent)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -487,6 +491,7 @@ struct NewDocumentSheet: View {
                 Spacer(minLength: 0)
             }
             .padding(Design.Space.gutter)
+            .uxScreen("document.new")
             .navigationTitle("New document")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

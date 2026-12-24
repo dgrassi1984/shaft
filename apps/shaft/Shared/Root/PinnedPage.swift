@@ -72,6 +72,9 @@ private struct PinnedArtifact: View {
 
     var body: some View {
         page
+            #if os(macOS)
+            .uxScreen("artifact")
+            #endif
             .task {
                 store.trackArtifactTitles(in: artifacts)
                 async let listing: Void = artifacts.refresh()

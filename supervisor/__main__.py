@@ -2342,6 +2342,81 @@ def cmd_feedback(name: str | None, days: int | None) -> int:
     return 0
 
 
+def _ux_source_lines(rows: list[dict]) -> dict:
+    """Resolve source places against the checkout's first-parent history."""
+    from bisect import bisect_left
+    from functools import cache
+
+    places = {(row["b"], row["at"]) for row in rows
+              if row["k"] == "control" and "title" not in row and "at" in row}
+    if not places:
+        return {}
+    found = {}
+    try:
+        commits = git("rev-list", "--first-parent", "--reverse", "HEAD").stdout.splitlines()
+
+        @cache
+        def build_at(index: int) -> int:
+            return int(git("rev-list", "--count", commits[index]).stdout) + 100
+
+        @cache
+        def commit_for(build: int) -> str | None:
+            index = bisect_left(range(len(commits)), build, key=build_at)
+            return commits[index] if index < len(commits) and build_at(index) == build else None
+
+        @cache
+        def paths_at(commit: str) -> list[str]:
+            return git("ls-tree", "-r", "--name-only", "-z", commit, "--", "apps/shaft/").stdout.split("\0")
+
+        @cache
+        def lines_at(commit: str, path: str) -> list[str]:
+            result = git("show", f"{commit}:{path}", check=False)
+            return result.stdout.split("\n") if result.returncode == 0 else []
+
+        for build, place in places:
+            file, number = place.split(" ", 1)[0].split(":")
+            try:
+                build_number, line_number = int(build), int(number)
+            except ValueError:
+                continue
+            if commit := commit_for(build_number):
+                matches = [path for path in paths_at(commit) if path.rsplit("/", 1)[-1] == file]
+                if len(matches) == 1:
+                    lines = lines_at(commit, matches[0])
+                    if 1 <= line_number <= len(lines) and (line := lines[line_number - 1].strip()):
+                        found[build, place] = line
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        pass  # The place is still useful if the checkout cannot resolve it.
+    return found
+
+
+def cmd_ux(args) -> int:
+    from . import ux_log, ux_report
+
+    if args.action == "clear":
+        if not args.yes:
+            if not sys.stdin.isatty():
+                print("clearing the interaction log needs a confirmation: run it in a terminal, or add --yes",
+                      file=sys.stderr)
+                return 2
+            try:
+                confirmed = input("Type ux to clear the interaction log: ").strip() == "ux"
+            except (EOFError, KeyboardInterrupt):
+                confirmed = False
+            if not confirmed:
+                print("Interaction log kept.", file=sys.stderr)
+                return 1
+        print(f"Cleared {ux_log.clear()} daily interaction log files.")
+    elif args.action == "raw":
+        for row in ux_log.read(args.days):
+            print(json.dumps(row, ensure_ascii=False))
+    else:
+        rows = [row for row in ux_log.read(args.days) if args.surface is None or row["srf"] == args.surface]
+        report = ux_report.summarize(rows, source_lines=_ux_source_lines(rows))
+        print(json.dumps(report, ensure_ascii=False) if args.json else ux_report.format_report(report))
+    return 0
+
+
 def cmd_codex(action: str, as_json: bool = False) -> int:
     from . import codexcli, planchannel
     if as_json and action not in ("login", "where"):
@@ -2769,6 +2844,15 @@ def main(argv: list[str]) -> int:
     p = sub.add_parser("feedback", help="current operator ratings, newest first")
     p.add_argument("name", nargs="?")
     p.add_argument("--days", type=int, help="only ratings from the last N days (default: all)")
+    p = sub.add_parser("ux", help="report on the native apps' interaction log")
+    p.add_argument("--days", type=core.positive_int, default=7, help="local arrival days (default: 7)")
+    p.add_argument("--surface", choices=("iphone", "ipad", "mac", "carplay"))
+    p.add_argument("--json", action="store_true", help="print the summary as JSON")
+    ux = p.add_subparsers(dest="action")
+    raw = ux.add_parser("raw", help="print deduplicated interaction log rows as JSON lines")
+    raw.add_argument("--days", type=core.positive_int, default=7, help="local arrival days (default: 7)")
+    clear = ux.add_parser("clear", help="delete the server's interaction log")
+    clear.add_argument("--yes", action="store_true", help="skip the confirmation")
     p = sub.add_parser("inbox", help="messages instances sent you")
     p.add_argument("--clear", action="store_true", help="archive notes (questions stay until answered)")
     p = sub.add_parser("reply", help="answer an explicit, quoted, or oldest open question (or message it)")
@@ -3546,6 +3630,8 @@ def _dispatch(args, parser) -> int:
         return 0
     if args.cmd == "feedback":
         return cmd_feedback(args.name, args.days)
+    if args.cmd == "ux":
+        return cmd_ux(args)
     if args.cmd == "inbox":
         return messages.clear_notes() if args.clear else messages.show_inbox()
     if args.cmd == "reply":

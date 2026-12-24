@@ -207,7 +207,7 @@ struct InstanceKeySheet: View {
                             .font(.caption)
                             .foregroundStyle(Color.textSecondary)
                     }
-                    DisclosureGroup("Advanced", isExpanded: $showAdvanced) {
+                    DisclosureGroup("Advanced", isExpanded: $showAdvanced.uxDisclosure()) {
                         labelled("Header") {
                             TextField("Header", text: $form.header, prompt: Text("Authorization"))
                                 .autocorrectionDisabled()
@@ -260,6 +260,7 @@ struct InstanceKeySheet: View {
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
             .background(Color.canvas.ignoresSafeArea())
+            .uxScreen("settings.instance.key.editor")
             .navigationTitle(form.isReplacing ? "Replace Key" : "Add Key")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

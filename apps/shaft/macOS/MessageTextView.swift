@@ -163,6 +163,7 @@ struct MessageTextView: NSViewRepresentable {
         func follow(_ link: Any, flags: NSEvent.ModifierFlags) -> Bool {
             let url = (link as? URL) ?? (link as? String).flatMap { URL(string: $0) }
             guard let url else { return true }
+            UXLog.shared.record(.notice, "link")
             if let document, let threads = CommentHighlight.threads(in: url) {
                 document.opens(threads)
                 return true
@@ -294,7 +295,7 @@ struct MessageTextView: NSViewRepresentable {
                 }
             }
             if let cancel = self.menu?.cancel {
-                bottom.append(MenuAction.item(String(localized: "Cancel"), symbol: "xmark", cancel))
+                bottom.append(MenuAction.item(String(localized: "Cancel"), symbol: "xmark") { cancel() })
             }
             if let item = self.menu?.reactionItem, let chat = screen?.chat, let target = chat.readTarget(for: item) {
                 if chat.isRead(item) {
@@ -565,18 +566,22 @@ final class MessageNSView: NSView {
     }
 
     @objc private func replyClicked(_ sender: Any?) {
+        UXControlLog.used("selection_reply", title: nil, at: UXPlace(file: #fileID, line: #line, function: #function))
         coordinator?.quoteSelection()
     }
 
     @objc private func commentClicked(_ sender: Any?) {
+        UXControlLog.used("selection_comment", title: nil, at: UXPlace(file: #fileID, line: #line, function: #function))
         coordinator?.commentOnSelection(dictate: false)
     }
 
     @objc private func dictateClicked(_ sender: Any?) {
+        UXControlLog.used("selection_dictate", title: nil, at: UXPlace(file: #fileID, line: #line, function: #function))
         coordinator?.commentOnSelection(dictate: true)
     }
 
     @objc private func dictateReplyClicked(_ sender: Any?) {
+        UXControlLog.used("selection_dictate_reply", title: nil, at: UXPlace(file: #fileID, line: #line, function: #function))
         coordinator?.quoteSelection(dictate: true)
     }
 
@@ -864,6 +869,7 @@ final class MessageBlockView: NSView {
     }
 
     @objc private func copyClicked(_ sender: Any?) {
+        UXControlLog.used("copy_code", title: nil, at: UXPlace(file: #fileID, line: #line, function: #function))
         Clipboard.copy(code)
         showCopy(done: true)
         copied?.cancel()

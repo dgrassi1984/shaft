@@ -28,6 +28,7 @@ struct RemindersScreen: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .uxScreen("reminders")
         .background(Color.canvas)
         #if os(macOS)
         .navigationTitle(windowTitle ?? String(localized: "Reminders"))
@@ -145,7 +146,10 @@ private struct RemindersList: View {
         .listStyle(.insetGrouped)
         // The app's canvas and cards, as Waiting for You: the system's grey and white stood out beside them.
         .scrollContentBackground(.hidden)
-        .refreshable { await store.refresh() }
+        .refreshable {
+            UXLog.shared.record(.control, "refresh", at: UXPlace(file: #fileID, line: #line, function: #function))
+            await store.refresh()
+        }
         #endif
     }
 
@@ -549,6 +553,7 @@ private struct NewReminderForm: View {
                     Text(error.message).font(.footnote).foregroundStyle(Color.warning)
                 }
             }
+            .uxScreen("reminder.new")
             .navigationTitle("New reminder")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: done) }

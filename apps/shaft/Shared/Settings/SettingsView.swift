@@ -13,6 +13,26 @@ enum SettingsPane: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    var uxName: UXWord {
+        switch self {
+        case .general: "settings.general"
+        case .appearance: "settings.appearance"
+        case .notifications: "settings.notifications"
+        case .meetings: "settings.meetings"
+        case .instances: "settings.instances"
+        case .server: "settings.server"
+        case .supervisor: "settings.supervisor"
+        case .device: "settings.device"
+        case .location: "settings.location"
+        case .remarkable: "settings.remarkable"
+        case .contacts: "settings.contacts"
+        case .serverKeys: "settings.server.keys"
+        #if os(macOS)
+        case .cowork: "settings.cowork"
+        #endif
+        }
+    }
+
     /// The pane open in the Mac's Settings window, kept for the next time it opens.
     static let storageKey = "settings.pane"
 
@@ -102,7 +122,8 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     var keywords: [String] {
         switch self {
         case .general: ["version", "updates", "update", "privacy", "policy", "about", "sparkle",
-                        "close", "thread", "confirm", "ask", "dictation", "refine", "whisper"]
+                        "close", "thread", "confirm", "ask", "dictation", "refine", "whisper",
+                        "log", "logging", "interactions", "usage", "telemetry"]
         case .appearance: ["theme", "dark", "light", "text", "size", "font", "typeface", "serif", "rounded", "width",
                            "column", "spacing", "compact", "roomy"]
         case .notifications: ["push", "alerts", "permission", "apns"]
@@ -212,7 +233,8 @@ struct SettingsView: View {
 
     private var sidebar: some View {
         let shown = panes.filter { $0.matches(query) }
-        return List(selection: selection) {
+        let rowSelection = selection.uxRows("settings") { $1 != nil && $1 != $0 }
+        return List(selection: rowSelection) {
             ForEach(shown) { pane in
                 NavigationLink(value: pane) { SettingsPaneLabel(pane: pane) }
             }
@@ -220,12 +242,13 @@ struct SettingsView: View {
                 Text("No results for “\(query)”").foregroundStyle(Color.textSecondary)
             }
         }
-        .searchable(text: $query, placement: .sidebar, prompt: "Search")
+        .uxScreen("settings")
+        .uxSearchable(text: $query, placement: .sidebar, prompt: Text("Search"))
         #if os(macOS)
         // Settings keeps its sidebar: nothing to hide it with.
         .toolbar(removing: .sidebarToggle)
         .navigationSplitViewColumnWidth(min: 190, ideal: 215, max: 260)
-        .onSubmit(of: .search) { if let first = shown.first { selection.wrappedValue = first } }
+        .onSubmit(of: .search) { if let first = shown.first { rowSelection.wrappedValue = first } }
         #else
         .scrollContentBackground(.hidden)
         .background(Color.canvas.ignoresSafeArea())
@@ -280,6 +303,7 @@ struct SettingsView: View {
                 }
             }
         }
+        .uxScreen(pane.uxName)
         .navigationTitle(pane.name)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -355,6 +379,7 @@ private struct GeneralPane: View {
     let session: SHAFTSession?
     @AppStorage(CloseConfirmation.storageKey) private var confirmsClose = true
     @AppStorage(VoicePreferences.refineDictationKey) private var refineDictation = true
+    @Bindable private var uxLog = UXLogControl.shared
     #if os(macOS)
     @Environment(\.appUpdates) private var updates
     #endif
@@ -378,6 +403,34 @@ private struct GeneralPane: View {
                     .foregroundStyle(Color.brand)
             }
             .listRowBackground(Color.elevated)
+            if session?.isPaired == true, session?.isDemo == false {
+                Section {
+                    Toggle("Log everything", isOn: $uxLog.isOn)
+                    if uxLog.isOn {
+                        LabeledContent("Last sent") {
+                            if let lastSent = uxLog.lastSent {
+                                Text(lastSent, style: .relative)
+                            } else {
+                                Text("Not yet")
+                            }
+                        }
+                        if uxLog.waiting > 0 {
+                            LabeledContent("Waiting to be sent") { Text(uxLog.waiting.formatted()) }
+                        }
+                    }
+                } header: {
+                    Text("Interaction log")
+                } footer: {
+                    #if os(iOS)
+                    Text("Records what you tap, the screens you open and how long things take, and sends it to your SHAFT server. Never what you write or say, names, or the content of chats and documents. CarPlay is included.")
+                        .foregroundStyle(Color.textSecondary)
+                    #else
+                    Text("Records what you tap, the screens you open and how long things take, and sends it to your SHAFT server. Never what you write or say, names, or the content of chats and documents.")
+                        .foregroundStyle(Color.textSecondary)
+                    #endif
+                }
+                .listRowBackground(Color.elevated)
+            }
             Section {
                 Toggle("Ask before archiving a thread", isOn: $confirmsClose)
             } header: {
@@ -594,6 +647,7 @@ private struct InstancesPane: View {
                     deleted = said
                     Task { await store.refresh() }
                 }
+                .uxScreen("settings.instance.delete")
             }
         }
         #endif
