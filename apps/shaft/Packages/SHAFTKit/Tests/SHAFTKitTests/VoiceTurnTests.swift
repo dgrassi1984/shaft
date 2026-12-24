@@ -448,6 +448,23 @@ struct VoiceTurnTests {
         #expect(turn.handle(tick(8)).contains(.send(text: "Sunny!")))
     }
 
+    @Test func aVolatileEchoCanEndInTheMiddleOfAWord() {
+        var turn = thinkingTurn(.it)
+        _ = turn.run(draft("Aggiunto pane morbido alla lista Spesa.", 3.0), started(1, 3.1))
+        #expect(turn.handle(vol("pane mor", 4.3, 3.7...4.3)) == [])
+        #expect(turn.state == .speaking)
+        #expect(turn.handle(vol("pane morbido", 4.6, 3.7...4.6)) == [])
+        #expect(turn.state == .speaking)
+    }
+
+    @Test(arguments: ["no aspetta", "pane morbido no aspetta"])
+    func yourWordsStillStopItAtOnce(text: String) {
+        var turn = thinkingTurn(.it)
+        _ = turn.run(draft("Aggiunto pane morbido alla lista Spesa.", 3.0), started(1, 3.1))
+        #expect(turn.handle(vol(text, 4.8, 3.7...4.8)) == [
+            .stopSpeaking, .stopReply, .state(.userTalking), .showTranscript("no aspetta")])
+    }
+
     @Test func sendWithNothingSaidDoesNothing() {
         var turn = makeTurn(tuning: VoiceTuning(endpointS: 0.8, autoSend: false))
         _ = turn.handle(.start(at: 0))
