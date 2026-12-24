@@ -236,12 +236,18 @@ public protocol TranscriptSource: AnyObject, Sendable {
     /// The loudest the microphone picked up in the last moments (RMS, 0…1), after echo cancellation; nil when the
     /// source cannot tell.
     var recentLevel: Float? { get }
+    /// Whether it also measures how you say things (`manner`). Off: nothing is measured.
+    func measureManner(_ on: Bool)
+    /// How a turn was said, from the same sound; nil when that is off, was not clear enough, or cannot be told here.
+    func manner(of turn: SaidTurn) -> SpokenManner?
 }
 
 public extension TranscriptSource {
     func finish() async { await stop() }
     var voicedUntil: TimeInterval? { nil }
     var recentLevel: Float? { nil }
+    func measureManner(_ on: Bool) {}
+    func manner(of turn: SaidTurn) -> SpokenManner? { nil }
 }
 
 /// A long-lived source can report an analyzer failure that happens after start returns.

@@ -109,6 +109,11 @@ struct SpokenTimeline: Sendable {
         }
     }
 
+    /// When it was playing, up to `now`, with the time a leak takes to be heard: sound then may be its own.
+    func played(until now: TimeInterval) -> [ClosedRange<TimeInterval>] {
+        utterances.map { $0.start...max($0.start, min(now, ($0.end ?? now) + Self.latest)) }
+    }
+
     /// How a transcriber's result compares with what was playing while it was said.
     /// The last word of a volatile result may be the start of a played word, except for "no" and commands.
     func match(_ event: TranscriptEvent, text: String) -> Match {

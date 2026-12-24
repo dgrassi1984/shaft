@@ -629,6 +629,18 @@ class VoicesTest(AppTest):
             return rounded
 
         stub.emotion = lambda n: {"on": True, "available": False}
+        hears = {}
+
+        def stub_hears_manner(n):
+            self.calls.append(("hears_manner", n))
+            return hears.get(n, True)
+
+        def stub_set_hears_manner(n, on):
+            self.calls.append(("set_hears_manner", n, on))
+            hears[n] = on
+
+        stub.hears_manner = stub_hears_manner
+        stub.set_hears_manner = stub_set_hears_manner
         stub.speed = stub_speed
         stub.set_speed = stub_set_speed
         for p in (mock.patch.dict(sys.modules, {"supervisor.voices": stub}),
@@ -645,6 +657,11 @@ class VoicesTest(AppTest):
         self.assertEqual(got["available"]["ios"][0]["identifier"], "it-voice")
         self.assertEqual(got["speed"], 1.0)
         self.assertEqual(got["emotion"], {"on": True, "available": False})
+        self.assertIs(got["hears_manner"], True)
+        toggled = self.get("/app/v1/voices/wisp", method="POST", data={"hears_manner": False})
+        self.assertIs(toggled["hears_manner"], False)
+        self.assertIn(("set_hears_manner", "wisp", False), self.calls)
+        self.error(self.api("/app/v1/voices/wisp", "POST", {"hears_manner": "yes"}), 400, "bad_request")
         self.error(self.api("/app/v1/voices/ghost"), 404, "not_found")
 
     def test_speed_get_set_and_refused(self):

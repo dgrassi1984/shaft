@@ -1844,6 +1844,77 @@ class SendTest(AppTest):
                          {"code": "too_large", "message": "Too large: at most 53 MB can be sent at once."})
         self.assertEqual(heads["/app/v1/chat/wisp/seen"]["message"], "Too large: at most 1 MB can be sent at once.")
 
+    def test_spoken_manner_send_quotes_switch_malformed_and_typed_refusal(self):
+        """Spoken manner is validated against text before quotes, dropped on switch off or bad input without losing
+        the message or logging content, refused on typed sends, and kept out of feed history."""
+        from supervisor import voices
+        cid = self.get("/app/v1/chat/wisp/new", method="POST", data={})["chat"]["id"]
+        good = json.dumps({"phrases": [
+            {"text": "va bene", "pause_before_s": 1.2, "ending": "rising", "ending_st": 4.1,
+             "stressed": ["bene"], "pace": "slower", "reads_as": "question", "reads_as_confidence": "medium",
+             "confidence": "high"},
+            {"text": "quoted words", "pace": "faster", "confidence": "high"},
+        ]})
+        # Typed message with manner is refused (400).
+        self.error(self.send(text="va bene", mid="m-typed", cid=cid, manner=good), 400, "bad_request")
+        self.error(self.send(text="va bene", mid="m-typed-0", cid=cid, voice="0", manner=good), 400, "bad_request")
+        self.assertEqual(web_chat.load(cid)["turns"], [])
+
+        # Spoken send parses against operator's text before quotes (phrase only in quote is dropped).
+        r = self.send(text="va bene", mid="m-spoken-1", cid=cid, voice="1", manner=good,
+                      quotes=json.dumps([{"quote": "quoted words", "answer": "", "doc": ""}]))
+        self.assertEqual(r.status, 200, r.body)
+        chat = web_chat.load(cid)
+        self.assertEqual(len(chat["turns"]), 1)
+        t = chat["turns"][0]
+        self.assertEqual(t["shown"], "> quoted words\n\nva bene")
+        self.assertEqual(t["via"], "voice")
+        self.assertEqual([p["text"] for p in t["manner"]["phrases"]], ["va bene"])
+        self.assertNotIn("semitones", t["content"])
+        self.assertNotIn("semitones", t["shown"])
+
+        # Duplicate mid does not add another turn or duplicate manner.
+        r_dup = self.send(text="va bene", mid="m-spoken-1", cid=cid, voice="1", manner=good)
+        self.assertEqual(r_dup.status, 200, r_dup.body)
+        self.assertEqual(len(web_chat.load(cid)["turns"]), 1)
+
+        # Feed / history JSON does not expose manner.
+        feed_json = json.dumps(self.get(f"/app/v1/chat/wisp/{cid}"))
+        self.assertNotIn("manner", feed_json)
+        self.assertNotIn("pause_before_s", feed_json)
+
+        # Malformed manner still sends the message, drops manner, and logs reason only (never content).
+        secret_content = "PRIVATE_SPOKEN_SECRET_123"
+        bad = json.dumps({"phrases": [{"text": secret_content, "ending": "sideways", "confidence": "high"}]})
+        chat = web_chat.load(cid)
+        chat["state"], chat["reply"] = "idle", None
+        web_chat.save(chat)
+        with mock.patch.object(app_api, "log") as logged:
+            r_bad = self.send(text=secret_content, mid="m-spoken-bad", cid=cid, voice="1", manner=bad)
+        self.assertEqual(r_bad.status, 200, r_bad.body)
+        t_bad = web_chat.load(cid)["turns"][-1]
+        self.assertEqual(t_bad["shown"], secret_content)
+        self.assertNotIn("manner", t_bad)
+        self.assertTrue(logged.called)
+        for call in logged.call_args_list:
+            self.assertNotIn(secret_content, str(call))
+
+        # Queue passes manner when switch is on.
+        r_q = self.send(mode="queue", text="va bene", mid="m-spoken-q", cid=cid, voice="1", manner=good)
+        self.assertEqual(r_q.status, 200, r_q.body)
+        self.assertEqual([p["text"] for p in web_chat.load(cid)["queued"][-1]["manner"]["phrases"]], ["va bene"])
+
+        # Voices route reads and toggles hears_manner; switch off drops incoming manner.
+        self.assertIs(self.get("/app/v1/voices/wisp")["hears_manner"], True)
+        self.assertIs(self.get("/app/v1/voices/wisp", method="POST", data={"hears_manner": False})["hears_manner"],
+                      False)
+        self.error(self.api("/app/v1/voices/wisp", "POST", {"hears_manner": "no"}), 400, "bad_request")
+        self.error(self.api("/app/v1/voices/wisp", "POST", {"hears_manner": True, "emotion": True}), 400, "bad_request")
+        self.assertFalse(voices.hears_manner("wisp"))
+        r_off = self.send(mode="queue", text="va bene", mid="m-spoken-off", cid=cid, voice="1", manner=good)
+        self.assertEqual(r_off.status, 200, r_off.body)
+        self.assertNotIn("manner", web_chat.load(cid)["queued"][-1])
+
 
 # -- unread marks and the badge (§12) ------------------------------------------------------------------------------------
 class SeenTest(AppTest):

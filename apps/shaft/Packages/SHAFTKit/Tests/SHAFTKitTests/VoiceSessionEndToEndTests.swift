@@ -137,7 +137,7 @@ final class VoiceSessionEndToEndTests: XCTestCase {
 
     /// A session over the fixture server, its speech and sounds logged, hearing `clips`.
     private func session(_ clips: [(URL, at: TimeInterval)], log: Log,
-                         voice: String? = nil) async throws -> (VoiceSession, APIClient) {
+                         voice: String? = nil, language: VoiceLanguage = .en) async throws -> (VoiceSession, APIClient) {
         let server = try FixtureServer()
         self.server = server
         let credential = try await APIClient.pair(link: PairingLink(server.link))
@@ -146,7 +146,7 @@ final class VoiceSessionEndToEndTests: XCTestCase {
         let graph = VoiceAudioGraph(silent: true)
         let speech = voice == nil ? EngineSpeechOutput(graph: graph)
             : EngineSpeechOutput(graph: graph, client: client, serverPatience: 10)
-        let session = VoiceSession(client: client, instance: "tundra", instanceName: "Tundra", language: .en,
+        let session = VoiceSession(client: client, instance: "tundra", instanceName: "Tundra", language: language,
                                    transcriber: FileTranscriber(clips),
                                    speech: RecordingSpeech(speech, log),
                                    sounds: RecordingSounds(GeneratedVoiceSounds(graph: graph), log), graph: graph)
@@ -172,6 +172,54 @@ final class VoiceSessionEndToEndTests: XCTestCase {
     private func spokenTurns(_ client: APIClient) async throws -> [UserItem] {
         guard case .value(let feed, _) = try await client.feed("tundra") else { return [] }
         return (feed.content?.items ?? []).compactMap { if case .user(let u) = $0, u.via == "voice" { return u } else { return nil } }
+    }
+
+    /// The same Italian words as a statement and as a question: the transcriber may write both with a full stop; the
+    /// server keeps, beside the unchanged words, that the pitch fell or rose. Needs a voice that can ask (Luca Enhanced).
+    func testTheSameWordsAskedAndStatedReachTheServerWithTheirEndings() async throws {
+        for (mark, ending) in [(".", "falling"), ("?", "rising")] {
+            let clip = FileManager.default.temporaryDirectory.appendingPathComponent("manner-\(UUID().uuidString).aiff")
+            defer { try? FileManager.default.removeItem(at: clip) }
+            let say = Process()
+            say.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+            say.arguments = ["-v", "Luca (Enhanced)", "-o", clip.path, "Il documento è pronto\(mark)"]
+            say.standardError = Pipe()
+            try say.run()
+            say.waitUntilExit()
+            guard say.terminationStatus == 0 else { throw XCTSkip("no Luca (Enhanced) voice on this Mac") }
+
+            let (session, client) = try await session([(clip, at: 0.5)], log: Log(), language: .it)
+            var turns: [UserItem] = []
+            let deadline = Date().addingTimeInterval(30)
+            while turns.isEmpty, Date() < deadline {
+                try await Task.sleep(for: .milliseconds(200))
+                turns = try await spokenTurns(client)
+            }
+            await session.end()
+            let text = try XCTUnwrap(turns.first).text
+            XCTAssertTrue(text.lowercased().hasPrefix("il documento è pronto"), text)
+            let kept = try XCTUnwrap(server.flatMap { Self.manner(in: $0.dir) }, "nothing kept for \(text)")
+            XCTAssertEqual(kept["ending"] as? String, ending, "\(kept)")
+            // Said only when the transcriber did not write the question itself (it often does not).
+            XCTAssertEqual(kept["reads_as"] as? String, mark == "?" && !text.contains("?") ? "question" : nil, "\(kept)")
+            server?.stop()
+        }
+    }
+
+    /// The first phrase of the `manner` kept with a turn, in the server's chat files.
+    private static func manner(in dir: URL) -> [String: Any]? {
+        let files = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
+        for file in files where file.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: file),
+                  let chat = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let turns = chat["turns"] as? [[String: Any]] else { continue }
+            for turn in turns {
+                if let manner = turn["manner"] as? [String: Any], let phrases = manner["phrases"] as? [[String: Any]] {
+                    return phrases.first
+                }
+            }
+        }
+        return nil
     }
 
     /// A spoken question that needs tools: it is sent with voice=1 and recorded as spoken; the narration and the

@@ -14,6 +14,7 @@ final class TranscriberPipeline: @unchecked Sendable {
     private let analyzer: SpeechAnalyzer
     private let input: AsyncStream<AnalyzerInput>.Continuation
     private let onAudio: (@Sendable (AVAudioPCMBuffer) -> Void)?
+    private let manner: MannerListener
     private let lock = NSLock()
     private var converter: PCMStreamConverter?
     private var resultsTask: Task<Void, Never>?
@@ -24,17 +25,18 @@ final class TranscriberPipeline: @unchecked Sendable {
     private var meter = VoiceActivityMeter()
 
     private init(analyzer: SpeechAnalyzer, analyzerFormat: AVAudioFormat,
-                 input: AsyncStream<AnalyzerInput>.Continuation,
+                 input: AsyncStream<AnalyzerInput>.Continuation, manner: MannerListener,
                  onAudio: (@Sendable (AVAudioPCMBuffer) -> Void)? = nil) {
         self.analyzer = analyzer
         self.analyzerFormat = analyzerFormat
         self.input = input
+        self.manner = manner
         self.onAudio = onAudio
     }
 
     /// Start hearing in `language`. Throws, naming the language, when its model is not installed: the model is a
     /// system download the operator starts, never this code.
-    static func start(language: VoiceLanguage, onFailure: @escaping @Sendable (String) -> Void,
+    static func start(language: VoiceLanguage, manner: MannerListener, onFailure: @escaping @Sendable (String) -> Void,
                       onAudio: (@Sendable (AVAudioPCMBuffer) -> Void)? = nil,
                       onResult: @escaping @Sendable (TranscriptEvent) -> Void) async throws -> TranscriberPipeline {
         guard SpeechTranscriber.isAvailable else { throw VoiceAudioError.transcriberUnavailable }
@@ -51,7 +53,7 @@ final class TranscriberPipeline: @unchecked Sendable {
         let analyzer = SpeechAnalyzer(modules: [transcriber])
         let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
         let pipeline = TranscriberPipeline(analyzer: analyzer, analyzerFormat: format, input: continuation,
-                                           onAudio: onAudio)
+                                           manner: manner, onAudio: onAudio)
         try await analyzer.prepareToAnalyze(in: format)
         try await analyzer.start(inputSequence: stream)
         pipeline.resultsTask = Task { [weak pipeline] in
@@ -112,6 +114,7 @@ final class TranscriberPipeline: @unchecked Sendable {
     /// 0.5 s of quiet) dropped words when you paused mid-sentence — "Wait, what about…" came back as ". what
     /// about…" (M3, the Mac app and VoiceAudioTests). A final that comes late is VoiceTurn's to handle.
     func feed(_ buffer: AVAudioPCMBuffer) {
+        var heard: (AVAudioPCMBuffer, TimeInterval)?
         let tap: (@Sendable (AVAudioPCMBuffer) -> Void)? = lock.withLock {
             guard !stopped, !finishing else { return nil }
             if audioStart == nil {
@@ -121,11 +124,14 @@ final class TranscriberPipeline: @unchecked Sendable {
                 converter = PCMStreamConverter(from: buffer.format, to: analyzerFormat)
             }
             if let converted = converter?.convert(buffer) {
-                meter.hear(converted, endingAt: VoiceClock.now())
+                let now = VoiceClock.now()
+                meter.hear(converted, endingAt: now)
+                heard = (converted, now)
                 input.yield(AnalyzerInput(buffer: converted))
             }
             return onAudio
         }
+        if let heard { manner.hear(heard.0, endingAt: heard.1) }    // after the transcriber has it: it never waits for this
         tap?(buffer)
     }
 
@@ -172,6 +178,7 @@ final class TranscriberPipeline: @unchecked Sendable {
 public final class MicTranscriber: RecoverableTranscriptSource, @unchecked Sendable {
     private let graph: VoiceAudioGraph
     private let onAudio: (@Sendable (AVAudioPCMBuffer) -> Void)?
+    private let listener = MannerListener()
     private let lock = NSLock()
     private var pipeline: TranscriberPipeline?
     /// A stop or finish can invalidate a start that is still preparing the transcriber.
@@ -198,8 +205,8 @@ public final class MicTranscriber: RecoverableTranscriptSource, @unchecked Senda
             return turn
         }
         if graph.silent { throw VoiceAudioError.silentGraphHasNoMicrophone }
-        let pipeline = try await TranscriberPipeline.start(language: language, onFailure: onFailure, onAudio: onAudio,
-                                                           onResult: onResult)
+        let pipeline = try await TranscriberPipeline.start(language: language, manner: listener, onFailure: onFailure,
+                                                           onAudio: onAudio, onResult: onResult)
         let opened: Bool
         do {
             // Under the lock, so a stop either comes first (and the microphone is never opened) or finds the
@@ -231,6 +238,8 @@ public final class MicTranscriber: RecoverableTranscriptSource, @unchecked Senda
 
     public var voicedUntil: TimeInterval? { lock.withLock { pipeline }?.voicedUntil }
     public var recentLevel: Float? { lock.withLock { pipeline }?.recentLevel }
+    public func measureManner(_ on: Bool) { listener.enable(on) }
+    public func manner(of turn: SaidTurn) -> SpokenManner? { listener.manner(of: turn) }
 
     private func removeMicrophone() -> TranscriberPipeline? {
         lock.withLock {
@@ -251,6 +260,7 @@ public final class FileTranscriber: RecoverableTranscriptSource, @unchecked Send
 
     private let clips: [(url: URL, at: TimeInterval)]
     private let onAudio: (@Sendable (AVAudioPCMBuffer) -> Void)?
+    private let listener = MannerListener()
     private let lock = NSLock()
     private var pipeline: TranscriberPipeline?
     private var feeder: Task<Void, Never>?
@@ -276,8 +286,8 @@ public final class FileTranscriber: RecoverableTranscriptSource, @unchecked Send
     public func start(language: VoiceLanguage, onFailure: @escaping @Sendable (String) -> Void,
                       onResult: @escaping @Sendable (TranscriptEvent) -> Void) async throws {
         await stop()
-        let pipeline = try await TranscriberPipeline.start(language: language, onFailure: onFailure, onAudio: onAudio,
-                                                           onResult: onResult)
+        let pipeline = try await TranscriberPipeline.start(language: language, manner: listener, onFailure: onFailure,
+                                                           onAudio: onAudio, onResult: onResult)
         let rate = pipeline.analyzerFormat.sampleRate
         let placed: [(start: Int, samples: [Float])]
         do {
@@ -338,6 +348,8 @@ public final class FileTranscriber: RecoverableTranscriptSource, @unchecked Send
     }
 
     public var voicedUntil: TimeInterval? { lock.withLock { pipeline }?.voicedUntil }
+    public func measureManner(_ on: Bool) { listener.enable(on) }
+    public func manner(of turn: SaidTurn) -> SpokenManner? { listener.manner(of: turn) }
 
     private func detachFeeder() -> (TranscriberPipeline?, Task<Void, Never>?) {
         lock.withLock {

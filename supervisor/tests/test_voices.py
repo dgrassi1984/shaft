@@ -296,6 +296,36 @@ class VoicesTest(unittest.TestCase):
         self.assertEqual(voices.set_speed("example", 1.25), 1.25)
         self.assertEqual(voices.speed("example"), 1.25)
 
+    def test_hears_manner_defaults_persists_refuses_bad_values_and_is_operator_only(self):
+        """hears_manner defaults on, persists in voices.json like emotion, and is never a self-setting."""
+        self.assertTrue(voices.hears_manner("example"))
+        self.assertNotIn("hears_manner", voices.SELF_SETTINGS)
+        self.assertNotIn("voice_hears_manner", voices.SELF_SETTINGS)
+        voices.set_hears_manner("example", False)
+        self.assertFalse(voices.hears_manner("example"))
+        self.assertTrue(voices.hears_manner("other"))
+        stored = json.loads((self.sup / "voices.json").read_text())
+        self.assertEqual(stored["hears_manner"], {"example": False})
+        voices.set_hears_manner("example", True)
+        self.assertTrue(voices.hears_manner("example"))
+        stored = json.loads((self.sup / "voices.json").read_text())
+        self.assertNotIn("example", stored["hears_manner"])
+        for bad in (1, 0, "on", "off", None):
+            with self.subTest(bad=bad), self.assertRaisesRegex(voices.Refused, "hears_manner"):
+                voices.set_hears_manner("example", bad)
+        # Legacy voices.json without hears_manner key still defaults on and updates cleanly.
+        legacy = {k: v for k, v in stored.items() if k != "hears_manner"}
+        (self.sup / "voices.json").write_text(json.dumps(legacy))
+        self.assertTrue(voices.hears_manner("example"))
+        voices.set_hears_manner("example", False)
+        self.assertFalse(voices.hears_manner("example"))
+        # Operator-only: instances cannot read or change it via self-setting tools.
+        b = self.broker()
+        b.run_kind = "talk"
+        self.assertNotIn("hears_manner", json.loads(b.call("my_settings", {})["result"]))
+        self.assertFalse(b.call("set_my_setting", {"setting": "hears_manner", "value": "on"})["ok"])
+        self.assertFalse(voices.hears_manner("example"))
+
 
 if __name__ == "__main__":
     unittest.main()

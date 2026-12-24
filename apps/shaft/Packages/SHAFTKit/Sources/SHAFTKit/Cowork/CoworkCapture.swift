@@ -139,6 +139,8 @@ public struct CoworkOwnVoice {
 
     public mutating func finished(_ id: Int, at: TimeInterval) { timeline.finished(id, at: at) }
     public mutating func cut(at: TimeInterval) { timeline.cut(at: at) }
+    /// When it was sounding: what the microphone heard then may be it.
+    public func played(until now: TimeInterval) -> [ClosedRange<TimeInterval>] { timeline.played(until: now) }
     /// Heard after its speech. A last word that is not its own may be the operator's, answering at once.
     public func isOwn(_ event: TranscriptEvent) -> Bool {
         let match = self.match(event)

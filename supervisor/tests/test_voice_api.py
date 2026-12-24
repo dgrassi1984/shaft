@@ -235,6 +235,73 @@ class VoiceApiTest(unittest.TestCase):
                                  {"text": "and tomorrow", "voice": True}])
         api.Handler.live.end(entry)
 
+    def test_manner_travels_on_voice_completions_and_interject_only(self):
+        """body['manner'] reaches the agent's request and Live.interject line on voice turns, leaves message text
+        untouched, is ignored without voice, and rejects non-strings or >4000 chars with 400."""
+        import urllib.error
+        note = "- «va bene»: after a pause of 1.2 s; the pitch rises at the end (+4.1 semitones)"
+        self.chat(voice=True, manner=note)
+        self.assertEqual(base.fake_run_agent.request["manner"], note)
+        self.assertEqual(base.fake_run_agent.request["messages"][-1]["content"], "weather in Rome?")
+
+        # Ignored without voice=True.
+        self.chat(manner=note)
+        self.assertNotIn("manner", base.fake_run_agent.request)
+        self.chat(voice=False, manner=note)
+        self.assertNotIn("manner", base.fake_run_agent.request)
+
+        # Bad types or >4000 characters return 400 on both completions and interject.
+        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {base.KEY}",
+                   "Tailscale-User-Login": base.ME}
+        for route in ("/chat/completions", "/chat/interject"):
+            for bad in (123, True, ["a"], {"a": 1}, None, "x" * 4001):
+                with self.subTest(route=route, bad=type(bad).__name__):
+                    body = {"model": "wisp", "voice": True, "manner": bad,
+                            "messages": [{"role": "user", "content": "hi"}]}
+                    req = urllib.request.Request(self.base + route, data=json.dumps(body).encode(), headers=headers)
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        urllib.request.urlopen(req, timeout=10)
+                    self.assertEqual(ctx.exception.code, 400)
+
+        # Interject: held and live carry manner when voice=True, omit when not voice; text stays untouched.
+        talk_id = api.Handler.conversations.talk_id("wisp", [{"role": "user", "content": "hi"}])
+        entry = api.Handler.live.begin("wisp", talk_id)
+        api.Handler.live.interject(talk_id, "held spoken", True, note)
+        api.Handler.live.interject(talk_id, "held typed", False, note)
+        api.Handler.live.started(entry)
+        for extra in ({"voice": True, "manner": note}, {"voice": False, "manner": note}):
+            body = {"model": "wisp", "messages": [{"role": "user", "content": "hi"},
+                                                  {"role": "user", "content": "add this"}], **extra}
+            req = urllib.request.Request(self.base + "/chat/interject", data=json.dumps(body).encode(), headers=headers)
+            with urllib.request.urlopen(req, timeout=10) as response:
+                self.assertEqual(response.status, 202)
+        lines = [json.loads(l) for l in (self.roots / "wisp" / ".tmp" / f"interject-{talk_id}.jsonl")
+                 .read_text().splitlines()]
+        self.assertEqual(lines, [
+            {"text": "held spoken", "voice": True, "manner": note},
+            {"text": "held typed"},
+            {"text": "add this", "voice": True, "manner": note},
+            {"text": "add this"},
+        ])
+        api.Handler.live.end(entry)
+
+        # _get_ready_again does not copy the previous turn's manner into the warm request.
+        req_dict = api.Handler._request([{"role": "user", "content": "hi"}], "t-1", "app", voice=True, manner=note)
+        self.assertEqual(req_dict["manner"], note)
+        seen_warm = []
+
+        class FakeSession:
+            def reply(self, req, on_event, cancelled=None):
+                seen_warm.append(req)
+                return None
+
+        handler = api.Handler.__new__(api.Handler)
+        handler.holds = mock.Mock(holds=mock.Mock(return_value=True))
+        with mock.patch.object(api.Handler, "voice", mock.Mock(get=mock.Mock(return_value=FakeSession()))):
+            handler._get_ready_again("wisp", "t-1", {**req_dict, "answer": "ok"})
+        self.assertEqual(len(seen_warm), 1)
+        self.assertNotIn("manner", seen_warm[0])
+
 
 class SpokenTurnJudgeTest(unittest.TestCase):
     """Bug guarded: a judge read transcribed speech as the operator's exact words ("music" for "mutex", M0)."""

@@ -171,6 +171,7 @@ public final class VoiceSession {
         Task { [client, instance, cid] in try? await client.warmVoice(instance, cid: cid) }
         let voice = await client.voiceForSession(instance, language: language, within: voiceLookupTimeout)
         graph?.speechRate = client.cachedSpeed(instance)       // the answer just fetched, else the last one saved
+        transcriber.measureManner(client.hearsManner(instance))
         await prepareVoice(voice)
         let post = post
         announceVoiceSubstitutionInCar()          // before the start, so it is said before listening shows
@@ -220,6 +221,7 @@ public final class VoiceSession {
                 guard !self.ended else { return }
                 guard updated != nil else { continue }
                 self.graph?.speechRate = self.client.cachedSpeed(self.instance)
+                self.transcriber.measureManner(self.client.hearsManner(self.instance))
                 let voice = self.client.cachedVoice(self.instance, language: self.language)
                 if voice?.identifier != self.preparedVoiceIdentifier {
                     await self.prepareVoice(voice)
@@ -515,9 +517,9 @@ public final class VoiceSession {
                 sounds.earcon(s)
             case .send(let text):
                 if let lost = speech.position?.lost, !lost.isEmpty { tellHeard(turn.takeLost(lost)) }
-                send(text)
+                send(text, manner: manner(for: text))
             case .sendAddition(let text):
-                send(text, adding: true)
+                send(text, adding: true, manner: manner(for: text))
             case .stopReply:
                 stopReply()
             case .followNext:
@@ -628,12 +630,18 @@ public final class VoiceSession {
         Task { [client, instance] in try? await client.voiceLog(instance, cid: chat, rows: rows) }
     }
 
-    private func send(_ text: String, adding: Bool = false) {
+    /// How the turn being sent was said, measured here while it was transcribed; nil leaves the words alone.
+    private func manner(for text: String) -> SpokenManner? {
+        turn.takeSaid().flatMap { transcriber.manner(of: $0) }?.fitted(to: text)
+    }
+
+    private func send(_ text: String, adding: Bool = false, manner: SpokenManner? = nil) {
         let reserved = pendingPhotos
         photos.removeAll()
         failedPhotos.removeAll()
         sendingPhotoCount += reserved.count
-        let message = OutgoingMessage(text: text, mode: .now, files: reserved, voice: true, cid: cid)
+        var message = OutgoingMessage(text: text, mode: .now, files: reserved, voice: true, cid: cid)
+        message.manner = manner
         UXLog.shared.beginSend(message, instance: instance, server: client.credential.baseURL,
                               surface: shownInCar ? .carplay : nil)
         pendingSends.append((message.mid, text))

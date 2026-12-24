@@ -228,6 +228,14 @@ extension APIClient {
                                     for: instance, asked: asked)
     }
 
+    /// Whether the instance is told how you say things, on every device (§17).
+    public func setHearsManner(_ instance: String, on: Bool) async throws -> VoicesResponse {
+        let asked = knownVoices.ask()
+        return knownVoices.remember(try await voiceCall("POST", "/app/v1/voices/\(instance)",
+                                                        body: HearsMannerChoice(hears_manner: on)),
+                                    for: instance, asked: asked)
+    }
+
     /// Accept or reject the instance's proposal `id`; the instance is told either way, with `reason` on a rejection.
     public func decideVoiceProposal(_ instance: String, id: String, accept: Bool,
                                     reason: String? = nil) async throws -> VoicesResponse {
@@ -253,6 +261,9 @@ extension APIClient {
         if let known = knownVoices(instance), let speed = known.speed { return VoiceSpeed.clamped(speed) }
         return VoiceSpeed.clamped(knownVoices.savedSpeed(for: instance))
     }
+
+    /// From the last answer; off until the server has said so, and with one older than the setting.
+    public func hearsManner(_ instance: String) -> Bool { knownVoices(instance)?.hearsManner == true }
 
     /// Fetch the instance's voices, or return nil on failure or timeout.
     public func voices(_ instance: String, within limit: Duration) async -> VoicesResponse? {
@@ -322,6 +333,10 @@ extension APIClient {
 
     private struct VoiceEmotionChoice: Encodable {
         var emotion: Bool
+    }
+
+    private struct HearsMannerChoice: Encodable {
+        var hears_manner: Bool
     }
 
     /// `{accept, reason}`; `reason` left out when there is none (the server wants a string or nothing).
