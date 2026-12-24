@@ -20,8 +20,14 @@ struct UXSourceTests {
         let trivia = "(?:\\s|\(comment))*"
         let localizedArgument = try NSRegularExpression(pattern: "^\(trivia)(?:\(literal))\(trivia)\\)")
         let screenArgument = try NSRegularExpression(
-            pattern: ##"^\#(trivia)(?:"[a-z0-9_.]+"|(?:[A-Za-z_][A-Za-z0-9_]*\s*\.\s*)*uxName)\#(trivia)[,)]"##
+            pattern: ##"^\##(trivia)(?:"[a-z0-9_.]+"|(?:[A-Za-z_][A-Za-z0-9_]*\s*\.\s*)*uxName)\##(trivia)[,)]"##
         )
+        let literalScreen = #" /* screen */ "settings" )"#
+        let runtimeScreen = " runtimeName)"
+        #expect(screenArgument.firstMatch(in: literalScreen,
+                                          range: NSRange(..<literalScreen.endIndex, in: literalScreen)) != nil)
+        #expect(screenArgument.firstMatch(in: runtimeScreen,
+                                          range: NSRange(..<runtimeScreen.endIndex, in: runtimeScreen)) == nil)
 
         var violations: [String] = []
         for directory in ["Shared", "iOS", "macOS"] {
