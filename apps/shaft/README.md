@@ -486,7 +486,7 @@ Play is available for older replies.
 **Conversation** on the talk screen goes on turn after turn without a touch: talk, wait for the reply, talk again. It
 needs the iPhone in reach and [Listen](../../docs/meetings.md) on the server, which writes down what you say (watchOS
 has no speech recognizer). The microphone stays on until you press End, start a meeting or leave the talk, and for at
-most five minutes in which nobody speaks. A turn ends after a second and a half of quiet. Talk over a reply and it holds
+most five minutes in which nobody speaks, the wait for a reply included. A turn ends after a second and a half of quiet. Talk over a reply and it holds
 its breath: if your voice goes on, or what was heard is not the reply's own words, the reply stops and yours is the next
 turn; otherwise it goes on from where it was. "Stop" or "basta" alone only stops it. What you say while the instance is
 still thinking is not taken. The turns are decided in SHAFTKit's `Watch/WatchVoiceTurn.swift` from sound levels, so they

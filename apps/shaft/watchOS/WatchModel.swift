@@ -149,6 +149,17 @@ final class WatchModel: NSObject {
     }
 
     func speakDeferred(_ instance: String) {
+        if voice.instance == instance, voice.state == .waiting, !voice.paused,
+           let deferred = deferredSpeech.removeValue(forKey: instance) {
+            // It came while a call had the sound.
+            saveDeferredSpeech()
+            if WatchTurnRecovery.canSpeak(sent: deferred.sent, now: Date()) {
+                voice.speak(deferred.reply)
+            } else {
+                voice.replyFailed()
+            }
+            return
+        }
         guard foreground, openTalk == instance, !meetings.recordingAudio, !voice.isOpen,
               let deferred = deferredSpeech.removeValue(forKey: instance) else { return }
         saveDeferredSpeech()
@@ -177,6 +188,7 @@ final class WatchModel: NSObject {
         guard turn.isCurrent(at: now) else {
             clearWaiting(instance)
             phase[instance] = .idle
+            if voice.instance == instance { voice.replyFailed() }
             return
         }
         guard turn.isDue(at: now) else { return }
@@ -393,7 +405,10 @@ final class WatchModel: NSObject {
         }
         phase[instance] = .reply(reply)
         guard let sent = lastSent[instance]?.sent, reply.mid == lastSent[instance]?.mid,
-              WatchTurnRecovery.canSpeak(sent: sent, now: Date()) else { return }
+              WatchTurnRecovery.canSpeak(sent: sent, now: Date()) else {
+            if voice.instance == instance { voice.replyFailed() }
+            return
+        }
         if voice.instance == instance, !voice.paused {
             voice.speak(reply)
         } else if foreground, openTalk == instance, !meetings.recordingAudio, !voice.isOpen {

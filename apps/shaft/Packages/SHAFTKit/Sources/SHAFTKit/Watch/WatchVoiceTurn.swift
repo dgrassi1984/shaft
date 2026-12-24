@@ -42,6 +42,8 @@ struct WatchVoiceTurn: Sendable {
     private var afterHold: TimeInterval = 0
     /// It ended with the hold: its words say whose it was.
     private var doubtful = false
+    /// It began over the reply; and the reply ended meanwhile, so there is nothing to go on with.
+    private var overReply = false, replyOver = false
     /// The reply's last sentences said aloud.
     private var spoken: [String] = []
     /// A voice over the reply must be louder than this: raised past its own voice each time that was taken for yours.
@@ -58,7 +60,7 @@ struct WatchVoiceTurn: Sendable {
     static let doubtfulEnd: TimeInterval = 0.6
     /// The held reply still sounds this long (the way out, the room); a voice for this long after it is yours.
     static let tail: TimeInterval = 0.25, yours: TimeInterval = 0.3
-    /// The server transcribes up to two minutes: a longer turn ends here, and the rest is the next one.
+    /// The server transcribes up to two minutes: a longer turn is sent as it is here, and the rest is not taken.
     static let longest: TimeInterval = 100
 
     /// One frame of the microphone's sound (`frameS`), ending at `at`.
@@ -79,6 +81,7 @@ struct WatchVoiceTurn: Sendable {
             state = .hearing
             guard over else { return [.begin] }
             heldAt = at
+            overReply = true
             return [.holdSpeech, .begin]
         case .hearing:
             if voice { note(level, at: at) }
@@ -101,18 +104,18 @@ struct WatchVoiceTurn: Sendable {
     /// What the utterance said: nil when it could not be transcribed.
     mutating func heard(_ text: String?) -> [Action] {
         guard state == .understanding else { return [] }
-        let doubtful = doubtful, peak = peak
+        let doubtful = doubtful, overReply = overReply, replyOver = replyOver, peak = peak
         forget()
         let words = Self.words(text ?? "")
         if doubtful {
             if words.isEmpty || isOwn(words) {
                 overSpeech = max(overSpeech, peak * 1.5)
-                state = .speaking
+                state = replyOver ? .listening : .speaking
                 return [.resumeSpeech]
             }
         }
         let stop: [Action] = doubtful ? [.stopSpeech] : []
-        guard let text, !words.isEmpty, !Self.stopWords.contains(words.joined(separator: " ")) else {
+        guard let text, !words.isEmpty, !(overReply && Self.stopWords.contains(words.joined(separator: " "))) else {
             state = .listening
             return stop
         }
@@ -136,10 +139,7 @@ struct WatchVoiceTurn: Sendable {
         case .waiting, .speaking:
             forget()
             state = .listening
-        case .hearing where heldAt != nil:
-            heldAt = nil
-        case .understanding where doubtful:
-            doubtful = false
+        case .hearing, .understanding: replyOver = true
         default: break
         }
     }
@@ -167,6 +167,8 @@ struct WatchVoiceTurn: Sendable {
         heldAt = nil
         afterHold = 0
         doubtful = false
+        overReply = false
+        replyOver = false
     }
 
     /// The words are the reply's own, in their order: one may be misheard in four or more, and the last cut short.
@@ -183,7 +185,7 @@ struct WatchVoiceTurn: Sendable {
         return missed <= (words.count >= 4 ? 1 : 0)
     }
 
-    /// Said alone, they only stop the reply (as in VoiceTurn).
+    /// Said alone over the reply, they only stop it (as in VoiceTurn).
     static let stopWords: Set<String> = ["stop", "stop it", "basta", "fermati"]
 
     static func words(_ text: String) -> [String] {

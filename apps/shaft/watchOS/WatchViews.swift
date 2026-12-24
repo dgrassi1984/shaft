@@ -195,7 +195,9 @@ private struct WatchConversationView: View {
         VStack(alignment: .leading, spacing: 6) {
             if voice.paused {
                 Label("Paused", systemImage: "pause.fill")
-                Button("Resume", systemImage: "mic.fill") { Task { await voice.resume() } }
+                Button("Resume", systemImage: "mic.fill") {
+                    Task { await voice.resume(); model.speakDeferred(instance) }
+                }
             } else {
                 switch voice.state {
                 case .listening: Label("Listening…", systemImage: "mic.fill").foregroundStyle(.green)

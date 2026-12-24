@@ -106,6 +106,26 @@ struct WatchVoiceTurnTests {
         #expect(talk.sound(0.1, 0.3) == [.holdSpeech, .begin])
     }
 
+    /// The leak is often the end of the last sentence: the reply may be over before its words are known.
+    @Test(arguments: [0.1, 0.8])
+    func itsOwnVoiceIsNoTurnWhenTheReplyEndsMeanwhile(after: TimeInterval) {
+        var talk = Talk()
+        talk.speaking("Domani piove tutto il giorno.")
+        _ = talk.sound(0.02, 0.3) + talk.sound(0.001, after)
+        talk.turn.speechEnded()
+        _ = talk.sound(0.001, 0.8)
+        #expect(talk.turn.heard("tutto il giorno") == [.resumeSpeech])
+        #expect(talk.turn.state == .listening)
+        #expect(talk.say("E dopodomani?") == [.begin, .finish, .send("E dopodomani?")])
+    }
+
+    /// Over the reply they stop it; on your own turn they are what you say.
+    @Test func aStopWordOnYourTurnIsSent() {
+        var talk = Talk()
+        _ = talk.sound(0.001, 1)
+        #expect(talk.say("Basta") == [.begin, .finish, .send("Basta")])
+    }
+
     @Test func aShortWordOfYoursInterrupts() {
         var talk = Talk()
         talk.speaking("Domani piove tutto il giorno.")

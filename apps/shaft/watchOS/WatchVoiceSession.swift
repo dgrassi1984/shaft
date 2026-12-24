@@ -152,7 +152,7 @@ final class WatchVoiceSession {
             act(turn.level(Self.level(frame), at: time))
         }
         send()
-        if turn.state != .listening { lastTurn = time }
+        if turn.state == .hearing || turn.state == .speaking { lastTurn = time }
         if time - lastTurn > Self.idle {
             end()
             problem = "The conversation closed after five quiet minutes."
