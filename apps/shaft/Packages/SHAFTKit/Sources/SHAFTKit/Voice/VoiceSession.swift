@@ -632,6 +632,7 @@ public final class VoiceSession {
         failedPhotos.removeAll()
         sendingPhotoCount += reserved.count
         let message = OutgoingMessage(text: text, mode: .now, files: reserved, voice: true, cid: cid)
+        UXLog.shared.beginSend(message, instance: instance, server: client.credential.baseURL)
         pendingSends.append((message.mid, text))
         if !adding {
             sent = message.mid

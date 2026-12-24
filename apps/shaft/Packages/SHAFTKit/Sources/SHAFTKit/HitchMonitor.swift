@@ -40,6 +40,7 @@ public enum HitchMonitor {
     }
 
     private static func report(milliseconds: Int, endedAt: UInt64) {
+        UXLog.shared.record(.stall, "main", ms: milliseconds)
         let during = TransitionClock.current.map { " during \($0)" } ?? ""
         logger.notice("main thread busy \(milliseconds) ms\(during, privacy: .public)")
         signposter.emitEvent("hitch", "\(milliseconds) ms\(during, privacy: .public)")
