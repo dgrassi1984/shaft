@@ -1413,6 +1413,7 @@ public final class ChatStore {
             let moved = polledFeed != nil && polledFeed?.version != feed.version
             polledFeed = feed
             confirmed = true
+            if !isEarlier, let client { UXLog.shared.observeReply(feed, server: client.credential.baseURL) }
             if !questionAnswers.edits.isEmpty || !questionAnswers.mailEdits.isEmpty || !questionAnswers.pending.isEmpty {
                 for case .sent(let message) in feed.content?.items ?? [] {
                     guard let file = message.file else { continue }
@@ -1479,6 +1480,7 @@ public final class ChatStore {
                                       files: owner.drafts.outgoingFiles(draft, for: instance, cid: ref.draftKey),
                                       cid: ref.draftKey)
         message.looking = looking
+        if let client { UXLog.shared.beginSend(message, instance: instance, server: client.credential.baseURL) }
         do {
             try owner.outbox.enqueue(message, to: instance)
         } catch {
@@ -1498,6 +1500,7 @@ public final class ChatStore {
             return .failure(.transport(code: 0, message: "Wait for the chat to connect before retrying."))
         }
         let message = OutgoingMessage(text: retry.text, mode: .now, retryOf: retry.retryOf, cid: ref.draftKey)
+        if let client { UXLog.shared.beginSend(message, instance: instance, server: client.credential.baseURL) }
         return finish(await owner.outbox.send(message, to: instance), inRow: true)
     }
 

@@ -1,0 +1,480 @@
+import Foundation
+import Synchronization
+
+/// State, including the disk queue, is serialized by `lock`.
+public final class UXLog: @unchecked Sendable {
+    public static let shared = UXLog(directory: nil, defaults: .standard, controlled: true)
+
+    static let overrideKey = "uxlog.override"
+    static let defaultKey = "uxlog.serverDefault"
+    private static let originKey = "uxlog.origin"
+    private static let pendingKey = "uxlog.purgePending"
+
+    private struct Screen {
+        let name: UXWord
+        let surface: UXSurface
+        let entered: TimeInterval
+    }
+
+    private let lock = NSLock()
+    private let recording = Atomic(false)
+    private lazy var writer = DispatchQueue(label: "SHAFT.UXLog")
+    private let defaults: UserDefaults
+    private let now: @Sendable () -> Date
+    private let uptime: @Sendable () -> TimeInterval
+    private let controlled: Bool
+    private let diskLimit: Int
+    private var directory: URL?
+    private var origin: String?
+    private var storedSurface: UXSurface = {
+        #if os(macOS)
+        .mac
+        #else
+        .iphone
+        #endif
+    }()
+
+    private var session: String?
+    private var seq = 0
+    private var activeAt: TimeInterval?
+    private var backgroundAt: TimeInterval?
+    private var activeTotal: TimeInterval = 0
+    private var screens: [(UUID, Screen)] = []
+    private var rows: [UXEvent] = []
+    private var writeTask: DispatchWorkItem?
+    private var change: (@Sendable () -> Void)?
+    private var becameActive: (@Sendable () -> Void)?
+    private var segments: [Segment]?
+    private var lastBatch = 0
+    private var purgePending = false
+    private var revision = 0
+
+    public convenience init(directory: URL?, defaults: UserDefaults,
+                            now: @escaping @Sendable () -> Date = { Date() },
+                            uptime: @escaping @Sendable () -> TimeInterval = { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9 }) {
+        self.init(directory: directory, defaults: defaults, controlled: false, now: now, uptime: uptime)
+    }
+
+    init(directory: URL?, defaults: UserDefaults, controlled: Bool, diskLimit: Int = 20_000_000,
+                 now: @escaping @Sendable () -> Date = { Date() },
+                 uptime: @escaping @Sendable () -> TimeInterval = { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9 }) {
+        self.directory = directory
+        self.defaults = defaults
+        self.controlled = controlled
+        self.diskLimit = diskLimit
+        purgePending = defaults.bool(forKey: Self.pendingKey)
+        self.now = now
+        self.uptime = uptime
+        if !controlled, !purgePending, defaults.object(forKey: Self.overrideKey) as? Bool ?? defaults.bool(forKey: Self.defaultKey) {
+            activeAt = uptime()
+            recording.store(true, ordering: .relaxed)
+        }
+    }
+
+    public var isOn: Bool { recording.load(ordering: .relaxed) }
+
+    public var surface: UXSurface {
+        get { lock.withLock { storedSurface } }
+        set { lock.withLock { storedSurface = newValue } }
+    }
+
+    public func record(_ kind: UXKind, _ name: UXWord, ms: Int? = nil, title: UXTitle? = nil, at: UXPlace? = nil,
+                       surface: UXSurface? = nil, _ fields: KeyValuePairs<UXWord, UXValue> = [:]) {
+        guard isOn else { return }
+        lock.withLock {
+            guard isOn else { return }
+            append(kind, name.text, ms: ms, title: title, at: at, surface: surface, fields)
+        }
+    }
+
+    public func screenIn(_ name: UXWord, surface: UXSurface? = nil) -> UUID? {
+        guard isOn else { return nil }
+        return lock.withLock {
+            guard isOn, UXWire.matches(name.text, UXWire.name) else { return nil }
+            let surface = surface ?? storedSurface
+            let id = UUID()
+            screens.append((id, Screen(name: name, surface: surface, entered: activeTime(at: uptime()))))
+            append(.screen, name.text, surface: surface, ["phase": .word("in")])
+            return id
+        }
+    }
+
+    public func screenOut(_ token: UUID?) {
+        guard let token else { return }
+        lock.withLock {
+            guard isOn, let index = screens.firstIndex(where: { $0.0 == token }) else { return }
+            let screen = screens.remove(at: index).1
+            let ms = UXWire.milliseconds(activeTime(at: uptime()) - screen.entered)
+            append(.screen, screen.name.text, ms: ms, surface: screen.surface, ["phase": .word("out")])
+        }
+    }
+
+    public func foreground() {
+        let callback = lock.withLock {
+            let at = uptime()
+            let entering = activeAt == nil
+            if let backgroundAt, at - backgroundAt >= 300 {
+                session = nil
+                seq = 0
+            }
+            if activeAt == nil { activeAt = at }
+            if isOn, entering { append(.session, "foreground") }
+            backgroundAt = nil
+            return becameActive
+        }
+        callback?()
+    }
+
+    public func background() {
+        lock.withLock {
+            guard backgroundAt == nil else { return }
+            let at = uptime()
+            if let activeAt {
+                activeTotal += max(0, at - activeAt)
+                if isOn { append(.session, "background", ms: UXWire.milliseconds(at - activeAt)) }
+            }
+            activeAt = nil
+            backgroundAt = at
+            writeRows()
+        }
+    }
+
+    public func flush() { lock.withLock { writeRows() } }
+
+    func observe(change: @escaping @Sendable () -> Void, foreground: @escaping @Sendable () -> Void) {
+        lock.withLock {
+            self.change = change
+            becameActive = foreground
+        }
+    }
+
+    func attach(origin newOrigin: String?) -> Bool {
+        lock.withLock {
+            #if os(watchOS)
+            return false
+            #else
+            if controlled, directory == nil {
+                directory = try? LocalFiles.root().appending(path: "ux", directoryHint: .isDirectory)
+            }
+            let oldOrigin = defaults.string(forKey: Self.originKey)
+            let savedOrigin = directory.flatMap { try? String(contentsOf: Self.originFile(in: $0), encoding: .utf8) }
+            let hasFolder = directory.map { FileManager.default.fileExists(atPath: $0.path) } == true
+            let differentServer = newOrigin == nil || oldOrigin != newOrigin
+            if differentServer { defaults.removeObject(forKey: Self.defaultKey) }
+            if differentServer || purgePending || (hasFolder && savedOrigin != newOrigin) {
+                turnOff()
+                origin = nil
+                guard !purgePending else { return false }
+                defaults.set(newOrigin, forKey: Self.originKey)
+            }
+            origin = newOrigin
+            return newOrigin != nil
+            #endif
+        }
+    }
+
+    func setOn(_ enabled: Bool) {
+        lock.withLock {
+            guard enabled else { turnOff(); return }
+            if purgePending { turnOff() }
+            guard !isOn, !purgePending, !controlled || (origin != nil && directory != nil) else { return }
+            recording.store(true, ordering: .relaxed)
+            if activeAt == nil, backgroundAt == nil { activeAt = uptime() }
+            append(.session, "enabled")
+        }
+    }
+
+    private func turnOff() {
+        recording.store(false, ordering: .relaxed)
+        revision += 1
+        rows.removeAll()
+        screens.removeAll()
+        sends.removeAll()
+        streamTimings.removeAll()
+        stopWrite()
+        purgePending = false
+        if let directory {
+            do {
+                try FileManager.default.removeItem(at: directory)
+            } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+                // A fresh install has no queue.
+            } catch {
+                purgePending = true
+            }
+        }
+        if defaults.bool(forKey: Self.pendingKey) != purgePending { defaults.set(purgePending, forKey: Self.pendingKey) }
+        segments = nil
+    }
+
+    private func activeTime(at time: TimeInterval) -> TimeInterval {
+        activeTotal + (activeAt.map { max(0, time - $0) } ?? 0)
+    }
+
+    private func append(_ kind: UXKind, _ name: String, ms: Int? = nil, title: UXTitle? = nil, at: UXPlace? = nil,
+                        surface: UXSurface? = nil, _ fields: KeyValuePairs<UXWord, UXValue> = [:]) {
+        guard UXWire.matches(name, UXWire.name) else { return }
+        let time = Int64(now().timeIntervalSince1970 * 1000)
+        let surface = surface ?? storedSurface
+        if session == nil {
+            let cold = !hasStarted
+            hasStarted = true
+            session = String(format: "%016llx", UInt64.random(in: .min ... .max))
+            rows.append(UXEvent(s: session!, q: 0, t: time, k: .session, n: "start", srf: surface,
+                                scr: nil, at: nil, title: nil, ms: nil, f: ["cold": UXFieldValue(value: .flag(cold))]))
+            seq = 1
+        }
+        var values: [String: UXFieldValue] = [:]
+        for (key, value) in fields where values.count < 12 {
+            if UXWire.matches(key.text, UXWire.field), value.fitsWire { values[key.text] = UXFieldValue(value: value) }
+        }
+        rows.append(UXEvent(s: session!, q: seq, t: time, k: kind, n: name, srf: surface,
+                            scr: screens.last(where: { $0.1.surface == surface })?.1.name.text, at: at?.text, title: title?.text,
+                            ms: ms.map { min(86_400_000, max(0, $0)) }, f: values.isEmpty ? nil : values))
+        seq += 1
+        scheduleWrite()
+    }
+
+    private var hasStarted = false
+    private var sends: [String: UXSendTiming] = [:]
+    private var streamTimings: [String: UXStreamTiming] = [:]
+
+    private func scheduleWrite() {
+        if rows.count == 50 { stopWrite() }
+        guard writeTask == nil, directory != nil else { return }
+        let work = DispatchWorkItem { [weak self] in self?.flush() }
+        writeTask = work
+        writer.asyncAfter(deadline: .now() + (rows.count >= 50 ? 0 : 2), execute: work)
+    }
+
+    private func stopWrite() {
+        writeTask?.cancel()
+        writeTask = nil
+    }
+}
+
+extension UXLog {
+    struct Segment {
+        let url: URL
+        let count: Int
+        let bytes: Int
+
+        var batch: String { url.deletingPathExtension().lastPathComponent }
+    }
+
+    var waitingCount: Int {
+        lock.withLock {
+            guard isOn else { return 0 }
+            return rows.count + loadSegments().reduce(0) { $0 + $1.count }
+        }
+    }
+
+    var oldestSegment: Segment? {
+        lock.withLock { isOn ? loadSegments().first : nil }
+    }
+
+    var newestSegmentBatch: String? { lock.withLock { isOn ? loadSegments().last?.batch : nil } }
+
+    func remove(_ segment: Segment) -> Bool {
+        lock.withLock {
+            let removed = removeFile(segment.url)
+            if removed { change?() }
+            return removed
+        }
+    }
+
+    private static func originFile(in directory: URL) -> URL { directory.appending(path: "origin") }
+
+    private func loadSegments() -> [Segment] {
+        if let segments { return segments }
+        guard let directory else { return [] }
+        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        else { return [] }
+        let ordered = files.filter { $0.pathExtension == "jsonl" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        var found: [Segment] = []
+        for url in ordered {
+            guard let data = try? Data(contentsOf: url) else { return [] }
+            found.append(Segment(url: url, count: data.split(separator: 10).count, bytes: data.count))
+        }
+        segments = found
+        if let last = found.last, let serial = Int(last.batch.prefix(19)) { lastBatch = max(lastBatch, serial) }
+        return found
+    }
+
+    private func writeRows() {
+        stopWrite()
+        guard isOn, let directory, !rows.isEmpty else { return }
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            var folder = directory
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try folder.setResourceValues(values)
+            if let origin {
+                let marker = Self.originFile(in: directory)
+                if (try? String(contentsOf: marker, encoding: .utf8)) != origin {
+                    try Data(origin.utf8).write(to: marker, options: .atomic)
+                }
+            }
+            _ = loadSegments()
+            guard segments != nil else { throw CocoaError(.fileReadUnknown) }
+            let encoder = JSONEncoder()
+            while !rows.isEmpty {
+                let batch = rows.prefix(200)
+                var data = Data()
+                for row in batch {
+                    data.append(try encoder.encode(row))
+                    data.append(10)
+                }
+                lastBatch = max(lastBatch + 1, Int(now().timeIntervalSince1970 * 1000))
+                let name = String(format: "%019lld", Int64(lastBatch)) + "-" + UUID().uuidString.lowercased()
+                let url = directory.appending(path: name + ".jsonl")
+                #if os(iOS)
+                try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                #else
+                try data.write(to: url, options: .atomic)
+                #endif
+                segments?.append(Segment(url: url, count: batch.count, bytes: data.count))
+                rows.removeFirst(batch.count)
+                trimSegments()
+            }
+        } catch {
+            // Keep a bounded buffer if the storage is temporarily unavailable.
+            if rows.count > 200 { rows.removeFirst(rows.count - 200) }
+            let work = DispatchWorkItem { [weak self] in self?.flush() }
+            writeTask = work
+            writer.asyncAfter(deadline: .now() + 2, execute: work)
+        }
+        change?()
+    }
+
+    private func trimSegments() {
+        let retained = loadSegments()
+        var bytes = retained.reduce(0) { $0 + $1.bytes }
+        for segment in retained {
+            guard bytes > diskLimit, removeFile(segment.url) else { break }
+            bytes -= segment.bytes
+        }
+    }
+
+    private func removeFile(_ url: URL) -> Bool {
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            // The cap may already have removed an in-flight batch.
+        } catch {
+            return false
+        }
+        segments?.removeAll { $0.url == url }
+        return true
+    }
+}
+
+extension UXLog {
+    func requestRevision(for url: URL?) -> Int? {
+        guard isOn else { return nil }
+        return lock.withLock {
+            guard isOn, let url, !controlled || LocalFiles.serverOrigin(url) == origin else { return nil }
+            return revision
+        }
+    }
+
+    func recordRequest(method: String, path: String, ms: Int, status: Int?, bytes: Int) {
+        recordRequest(method: method, path: path, ms: ms, status: status, bytes: bytes, revision: nil)
+    }
+
+    func recordRequest(method: String, path: String, ms: Int, status: Int?, bytes: Int, revision: Int?) {
+        lock.withLock {
+            guard isOn, revision == nil || revision == self.revision,
+                  let event = UXRequest.event(method: method, path: path, ms: ms, status: status, bytes: bytes)
+            else { return }
+            append(.request, event.name, ms: ms, event.fields)
+        }
+    }
+}
+
+extension UXLog {
+    func beginSend(_ message: OutgoingMessage, instance: String, server: URL) {
+        guard isOn else { return }
+        lock.withLock {
+            guard isOn, matches(server) else { return }
+            let at = uptime()
+            sends = sends.filter { at - $0.value.started < 86_400 }
+            if sends.count >= 256, let oldest = sends.min(by: { $0.value.started < $1.value.started }) {
+                sends[oldest.key] = nil
+            }
+            sends[message.mid] = UXSendTiming(instance: instance, cid: message.sentCid, started: at,
+                                              expectsReply: message.mode != .background)
+        }
+    }
+
+    func acceptedSend(_ mid: String, cid: String?, server: URL) {
+        guard isOn else { return }
+        lock.withLock {
+            guard isOn, matches(server), var send = sends[mid], !send.accepted else { return }
+            append(.wait, "send", ms: UXWire.milliseconds(uptime() - send.started))
+            send.accepted = true
+            send.cid = cid ?? send.cid
+            sends[mid] = send.ended || !send.expectsReply ? nil : send
+        }
+    }
+
+    func observeReply(_ feed: Feed, server: URL) {
+        guard isOn else { return }
+        lock.withLock {
+            guard isOn, matches(server) else { return }
+            let observed = uptime()
+            for (mid, var send) in sends where send.expectsReply && !send.ended && send.instance == feed.instance {
+                if let cid = send.cid, cid != feed.content?.chat?.id { continue }
+                if observed - send.started >= 86_400 { sends[mid] = nil; continue }
+                let match = feed.uxReply(to: mid)
+                if let reply = match.live {
+                    send.streamID = reply.streamId
+                    let streamed = reply.streamId.flatMap { streamTimings[$0] }
+                    markReply(&send, textAt: streamed?.firstText ?? (reply.answer.isEmpty ? nil : observed),
+                              endAt: streamed?.ended)
+                } else if let reply = match.final {
+                    markReply(&send, textAt: reply.content.isEmpty ? nil : observed, endAt: observed)
+                }
+                sends[mid] = send.accepted && send.ended ? nil : send
+            }
+        }
+    }
+
+    /// The stream's ID joins it to the feed. A recent observation can precede the feed that establishes the link.
+    func observeStream(_ event: ChatStreamEvent, instance: String, server: URL) -> Bool {
+        guard isOn, event.type == .draft || event.type == .answer || event.type == .end else { return false }
+        let hasText = event.type != .end && event.text?.isEmpty == false
+        guard hasText || event.type == .end else { return false }
+        return lock.withLock {
+            guard isOn, matches(server) else { return false }
+            let candidates = sends.filter { $0.value.instance == instance && $0.value.expectsReply && !$0.value.ended }
+            guard !candidates.isEmpty else { return false }
+            let at = uptime()
+            if streamTimings.count >= 256, streamTimings[event.reply] == nil { streamTimings.removeAll() }
+            var timing = streamTimings[event.reply] ?? UXStreamTiming()
+            if hasText, timing.firstText == nil { timing.firstText = at }
+            if event.type == .end, timing.ended == nil { timing.ended = at }
+            streamTimings[event.reply] = timing
+            var linked = false
+            for (mid, var send) in candidates where send.streamID == event.reply {
+                linked = true
+                markReply(&send, textAt: timing.firstText, endAt: timing.ended)
+                sends[mid] = send.accepted && send.ended ? nil : send
+            }
+            return !linked
+        }
+    }
+
+    private func markReply(_ send: inout UXSendTiming, textAt: TimeInterval?, endAt: TimeInterval?) {
+        if let textAt, textAt >= send.started, !send.firstText {
+            append(.wait, "first_text", ms: UXWire.milliseconds(textAt - send.started))
+            send.firstText = true
+        }
+        if let endAt, endAt >= send.started {
+            append(.wait, "reply", ms: UXWire.milliseconds(endAt - send.started))
+            send.ended = true
+        }
+    }
+
+    private func matches(_ server: URL) -> Bool { !controlled || LocalFiles.serverOrigin(server) == origin }
+}

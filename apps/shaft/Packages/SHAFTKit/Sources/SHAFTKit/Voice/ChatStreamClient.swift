@@ -142,6 +142,7 @@ extension APIClient {
                 throw error
             }
             var parser = ServerSentEvents()
+            var checkedFeed = false
             for try await byte in bytes {
                 guard let message = parser.consume(byte), message.event == "message" else { continue }
                 let data = Data(message.data.utf8)
@@ -152,6 +153,17 @@ extension APIClient {
                 }
                 let event: ChatStreamEvent = try Self.decode(data, path: path)
                 yield(event)
+                let needsLink = watch && UXLog.shared.observeStream(event, instance: instance, server: credential.baseURL)
+                if needsLink, !checkedFeed {
+                    checkedFeed = true
+                    // A voice session can have a stream open without a ChatStore following its feed.
+                    Task {
+                        let ref = cid.map(ChatRef.thread) ?? .current
+                        if case .value(let feed, _) = try? await self.feed(instance, ref: ref, watch: false) {
+                            UXLog.shared.observeReply(feed, server: credential.baseURL)
+                        }
+                    }
+                }
                 if event.type == .end { return }
             }
             throw APIError.transport(code: URLError.networkConnectionLost.rawValue,
