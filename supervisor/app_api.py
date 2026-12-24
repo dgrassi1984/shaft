@@ -1214,7 +1214,9 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
                 raise Refusal(404, "not_found", "No such thread from this instance.")
         # A Chat draft's card: Send sends it now, as the operator, before the answer is kept — a send that fails
         # keeps nothing, and the card stays to try again.
-        text = questions.reply_text(question, answer) + (
+        # A Google Doc's card is quoted by its first line: which change it was, not all of it again.
+        asked = {**question, "text": question["text"].split("\n", 1)[0]} if draft and draft["app"] == "gdoc" else question
+        text = questions.reply_text(asked, answer) + (
             _mail_answered(n, draft, answer, data.get("mail")) if draft and draft["app"] == "gmail"
             else _doc_answered(n, draft, answer) if draft and draft["app"] == "gdoc"
             else _draft_answered(n, draft, answer, data.get("text")))

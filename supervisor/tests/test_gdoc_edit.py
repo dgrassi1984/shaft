@@ -547,6 +547,8 @@ class AnswerTest(CardCase):
         said = "The change is in the document."
         self.assertEqual(result["said"], said)
         self.assertIn(said, self.delivered())
+        self.assertIn(f"> Change to your Google Doc “{TITLE}” (work)", self.delivered())
+        self.assertNotIn("Opening paragraph.", self.delivered())      # the card's text is not told back
         self.assertEqual(self.body.text(), "Updated paragraph.\nKeep this paragraph.\n")
         device, secret = self.pair_app("second-device")
         bearer = f"Bearer {device}.{secret}"
