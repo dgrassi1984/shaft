@@ -65,6 +65,8 @@ public struct OutgoingMessage: Codable, Sendable, Equatable {
     /// a send that lets the server pick the most recently active thread).
     public var cid: String?
     public var looking: DeckLooking? = nil
+    /// How a spoken message was said (`voice`), measured on this device: sent beside the text, never in it.
+    public var manner: SpokenManner? = nil
 
     public init(mid: String = OutgoingMessage.newMid(), text: String, mode: SendMode = .now, quotes: [Quote] = [],
                 retryOf: Int? = nil, files: [OutgoingFile] = [], voice: Bool = false, cid: String? = nil) {
@@ -79,7 +81,7 @@ public struct OutgoingMessage: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case mid, text, mode, quotes, retryOf, files, voice, cid, looking
+        case mid, text, mode, quotes, retryOf, files, voice, cid, looking, manner
     }
 
     /// The conversation id in every send mode, including `"from"`.
@@ -101,6 +103,7 @@ public struct OutgoingMessage: Codable, Sendable, Equatable {
         voice = try container.decodeIfPresent(Bool.self, forKey: .voice) ?? false
         cid = try container.decodeIfPresent(String.self, forKey: .cid)
         looking = try container.decodeIfPresent(DeckLooking.self, forKey: .looking)
+        manner = try? container.decodeIfPresent(SpokenManner.self, forKey: .manner)
     }
 
     /// A new message id: a lowercase UUID (§1.3).
@@ -466,7 +469,12 @@ public final class APIClient: Sendable {
         }
         if let target = message.inReplyTo { form.addField("in_reply_to", target) }
         if let retryOf = message.retryOf { form.addField("retry_of", String(retryOf)) }
-        if message.voice { form.addField("voice", "1") }
+        if message.voice {
+            form.addField("voice", "1")
+            if let manner = message.manner {
+                form.addField("manner", String(decoding: try Self.encode(manner, path: path), as: UTF8.self))
+            }
+        }
         if let cid = message.sentCid { form.addField("cid", cid) }
         let bodyURL = FileManager.default.temporaryDirectory.appending(path: "shaft-upload-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: bodyURL) }

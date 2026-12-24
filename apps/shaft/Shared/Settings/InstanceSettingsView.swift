@@ -1830,6 +1830,7 @@ private struct VoiceSettingsSection: View {
                 }
                 if voices.speed != nil { speedRow(voices) }      // a server older than the setting sends none
                 if let emotion = voices.emotion { emotionRow(emotion) }
+                if let on = voices.hearsManner { hearsMannerRow(on) }
                 ForEach(voices.proposals.filter { $0.state == "open" }, id: \.id) { proposal in
                     proposalRow(proposal)
                 }
@@ -1911,6 +1912,26 @@ private struct VoiceSettingsSection: View {
             defer { model.pending = nil }
             do { model.voices = try await client.setVoiceEmotion(store.instance, on: on) }
             catch { model.rowErrors["emotion"] = APIError.from(error)?.message }
+        }
+    }
+
+    private func hearsMannerRow(_ on: Bool) -> some View {
+        VStack(alignment: .leading, spacing: Design.Space.s4) {
+            Toggle("Notice how I say it", isOn: Binding(get: { on }, set: { setHearsManner($0) }))
+            Text("When you speak, the instance also gets your pauses, stressed words and rising or falling pitch, so it can "
+                 + "tell a question from a statement. Measured on this device. No extra audio is kept or sent.")
+                .font(.footnote).foregroundStyle(Color.textSecondary)
+            errorRow("hears_manner")
+        }
+    }
+
+    private func setHearsManner(_ on: Bool) {
+        model.pending = "hears_manner"
+        model.rowErrors["hears_manner"] = nil
+        Task {
+            defer { model.pending = nil }
+            do { model.voices = try await client.setHearsManner(store.instance, on: on) }
+            catch { model.rowErrors["hears_manner"] = APIError.from(error)?.message }
         }
     }
 

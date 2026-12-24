@@ -57,6 +57,8 @@ public struct VoicesResponse: Codable, Sendable, Equatable {
     /// How fast this instance speaks on every device (§17): 1 is normal, 0.5…2. Nil from a server older than it.
     public var speed: Double?
     public var emotion: Emotion?
+    /// The instance is told how the operator says things (pauses, pitch, stress). Nil from a server older than it.
+    public var hearsManner: Bool?
 
     public struct Emotion: Codable, Sendable, Equatable {
         public var on: Bool

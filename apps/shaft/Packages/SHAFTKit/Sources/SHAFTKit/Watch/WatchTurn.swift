@@ -15,9 +15,10 @@ public enum WatchTurn {
     }
 
     static func send(_ text: String, mid: String, to instance: String, client: APIClient,
-                     mailboxKeyID: String?) async throws -> SendResponse {
-        try await client.send(instance, OutgoingMessage(mid: mid, text: text, mode: .now, voice: true),
-                              mailboxKeyID: mailboxKeyID)
+                     mailboxKeyID: String?, manner: SpokenManner? = nil) async throws -> SendResponse {
+        var message = OutgoingMessage(mid: mid, text: text, mode: .now, voice: true)
+        message.manner = manner
+        return try await client.send(instance, message, mailboxKeyID: mailboxKeyID)
     }
 
     /// Follow only the reply associated with this send. A queued or late turn may have to wait for its own reply.

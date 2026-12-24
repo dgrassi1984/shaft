@@ -85,6 +85,8 @@ public struct VoiceTurn: Sendable {
     /// The speech was cut for this reason, and `takeCut` has not told yet what was heard.
     private var cutFor: HeardReply.Why?
     private var cutRunning: String?
+    /// The turn just sent, until `takeSaid`.
+    private var said: SaidTurn?
     /// For the log (`takeSoundRows`).
     private var soundRows: [VoiceSoundRow] = []
     private var loggedEcho = -1
@@ -187,6 +189,12 @@ public struct VoiceTurn: Sendable {
         guard let why = cutFor else { return (nil, []) }
         defer { cutFor = nil; cutRunning = nil }
         return (why, spoken.cut(why: why, position: position, running: cutRunning))
+    }
+
+    /// When the turn just sent (`.send`, `.sendAddition`) was said, once, right after the input that sent it.
+    mutating func takeSaid() -> SaidTurn? {
+        defer { said = nil }
+        return said
     }
 
     /// The conversation closes: what was heard of what it was saying. Read before the output is stopped.
@@ -345,6 +353,9 @@ public struct VoiceTurn: Sendable {
         /// Shown, with the state `userTalking`: a turn from listening, or a barge-in.
         var visible = false
 
+        /// Each of `finals` with the audio it was heard in (nil: the source does not say).
+        var pieces: [SaidTurn.Piece] = []
+
         var isEmpty: Bool { finals.isEmpty && volatile.isEmpty }
         var live: String { (volatile.isEmpty ? finals : finals + [volatile]).joined(separator: " ") }
         var finalText: String { finals.joined(separator: " ") }
@@ -411,6 +422,7 @@ public struct VoiceTurn: Sendable {
             heard.volatile = ""
             if !text.isEmpty {
                 heard.finals.append(text)
+                heard.pieces.append(SaidTurn.Piece(text: text, audio: event.audio))
                 // The last word's own time when known: a correction ("nove", now "9") is no sign of you talking.
                 let saidUntil = event.words.last.map { $0.said.upperBound + Self.volatileEveryS } ?? event.at
                 if newWords { heard.lastSpeechAt = min(event.at, saidUntil) }
@@ -588,6 +600,7 @@ public struct VoiceTurn: Sendable {
         promoted = [promoted, Self.normalized(heard.volatile)].compactMap { $0 }.joined(separator: " ")
         promotedUntil = heard.volatileUntil
         heard.finals.append(heard.volatile)
+        heard.pieces.append(SaidTurn.Piece(text: heard.volatile, audio: heard.audio))
         heard.volatile = ""
     }
 
@@ -602,8 +615,11 @@ public struct VoiceTurn: Sendable {
         let text = heard.finalText.trimmingCharacters(in: .whitespacesAndNewlines)
         let visible = heard.visible
         lastWordAt = wordEnd.map { min($0, at) }
+        let saidTurn = SaidTurn(pieces: heard.pieces, endedAt: lastWordAt ?? at, playing: timeline.played(until: at),
+                                answeringSpeechEndedAt: heard.interrupting ? nil : speechEndedAt)
         heard = Heard()
         guard visible, !text.isEmpty || allowEmpty else { return }       // a backchannel or echo while it replied: not sent
+        said = saidTurn
         let added = adding
         speechEndedAt = nil
         out.append(added && replyOpen ? .sendAddition(text: text) : .send(text: text))

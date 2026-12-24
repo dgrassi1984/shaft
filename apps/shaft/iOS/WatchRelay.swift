@@ -15,6 +15,9 @@ final class WatchRelay: NSObject {
     private let meetings: IOSMeetingRecorder
     private let uploadMeetings: @MainActor () async -> Void
     private var voiceClips = WatchVoiceClips()
+    /// How the last thing said on the watch to each instance was said, until its words come back to be sent.
+    private var mannerListeners: [String: MannerListener] = [:]
+    private var lastManner: [String: SpokenManner] = [:]
     private static let pairFirst = "Open SHAFT on your iPhone and pair it first."
 
     init(model: AppModel, meetings: IOSMeetingRecorder, uploadMeetings: @escaping @MainActor () async -> Void) {
@@ -82,6 +85,7 @@ final class WatchRelay: NSObject {
             var clips: WatchReplyPayload?
             if var reply = await WatchDesk.handle(request, client: client,
                                                  language: { VoicePreferences.language(for: $0) },
+                                                 manner: { self.lastManner.removeValue(forKey: $0)?.fitted(to: $1) },
                                                  answer: { value in
                 var value = value
                 if var reply = value.reply {
@@ -112,7 +116,11 @@ final class WatchRelay: NSObject {
             answer(WatchVoiceAnswer(error: error))
             return
         }
-        if part.index == 0 { Task { await client.warmTranscription() } }
+        if part.index == 0 {
+            lastManner[part.instance] = nil
+            Task { await client.warmTranscription() }
+            if client.knownVoices(part.instance) == nil { Task { _ = await client.voices(part.instance, within: .seconds(5)) } }
+        }
         guard case .whole(let pcm) = taken else {
             answer(WatchVoiceAnswer())
             return
@@ -127,11 +135,12 @@ final class WatchRelay: NSObject {
             }
             guard !Task.isCancelled else { return }
             var clip = DictationClip()
-            clip.append(int16: pcm.withUnsafeBytes { bytes in
+            let samples = pcm.withUnsafeBytes { bytes in
                 stride(from: 0, to: bytes.count, by: 2).map {
                     Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: $0, as: Int16.self))
                 }
-            })
+            }
+            clip.append(int16: samples)
             guard let wav = clip.wavData() else {
                 answer(WatchVoiceAnswer(text: ""))
                 return
@@ -140,6 +149,10 @@ final class WatchRelay: NSObject {
             do {
                 let text = try await client.transcribe(clip: wav, language: VoicePreferences.language(for: instance),
                                                        instance: instance)
+                let listener = mannerListeners[instance] ?? MannerListener()
+                mannerListeners[instance] = listener
+                listener.enable(client.hearsManner(instance))
+                lastManner[instance] = await Task.detached { listener.manner(of: samples, saying: text) }.value
                 result = WatchVoiceAnswer(text: text)
             } catch let error as APIError where error.isUnpaired {
                 result = WatchVoiceAnswer(error: Self.pairFirst)

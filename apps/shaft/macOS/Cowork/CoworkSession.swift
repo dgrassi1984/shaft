@@ -275,6 +275,7 @@ final class CoworkSession {
         let lastWord: TimeInterval
         let client: APIClient
         let transcription: Task<String?, Never>
+        let manner: SpokenManner?
     }
 
     private static let refinementTimeoutFloor: Duration = .milliseconds(2500)
@@ -735,6 +736,7 @@ final class CoworkSession {
                 updateBlockage(at: VoiceClock.now())
                 guard id == captureID else { graph.retireMicrophone(); return }
                 source = (transcriber, graph)
+                measureManner(for: instance)
                 let onResult: @Sendable (TranscriptEvent) -> Void = { [weak self] event in
                     Task { @MainActor in self?.heard(event, captureID: id) }
                 }
@@ -762,6 +764,17 @@ final class CoworkSession {
             } catch {
                 captureFailed(error as? VoiceStartProblem ?? VoiceStartProblem(message: error.localizedDescription, fix: nil), id: id)
             }
+        }
+    }
+
+    /// The operator's switch for this instance, asked for when it is not known yet: the microphone never waits for it.
+    private func measureManner(for instance: String) {
+        guard let client else { return }
+        source?.0.measureManner(client.hearsManner(instance))
+        guard client.knownVoices(instance) == nil else { return }
+        Task { [weak self] in
+            _ = await client.voices(instance, within: .seconds(5))
+            self?.source?.0.measureManner(client.hearsManner(instance))
         }
     }
 
@@ -992,6 +1005,11 @@ final class CoworkSession {
         let targetLanguage = language
         let lastWord = min(now, source?.0.voicedUntil.flatMap { $0 > lastHeard - 2 ? $0 : nil } ?? lastHeard)
         let savedLive = unsent.items.first { $0.id == liveID }
+        // Before the capture is cleared; with the name he called it by, which `fitted` takes out with the words not sent.
+        let manner = capture.startedAt.flatMap { began in
+            source?.0.manner(of: SaidTurn(pieces: [.init(text: capture.text, audio: min(began, lastWord)...lastWord)],
+                                          endedAt: lastWord))
+        }
         liveID = nil
         clear()
         if !interrupted { updateBlockage(at: now) }
@@ -1030,7 +1048,7 @@ final class CoworkSession {
         inFlight.insert(saved.id)
 
         if !shouldTranscribe, pendingSubmissions.isEmpty {
-            enqueueRequest(saved, lastWord: lastWord, client: client)
+            enqueueRequest(saved, lastWord: lastWord, client: client, manner: manner)
             return
         }
         let task = Task<String?, Never> {
@@ -1043,7 +1061,8 @@ final class CoworkSession {
         pendingSubmissions.append(PendingSubmission(
             saved: saved, interrupted: cutOff, prefix: prefix, fallback: resolved, kind: kind,
             instance: targetInstance, spokenName: targetSpokenName,
-            language: targetLanguage, lastWord: lastWord, client: client, transcription: task
+            language: targetLanguage, lastWord: lastWord, client: client, transcription: task,
+            manner: manner
         ))
         drainSubmissions()
     }
@@ -1075,20 +1094,22 @@ final class CoworkSession {
                 }
                 var saved = item.saved
                 saved.text = item.interrupted ? request + "\n\n" + CoworkUnsent.cutOffLine : request
-                self.enqueueRequest(saved, lastWord: item.lastWord, client: item.client)
+                self.enqueueRequest(saved, lastWord: item.lastWord, client: item.client, manner: item.manner)
             }
             if !Task.isCancelled, let self { self.submitting = nil }
         }
     }
 
-    private func enqueueRequest(_ item: CoworkUnsent.Item, lastWord: TimeInterval, client: APIClient) {
+    private func enqueueRequest(_ item: CoworkUnsent.Item, lastWord: TimeInterval, client: APIClient,
+                                manner: SpokenManner? = nil) {
         guard item.matches(client.credential) else {
             inFlight.remove(item.id)
             return
         }
         unsent.put(item, immediately: true)
         inFlight.insert(item.id)
-        let message = OutgoingMessage(mid: item.id, text: item.text, mode: .queue, voice: true)
+        var message = OutgoingMessage(mid: item.id, text: item.text, mode: .queue, voice: true)
+        message.manner = manner?.fitted(to: item.text)
         queue.removeFailed(id: item.id)
         waits[message.mid] = (lastWord, VoiceClock.now())
         cue(.sent, text: item.text)
@@ -1132,6 +1153,7 @@ final class CoworkSession {
         let storage = unsent
         preparingVoices[id] = Task {
             _ = await client.voices(work.instance, within: .seconds(2))
+            source?.0.measureManner(client.hearsManner(work.instance))     // switched meanwhile
             if !Task.isCancelled { preparingVoices[id] = nil }
         }
         do {

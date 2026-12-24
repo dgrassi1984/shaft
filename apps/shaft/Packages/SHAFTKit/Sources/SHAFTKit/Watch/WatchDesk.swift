@@ -5,15 +5,16 @@ public enum WatchDesk {
     @MainActor
     public static func handle(
         _ request: WatchRequest, client: APIClient, language: (String) -> VoiceLanguage,
-        answer: (WatchAnswer) -> Void
+        manner: (_ instance: String, _ text: String) -> SpokenManner? = { _, _ in nil }, answer: (WatchAnswer) -> Void
     ) async -> WatchReplyPayload? {
-        await handle(request, client: client, language: language, mailboxKeyID: nil, answer: answer)
+        await handle(request, client: client, language: language, mailboxKeyID: nil, manner: manner, answer: answer)
     }
 
     @MainActor
     static func handle(
         _ request: WatchRequest, client: APIClient, language: (String) -> VoiceLanguage,
-        mailboxKeyID: String?, answer: (WatchAnswer) -> Void
+        mailboxKeyID: String?, manner: (_ instance: String, _ text: String) -> SpokenManner? = { _, _ in nil },
+        answer: (WatchAnswer) -> Void
     ) async -> WatchReplyPayload? {
         switch request {
         case .receipt(let event):
@@ -36,7 +37,8 @@ public enum WatchDesk {
         case .send(let instance, let text, let mid):
             let sent: SendResponse
             do {
-                sent = try await WatchTurn.send(text, mid: mid, to: instance, client: client, mailboxKeyID: mailboxKeyID)
+                sent = try await WatchTurn.send(text, mid: mid, to: instance, client: client, mailboxKeyID: mailboxKeyID,
+                                                manner: manner(instance, text))
             } catch {
                 answer(.failed(WatchTurn.describe(error)))
                 return nil
