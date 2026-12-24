@@ -317,6 +317,11 @@ def _text(content) -> str:
     return "\n".join(parts) + (f"\n[{skipped} non-text attachment(s) not shown to me]" if skipped else "")
 
 
+def _spoken_manner(request: dict) -> str:
+    manner = request.get("manner")
+    return manner[:4000] if request.get("voice") is True and isinstance(manner, str) else ""
+
+
 class Interjections:
     """Messages the operator sends while I am still replying: the supervisor appends them, one JSON line each, to
     .tmp/interject-<talk id>.jsonl. Each call returns the ones I have not taken yet as user messages, logged as part
@@ -342,12 +347,17 @@ class Interjections:
             except (ValueError, AttributeError):
                 break                                   # still being written: next step
             self.taken += 1
+            manner = _spoken_manner(sent)
             self.state.append_episode({"kind": "talk", "talk_id": self.talk_id, "role": "user", "content": text,
                                        "via": self.app, "interjected": True,
+                                       **({"manner": manner} if manner else {}),
                                        **({"voice": True} if sent.get("voice") is True else {})})   # spoken
             self.view.heard(text)
             self.heard.append(text)
             note = f"[{self.cfg.OPERATOR_NAME} sent this while you were still replying]\n\n"
+            if manner:
+                note = prompts.TURN_CONTEXT.format(operator=self.cfg.OPERATOR_NAME,
+                                                   context=prompts.MANNER_NOTE.format(lines=manner)) + note
             new.append({"role": "user", "content": images.with_attached(
                 note + text + corrections.closest(self.state.root, text), self.state.root, listed_in=text)})
         return new
@@ -477,9 +487,14 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
                     "tools": len(toolbox.specs())})
         toolbox.reply_started = reply_started
         asked = dialogue[-1]["content"]
+        manner = _spoken_manner(request)
+        manner_note = prompts.MANNER_NOTE.format(lines=manner) if manner else ""
         laps = [time.monotonic()]
         try:
-            now = _turn_context(cfg, state, talk_id, held, _app_rules(request, held)[1]) if held is not None else ""
+            if held is not None:
+                now = _turn_context(cfg, state, talk_id, held, _app_rules(request, held)[1], manner_note)
+            else:
+                now = prompts.TURN_CONTEXT.format(operator=cfg.OPERATOR_NAME, context=manner_note) if manner else ""
             laps.append(time.monotonic())
             recalled = memory.recall(state.root, asked,
                                      shown=system + "\n" + now + "\n".join(m["content"] for m in dialogue))
@@ -492,7 +507,7 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
             # Recorded after the searches: the record is itself memory, and written first it made what `prepare` had
             # already ranked stale. Recorded whatever they met: the operator said it.
             state.append_episode({"kind": "talk", "talk_id": talk_id, "role": "user", "content": asked,
-                                  "via": app, **spoken})
+                                  "via": app, **spoken, **({"manner": manner} if manner else {})})
         view.prepared(**{name: round(b - a, 2) for name, a, b in zip(("context_s", "recall_s", "corrections_s"),
                                                                      laps, laps[1:])})
     turn = [{"role": "system", "content": system}, *_opened(held, system, toolbox, dialogue)]
@@ -518,7 +533,7 @@ def _inbox_names(state: State) -> set[str]:
     return {p.name for p in inbox.glob("*.md")} if inbox.is_dir() else set()
 
 
-def _turn_context(cfg, state: State, talk_id: str, held: dict, threads: str = "") -> str:
+def _turn_context(cfg, state: State, talk_id: str, held: dict, threads: str = "", manner_note: str = "") -> str:
     """What a voice session's kept system prompt cannot say (answer, `held`), read again at every reply: the time; at
     the first reply what I did since my last conversation (as a one-reply prompt says it); later, the journal entries
     and inbox messages that came while the session was quiet (a cycle runs in the pauses), and the unwritten
@@ -560,6 +575,8 @@ def _turn_context(cfg, state: State, talk_id: str, held: dict, threads: str = ""
     elif not key and held.get("location"):
         parts.append(prompts.LOCATION_GONE.format(operator=cfg.OPERATOR_NAME))
     held["location"] = key
+    if manner_note:
+        parts.append(manner_note)
     return prompts.TURN_CONTEXT.format(operator=cfg.OPERATOR_NAME, context="\n\n".join(parts))
 
 
