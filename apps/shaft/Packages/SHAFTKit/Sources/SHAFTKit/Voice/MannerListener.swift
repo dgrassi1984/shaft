@@ -61,7 +61,7 @@ public final class MannerListener: @unchecked Sendable {
             let from = max(first.audio?.lowerBound ?? measuredUntil, measuredUntil)
             measuredUntil = turn.endedAt
             guard from.isFinite, from < turn.endedAt else { return nil }
-            let words = tracker.align(turn.pieces, from: from, to: turn.endedAt) ?? []
+            let words = MannerAlignment.align(turn.pieces, frames: tracker.heard(from: from, to: turn.endedAt)) ?? []
             return tracker.summary(words: words, text: turn.pieces.map(\.text).joined(separator: " "),
                                    from: from, to: turn.endedAt, excluding: turn.playing,
                                    previousSpeechEndedAt: turn.answeringSpeechEndedAt)
@@ -119,14 +119,19 @@ extension SpokenManner {
             if phrase.stressed?.isEmpty == true { phrase.stressed = nil }
             if found.last?.heard != own.last {
                 phrase.ending = nil
-                phrase.ending_st = nil
-                phrase.reads_as = nil
-                phrase.reads_as_confidence = nil
+                phrase.endingSt = nil
+                phrase.readsAs = nil
+                phrase.readsAsConfidence = nil
             }
-            if found.first?.heard != own.first { phrase.pause_before_s = nil }
-            return phrase.saysSomething ? phrase : nil
+            if found.first?.heard != own.first { phrase.pauseBeforeS = nil }
+            return Self.saysSomething(phrase) ? phrase : nil
         }
         return fitted.isEmpty ? nil : SpokenManner(phrases: fitted)
+    }
+
+    private static func saysSomething(_ phrase: Phrase) -> Bool {
+        phrase.pauseBeforeS != nil || phrase.ending != nil || phrase.pitch != nil || phrase.loudness != nil
+            || phrase.pace != nil || phrase.stressed != nil
     }
 
     /// Letters and digits, as the server compares them (supervisor/manner.py).

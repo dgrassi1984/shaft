@@ -2,7 +2,7 @@ import Accelerate
 import AVFoundation
 import Foundation
 
-/// Measurements of how the operator said a turn, attached to its transcript.
+/// Measurements of how the operator said a turn, sent beside its transcript (`manner`, docs/app-api.md).
 public struct SpokenManner: Codable, Sendable, Equatable {
     public var phrases: [Phrase]
 
@@ -16,13 +16,13 @@ public struct SpokenManner: Codable, Sendable, Equatable {
         public enum Loudness: String, Codable, Sendable { case louder, softer }
         public enum Pace: String, Codable, Sendable { case faster, slower }
         public enum Confidence: String, Codable, Sendable { case medium, high }
-        public enum Reading: String, Codable, Sendable { case question, unfinished }
+        public enum Reading: String, Codable, Sendable { case question }
         public enum ReadingConfidence: String, Codable, Sendable { case low, medium }
 
         public var text: String
         public var pauseBeforeS: Double?
         public var ending: Ending?
-        public var endingST: Double?
+        public var endingSt: Double?
         public var pitch: Pitch?
         public var loudness: Loudness?
         public var pace: Pace?
@@ -31,13 +31,13 @@ public struct SpokenManner: Codable, Sendable, Equatable {
         public var readsAs: Reading?
         public var readsAsConfidence: ReadingConfidence?
 
-        public init(text: String, pauseBeforeS: Double? = nil, ending: Ending? = nil, endingST: Double? = nil,
+        public init(text: String, pauseBeforeS: Double? = nil, ending: Ending? = nil, endingSt: Double? = nil,
                     pitch: Pitch? = nil, loudness: Loudness? = nil, pace: Pace? = nil, stressed: [String]? = nil,
                     confidence: Confidence, readsAs: Reading? = nil, readsAsConfidence: ReadingConfidence? = nil) {
             self.text = text
             self.pauseBeforeS = pauseBeforeS
             self.ending = ending
-            self.endingST = endingST
+            self.endingSt = endingSt
             self.pitch = pitch
             self.loudness = loudness
             self.pace = pace
@@ -45,14 +45,6 @@ public struct SpokenManner: Codable, Sendable, Equatable {
             self.confidence = confidence
             self.readsAs = readsAs
             self.readsAsConfidence = readsAsConfidence
-        }
-
-        private enum CodingKeys: String, CodingKey {
-            case text, ending, pitch, loudness, pace, stressed, confidence
-            case pauseBeforeS = "pause_before_s"
-            case endingST = "ending_st"
-            case readsAs = "reads_as"
-            case readsAsConfidence = "reads_as_confidence"
         }
     }
 }
@@ -89,11 +81,14 @@ struct MannerTracker {
     private static let maxTurnPauseS = 20.0          // Ignore idle time between distant turns.
     private static let sentenceEnds: Set<Character> = [".", "?", "!", "…"]  // Respect transcript sentence boundaries.
     private static let sentenceClosers: Set<Character> = ["”", "’", "\"", "'", ")", "]", "}"]
-    private static let voicedGapS = 0.07             // Bridge short unvoiced consonants within the final stretch.
+    private static let voicedGapS = 0.13             // Bridge an unvoiced consonant ("pronto") within the final stretch.
     private static let minEndingS = 0.16             // Require enough final voicing for two independent estimates.
     private static let endingS = 0.35                // Compare the end of the last voiced stretch with its body.
     private static let endingTailS = 0.08            // Use a tail median to resist creaky frames.
     private static let endingBodyS = 0.12            // Take the reference from the nearby phrase body.
+    private static let creakS = 0.25                 // Look this far past the last pitch for more voice.
+    private static let creakDB = 15.0                // Leave out breath and room sound after the word.
+    private static let minCreakS = 0.05              // Ignore the release of a final consonant.
     private static let minEndingGroup = 3            // Require multiple estimates at both ends of the comparison.
     private static let smoothingRadius = 2           // Suppress isolated pitch errors with a five-frame median.
     private static let octaveToleranceST = 2.5       // Correct abrupt near-octave drops at the end of the stretch.
@@ -103,21 +98,18 @@ struct MannerTracker {
     private static let notablePace = 0.30            // Ignore modest differences in words per second.
     private static let questionST = 3.5              // Require a stronger rise for a tentative reading.
     private static let clearerQuestionST = 5.0        // A strong, clean rise can support a medium-confidence reading.
-    private static let minUnfinishedS = 0.6          // Omit tentative readings for brief level fragments.
     private static let baselineS = 6.0               // Require several seconds of this speaker before comparing turns.
     private static let pitchBinST = 0.25             // Keep median pitch bins well below the comparison threshold.
     private static let paceBin = 0.1                 // Keep median pace bins finer than a perceptible change.
     private static let maxPace = 20.0                // Bound the pace histogram above plausible word rates.
     private static let minStressWords = 3            // Need neighboring words for relative prominence.
+    private static let minStressLetters = 3
     private static let maxStresses = 2               // Report only the clearest words.
     private static let stressPeakQuantile = 0.90     // Keep the peak cue without depending on one extreme frame.
     private static let maxDeclinationSTPerS = 4.0    // Remove gradual pitch fall without fitting a local accent away.
-    private static let lettersPerGroup = 3.0        // Approximate syllable length without assuming a language.
-    private static let minPitchSpreadST = 1.0        // Keep small pitch differences from inflating z-scores.
-    private static let minLevelSpreadDB = 2.0        // Keep small level differences from inflating z-scores.
-    private static let minDurationSpread = log(1.15) // Ignore minor differences in duration per letter group.
-    private static let stressCueZ = 0.65             // Require agreement between cues so pitch alone cannot win.
-    private static let minStressCues = 2             // Require independent evidence for prominence.
+    private static let minPitchSpreadST = 1.7        // Keep small pitch differences from inflating z-scores.
+    private static let minLevelSpreadDB = 2.5        // Keep small level differences from inflating z-scores.
+    private static let stressCueZ = 0.65             // Require both cues: pitch alone cannot win. Word lengths are estimated (MannerAlignment), so no cue.
     private static let stressScore = 1.0             // Require prominence above ordinary variation in the phrase.
     private static let stressSeparation = 0.55       // Abstain if words near the cutoff are too close to distinguish.
 
@@ -347,6 +339,15 @@ struct MannerTracker {
         var pause: TimeInterval?
     }
 
+    /// The frames between two moments, for `MannerAlignment`.
+    func heard(from: TimeInterval, to: TimeInterval) -> [MannerAlignment.Frame] {
+        (0..<frameCount).compactMap { index in
+            guard let frame = frames[frameIndex(back: frameCount - index)], frame.time >= from, frame.time <= to
+            else { return nil }
+            return .init(at: frame.time, level: Float(frame.level), voiced: frame.voiced)
+        }
+    }
+
     mutating func summary(words: [TranscriptEvent.Word], text: String, from: TimeInterval, to: TimeInterval,
                           excluding: [ClosedRange<TimeInterval>] = [],
                           previousSpeechEndedAt: TimeInterval? = nil) -> SpokenManner? {
@@ -388,16 +389,18 @@ struct MannerTracker {
             } else if let pause = segment.pause, pause + Self.timeEpsilonS >= Self.reportedPauseS {
                 phrase.pauseBeforeS = Self.round(pause)
             }
-            if let change = Self.ending(usable) {
+            let change = Self.ending(usable)
+            // Voice that goes on without a pitch (a creaky last syllable) most often falls: level is not said of it.
+            let creaks = turnFrames.count { frame in
+                frame.time > last.time && frame.time <= last.time + Self.creakS && !frame.voiced
+                    && frame.marginDB >= Self.voicedDB && frame.level > last.level - Self.creakDB
+            }
+            if let change, abs(change) >= Self.notableST || Double(creaks) * Self.hopS < Self.minCreakS {
                 phrase.ending = change >= Self.notableST ? .rising : change <= -Self.notableST ? .falling : .level
-                phrase.endingST = Self.round(change)
+                phrase.endingSt = Self.round(change)
                 if change >= Self.questionST, !phrase.text.contains("?") {
                     phrase.readsAs = .question
                     phrase.readsAsConfidence = high && change >= Self.clearerQuestionST ? .medium : .low
-                } else if phrase.ending == .level, index == segments.count - 1,
-                          last.time - first.time + Self.hopS + Self.timeEpsilonS >= Self.minUnfinishedS {
-                    phrase.readsAs = .unfinished
-                    phrase.readsAsConfidence = .low
                 }
             }
 
@@ -518,22 +521,19 @@ struct MannerTracker {
         var time: Double
         var pitch: Double
         var level: Double
-        var duration: Double
     }
 
     private static func stress(words: ArraySlice<TranscriptEvent.Word>, frames: [Frame]) -> [String]? {
         guard words.count >= minStressWords else { return nil }
         var cues: [WordCues] = []
         for word in words {
-            let text = word.text.filter { !$0.isPunctuation }.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = word.text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
             let within = frames.filter { word.said.contains($0.time) }
             guard !text.isEmpty,
                   let pitch = quantile(within.compactMap(\.pitchST), stressPeakQuantile),
                   let level = quantile(within.map(\.level), stressPeakQuantile) else { continue }
             let duration = word.said.upperBound - word.said.lowerBound
-            let groups = max(1, Double(text.count(where: \.isLetter)) / lettersPerGroup)
-            cues.append(WordCues(text: text, time: word.said.lowerBound + duration / 2, pitch: pitch, level: level,
-                                 duration: log(max(hopS, duration) / groups)))
+            cues.append(WordCues(text: text, time: word.said.lowerBound + duration / 2, pitch: pitch, level: level))
         }
         guard cues.count >= minStressWords else { return nil }
 
@@ -547,13 +547,12 @@ struct MannerTracker {
         let origin = cues[0].time
         let pitch = zScores(cues.map { $0.pitch - slope * ($0.time - origin) }, minSpread: minPitchSpreadST)
         let level = zScores(cues.map(\.level), minSpread: minLevelSpreadDB)
-        let duration = zScores(cues.map(\.duration), minSpread: minDurationSpread)
-        let scores = cues.indices.map { (pitch[$0] + level[$0] + duration[$0]) / 3 }
+        let scores = cues.indices.map { (pitch[$0] + level[$0]) / 2 }
         let ranked = cues.indices.sorted { scores[$0] > scores[$1] }
         var selected: [Int] = []
         for index in ranked.prefix(maxStresses) {
-            let agreeing = [pitch[index], level[index], duration[index]].count { $0 >= stressCueZ }
-            guard scores[index] >= stressScore, agreeing >= minStressCues else { break }
+            // "la", "in": shorter than the error of where a word is, so its neighbour may be the one.
+            guard cues[index].text.count >= minStressLetters, scores[index] >= stressScore, min(pitch[index], level[index]) >= stressCueZ else { break }
             selected.append(index)
         }
         guard let least = selected.last, scores[least] - scores[ranked[selected.count]] >= stressSeparation else {

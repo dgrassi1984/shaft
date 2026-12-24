@@ -78,16 +78,16 @@ struct VoiceMannerTests {
         #expect(phrase.confidence == .high)
         if hz < 160 {
             #expect(phrase.ending == .falling)
-            #expect((phrase.endingST ?? 0) <= -2.5)
+            #expect((phrase.endingSt ?? 0) <= -2.5)
             #expect(phrase.readsAs == nil)
         } else if hz > 160 {
             #expect(phrase.ending == .rising)
-            #expect((phrase.endingST ?? 0) >= 5)
+            #expect((phrase.endingSt ?? 0) >= 5)
             #expect(phrase.readsAs == .question)
             #expect(phrase.readsAsConfidence == .medium)
         } else {
             #expect(phrase.ending == .level)
-            #expect(abs(phrase.endingST ?? .infinity) <= 0.1)
+            #expect(abs(phrase.endingSt ?? .infinity) <= 0.1)
             #expect(phrase.readsAs == .unfinished)
             #expect(phrase.readsAsConfidence == .low)
         }
@@ -223,11 +223,11 @@ struct VoiceMannerTests {
         try feed(&float, to: 1.6, tones: tones, rate: 48_000, chunk: 13_001)
         let a = try #require(integer.summary(words: words, text: "", from: 0.3, to: 1.4)?.phrases.first)
         let b = try #require(float.summary(words: words, text: "", from: 0.3, to: 1.4)?.phrases.first)
-        let aChange = try #require(a.endingST)
-        let bChange = try #require(b.endingST)
+        let aChange = try #require(a.endingSt)
+        let bChange = try #require(b.endingSt)
         #expect(abs(aChange - bChange) <= 0.11)
         var rounded = b
-        rounded.endingST = aChange
+        rounded.endingSt = aChange
         #expect(a == rounded)
     }
 
@@ -250,11 +250,11 @@ struct VoiceMannerTests {
 
     @Test func jsonContractOmitsMissingMeasurements() throws {
         let empty = SpokenManner.Phrase(text: "quiet", confidence: .medium)
-        let full = SpokenManner.Phrase(text: "ready", pauseBeforeS: 0.8, ending: .rising, endingST: 5.2,
+        let full = SpokenManner.Phrase(text: "ready", pauseBeforeS: 0.8, ending: .rising, endingSt: 5.2,
                                        pitch: .higher, loudness: .louder, pace: .faster, stressed: ["ready"],
                                        confidence: .high, readsAs: .question, readsAsConfidence: .medium)
         let manner = SpokenManner(phrases: [empty, full])
-        let data = try JSONEncoder().encode(manner)
+        let data = try SHAFTJSON.encoder().encode(manner)
         let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: [[String: Any]]])
         #expect(Set(json.keys) == ["phrases"])
         let phrases = try #require(json["phrases"])
@@ -263,7 +263,7 @@ struct VoiceMannerTests {
             "text", "pause_before_s", "ending", "ending_st", "pitch", "loudness", "pace",
             "stressed", "confidence", "reads_as", "reads_as_confidence"
         ])
-        #expect(try JSONDecoder().decode(SpokenManner.self, from: data) == manner)
+        #expect(try SHAFTJSON.decoder().decode(SpokenManner.self, from: data) == manner)
     }
 
     @Test func tenSecondsOfVoicedAnalysisIsFarFasterThanRealTime() throws {

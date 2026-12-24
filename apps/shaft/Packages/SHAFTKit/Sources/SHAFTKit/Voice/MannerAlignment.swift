@@ -73,7 +73,7 @@ enum MannerAlignment {
             }
             for word in (start..<end).reversed() {
                 let from = edge(word)
-                result.append(.init(text: words[word].text, said: from...max(from, edge(word + 1))))
+                result.append(.init(text: " " + words[word].text, said: from...max(from, edge(word + 1))))
             }
             end = start
         }
