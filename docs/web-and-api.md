@@ -1197,7 +1197,7 @@ set by `SHAFT_APP_API_FIXTURES`.
 - Documents and comments, feedback, attachments and archived threads are there too, each through the web UI's own
   logic. Push to the apps (APNs) is set up separately.
 - **The iPhone and iPad app** ([apps/shaft/README.md](../apps/shaft/README.md)) is the PWA chat natively: the chat
-  full screen with a chat switcher on a phone, the instances beside it on an iPad with Documents, Artifacts and Cycles in an inspector; the same feed, composer (quote cards with answers, Send now, Queue after reply, Next cycle, the keyboard
+  full screen on a phone with the conversations in a drawer from the left (the title or a swipe to the right opens it), the instances beside it on an iPad with Documents, Artifacts and Cycles in an inspector; the same feed, composer (quote cards with answers, Send now, Queue after reply, Next cycle, the keyboard
   rules), not-sent messages with Retry, documents with comments, and ratings. A notification tap, or
   `shaft://chat/<instance>`, opens that chat; the chat on screen shows no banner. To try it without the live service,
   `apps/shaft/DevServer/fixture_server.py` serves the real `/app/v1` over throwaway data.

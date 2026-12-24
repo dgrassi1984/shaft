@@ -3,12 +3,12 @@ import SwiftUI
 import UIKit
 import UserNotifications
 
-/// The iPhone and iPad layouts over the shared views. A phone shows the chat full screen with a chat switcher. An iPad
-/// shows the instances in a sidebar beside the chat, at every window size: one layout, so a resize or a turn keeps the
-/// chat and the open document where they are (spec §5). The chat last open comes back at launch, and a notification tap
-/// opens its chat, its thread when it names one. An instance's threads are listed under it, in the switcher and the
-/// sidebar alike. Meetings and Reminders show where a chat does: in the iPad's detail pane, pushed over the chat on a
-/// phone.
+/// The iPhone and iPad layouts over the shared views. A phone shows the chat full screen, the conversations in a drawer
+/// from the leading side (`PhoneDrawer`). An iPad shows the instances in a sidebar beside the chat, at every window size:
+/// one layout, so a resize or a turn keeps the chat and the open document where they are (spec §5). The chat last open
+/// comes back at launch, and a notification tap opens its chat, its thread when it names one. An instance's threads are
+/// listed under it, in the drawer and the sidebar alike. Meetings and Reminders show where a chat does: in the iPad's
+/// detail pane, pushed over the chat on a phone.
 struct IOSRoot: View {
     let model: AppModel
     let recorder: IOSMeetingRecorder
@@ -157,8 +157,9 @@ struct ChatsLayout: View {
             }
         }
         .environment(shell)
-        .environment(\.chatCovered, switching || settings || place != .chat)
-        .environment(\.pageCovered, switching || settings)
+        // The drawer adds itself (PhoneDrawer).
+        .environment(\.chatCovered, settings || place != .chat)
+        .environment(\.pageCovered, settings)
         .environment(\.openApprovals, { show(.approvals) })
         .environment(\.openWork, { instance in
             show(.work)
@@ -221,58 +222,64 @@ struct ChatsLayout: View {
         // each, SwiftUI on a busy device could read those bindings and redraw the pushed screen thousands of times, the
         // app frozen meanwhile. One `navigationDestination(item:)` for all stopped that, but a page opened from Work's
         // detail then came up underneath it (2026-12-22).
-        NavigationStack(path: phonePath) {
-            chat.navigationDestination(for: PhoneRoute.self) { phoneScreen($0) }
-        }
-        .environment(\.openConversationSwitcher, { switching = true })
-        .environment(\.openReminders, { place = .reminders })
-        .sheet(isPresented: $switching) {
-            NavigationStack {
-                InstancesList(switcher: true, selection: Binding(get: { selection }, set: { chosen in
-                    if let chosen { open(chosen); switching = false }
-                }), settings: {
-                    switching = false
-                    settings = true
-                }, meetings: session.isDemo ? nil : {
-                    leaveSwitcher(for: .meetings)
-                }, approvals: {
-                    leaveSwitcher(for: .approvals)
-                }, work: {
-                    leaveSwitcher(for: .work)
-                }, unread: {
-                    leaveSwitcher(for: .unread)
-                }, contacts: {
-                    leaveSwitcher(for: .contacts)
-                }, calendar: {
-                    leaveSwitcher(for: .calendar)
-                }, artifacts: {
-                    leaveSwitcher(for: .artifacts)
-                }, reminders: {
-                    leaveSwitcher(for: .reminders)
-                }, openArtifact: { pin in
-                    leaveSwitcher(for: .page(pin))
-                }, openArchived: { route in
-                    switching = false
-                    openArchived(route)
-                })
-                .listStyle(.plain)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Close") { switching = false } }
-                }
+        PhoneDrawer(isOpen: $switching, opens: place == .chat && path.isEmpty) {
+            NavigationStack(path: phonePath) {
+                chat.navigationDestination(for: PhoneRoute.self) { phoneScreen($0) }
             }
-            .environment(store)
-            .environment(contactsStore)
-            .presentationDetents([.medium, .large])
-            .presentationBackground(Color.elevated)
+            .environment(\.openConversationSwitcher, { switching = true })
+            .environment(\.openReminders, { place = .reminders })
+        } panel: {
+            NavigationStack { switcher }
+                .environment(store)
+                .environment(contactsStore)
         }
     }
 
-    /// A destination chosen in the switcher: pushed under the sheet while it goes, so its content is there when the
-    /// sheet is gone. Waiting for the sheet first added its whole animation before the screen asked for anything.
+    /// The phone's drawer: the iPad's sidebar, with a Close.
+    private var switcher: some View {
+        InstancesList(switcher: true, selection: Binding(get: { selection }, set: { chosen in
+            if let chosen { open(chosen); switching = false }
+        }), settings: {
+            switching = false
+            settings = true
+        }, meetings: session.isDemo ? nil : {
+            leaveSwitcher(for: .meetings)
+        }, approvals: {
+            leaveSwitcher(for: .approvals)
+        }, work: {
+            leaveSwitcher(for: .work)
+        }, unread: {
+            leaveSwitcher(for: .unread)
+        }, contacts: {
+            leaveSwitcher(for: .contacts)
+        }, calendar: {
+            leaveSwitcher(for: .calendar)
+        }, artifacts: {
+            leaveSwitcher(for: .artifacts)
+        }, reminders: {
+            leaveSwitcher(for: .reminders)
+        }, openArtifact: { pin in
+            leaveSwitcher(for: .page(pin))
+        }, openArchived: { route in
+            switching = false
+            openArchived(route)
+        })
+        .listStyle(.plain)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button { switching = false } label: { Image(systemName: "xmark") }.accessibilityLabel("Close")
+            }
+        }
+    }
+
+    /// A destination chosen in the drawer: in place under it at once, so it is what the drawer uncovers as it goes. Its
+    /// push would run across the drawer's own way out.
     private func leaveSwitcher(for destination: SidebarPlace) {
         if destination == .work { workVisit = WorkVisit(revision: workVisit.revision + 1) }
-        place = destination
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) { place = destination }
         switching = false
     }
 
