@@ -42,9 +42,6 @@ struct PhoneDrawer<Page: View, Panel: View>: View {
                 // Covered for as long as any of the panel shows, a drag held open too: the chat marks nothing read.
                 .transformEnvironment(\.chatCovered) { $0 = $0 || isOpen || mounted }
                 .transformEnvironment(\.pageCovered) { $0 = $0 || isOpen || mounted }
-                // The keyboard of the list's own search does not lift the chat beneath: a short one chosen from the
-                // results came up half-way down the screen.
-                .ignoresSafeArea(.keyboard, edges: isOpen || mounted ? .bottom : [])
                 .accessibilityHidden(isOpen)
             if mounted {
                 Color.black.opacity(0.4 * progress)
