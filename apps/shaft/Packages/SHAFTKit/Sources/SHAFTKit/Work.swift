@@ -251,6 +251,38 @@ public struct WorkUpkeep: Codable, Sendable, Equatable {
     }
 }
 
+/// When and why a work was closed (`closed: {at, by, why}|null`).
+public struct WorkClosed: Codable, Sendable, Equatable {
+    public var at: Date?
+    public var by: String
+    public var why: String
+
+    public init(at: Date? = nil, by: String = "", why: String = "") {
+        self.at = at
+        self.by = by
+        self.why = why
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case at, by, why
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let at = WorkDecoding.date(in: container, forKey: .at)
+        let by = WorkDecoding.string(in: container, forKey: .by)
+        let why = WorkDecoding.string(in: container, forKey: .why)
+        guard at != nil || !by.isEmpty || !why.isEmpty else {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Malformed closed object")
+            )
+        }
+        self.at = at
+        self.by = by
+        self.why = why
+    }
+}
+
 /// One work row returned by `GET /app/v1/work/<instance>`.
 public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
     public var id: String
@@ -268,6 +300,8 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
     public var group: WorkGroupRef?
     public var count: Int
     public var stopped = false
+    public var closed: WorkClosed? = nil
+    public var closable = false
 
     public var knownState: WorkState? { WorkState(rawValue: state) }
 
@@ -279,7 +313,7 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
 
     public init(id: String, title: String, why: String = "", state: String = "open", change: String = "",
                 at: Date? = nil, next: WorkNext? = nil, changed: Bool = false, deliveredAt: Date? = nil,
-                group: WorkGroupRef? = nil, count: Int = 0) {
+                group: WorkGroupRef? = nil, count: Int = 0, closed: WorkClosed? = nil, closable: Bool = false) {
         self.id = id
         self.title = title
         self.why = why
@@ -291,10 +325,12 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
         self.deliveredAt = deliveredAt
         self.group = group
         self.count = count
+        self.closed = closed
+        self.closable = closable
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, why, state, change, at, next, changed, deliveredAt, group, count, stopped
+        case id, title, why, state, change, at, next, changed, deliveredAt, group, count, stopped, closed, closable
     }
 
     public init(from decoder: any Decoder) throws {
@@ -311,6 +347,8 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
         group = try? container.decodeIfPresent(WorkGroupRef.self, forKey: .group)
         count = (try? container.decodeIfPresent(Int.self, forKey: .count)) ?? 0
         stopped = (try? container.decodeIfPresent(Bool.self, forKey: .stopped)) ?? false
+        closed = try? container.decodeIfPresent(WorkClosed.self, forKey: .closed)
+        closable = (try? container.decodeIfPresent(Bool.self, forKey: .closable)) ?? false
     }
 }
 
@@ -504,6 +542,8 @@ public enum WorkAction: Encodable, Sendable, Equatable {
     case merge(into: String)
     case stop
     case follow
+    case done
+    case reopen
     case seen(at: Date)
 
     private enum CodingKeys: String, CodingKey {
@@ -520,6 +560,10 @@ public enum WorkAction: Encodable, Sendable, Equatable {
             try container.encode("stop", forKey: .action)
         case .follow:
             try container.encode("follow", forKey: .action)
+        case .done:
+            try container.encode("done", forKey: .action)
+        case .reopen:
+            try container.encode("reopen", forKey: .action)
         case .seen(let at):
             try container.encode("seen", forKey: .action)
             try container.encode(at, forKey: .at)
@@ -1456,6 +1500,45 @@ public final class WorkStore {
         do {
             _ = try await client.workAction(key.instance, id: key.id, .follow)
             workETags[key.instance] = nil
+            actionError = nil
+            await refresh(instances: lastInstances)
+            return true
+        } catch {
+            actionError = APIError.from(error)?.message ?? error.localizedDescription
+            return false
+        }
+    }
+
+    /// Close `key` (`POST /app/v1/work/<instance>/<id>` `{action: "done"}`).
+    @discardableResult
+    public func done(_ key: WorkKey) async -> Bool {
+        do {
+            _ = try await client.workAction(key.instance, id: key.id, .done)
+            generation += 1
+            if var page = lastWorkByInstance[key.instance] {
+                page.works.removeAll { $0.id == key.id }
+                lastWorkByInstance[key.instance] = page
+            }
+            workETags[key.instance] = nil
+            rebuildAggregates(instances: lastInstances)
+            if detailKey == key { clearDetail() }
+            actionError = nil
+            await refresh(instances: lastInstances)
+            return true
+        } catch {
+            actionError = APIError.from(error)?.message ?? error.localizedDescription
+            return false
+        }
+    }
+
+    /// Reopen a previously closed work (`POST /app/v1/work/<instance>/<id>` `{action: "reopen"}`).
+    @discardableResult
+    public func reopen(_ key: WorkKey) async -> Bool {
+        do {
+            _ = try await client.workAction(key.instance, id: key.id, .reopen)
+            generation += 1
+            workETags[key.instance] = nil
+            if detailKey == key { detailETag = nil }
             actionError = nil
             await refresh(instances: lastInstances)
             return true

@@ -882,6 +882,7 @@ struct WorkScreen: View {
 
     private func workRowView(_ entry: WorkEntry, kind: WorkSectionKind) -> some View {
         let isSelected = selection == .work(entry.key)
+        let canClose = entry.row.closable && (kind == .stuck || kind == .open || kind == .delivered)
         let subtitle = workSubtitle(entry, kind: kind)
         let stamp = workStamp(entry, kind: kind)
         let a11y = [
@@ -939,6 +940,28 @@ struct WorkScreen: View {
         .accessibilityLabel(a11y)
         .accessibilityHint("Shows work details")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .contextMenu {
+            if canClose {
+                Button("Done", systemImage: "checkmark.circle") {
+                    closeWork(entry)
+                }
+            }
+        }
+        .accessibilityActions {
+            if canClose {
+                Button("Done") { closeWork(entry) }
+            }
+        }
+        #if os(iOS)
+        .swipeActions(edge: .trailing) {
+            if canClose {
+                Button("Done", systemImage: "checkmark.circle") {
+                    closeWork(entry)
+                }
+                .tint(Color.brand)
+            }
+        }
+        #endif
     }
 
     @ViewBuilder
@@ -1137,6 +1160,15 @@ struct WorkScreen: View {
         }
     }
 
+    private func closeWork(_ entry: WorkEntry) {
+        let key = entry.key
+        Task {
+            if await store.done(key), selection == .work(key) {
+                selection = nil
+            }
+        }
+    }
+
     private func waitingActions(for item: WaitingItem, linkedWork: WorkEntry? = nil) -> WaitingRowActions {
         let openWork: (() -> Void)? = linkedWork.map { entry in
             { selectWork(entry) }
@@ -1285,6 +1317,12 @@ private struct WorkHistoryView: View {
                                 Text(entry.row.displayTitle)
                                 Text([entry.instance, entry.row.group?.name].compactMap { $0 }.joined(separator: " · "))
                                     .font(.footnote).foregroundStyle(Color.textSecondary)
+                                if let closed = entry.row.closed {
+                                    Text(closed.by == "operator"
+                                         ? String(localized: "Closed by you")
+                                         : String(localized: "Closed by \(entry.instance)"))
+                                        .font(.footnote).foregroundStyle(Color.textSecondary)
+                                }
                                 if entry.row.stopped {
                                     Text("Not followed").font(.footnote).foregroundStyle(Color.textSecondary)
                                 }
@@ -1292,6 +1330,14 @@ private struct WorkHistoryView: View {
                         }
                         .buttonStyle(.plain)
                         Spacer()
+                        if entry.row.closed != nil {
+                            Button("Reopen") {
+                                Task {
+                                    if await store.reopen(entry.key) { await load() }
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                        }
                         if entry.row.stopped {
                             Button("Follow Again") {
                                 Task {

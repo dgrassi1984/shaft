@@ -861,6 +861,173 @@ struct WorkTests {
 
     }
 
+    @Test func closedAndClosableDecodeLenientlyAndRoundTripThroughDetail() throws {
+        let decoder = SHAFTJSON.decoder()
+        let withClosed = #"""
+        {
+          "id": "w-closed",
+          "title": "Finished work",
+          "state": "delivered",
+          "closed": {"at": "2026-12-22T18:00:00+01:00", "by": "operator", "why": "Handled"},
+          "closable": false,
+          "events": [],
+          "results": [],
+          "promises": [],
+          "chats": [],
+          "stopped": false
+        }
+        """#
+        let detail = try decoder.decode(WorkDetail.self, from: Data(withClosed.utf8))
+        #expect(detail.row.closed == WorkClosed(
+            at: SHAFTJSON.parseStamp("2026-12-22T18:00:00+01:00"),
+            by: "operator",
+            why: "Handled"
+        ))
+        #expect(detail.row.closable == false)
+        let encodedDetail = try SHAFTJSON.encoder().encode(detail)
+        let encodedJSON = try #require(JSONSerialization.jsonObject(with: encodedDetail) as? [String: Any])
+        #expect(encodedJSON["closable"] as? Bool == false)
+        let encodedClosed = try #require(encodedJSON["closed"] as? [String: Any])
+        #expect(encodedClosed["by"] as? String == "operator")
+        #expect(encodedClosed["why"] as? String == "Handled")
+        #expect((encodedClosed["at"] as? String).flatMap(SHAFTJSON.parseStamp) == SHAFTJSON.parseStamp("2026-12-22T18:00:00+01:00"))
+        #expect(try decoder.decode(WorkDetail.self, from: encodedDetail) == detail)
+
+        let openClosable = try decoder.decode(
+            WorkRow.self,
+            from: Data(#"{"id":"w-open","closed":null,"closable":true}"#.utf8)
+        )
+        #expect(openClosable.closed == nil)
+        #expect(openClosable.closable == true)
+
+        let olderServer = try decoder.decode(WorkRow.self, from: Data(#"{"id":"w-old"}"#.utf8))
+        #expect(olderServer.closed == nil)
+        #expect(olderServer.closable == false)
+
+        let malformedList = #"""
+        {
+          "works": [
+            {"id": "m1", "closed": "yes", "closable": "yes"},
+            {"id": "m2", "closed": {}, "closable": 1},
+            {"id": "m3", "closed": 42},
+            {"id": "m4", "closed": {"at": "not-a-date", "by": "instance", "why": "Done"}}
+          ]
+        }
+        """#
+        let malformed = try decoder.decode(InstanceWork.self, from: Data(malformedList.utf8))
+        #expect(malformed.works.count == 4)
+        #expect(malformed.works[0].closed == nil && malformed.works[0].closable == false)
+        #expect(malformed.works[1].closed == nil && malformed.works[1].closable == false)
+        #expect(malformed.works[2].closed == nil && malformed.works[2].closable == false)
+        #expect(malformed.works[3].closed == WorkClosed(at: nil, by: "instance", why: "Done"))
+    }
+
+    @Test func doneAndReopenActionBodiesEncodeExpectedJSON() throws {
+        let doneBody = try SHAFTJSON.encoder().encode(WorkAction.done)
+        #expect(String(decoding: doneBody, as: UTF8.self) == #"{"action":"done"}"#)
+        let reopenBody = try SHAFTJSON.encoder().encode(WorkAction.reopen)
+        #expect(String(decoding: reopenBody, as: UTF8.self) == #"{"action":"reopen"}"#)
+    }
+
+    @Test func doneAndReopenWorkAgainstDemoServer() async throws {
+        let run = DemoServer.start(replyNow: { Date() })
+        defer { DemoServer.finish(run.id) }
+        let client = APIClient(credential: .init(baseURL: DemoServer.baseURL, device: "demo", secret: "demo",
+                                                 name: "demo", login: "demo"), session: run.session)
+        let store = WorkStore(client: client)
+        await store.refresh(instances: ["tundra", "wisp", "ada"])
+
+        let stuck = WorkKey(instance: "tundra", id: "w-bench03")
+        let working = WorkKey(instance: "tundra", id: "w-build01")
+        #expect(store.works.first { $0.key == stuck }?.row.closable == true)
+        #expect(store.works.first { $0.key == working }?.row.closable == false)
+
+        await store.loadDetail(stuck)
+        #expect(store.detailKey == stuck)
+        #expect(await store.done(stuck))
+        #expect(store.actionError == nil)
+        #expect(store.detail == nil && store.detailKey == nil)
+        #expect(!store.works.contains { $0.key == stuck })
+
+        let history = try await store.history(instances: ["tundra"])
+        let closedEntry = try #require(history.first { $0.key == stuck })
+        #expect(closedEntry.row.closed?.by == "operator")
+        #expect(closedEntry.row.closed?.at != nil)
+        #expect(closedEntry.row.closable == false)
+
+        await store.loadDetail(stuck)
+        #expect(store.detail?.row.closed?.by == "operator")
+        #expect(await store.reopen(stuck))
+        #expect(store.actionError == nil)
+        #expect(store.works.contains { $0.key == stuck })
+        #expect(store.detail?.row.closed == nil)
+        #expect(store.detail?.row.closable == true)
+
+        #expect(!(await store.done(working)))
+        #expect(store.actionError != nil)
+        #expect(store.works.contains { $0.key == working })
+    }
+
+    @Test func doneConflictLeavesRowInPlaceAndSetsActionError() async throws {
+        let server = StubServer { request in
+            switch (request.method, request.path) {
+            case ("GET", "/app/v1/waiting"): return .json(200, #"{"items":[],"count":0,"by_instance":{}}"#)
+            case ("GET", "/app/v1/work/example"): return .json(200, Self.fullList)
+            case ("GET", "/app/v1/work/example/w-33333333"):
+                return .json(200, #"{"id":"w-33333333","title":"Nightly benchmark","state":"stuck","closable":true}"#)
+            case ("POST", "/app/v1/work/example/w-33333333"):
+                return .json(409, #"{"error":{"code":"refused","message":"Cannot close while waiting on reply."}}"#)
+            default: return .json(200, "{}")
+            }
+        }
+        let store = WorkStore(client: server.client)
+        await store.refresh(instances: ["example"])
+        let stuck = WorkKey(instance: "example", id: "w-33333333")
+        await store.loadDetail(stuck)
+
+        #expect(!(await store.done(stuck)))
+        #expect(store.actionError == "Cannot close while waiting on reply.")
+        #expect(store.works.contains { $0.key == stuck })
+        #expect(store.detailKey == stuck)
+    }
+
+    @Test func staleRefreshCannotUndoReopen() async throws {
+        let gate = WorkReplyGate()
+        let server = StubServer { request in
+            if request.path == "/app/v1/work/example" {
+                return .json(200, #"{"works":[]}"#)
+            }
+            return .json(200, "{}")
+        }
+        let store = WorkStore(client: server.client)
+        await store.refresh(instances: ["example"])
+        server.setAnswer { request in
+            if request.path == "/app/v1/work/example" {
+                var response = StubServer.Response.json(200, #"{"works":[]}"#)
+                response.beforeReply = { await gate.hold() }
+                return response
+            }
+            return .json(200, "{}")
+        }
+        let stale = Task { await store.refresh(instances: ["example"]) }
+        defer { stale.cancel(); Task { await gate.release() } }
+        try #require(await eventually { await gate.entered })
+        server.setAnswer { request in
+            if request.method == "POST", request.path == "/app/v1/work/example/w-1" {
+                return .json(200, #"{"ok":true}"#)
+            }
+            if request.path == "/app/v1/work/example" {
+                return .json(200, #"{"works":[{"id":"w-1","title":"Reopened","state":"open","closable":true}]}"#)
+            }
+            return .json(200, "{}")
+        }
+        #expect(await store.reopen(WorkKey(instance: "example", id: "w-1")))
+        #expect(store.works.map(\.row.id) == ["w-1"])
+        await gate.release()
+        await stale.value
+        #expect(store.works.map(\.row.id) == ["w-1"])
+    }
+
     @Test func demoMeetingIgnoreAndNamingUpdateWaitingAndSidebarCounts() async throws {
         let run = DemoServer.start(replyNow: { Date() })
         defer { DemoServer.finish(run.id) }
