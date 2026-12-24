@@ -649,7 +649,7 @@ def instance_summary(name: str, d: dict, live: dict, names: list[str], csrf: str
     cfg = rows([("model", f"{d['model']} via {d['via']} · effort {d['effort']}"),
                 ("tools off", ", ".join(d["tools_off"]) or "none"),
                 ("shared folders", d["shared"] or "none"), ("mail", d["mail"] or "none"),
-                ("calendar", d["calendar"] or "none"), ("gdrive", d.get("gdrive") or "none"), ("gchat", d.get("gchat") or "none"),
+                ("calendar", d["calendar"] or "none"), ("gdrive", d.get("gdrive") or "none"), ("gdocs", d.get("gdocs", 0)), ("gchat", d.get("gchat") or "none"),
                 ("messenger", d.get("messenger") or "none"), ("Apple Reminders", d.get("apple_reminders") or "none"), ("jobs", d.get("jobs") or "none"),
                 ("python", (d.get("python", ""), "warn" if "BROKEN" in d.get("python", "") else "")),
                 ("browser", (d.get("browser", ""), "warn" if "not installed" in d.get("browser", "") else "")),
@@ -2251,10 +2251,51 @@ def _mail_settled(md: dict, other: str | None = None) -> Html:
     return h('<p class="dim question-answer">No longer waiting for an answer.</p>{other}', other=other_html)
 
 
+def _doc_diff(before: str, after: str) -> tuple[Html, Html]:
+    import difflib
+
+    old, new = ([esc(token) for token in re.findall(r"\w+|[^\w\s]|\s+", value)] for value in (before, after))
+    ops = difflib.SequenceMatcher(None, old, new).get_opcodes()
+    # A complete replacement is easier to read as two plain paragraphs.
+    if not any(tag == "equal" and any(re.match(r"\w", word) for word in old[i:j]) for tag, i, j, _, _ in ops):
+        return esc(before), esc(after)
+    left, right = [], []
+    for tag, i, j, k, l in ops:
+        if i < j:
+            text = join(old[i:j])
+            left.append(text if tag == "equal" else h('<del>{text}</del>', text=text))
+        if k < l:
+            text = join(new[k:l])
+            right.append(text if tag == "equal" else h('<ins>{text}</ins>', text=text))
+    return join(left), join(right)
+
+
+def _doc_card(doc: dict) -> Html:
+    url = doc["url"]
+    title = (h('<a href="{url}" target="_blank" rel="noopener">{title}</a>', url=url, title=doc["title"])
+             if re.fullmatch(r"https://docs\.google\.com/document/d/[A-Za-z0-9_-]+/edit", url) else esc(doc["title"]))
+    changes = []
+    for change in doc["changes"]:
+        before, after = _doc_diff(change["before"], change["after"])
+        changes.append(h('<div class="doc-edit-change">{tab}<div class="doc-edit-paragraphs">'
+                         '<div><strong>Before</strong><p>{before}</p></div>'
+                         '<div><strong>After</strong><p>{after}</p></div></div></div>',
+                         tab=h('<p class="dim">{tab}</p>', tab=change["tab"]) if change.get("tab") else Html(""),
+                         before=before, after=after))
+    return h('<div class="question-doc"><p><strong>{title}</strong> <span class="dim">{account}</span></p>'
+             '{note}{changes}{settled}</div>', title=title, account=doc["account"],
+             note=h('<p>{note}</p>', note=doc["note"]) if doc["note"] else Html(""), changes=join(changes),
+             settled=h('<p class="question-answer">{said}{applied}</p>', said=doc["said"],
+                       applied=h(' Applied at {time}.', time=_turn_time(doc["applied"])) if doc["applied"] else Html(""))
+             if doc["said"] else Html(""))
+
+
 def _question_card(name: str, cid: str, it: dict) -> Html:
     choices = it.get("choices")
-    if not choices:
-        return Html("")
+    doc = it.get("doc_edit")
+    doc_card = _doc_card(doc) if doc else Html("")
+    if not choices or doc and doc["state"] != "pending":
+        return doc_card
     mail_draft = it.get("mail_draft")
     if mail_draft and mail_draft.get("state") != "pending":
         return _mail_settled(mail_draft, (it.get("answer") or {}).get("other"))
@@ -2263,10 +2304,10 @@ def _question_card(name: str, cid: str, it: dict) -> Html:
         other = ("; " if labels else "") + f"Other: {answer['other']}" if answer.get("other") else ""
         edited = h('<p class="question-answer">You edited it before sending:</p>'
                    '<p class="question-edited">{text}</p>', text=answer["text"]) if "text" in answer else Html("")
-        return h('<p class="question-answer">You answered: {labels}{other}</p>{edited}',
-                 labels=labels, other=other, edited=edited)
+        return doc_card + h('<p class="question-answer">You answered: {labels}{other}</p>{edited}',
+                            labels=labels, other=other, edited=edited)
     if not it.get("open"):
-        return h('<p class="dim question-answer">No longer waiting for an answer.</p>')
+        return doc_card + h('<p class="dim question-answer">No longer waiting for an answer.</p>')
     options = join(h('<label class="question-option"><input type="{type}" name="{field}" value="{i}">'
                      '<span class="receipt-text">{label}{detail}</span></label>',
                      type="checkbox" if choices["multiple"] else "radio",
@@ -2282,18 +2323,19 @@ def _question_card(name: str, cid: str, it: dict) -> Html:
         editor = h('<div class="question-draft"><label for="draft-{file}">Message to send</label>{signature}'
                    '<textarea id="draft-{file}" name="text" maxlength="{max}" rows="5">{text}</textarea></div>',
                    file=it["file"], max=draft["max"], text=draft["text"], signature=signature)
-    return h('<form class="question-card" method="post" action="/chat/{n}/answer" '
+    other_field = (Html("") if doc else
+                   h('<div class="question-other"><label for="other-{file}">Other…</label>'
+                     '<div class="dictation-field"><input id="other-{file}" type="text" name="other" maxlength="2000">'
+                     '{mic}</div></div>', file=it["file"], mic=_DICTATE))
+    return doc_card + h('<form class="question-card" method="post" action="/chat/{n}/answer" '
              'data-post="/chat/{n}/answer" data-answer="1">'
              '<input type="hidden" name="cid" value="{cid}"><input type="hidden" name="file" value="{file}">'
              # the page's JS gives it an id at the first Send and keeps it for a retry: no random value here, which
              # would change the feed's HTML at every poll
              '<input type="hidden" name="mid" value="">'
              '{editor}<fieldset><legend class="sr">Choose an answer</legend>{options}</fieldset>'
-             '<div class="question-other"><label for="other-{file}">Other…</label>'
-             '<div class="dictation-field"><input id="other-{file}" type="text" name="other" maxlength="2000">'
-             '{mic}</div></div>'
-             '<button type="submit">Send</button></form>',
-             n=q(name), cid=cid, file=it["file"], options=options, mic=_DICTATE, editor=editor)
+             '{other}<button type="submit">Send</button></form>',
+             n=q(name), cid=cid, file=it["file"], options=options, other=other_field, editor=editor)
 
 
 def _receipt_attrs(name: str, target: dict) -> Html:
@@ -2336,14 +2378,16 @@ def _message_item(name: str, it: dict, archived: bool, key: str | None = None, g
                 '⏾ from its cycle</span>') if it.get("from_cycle") else
               h(' <a class="laterchip reply-chip" href="/i/{n}/chat?id={c}" title="It answers this archived thread">re: «{t}»</a>',
                 n=q(name), c=it["re"]["cid"], t=it["re"]["title"]) if it.get("re") else Html(""))
-    decision = _decision_button(name, key or "", gid) if it.get("text") and gid and key and key != "from" else Html("")
+    doc = it.get("doc_edit")     # its card says it all: the text is the same change for clients that draw no card
+    raw = ": ".join(filter(None, (doc["title"], doc["note"]))) if doc else it["text"]
+    decision = _decision_button(name, key or "", gid) if it["text"] and not doc and gid and key and key != "from" else Html("")
     return h('<div class="turn sent" data-k="{key}" data-raw="{raw}"{at}{receipt}><div class="who">{n} sent you '
              '{what}{origin} <span class="dim">{ts}</span></div><div class="receipt-text">{t}</div>{question}'
              '<div class="atts">{a}</div><div class="sentactions"><button type="button" '
              'class="reply small icon" data-reply-message="{identity}" title="Reply to the message" '
              'aria-label="Reply to the message">{reply}</button>{decision}{feedback}{read}</div></div>',
-             key=it["key"], n=name, raw=it["text"], what=what,
-             ts=_turn_time(it["ts"]), identity=it["file"], reply=ICONS["reply"], decision=decision, t=markdown(it["text"]), a=atts,
+             key=it["key"], n=name, raw=raw, what=what,
+             ts=_turn_time(it["ts"]), identity=it["file"], reply=ICONS["reply"], decision=decision, t=Html("") if doc else markdown(it["text"]), a=atts,
              origin=origin, question=_question_card(name, key or "from", it), read=_receipt_button(it),
              receipt=_receipt_attrs(name, {"file": it["file"]}),
              feedback=_thumbs(name, {"kind": "message", "file": it["file"]}, it["rating"]),

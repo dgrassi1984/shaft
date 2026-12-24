@@ -1405,6 +1405,13 @@ details.pendingnotes > summary { display: inline-flex; padding: 0; border: 0; ba
 .mail-attachments ul { margin: .2rem 0 0; padding-left: 1.2rem; }
 .mail-conflict { border: 1px solid var(--warn); border-radius: 6px; padding: .45rem .6rem; margin-top: .25rem; }
 .question-mail-settled p { margin: .2rem 0; }
+.question-doc { overflow-wrap: anywhere; }
+.doc-edit-change { border-top: 1px solid var(--line); padding: .5rem 0; }
+.doc-edit-paragraphs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: .5rem; }
+.doc-edit-paragraphs > div { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: .5rem; }
+.doc-edit-paragraphs p { white-space: pre-wrap; margin: .25rem 0 0; }
+.doc-edit-paragraphs del { color: var(--bad); text-decoration: line-through; }
+.doc-edit-paragraphs ins { color: var(--good); text-decoration: underline; }
 .draft-signature:empty { display: none; }
 .question-edited { white-space: pre-wrap; overflow-wrap: anywhere; }
 .question-other input { width: 100%; min-width: 0; }

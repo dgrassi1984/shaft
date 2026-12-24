@@ -189,6 +189,7 @@ def render_instance(snap, ui, width, height):
     row("mail", d["mail"] or "none")
     row("calendar", d["calendar"] or "none")
     row("gdrive", d.get("gdrive") or "none")
+    row("gdocs", str(d.get("gdocs", 0)))
     row("gchat", d.get("gchat") or "none")
     row("messenger", d.get("messenger") or "none")
     row("Apple Reminders", d.get("apple_reminders") or "none")

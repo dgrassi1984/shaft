@@ -550,13 +550,15 @@ def cmd_status(names: list[str]) -> int:
         for label, folder in shared_folders(name).items():
             print(f"  may read    {folder} as shared/{label}/{'' if folder.is_dir() else ' (MISSING: left out of its runs)'} "
                   f"(shaft share {name} off {label})")
-        from .core import calendar_grants, gdrive_grants, gchat_grants, mail_grants, messenger_grants
+        from .core import calendar_grants, gdocs_grants, gdrive_grants, gchat_grants, mail_grants, messenger_grants
         if (grants := mail_grants(name)):
             labels = ", ".join(g["account"] + "/" + g["label"] + (" [drafts]" if g.get("draft") else "")
                                for g in grants)
             print(f"  mail        {labels} (shaft mail {name} off)")
         if (grants := gdrive_grants(name)):
             print(f"  gdrive      {', '.join(g['account'] + ' (' + g['reach'] + ')' for g in grants)} (shaft gdrive {name} off)")
+        if (grants := gdocs_grants(name)):
+            print(f"  gdocs       {len(grants)} (shaft gdocs {name} off)")
         if (grants := gchat_grants(name)):
             print(f"  gchat       {', '.join(g['account'] for g in grants)} (shaft gchat {name} off)")
         if messenger_grants(name):
@@ -1206,6 +1208,83 @@ def cmd_mail(target: str | None, action: str | None, alias: str | None, label: s
     show(target)
     print(f"(from the watch's next pass)" if action in ("watch", "unwatch")
           else f"(from {target}'s next mail call; the prompt line changes from its next run)")
+    return 0
+
+
+def cmd_gdocs(target: str | None, action: str | None, alias: str | None, value: str | None, as_json: bool) -> int:
+    """Show or change the Google Docs an instance may propose changes to."""
+    from . import core, gdoc_edit, google
+
+    def emit(row: dict) -> None:
+        print(json.dumps(row), flush=True)
+
+    def fail(error: str, code: int = 1) -> int:
+        if as_json:
+            emit({"ok": False, "error": error})
+        else:
+            print(error, file=sys.stderr)
+        return code
+
+    if (action in ("pick", "grant", "revoke") and not google.ALIAS_RE.fullmatch(alias or "")
+            or action in ("grant", "revoke") and not value
+            or action in ("pick", "off") and value is not None
+            or action == "off" and alias is not None):
+        return fail("usage: shaft gdocs [name] [pick <alias> | grant <alias> <link-or-id> | "
+                    "revoke <alias> <link-or-id> | off] [--json]", 2)
+    if target:
+        if not core.NAME_RE.fullmatch(target):
+            return fail("Invalid instance name.", 2)
+        try:
+            instance_root(target)
+        except SystemExit as e:
+            return fail(str(e), 2)
+    if not action:
+        listed = {name: core.gdocs_grants(name) for name in ([target] if target else instance_names())}
+        if as_json:
+            emit(listed[target] if target else listed)
+        else:
+            for name, rows in listed.items():
+                print(f"{name} may propose changes to: " + (", ".join(
+                    f"{g['account']}/{g['file']} ({g['name']})" for g in rows) or "no Google Docs"))
+        return 0
+    try:
+        file = gdoc_edit.parse_id(value) if action in ("grant", "revoke") else None
+        if action in ("revoke", "off"):
+            removed = []
+
+            def keep(rows: list[dict]) -> list[dict]:
+                removed.extend(g for g in rows if action == "off" or (g["account"], g["file"]) == (alias, file))
+                return [g for g in rows if g not in removed]
+
+            core.change_gdocs_grants(target, keep)
+            if action == "revoke" and not removed:
+                return fail(f"{target} has no Google Docs grant {alias}/{file}")
+            for g in removed:
+                log(f"{target}: gdocs {action} {g['account']}/{g['file']} by the operator")
+            if as_json:
+                emit({"ok": True, "removed": removed})
+            else:
+                print(f"{target}: removed {len(removed)} Google Docs grants")
+            return 0
+        env = core.secrets_env()
+        ids = (google.pick_documents(alias, env, open_url=(lambda url: emit({"url": url})) if as_json else None,
+                                     announce=not as_json) if action == "pick" else [file])
+        granted, refused = gdoc_edit.add(target, alias, ids, env)
+        if not granted:
+            return fail(" ".join(refused) or "No document was granted.")
+        for g in granted:
+            log(f"{target}: gdocs grant {g['account']}/{g['file']} added by the operator")
+        if as_json:
+            emit({"ok": True, "granted": granted, "refused": refused})
+        else:
+            for g in granted:
+                print(f"{target}: Google Docs grant {g['account']}/{g['file']}")
+            for why in refused:
+                print(why, file=sys.stderr)
+    except BrokenPipeError:
+        return 1
+    except (google.AccountError, google.ApiError, OSError, ValueError) as e:
+        return fail(str(e))
     return 0
 
 
@@ -2858,6 +2937,12 @@ def main(argv: list[str]) -> int:
     p.add_argument("action", nargs="?", choices=("grant", "revoke", "off"))
     p.add_argument("alias", nargs="?", help="the Google account alias")
     p.add_argument("--all", dest="all_reach", action="store_true", help="include everything shared from outside")
+    p = sub.add_parser("gdocs", help="Google Docs an instance may propose changes to")
+    p.add_argument("target", nargs="?", help="an instance")
+    p.add_argument("action", nargs="?", choices=("pick", "grant", "revoke", "off"))
+    p.add_argument("alias", nargs="?", help="the Google account alias")
+    p.add_argument("document", nargs="?", help="a Google Docs link or document ID")
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("gchat", help="your Google Chat an instance may read: '<name> grant|revoke <alias>', "
                                      "'<name> grant-send|revoke-send <alias>' (drafts it sends only when you ask), "
                                      "'<name> sign|unsign <alias>' (sign its messages), "
@@ -3222,6 +3307,8 @@ def _dispatch(args, parser) -> int:
     if args.cmd == "mcp":
         from . import mcp_server
         return mcp_server.command(args.action)
+    if args.cmd == "gdocs":
+        return cmd_gdocs(args.target, args.action, args.alias, args.document, args.json)
     if args.cmd == "gdrive":
         return cmd_gdrive(args.target, args.action, args.alias, args.all_reach)
     if args.cmd == "calendar":
