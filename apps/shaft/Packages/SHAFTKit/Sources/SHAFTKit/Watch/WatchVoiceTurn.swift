@@ -1,0 +1,195 @@
+import Foundation
+
+/// A spoken conversation on the watch, turn by turn: sound levels and answers in, actions out. No audio, no network, and
+/// no clock of its own: times are seconds of microphone sound since the conversation opened.
+///
+/// watchOS has no speech recogniser, so what was said is known only once the iPhone has had the whole utterance
+/// transcribed. An interruption cannot wait for that: a voice over the reply holds the reply at once, and the held reply
+/// goes on if it was no interruption. What tells is the sound itself: its own voice stops when the reply is held, yours
+/// goes on. Only a sound that ends with the hold (a short word, or its own voice) is judged by its words.
+struct WatchVoiceTurn: Sendable {
+    enum State: Equatable, Sendable {
+        case listening
+        /// You are talking.
+        case hearing
+        /// What you said is being transcribed.
+        case understanding
+        /// Your turn is sent; its reply is being written.
+        case waiting
+        case speaking
+    }
+
+    enum Action: Equatable, Sendable {
+        /// An utterance begins: keep its sound from a moment earlier (`preRoll`), and start sending it.
+        case begin
+        /// It ended: have it transcribed, and answer with `heard`.
+        case finish
+        /// It was no speech: forget it.
+        case drop
+        case holdSpeech, resumeSpeech, stopSpeech
+        case send(String)
+    }
+
+    private(set) var state = State.listening
+    private var meter = VoiceActivityMeter()
+    /// The voice of the utterance so far, or of what may become one: when it began, was last heard, and its length.
+    private var began: TimeInterval?
+    private var voiced: TimeInterval = 0
+    private var last: TimeInterval = 0
+    private var peak: Float = 0
+    /// The reply is held since then, for this utterance, and how much voice went on after it.
+    private var heldAt: TimeInterval?
+    private var afterHold: TimeInterval = 0
+    /// It ended with the hold: its words say whose it was.
+    private var doubtful = false
+    /// It began over the reply; and the reply ended meanwhile, so there is nothing to go on with.
+    private var overReply = false, replyOver = false
+    /// The reply's last sentences said aloud.
+    private var spoken: [String] = []
+    /// A voice over the reply must be louder than this: raised past its own voice each time that was taken for yours.
+    private(set) var overSpeech: Float = 0
+
+    static let frameS: TimeInterval = 0.02
+    static let preRoll: TimeInterval = 0.5
+    /// A voice this long begins an utterance; over the reply it takes longer, as its own voice may leak in.
+    static let onset: TimeInterval = 0.12, onsetOverSpeech: TimeInterval = 0.24
+    /// Voice with a gap longer than this in it, before the onset, is not one voice.
+    static let gap: TimeInterval = 0.2
+    /// The pause that ends your turn, as on the iPhone; and what ends a sound that stopped with the hold.
+    static let endpoint: TimeInterval = 1.5
+    static let doubtfulEnd: TimeInterval = 0.6
+    /// The held reply still sounds this long (the way out, the room); a voice for this long after it is yours.
+    static let tail: TimeInterval = 0.25, yours: TimeInterval = 0.3
+    /// The server transcribes up to two minutes: a longer turn is sent as it is here, and the rest is not taken.
+    static let longest: TimeInterval = 100
+
+    /// One frame of the microphone's sound (`frameS`), ending at `at`.
+    mutating func level(_ level: Float, at: TimeInterval) -> [Action] {
+        meter.hear(level: level, endingAt: at)
+        let voice = meter.voicedUntil == at
+        switch state {
+        case .understanding, .waiting:
+            return []
+        case .listening, .speaking:
+            let over = state == .speaking
+            guard voice, !over || level > overSpeech else {
+                if began != nil, at - last > Self.gap { forget() }
+                return []
+            }
+            note(level, at: at)
+            guard voiced >= (over ? Self.onsetOverSpeech : Self.onset) else { return [] }
+            state = .hearing
+            guard over else { return [.begin] }
+            heldAt = at
+            overReply = true
+            return [.holdSpeech, .begin]
+        case .hearing:
+            if voice { note(level, at: at) }
+            if let heldAt {
+                if voice, at - heldAt > Self.tail { afterHold += Self.frameS }
+                if afterHold >= Self.yours {
+                    self.heldAt = nil
+                    return [.stopSpeech]
+                }
+                guard at - last >= Self.doubtfulEnd else { return [] }
+                doubtful = true
+            } else {
+                guard at - last >= Self.endpoint || at - (began ?? at) >= Self.longest else { return [] }
+            }
+            state = .understanding
+            return [.finish]
+        }
+    }
+
+    /// What the utterance said: nil when it could not be transcribed.
+    mutating func heard(_ text: String?) -> [Action] {
+        guard state == .understanding else { return [] }
+        let doubtful = doubtful, overReply = overReply, replyOver = replyOver, peak = peak
+        forget()
+        let words = Self.words(text ?? "")
+        if doubtful {
+            if words.isEmpty || isOwn(words) {
+                overSpeech = max(overSpeech, peak * 1.5)
+                state = replyOver ? .listening : .speaking
+                return [.resumeSpeech]
+            }
+        }
+        let stop: [Action] = doubtful ? [.stopSpeech] : []
+        guard let text, !words.isEmpty, !(overReply && Self.stopWords.contains(words.joined(separator: " "))) else {
+            state = .listening
+            return stop
+        }
+        state = .waiting
+        return stop + [.send(text)]
+    }
+
+    /// The reply is here and is read aloud, sentence by sentence.
+    mutating func speaks(_ sentence: String) {
+        if state == .waiting || state == .listening {
+            forget()
+            spoken = []
+            state = .speaking
+        }
+        spoken = spoken.suffix(1) + [sentence]
+    }
+
+    /// The reply was read to its end, or there is none to read: your turn again. An utterance under way goes on.
+    mutating func speechEnded() {
+        switch state {
+        case .waiting, .speaking:
+            forget()
+            state = .listening
+        case .hearing, .understanding: replyOver = true
+        default: break
+        }
+    }
+
+    /// The sound broke off (another app, a new route): whatever was being said is lost.
+    mutating func soundLost() -> [Action] {
+        let wasHearing = state == .hearing
+        if state != .waiting { state = .listening }
+        forget()
+        meter = VoiceActivityMeter()
+        return wasHearing ? [.drop] : []
+    }
+
+    private mutating func note(_ level: Float, at: TimeInterval) {
+        if began == nil { began = at }
+        voiced += Self.frameS
+        last = at
+        if state != .hearing { peak = max(peak, level) }
+    }
+
+    private mutating func forget() {
+        began = nil
+        voiced = 0
+        peak = 0
+        heldAt = nil
+        afterHold = 0
+        doubtful = false
+        overReply = false
+        replyOver = false
+    }
+
+    /// The words are the reply's own, in their order: one may be misheard in four or more, and the last cut short.
+    private func isOwn(_ words: [String]) -> Bool {
+        var rest = Self.words(spoken.joined(separator: " "))[...], missed = 0
+        for (index, word) in words.enumerated() {
+            let cutShort = index == words.count - 1
+            guard let found = rest.firstIndex(where: { $0 == word || cutShort && $0.hasPrefix(word) }) else {
+                missed += 1
+                continue
+            }
+            rest = rest[(found + 1)...]
+        }
+        return missed <= (words.count >= 4 ? 1 : 0)
+    }
+
+    /// Said alone over the reply, they only stop it (as in VoiceTurn).
+    static let stopWords: Set<String> = ["stop", "stop it", "basta", "fermati"]
+
+    static func words(_ text: String) -> [String] {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            .split { !$0.isLetter && !$0.isNumber }.map(String.init)
+    }
+}

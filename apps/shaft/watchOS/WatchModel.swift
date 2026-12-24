@@ -29,7 +29,13 @@ final class WatchModel: NSObject {
     /// Why the instance list could not be read (iPhone out of reach, not paired…), nil while fine.
     private(set) var listProblem: String?
     private(set) var loadingList = false
-    private(set) var phase: [String: Phase] = [:]
+    private(set) var phase: [String: Phase] = [:] {
+        didSet {
+            if let instance = voice.instance, case .failed = phase[instance], phase[instance] != oldValue[instance] {
+                voice.replyFailed()
+            }
+        }
+    }
     private(set) var checkProblem: [String: String] = [:]
     private(set) var mailboxStatus: String?
     private var mailboxKey = WatchMailboxKeychain.read()
@@ -47,7 +53,8 @@ final class WatchModel: NSObject {
     private var answers: [UUID: @MainActor (WatchAnswer) -> Void] = [:]
     private static let pendingKey = "watchMailboxPending"
 
-    let speaker = WatchSpeaker()
+    let speaker: WatchSpeaker
+    let voice: WatchVoiceSession
     let meetings = WatchMeetings()
 
     /// The last message sent to each instance, kept for Retry: the same `mid`, so a retry never sends twice.
@@ -57,6 +64,8 @@ final class WatchModel: NSObject {
     private var delivered = UserDefaults.standard.stringArray(forKey: "watchDeliveredMids") ?? []
     private var checkLoop: Task<Void, Never>?
     private var foreground = false
+    /// An open conversation keeps the app running with the wrist down, and its reply is looked for as on screen.
+    private var awake: Bool { foreground || voice.isOpen }
     private var sceneActive = false
     private var openTalk: String?
     private var deferredSpeech: [String: (reply: WatchReplyPayload, sent: Date)] = [:]
@@ -64,7 +73,10 @@ final class WatchModel: NSObject {
     private static let deferredSpeechKey = "watchDeferredSpeech"
 
     override init() {
+        speaker = WatchSpeaker()
+        voice = WatchVoiceSession(speaker: speaker)
         super.init()
+        voice.onSend = { [weak self] text, instance in self?.send(text, to: instance) }
         if let data = UserDefaults.standard.data(forKey: Self.waitingKey),
            let saved = try? JSONDecoder().decode([String: WatchWaitingTurn].self, from: data) {
             for turn in saved.values where turn.isCurrent(at: Date()) {
@@ -114,7 +126,7 @@ final class WatchModel: NSObject {
         let becameForeground = foreground && !self.foreground
         sceneActive = active
         self.foreground = foreground
-        if !foreground {
+        if !awake {
             checkLoop?.cancel()
             checkLoop = nil
             return                                  // a reply being read goes on (the audio background mode)
@@ -132,11 +144,23 @@ final class WatchModel: NSObject {
 
     func talkClosed(_ instance: String) {
         if openTalk == instance { openTalk = nil }
+        voice.end()
         speaker.stop()
     }
 
     func speakDeferred(_ instance: String) {
-        guard foreground, openTalk == instance, !meetings.recordingAudio,
+        if voice.instance == instance, voice.state == .waiting, !voice.paused,
+           let deferred = deferredSpeech.removeValue(forKey: instance) {
+            // It came while a call had the sound.
+            saveDeferredSpeech()
+            if WatchTurnRecovery.canSpeak(sent: deferred.sent, now: Date()) {
+                voice.speak(deferred.reply)
+            } else {
+                voice.replyFailed()
+            }
+            return
+        }
+        guard foreground, openTalk == instance, !meetings.recordingAudio, !voice.isOpen,
               let deferred = deferredSpeech.removeValue(forKey: instance) else { return }
         saveDeferredSpeech()
         guard WatchTurnRecovery.canSpeak(sent: deferred.sent, now: Date()) else { return }
@@ -144,7 +168,7 @@ final class WatchModel: NSObject {
     }
 
     private func startChecks() {
-        guard foreground, checkLoop == nil, !waiting.isEmpty else { return }
+        guard awake, checkLoop == nil, !waiting.isEmpty else { return }
         checkLoop = Task {
             defer { if !Task.isCancelled { checkLoop = nil } }
             while !Task.isCancelled, !waiting.isEmpty {
@@ -159,11 +183,12 @@ final class WatchModel: NSObject {
     }
 
     private func checkTurn(_ instance: String, immediately: Bool = false) {
-        guard foreground, let turn = waiting[instance] else { return }
+        guard awake, let turn = waiting[instance] else { return }
         let now = Date()
         guard turn.isCurrent(at: now) else {
             clearWaiting(instance)
             phase[instance] = .idle
+            if voice.instance == instance { voice.replyFailed() }
             return
         }
         guard turn.isDue(at: now) else { return }
@@ -380,8 +405,13 @@ final class WatchModel: NSObject {
         }
         phase[instance] = .reply(reply)
         guard let sent = lastSent[instance]?.sent, reply.mid == lastSent[instance]?.mid,
-              WatchTurnRecovery.canSpeak(sent: sent, now: Date()) else { return }
-        if foreground, openTalk == instance, !meetings.recordingAudio {
+              WatchTurnRecovery.canSpeak(sent: sent, now: Date()) else {
+            if voice.instance == instance { voice.replyFailed() }
+            return
+        }
+        if voice.instance == instance, !voice.paused {
+            voice.speak(reply)
+        } else if foreground, openTalk == instance, !meetings.recordingAudio, !voice.isOpen {
             speaker.speak(reply)
         } else {
             deferredSpeech[instance] = (reply, sent)

@@ -608,9 +608,14 @@ targets:
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Meetings/MeetingEndNotification.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Watch/WatchMeetingPending.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Watch/WatchProtocol.swift
+      - path: Packages/SHAFTKit/Sources/SHAFTKit/Watch/WatchVoiceClip.swift
+      - path: Packages/SHAFTKit/Sources/SHAFTKit/Watch/WatchVoiceTurn.swift
+      - path: Packages/SHAFTKit/Sources/SHAFTKit/Watch/TimeStretch.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Maps/ChatMap.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Watch/WatchTurnRecovery.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Voice/VoiceSpeed.swift
+      - path: Packages/SHAFTKit/Sources/SHAFTKit/Voice/PCMStreamConverter.swift
+      - path: Packages/SHAFTKit/Sources/SHAFTKit/Voice/VoiceActivityMeter.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Voice/ItalianSpelling.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Mailbox/MailboxItem.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Mailbox/MailboxCrypto.swift
@@ -635,7 +640,9 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         CFBundleDisplayName: SHAFT
         SHAFTCloudContainer: iCloud.$(SHAFT_BUNDLE_PREFIX).shaft
-        NSMicrophoneUsageDescription: SHAFT uses the microphone to record in-person meetings on your Apple Watch.
+        NSMicrophoneUsageDescription: >-
+          SHAFT uses the microphone to record in-person meetings on your Apple Watch and to hear what you say to an
+          instance in a conversation.
         UIBackgroundModes: [audio]
         WKApplication: true
         WKCompanionAppBundleIdentifier: $(SHAFT_BUNDLE_PREFIX).shaft

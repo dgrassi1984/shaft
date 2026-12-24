@@ -14,6 +14,8 @@ final class WatchRelay: NSObject {
     private let model: AppModel
     private let meetings: IOSMeetingRecorder
     private let uploadMeetings: @MainActor () async -> Void
+    private var voiceClips = WatchVoiceClips()
+    private static let pairFirst = "Open SHAFT on your iPhone and pair it first."
 
     init(model: AppModel, meetings: IOSMeetingRecorder, uploadMeetings: @escaping @MainActor () async -> Void) {
         self.model = model
@@ -59,7 +61,7 @@ final class WatchRelay: NSObject {
 
     private func handle(_ request: WatchRequest, answer: ReplyHandler) {
         guard let client = model.session?.store?.client else {
-            answer(.failed("Open SHAFT on your iPhone and pair it first."))
+            answer(.failed(Self.pairFirst))
             return
         }
         let task: BackgroundTask?
@@ -86,6 +88,62 @@ final class WatchRelay: NSObject {
                 Self.push(.reply(reply), over: .default)
             }
             if let clips { await Self.sendClips(of: clips, client: client) }
+        }
+    }
+
+    private func handle(_ part: WatchVoicePart, answer: ReplyHandler) {
+        guard model.session?.isDemo == false, let client = model.session?.store?.client else {
+            voiceClips = WatchVoiceClips()
+            answer(WatchVoiceAnswer(error: Self.pairFirst))
+            return
+        }
+        let taken = voiceClips.take(part, at: Date())
+        if case .refused(let error) = taken {
+            answer(WatchVoiceAnswer(error: error))
+            return
+        }
+        if part.index == 0 { Task { await client.warmTranscription() } }
+        guard case .whole(let pcm) = taken else {
+            answer(WatchVoiceAnswer())
+            return
+        }
+
+        let background = BackgroundTask(name: "Watch transcription")
+        let instance = part.instance
+        let transcribe = Task { @MainActor in
+            defer {
+                background.onExpiration = nil
+                background.end()
+            }
+            guard !Task.isCancelled else { return }
+            var clip = DictationClip()
+            clip.append(int16: pcm.withUnsafeBytes { bytes in
+                stride(from: 0, to: bytes.count, by: 2).map {
+                    Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: $0, as: Int16.self))
+                }
+            })
+            guard let wav = clip.wavData() else {
+                answer(WatchVoiceAnswer(text: ""))
+                return
+            }
+            let result: WatchVoiceAnswer
+            do {
+                let text = try await client.transcribe(clip: wav, language: VoicePreferences.language(for: instance),
+                                                       instance: instance)
+                result = WatchVoiceAnswer(text: text)
+            } catch let error as APIError where error.isUnpaired {
+                result = WatchVoiceAnswer(error: Self.pairFirst)
+            } catch APIError.server(_, let error) {
+                result = WatchVoiceAnswer(error: error.message)
+            } catch {
+                result = WatchVoiceAnswer(error: "Could not transcribe the watch recording.")
+            }
+            // Expiration already answered if it cancelled this task.
+            if !Task.isCancelled { answer(result) }
+        }
+        background.onExpiration = {
+            transcribe.cancel()
+            answer(WatchVoiceAnswer(error: "Your iPhone ran out of time."))
         }
     }
 
@@ -219,6 +277,10 @@ extension WatchRelay: WCSessionDelegate {
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any],
                              replyHandler: @escaping ([String: Any]) -> Void) {
         let answer = ReplyHandler(replyHandler)
+        if let part = WatchVoicePart(message) {
+            Task { @MainActor in self.handle(part, answer: answer) }
+            return
+        }
         guard let request = WatchRequest(message) else {
             answer(.failed("This iPhone app is older than the watch app: update it."))
             return
@@ -238,6 +300,7 @@ private struct ReplyHandler: @unchecked Sendable {
     let reply: ([String: Any]) -> Void
     init(_ reply: @escaping ([String: Any]) -> Void) { self.reply = reply }
     func callAsFunction(_ answer: WatchAnswer) { reply(answer.dictionary) }
+    func callAsFunction(_ answer: WatchVoiceAnswer) { reply(answer.dictionary) }
 }
 
 /// Time to finish a watch turn after iOS woke the app in the background for it.
