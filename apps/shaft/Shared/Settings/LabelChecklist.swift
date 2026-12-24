@@ -39,7 +39,7 @@ struct LabelChecklist: View {
     }
 
     var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
+        DisclosureGroup(isExpanded: $expanded.uxDisclosure()) {
             if labels.count > Self.filterThreshold {
                 TextField("Filter labels", text: $filter)
                     .textFieldStyle(.roundedBorder)

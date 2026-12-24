@@ -199,6 +199,10 @@ struct DocumentDetailView: View {
                         opened: opened, openDocument: actions.openDocument)
     }
 
+    private var uxName: UXWord {
+        popsOut || !popout ? "document" : "document.popout"
+    }
+
     var body: some View {
         HStack(spacing: 0) {
         if popout, let doc, let bridge {
@@ -303,6 +307,7 @@ struct DocumentDetailView: View {
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { outerWidth = $0 }
+        .uxScreen(uxName, visible: active && !poppedOutOnPhone)
         .navigationTitle(windowTitle ?? title)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -394,7 +399,10 @@ struct DocumentDetailView: View {
         .onChange(of: doc?.text, initial: true) { _, text in
             rendered = RenderedText.plain(AgentMarkdown.documentBody(text ?? ""))
         }
-        .refreshable { await docs.load(path) }
+        .refreshable {
+            UXLog.shared.record(.control, "refresh", at: UXPlace(file: #fileID, line: #line, function: #function))
+            await docs.load(path)
+        }
         #if os(iOS)
         .fullScreenCover(isPresented: popoutOnPad ? $poppedOut : .constant(false), onDismiss: popoutDismissed) {
             popoutPage
@@ -713,7 +721,7 @@ struct DocumentDetailView: View {
                         .id(thread.id)
                 }
                 if !resolved.isEmpty {
-                    DisclosureGroup(isExpanded: $showResolved) {
+                    DisclosureGroup(isExpanded: $showResolved.uxDisclosure()) {
                         VStack(spacing: Design.Space.s12) {
                             ForEach(resolved) { thread in
                                 CommentThreadView(thread: thread, rendered: rendered, docs: docs,
@@ -770,7 +778,7 @@ struct OverwrittenNotice: View {
             } message: {
                 Text("It replaces the current one: its changes since are lost (they are in the diff below).")
             }
-            DisclosureGroup(isExpanded: $open) {
+            DisclosureGroup(isExpanded: $open.uxDisclosure()) {
                 DocumentDiff(text: overwritten.diff).padding(.top, Design.Space.s8)
             } label: {
                 Text("What changed").font(.footnote).foregroundStyle(Color.textSecondary)
@@ -816,6 +824,7 @@ struct DocumentEditor: View {
                 .frame(maxWidth: .infinity)
                 .background(Color.canvas)
                 .accessibilityLabel("Markdown of \(path)")
+                .uxScreen("document.editor")
                 .navigationTitle(docs.title(of: path))
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
@@ -881,6 +890,7 @@ struct DocumentSelectSheet: View {
                                onQuote: quote.map { reply in { selected, _ in reply(selected) } },
                                dictatesQuote: false, onComment: commentOnRange)
                 .background(Color.canvas)
+                .uxScreen("select.text")
                 #if os(iOS)
                 .navigationTitle("Select text")
                 .navigationBarTitleDisplayMode(.inline)

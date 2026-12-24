@@ -74,7 +74,7 @@ struct WhatsNewSheet: View {
     }
 
     var body: some View {
-        sheet.task(id: restarter?.completions) { await load() }
+        sheet.uxScreen("whats.new").task(id: restarter?.completions) { await load() }
             #if os(macOS)
             .onChange(of: updater?.phase) { _, phase in
                 if phase == .done { Task { await load() } }

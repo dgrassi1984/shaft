@@ -24,7 +24,7 @@ struct CycleDetailView: View {
                 }
                 if detail.kind == "cycle" { summary(detail) } else { other(detail) }
                 Section {
-                    DisclosureGroup { details(detail) } label: { Text("Details").textSelection(.disabled) }
+                    UXDisclosure { details(detail) } label: { Text("Details").textSelection(.disabled) }
                 }
             } else if cycles.detailLoading {
                 ProgressView()
@@ -42,6 +42,7 @@ struct CycleDetailView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let detail { CycleFeedbackField(page: id, quote: CycleWords.feedbackQuote(detail)) }
         }
+        .uxScreen("cycle.detail")
         .navigationTitle("Cycle")
         #if os(macOS)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
@@ -150,11 +151,11 @@ struct CycleDetailView: View {
                 CycleLine(label: "Confidence", value: planned.confidence.map {
                     String($0).replacingOccurrences(of: #"\.0$"#, with: "", options: .regularExpression)
                 })
-                DisclosureGroup { CycleLines(values: planned.predictions) } label: {
+                UXDisclosure { CycleLines(values: planned.predictions) } label: {
                     Text("Predictions").textSelection(.disabled)
                 }
                 if !planned.attention.isEmpty {
-                    DisclosureGroup { CycleLines(values: planned.attention) } label: {
+                    UXDisclosure { CycleLines(values: planned.attention) } label: {
                         Text("Attention").textSelection(.disabled)
                     }
                 }
@@ -174,15 +175,15 @@ struct CycleDetailView: View {
                 if let judge = result.judge { judgment(judge, label: "Judge") }
                 else if result.judgeError.isEmpty { Text("Not judged") }
                 if let second = result.second { judgment(second, label: "Second judge") }
-                DisclosureGroup { CycleLines(values: result.surprises) } label: {
+                UXDisclosure { CycleLines(values: result.surprises) } label: {
                     Text("Surprises").textSelection(.disabled)
                 }
-                DisclosureGroup { CycleLines(values: result.doubts) } label: {
+                UXDisclosure { CycleLines(values: result.doubts) } label: {
                     Text("Doubts").textSelection(.disabled)
                 }
             }
             Text("Left").font(.headline)
-            DisclosureGroup { CycleLines(values: detail.left?.unfinished ?? []) } label: {
+            UXDisclosure { CycleLines(values: detail.left?.unfinished ?? []) } label: {
                 Text("Unfinished").textSelection(.disabled)
             }
             if let revise = detail.left?.nextAction?.reviseIf { CycleLine(label: "Revise if", value: revise) }

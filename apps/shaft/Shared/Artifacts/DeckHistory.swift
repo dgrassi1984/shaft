@@ -100,6 +100,7 @@ struct DeckHistory: View {
                     .padding()
                 }
             }
+            .uxScreen("deck.history")
             .navigationTitle(Text("Deck history", tableName: "Deck"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

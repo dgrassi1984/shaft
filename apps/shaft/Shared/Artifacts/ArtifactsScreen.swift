@@ -81,6 +81,7 @@ struct ArtifactsScreen: View {
             content(items: items, pinnedIDs: pinnedIDs, failures: failures)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .uxScreen("artifacts")
         .background(Color.canvas)
         #if os(macOS)
         .navigationTitle(windowTitle ?? String(localized: "Artifacts"))
@@ -91,7 +92,7 @@ struct ArtifactsScreen: View {
         #else
         .navigationTitle("Artifacts")
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query, prompt: "Search artifacts and documents")
+        .uxSearchable(text: $query, prompt: Text("Search artifacts and documents"))
         .toolbar {
             if !failures.isEmpty {
                 ToolbarItem(placement: .primaryAction) { refreshButton }
@@ -272,6 +273,7 @@ struct ArtifactsScreen: View {
             .contentMargins(.vertical, Design.Space.s12)
             .background(Color.canvas)
             .refreshable {
+                UXLog.shared.record(.control, "refresh", at: UXPlace(file: #fileID, line: #line, function: #function))
                 await library.refresh(instances: instanceNames)
             }
         }
@@ -473,7 +475,7 @@ private struct ToolbarSearch: ViewModifier {
 
     func body(content: Content) -> some View {
         if active {
-            content.searchable(text: $query, placement: .toolbar, prompt: "Search artifacts and documents")
+            content.uxSearchable(text: $query, placement: .toolbar, prompt: Text("Search artifacts and documents"))
         } else {
             content
         }

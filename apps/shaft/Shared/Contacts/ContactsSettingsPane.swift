@@ -9,6 +9,15 @@ import UIKit
 enum ContactSheetRoute: Hashable {
     case invite, paste, accept(ContactInvitationLink), contact(String), topic(String, String)
 
+    var uxName: UXWord {
+        switch self {
+        case .invite: "contact.invite"
+        case .paste: "contact.paste.invitation"
+        case .accept: "contact.accept.invitation"
+        case .contact, .topic: "contact"
+        }
+    }
+
     var initialTopic: String? {
         if case .topic(_, let id) = self { return id }
         return nil

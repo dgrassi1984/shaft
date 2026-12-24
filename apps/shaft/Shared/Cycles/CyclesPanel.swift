@@ -2,6 +2,11 @@ import SHAFTKit
 import SwiftUI
 
 struct CyclesPanel: View {
+    private enum Route: Hashable {
+        case plans, cycle(String)
+    }
+
+    @State private var path: [Route] = []
     @Environment(ChatScreenModel.self) private var screen
     @Environment(\.scenePhase) private var scenePhase
     @State private var rating: RatingTarget?
@@ -10,16 +15,14 @@ struct CyclesPanel: View {
     let cycles: CyclesStore
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path.uxRows("cycles") { $1.count > $0.count }) {
             List {
                 if let error = cycles.error { Text(error.message).foregroundStyle(Color.danger) }
                 if let plan = cycles.plan {
                     now(plan)
                     promised(plan)
                     Section {
-                        NavigationLink {
-                            CyclePlansView(plan: plan, selecting: $selecting)
-                        } label: {
+                        NavigationLink(value: Route.plans) {
                             VStack(alignment: .leading, spacing: Design.Space.s4) {
                                 Text("Its plans")
                                 Text(plansSummary(plan)).font(Design.Text.metadata)
@@ -45,7 +48,7 @@ struct CyclesPanel: View {
                             Text("\(day.skippedLines) unreadable lines skipped").foregroundStyle(Color.warning)
                         }
                         ForEach(day.rows) { row in
-                            NavigationLink(value: row.id) {
+                            NavigationLink(value: Route.cycle(row.id)) {
                                 CycleRowView(row: row, judged: cycles.judgeError.isEmpty, target: $rating)
                             }
                         }
@@ -64,14 +67,20 @@ struct CyclesPanel: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(Color.elevated)
+            .uxScreen("cycles")
             .navigationTitle("")                // the segment above names it
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
-            .navigationDestination(for: String.self) { id in
-                CycleDetailView(id: id, target: $rating, selecting: $selecting)
-                    .environment(cycles)
-                    .environment(screen)
+            .navigationDestination(for: Route.self) { route in
+                switch route {
+                case .plans:
+                    if let plan = cycles.plan { CyclePlansView(plan: plan, selecting: $selecting) }
+                case .cycle(let id):
+                    CycleDetailView(id: id, target: $rating, selecting: $selecting)
+                        .environment(cycles)
+                        .environment(screen)
+                }
             }
             .toolbar {
                 #if os(macOS)
@@ -80,7 +89,10 @@ struct CyclesPanel: View {
                 ToolbarItem(placement: .primaryAction) { filterMenu }
                 #endif
             }
-            .refreshable { await cycles.refresh() }
+            .refreshable {
+                UXLog.shared.record(.control, "refresh", at: UXPlace(file: #fileID, line: #line, function: #function))
+                await cycles.refresh()
+            }
             #if os(macOS)
             .inspectorPage()
             #endif
@@ -355,14 +367,14 @@ struct CyclePlansView: View {
                 }
             }
             Section {
-                DisclosureGroup {
+                UXDisclosure {
                     if !plan.goalsError.isEmpty { Text(plan.goalsError).foregroundStyle(Color.danger) }
                     else if plan.goals.isEmpty { Text("nothing recorded") }
                     else { MessageMarkdown(source: plan.goals) }
                 } label: {
                     Text("Goals").textSelection(.disabled)
                 }
-                DisclosureGroup {
+                UXDisclosure {
                     if !plan.improvementError.isEmpty { Text(plan.improvementError).foregroundStyle(Color.danger) }
                     else if let improvement = plan.improvement {
                         CycleLine(label: "From", value: improvement.at.map { Stamp.full($0) })
@@ -381,6 +393,7 @@ struct CyclePlansView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             CycleFeedbackField(page: "plans", quote: "About your plans")
         }
+        .uxScreen("plans")
         .navigationTitle("Its plans")
         #if os(macOS)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }

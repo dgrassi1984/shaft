@@ -58,7 +58,10 @@ struct UsagePane: View {
             }
         }
         .task(id: [store.instance, store.settings?.model.value ?? ""]) { await store.loadUsage() }
-        .refreshable { await store.loadUsage() }
+        .refreshable {
+            UXLog.shared.record(.control, "refresh", at: UXPlace(file: #fileID, line: #line, function: #function))
+            await store.loadUsage()
+        }
     }
 
     @ViewBuilder
