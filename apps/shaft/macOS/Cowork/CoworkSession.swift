@@ -371,7 +371,9 @@ final class CoworkSession {
         system.onUtterance = { [weak self] event in
             guard let self, self.speechInterruption != nil else { return }
             switch event {
-            case .started(let id, let text, let at): self.ownVoice.started(id, text: text, at: at)
+            case .started(let id, let text, let at):
+                UXLog.shared.record(.voice, "speak", ["mode": .word("cowork")])
+                self.ownVoice.started(id, text: text, at: at)
             case .finished(let id, let at): self.ownVoice.finished(id, at: at)
             }
         }
@@ -748,6 +750,7 @@ final class CoworkSession {
                 guard id == captureID else { return }
                 let now = VoiceClock.now()
                 readySince = now
+                UXLog.shared.record(.voice, "open", ["mode": .word("cowork")])
                 lastHeard = now
                 if let paused = manualPausedAt {
                     manualDraft.resume(after: now - paused)
@@ -781,6 +784,10 @@ final class CoworkSession {
     private func stopCapture(preserveDraft: Bool = false) {
         captureID += 1
         spokenDelivery = nil
+        if let readySince {
+            let ms = Int((VoiceClock.now() - readySince) * 1000)
+            UXLog.shared.record(.voice, "end", ms: ms, ["mode": .word("cowork")])
+        }
         readySince = nil
         talkKey.reset()
         holding = false
@@ -1458,16 +1465,24 @@ final class CoworkSession {
 
     /// The first sound of an answer: how long it took from the operator's last word goes with it to the server.
     private func reportWait(for id: String, at now: TimeInterval) {
-        guard let wait = waits.removeValue(forKey: id), let client,
+        guard let wait = waits.removeValue(forKey: id) else { return }
+        let total = now - wait.lastWord
+        let turnEnd = wait.sent - wait.lastWord
+        UXLog.shared.record(.voice, "turn", ms: Int(total * 1000), [
+            "mode": .word("cowork"), "turn_end": .int(Int(turnEnd * 1000)),
+        ])
+        guard let client,
               let target = liveReplies[id]?.target ?? deliveries.first(where: { $0.id == id })?.target,
               let cid = target.cid else { return }
         Task {
-            try? await client.voiceHeard(target.instance, cid: cid, mid: id, turnEnd: wait.sent - wait.lastWord,
-                                         total: now - wait.lastWord)
+            try? await client.voiceHeard(target.instance, cid: cid, mid: id, turnEnd: turnEnd, total: total)
         }
     }
 
     private func interruptDelivery() {
+        if speechInterruption != nil {
+            UXLog.shared.record(.voice, "interrupt", ["mode": .word("cowork")])
+        }
         if let playback = livePlayback {
             livePlayback = nil
             playing = false

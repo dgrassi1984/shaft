@@ -28,10 +28,14 @@ final class CarVoiceController {
     private lazy var template: CPVoiceControlTemplate = {
         let made = CPVoiceControlTemplate(voiceControlStates: CarVoiceState.allCases.map { state($0) })
         if #available(iOS 26.4, *) {
-            let end = CPBarButton(title: "End") { @Sendable [weak self] _ in CarMain.run { self?.end() } }
+            let end = CPBarButton(title: "End") { @Sendable [weak self] _ in
+                UXLog.shared.record(.control, "end", surface: .carplay)
+                CarMain.run { self?.end() }
+            }
             var leading = [end]
             if CarVoiceState.muteInBar(room: CPVoiceControlState.maximumActionButtonCount) {
                 leading.append(CPBarButton(title: "Mute") { @Sendable [weak self] _ in
+                    UXLog.shared.record(.control, "mute", surface: .carplay)
                     CarMain.run {
                         guard let self, let muted = self.model.session?.muted else { return }
                         Task { await self.model.setMuted(!muted) }
@@ -55,6 +59,7 @@ final class CarVoiceController {
     /// The state the template should show. It drops changes that come too fast, so `settle` keeps asking until the
     /// template shows it.
     private var wanted: CarVoiceState = .starting
+    private var stateAt: TimeInterval?
     private var settle: Task<Void, Never>?
     private var choseSystemVoice = false
 
@@ -118,6 +123,19 @@ final class CarVoiceController {
             if bar.count > 1 { bar[1].title = Self.sendModeTitle(model.autoSend) }
         }
         if wanted != state { NSLog("SHAFT CarPlay: voice %@ (%@)", state.rawValue, model.instance) }
+        if stateAt == nil || state != wanted {
+            let at = ProcessInfo.processInfo.systemUptime
+            let ms = stateAt.map { Int((at - $0) * 1000) }
+            let word: UXWord = switch state {
+            case .starting: "starting"
+            case .listening: "listening"
+            case .thinking: "thinking"
+            case .speaking: "speaking"
+            case .muted: "muted"
+            }
+            UXLog.shared.record(.voice, "state", ms: ms, surface: .carplay, ["state": .word(word)])
+            stateAt = at
+        }
         wanted = state
         reconcile(closed: closed, phase: phase)
         if shown == .voice { activate() }
@@ -245,6 +263,7 @@ final class CarVoiceController {
             case .mute:
                 let muted = state == .muted
                 let mute = CPButton(image: CarVoiceImages.button(muted ? "mic.fill" : "mic.slash.fill")) { @Sendable [weak self] _ in
+                    UXLog.shared.record(.control, "mute", surface: .carplay)
                     CarMain.run {
                         guard let self else { return }
                         Task { await self.model.setMuted(!muted) }
@@ -254,12 +273,14 @@ final class CarVoiceController {
                 return mute
             case .send:
                 let send = CPButton(image: CarVoiceImages.button("arrow.up.circle.fill")) { @Sendable [weak self] _ in
+                    UXLog.shared.record(.control, "send", surface: .carplay)
                     CarMain.run { self?.model.submit() }
                 }
                 send.title = "Send"
                 return send
             case .add:
                 let add = CPButton(image: CarVoiceImages.button("plus.bubble.fill")) { @Sendable [weak self] _ in
+                    UXLog.shared.record(.control, "add", surface: .carplay)
                     CarMain.run { self?.model.add() }
                 }
                 add.title = "Add"
@@ -272,6 +293,7 @@ final class CarVoiceController {
     @available(iOS 26.4, *)
     private func sendModeButton() -> CPBarButton {
         CPBarButton(title: Self.sendModeTitle(model.autoSend)) { @Sendable [weak self] _ in
+            UXLog.shared.record(.control, "send_mode", surface: .carplay)
             CarMain.run {
                 guard let self else { return }
                 self.model.setAutoSend(!self.model.autoSend)
@@ -284,6 +306,7 @@ final class CarVoiceController {
     @available(iOS 26.4, *)
     private func languageButton() -> CPBarButton {
         CPBarButton(title: model.language == .en ? "EN" : "IT") { @Sendable [weak self] _ in
+            UXLog.shared.record(.control, "language", surface: .carplay)
             CarMain.run {
                 guard let self else { return }
                 Task { await self.model.switchLanguage(to: self.model.language == .en ? .it : .en) }
@@ -310,9 +333,13 @@ final class CarVoiceController {
     /// A start problem, its words longest first. Download fetches a missing speech model (the model's phase then
     /// brings the voice template back); OK ends.
     private func alert(_ problem: VoiceStartProblem) -> CPAlertTemplate {
-        var actions = [CPAlertAction(title: "OK", style: .cancel) { @Sendable [weak self] _ in CarMain.run { self?.end() } }]
+        var actions = [CPAlertAction(title: "OK", style: .cancel) { @Sendable [weak self] _ in
+            UXLog.shared.record(.control, "alert_ok", surface: .carplay)
+            CarMain.run { self?.end() }
+        }]
         if case .downloadModel(let language) = problem.fix {
             actions.insert(CPAlertAction(title: "Download", style: .default) { @Sendable [weak self] _ in
+                UXLog.shared.record(.control, "alert_download", surface: .carplay)
                 CarMain.run {
                     guard let self else { return }
                     Task { await self.model.download(language) }

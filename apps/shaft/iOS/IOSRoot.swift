@@ -227,7 +227,10 @@ struct ChatsLayout: View {
                 chat.navigationDestination(for: PhoneRoute.self) { phoneScreen($0) }
             }
             .environment(\.openConversationSwitcher, { switching = true })
-            .environment(\.openReminders, { place = .reminders })
+            .environment(\.openReminders, {
+                logPlace(.reminders)
+                place = .reminders
+            })
         } panel: {
             NavigationStack { switcher }
                 .environment(store)
@@ -238,7 +241,11 @@ struct ChatsLayout: View {
     /// The phone's drawer: the iPad's sidebar, with a Close.
     private var switcher: some View {
         InstancesList(switcher: true, selection: Binding(get: { selection }, set: { chosen in
-            if let chosen { open(chosen); switching = false }
+            if let chosen {
+                logPlace(.chat)
+                open(chosen)
+                switching = false
+            }
         }), settings: {
             switching = false
             settings = true
@@ -276,6 +283,7 @@ struct ChatsLayout: View {
     /// A destination chosen in the drawer: in place under it at once, so it is what the drawer uncovers as it goes. Its
     /// push would run across the drawer's own way out.
     private func leaveSwitcher(for destination: SidebarPlace) {
+        logPlace(destination)
         if destination == .work { workVisit = WorkVisit(revision: workVisit.revision + 1) }
         var still = Transaction()
         still.disablesAnimations = true
@@ -287,7 +295,11 @@ struct ChatsLayout: View {
         NavigationSplitView(columnVisibility: $columns, preferredCompactColumn: $compactColumn) {
             // No chat row is chosen while Meetings or Reminders show: a tap on the chat last shown opens it again.
             InstancesList(selection: Binding(get: { place == .chat ? selection : nil },
-                                             set: { chosen in if let chosen { open(chosen) } }),
+                                             set: { chosen in
+                                                 guard let chosen else { return }
+                                                 logPlace(.chat)
+                                                 open(chosen)
+                                             }),
                           settings: { settings = true },
                           meetings: session.isDemo ? nil : { show(.meetings) },
                           approvals: { show(.approvals) },
@@ -302,7 +314,10 @@ struct ChatsLayout: View {
                           openArtifact: { show(.page($0)) }, openArchived: openArchived, sidebarVisible: columns != .detailOnly)
                 .navigationSplitViewColumnWidth(min: 260, ideal: 340, max: 380)   // threads' titles: 300 cut them at ~15 letters
         } detail: {
-            NavigationStack(path: $path) {
+            NavigationStack(path: Binding(get: { path }, set: { routes in
+                if routes.isEmpty, !path.isEmpty { logPopToRoot() }
+                path = routes
+            })) {
                 padDetail
                     // Registered here, not in Contacts: a destination left behind by a screen that went stayed on top.
                     .navigationDestination(item: $contactOpen) { id in
@@ -316,7 +331,7 @@ struct ChatsLayout: View {
                         ArchivedChatView(route: route, openThread: { ref in
                             path.removeAll()
                             open(ChatSelection(route.instance, ref))
-                        }) { path.removeAll() }
+                        }) { popToRoot() }
                             .modifier(RecordingInset(recorder: recorder, place: $place))
                             .environment(shell)
                     }
@@ -507,8 +522,10 @@ struct ChatsLayout: View {
             place == .chat ? path.map(PhoneRoute.archived) : [.place(place)]
         }, set: { routes in
             if place == .chat {
+                if routes.isEmpty, !path.isEmpty { logPopToRoot() }
                 path = routes.compactMap { if case .archived(let route) = $0 { route } else { nil } }
             } else if routes.isEmpty {
+                logPopToRoot()
                 place = .chat
             }
         })
@@ -521,7 +538,7 @@ struct ChatsLayout: View {
             ArchivedChatView(route: route, openThread: { ref in
                 path.removeAll()
                 open(ChatSelection(route.instance, ref))
-            }) { path.removeAll() }
+            }) { popToRoot() }
                 .modifier(RecordingInset(recorder: recorder, place: $place))
         case .place(.chat): EmptyView()     // the stack's root, never pushed
         case .place(.meetings): meetingsScreen(.stack)
@@ -538,6 +555,7 @@ struct ChatsLayout: View {
 
     /// Meetings or Reminders in the iPad's detail pane, the sidebar's choice.
     private func show(_ shown: SidebarPlace) {
+        logPlace(shown)
         if shown == .work { workVisit = WorkVisit(revision: workVisit.revision + 1) }
         inspectorRestore?.cancel()
         path.removeAll()
@@ -545,6 +563,30 @@ struct ChatsLayout: View {
         place = shown
         compactColumn = .detail
     }
+
+    private func logPlace(_ place: SidebarPlace) {
+        let name: UXWord = switch place {
+        case .chat: "chat"
+        case .meetings: "meetings"
+        case .reminders: "reminders"
+        case .approvals: "approvals"
+        case .contacts: "contacts"
+        case .work: "work"
+        case .unread: "unread"
+        case .calendar: "calendar"
+        case .artifacts: "artifacts"
+        case .page: "page"
+        }
+        UXLog.shared.record(.control, "place", ["kind": .word(name)])
+    }
+
+    private func popToRoot() {
+        guard !path.isEmpty else { return }
+        logPopToRoot()
+        path.removeAll()
+    }
+
+    private func logPopToRoot() { UXLog.shared.record(.control, "pop_to_root") }
 
     private var chat: some View {
         chatContent.modifier(RecordingInset(recorder: recorder, place: $place))

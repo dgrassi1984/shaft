@@ -32,11 +32,13 @@ struct SHAFTApp: App {
                         Task { await delegate.model.refreshNotificationAuthorization() }
                     }
                 }
+                .overlay { UXFirstDraw().frame(width: 1, height: 1).allowsHitTesting(false) }
                 .onChange(of: meetingClient.map(ObjectIdentifier.init)) {
                     WidgetCenter.shared.reloadAllTimelines()        // paired, unpaired or paired anew
                     updateMeetingUploads()
                     delegate.configureMessageLocation()
                     delegate.locationSharing.updateSession()
+                    UXApp.updateSession(delegate.model.session)
                     delegate.watch.updateMailboxKey()
                 }
                 #if DEBUG
@@ -49,6 +51,13 @@ struct SHAFTApp: App {
                 .preferredColorScheme(AppTheme.stored(rawTheme).colorScheme)
                 // shaft://chat/<instance>: the chat a notification tap opens, from a link or a shortcut.
                 .onOpenURL { url in
+                    if ChatStartLink.matches(url) {
+                        UXLog.shared.record(.notice, "widget", ["kind": .word("start_chat")])
+                    } else if url == AppLinks.waiting {
+                        UXLog.shared.record(.notice, "widget", ["kind": .word("waiting")])
+                    } else {
+                        UXLog.shared.record(.notice, "link")
+                    }
                     if url.scheme?.lowercased() == "shaft", url.host?.lowercased() == "invite" {
                         if let link = ContactInvitationLink(url.absoluteString) { pendingInvitation = link }
                         return
@@ -86,13 +95,18 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         super.init()
         Self.shared = self
         let openChat: OpenInstanceChatIntent.ChatOpener = { [weak self] instance in
+            UXLog.shared.record(.notice, "shortcut", ["action": .word("open_chat")])
             self?.model.notificationTapped(instance: instance)
         }
         AppDependencyManager.shared.add(dependency: openChat)
-        let chatStart = ChatStartActions { [weak self] request in self?.model.start(request) }
+        let chatStart = ChatStartActions { [weak self] request in
+            UXLog.shared.record(.notice, "shortcut", ["action": .word("start_chat")])
+            self?.model.start(request)
+        }
         AppDependencyManager.shared.add(dependency: chatStart)
         let meetingActions = MeetingIntentActions(
             start: { [weak self] _ in
+                UXLog.shared.record(.notice, "shortcut", ["action": .word("record_meeting")])
                 guard UIApplication.shared.applicationState != .background else {
                     return "Open SHAFT to record a meeting."
                 }
@@ -106,6 +120,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 return "Could not start recording."
             },
             stop: { [weak self] in
+                UXLog.shared.record(.notice, "shortcut", ["action": .word("stop_meeting")])
                 guard let self, meetings.started != nil else { return "No meeting is recording." }
                 meetings.stop()
                 await meetings.settleActivity()
@@ -156,6 +171,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         #if os(iOS)
         ScreenAwake.shared.apply = { UIApplication.shared.isIdleTimerDisabled = $0 }
         #endif
+        UXApp.start()
         HitchMonitor.start()
         #if DEBUG
         FrameMeter.startIfAsked()
@@ -173,6 +189,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         #endif
         configureMessageLocation()
         locationSharing.updateSession()
+        UXApp.updateSession(model.session)
         UNUserNotificationCenter.current().delegate = self
         // At launch, before anything waits: a watch message may be what woke the app.
         watch.start()
@@ -241,6 +258,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
     private nonisolated func respond(to response: UNNotificationResponse) async {
         let content = response.notification.request.content
+        UXApp.notification(content, action: response.actionIdentifier)
         let userInfo = content.userInfo
         let instance = NotificationContent.instance(from: userInfo)
         let cid = NotificationContent.cid(from: userInfo)

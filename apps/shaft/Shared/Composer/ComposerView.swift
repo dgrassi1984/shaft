@@ -47,6 +47,9 @@ struct ComposerView: View {
     @State private var stopping = false
     @State private var pendingSend = PendingDictationSend()
     @FocusState private var focusedAnswer: Int?
+    #if os(iOS)
+    @State private var composerFocused = false
+    #endif
 
     /// Floor for the Send refinement budget, which includes the 300 ms audio tail.
     private static let sendRefinementTimeout: Duration = .seconds(4)
@@ -139,8 +142,12 @@ struct ComposerView: View {
     private var replying: Bool { chat.feed?.reply != nil }
     private var nextCycle: String { store.row(screen.instance)?.nextCycle ?? "" }
     private var draftText: Binding<String> {
-        @Bindable var chat = chat
-        return $chat.draft.text
+        let chat = chat
+        return Binding(get: { chat.draft.text }, set: { text in
+            guard chat.draft.text != text else { return }
+            chat.draft.text = text
+            FieldDictation.noteEdit(in: chat, text: text)
+        })
     }
 
     /// A reply the server will not stop leaves the button as an idle Send.
@@ -241,6 +248,7 @@ struct ComposerView: View {
                       matching: .any(of: [.images, .videos]))
         .onChange(of: photos) { _, items in
             guard !items.isEmpty else { return }
+            UXLog.shared.record(.compose, "attach", ["kind": .word("photo")])
             Task {
                 _ = await ItemImport.attach(items, to: chat)
                 photos = []
@@ -250,7 +258,8 @@ struct ComposerView: View {
         .composerCamera(shooting: $shooting, denied: $cameraDenied, chat: chat)
         #endif
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-            if case .success(let urls) = result {
+            if case .success(let urls) = result, !urls.isEmpty {
+                UXLog.shared.record(.compose, "attach", ["kind": .word("file")])
                 for url in urls { chat.attach(fileAt: url) }
             }
         }
@@ -318,19 +327,33 @@ struct ComposerView: View {
     }
 
     private func field(_ text: Binding<String>) -> some View {
+        #if os(iOS)
+        ComposerTextView(text: text, height: $textHeight, focused: $composerFocused, placeholder: placeholder,
+                         maxHeight: maxHeight, focusRequest: screen.focusComposerRequest,
+                         onKey: sendKey, onPaste: paste)
+            .onChange(of: composerFocused) { _, focused in
+                if focused { UXLog.shared.record(.compose, "focus") }
+            }
+            .frame(height: textHeight)
+            .composerFieldEdges()
+            .padding(.top, Design.Space.s8)
+        #else
         ComposerTextView(text: text, height: $textHeight, placeholder: placeholder,
                          maxHeight: maxHeight, focusRequest: screen.focusComposerRequest,
-                         onKey: { key in send(key == .send ? .now : .queue) },
-                         onPaste: { providers in
+                         onKey: sendKey, onPaste: { providers in
                              Task { _ = await ItemImport.attach(providers, to: chat) }
                          })
             .frame(height: textHeight)
-            #if os(iOS)
-            .composerFieldEdges()
-            .padding(.top, Design.Space.s8)
-            #else
             .clipped()
-            #endif
+        #endif
+    }
+
+    private func sendKey(_ key: ComposerKey) { send(key == .send ? .now : .queue) }
+
+    private func paste(_ providers: [NSItemProvider]) {
+        guard !providers.isEmpty else { return }
+        UXLog.shared.record(.compose, "attach", ["kind": .word("paste")])
+        Task { _ = await ItemImport.attach(providers, to: chat) }
     }
 
     private var attachMenu: some View {
@@ -344,7 +367,7 @@ struct ComposerView: View {
             Button { importing = true } label: { Label("Files", systemImage: "doc") }
             Button(action: addFolder) { Label("Folder…", systemImage: "folder.badge.plus") }
             PasteButton(supportedContentTypes: [.image, .data]) { providers in
-                Task { _ = await ItemImport.attach(providers, to: chat) }
+                paste(providers)
             }
             if modelSupported { Button { pickingModel = true } label: { Label("Model…", systemImage: "cpu") } }
             Divider()
@@ -399,6 +422,7 @@ struct ComposerView: View {
             let chat = chat
             panel.begin { response in
                 guard response == .OK, !panel.urls.isEmpty else { return }
+                UXLog.shared.record(.compose, "attach", ["kind": .word("folder")])
                 Task { await chat.shareFolders(panel.urls.map(\.path)) }
             }
         }
@@ -539,7 +563,12 @@ struct ComposerView: View {
     private func quoteBinding(_ index: Int) -> Binding<Quote> {
         let chat = chat
         return Binding(get: { chat.draft.quotes.indices.contains(index) ? chat.draft.quotes[index] : Quote(quote: "") },
-                       set: { if chat.draft.quotes.indices.contains(index) { chat.draft.quotes[index] = $0 } })
+                       set: { quote in
+                           guard chat.draft.quotes.indices.contains(index) else { return }
+                           let changed = chat.draft.quotes[index].answer != quote.answer
+                           chat.draft.quotes[index] = quote
+                           if changed { FieldDictation.noteEdit(in: chat, answer: index, text: quote.answer) }
+                       })
     }
 
     private func send(_ mode: SendMode) {
@@ -570,20 +599,25 @@ struct ComposerView: View {
                 // words kept.
                 guard await FieldDictation.finishForSend(in: chat, timeout: Self.sendRefinementTimeout),
                       !chat.draft.isEmpty else { return }
-                await chat.send(mode: mode, looking: looking)
+                await sendDraft(mode, looking: looking)
             case .stopWithRefinementAndWait, .waitForRefinement:
                 let completed = await FieldDictation.finishForSend(in: chat, timeout: Self.sendRefinementTimeout)
                 guard completed else { return }
                 let next = pendingSend.refinementFinished()
                 if case .sendNow(let sendMode) = next, !chat.draft.isEmpty {
-                    await chat.send(mode: sendMode, looking: looking)
+                    await sendDraft(sendMode, looking: looking)
                 }
             case .sendNow(let sendMode):
                 if !chat.draft.isEmpty {
-                    await chat.send(mode: sendMode, looking: looking)
+                    await sendDraft(sendMode, looking: looking)
                 }
             }
         }
+    }
+
+    private func sendDraft(_ mode: SendMode, looking: DeckLooking?) async {
+        FieldDictation.recordSend(in: chat)
+        await chat.send(mode: mode, looking: looking)
     }
 }
 
@@ -594,6 +628,7 @@ private extension View {
         fullScreenCover(isPresented: shooting) {
             CameraPicker(
                 onCapture: { image in
+                    UXLog.shared.record(.compose, "attach", ["kind": .word("camera")])
                     _ = ItemImport.attach(photo: image, to: chat)
                     shooting.wrappedValue = false
                 },
@@ -719,7 +754,10 @@ struct QuoteCard: View {
             ComposerTextView(text: $quote.answer, height: $answerHeight, focused: $answerFocused,
                              placeholder: String(localized: "Your answer to this"), maxHeight: 140,
                              focusRequest: focusRequest, onKey: onKey,
-                             onPaste: { providers in Task { _ = await ItemImport.attach(providers, to: screen.chat) } })
+                             onPaste: { providers in
+                                 UXLog.shared.record(.compose, "attach", ["kind": .word("paste")])
+                                 Task { _ = await ItemImport.attach(providers, to: screen.chat) }
+                             })
                 .frame(height: answerHeight)
                 .composerFieldEdges()
                 .padding(.vertical, Design.Composer.clipInset)
@@ -727,7 +765,10 @@ struct QuoteCard: View {
                     if value == index { focusRequest += 1 }
                 }
                 .onChange(of: answerFocused) { _, value in
-                    if value { focused.wrappedValue = index }
+                    if value {
+                        UXLog.shared.record(.compose, "focus")
+                        focused.wrappedValue = index
+                    }
                     else if focused.wrappedValue == index { focused.wrappedValue = nil }
                 }
                 .accessibilityLabel("Answer to quote \(index + 1)")
@@ -735,6 +776,9 @@ struct QuoteCard: View {
             TextField("Your answer to this", text: $quote.answer, axis: .vertical)
                 .lineLimit(1...6)
                 .focused(focused, equals: index)
+                .onChange(of: focused.wrappedValue) { _, value in
+                    if value == index { UXLog.shared.record(.compose, "focus") }
+                }
                 #if os(macOS)
                 // The main field's keys (web-and-api.md): Return sends, Shift- or Option-Return is a new line,
                 // Cmd-Return queues after the reply.

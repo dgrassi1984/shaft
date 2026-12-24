@@ -102,6 +102,7 @@ struct ShareFolderSheet: View {
 
     private func run(_ action: @escaping @MainActor () async -> Bool) {
         guard !sharing else { return }
+        UXLog.shared.record(.compose, "attach", ["kind": .word("folder")])
         sharing = true
         shareError = nil
         Task {

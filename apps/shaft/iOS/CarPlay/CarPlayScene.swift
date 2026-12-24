@@ -22,6 +22,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private var shownMap: ChatMap?
     /// A row was chosen and its conversation is not on screen yet: further choices wait (one modal at a time).
     private var opening = false
+    private var connectedAt: TimeInterval?
+    private var listScreen: UUID?
+    private var voiceScreen: UUID?
     #if DEBUG
     private var devTalked = false
     #endif
@@ -29,6 +32,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     func templateApplicationScene(_ templateApplicationScene: CPTemplateApplicationScene,
                                   didConnect interfaceController: CPInterfaceController) {
         NSLog("SHAFT CarPlay: connected")
+        UXApp.carConnected(templateApplicationScene)
+        connectedAt = ProcessInfo.processInfo.systemUptime
+        UXLog.shared.record(.notice, "car_connected", surface: .carplay)
         scene = templateApplicationScene
         interface = interfaceController
         interfaceController.delegate = self
@@ -51,8 +57,16 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         let shown = voice
         voice = nil
         opening = false
+        UXLog.shared.screenOut(listScreen)
+        UXLog.shared.screenOut(voiceScreen)
+        listScreen = nil
+        voiceScreen = nil
+        let ms = connectedAt.map { Int((ProcessInfo.processInfo.systemUptime - $0) * 1000) }
+        connectedAt = nil
+        UXLog.shared.record(.notice, "car_disconnected", ms: ms, surface: .carplay)
+        UXApp.carDisconnected(templateApplicationScene)
         shown?.stop()
-        if let model = shown?.model { Task { await model.close() } }
+        if let model = shown?.model { Task { await model.close(surface: .carplay) } }
         interface = nil
         list = nil
     }
@@ -61,6 +75,26 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     // or off meanwhile.
     func templateWillAppear(_ aTemplate: CPTemplate, animated: Bool) {
         if aTemplate === list, voice == nil { reload() }
+    }
+
+    func templateDidAppear(_ aTemplate: CPTemplate, animated: Bool) {
+        guard interface != nil else { return }
+        if aTemplate === list {
+            if listScreen == nil { listScreen = UXLog.shared.screenIn("car.list", surface: .carplay) }
+        } else if aTemplate is CPVoiceControlTemplate {
+            if voiceScreen == nil { voiceScreen = UXLog.shared.screenIn("car.voice", surface: .carplay) }
+        } else { return }
+        UXApp.screenDrawn(surface: .carplay)
+    }
+
+    func templateDidDisappear(_ aTemplate: CPTemplate, animated: Bool) {
+        if aTemplate === list {
+            UXLog.shared.screenOut(listScreen)
+            listScreen = nil
+        } else if aTemplate is CPVoiceControlTemplate {
+            UXLog.shared.screenOut(voiceScreen)
+            voiceScreen = nil
+        }
     }
 
     // MARK: The instances
@@ -122,6 +156,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                 let item = CPListItem(text: name, detailText: "Talk", image: UIImage(systemName: "waveform"))
                 item.accessoryType = .none
                 item.handler = { @Sendable [weak self] _, done in
+                    UXLog.shared.record(.control, "row", surface: .carplay)
                     CarMain.run { self?.talk(to: name) }
                     done()
                 }
@@ -130,6 +165,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             if let route, let url = MapLinks.apple(route, road: route.road, stops: Set(route.stops.indices), fromHere: true) {
                 let item = CPListItem(text: "Open route in Maps", detailText: route.title, image: UIImage(systemName: "map"))
                 item.handler = { @Sendable [weak self] _, done in
+                    UXLog.shared.record(.control, "route", surface: .carplay)
                     CarMain.run {
                         if !route.isExpired {
                             self?.scene?.open(url, options: nil, completionHandler: { @Sendable success in
@@ -175,7 +211,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         opening = true
         let other = VoiceScreenModel.openModel
         Task { [weak self] in
-            await other?.close()
+            await other?.close(surface: .carplay)
             guard let self, self.opening, self.interface != nil else { return }
             self.opening = false
             let model = VoiceScreenModel(client: store.client, instance: instance, cid: ChatRef.fromID, inCar: true)
