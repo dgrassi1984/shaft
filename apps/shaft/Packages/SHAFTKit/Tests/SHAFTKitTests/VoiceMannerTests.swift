@@ -72,7 +72,8 @@ struct VoiceMannerTests {
     func sameWordsDifferentEndings(_ hz: Double) throws {
         var tracker = MannerTracker()
         try feed(&tracker, to: 1.6, tones: [Tone(range: 0.3...1.4, endHz: hz)])
-        let summary = try #require(tracker.summary(words: words, text: "Take that road", from: 0.3, to: 1.4))
+        let summary1 = tracker.summary(words: words, text: "Take that road", from: 0.3, to: 1.4)
+        let summary = try #require(summary1)
         let phrase = try #require(summary.phrases.first)
         #expect(phrase.text == "Take that road")
         #expect(phrase.confidence == .high)
@@ -97,7 +98,8 @@ struct VoiceMannerTests {
         try feed(&tracker, to: 1.6, tones: [
             Tone(range: 0.3...1.31, hz: 190), Tone(range: 1.31...1.4, hz: 95)
         ])
-        let result = try #require(tracker.summary(words: words, text: "", from: 0.3, to: 1.4))
+        let summary2 = tracker.summary(words: words, text: "", from: 0.3, to: 1.4)
+        let result = try #require(summary2)
         #expect(result.phrases.first?.ending == .level)
     }
 
@@ -117,7 +119,8 @@ struct VoiceMannerTests {
         }
         var tracker = MannerTracker()
         try feed(&tracker, to: at + 0.2, tones: tones)
-        let result = try #require(tracker.summary(words: words, text: "Mark, this page.", from: 0.3, to: at))
+        let summary3 = tracker.summary(words: words, text: "Mark, this page.", from: 0.3, to: at)
+        let result = try #require(summary3)
         #expect(result.phrases.first?.stressed == [prominent == 0 ? "Mark" : "this"])
     }
 
@@ -132,7 +135,8 @@ struct VoiceMannerTests {
         try feed(&tracker, to: 2.5, tones: [
             Tone(range: 0.3...1.25, endHz: 98), Tone(range: 1.33...2.36, endHz: 270)
         ])
-        let result = try #require(tracker.summary(words: words, text: "", from: 0.3, to: 2.36))
+        let summary4 = tracker.summary(words: words, text: "", from: 0.3, to: 2.36)
+        let result = try #require(summary4)
         #expect(result.phrases.map(\.text) == ["Wait here.", "Go there?"])
         #expect(result.phrases.map(\.ending) == [.falling, .rising])
         #expect(result.phrases.allSatisfy { $0.pauseBeforeS == nil && $0.readsAs == nil })
@@ -146,11 +150,12 @@ struct VoiceMannerTests {
         let tones = [Tone(range: 1...1.7, endHz: 100), Tone(range: 2.45...3.2, endHz: 265)]
         var tracker = MannerTracker()
         try feed(&tracker, to: 3.4, tones: tones)
-        let timed = try #require(tracker.summary(words: words, text: text, from: 1, to: 3.2,
-                                                  previousSpeechEndedAt: 0.2))
+        let summary5 = tracker.summary(words: words, text: text, from: 1, to: 3.2, previousSpeechEndedAt: 0.2)
+        let timed = try #require(summary5)
         #expect(timed.phrases.map(\.text) == ["First", "second"])
         #expect(timed.phrases.map(\.pauseBeforeS) == [0.8, 0.8])
-        let untimed = try #require(tracker.summary(words: [], text: text, from: 1, to: 3.2))
+        let summary6 = tracker.summary(words: [], text: text, from: 1, to: 3.2)
+        let untimed = try #require(summary6)
         #expect(untimed.phrases.count == 1)
         #expect(untimed.phrases.first?.text == text)
         #expect(untimed.phrases.first?.stressed == nil)
@@ -158,7 +163,8 @@ struct VoiceMannerTests {
 
         tracker.reset()
         try feed(&tracker, to: 3.4, tones: [Tone(range: 1...3.2)])
-        let voicedGap = try #require(tracker.summary(words: words, text: text, from: 1, to: 3.2))
+        let summary7 = tracker.summary(words: words, text: text, from: 1, to: 3.2)
+        let voicedGap = try #require(summary7)
         #expect(voicedGap.phrases.count == 1)
         #expect(voicedGap.phrases.first?.pauseBeforeS == nil)
     }
@@ -168,15 +174,18 @@ struct VoiceMannerTests {
         var tracker = MannerTracker()
         let tones = withSpeech ? [Tone(range: 0.5...1.4, endHz: 240, amplitude: 0.06)] : []
         try feed(&tracker, to: 1.6, tones: tones, noise: 0.28)
-        #expect(tracker.summary(words: [], text: "hello", from: 0.5, to: 1.4) == nil)
+        let summary8 = tracker.summary(words: [], text: "hello", from: 0.5, to: 1.4)
+        #expect(summary8 == nil)
     }
 
     @Test func playbackNeitherProducesAPhraseNorTrainsTheBaseline() throws {
         var tracker = MannerTracker()
         try feed(&tracker, to: 7.3, tones: [Tone(range: 0.3...7.1, hz: 260, amplitude: 0.35)])
-        #expect(tracker.summary(words: [], text: "playback", from: 0.3, to: 7.1, excluding: [0.2...7.2]) == nil)
+        let summary9 = tracker.summary(words: [], text: "playback", from: 0.3, to: 7.1, excluding: [0.2...7.2])
+        #expect(summary9 == nil)
         try feed(&tracker, from: 7.3, to: 8.6, tones: [Tone(range: 7.5...8.4)])
-        let clean = try #require(tracker.summary(words: [], text: "live", from: 7.5, to: 8.4))
+        let summary10 = tracker.summary(words: [], text: "live", from: 7.5, to: 8.4)
+        let clean = try #require(summary10)
         #expect(clean.phrases.first?.ending == .level)
         #expect(clean.phrases.first?.pitch == nil)
         #expect(clean.phrases.first?.loudness == nil)
@@ -186,7 +195,8 @@ struct VoiceMannerTests {
     @Test func playbackOverlapIsMeasuredAgainstVoicing() throws {
         var tracker = MannerTracker()
         try feed(&tracker, to: 2, tones: [Tone(range: 0.5...1.5)])
-        #expect(tracker.summary(words: [], text: "voice", from: 0, to: 2, excluding: [0.8...0.93]) == nil)
+        let summary11 = tracker.summary(words: [], text: "voice", from: 0, to: 2, excluding: [0.8...0.93])
+        #expect(summary11 == nil)
         let clean = tracker.summary(words: [], text: "voice", from: 0, to: 2, excluding: [0.8...0.85])
         #expect(clean?.phrases.first?.ending == .level)
     }
@@ -194,21 +204,23 @@ struct VoiceMannerTests {
     @Test func aTurnComparesWithTheSpeakersEarlierTurns() throws {
         var tracker = MannerTracker()
         try feed(&tracker, to: 7.5, tones: [Tone(range: 0.3...7.3, amplitude: 0.09)])
-        let baseline = try #require(tracker.summary(words: [], text: "one two three four five six seven",
-                                                    from: 0.3, to: 7.3))
+        let summary12 = tracker.summary(words: [], text: "one two three four five six seven", from: 0.3, to: 7.3)
+        let baseline = try #require(summary12)
         #expect(baseline.phrases.first?.pitch == nil)
         #expect(baseline.phrases.first?.loudness == nil)
         #expect(baseline.phrases.first?.pace == nil)
 
         try feed(&tracker, from: 7.5, to: 9, tones: [Tone(range: 7.7...8.85, hz: 230, amplitude: 0.22)])
-        let changed = try #require(tracker.summary(words: [], text: "one two three four", from: 7.7, to: 8.85))
+        let summary13 = tracker.summary(words: [], text: "one two three four", from: 7.7, to: 8.85)
+        let changed = try #require(summary13)
         #expect(changed.phrases.first?.pitch == .higher)
         #expect(changed.phrases.first?.loudness == .louder)
         #expect(changed.phrases.first?.pace == .faster)
 
         tracker.reset()
         try feed(&tracker, from: 9, to: 10.5, tones: [Tone(range: 9.2...10.3, hz: 230, amplitude: 0.22)])
-        let reset = try #require(tracker.summary(words: [], text: "one two three four", from: 9.2, to: 10.3))
+        let summary14 = tracker.summary(words: [], text: "one two three four", from: 9.2, to: 10.3)
+        let reset = try #require(summary14)
         #expect(reset.phrases.first?.pitch == nil)
         #expect(reset.phrases.first?.loudness == nil)
         #expect(reset.phrases.first?.pace == nil)
@@ -220,8 +232,10 @@ struct VoiceMannerTests {
         var float = MannerTracker()
         try feed(&integer, to: 1.6, tones: tones, rate: 16_000, chunk: 37, common: .pcmFormatInt16, channels: 2)
         try feed(&float, to: 1.6, tones: tones, rate: 48_000, chunk: 13_001)
-        let a = try #require(integer.summary(words: words, text: "", from: 0.3, to: 1.4)?.phrases.first)
-        let b = try #require(float.summary(words: words, text: "", from: 0.3, to: 1.4)?.phrases.first)
+        let summary15 = integer.summary(words: words, text: "", from: 0.3, to: 1.4)
+        let a = try #require(summary15?.phrases.first)
+        let summary16 = float.summary(words: words, text: "", from: 0.3, to: 1.4)
+        let b = try #require(summary16?.phrases.first)
         let aChange = try #require(a.endingSt)
         let bChange = try #require(b.endingSt)
         #expect(abs(aChange - bChange) <= 0.11)
@@ -239,11 +253,14 @@ struct VoiceMannerTests {
         for index in 0..<8_000 { data[index] = 0 }
         // The last full second before expiry still has the whole phrase.
         for second in 1...178 { tracker.hear(silence, endingAt: 1.6 + Double(second)) }
-        #expect(tracker.summary(words: words, text: "", from: 0.3, to: 1.4) != nil)
+        let summary17 = tracker.summary(words: words, text: "", from: 0.3, to: 1.4)
+        #expect(summary17 != nil)
         for second in 179...181 { tracker.hear(silence, endingAt: 1.6 + Double(second)) }
-        #expect(tracker.summary(words: words, text: "", from: 0.3, to: 1.4) == nil)
+        let summary18 = tracker.summary(words: words, text: "", from: 0.3, to: 1.4)
+        #expect(summary18 == nil)
         try feed(&tracker, from: 182.6, to: 184.2, tones: [Tone(range: 182.9...184, endHz: 260)])
-        let recent = try #require(tracker.summary(words: [], text: "new", from: 182.9, to: 184))
+        let summary19 = tracker.summary(words: [], text: "new", from: 182.9, to: 184)
+        let recent = try #require(summary19)
         #expect(recent.phrases.first?.ending == .rising)
     }
 
@@ -279,7 +296,8 @@ struct VoiceMannerTests {
             for step in 1...100 { tracker.hear(pcm, endingAt: Double(step) / 10) }
         }
         #expect(duration < .seconds(3))
-        let result = try #require(tracker.summary(words: [], text: "voice", from: 0, to: 10))
+        let summary20 = tracker.summary(words: [], text: "voice", from: 0, to: 10)
+        let result = try #require(summary20)
         #expect(result.phrases.first?.ending == .level)
     }
 }

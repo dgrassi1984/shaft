@@ -235,12 +235,14 @@ struct MannerWiringTests {
                                transcript("Rome too", at: 6.4, audio: 5.9...6.3, final: false),
                                .voiced(until: 6.25), .submit(at: 6.5))
         try #require(actions.contains(.send(text: "Check Rome too")))
-        let said = try #require(turn.takeSaid())
+        let taken = turn.takeSaid()
+        let said = try #require(taken)
         #expect(said.pieces == [.init(text: "Check", audio: 5...5.5), .init(text: "Rome too", audio: 5.9...6.3)])
         #expect(said.endedAt == 6.25)
         #expect(said.playing == [3.1...4.7])
         #expect(said.answeringSpeechEndedAt == 4)
-        #expect(turn.takeSaid() == nil)
+        let nothing = turn.takeSaid()
+        #expect(nothing == nil)
     }
 
     @Test func takeSaidHasNoAnsweringSpeechEndForAnAdditionOverSpeech() throws {
@@ -248,7 +250,8 @@ struct MannerWiringTests {
         let actions = turn.run(.add(at: 4), transcript("And Rome too?", at: 5, audio: 4.1...4.9),
                                .speechFinished(id: 1, at: 5.1), .tick(at: 5.9))
         try #require(actions.contains(.sendAddition(text: "And Rome too?")))
-        let said = try #require(turn.takeSaid())
+        let taken = turn.takeSaid()
+        let said = try #require(taken)
         #expect(said.pieces == [.init(text: "And Rome too?", audio: 4.1...4.9)])
         #expect(said.answeringSpeechEndedAt == nil)
     }
@@ -257,12 +260,14 @@ struct MannerWiringTests {
         var turn = try speakingTurn()
         let backchannel = turn.run(transcript("okay", at: 3.5, audio: 3.3...3.5), .tick(at: 4.5))
         #expect(backchannel.isEmpty)
-        #expect(turn.takeSaid() == nil)
+        let nothing = turn.takeSaid()
+        #expect(nothing == nil)
 
         _ = turn.run(reply(.end, at: 4.6), .speechFinished(id: 1, at: 4.7))
         let actions = turn.run(transcript("Check Rome too.", at: 6.5, audio: 6...6.5), .submit(at: 6.6))
         try #require(actions.contains(.send(text: "Check Rome too.")))
-        let said = try #require(turn.takeSaid())
+        let taken = turn.takeSaid()
+        let said = try #require(taken)
         #expect(said.pieces == [.init(text: "Check Rome too.", audio: 6...6.5)])
     }
 
