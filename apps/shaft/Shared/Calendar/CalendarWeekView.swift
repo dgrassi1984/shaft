@@ -474,7 +474,18 @@ private struct WeekEntryPopover: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
 
+    private var uxName: UXWord {
+        switch entry {
+        case .event: "event"
+        case .proposal: "calendar.proposal"
+        }
+    }
+
     var body: some View {
+        sheet.uxScreen(uxName)
+    }
+
+    @ViewBuilder private var sheet: some View {
         #if os(iOS)
         if horizontalSizeClass == .compact {
             ScrollView { content }

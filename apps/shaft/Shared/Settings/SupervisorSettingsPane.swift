@@ -39,7 +39,7 @@ struct SupervisorSettingsPane: View {
             }
         }
         .settingsForm()
-        .searchable(text: $query, prompt: "Search settings")
+        .uxSearchable(text: $query, prompt: Text("Search settings"))
         .task { await load() }
         .sheet(item: $editing) { edit in editor(edit.setting) }
     }
@@ -169,6 +169,7 @@ struct SupervisorSettingsPane: View {
                 }
             }
             .settingsForm()
+            .uxScreen("settings.supervisor.editor")
             .navigationTitle("Edit setting")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

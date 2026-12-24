@@ -84,6 +84,7 @@ struct GroupContextSheet: View {
                 }
             }
             .disabled(context.saving)
+            .uxScreen("group.context")
             .navigationTitle(context.content?.group.name ?? String(localized: "Context"))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -346,6 +347,7 @@ private struct GroupSourcePicker: View {
                     }
                 }
             }
+            .uxScreen("group.source.picker")
             .navigationTitle(kind == .document ? "Choose a Document" : "Choose an Artifact")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -483,6 +485,7 @@ struct DecisionSheet: View {
                 }
             }
             .disabled(saving)
+            .uxScreen("group.decision")
             .navigationTitle(Text(title))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

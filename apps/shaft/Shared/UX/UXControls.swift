@@ -242,3 +242,77 @@ extension Link where L == Text {
                   place: UXPlace(file: file, line: line, function: function))
     }
 }
+
+extension Binding {
+    /// Apply only to the binding handed to the list or navigation stack, so changes by the app go straight to state.
+    @MainActor
+    func uxRows(_ list: UXWord, file: StaticString = #fileID, line: UInt = #line, function: StaticString = #function,
+                when chosen: @escaping (Value, Value) -> Bool) -> Binding<Value> {
+        recording { value in
+            if chosen(wrappedValue, value) {
+                UXLog.shared.record(.control, "row", at: UXPlace(file: file, line: line, function: function),
+                                    ["list": .word(list)])
+            }
+        }
+    }
+
+    @MainActor
+    func uxDisclosure(file: StaticString = #fileID, line: UInt = #line, function: StaticString = #function) -> Self
+    where Value == Bool {
+        recording { expanded in
+            if wrappedValue != expanded {
+                UXLog.shared.record(.control, "disclosure", at: UXPlace(file: file, line: line, function: function),
+                                    ["on": .flag(expanded)])
+            }
+        }
+    }
+}
+
+/// A disclosure group whose expansion state belongs to the group.
+struct UXDisclosure<Content: View, Label: View>: View {
+    @State private var expanded = false
+    private let content: Content
+    private let label: Label
+    private let file: StaticString
+    private let line: UInt
+    private let function: StaticString
+
+    init(file: StaticString = #fileID, line: UInt = #line, function: StaticString = #function,
+         @ViewBuilder content: () -> Content, @ViewBuilder label: () -> Label) {
+        self.file = file
+        self.line = line
+        self.function = function
+        self.content = content()
+        self.label = label()
+    }
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded.uxDisclosure(file: file, line: line, function: function)) {
+            content
+        } label: {
+            label
+        }
+    }
+}
+
+extension View {
+    func uxSearchable(text: Binding<String>, placement: SearchFieldPlacement = .automatic, prompt: Text,
+                      file: StaticString = #fileID, line: UInt = #line, function: StaticString = #function) -> some View {
+        modifier(UXSearch(text: text, placement: placement, prompt: prompt,
+                          place: UXPlace(file: file, line: line, function: function)))
+    }
+}
+
+/// A search is recorded once, as its field gets its first character: never what is searched for.
+private struct UXSearch: ViewModifier {
+    @Binding var text: String
+    let placement: SearchFieldPlacement
+    let prompt: Text
+    let place: UXPlace
+
+    func body(content: Content) -> some View {
+        content.searchable(text: $text.recording { value in
+            if text.isEmpty, !value.isEmpty { UXLog.shared.record(.compose, "search", at: place) }
+        }, placement: placement, prompt: prompt)
+    }
+}

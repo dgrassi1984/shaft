@@ -130,6 +130,14 @@ struct ChatScreen: View {
         #endif
     }
 
+    private var uxName: UXWord {
+        switch chat.ref {
+        case .current, .from: "chat"
+        case .thread: "thread"
+        case .earlier: "archived.chat"
+        }
+    }
+
     var body: some View {
         @Bindable var screen = screen
         GeometryReader { geometry in
@@ -185,6 +193,7 @@ struct ChatScreen: View {
                     }
             }
         }
+        .uxScreen(uxName, visible: !externallyCovered)
         .background(Color.canvas.ignoresSafeArea())
         .toolbar { if pageChrome == .window { header } }     // behind another tab the window's toolbar is that tab's
         #if os(macOS)
@@ -270,6 +279,8 @@ struct ChatScreen: View {
         // Behind another tab it takes nothing: a file dropped on that tab's page is not for this chat.
         .onDrop(of: pageChrome == .hidden ? [] : [.item], isTargeted: $dropTargeted) { providers in
             guard !screen.archived else { return false }
+            UXLog.shared.record(.control, "drop", at: UXPlace(file: #fileID, line: #line, function: #function),
+                                ["kind": .word("attachment")])
             #if os(macOS)
             let files = ComposerNSTextView.dropAttachments(on: NSPasteboard(name: .drag), offered: providers)
             #else
@@ -848,6 +859,7 @@ struct ChatTitle: View {
                     showNote = false
                     screen.showInstanceSettings = true
                 }
+                .uxScreen("chat.title.details")
                 .presentationCompactAdaptation(.popover)
             }
         }
@@ -897,6 +909,7 @@ struct ChatTitle: View {
         .accessibilityLabel("\(count) notes for next cycle")
         .popover(isPresented: $showPendingNotes) {
             PendingNotesView(instance: instance)
+                .uxScreen("chat.pending.notes")
                 .padding(Design.Space.s16)
                 .frame(idealWidth: 320)
                 .presentationCompactAdaptation(.popover)
