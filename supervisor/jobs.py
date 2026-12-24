@@ -102,6 +102,7 @@ OFF_IN_JOBS = {"link_to_group": "in a scheduled job (link work in a conversation
                "delegate_coding": "in a scheduled job (it is a script; your next cycle can delegate)",
                "doc_suggestion": "in a scheduled job (your next cycle can decide it)",
                "job_fixed": "in a scheduled job (mark a repair in a cycle or conversation)",
+               "work_done": "in a scheduled job (close work in a cycle or conversation)",
                "withdraw_held": "in a scheduled job (a held change is decided by the cycle)",
                "trial": "in a scheduled job (your next cycle can propose one)",
                "send_message": "in a scheduled job: what it returns reaches your inbox; the cycle it wakes can "

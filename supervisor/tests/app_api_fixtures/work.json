@@ -24,7 +24,9 @@
       "changed": true,
       "delivered_at": "2026-11-03T14:00:00+01:00",
       "group": null,
-      "count": 2
+      "count": 2,
+      "closed": null,
+      "closable": false
     }
   ],
   "upkeep": {

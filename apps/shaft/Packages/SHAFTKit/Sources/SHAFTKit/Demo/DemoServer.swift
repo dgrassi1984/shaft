@@ -238,6 +238,16 @@ private final class DemoState: @unchecked Sendable {
     }
 
     private struct DemoWork {
+        struct Closed {
+            var at: Date
+            var by: String
+            var why: String
+
+            var json: [String: Any] {
+                ["at": DemoData.stamp(at), "by": by, "why": why]
+            }
+        }
+
         var id: String
         var instance: String
         var title: String
@@ -251,11 +261,16 @@ private final class DemoState: @unchecked Sendable {
         var deliveredAt: Date?
         var count: Int
         var stopped: Bool = false
+        var closed: Closed? = nil
         var mergedInto: String? = nil
         var events: [[String: Any]]
         var results: [[String: Any]]
         var promises: [[String: Any]]
         var chats: [[String: Any]]
+
+        var isClosable: Bool {
+            closed == nil && !stopped && ["stuck", "open", "delivered"].contains(state)
+        }
 
         var rowJSON: [String: Any] {
             let next: Any = if let nextText {
@@ -268,6 +283,7 @@ private final class DemoState: @unchecked Sendable {
                 "at": DemoData.stamp(at), "next": next, "changed": changed,
                 "delivered_at": deliveredAt.map(DemoData.stamp) as Any? ?? NSNull(),
                 "group": NSNull(), "count": count, "stopped": stopped,
+                "closed": closed.map(\.json) as Any? ?? NSNull(), "closable": isClosable,
             ]
         }
 
@@ -797,14 +813,14 @@ private final class DemoState: @unchecked Sendable {
         let rows = (demoWorks[name] ?? []).filter { item in
             guard item.mergedInto == nil else { return false }
             if includeAll { return true }
-            return !item.stopped && item.state != "quiet"
+            return !item.stopped && item.closed == nil && item.state != "quiet"
         }.map { work in
             var row = work.rowJSON
             row["group"] = demoWorkGroup(work)
             return row
         }
         let liveNow: Any = if name == "tundra",
-                              let liveWork = demoWorks[name]?.first(where: { $0.id == "w-build01" && !$0.stopped && $0.mergedInto == nil }) {
+                              let liveWork = demoWorks[name]?.first(where: { $0.id == "w-build01" && !$0.stopped && $0.closed == nil && $0.mergedInto == nil }) {
             ["goal": "Verify build cache on a cold runner", "since": DemoData.stamp(now.addingTimeInterval(-300)),
              "work": liveWork.id] as [String: Any]
         } else {
@@ -836,6 +852,17 @@ private final class DemoState: @unchecked Sendable {
             return .json(["ok": true, "id": list[found.index].id])
         case "follow":
             list[found.index].stopped = false
+            demoWorks[name] = list
+            return .json(["ok": true, "id": list[found.index].id])
+        case "done":
+            guard list[found.index].isClosable else {
+                return .error(409, code: "refused", message: "This work cannot be closed right now.")
+            }
+            list[found.index].closed = DemoWork.Closed(at: Date(), by: "operator", why: "")
+            demoWorks[name] = list
+            return .json(["ok": true, "id": list[found.index].id])
+        case "reopen":
+            list[found.index].closed = nil
             demoWorks[name] = list
             return .json(["ok": true, "id": list[found.index].id])
         case "merge":

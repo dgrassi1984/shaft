@@ -576,7 +576,8 @@ def _work(req: Request, n: str, wid: str | None = None) -> Response:
             data = _body(req)
             action = _str(data, "action")
             fields = {"seen_all": {"action", "at"}} if wid is None else {
-                "seen": {"action", "at"}, "merge": {"action", "into"}, "stop": {"action"}, "follow": {"action"}}
+                "seen": {"action", "at"}, "merge": {"action", "into"}, "stop": {"action"}, "follow": {"action"},
+                "done": {"action"}, "reopen": {"action"}}
             if action not in fields or set(data) != fields[action]:
                 raise Refusal(400, "bad_request", "Invalid work action or fields.")
             at = _str(data, "at") if "at" in data else None
