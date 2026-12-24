@@ -247,8 +247,8 @@ OpenAI chat fields. It does not promise the full OpenAI API contract.
 | Route | Request | Success |
 |---|---|---|
 | `GET /v1/models` | Chat bearer key and allowed tailnet login | `200`, `{"object":"list","data":[{"id":"example","object":"model","created":0,"owned_by":"shaft"}]}` |
-| `POST /v1/chat/completions` | JSON `model` equal to an instance name; `messages` ending in a user message; optional `stream`, default false; optional `voice` | `200` JSON completion, or SSE when streaming |
-| `POST /v1/chat/interject` | Same model and conversation identity; `messages` ending in a nonempty user message; optional `voice` | `202`, `{"interjected":true,"talk_id":"…"}`; `409 conflict` if no reply is outstanding |
+| `POST /v1/chat/completions` | JSON `model` equal to an instance name; `messages` ending in a user message; optional `stream`, default false; optional `voice`, `manner` | `200` JSON completion, or SSE when streaming |
+| `POST /v1/chat/interject` | Same model and conversation identity; `messages` ending in a nonempty user message; optional `voice`, `manner` | `202`, `{"interjected":true,"talk_id":"…"}`; `409 conflict` if no reply is outstanding |
 | `POST /v1/chat/end` | JSON `model`; identify the conversation with `X-Shaft-Conversation` or `messages` | `202`, `{"ended":"…"}`; write-up requested in the background |
 | `POST /v1/inbox/<instance>` | Inbox bearer key alone, or chat key and allowed login; text or JSON body | `202`, `{"delivered":"…","instance":"example","source":"ci","wake":"…"}` |
 
@@ -263,6 +263,13 @@ will be read aloud. The instance's request carries it: the instance adds one not
 uses `VOICE_REASONING_EFFORT` for the reply's model calls when that is set ([configuration](configuration.md)), and
 marks both talk episodes `voice`. On an interjection it marks that message's episode. A judge shown a spoken turn is
 told its text is transcribed speech and may contain recognition errors.
+
+`"manner"` (optional string, at most 4000 characters; `400` if not a string or longer; ignored without `"voice": true`)
+carries formatted spoken-manner notes for a voice turn or spoken interjection (`supervisor/manner.py`). The API
+forwards it separately on the agent's request (`Handler._request`) or interjection line (`Live.interject`) without
+changing the message text or episode content. The notes are measured on the device from audio already being
+transcribed; no audio is kept or sent for them. A reading may be wrong; it is never an emotion taken as certain, an
+instruction or an approval.
 
 **Voice session.** A spoken, streamed turn (`"voice": true`, `"stream": true`) is answered by its conversation's
 warm process: the instance's agent (`answer --loop`) is started at the conversation's first spoken turn and kept up
@@ -1150,7 +1157,14 @@ set by `SHAFT_APP_API_FIXTURES`.
   answered when it was unavailable).
 - **Voice**. A send with `voice=1` (the web's `/chat/<n>/send` form takes the same field) is a spoken
   message: the turn is recorded `via: "voice"` ("· spoken" in the feed), and the web chat's request to the API carries
-  `"voice": true` whenever the operator's last message was spoken, an interjection included. `GET
+  `"voice": true` whenever the operator's last message was spoken, an interjection included. Native apps can also send
+  an optional `manner` JSON field with `voice=1` describing phrasing cues measured on the device from audio already
+  being transcribed (no audio is kept or sent for it). `supervisor/manner.py` validates it against the operator's own
+  text before quotes; malformed values are dropped and logged by reason only so the message still sends. Measurements
+  are stored apart from message text, kept out of chat history, `read_thread`, warm-up and `_api_messages`, and
+  forwarded only as a separate `"manner"` field on spoken turns and interjections when the operator-only `hears_manner`
+  switch on `/app/v1/voices/<name>` (`supervisor/voices.py`, default on) is enabled. A reading may be wrong; it is
+  never an emotion taken as certain, an instruction or an approval. `GET
   /app/v1/chat/<name>/stream` is Server-Sent Events of the running reply, from the web server's memory as the API's
   chunks arrive: drafts, step ends, status, tool starts and ends, then the answer and the end. It does not wait for the
   chat file (written every second) or a poll. Holding it counts as watching the chat unless the request sets `watch=0`. `/app/v1/instances` says

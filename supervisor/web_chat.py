@@ -1354,6 +1354,9 @@ def _flush_queue(chat: dict, beside: list[dict] | None = None) -> bool:
         turn["via"] = "voice"
         if any(t.get("via") != "voice" for t in queued):
             turn["all_spoken"] = False
+        from . import manner
+        if merged := manner.merge([t.get("manner") for t in queued if t.get("via") == "voice" and t.get("manner")]):
+            turn["manner"] = merged
     _take_feedback(chat, turn)
     edits, paths, deleted = _take_edits(chat)
     if edits:
@@ -1995,6 +1998,24 @@ def _start(cid: str) -> None:
     threading.Thread(target=_run, args=(relay,), daemon=True, name=f"chat-{cid}").start()
 
 
+def _reply_manner(chat: dict) -> str:
+    """Spoken-manner lines for the user turns this reply answers, in order, when the operator's switch is on."""
+    from . import manner, voices
+    if not voices.hears_manner(chat["instance"]):
+        return ""
+    turns = chat.get("turns") or []
+    reply = chat.get("reply") or {}
+    asked = [k for k in reply.get("asked") or [] if isinstance(k, int) and 0 <= k < len(turns)]
+    turn_start = reply.get("turn_start", len(turns))
+    extra = [k for k in range(turn_start, len(turns))
+             if turns[k].get("role") == "user" and turns[k].get("interjected")
+             and turns[k].get("refused") and not turns[k].get("retried") and k not in asked]
+    merged = manner.merge([turns[k].get("manner") for k in asked + extra
+                           if turns[k].get("role") == "user" and turns[k].get("via") == "voice"
+                           and turns[k].get("manner")])
+    return manner.lines(merged) if merged else ""
+
+
 def _run(relay: Relay) -> None:
     from . import voices
     cid = relay.cid
@@ -2024,6 +2045,8 @@ def _run(relay: Relay) -> None:
                 body["cowork"] = True
             if voices.tones_wanted(chat["instance"]):   # ... in a voice that can say a sentence in a tone
                 body["tones"] = True
+            if note := _reply_manner(chat):
+                body["manner"] = note
         conn.request("POST", "/v1/chat/completions", json.dumps(body), _headers(chat))
         posted = True
         relay.sock = conn.sock
@@ -2869,7 +2892,8 @@ def send_comment_background(name: str, login: str, pid: str, cid: str = "") -> s
 
 def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: str = "", *,
          comment_block: str = "", comments: list[dict] | None = None, retry_of: str = "",
-         voice: bool = False, cid: str = "", quoted: bool = True, looking=None) -> tuple[dict, str]:
+         voice: bool = False, cid: str = "", quoted: bool = True, looking=None,
+         manner: dict | None = None) -> tuple[dict, str]:
     """A message from the operator: a new reply if none is running, an interjection otherwise. (chat, what to say)
     `mid`: the page's id for this message — sent again after an answer that never arrived, it is not sent twice.
     `retry_of`: the index of the failed reply this sends again (Retry): it and its question fold (mark_retried).
@@ -2908,7 +2932,8 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
             return c, f"sent to {name}"
         try:
             chat, said = _send(name, login, text, files, comment_block=comment_block, comments=comments, mid=mid,
-                               voice=voice, cid=cid, looking=looking, **({"again": again} if again else {}))
+                               voice=voice, cid=cid, looking=looking, manner=manner,
+                               **({"again": again} if again else {}))
         except BaseException:
             if folded:                            # the message was not sent: what Retry folded stays in the thread
                 with _lock(c["id"]):
@@ -2925,20 +2950,20 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
 
 
 def queue(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: str = "",
-          voice: bool = False, cid: str = "", *, looking=None) -> tuple[dict, str]:
+          voice: bool = False, cid: str = "", *, looking=None, manner: dict | None = None) -> tuple[dict, str]:
     """Keep a message for the next reply; an idle chat sends it now."""
     from . import messages
     with _inst_lock(name):
         chat = target(name, cid, login)
         if not chat or chat["state"] != "replying":
-            return send(name, login, text, files, mid=mid, voice=voice, cid=cid,
+            return send(name, login, text, files, mid=mid, voice=voice, cid=cid, manner=manner,
                         **({"looking": looking} if looking is not None else {}))
         if messages.sent_mid(name, mid):
             return chat, f"already sent to {name} for its next cycle"
         if found := next((t for t in open_chats(name) if _in_chat(t, mid)), None):
             return found, f"already sent to {name}"
         return _send(name, login, text, files, mid=mid or secrets.token_hex(16), queued=True, voice=voice, cid=chat["id"],
-                     looking=looking)
+                     looking=looking, manner=manner)
 
 
 def takes_back(row: dict) -> bool:
@@ -3156,9 +3181,10 @@ def unqueue(name: str, mid: str, cid: str = "") -> str:
 
 def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
           comment_block: str = "", comments: list[dict] | None = None, mid: str = "", queued: bool = False,
-          voice: bool = False, cid: str = "", looking=None, again: dict | None = None) -> tuple[dict, str]:
+          voice: bool = False, cid: str = "", looking=None, again: dict | None = None,
+          manner: dict | None = None) -> tuple[dict, str]:
     """`again`: the one-message pick of the message a Retry sends again, unless the chat has a pick now."""
-    from . import chatmodel, deck, deck_history, messages, doc_comments
+    from . import chatmodel, deck, deck_history, manner as spoken_manner, messages, doc_comments, voices
     text = text.strip()
     chat = target(name, cid, login)
     if not text and not files and not comment_block and not (chat or {}).get("pending_edits"):
@@ -3186,6 +3212,8 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
         turn["mid"] = mid
     if voice:
         turn["via"] = "voice"
+        if isinstance(manner, dict) and manner.get("phrases"):
+            turn["manner"] = manner
     # A message sent while the reply is being stopped (Stop, or a voice turn that talked over it) is never an
     # interjection: the stopped reply would not answer it, and a stopped reply's unheard interjections get no reply of
     # their own (_finish). It waits for the stop and is answered by the next reply, as a queued one is. A document
@@ -3242,8 +3270,12 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
                 turn["content"] += "\n\n" + DOCS_NOTE
             if chat["state"] == "replying":
                 turn.update(_on_model([chat["reply"]]))      # the running reply's: it answers this too
+                manner_note = (spoken_manner.lines(turn["manner"])
+                               if voice and turn.get("manner") and voices.hears_manner(name) else "")
                 status, body = _post(chat, "interject", {"model": name, "messages": _api_messages(chat) + [
-                    {"role": "user", "content": turn["content"]}], **({"voice": True} if voice else {})})
+                    {"role": "user", "content": turn["content"]}],
+                    **({"voice": True} if voice else {}),
+                    **({"manner": manner_note} if manner_note else {})})
                 if status not in (202, 409):
                     raise Refused(body.get("error", {}).get("message") or f"API HTTP {status}")
                 turn["interjected"] = True

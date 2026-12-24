@@ -36,9 +36,10 @@ def _read():
     try:
         data = json.loads((core.SUP_DIR / "voices.json").read_text())
     except FileNotFoundError:
-        return {"platforms": {}, "assignments": {}, "proposals": {}, "speeds": {}, "emotion": {}}
+        return {"platforms": {}, "assignments": {}, "proposals": {}, "speeds": {}, "emotion": {}, "hears_manner": {}}
     data.setdefault("speeds", {})
     data.setdefault("emotion", {})
+    data.setdefault("hears_manner", {})
     return data
 
 
@@ -193,6 +194,27 @@ def emotion(name: str) -> dict:
     data = _read()
     return {"on": data["emotion"].get(name, True),
             "available": any(speech.emotional(row["identifier"]) for row in data["assignments"].get(name, {}).values())}
+
+
+def _store_hears_manner(data, name, on):
+    if not isinstance(on, bool):
+        raise Refused("hears_manner must be true or false")
+    if on:
+        data["hears_manner"].pop(name, None)
+    else:
+        data["hears_manner"][name] = False
+
+
+def set_hears_manner(name: str, on: bool) -> None:
+    with core.config_lock(core.SUP_DIR / "voices.json"):
+        data = _read()
+        _store_hears_manner(data, name, on)
+        _save(data)
+
+
+def hears_manner(name: str) -> bool:
+    """The operator's switch: whether spoken-manner notes reach this instance. Default on."""
+    return _read()["hears_manner"].get(name, True)
 
 
 def tones_wanted(name: str) -> bool:
