@@ -456,13 +456,14 @@ def _save_record(data, key, at, row, answer, facts, delivered):
         raise Refused("The work disappeared while filing; try again.")
     grouped = _group_records(data)
     promise = key.startswith("promise:")
-    started = _at(row.get("made_at" if promise else "run_started")) or _at(at)
+    started = _at(row.get("made_at" if promise else "run_started"))
     single_work_result = len(ids) == 1 and (ask is not None or any(f["kind"] in DELIVERY for f in facts))
     for i in ids:
         w = data["works"][i]
         if closed := w.get("closed"):
             record_time = _at(at) if not promise and closed["by"] == "operator" else started
-            if record_time > _at(closed["at"]) and (promise or i in news or single_work_result):
+            # A cycle with no recorded start may be the one that closed the work: it does not reopen it.
+            if record_time and record_time > _at(closed["at"]) and (promise or i in news or single_work_result):
                 w["closed"] = None
         records = grouped.get(i, [])
         if not records or _at(at) >= _at(records[0][1]["at"]):
@@ -966,8 +967,10 @@ def record_text(name, limit, *, as_of=None, closures=None):
     visible, recent = [], []
     for row, _, _, stopped in rows.values():
         closed = row["closed"]
-        if closed and cutoff <= _at(closed["at"]) <= now:
-            recent.append(row)
+        # A closed work with an open promise or a waiting item is still on the operator's list.
+        if closed and row["state"] in ("quiet", "delivered"):
+            if cutoff <= _at(closed["at"]) <= now:
+                recent.append(row)
         elif not stopped and row["state"] != "quiet" and not row["id"].startswith("promise:"):
             visible.append(row)
     visible.sort(key=lambda row: _at(row["at"]), reverse=True)
@@ -1009,7 +1012,7 @@ def detail(name, ident):
             "chats": chats, "stopped": stopped}
 
 
-def _close(name, data, ident, by, why, *, as_of=None):
+def _close(data, ident, by, why, promises, *, waiting_ids=(), live_ids=(), at=None):
     if not isinstance(ident, str):
         raise Missing("That work no longer exists.")
     if ident.startswith("promise:"):
@@ -1021,12 +1024,11 @@ def _close(name, data, ident, by, why, *, as_of=None):
     if w.get("closed"):
         return w
     records = _group_records(data).get(ident, [])
-    promises = _promises(name) if as_of is None else _promises(name, as_of)
     if any(p["status"] in OPEN for p in _linked_promises(records, promises)):
         raise Refused("The promise must be settled first.")
-    if as_of is None and ident in _waiting_ids(name, data):
+    if ident in {resolve(data, i) for i in waiting_ids}:
         raise Refused("This work waits for the operator's answer.")
-    if by == "operator" and ident in _live_now(name, data, background=False)[1]:
+    if by == "operator" and ident in live_ids:
         raise Refused("A cycle is working on this work.")
     if by == "instance":
         why = " ".join(why.split()) if isinstance(why, str) else ""
@@ -1034,7 +1036,7 @@ def _close(name, data, ident, by, why, *, as_of=None):
             raise Refused("Give a reason for closing this work.")
     else:
         why = ""
-    w["closed"] = {"at": _iso(as_of or _now()), "by": by, "why": recap.redact(why)[:200]}
+    w["closed"] = {"at": _iso(at or _now()), "by": by, "why": recap.redact(why)[:200]}
     return w
 
 
@@ -1042,8 +1044,12 @@ def close(name, ident, by, why=""):
     generation = _generation(name)
     if generation is None:
         raise Missing("The instance no longer exists.")
+    # Read before taking the lock: promises, chats and mail cards are slow, and filing waits for the lock.
+    data = load(name, strict=True)
+    promises, waiting_ids = _promises(name), _waiting_ids(name, data)
+    live_ids = _live_now(name, data, background=False)[1] if by == "operator" else ()
     with edit(name, generation=generation) as data:
-        return _close(name, data, ident, by, why)
+        return _close(data, ident, by, why, promises, waiting_ids=waiting_ids, live_ids=live_ids)
 
 
 def change(name, ident, action, *, into=None, at=None):

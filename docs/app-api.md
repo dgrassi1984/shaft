@@ -2492,8 +2492,8 @@ All timestamps follow §1.6.
 `POST /app/v1/work/<n>` accepts
 `{"action":"seen_all","at":"<timestamp>"}`. Success returns `{"ok":true}`. Seen marks advance across devices.
 Stopped work continues collecting records. Done closes a work. If it is already closed, Done succeeds without
-changing the closure. Settle linked open promises before closing work. Waiting work and work with a running cycle
-also refuse a new closure. Reopen clears the closure. A merge keeps the destination's
+changing the closure. Settle linked open promises before closing work. Waiting work and work the running
+cycle was filed to also refuse a new closure. Reopen clears the closure. A merge keeps the destination's
 closure only when both works were closed. Missing work returns `404 not_found`, malformed actions return
 `400 bad_request`, and refused actions return `409 refused`.
 

@@ -535,6 +535,28 @@ class WorkTest(unittest.TestCase):
             with work.edit(NAME) as data:
                 data["works"][ident]["closed"] = {"at": work._iso(NOW), "by": "operator", "why": ""}
             self.assertEqual(work.detail(NAME, ident)["state"], "scheduled")
+            # Listed among the works still going on, not among the recent closures the limit can cut.
+            self.assertIn("| scheduled |", work.record_text(NAME, 1))
+
+    def test_a_cycle_with_no_recorded_start_does_not_undo_the_instances_closure(self):
+        ident = self.put(answer(new=new()))
+        work.close(NAME, ident, "instance", "Sent the report")
+        later = "2026-11-03T15:10:00"
+        self.put(answer(ident, news=[ident]), later, ep=cycle(later, run_started=None))
+        self.assertIsNotNone(work.load(NAME)["works"][ident]["closed"])
+
+    def test_closing_reads_the_slow_records_before_taking_the_lock(self):
+        ident = self.put(answer(new=new()))
+        locked = []
+
+        def waits(*_):
+            with work._lock(work._path(NAME).with_suffix(".lock"), wait=False) as held:
+                locked.append(not held)
+            return set()
+
+        with mock.patch.object(work, "_waiting_ids", side_effect=waits):
+            work.close(NAME, ident, "operator")
+        self.assertEqual(locked, [False])
 
     def test_closure_refuses_missing_work_open_promises_waiting_and_operator_working(self):
         ident = self.put(answer(new=new()))

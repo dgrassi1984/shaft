@@ -3384,7 +3384,7 @@ class Broker:
         try:
             if isinstance(self, ReplayBroker):
                 data = works._snapshot(self.name, self.as_of, self.sim_work_closures)
-                w = works._close(self.name, data, work, "instance", why, as_of=self.as_of)
+                w = works._close(data, work, "instance", why, works._promises(self.name, self.as_of), at=self.as_of)
                 self.sim_work_closures[w["id"]] = w["closed"]
                 self._tag("simulated: not saved")
             else:
