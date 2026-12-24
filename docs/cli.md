@@ -617,6 +617,21 @@ confirmations, retries and early finishes can change the actual count. See the e
 
 ## Operator controls
 
+### Native app interaction log
+
+`shaft ux` summarizes the last seven server-local arrival days, including today. Use `--days N` to change the
+period, `--surface iphone|ipad|mac|carplay` to select a surface, and `--json` for JSON output.
+The report covers sessions and foreground time, screen visits and durations, controls, waits, requests,
+main-thread stalls, taps without a control event, repeated taps and screen transitions. A tap counts as
+unmatched when the same session has no subsequent control event within one second. A burst starts with
+three taps on the same screen within 1.5 seconds. Overlapping bursts count once.
+Controls without a catalog key show their source place. When the checkout's first-parent history resolves
+the app build and source file, the report also shows the source line.
+
+`shaft ux raw [--days N]` prints deduplicated JSON lines for the same period.
+`shaft ux clear` deletes the server's daily interaction logs after the operator types `ux` to confirm.
+Use `shaft ux clear --yes` for a scripted clear.
+
 ### Contacts
 
 `shaft contacts` shows setup, mailbox and hold status and lists local contacts by ID. Under each contact it shows

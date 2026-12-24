@@ -84,6 +84,7 @@ LOCAL, _ = knob(
     "on: the Mac app on this Mac reaches /app/v1 at 127.0.0.1 with a paired device's bearer, no Tailscale needed; "
     "the pages stay tailnet-only", group="Ports and paths", services=("web",), web=False)
 PAIR_MINUTES = 10
+DEFAULT_BODY_LIMIT = 1_000_000
 COOKIE = "shaft_device"
 COOKIE_DAYS = 400                                           # the longest a browser keeps a cookie
 STATIC = Path(__file__).resolve().parent / "web_static"
@@ -2541,7 +2542,7 @@ class Handler(BaseHTTPRequestHandler):
         from .messages import ATTACH_MAX_TOTAL
         sends = self.path.startswith("/chat/") or re.match(
             r"/app/v1/(chat/[^/?]+/send|threads/[^/?]+/groups/[^/?]+/context/file)(\?|$)", self.path)
-        limit = ATTACH_MAX_TOTAL + 1_000_000 if sends else 1_000_000   # files go with a chat
+        limit = ATTACH_MAX_TOTAL + DEFAULT_BODY_LIMIT if sends else DEFAULT_BODY_LIMIT   # files go with a chat
         if method == "POST" and re.fullmatch(r"/(?:app/v1/)?docs/[A-Za-z0-9_-]+/suggest", self.path.partition("?")[0]):
             from .doc_comments import MAX_OPERATOR_SUGGESTIONS, MAX_TEXT
             # Two texts and an anchor per item. JSON can use 12 bytes for one escaped character.
