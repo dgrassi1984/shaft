@@ -2431,7 +2431,12 @@ The classifier writes titles, reasons and changes in the language most existing 
 language when there are no existing works. Titles are cut to ten words. A recurrent daily or weekly routine
 is one work across its days. Records join an existing work only when they advance the same outcome. Changes
 describe results for the operator. Finished means nothing is left to do, decide or wait for, including a one-off
-check with no findings.
+check with no findings. The classifier's `news` lists the chosen existing works that get a new result, event,
+answer, decision or request. Checks that only confirm what was known leave that list empty.
+
+A later promise or a record with news reopens closed work. A delivery or a question for the operator can
+also reopen it when the record belongs to just one work. Promises use their creation time. Cycles use their
+start time for a closure by the instance and their end time for a closure by the operator.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -2447,7 +2452,7 @@ Each Row has these fields.
 | Field | Type | Meaning |
 |---|---|---|
 | `id`, `title`, `why` | str | Stable work ID (`w-` with eight hexadecimal digits, or `promise:<id>` while unfiled), title and reason. |
-| `state` | str | First applicable of `waiting`, `working`, `stuck`, `scheduled`, `delivered`, `open`, `quiet`. |
+| `state` | str | `waiting`, `working`, `stuck`, `scheduled`, `delivered`, `open` or `quiet`. See precedence below. |
 | `change` | str | Newest recorded change, empty if none. |
 | `at` | timestamp | Newest record time. |
 | `next` | object or null | Soonest future open promise, `{at, text}`. Date-only deadlines use the end of the local day and are sent as plain dates. |
@@ -2455,13 +2460,16 @@ Each Row has these fields.
 | `delivered_at` | timestamp or null | Latest delivery recorded by the supervisor. |
 | `group` | object or null | `{id, name}` of the group its newest grouped promise belongs to (§16.1a), else null. |
 | `count` | int | Number of linked records. |
+| `closed` | object or null | `{at, by, why}` when closed. `by` is `operator` or `instance`. Only the instance supplies a reason, up to 200 characters. |
+| `closable` | bool | Whether the operator can close this filed work now. The work has no closure, waiting item, running cycle or linked open promise. |
 
-A work is waiting while it has a waiting item, working while its cycle runs, stuck when its two newest cycles both
-ended badly and the newest is at most 24 hours old, or a linked promise is more than an hour overdue, scheduled
-with a future open promise, open while a linked promise is at most an hour overdue, quiet when every record
-resolves to a kept promise, delivered when a delivery is recorded and either the work is finished or its newest
-record contains a delivery, open when unfinished and touched within the last 24 hours, and quiet otherwise. At this
-last stage, finished work with no delivery is quiet.
+The first applicable rule sets the state. A work is waiting while it has a waiting item and working while its
+cycle runs. It is stuck if a promise is more than an hour overdue, or if the work has no closure, its two
+newest cycles ended badly and the newest is at most 24 hours old. A future open promise makes it
+scheduled. A linked promise due now or up to an hour overdue makes it open. It is quiet when every record
+resolves to a kept promise. Closed work is delivered if the instance closed it and a delivery exists, and quiet
+otherwise. For the remaining work, a recorded delivery makes it delivered when the work is finished or the
+newest record contains a delivery. Unfinished work touched within the last 24 hours is open. The rest is quiet.
 A document alone is a result. Delivery requires a message or a verified reMarkable send.
 
 `GET /app/v1/work/<n>/<id>` returns the Row with these extra fields. A merged ID resolves to its destination.
@@ -2480,10 +2488,14 @@ A Fact has `kind`, `at`, `ref`, `title`, and `cid` (chat ID or null). Kinds are 
 All timestamps follow §1.6.
 
 `POST /app/v1/work/<n>/<id>` accepts `{"action":"merge","into":"<id>"}`, `{"action":"stop"}`,
-`{"action":"follow"}`, or `{"action":"seen","at":"<timestamp>"}`. `POST /app/v1/work/<n>` accepts
+`{"action":"follow"}`, `{"action":"done"}`, `{"action":"reopen"}` or `{"action":"seen","at":"<timestamp>"}`.
+`POST /app/v1/work/<n>` accepts
 `{"action":"seen_all","at":"<timestamp>"}`. Success returns `{"ok":true}`. Seen marks advance across devices.
-Stopped work continues collecting records. Missing work returns `404 not_found`, malformed actions return
-`400 bad_request`, and merging into the same or a missing work returns `409 refused`.
+Stopped work continues collecting records. Done closes a work. If it is already closed, Done succeeds without
+changing the closure. Settle linked open promises before closing work. Waiting work and work with a running cycle
+also refuse a new closure. Reopen clears the closure. A merge keeps the destination's
+closure only when both works were closed. Missing work returns `404 not_found`, malformed actions return
+`400 bad_request`, and refused actions return `409 refused`.
 
 ### 16.2 `GET /app/v1/cycles/<n>?before=&filter=`
 

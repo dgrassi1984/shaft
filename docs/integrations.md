@@ -760,6 +760,13 @@ conversation to clear the failure and restore its normal interval. If the next r
 
 Source: [jobs execution and scheduling](../supervisor/jobs.py).
 
+## Closing work
+
+`record(kind='works')` gives the instance its Work page IDs and recent closures. Call
+`work_done(work, why)` in a cycle or conversation when nothing is left to do, decide or wait for,
+or the moment has passed. Settle open promises with `settle_commitment` first. The operator can
+also close or reopen work. A later record with something new brings it back. [Work API](app-api.md#161c-autonomous-work).
+
 ## Images
 
 Instances can see images. There are two ways:

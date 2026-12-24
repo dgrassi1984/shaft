@@ -42,7 +42,7 @@ TOOL_SOURCES = {
     "mail_read": ("mail",), "mail_attachment": ("mail",),
     "calendar_events": ("calendar",), "calendar_event": ("calendar",), "calendar_create": ("calendar",),
     "calendar_move": ("calendar",), "calendar_respond": ("calendar",), "record": ("record",), "history": ("record",),
-    "delegate_coding": ("coder",), "job_fixed": ("jobs",),
+    "delegate_coding": ("coder",), "job_fixed": ("jobs",), "work_done": ("works",),
     **{t: ("apple_reminders",) for t in ("apple_reminders_read", "apple_reminders_add",
                                          "apple_reminders_update", "apple_reminders_delete")},
     "shortcut_list": ("shortcuts",), "shortcut_run": ("shortcuts",),
@@ -66,7 +66,7 @@ SYNONYMS = {"apple reminders": ("apple_reminders",), "internet": ("web",), "emai
             "other instance": ("instance",), "instances": ("instance",), "the operator": ("operator",)}
 VOCAB = frozenset({"web", "memory", "mail", "calendar", "drive", "gchat", "maps", "messenger", "notion", "shortcuts", "reminders", "apple_reminders",
                    "record", "coder", "operator", "instance",
-                   "plugin", "jobs", "run", "notes", "self", "skills", "shaft", "plugins", "tests", "inbox", "attachments",
+                   "plugin", "jobs", "works", "run", "notes", "self", "skills", "shaft", "plugins", "tests", "inbox", "attachments",
                    *SYNONYMS, *TOOL_SOURCES})
 _PATH = re.compile(r"(?:\.{1,2}/|/|~/)?[\w.@+~*-]+(?:(?:/[\w.@+~*-]+)+/?|/)")
 _FILE = re.compile(r"(?<![\w/.-])[\w.-]*\w\.(?:py|md|json|jsonl|txt|sh|log|csv|tsv|html|ya?ml|toml|xml|pdf)\b")
@@ -121,6 +121,8 @@ def touches(entry: dict) -> set[str]:
     the recipient of a message, and a plugin's own code."""
     tool, args = str(entry.get("tool") or ""), _args(entry)
     out = {tool.lower(), *TOOL_SOURCES.get(tool, ())}
+    if tool == "record" and args.get("kind") == "works":
+        out.add("works")
     if (fixed := metrics.WRITERS.get(tool)) and "/" in fixed:
         out |= _paths(fixed)
     for key in PATH_ARGS:
