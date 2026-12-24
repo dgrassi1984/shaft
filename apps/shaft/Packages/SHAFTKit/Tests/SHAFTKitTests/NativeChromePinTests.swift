@@ -248,7 +248,7 @@ struct NativeChromePinTests {
         let footer = try #require(source.range(of: "struct AnswerFooter"))
         let body = source[footer.lowerBound...]
         let thumb = try #require(body.range(of: #"ThumbButton(thumb: "up""#))
-        let hover = try #require(body.range(of: "HoverActions(source: source, file: file, shown: hovering"))
+        let hover = try #require(body.range(of: "HoverActions(source: source, file: replyTo, shown: hovering"))
         #expect(thumb.lowerBound < hover.lowerBound)
         let row = body[..<thumb.lowerBound]
         #expect(row.contains("#if os(iOS)\n                if keepActions && !source.isEmpty {"))
@@ -262,12 +262,12 @@ struct NativeChromePinTests {
         let body = source[footer.lowerBound..<hover.lowerBound]
         #expect(body.contains("#if os(iOS)\n                if keepActions && !source.isEmpty {\n" +
                               "                    CopyButton(text: source)\n" +
-                              "                    if !screen.archived && !asksReply { ReplyIcon(source: source, file: file) }\n" +
+                              "                    if !screen.archived && !asksReply { ReplyIcon(source: source, file: replyTo) }\n" +
                               "                    if let key, !screen.archived { ForkIcon(key: key) }\n                }"))
         #expect(source[hover.lowerBound...].contains("Group {\n                CopyButton(text: source).help(\"Copy\")\n" +
                                                      "                if reply && !screen.archived { ReplyIcon(source: source, file: file) }\n" +
                                                      "                if let key, !screen.archived { ForkIcon(key: key) }\n            }"))
-        #expect(body.contains("HoverActions(source: source, file: file, shown: hovering, key: key"))
+        #expect(body.contains("HoverActions(source: source, file: replyTo, shown: hovering, key: key"))
         #expect(source.contains("HoverActions(source: turn.text, shown: hovering, key: turn.key)"))
         #expect(source.contains("keepActions: answer.last, key: answer.key, hovering: hovering"))
         #expect(source.contains("keepActions: asking, key: message.key, hovering: hovering"))

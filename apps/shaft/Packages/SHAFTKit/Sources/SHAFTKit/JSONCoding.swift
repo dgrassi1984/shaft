@@ -34,7 +34,12 @@ public enum SHAFTJSON {
 
     /// A timestamp as §1.6 sends it; nil when it is not one (no offset, or not a time).
     public static func parseStamp(_ text: String) -> Date? {
-        try? Date.ISO8601FormatStyle(timeZoneSeparator: .colon).parse(text)
+        if text.contains(".") {
+            let clock = ISO8601DateFormatter()
+            clock.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let date = clock.date(from: text) { return date }
+        }
+        return try? Date.ISO8601FormatStyle(timeZoneSeparator: .colon).parse(text)
     }
 
     /// A date as RFC 3339 in UTC, second precision: how the app stores its own times (drafts, the outbox).

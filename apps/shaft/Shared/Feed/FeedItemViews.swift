@@ -53,8 +53,12 @@ struct MessageMenu: ViewModifier {
                 if !source.isEmpty {
                     Button { Clipboard.copy(source) } label: { Label("Copy", systemImage: "doc.on.doc") }
                     if !screen.archived {
-                        Button { screen.reply(with: source, file: file) } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
-                        Button { screen.reply(with: source, file: file, dictate: true) } label: { Label("Reply by Dictating", systemImage: "mic") }
+                        Button {
+                            screen.reply(with: source, file: screen.replyIdentity(file: file, k: k))
+                        } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
+                        Button {
+                            screen.reply(with: source, file: screen.replyIdentity(file: file, k: k), dictate: true)
+                        } label: { Label("Reply by Dictating", systemImage: "mic") }
                     }
                 }
                 if let key, !screen.archived {
@@ -77,6 +81,13 @@ struct MessageMenu: ViewModifier {
                 #endif
                 if let cancel {
                     Button("Cancel", action: cancel)
+                }
+                if let item = reactionItem, let target = screen.chat.readTarget(for: item) {
+                    if screen.chat.isRead(item) {
+                        Button("Read", systemImage: "checkmark") {}.disabled(true)
+                    } else {
+                        Button("Mark as Read") { screen.chat.markRead(target) }
+                    }
                 }
                 if let item = reactionItem, screen.chat.canReact(to: item) {
                     let current = item.reactions.first(where: { $0.by == "operator" })?.emoji
@@ -475,13 +486,22 @@ struct AnswerFooter: View {
     }
 
     private var actionRow: some View {
-        HStack(spacing: Design.Space.s8) {
+        let replyTo = screen.replyIdentity(file: file, k: k)
+        return HStack(spacing: Design.Space.s8) {
             FlowLayout(spacing: 0) {
                 Text(Stamp.time(ts))
                     .font(Design.Text.metadata)
                     .foregroundStyle(Color.textTertiary)
-                    .padding(.trailing, Design.Space.s8)
                     .accessibilityLabel(Stamp.full(ts))
+                    .padding(.trailing, Design.Space.s8)
+                    .overlay(alignment: .trailing) {
+                        if let item = reactionItem, screen.chat.isRead(item) {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 7))
+                                .foregroundStyle(Color.textTertiary)
+                                .accessibilityLabel("Read")
+                        }
+                    }
                 if steps > 0 {
                     StepsPill(count: steps, open: stepsOpen).padding(.trailing, Design.Space.s4)
                 }
@@ -493,7 +513,7 @@ struct AnswerFooter: View {
                 #if os(iOS)
                 if keepActions && !source.isEmpty {
                     CopyButton(text: source)
-                    if !screen.archived && !asksReply { ReplyIcon(source: source, file: file) }
+                    if !screen.archived && !asksReply { ReplyIcon(source: source, file: replyTo) }
                     if let key, !screen.archived { ForkIcon(key: key) }
                 }
                 if !source.isEmpty { ReadAloudButton(id: id, source: source) }
@@ -511,7 +531,7 @@ struct AnswerFooter: View {
                 }
                 #if os(macOS)
                 // After the thumbs: hidden, they keep their room, which must not open a gap before the thumbs.
-                if !source.isEmpty { HoverActions(source: source, file: file, shown: hovering, key: key, reply: !asksReply,
+                if !source.isEmpty { HoverActions(source: source, file: replyTo, shown: hovering, key: key, reply: !asksReply,
                                                          readAloud: true, id: id) }
                 #endif
             }

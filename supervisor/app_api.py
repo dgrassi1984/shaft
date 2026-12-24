@@ -1074,10 +1074,25 @@ def _card_quote_sources(name: str, cid: str, ids: set[str]) -> dict[str, str]:
             for row in rows if row["id"] in ids}
 
 
+def _platform(req: Request) -> str:
+    return web.devices().get(req.device, {}).get("platform") or ""
+
+
+def _receipts(req: Request, n: str) -> Response:
+    from . import receipts
+
+    events = _body(req).get("events")
+    try:
+        recorded = receipts.submit(n, events, _platform(req))
+    except ValueError as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    return _json(200, {"ok": True, "recorded": recorded})
+
+
 def _send(req: Request, n: str) -> Response:
     """The web's /chat/<n>/send path: web_chat.send (a new reply, or an interjection while one runs), queue (after the
     running reply) or background (its next cycle). The same `mid` again is not sent twice (web_chat)."""
-    from . import web_chat, reply_links
+    from . import receipts, reply_links, web_chat
     try:
         fields, files = web_chat.parse_multipart(req.headers.get("content-type", ""), req.body)
     except web_chat.Refused as e:
@@ -1102,11 +1117,15 @@ def _send(req: Request, n: str) -> Response:
     _resolve_card_quotes(n, fields.get("cid", ""), quotes)
     text = quote_text(fields.get("text", ""), quotes)
     login = _login(req)
+    target = receipts.reply_target(fields.get("in_reply_to"))
     context = {"looking": fields["looking"]} if "looking" in fields else {}
     try:
         if mode == "background":
             file, said = web_chat.background(n, login, text, files, mid=mid, cid=fields.get("cid", ""), **context)
-            reply_links.record(n, fields.get("in_reply_to"), f"send:{n}:{mid}", client="app")
+            if "file" in target:
+                reply_links.record(n, target["file"], f"send:{n}:{mid}", client="app")
+            if target:
+                receipts.note(n, target, receipts.device_source(_platform(req)), "reply")
             return _said(said, chat=None, file=file or None)
         if mode == "queue":
             chat, said = web_chat.queue(n, login, text, files, mid=mid, voice=voice, cid=fields.get("cid", ""), **context)
@@ -1123,12 +1142,17 @@ def _send(req: Request, n: str) -> Response:
         raise _unpaired(req) from None
     except web_chat.Refused as e:
         raise Refusal(409, "refused", str(e)) from None
-    reply_links.record(n, fields.get("in_reply_to"), f"send:{n}:{mid}", client="app")
+    if "file" in target:
+        reply_links.record(n, target["file"], f"send:{n}:{mid}", client="app")
+    if target:
+        receipts.note(n, target, receipts.device_source(_platform(req)), "reply")
     return _said(said, chat=web_chat.public_id(n, (chat or {}).get("id")), file=None)
 
 
 def _answer(req: Request, n: str) -> Response:
-    return _json(200, answer_question(n, _login(req), _body(req)))
+    from . import receipts
+    return _json(200, _answer_question(n, _login(req), _body(req), client="app",
+                                       source=receipts.device_source(_platform(req))))
 
 
 def answer_question(n: str, login: str, data: dict) -> dict:
@@ -1136,8 +1160,8 @@ def answer_question(n: str, login: str, data: dict) -> dict:
     return _answer_question(n, login, data, client="app")
 
 
-def _answer_question(n: str, login: str, data: dict, *, client: str) -> dict:
-    from . import questions, messages, outbox, web_chat, reply_links
+def _answer_question(n: str, login: str, data: dict, *, client: str, source: str = "") -> dict:
+    from . import messages, outbox, questions, receipts, reply_links, web_chat
     from .core import SUP_DIR
     import fcntl
     mid, cid, file = (data.get(k) for k in ("mid", "cid", "file"))
@@ -1223,6 +1247,7 @@ def _answer_question(n: str, login: str, data: dict, *, client: str) -> dict:
                 said = outcome
         stored[file] = {"mid": mid, "said": said, "answer": answer}
         questions.save_answers(stored)
+        receipts.note(n, {"file": file}, source, "answer")
         apns.refresh_widgets()
         return {"said": said, "answer": {**answer, "ts": stamp(answer["ts"])}}
 
@@ -1646,7 +1671,7 @@ def _message_file(req: Request, file: str, j: str) -> Response:
 
 # -- feedback (§9) ----------------------------------------------------------------------------------------------------
 def _feedback(req: Request, n: str) -> Response:
-    from . import feedback
+    from . import feedback, receipts
     data = _body(req)
     op = data.get("op")
     if op not in ("rate", "clear", "send", "unpend"):
@@ -1657,6 +1682,8 @@ def _feedback(req: Request, n: str) -> Response:
         said, item = web.feedback_action(n, _login(req), form)
     except ValueError as e:
         raise Refusal(409, "refused", str(e)) from None
+    if op == "rate" and item:
+        receipts.note(n, receipts.target_of(item["target"]), receipts.device_source(_platform(req)), "thumb")
     out = {"id": item["id"] if item and op != "clear" else None}
     if item and item["target"]["kind"] == "cycle":     # no feed carries it: the app shows this one
         out["rating"] = _cycle_rating(feedback.by_target(n).get(feedback.key(item["target"])))
@@ -1666,7 +1693,7 @@ def _feedback(req: Request, n: str) -> Response:
 def _react(req: Request, n: str) -> Response:
     """The operator's emoji reaction on a message of a chat (docs/app-api.md §7.10): {cid, k} for a turn, {file} for a
     logged message; emoji "" takes it back. Never notified, never delivered (reactions)."""
-    from . import web_chat
+    from . import receipts, web_chat
     data = _body(req)
     emoji, cid, k, file = data.get("emoji"), data.get("cid"), data.get("k"), data.get("file")
     if not isinstance(emoji, str) or not (isinstance(file, str) and file or isinstance(cid, str) and type(k) is int):
@@ -1676,6 +1703,9 @@ def _react(req: Request, n: str) -> Response:
                                        file=file if isinstance(file, str) else "")
     except ValueError as e:
         raise Refusal(409, "refused", str(e)) from None
+    if emoji.strip():
+        target = {"file": file} if isinstance(file, str) and file else {"cid": cid, "k": k}
+        receipts.note(n, target, receipts.device_source(_platform(req)), "reaction")
     return _json(200, {"ok": True, "reactions": held})
 
 
@@ -2357,7 +2387,7 @@ def _push_status(req: Request) -> Response:
 
 def _latest(req: Request) -> Response:
     """What the notification shows: the events queued for this device (webpush.take), with the chat each opens."""
-    from . import calendar_proposals, web_seen, webpush
+    from . import calendar_proposals, receipts, web_alerts, web_seen, webpush
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(req.target).query, keep_blank_values=True)
     instance = query.get("instance", [None])[0]
     if instance is not None and not NAME_RE.fullmatch(instance):
@@ -2372,12 +2402,13 @@ def _latest(req: Request) -> Response:
     approval = query.get("approval", [None])[0]
     if approval is not None and not calendar_proposals.ID.fullmatch(approval):
         raise Refusal(400, "bad_request", "approval must be an approval id.")
+    taken = webpush.take(req.device, instance=instance, meeting=meeting, reminder=reminder, approval=approval)
     events = [{**e, "instance": m[1] if (m := re.fullmatch(r"/i/([A-Za-z0-9_-]+)/(?:chat|from)",
                                                        urllib.parse.urlsplit(e.get("url", "")).path)) else None,
                **({"meeting": mid} if (mid := webpush.meeting_of(e)) else {}),
                **({"reminder": rid, "reminder_at": e.get("reminder_at")} if (rid := reminder_of(e)) else {}),
                **({"approval": pid} if (pid := calendar_proposals.approval_of(e)) else {})}
-              for e in webpush.take(req.device, instance=instance, meeting=meeting, reminder=reminder, approval=approval)]
+              for e in web_alerts.delivered(taken, receipts.device_source(_platform(req)))]
     return _json(200, {"events": events, "badge": web_seen.badge(req.device)})
 
 
@@ -4373,6 +4404,7 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/waiting/ignore", {"POST": _waiting_ignore}),
     (r"/unread", {"GET": _unread}),
     (r"/unread/read", {"POST": _unread_read}),
+    (rf"/receipts/{N}", {"POST": _receipts}),
     (r"/approvals/(?P<pid>[0-9a-f]{32})/(?P<act>approve|decline|overreach)", {"POST": _approval_action}),
     (r"/reminders", {"GET": _reminders, "POST": _create_reminder}),
     (rf"/reminders/{RID}/(?P<act>complete|cancel|reopen|snooze|update)", {"POST": _reminder_action}),

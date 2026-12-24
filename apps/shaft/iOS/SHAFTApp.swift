@@ -26,6 +26,7 @@ struct SHAFTApp: App {
                     // What was read or answered here leaves the widgets as the app does.
                     if scenePhase == .background { WidgetCenter.shared.reloadAllTimelines() }
                     if scenePhase == .active {
+                        delegate.model.session?.store?.retryReceipts()
                         delegate.locationSharing.becameActive()
                         delegate.watch.updateMailboxKey()
                         Task { await delegate.model.refreshNotificationAuthorization() }

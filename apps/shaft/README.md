@@ -418,6 +418,13 @@ added or removed, another input picked) starts the engine again, and so does an 
 device. An iOS interruption (a call, Siri) pauses it until the system says the app may resume. A session goes on with
 the iPhone locked (`UIBackgroundModes` `audio`). The hooks cannot show any of this: it needs a device.
 
+### Message receipts
+
+When an instance's message comes into view in an open, frontmost chat, SHAFT sends a shown receipt for that message.
+Use **Mark as Read** in the message's context menu to mark it explicitly. A reply sent to the message, an answer to
+its question card, a reaction or a thumb also marks it read. Copying, scrolling past and listening do not mark it read.
+The app sends queued receipts when it can reach the server again.
+
 ### Dictation
 
 The composer's 🎙 (beside Send; Chat → Dictate, ⇧⌘D, on the Mac) writes what you say into the field as you say it,
@@ -481,7 +488,9 @@ Opening an idle talk screen reads the last written reply from the iPhone. Throug
 The waiting turn survives the watch app being ended for up to 24 hours. Recent replies are read aloud once, even
 when recovered by a check. Automatic speech waits until the reply's talk screen is open, the app is in the foreground
 (including with the wrist lowered), and no meeting is recording. The send must be less than ten minutes old.
-Play is available for older replies.
+Play is available for older replies. A reply with a known turn is reported as shown when its text comes into view in
+the active talk screen. Tap **Mark as Read** below it to mark that reply. The Watch retries receipts through the iPhone
+or the iCloud mailbox.
 
 **Conversation** on the talk screen goes on turn after turn without a touch: talk, wait for the reply, talk again. It
 needs the iPhone in reach and [Listen](../../docs/meetings.md) on the server, which writes down what you say (watchOS

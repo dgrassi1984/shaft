@@ -10,6 +10,7 @@ struct FeedView: View {
     let feed: Feed
     let rows: [FeedRow]
     let openThread: (ChatRef) -> Void
+    let receiptWatching: Bool
     /// The end of the newest item is on screen (or not): the chat screen marks the chat seen.
     var newestVisible: (Bool) -> Void
     @Environment(ChatScreenModel.self) private var screen
@@ -94,6 +95,9 @@ struct FeedView: View {
             end.jumped()
             withAnimation(reduceMotion ? nil : .default) { position.scrollTo(id: Self.bottomID, anchor: .bottom) }
             landings += 1
+        }
+        .onChange(of: canReportShown, initial: true) { _, ready in
+            if ready { reportShown(visible.withLock { $0 }) }
         }
         .task(id: landings) { await land() }
         .task(id: stranded) {
@@ -223,8 +227,20 @@ struct FeedView: View {
             let shows = rows.contains { ids.contains($0.id) }
             if shows != showsRows { showsRows = shows }
             if !shows { lastOnScreen = nil }                    // a row taken away may never say it left
+            reportShown(ids)
         }
         .id(rebuild.count)
+    }
+
+    private var canReportShown: Bool { receiptWatching && !end.landing }
+
+    private func reportShown(_ ids: Set<String>) {
+        guard canReportShown, !ids.isEmpty else { return }
+        let items = rows.compactMap { row -> FeedItem? in
+            guard case .item(let item) = row, ids.contains(item.key) else { return nil }
+            return item
+        }
+        screen.chat.reportShown(items, feedCID: feed.content?.chat?.id)
     }
 
     @ViewBuilder

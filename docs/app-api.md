@@ -622,7 +622,7 @@ app shows "Chat with <n>".
 
 - `version` hashes (SHA-256, first 16 hex) the canonical JSON (sorted keys) of the whole feed model without
   `reply.activity`, `reply.answer` and `reply.said`, over every turn whatever the window. It moves with anything the feed shows: a
-  turn, a sent or Next-cycle message (and its `read`), a rating, a queued message, the reply starting or ending.
+  turn, a sent or Next-cycle message (and its `read`), a read receipt, a rating, a queued message, the reply starting or ending.
 - `live` hashes `reply.activity`, `reply.answer` and `reply.said`; `""` when no reply runs.
 - The HTML's ETags cannot stand in for either: they hash rendered bytes and leave the activity to
   `/fragment/chat/<n>/live`.
@@ -714,6 +714,7 @@ else `confirm` is set (ask first) and the failed try is kept.
 | `from_cycle` | bool | written later, in a cycle, for work queued in this thread: part of the thread (shown "⏾ from its cycle") |
 | `re` | object or null | in From: `{"cid", "title"}` of the archived thread it answers (shown as a link to that archived thread) |
 | `read` | bool | it has left the operator's inbox, by reply or archive; `open` distinguishes questions still waiting. |
+| `receipt` | object or absent | when and where the operator read this one message (§4.5b); not the same as `read` |
 | `text` | str | Markdown, with the logged attachment list removed when it exactly matches the message's files at the end. |
 | `attachments` | list | `{name, bytes, image, text, url}` |
 | `rating` | object or null | §4.5 |
@@ -784,6 +785,25 @@ before reactions omits it (decode as empty). A reaction is never a message: it i
 does not make a chat unread. The operator sets theirs with §7.10; the instance with its `react` tool. A reply whose
 only answer was its reaction (it reacted on the operator's message and its final words were that emoji) is left out
 of `items`, and its reaction shows on the operator's message.
+
+### 4.5b Per-message receipts
+
+A `sent` or `assistant` item includes `"receipt": {"at": timestamp, "source": string}` after a deliberate action on
+that one message. Sources are `web`, `mac`, `iphone`, `watch`, or `android`. The time and source come from the
+earliest explicit read. A new read wakes held feeds just as a reaction does. Other receipt states leave feed
+versions and polling unchanged.
+
+A message begins at **unknown**. A device fetching the message's notification records **delivered**. Uncovered
+message text in the viewport of a frontmost app or page records **shown**. Mark as read, answering the question
+card, sending a reply with `in_reply_to`, adding a reaction, or giving a thumb records **read**. The highest
+state wins. Conversation-wide read marks, notification previews, opening a thread, scrolling, copying and voice
+playback never mark a message read. A receipt says nothing about approval or completion.
+
+The instance can call `record(kind="receipts")` with `message` for one message file or `thread` for a web thread
+or Main (`from`). Add `turn` to select one reply in the thread. Without a target, the tool lists its latest
+messages up to `limit`. `read_thread` prints the required IDs. Recorded voice playback is reported separately.
+The tool returns no receipt information when `READING_PROGRESS` is off. A trial replay sees events strictly
+before its cutoff.
 
 ### 4.6 The running reply
 
@@ -1022,13 +1042,16 @@ The web's `/chat/<n>/send` path (`web_chat.send`, `queue`, `background`), multip
   | `mode` | str | `now` (default): a new reply, or an interjection while one runs ("Send now"). `queue`: after the running reply (sent now when idle). `background`: to the inbox for its next cycle, no reply now |
   | `quotes` | str | JSON list of `{quote, answer, doc, card}`, or absent for no quotes. `quote` is the quoted text. `answer` is its own answer. `doc` is the path relative to `notes/docs/`. `card` is the ID of a pinned card in the destination chat. Only `quote` is required. Omit unused fields or send `""`. |
   | `looking` | str | Optional JSON object with `slug`, `slide` and `selected` (up to 20 objects with `el`, `kind` and `label`). A valid context precedes the instance’s copy of the message. Malformed or stale context is ignored and logged. |
-  | `in_reply_to` | str | optional stable `file` identity of the delivered `sent` item being answered. Accepted sends append statistics-only evidence to `.supervisor/reply-links.jsonl`. Unknown, malformed or wrong-instance identities are ignored and logged; they never refuse a send. Absent leaves the send unchanged. |
+  | `in_reply_to` | str | optional `file` of a `sent` item or `chat:<cid>:<k>` of an `assistant` item |
   | `retry_of` | str | `retry.retry_of` of a failed reply (§4.4), with `mode=now` only; the text must be `retry.text` |
   | `voice` | str | `"1"`: spoken, transcribed on the device. The turn is recorded `via: "voice"` (§4.4), and the reply's request to the API carries `"voice": true` (the instance is told it is heard aloud, and uses `VOICE_REASONING_EFFORT`, §15.1). An interjection (`mode=now` while it replies) carries it too, and a queued one (`mode=queue`) when it goes. `"0"` or absent: typed. Anything else, or `"1"` with `mode=background`: `400` |
   | files | file parts | any part with a filename. At most 10 files, 20 MB each, 50 MB in all |
 
 Reply identity: `sent.file` is the raw `file` key from `.supervisor/messages.jsonl`,
 not the URL-encoded feed key. Native clients decode it optionally for older servers.
+An accepted send with a valid `in_reply_to` marks that message read. Replies to a file also append evidence
+to `.supervisor/reply-links.jsonl`. Invalid and wrong-instance identities are ignored.
+
 A Reply card keeps its optional `in_reply_to` through draft and outbox persistence;
 `OutgoingMessage` sends the last card with an identity as multipart `in_reply_to`.
 The web Reply button carries the same raw identity. Telegram keeps each forwarded
@@ -1420,6 +1443,21 @@ The models and efforts offered by the chat's model menu (`chatmodel.menu`).
 - `choices` lists the instance's own model and every available model grouped by backend, each with the efforts it takes
   (`[]` when it takes none). Models on SHAFT's own local server (`backend` `"local"`) and `"other"` models are omitted
   unless they are the instance's own model.
+
+### 7.13 `POST /app/v1/receipts/<n>`
+
+Send a JSON object with an `events` array of 1 to 100 events. Each event identifies a `sent` message with
+`{"file": "<message_file>.md"}` or an `assistant` reply with `{"cid": "from", "k": 3}`. Main's actual
+`web-…` ID also works. Include `state` (`shown` or `read`) and, if available, `at` (ISO 8601 with an
+offset). The server uses its clock when the time is absent, invalid, in the future or before the message.
+
+The source comes from the paired device's platform. Paired iOS and macOS apps can include `"source": "watch"`
+on events they relay for a Watch. Other source claims are refused with `400 bad_request`. Unknown targets and
+messages outside the instance's messages to the operator are skipped.
+
+A successful request returns `200 {"ok": true, "recorded": n}` with the number of new rows. The first event
+for each message, state and source keeps its time. A retry can send the same events with their original times.
+The web equivalent is `POST /receipts/<n>`, with the page's CSRF token.
 
 ## 8. Files
 
@@ -1991,8 +2029,8 @@ A reply skips only devices watching that reply's thread. From messages skip only
 during one of its replies, opens that thread; everything else, including the From conversation's own, uses
 `cid: "from"`. A From reply's push uses `cid: "from"` and `/i/<n>/from`.
 
-It does not mark the device as watching, and it is a `GET` with an effect (it takes the events): only the bearer
-reaches it, so no other page can spend them.
+This `GET` takes the events and records delivery for any message they identify. Only the bearer reaches it.
+Taking a notification leaves the message unread and does not mark the device as watching.
 
 ### 11.5 `POST /app/v1/push/widgets`
 
@@ -2064,6 +2102,7 @@ Every piece `web_views.chat_feed` and `live_activity` draw, and where it is in t
 | Copy kept in view on the last answer | | `assistant.last` |
 | "The first try failed and was sent again" | `a<k>` | `retried` |
 | "<n> sent you a message / a question (answered)" | `s<file>` | `sent`: `kind`, `read`, `text`, `attachments` |
+| Mark as read / Read | | `sent.receipt`, `assistant.receipt` (§4.5b) |
 | "you … ⏾ next cycle · waiting/read" | `b<file>` | `later`: `read`, `text`, `attachments`, `comments`, `mid` |
 | "Archived <time>. Reopen it to go on here." | `ended` | `ended` (+ `why`, `archived`) |
 | Day separators | `day-<date>` | none: drawn by the app from `ts` |

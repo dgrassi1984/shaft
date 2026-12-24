@@ -651,6 +651,11 @@ public struct Reaction: Codable, Hashable, Sendable {
     }
 }
 
+public struct MessageRead: Codable, Sendable, Equatable {
+    public let at: Date
+    public let source: String
+}
+
 /// One item of the conversation, by its `type`. A type this build does not know decodes as `.unknown`, so a newer
 /// server never breaks the whole feed; the fixture tests refuse it.
 public enum FeedItem: Codable, Sendable, Equatable, Identifiable {
@@ -711,6 +716,22 @@ public enum FeedItem: Codable, Sendable, Equatable, Identifiable {
         case .assistant(let item): (item.k, nil)
         case .sent(let item): item.file.flatMap { $0.isEmpty ? nil : (nil, $0) }
         case .later(let item): item.file.isEmpty ? nil : (nil, item.file)
+        default: nil
+        }
+    }
+
+    public var readReceipt: MessageRead? {
+        switch self {
+        case .assistant(let item): item.receipt
+        case .sent(let item): item.receipt
+        default: nil
+        }
+    }
+
+    func receiptTarget(cid: String?) -> ReceiptTarget? {
+        switch self {
+        case .assistant(let item): cid.flatMap { $0.isEmpty ? nil : .chat(cid: $0, k: item.k) }
+        case .sent(let item): item.file.flatMap { $0.isEmpty ? nil : .message(file: $0) }
         default: nil
         }
     }
@@ -847,6 +868,8 @@ public struct AssistantItem: Codable, Sendable, Equatable {
     /// Where the reply's time went (§4.6), shown under "⏱ <whole>" (none before 0.158, nor on older answers).
     public var timing: ReplyTiming?
     public var spoken: SpokenPart?
+    /// When and where the operator marked it read, or did something else to this one message (none on older servers).
+    public var receipt: MessageRead?
     public var reactions: [Reaction]
 
     public var unheard: String? {
@@ -859,7 +882,7 @@ public struct AssistantItem: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case key, k, ts, content, activity, incomplete, failure, docs, artifacts, attachments, answered, opened, rating,
-             last, watchMids, timing, spoken, delivery, reactions, model, maps
+             last, watchMids, timing, spoken, delivery, reactions, model, maps, receipt
     }
 
     public init(from decoder: any Decoder) throws {
@@ -891,6 +914,7 @@ public struct AssistantItem: Codable, Sendable, Equatable {
         last = try c.decode(Bool.self, forKey: .last)
         timing = try? c.decodeIfPresent(ReplyTiming.self, forKey: .timing)
         spoken = try? c.decodeIfPresent(SpokenPart.self, forKey: .spoken)
+        receipt = try? c.decodeIfPresent(MessageRead.self, forKey: .receipt)
         reactions = try c.decodeIfPresent([Reaction].self, forKey: .reactions) ?? []
     }
 }
@@ -956,7 +980,9 @@ public struct SentItem: Codable, Sendable, Equatable {
     public var fromCycle: Bool
     /// In the From feed: the ended thread it answers, shown as a link to that earlier chat.
     public var re: ThreadLink?
+    /// It left the operator's inbox (answered or cleared); `receipt` says whether it was read.
     public var read: Bool
+    public var receipt: MessageRead?
     public var text: String
     public var attachments: [Attachment]
     public var rating: Rating?
@@ -969,7 +995,8 @@ public struct SentItem: Codable, Sendable, Equatable {
     public var reactions: [Reaction]
 
     private enum CodingKeys: String, CodingKey {
-        case key, file, ts, kind, fromCycle, re, read, text, attachments, rating, choices, draft, mailDraft, answer, open, reactions
+        case key, file, ts, kind, fromCycle, re, read, text, attachments, rating, choices, draft, mailDraft,
+             answer, open, reactions, receipt
     }
 
     /// Older servers omit thread links and structured questions. Missing `open` means false.
@@ -990,6 +1017,7 @@ public struct SentItem: Codable, Sendable, Equatable {
         mailDraft = try container.decodeIfPresent(MailDraft.self, forKey: .mailDraft)
         answer = try container.decodeIfPresent(ChoiceAnswer.self, forKey: .answer)
         open = try container.decodeIfPresent(Bool.self, forKey: .open) ?? false
+        receipt = try? container.decodeIfPresent(MessageRead.self, forKey: .receipt)
         reactions = try container.decodeIfPresent([Reaction].self, forKey: .reactions) ?? []
     }
 }

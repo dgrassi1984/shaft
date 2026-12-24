@@ -65,6 +65,7 @@ final class ChatShell {
 
 extension EnvironmentValues {
     @Entry var chatCovered = false
+    @Entry var chatFrontmost = true
     @Entry var openConversationSwitcher: (() -> Void)? = nil
     /// Open Reminders from the chat: set where no sidebar shows the Reminders row (the phone), so the chat says when
     /// one is due.

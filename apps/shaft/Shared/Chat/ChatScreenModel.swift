@@ -255,6 +255,12 @@ final class ChatScreenModel {
         }
     }
 
+    func replyIdentity(file: String?, k: Int?) -> String? {
+        if let file { return file }
+        guard let k, let cid = chat.chatID else { return nil }
+        return "chat:\(cid):\(k)"
+    }
+
     /// Reply on a whole message: its Markdown source as a quote card, its answer field focused.
     /// `dictate`: its answer starts dictating at once (the 🎙 beside Reply).
     func reply(with source: String, doc: String = "", file: String? = nil, card: String? = nil, dictate: Bool = false) {
@@ -269,11 +275,13 @@ final class ChatScreenModel {
     /// ↩ Reply or + Quote on a selection: a card. On a computer the new card's answer takes the keyboard; a phone or
     /// tablet keeps the keyboard as it is (down until an answer field is tapped).
     /// `dictate`: the card's answer starts dictating at once (the 🎙 beside the selection's Reply).
-    func quote(_ selection: String, doc: String = "", card: String? = nil, dictate: Bool = false) {
+    func quote(_ selection: String, doc: String = "", card: String? = nil, dictate: Bool = false,
+               replyTo: String? = nil) {
         guard !archived else { return }
         let text = selection.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         let index = chat.addQuote(text, doc: doc, card: card)
+        chat.draft.quotes[index].inReplyTo = replyTo
         #if os(macOS)
         focusQuoteRequest = index
         #else

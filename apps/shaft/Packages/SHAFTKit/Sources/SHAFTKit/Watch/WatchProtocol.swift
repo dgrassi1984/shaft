@@ -15,6 +15,7 @@ public enum WatchRequest: Equatable, Sendable {
     /// The last message `instance` wrote; through the mailbox, follow a running reply first.
     case latest(instance: String)
     case latestTurn(instance: String, mid: String, chat: String? = nil)
+    case receipt(ReceiptEvent)
 
     public var dictionary: [String: Any] {
         switch self {
@@ -24,6 +25,18 @@ public enum WatchRequest: Equatable, Sendable {
         case .latestTurn(let instance, let mid, let chat):
             var out = ["op": "latest", "instance": instance, "mid": mid]
             if let chat { out["chat"] = chat }
+            return out
+        case .receipt(let event):
+            var out: [String: Any] = ["op": "receipt", "instance": event.instance,
+                                      "state": event.state.rawValue, "at": event.at]
+            switch event.target {
+            case .message(let file):
+                out["file"] = file
+            case .chat(let cid, let k):
+                out["cid"] = cid
+                out["k"] = k
+            }
+            if let source = event.source { out["source"] = source.rawValue }
             return out
         }
     }
@@ -43,6 +56,20 @@ public enum WatchRequest: Equatable, Sendable {
             } else {
                 self = .latest(instance: instance)
             }
+        case "receipt":
+            guard let instance = dictionary["instance"] as? String, !instance.isEmpty,
+                  let raw = dictionary["state"] as? String, let state = ReceiptState(rawValue: raw),
+                  let at = dictionary["at"] as? Date else { return nil }
+            let target: ReceiptTarget
+            if let file = dictionary["file"] as? String, !file.isEmpty {
+                target = .message(file: file)
+            } else if let cid = dictionary["cid"] as? String, !cid.isEmpty, let k = dictionary["k"] as? Int, k >= 0 {
+                target = .chat(cid: cid, k: k)
+            } else {
+                return nil
+            }
+            let source = (dictionary["source"] as? String).flatMap(ReceiptEvent.Source.init(rawValue:))
+            self = .receipt(ReceiptEvent(instance: instance, target: target, state: state, at: at, source: source))
         default:
             return nil
         }
@@ -125,6 +152,10 @@ public struct WatchReplyPayload: Equatable, Sendable {
     public var instance: String
     /// The `mid` of the watch's send this answers; nil for `.latest`.
     public var mid: String?
+    public var cid: String? = nil
+    public var k: Int? = nil
+    public var isRead = false
+
     /// The reply as the chat keeps it (Markdown), for the screen.
     public var text: String
     /// What to speak, sentence by sentence: the markup already turned into speech (`SpeechChunker`).
@@ -159,6 +190,11 @@ public struct WatchReplyPayload: Equatable, Sendable {
         self.speechFollows = speechFollows
     }
 
+    public var receiptTarget: ReceiptTarget? {
+        guard let cid, !cid.isEmpty, let k, k >= 0 else { return nil }
+        return .chat(cid: cid, k: k)
+    }
+
     /// Whether the instance's voice is one of the server's, which the watch can only play as clips.
     public var hasServerVoice: Bool { voice?.hasPrefix("server:") == true }
 
@@ -189,6 +225,9 @@ public struct WatchReplyPayload: Equatable, Sendable {
         var out: [String: Any] = ["kind": Self.kind, "instance": instance, "text": text, "spoken": spoken,
                                   "language": language]
         if let mid { out["mid"] = mid }
+        if let cid { out["cid"] = cid }
+        if let k { out["k"] = k }
+        if isRead { out["read"] = true }
         if let voice { out["voice"] = voice }
         if let speed { out["speed"] = speed }
         if let failure { out["failure"] = failure }
@@ -274,6 +313,9 @@ public struct WatchReplyPayload: Equatable, Sendable {
         else { return nil }
         self.instance = instance
         mid = dictionary["mid"] as? String
+        cid = dictionary["cid"] as? String
+        k = dictionary["k"] as? Int
+        isRead = dictionary["read"] as? Bool ?? false
         self.text = text
         spoken = dictionary["spoken"] as? [String] ?? []
         self.language = language

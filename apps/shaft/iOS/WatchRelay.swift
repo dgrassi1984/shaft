@@ -40,6 +40,7 @@ final class WatchRelay: NSObject {
         let session = WCSession.default
         guard session.activationState == .activated, session.isPaired else { return }
         let client = model.session?.isDemo == false ? model.session?.store?.client : nil
+        let receiptPairing = client?.credential.device ?? ""
         keyUpdate = Task {
             let key: MailboxKey?
             do {
@@ -51,9 +52,11 @@ final class WatchRelay: NSObject {
             }
             guard !Task.isCancelled else { return }
             let encoded = key.flatMap { try? JSONEncoder().encode($0) } ?? Data()
-            if session.applicationContext["mailboxKey"] as? Data != encoded {
+            if session.applicationContext["mailboxKey"] as? Data != encoded
+                || session.applicationContext["receiptPairing"] as? String != receiptPairing {
                 var context = session.applicationContext
                 context["mailboxKey"] = encoded
+                context["receiptPairing"] = receiptPairing
                 try? session.updateApplicationContext(context)
             }
         }
@@ -64,10 +67,15 @@ final class WatchRelay: NSObject {
             answer(.failed(Self.pairFirst))
             return
         }
+        let demo = model.session?.isDemo == true
+        if case .receipt = request, demo {
+            answer(WatchAnswer())
+            return
+        }
         let task: BackgroundTask?
         switch request {
         case .instances: task = nil
-        case .send, .latest, .latestTurn: task = BackgroundTask(name: "Watch turn")
+        case .send, .latest, .latestTurn, .receipt: task = BackgroundTask(name: "Watch turn")
         }
         Task {
             defer { task?.end() }
@@ -77,12 +85,14 @@ final class WatchRelay: NSObject {
                                                  answer: { value in
                 var value = value
                 if var reply = value.reply {
+                    if demo { reply.cid = nil; reply.k = nil }
                     reply = reply.fittingMessage()
                     if case .latestTurn = request, self.prepareClips(&reply) { clips = reply }
                     value.reply = reply
                 }
                 answer(value)
             }) {
+                if demo { reply.cid = nil; reply.k = nil }
                 reply = reply.fittingMessage()
                 if prepareClips(&reply) { clips = reply }
                 Self.push(.reply(reply), over: .default)
