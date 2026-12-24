@@ -21,7 +21,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `apps/shaft/DevServer/test_fixture_work.py` | `FixtureWorkTest` | — |
 | `apps/shaft/Shared/make_icons.py` | — | `main` |
 | `relay/test/two_servers.py` | — | `serve`, `stop`, `bodies`, `main` |
-| `supervisor/__main__.py` | — | `cmd_first_reply`, `cmd_new`, `cmd_delete`, `cmd_update`, `cmd_setup`, `cmd_status`, `cmd_listen`, `cmd_alerts`, `cmd_limits`, `cmd_jobs`, `cmd_tools`, `cmd_channel`, `cmd_urgent_alerts`, `cmd_orders`, `cmd_secret`, `cmd_share`, `cmd_google`, `cmd_mail`, `cmd_gdocs`, `cmd_gdrive`, `cmd_claude_notes`, `cmd_contacts`, `cmd_reminders`, `cmd_event_threads`, `cmd_location`, `cmd_remarkable`, `cmd_apple_reminders`, `cmd_printing`, `cmd_tabs`, `cmd_screen`, `cmd_shortcuts`, `cmd_gchat`, `cmd_messenger`, `cmd_calendar`, `run_many`, `cmd_mind`, `cmd_battery`, `cmd_night_replay`, `cmd_trial`, `cmd_feedback`, `cmd_codex`, `cmd_grok`, `cmd_claude`, `cmd_antigravity`, `main` |
+| `supervisor/__main__.py` | — | `cmd_first_reply`, `cmd_new`, `cmd_delete`, `cmd_update`, `cmd_setup`, `cmd_status`, `cmd_listen`, `cmd_alerts`, `cmd_limits`, `cmd_jobs`, `cmd_tools`, `cmd_channel`, `cmd_urgent_alerts`, `cmd_orders`, `cmd_secret`, `cmd_share`, `cmd_google`, `cmd_mail`, `cmd_gdocs`, `cmd_gdrive`, `cmd_claude_notes`, `cmd_contacts`, `cmd_reminders`, `cmd_event_threads`, `cmd_location`, `cmd_remarkable`, `cmd_apple_reminders`, `cmd_printing`, `cmd_tabs`, `cmd_screen`, `cmd_shortcuts`, `cmd_gchat`, `cmd_messenger`, `cmd_calendar`, `run_many`, `cmd_mind`, `cmd_battery`, `cmd_night_replay`, `cmd_trial`, `cmd_feedback`, `cmd_ux`, `cmd_codex`, `cmd_grok`, `cmd_claude`, `cmd_antigravity`, `main` |
 | `supervisor/actions.py` | — | `restart_lock`, `classify`, `status`, `overreach`, `restore`, `refuse`, `begin`, `say`, `log_name`, `run_now`, `run_json`, `run_detached`, `busy_instances`, `service_guard`, `guard_reason`, `force_question`, `log_forced`, `cli_guard`, `trial_cost_estimate`, `aa_trial_question`, `battery_refusal`, `update_question` |
 | `supervisor/agycli.py` | `Channel` | `serves`, `models`, `home`, `child_env`, `logged_in`, `efforts` |
 | `supervisor/alongside.py` | `Alongside` | `active`, `elsewhere`, `reserved_elsewhere`, `busy`, `allowed`, `talking`, `between_turns`, `settling`, `deferring`, `leave_unscrubbed`, `unscrubbed`, `baseline`, `leave_config`, `left_config`, `config_settled` |
@@ -251,7 +251,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_cancel_note.py` | `CancelNoteTest`, `CancelAppTest`, `CancelReviewTest`, `EditNoteTest` | — |
 | `supervisor/tests/test_candidate_baseline.py` | `CandidateBaselineTest` | — |
 | `supervisor/tests/test_cards.py` | `FamilyTest`, `CardsTest` | — |
-| `supervisor/tests/test_carplay_handlers.py` | `CarPlayHandlersTest` | — |
+| `supervisor/tests/test_carplay_handlers.py` | `CarPlayHandlersTest` | `swift_tokens` |
 | `supervisor/tests/test_change_outcomes.py` | `ChangeOutcomesTest` | — |
 | `supervisor/tests/test_channel_stream.py` | `ChannelStreamTest` | `chunks` |
 | `supervisor/tests/test_chat_model.py` | `ChatModelTest`, `ReopenTest` | — |
@@ -511,6 +511,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_urgent_alerts.py` | `UrgentAlertsTest` | — |
 | `supervisor/tests/test_usage.py` | `UsageTest`, `SourceSplitTest`, `BrokerSourceTest`, `SourcePanelTest` | `row` |
 | `supervisor/tests/test_use_regrade.py` | `UseRegradeTest`, `UncappedTest` | `call` |
+| `supervisor/tests/test_ux_log.py` | `UXLogTest`, `UXReportTest` | `event`, `batch` |
 | `supervisor/tests/test_version.py` | `VersionTest`, `RecordRaceTest` | `done` |
 | `supervisor/tests/test_vision.py` | `FakeModels`, `Case`, `CapabilityTest`, `PrepareTest`, `DescribeTest`, `ReplayAttachmentsTest`, `JudgeNoteTest`, `TemplateTest`, `AnswerEndToEndTest` | `png`, `image_part` |
 | `supervisor/tests/test_voice_api.py` | `InterruptedWarmReplyTest`, `VoiceApiTest`, `SpokenTurnJudgeTest`, `CoworkIdleTest` | `untimed`, `event` |
@@ -599,6 +600,8 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/urgent_alerts.py` | `Missing` | `path`, `now_at`, `normalized`, `clean`, `active`, `listing`, `authorization_state`, `add`, `get`, `end`, `claim`, `unclaim`, `requested`, `check`, `line`, `devices`, `device_line`, `snapshot`, `matches`, `note_path`, `note`, `notes` |
 | `supervisor/usage.py` | — | `buckets`, `rolling`, `periods`, `plan_allowance`, `openrouter_allowance`, `allowance`, `allowances`, `summary`, `tokens`, `dollars`, `cost`, `window_text` |
 | `supervisor/use_regrade.py` | — | `path`, `rows`, `trace`, `regraded_value`, `run` |
+| `supervisor/ux_log.py` | — | `valid_row`, `append`, `read`, `clear` |
+| `supervisor/ux_report.py` | — | `summarize`, `format_report` |
 | `supervisor/version.py` | — | `supervisor_commit`, `shown_commit`, `changelog`, `commit_describe`, `service_version`, `record_service`, `service`, `instance`, `describe` |
 | `supervisor/vision.py` | `VisionError` | `sees_images`, `sees_images_or_no`, `sniff`, `prepare_bytes`, `data_url`, `split_data_url`, `count`, `prepare`, `without_images` |
 | `supervisor/voices.py` | `Refused` | `report`, `available`, `get`, `assign`, `clear`, `speed`, `set_speed`, `set_emotion`, `emotion`, `tones_wanted`, `tone_of`, `self_settings`, `change_self_setting`, `propose`, `proposals`, `decide` |

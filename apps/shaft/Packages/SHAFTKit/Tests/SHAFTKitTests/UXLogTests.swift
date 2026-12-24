@@ -268,7 +268,7 @@ struct UXLogTests {
             /docs/*/save /docs/*/versions /docs/*/version /docs/*/restore /docs/*/suggestion /docs/*/overwritten
             /docs/*/suggest /docs/*/delete /docs/*/favorite /docs/*/seen /docs/*/comment /docs/*/comment/edit
             /docs/*/comment/delete /docs/*/comment/send /docs/*/comment/state /feedback/* /file/*/*/* /from/*
-            /google/*/labels /google/*/calendars /google/*/login /instances/*/delete /keys/* /keys/*/delete
+            /google/*/labels /google/*/documents /google/*/calendars /google/*/login /instances/*/delete /keys/* /keys/*/delete
             /map/* /map/*/usual /map/*/forget /meetings/* /meetings/*/chunk/* /meetings/*/upload
             /meetings/*/finish /meetings/*/reprocess /meetings/*/audio /meetings/*/speakers /meetings/*/clip
             /meetings/*/transcript.md /meetings/*/transcript.txt /messengers/*/chats /notes/* /orders/* /orders/*/drop
