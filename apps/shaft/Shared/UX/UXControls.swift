@@ -15,9 +15,11 @@ import AppKit
 /// Recording a control's use.
 @MainActor
 enum UXControlLog {
-    static func used(_ name: UXWord, title: UXTitle?, at place: UXPlace, on: Bool? = nil) {
+    static func used<L: View>(_ name: UXWord, title key: LocalizedStringKey?, label: L,
+                              at place: UXPlace, on: Bool? = nil) {
         let log = UXLog.shared
         guard log.isOn else { return }
+        let title = if let key { UXTitle(key) } else { UXTitle(label: label) }
         #if os(macOS)
         let via: UXWord = NSApp.currentEvent?.type == .keyDown ? "key" : "pointer"
         if let on {
@@ -44,6 +46,25 @@ extension UXTitle {
         else { return nil }
         self.init(catalogKey: found)
     }
+
+    /// Only follow SwiftUI's known storage path from a Text or a Label's Text title.
+    init?<L: View>(label: L) {
+        let text: Text
+        if L.self == Text.self, let label = label as? Text {
+            text = label
+        } else if L.self == SwiftUI.Label<Text, Image>.self,
+                  let title = Mirror(reflecting: label).descendant("title") as? Text {
+            text = title
+        } else {
+            return nil
+        }
+
+        guard let storage = Mirror(reflecting: text).descendant("storage", "anyTextStorage"),
+              String(describing: type(of: storage)) == "LocalizedTextStorage",
+              let key = Mirror(reflecting: storage).descendant("key") as? LocalizedStringKey
+        else { return nil }
+        self.init(key)
+    }
 }
 
 struct Button<L: View>: View {
@@ -55,7 +76,7 @@ struct Button<L: View>: View {
 
     var body: some View {
         SwiftUI.Button(role: role) {
-            UXControlLog.used("button", title: title.flatMap { UXTitle($0) }, at: place)
+            UXControlLog.used("button", title: title, label: label, at: place)
             action()
         } label: {
             label
@@ -127,7 +148,7 @@ struct Toggle<L: View>: View {
 
     var body: some View {
         SwiftUI.Toggle(isOn: isOn.recording { on in
-            UXControlLog.used("toggle", title: title.flatMap { UXTitle($0) }, at: place, on: on)
+            UXControlLog.used("toggle", title: title, label: label, at: place, on: on)
         }) { label }
     }
 
@@ -169,7 +190,7 @@ struct Picker<L: View, Selection: Hashable, Content: View>: View {
 
     var body: some View {
         SwiftUI.Picker(selection: selection.recording { _ in
-            UXControlLog.used("picker", title: title.flatMap { UXTitle($0) }, at: place)
+            UXControlLog.used("picker", title: title, label: label, at: place)
         }) { content } label: { label }
     }
 
@@ -215,7 +236,7 @@ struct Link<L: View>: View {
     var body: some View {
         SwiftUI.Link(destination: destination) { label }
             .environment(\.openURL, OpenURLAction { [openURL] url in
-                UXControlLog.used("link", title: title.flatMap { UXTitle($0) }, at: place)
+                UXControlLog.used("link", title: title, label: label, at: place)
                 openURL(url)
                 return .handled
             })
