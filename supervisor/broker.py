@@ -4932,7 +4932,7 @@ class Broker:
     def gdocs_grants(self) -> list[dict]:
         from .core import gdocs_grants
         # none in a replay: a past version of a document cannot be read
-        return gdocs_grants(self.name) if self.grants_allowed and self.as_of is None else []
+        return gdocs_grants(self.name) if getattr(self, "grants_allowed", False) and self.as_of is None else []
 
     def _gdoc(self, id: str):   # noqa: A002
         from . import gdoc_edit, google

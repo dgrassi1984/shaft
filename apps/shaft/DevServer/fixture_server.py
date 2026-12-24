@@ -998,7 +998,7 @@ def setup(base: Path, port: int):
                 return 2, [{"ok": False, "error": f"instance {name!r} already exists"}]
             if then:                                   # as `shaft new`: paused before its folders exist
                 core.set_paused(name, True, reason="waiting for the operator's first reply", note=False)
-                shaft_cli._write_first_reply(name, then)
+                core.write_first_reply(name, then)
             root = make_instance(name)
             (root / "drive.md").write_text((template / "drive.md").read_text())
             state["created"] = sorted({*state.get("created", []), name})      # `new` finished: its mind store's commit
