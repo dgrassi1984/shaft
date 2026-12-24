@@ -1,6 +1,8 @@
 import Foundation
 
 enum UXRequest {
+    private static let noticedMs = 250
+
     // Literal path components used by APIClient and its route extensions.
     private static let words = Set("""
     accept access allow answer apple-reminders approvals approve artifacts assign audio autonomy away block browser calendar
@@ -21,6 +23,7 @@ enum UXRequest {
     private static let identifierAfter: Set<Substring> = [
         "access", "artifacts", "calendar", "chat-models", "chats", "commitments", "docs", "feedback", "from",
         "google", "keys", "map", "messengers", "notes", "orders", "plan", "receipts", "settings", "usage", "voice",
+        "work-group",
     ]
 
     static func event(method: String, path: String, ms: Int, status: Int?, bytes: Int)
@@ -34,6 +37,7 @@ enum UXRequest {
         var feed = false
         var held = false
         var since = false
+        var page = false
         if let query = parts.dropFirst().first, method == "GET" {
             for item in query.split(separator: "&") {
                 if item.hasPrefix("wait=") {
@@ -41,13 +45,16 @@ enum UXRequest {
                     held = (Int(item.dropFirst(5)) ?? 0) > 0
                 }
                 if item.hasPrefix("since=") { since = true }
+                if item.hasPrefix("page=") { page = true }
             }
         }
         let failed = status.map { !(200..<300).contains($0) && $0 != 304 } ?? true
         let periodic = method == "GET" && (feed || since || ["waiting", "unread", "heartbeat"].contains(root))
         guard failed || !periodic || (!(held && since) && ms > 1_000) else { return nil }
+        // The app asks for something every few seconds: what comes back at once is nothing the operator waited for.
+        guard failed || method != "GET" || ms >= noticedMs else { return nil }
 
-        let slots = identifiers(in: segments, method: method, feed: feed)
+        let slots = identifiers(in: segments, method: method, feed: feed, page: page)
         var name = method + " "
         for (index, segment) in segments.enumerated() {
             let identifier = slots.contains(index) || (index > 0 && root == "file")
@@ -61,7 +68,7 @@ enum UXRequest {
         }
         return (name, ["failed": .flag(true), "kb": .number(kb)])
     }
-    private static func identifiers(in route: [Substring], method: String, feed: Bool) -> Set<Int> {
+    private static func identifiers(in route: [Substring], method: String, feed: Bool, page: Bool) -> Set<Int> {
         let root = route[0]
         if route.count < 2 { return [] }
         let action = route[1]
@@ -75,14 +82,14 @@ enum UXRequest {
             if route.count >= 4, route[2] != "voice" { return [1, 2] }
             return [1]
         case "cycles", "work": return [1, 2]
-        case "meetings": return route.count == 2 && ["upcoming", "speakers"].contains(action) ? [] : [1, 3]
+        case "meetings": return route.count == 2 && action == "upcoming" && method == "GET" && !page ? [] : [1, 3]
         case "setup":
             if ["autonomy", "hello"].contains(action) { return [2] }
             return action == "telegram" ? [3] : []
         case "speakers": return [1]
         case "threads": return route.count >= 5 && route[2] == "groups" ? [1, 3] : [1]
         case "urgent-alerts": return [1, 3]
-        case "voices": return method == "POST" && action == "report" && route.count == 2 ? [] : [1, 3]
+        case "voices": return [1, 3]
         default: return identifierAfter.contains(root) ? [1] : []
         }
     }

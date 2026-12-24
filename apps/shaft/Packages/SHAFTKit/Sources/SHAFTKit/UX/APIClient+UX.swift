@@ -7,11 +7,11 @@ extension APIClient {
         return answer.default
     }
 
-    func sendUX(batch: String, jsonLines: Data) async throws {
+    func sendUX(batch: String, jsonLines: Data, version: String, build: String) async throws {
         struct App: Encodable {
             let platform = Platform.current
-            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
-            let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
+            let version: String
+            let build: String
         }
         let path = "/app/v1/ux"
         var request = makeRequest("POST", path)
@@ -19,7 +19,7 @@ extension APIClient {
         var data = Data("{\"batch\":".utf8)
         data.append(try Self.encode(batch, path: path))
         data.append(Data(",\"app\":".utf8))
-        data.append(try Self.encode(App(), path: path))
+        data.append(try Self.encode(App(version: version, build: build), path: path))
         data.append(Data(",\"events\":[".utf8))
         // A crash can cut the last line short: it is left out, or the server would refuse the whole batch.
         let lines = jsonLines.split(separator: 10).filter { (try? JSONSerialization.jsonObject(with: $0)) != nil }

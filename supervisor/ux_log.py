@@ -36,8 +36,8 @@ FIELD = re.compile(r"[a-z][a-z0-9_]{0,23}")
 WORD = re.compile(r"[A-Za-z0-9_.-]{1,40}")
 SESSION = re.compile(r"[0-9a-f]{16}")
 BATCH = re.compile(r"[A-Za-z0-9-]{1,64}")
-VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
-BUILD = re.compile(r"[0-9]+")
+VERSION = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}")
+BUILD = re.compile(r"[0-9]{1,10}")
 DAY_FILE = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})\.jsonl")
 
 

@@ -77,13 +77,21 @@ final class FieldDictation {
     @ObservationIgnored private var wroteDictation = false
     @ObservationIgnored private var writingDictation = false
 
+    private func clearComposeTiming() {
+        firstTypedAt = nil
+        wroteDictation = false
+    }
+
     static func noteEdit(in chat: ChatStore, answer: Int? = nil, text: String) {
         let main = of(chat)
+        guard UXLog.shared.isOn else {
+            main.clearComposeTiming()
+            return
+        }
         let field = of(chat, answer: answer)
         if text.isEmpty {
             if chat.draft.text.isEmpty, chat.draft.quotes.allSatisfy({ $0.answer.isEmpty }) {
-                main.firstTypedAt = nil
-                main.wroteDictation = false
+                main.clearComposeTiming()
             }
         } else if !field.writingDictation, main.firstTypedAt == nil {
             main.firstTypedAt = ProcessInfo.processInfo.systemUptime
@@ -92,10 +100,7 @@ final class FieldDictation {
 
     static func recordSend(in chat: ChatStore) {
         let main = of(chat)
-        defer {
-            main.firstTypedAt = nil
-            main.wroteDictation = false
-        }
+        defer { main.clearComposeTiming() }
         guard UXLog.shared.isOn else { return }
         let ms = main.firstTypedAt.map { Int((ProcessInfo.processInfo.systemUptime - $0) * 1000) }
         let draft = chat.draft
@@ -108,7 +113,11 @@ final class FieldDictation {
     private func writeDictation(_ value: String, to target: Binding<String>) {
         writingDictation = true
         defer { writingDictation = false }
-        if let chat, !value.isEmpty { Self.of(chat).wroteDictation = true }
+        if let chat {
+            let main = Self.of(chat)
+            if !UXLog.shared.isOn { main.clearComposeTiming() }
+            else if !value.isEmpty { main.wroteDictation = true }
+        }
         target.wrappedValue = value
     }
 

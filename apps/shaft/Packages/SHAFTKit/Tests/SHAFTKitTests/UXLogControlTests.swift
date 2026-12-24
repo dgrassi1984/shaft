@@ -100,7 +100,7 @@ struct UXLogControlTests {
         log.record(.control, "link")
         _ = log.closeSegment()
         _ = try fixture.rows()
-        let batches = try fixture.files().map { $0.deletingPathExtension().lastPathComponent }
+        let batches = try fixture.files().map { String($0.deletingPathExtension().lastPathComponent.prefix { $0 != "_" }) }
         #expect(batches.count == 3)
 
         await control.sendNow()
@@ -150,8 +150,15 @@ struct UXLogControlTests {
             _ = log.closeSegment()
             _ = try fixture.rows()
         }
-        let saved = try fixture.files().map { $0.deletingPathExtension().lastPathComponent }
-        #expect(saved.count == 2)
+        let files = try fixture.files()
+        try #require(files.count == 2)
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
+        let suffix = "_\(version)_\(build).jsonl"
+        #expect(files.allSatisfy { $0.lastPathComponent.hasSuffix(suffix) })
+        let saved = files.map { String($0.deletingPathExtension().lastPathComponent.prefix { $0 != "_" }) }
+        try FileManager.default.moveItem(at: files[0], to: fixture.directory.appending(path: saved[0] + "_1.2.3_42.jsonl"))
+        try FileManager.default.moveItem(at: files[1], to: fixture.directory.appending(path: saved[1] + ".jsonl"))
         let attempted = posts(server).count
         fixture.time.set(3 * 86_400)
         server.setAnswer { request in
@@ -164,8 +171,11 @@ struct UXLogControlTests {
         #expect(await eventually(within: .seconds(5)) {
             posts(server).count == attempted + 3 && control.waiting == 0
         })
-        let sent = posts(server).dropFirst(attempted).prefix(saved.count).compactMap { $0.json?["batch"] as? String }
-        #expect(sent == saved)
+        let sent = posts(server).dropFirst(attempted).prefix(saved.count)
+        #expect(sent.compactMap { $0.json?["batch"] as? String } == saved)
+        let apps = sent.compactMap { $0.json?["app"] as? [String: String] }
+        #expect(apps.compactMap { $0["version"] } == ["1.2.3", version])
+        #expect(apps.compactMap { $0["build"] } == ["42", build])
         try checkPosts(server)
     }
 

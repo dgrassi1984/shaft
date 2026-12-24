@@ -145,7 +145,8 @@ import Observation
               let segment = log.oldestSegment, segment.batch <= last {
             do {
                 let data = try Data(contentsOf: segment.url)
-                try await client.sendUX(batch: segment.batch, jsonLines: data)
+                let (version, build) = segment.release
+                try await client.sendUX(batch: segment.batch, jsonLines: data, version: version, build: build)
                 guard attached == attachment, enabled, !Task.isCancelled else { return }
                 lastSent = Date()
             } catch {

@@ -481,7 +481,7 @@ public final class APIClient: Sendable {
         request.timeoutInterval = 300
         let (data, _) = try await send(request, path: path, upload: bodyURL)
         let answer: SendResponse = try Self.decode(data, path: path)
-        UXLog.shared.acceptedSend(message.mid, cid: answer.chat, server: credential.baseURL)
+        UXLog.shared.acceptedSend(message.mid, server: credential.baseURL)
         return answer
     }
 
