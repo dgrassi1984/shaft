@@ -786,6 +786,23 @@ class WorkApiTest(AppTest):
         self.assertEqual(len(rows), 2)
         self.assertEqual({r["work"]["id"] for r in rows}, {self.ID})
 
+    def test_work_done_reopen_and_bad_fields(self):
+        route = self.PATH + "/" + self.ID
+        self.error(self.api(route, "POST", data={"action": "done"}), 409, "refused")
+        for action in ("done", "reopen"):
+            self.error(self.api(route, "POST", data={"action": action, "why": "Extra"}), 400, "bad_request")
+            self.error(self.api(self.PATH, "POST", data={"action": action}), 400, "bad_request")
+        self.error(self.api(self.PATH + "/gone", "POST", data={"action": "done"}), 404, "not_found")
+        with mock.patch("supervisor.waiting._items", return_value=[]):
+            self.assertEqual(self.get(route, method="POST", data={"action": "done"}), {"ok": True})
+            row = self.get(route)
+            self.assertEqual((row["state"], row["closable"]), ("quiet", False))
+            self.assertEqual(row["closed"], {"at": app_api.stamp(self.NOW.isoformat()), "by": "operator", "why": ""})
+            self.assertEqual(self.get(self.PATH)["works"], [])
+            self.assertEqual(self.get(route, method="POST", data={"action": "reopen"}), {"ok": True})
+            row = self.get(route)
+            self.assertEqual((row["state"], row["closed"], row["closable"]), ("delivered", None, True))
+
     def test_detail_resolves_each_linked_promise_group(self):
         from supervisor import work, work_groups
         promises = {f"c1103-1400-{i}": {"id": f"c1103-1400-{i}", "promise": "Review figures",

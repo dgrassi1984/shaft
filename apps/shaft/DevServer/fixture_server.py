@@ -2378,7 +2378,7 @@ def _act_work(base: Path, name: str, *, now=None) -> None:
             stamp = at.isoformat()
             work._save_record(data, key or "cycle:" + stamp, stamp,
                               {"ended_by": "limit" if failed else "finish"},
-                              {"work": [], "new": None if internal else {"title": title, "why": why},
+                              {"work": [], "news": [], "new": None if internal else {"title": title, "why": why},
                                "internal": internal, "change": change, "asks": asks, "finished": finished},
                               list(facts), list(messages))
             if not internal:

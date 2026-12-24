@@ -251,7 +251,21 @@ struct WorkDetailView: View {
                     .font(.subheadline)
                     .foregroundStyle(Color.textSecondary)
             }
+            if let closed = row.closed {
+                Label(closedLine(closed), systemImage: "checkmark.circle")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
+    }
+
+    private func closedLine(_ closed: WorkClosed) -> String {
+        let who = closed.by == "operator"
+            ? String(localized: "Closed by you")
+            : String(localized: "Closed by \(key.instance)")
+        let reason = closed.why.trimmingCharacters(in: .whitespacesAndNewlines)
+        return reason.isEmpty ? who : "\(who) · \(reason)"
     }
 
     private var waitingBanner: some View {
@@ -414,17 +428,39 @@ struct WorkDetailView: View {
         let targets = store.mergeTargets(for: key)
         ViewThatFits(in: .horizontal) {
             HStack(spacing: Design.Space.s8) {
+                closeToggleButton(detail)
                 openChatButton(detail)
                 mergeButton(disabled: targets.isEmpty)
                 followToggleButton(detail)
             }
             VStack(alignment: .leading, spacing: Design.Space.s8) {
+                closeToggleButton(detail)
                 openChatButton(detail)
                 mergeButton(disabled: targets.isEmpty)
                 followToggleButton(detail)
             }
         }
         .padding(.top, Design.Space.s4)
+    }
+
+    @ViewBuilder
+    private func closeToggleButton(_ detail: WorkDetail) -> some View {
+        if detail.row.closed != nil {
+            Button("Reopen") {
+                Task { await store.reopen(key) }
+            }
+            .buttonStyle(.bordered)
+        } else if detail.row.closable {
+            Button("Done") {
+                Task {
+                    if await store.done(key) {
+                        onStopped()
+                    }
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Color.brand)
+        }
     }
 
     @ViewBuilder

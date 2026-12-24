@@ -4,13 +4,14 @@ import multiprocessing
 import os
 import shutil
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
 from supervisor import commitments, core, dashboard, mail, messages, metrics, modelcall, runner, served, waiting, work
-from supervisor import battery, delete, panel, provider, settings, trial
+from supervisor import battery, broker, delete, jobs, panel, provider, settings, trial
 
 NAME = "example"
 NOW = datetime(2026, 11, 3, 15)
@@ -18,8 +19,9 @@ AT = "2026-11-03T14:00:00"
 START = "2026-11-03T13:50:00"
 
 
-def answer(*ids, new=None, internal=False, change="Made progress", asks="", finished=False):
-    return {"work": list(ids), "new": new, "internal": internal, "change": change, "asks": asks, "finished": finished}
+def answer(*ids, new=None, news=(), internal=False, change="Made progress", asks="", finished=False):
+    return {"work": list(ids), "news": list(news), "new": new, "internal": internal, "change": change,
+            "asks": asks, "finished": finished}
 
 
 def new(title="Prepare report"):
@@ -88,11 +90,12 @@ class WorkTest(unittest.TestCase):
             else:
                 ident = prompts[-1]["works"][0]["id"]
                 self.assertEqual(prompts[-1]["works"][0]["change"], "Made progress")
-                out = answer(ident, "w-unknown", asks="Invented question?")
+                out = answer(ident, "w-unknown", asks="Invented question?", news=[ident, "w-unknown"])
             return self.fake_answer(out, kw["check"], kw["log"])
 
-        with mock.patch.object(modelcall, "ask", side_effect=ask), mock.patch("supervisor.waiting._question_chat",
-                                                                              return_value="from"):
+        with mock.patch.object(modelcall, "ask", side_effect=ask), \
+                mock.patch.object(work, "_save_record", wraps=work._save_record) as save, \
+                mock.patch.object(waiting, "_question_chat", return_value="from"):
             work.file_pending(NAME)
             work.file_pending(NAME)
         data = work.load(NAME)
@@ -102,6 +105,7 @@ class WorkTest(unittest.TestCase):
         first, second = data["records"].values()
         self.assertEqual(first["at"], AT)
         self.assertEqual(first["works"], second["works"])
+        self.assertEqual(save.call_args.args[4]["news"], second["works"])
         self.assertEqual(first["ask"], {"file": "note.md", "quote": "Which date?"})
         self.assertIsNone(second["ask"])
         self.assertFalse(work.listing(NAME)["works"][0]["changed"])
@@ -391,6 +395,8 @@ class WorkTest(unittest.TestCase):
             self.assertEqual(work.listing(NAME)["works"][0]["state"], "stuck")
         with mock.patch.object(work, "_now", return_value=boundary + timedelta(seconds=1)):
             self.assertEqual(work.listing(NAME, all_rows=True)["works"][0]["state"], "quiet")
+        work.close(NAME, ident, "operator")
+        self.assertEqual(work.detail(NAME, ident)["state"], "quiet")
 
     def test_success_between_cut_short_cycles_does_not_leave_work_stuck(self):
         ident = self.put(answer(new=new()), ep=cycle(ended_by="timeout"))
@@ -456,6 +462,210 @@ class WorkTest(unittest.TestCase):
         work.change(NAME, third, "follow")
         self.assertEqual(work.listing(NAME)["works"][0]["id"], third)
 
+    def test_2026_12_24_checks_with_no_news_used_to_keep_old_work_open(self):
+        ident = self.put(answer(new=new()), "2026-11-01T14:00:00")
+        delivery = work._fact("message", AT, "report.md", "Report ready")
+        self.put(answer(ident), facts=[delivery])
+        self.assertTrue(work.detail(NAME, ident)["closable"])
+        work.close(NAME, ident, "operator")
+        closed = {"at": work._iso(NOW), "by": "operator", "why": ""}
+        later = "2026-11-03T15:10:00"
+        with mock.patch.object(work, "_now", return_value=NOW + timedelta(minutes=15)):
+            self.put(answer(ident, change=""), later)
+            work.close(NAME, ident, "instance", "Closed earlier")
+            row = work.detail(NAME, ident)
+            self.assertEqual((row["state"], row["closed"], row["closable"]), ("quiet", closed, False))
+            self.assertEqual(work.listing(NAME)["works"], [])
+            # The operator closed it before the running cycle delivered its result.
+            self.put(answer(ident), later, facts=[{**delivery, "at": later}])
+            row = work.detail(NAME, ident)
+            self.assertEqual((row["state"], row["closed"]), ("delivered", None))
+
+    def test_instance_closes_running_work_and_a_later_result_reopens_it(self):
+        ident = self.put(answer(new=new()))
+        live = (None, {ident}, None)
+        with mock.patch.object(work, "_live_now", return_value=live):
+            with self.assertRaisesRegex(work.Refused, "Give a reason"):
+                work.close(NAME, ident, "instance", " \n ")
+            why = "  Report\n sent   token=secret-example " + "x" * 250
+            work.close(NAME, ident, "instance", why)
+        closure = work.load(NAME)["works"][ident]["closed"]
+        self.assertEqual(closure, {"at": work._iso(NOW), "by": "instance",
+                                  "why": ("Report sent token=[redacted] " + "x" * 250)[:200]})
+        self.assertEqual(work.detail(NAME, ident)["state"], "quiet")
+        later = "2026-11-03T15:10:00"
+        delivery = work._fact("message", later, "report.md", "Report ready")
+        # Both the closing cycle and a late-filed earlier cycle started before the closure.
+        with mock.patch.object(work, "_now", return_value=NOW + timedelta(minutes=20)):
+            self.put(answer(ident, news=[ident]), later, facts=[delivery])
+            self.put(answer(ident, news=[ident]), "2026-11-03T14:30:00")
+            row = work.detail(NAME, ident)
+            self.assertEqual((row["state"], row["closed"]), ("delivered", closure))
+            self.put(answer(ident, news=[ident]), "2026-11-03T15:15:00",
+                     ep=cycle("2026-11-03T15:15:00", run_started="2026-11-03T15:12:00"))
+            row = work.detail(NAME, ident)
+            self.assertEqual((row["state"], row["closed"]), ("open", None))
+
+    def test_multi_work_delivery_and_ask_only_reopen_resolved_news_id(self):
+        first = self.put(answer(new=new()))
+        other = self.put(answer(new=new("Check figures")), "2026-11-03T14:10:00")
+        target = self.put(answer(new=new("Publish tables")), "2026-11-03T14:20:00")
+        work.change(NAME, first, "merge", into=target)
+        for ident in (target, other):
+            work.close(NAME, ident, "operator")
+        later = "2026-11-03T15:10:00"
+        self.put(answer(target, other, news=[first], asks="Which date?"), later,
+                 facts=[work._fact("message", later, "note.md", "Which date?")],
+                 delivered=[{"file": "note.md", "text": "Which date?"}])
+        self.assertIsNone(work.detail(NAME, target)["closed"])
+        self.assertEqual(work.detail(NAME, other)["closed"]["by"], "operator")
+
+    def test_new_promise_reopens_and_open_promises_always_show(self):
+        ident = self.put(answer(new=new()))
+        work.close(NAME, ident, "instance", "Sent the report")
+        pid = "c1103-1505-1"
+        at = "2026-11-03T15:05:00"
+        p = {"id": pid, "status": "open", "due": "2026-11-03T16:00:00", "made_at": at,
+             "promise": "Check figures", "criterion": "Figures checked"}
+        self.put(answer(ident), at, ep=p, key="promise:" + pid)
+        with mock.patch.object(work, "_promises", return_value={pid: p}), \
+                mock.patch.object(work, "_now", return_value=NOW + timedelta(minutes=10)):
+            row = work.detail(NAME, ident)
+            self.assertEqual((row["state"], row["closed"], row["closable"]), ("scheduled", None, False))
+            with work.edit(NAME) as data:
+                data["works"][ident]["closed"] = {"at": work._iso(NOW), "by": "operator", "why": ""}
+            self.assertEqual(work.detail(NAME, ident)["state"], "scheduled")
+            # Listed among the works still going on, not among the recent closures the limit can cut.
+            self.assertIn("| scheduled |", work.record_text(NAME, 1))
+
+    def test_a_cycle_with_no_recorded_start_does_not_undo_the_instances_closure(self):
+        ident = self.put(answer(new=new()))
+        work.close(NAME, ident, "instance", "Sent the report")
+        later = "2026-11-03T15:10:00"
+        self.put(answer(ident, news=[ident]), later, ep=cycle(later, run_started=None))
+        self.assertIsNotNone(work.load(NAME)["works"][ident]["closed"])
+
+    def test_closing_reads_the_slow_records_before_taking_the_lock(self):
+        ident = self.put(answer(new=new()))
+        locked = []
+
+        def waits(*_):
+            with work._lock(work._path(NAME).with_suffix(".lock"), wait=False) as held:
+                locked.append(not held)
+            return set()
+
+        with mock.patch.object(work, "_waiting_ids", side_effect=waits):
+            work.close(NAME, ident, "operator")
+        self.assertEqual(locked, [False])
+
+    def test_closure_refuses_missing_work_open_promises_waiting_and_operator_working(self):
+        ident = self.put(answer(new=new()))
+        with self.assertRaisesRegex(work.Missing, "no longer exists"):
+            work.close(NAME, "w-00000000", "operator")
+        pid = "c1103-1400-1"
+        self.put(answer(ident), key="promise:" + pid)
+        for who in ("operator", "instance"):
+            with self.assertRaisesRegex(work.Refused, "promise must be settled"):
+                work.close(NAME, "promise:" + pid, who, "Finished report")
+            with mock.patch.object(work, "_promises", return_value={pid: {"status": "overdue"}}):
+                with self.assertRaisesRegex(work.Refused, "promise must be settled"):
+                    work.close(NAME, ident, who, "Finished report")
+            waiting._items.return_value = [{"work": {"id": ident}}]
+            with self.assertRaisesRegex(work.Refused, "waits for the operator's answer"):
+                work.close(NAME, ident, who, "Finished report")
+            waiting._items.return_value = []
+        with mock.patch.object(work, "_live_now", return_value=(None, {ident}, None)):
+            self.assertFalse(work.detail(NAME, ident)["closable"])
+            with self.assertRaisesRegex(work.Refused, "A cycle is working"):
+                work.close(NAME, ident, "operator")
+        self.assertIsNone(work.detail(NAME, ident)["closed"])
+
+    def test_merge_only_keeps_the_targets_closure_if_both_were_closed(self):
+        for source_closed, target_closed in ((True, True), (True, False), (False, True), (False, False)):
+            with self.subTest(source_closed=source_closed, target_closed=target_closed):
+                source = self.put(answer(new=new()))
+                target = self.put(answer(new=new("Check figures")), "2026-11-03T14:10:00")
+                if source_closed:
+                    work.close(NAME, source, "instance", "Done here")
+                if target_closed:
+                    work.close(NAME, target, "operator")
+                work.change(NAME, source, "merge", into=target)
+                closed = work.detail(NAME, source)["closed"]
+                expected = {"at": work._iso(NOW), "by": "operator", "why": ""} if source_closed and target_closed else None
+                self.assertEqual(closed, expected)
+
+    def test_old_store_loads_without_closed_and_malformed_closures_are_rejected(self):
+        ident = self.put(answer(new=new()))
+        self.assertNotIn("closed", work.load(NAME, strict=True)["works"][ident])
+        self.assertIsNone(work.detail(NAME, ident)["closed"])
+        good = {"at": work._iso(NOW), "by": "instance", "why": "Finished"}
+        for bad in (False, [], {}, {**good, "at": "bad"}, {**good, "by": "someone"},
+                    {**good, "why": None}, {**good, "extra": 1}):
+            data = work.load(NAME, strict=True)
+            data["works"][ident]["closed"] = bad
+            with self.subTest(bad=bad):
+                self.assertFalse(work._valid(data))
+        work.change(NAME, ident, "reopen")
+        self.assertIsNone(work.load(NAME, strict=True)["works"][ident]["closed"])
+
+    def test_work_done_broker_simulates_without_writing_and_respects_cutoff(self):
+        ident = self.put(answer(new=new(), change="Prior change"))
+        future = "2026-11-03T15:10:00"
+        later = self.put(answer(new=new("Later work")), future)
+        self.put(answer(ident, change="Later change", finished=True), "2026-11-03T15:11:00")
+        with mock.patch.object(work, "_now", return_value=NOW + timedelta(minutes=15)):
+            work.close(NAME, ident, "operator")
+        path = work._path(NAME)
+        before = path.read_bytes()
+        with mock.patch.object(broker.Broker, "_shared_folders", return_value={}), \
+                mock.patch.object(broker.Broker, "_make_egress", return_value=None):
+            replay = broker.ReplayBroker(NAME, self.root.parent.parent, {}, self.sup / "broker.log",
+                state_root=self.root, start_commit="a" * 40, as_of=NOW, cache={}, cache_lock=threading.Lock(),
+                billed="example@trial", tools_log=self.sup / "tools.log")
+            live = broker.Broker(NAME, self.root.parent.parent, {}, self.sup / "broker.log", root=self.root, network=False)
+        query = {"kind": "works"}
+        self.assertEqual(replay.call("record", query)["result"],
+                         f"{ident} | open | Prepare report | {AT} | Prior change")
+        missing = replay.call("work_done", {"work": later, "why": "Ready"})
+        self.assertEqual(missing, {"ok": False, "error": "That work no longer exists."})
+        args = {"work": ident, "why": "Report ready"}
+        done = replay.call("work_done", args)
+        self.assertEqual(done, {"ok": True, "result": "Closed “Prepare report”."})
+        self.assertIn("simulated: not saved", replay.trace[-1]["tags"])
+        self.assertIn("Closed by the instance", replay.call("record", query)["result"])
+        self.assertEqual(path.read_bytes(), before)
+        work.change(NAME, ident, "reopen")
+        live.unavailable = dict(jobs.OFF_IN_JOBS)
+        self.assertIn("in a scheduled job", live.call("work_done", args)["error"])
+        live.unavailable = {}
+        waiting._items.return_value = [{"work": {"id": ident}}]
+        self.assertEqual(live.call("work_done", args),
+                         {"ok": False, "error": "This work waits for the operator's answer."})
+        waiting._items.return_value = []
+        self.assertEqual(live.call("work_done", args), done)
+        self.assertEqual(work.load(NAME)["works"][ident]["closed"]["by"], "instance")
+
+    def test_record_works_lists_latest_first_limits_and_reports_corrupt_store(self):
+        old = self.put(answer(new=new("Old check")), "2026-11-03T13:30:00")
+        hidden = self.put(answer(new=new("Stopped check")), "2026-11-03T13:40:00")
+        done = self.put(answer(new=new("Delivered report")), "2026-11-03T13:45:00")
+        recent = self.put(answer(new=new("New check")))
+        work.change(NAME, hidden, "stop")
+        work.close(NAME, done, "operator")
+        lines = work.record_text(NAME, 3).splitlines()
+        self.assertEqual([line.split()[0] for line in lines], [recent, old, done])
+        self.assertIn("Closed by the operator", lines[-1])
+        self.assertEqual(work.record_text(NAME, 1).splitlines(), [lines[0], "1 more: ask with a higher limit."])
+        sent = work._fact("message", "2026-11-03T14:05:00", "note.md", "Report")
+        delivered = self.put(answer(new=new("Sent report"), finished=True), "2026-11-03T14:05:00", facts=[sent])
+        self.assertEqual([line.split()[0] for line in work.record_text(NAME, 4).splitlines()],
+                         [recent, old, delivered, done])
+        work.close(NAME, delivered, "operator")
+        with mock.patch.object(work, "_now", return_value=NOW + timedelta(days=8)):
+            self.assertEqual(work.record_text(NAME, 3), "No works to show.")
+        work._path(NAME).write_text("{broken")
+        self.assertIn("Cannot read work store", work.record_text(NAME, 1))
+
     def test_two_processes_edit_without_losing_updates(self):
         ctx = multiprocessing.get_context("fork")
         entered, other, release = ctx.Event(), ctx.Event(), ctx.Event()
@@ -491,11 +701,13 @@ class WorkTest(unittest.TestCase):
         with mock.patch.object(work, "_promises", return_value={pid: p}):
             row, = work.listing(NAME)["works"]
             self.assertEqual((row["id"], row["state"]), ("promise:" + pid, "scheduled"))
+            self.assertFalse(row["closable"])
         self.put(answer(internal=True), key="promise:" + pid)
         with mock.patch.object(work, "_promises", return_value={pid: p}):
             self.assertEqual(work.listing(NAME)["works"], [])
             self.assertEqual(work.listing(NAME)["unfiled"], 0)
         ident = self.put(answer(new=new()), key="promise:" + pid)
+        work.close(NAME, ident, "operator")
         with mock.patch.object(work, "_now", return_value=NOW + timedelta(days=31)), work.edit(NAME) as data:
             work._prune(data, {pid: p})
             self.assertIn(ident, data["works"])
@@ -563,6 +775,7 @@ class WorkTest(unittest.TestCase):
             thread.call_args.kwargs["target"]()
             row, = work.listing(NAME, background=True)["works"]
             self.assertEqual((row["state"], row["count"]), ("working", 0))
+            self.assertFalse(row["closable"])
             self.assertEqual(work.detail(NAME, row["id"])["state"], "working")
             self.assertEqual(work.load(NAME)["works"], {})
             thread.assert_called_once()

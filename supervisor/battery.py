@@ -73,6 +73,7 @@ EXAM_OFF = {"send_message", "list_instances", "delegate_coding", "secret_set", "
             "trial",
             "doc_suggestion",                 # acts on the live instance's document comments
             "job_fixed",                       # keyed by the live instance's name: scheduled job state
+            "work_done",                       # keyed by the live instance's name: Work page
             "withdraw_held", "record_order", "drop_order",   # keyed by the live instance's name
             "urgent_alert", "urgent_alert_end",         # keyed by the live instance's name
             "nothing_to_do",                   # an exam is not a cycle: it must not slow the live instance's wakes

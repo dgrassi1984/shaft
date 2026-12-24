@@ -356,6 +356,10 @@ SPECS = {
                        "showing as failing to the operator now. Its next run decides, and a new failure shows again. "
                        "Use only after fixing the cause and checking the fix. Give one line on what you fixed and "
                        "how you checked it.", {"plugin": S, "how": S}, ["plugin", "how"]),
+    "work_done": _spec("work_done", "Close a work on the operator's Work page once nothing is left to do, decide "
+                       "or wait for, or its moment has passed. Get its id from record(kind='works'). Give a short "
+                       "reason. A later record with something new brings it back. Settle open promises first with "
+                       "settle_commitment. Use only for work that is over.", {"work": S, "why": S}, ["work", "why"]),
     "withdraw_held": _spec("withdraw_held", "Withdraw one of your own held code changes so it is never re-gated. "
                            "record(kind='gate') lists your held ids. Give the reason you no longer want it.",
                            {"id": S, "reason": S}, ["id", "reason"]),
@@ -406,7 +410,8 @@ SPECS = {
         "called, with arguments and outcome), 'code_changes' (code changes of yours that passed the tests), "
         "'trials' (your trials of proposed changes: progress and verdicts), 'egress' (every connection your "
         "sandbox made to the internet through the proxy, or why it was refused), 'jobs' (your scheduled plugins: "
-        "their timers, recent runs, errors, wakes they asked for), 'consults' (your model consultations in "
+        "their timers, recent runs, errors, wakes they asked for), 'works' (your works on the operator's Work "
+        "page with their ids, newest first and delivered ones last, then recent closures), 'consults' (your model consultations in "
         "the last 7 days), 'calendar' (calendar write attempts: before/after, outcome and Google answer), 'gate' "
         "(your last test-gate runs: time, outcome — kept, candidate-failed, baseline-failed, held, re-gated — failing "
         "tests, the last 3,000 characters of a failed gate's output, and your code changes held while the gate's "
@@ -424,7 +429,7 @@ SPECS = {
         "reasons for the difficulty, origin and value ratings, and the second judge's blind verdict where there is "
         "one); page back with `before`, or ask for one cycle's verdict with `cycle`. Use it to check your claims "
         "about yourself. (Your own tool traces are also in memory/episodes/*.jsonl.)",
-        {"kind": {"type": "string", "enum": ["judgments", "runs", "tools", "code_changes", "trials", "egress", "jobs",
+        {"kind": {"type": "string", "enum": ["judgments", "runs", "tools", "code_changes", "trials", "egress", "jobs", "works",
                                                     "consults", "calendar", "gate", "families",
                                                     "unrecorded_orders", "night_replays", "deliveries", "receipts"]},
          "message": {"type": "string", "description": "receipts: a message file from read_thread"},
@@ -3378,6 +3383,22 @@ class Broker:
         from . import jobs
         return jobs.mark_fixed(self.name, plugin, how)
 
+    def _work_done(self, work: str, why: str) -> str:
+        from . import work as works
+
+        try:
+            if isinstance(self, ReplayBroker):
+                data = works._snapshot(self.name, self.as_of, self.sim_work_closures)
+                w = works._close(data, work, "instance", why, works._promises(self.name, self.as_of), at=self.as_of)
+                self.sim_work_closures[w["id"]] = w["closed"]
+                self._tag("simulated: not saved")
+            else:
+                w = works.close(self.name, work, "instance", why)
+        except works.Refused as e:
+            raise tabs.Refused(str(e)) from None
+        title = " ".join(w["title"].split())
+        return f"Closed “{title}”."
+
     def _withdraw_held(self, id: str, reason: str) -> str:   # noqa: A002
         from . import gate_held
         return gate_held.withdraw(self.name, id, reason)
@@ -3880,6 +3901,11 @@ class Broker:
             text = (jobs._describe(self.name, limit, self.as_of, self.root, self.sim_job_fixes)
                     if isinstance(self, ReplayBroker) else
                     jobs.describe(self.name, limit, as_of=self.as_of, root=self.root if self.as_of else None))
+        elif kind == "works":
+            from . import work
+            text = work.record_text(self.name, limit, as_of=self.as_of,
+                                    closures=self.sim_work_closures if isinstance(self, ReplayBroker) else None)
+            return text if len(text) <= RUN_OUTPUT_CHARS else text[:RUN_OUTPUT_CHARS].rsplit("\n", 1)[0]
         elif kind == "gate":
             from . import gate_held
             # Its own rows only (gate-runs/<its name>.jsonl), never another instance's; a replay sees the runs before
@@ -3891,7 +3917,7 @@ class Broker:
             module = importlib.import_module(f".{LEDGER_KINDS[kind]}", __package__)
             text = module.record_text(self.name, limit=limit, as_of=self.as_of)
         else:
-            raise ValueError("kind must be judgments, runs, tools, code_changes, trials, egress, jobs, consults, calendar, "
+            raise ValueError("kind must be judgments, runs, tools, code_changes, trials, egress, jobs, works, consults, calendar, "
                              "gate, receipts, " + " or ".join([", ".join(list(LEDGER_KINDS)[:-1]),
                                                                  list(LEDGER_KINDS)[-1]]))
         text = text or "(nothing recorded yet)"
@@ -6927,6 +6953,7 @@ class ReplayBroker(Broker):
         self.sim_checks: list[dict] = []     # by the rest of the replay as a live cycle sees its own (orders.py)
         self.sim_withdrawn: set[str] = set()
         self.sim_job_fixes: list[dict] = []
+        self.sim_work_closures: dict[str, dict] = {}
         self.sim_cards: dict[str, list[dict]] = {}
         self._tags = threading.local()
 
