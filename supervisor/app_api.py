@@ -1230,9 +1230,9 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
             else:
                 _, said = web_chat.send(n, login, text, [], mid=mid, cid=cid, quoted=False)
         except BaseException as e:
-            if isinstance(e, web_chat.Refused) and draft and draft["app"] == "gmail" and answer["picked"] == [0]:
+            if isinstance(e, Exception) and draft and draft["app"] == "gmail" and answer["picked"] == [0]:
                 said = f"The email was sent. {n} was not told: {e}"   # nothing is left to press: the card closes
-            elif isinstance(e, web_chat.Refused) and draft and draft["app"] == "gdoc" and answer["picked"] == [0]:
+            elif isinstance(e, Exception) and draft and draft["app"] == "gdoc" and answer["picked"] == [0]:
                 said = f"{docs_card.said(outbox.get(n, draft['id']))} {n} was not told: {e}"
             elif isinstance(e, web_chat.Refused) and draft and draft["app"] == "browser":
                 said = outbox.get(n, draft["id"])["outcome"] + f" The instance was not told: {e}"
@@ -1369,11 +1369,13 @@ def _doc_answered(n: str, draft: dict, answer: dict) -> str:
     closes the proposal with the document as it is."""
     from . import docs_card, google, outbox
     if answer["picked"] != [0]:
-        return "\n\n" + docs_card.told(outbox.discard(n, draft["id"], answer["ts"]))
+        return "\n\n" + docs_card.told(docs_card.decline(n, draft["id"], answer["ts"]))
+    # after a press whose answer was lost, "not applied" would be more than SHAFT knows
+    no = "Nothing more was written" if draft.get("attempt") else "Not applied"
     try:
         return "\n\n" + docs_card.told(docs_card.apply(n, draft["id"]))
     except outbox.Refused as e:
-        raise Refusal(409, "not_applied", f"Not applied: {e}") from None
+        raise Refusal(409, "not_applied", f"{no}: {e}") from None
     except google.ForbiddenWrite:
         raise
     except docs_card.Unknown as e:
@@ -1381,7 +1383,7 @@ def _doc_answered(n: str, draft: dict, answer: dict) -> str:
                                           "and never makes it twice.") from None
     except Exception as e:   # Google's refusal or a network failure: said as it is, so he can retry or log in again
         what = str(e) if isinstance(e, (google.ApiError, google.AccountError)) else f"{type(e).__name__}: {e}"
-        raise Refusal(502, "not_applied", f"Not applied: {what}", **fix_of(e)) from None
+        raise Refusal(502, "not_applied", f"{no}: {what}", **fix_of(e)) from None
 
 
 def _mail_draft(req: Request, n: str) -> Response:

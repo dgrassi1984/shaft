@@ -2709,7 +2709,7 @@ class Broker:
         out = []
         grants, calendars, drives = self.mail_grants(), self.calendar_grants(), self.gdrive_grants()
         chats, meetings, shortcuts = self.gchat_grants(), self._meeting_aliases(), self.shortcut_grants()
-        docs = self.gdocs_grants() if self.as_of is None else []   # a past version of a document cannot be read
+        docs = self.gdocs_grants()
         reminders_on, messengers = self.reminders_on(), self.messenger_grants()
         location_on = reminders_on and self.location_on()
         printers = self.printer_grants()
@@ -4931,12 +4931,11 @@ class Broker:
     # -- the Google Docs the operator chose for changes (gdoc_edit.py, docs_card.py) ---------------------------------
     def gdocs_grants(self) -> list[dict]:
         from .core import gdocs_grants
-        return gdocs_grants(self.name) if self.grants_allowed else []
+        # none in a replay: a past version of a document cannot be read
+        return gdocs_grants(self.name) if self.grants_allowed and self.as_of is None else []
 
     def _gdoc(self, id: str):   # noqa: A002
         from . import gdoc_edit, google
-        if self.as_of is not None:
-            raise gdoc_edit.Refused("Google Docs cannot be read as they were: not available in a replay")
         handle = str(id or "").strip()
         grant = next((g for g in self.gdocs_grants() if f"{g['account']}/{g['file']}" == handle), None)
         if grant is None:

@@ -159,12 +159,12 @@ def mail_of(name: str, message: dict) -> dict | None:
 
 def typed_of(name: str, message: dict, app: str) -> dict | None:
     """The draft of `app` whose card a logged message is, or None. At its push the draft does not name its card yet:
-    until it does, the message's topic names the draft."""
+    until it does, the message's topic names the draft (which may take its card between the two looks)."""
     if found := of_card(name, message["file"]):
         return found if found["app"] == app else None
     m = re.fullmatch(r"draft (d-[0-9a-f]{12})", str(message.get("topic") or ""))
-    return next((d for d in _load(name) if d["id"] == m[1] and d["app"] == app and not d.get("card")), None) \
-        if m else None
+    return next((d for d in _load(name) if d["id"] == m[1] and d["app"] == app
+                 and d.get("card") in (None, "", message["file"])), None) if m else None
 
 
 def browser_of(name: str, message: dict) -> dict | None:

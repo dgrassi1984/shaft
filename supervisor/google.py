@@ -137,6 +137,7 @@ CLIENT_RE = ALIAS_RE                                 # an OAuth client's name (G
 QUOTA_WAIT_S = 60
 urlopen = urllib.request.urlopen
 sleep = time.sleep
+_PRESSED = object()       # what Account._response takes as the operator's press; never leaves this module
 
 
 class AccountError(RuntimeError):
@@ -498,7 +499,7 @@ class Account:
                 or f'"id": "{draft_id}"'.encode() not in body.split(b"message/rfc822", 1)[0]:
             raise ForbiddenWrite("refused: only an existing draft can be sent")
         return self._response("POST", GMAIL_DRAFT_SEND, body, json.load, 60, headers={"Content-Type": content_type},
-                              pressed=True, uploadType="multipart")
+                              pressed=_PRESSED, uploadType="multipart")
 
     def edit_google_doc(self, file: str, revision: str, requests: list[dict]) -> dict:
         """Insert and delete text in one Google Doc (gdoc_edit.apply): the operator's Apply on the card that shows the
@@ -509,7 +510,7 @@ class Account:
             raise ForbiddenWrite("refused: only text changes to one revision of a Google Doc")
         return self._response("POST", f"{GOOGLE_DOCS}/{file}:batchUpdate",
                               {"requests": requests, "writeControl": {"requiredRevisionId": revision}}, json.load, 60,
-                              pressed=True)
+                              pressed=_PRESSED)
 
     def patch(self, url: str, body: dict, *, etag: str = "", **params) -> dict:
         return self._request("PATCH", url, body, headers={"If-Match": etag} if etag else {}, **params)
@@ -532,10 +533,11 @@ class Account:
 
         return self._response("GET", url, None, read, timeout, **params)
 
-    def _response(self, method, url, body, read, timeout, *, headers=None, pressed=False, **params):
+    def _response(self, method, url, body, read, timeout, *, headers=None, pressed=None, **params):
         """JSON and byte reads share refresh and quota handling; transport errors propagate unchanged. `pressed`: one of
-        the two writes that follow only the operator's press on a card, made by their own methods above."""
-        if not (pressed and method == "POST" and (url == GMAIL_DRAFT_SEND or url.startswith(GOOGLE_DOCS + "/"))):
+        the two writes that follow only the operator's press on a card, made by their own methods above (no
+        keyword of a caller of post or upload can stand for it)."""
+        if not (pressed is _PRESSED and method == "POST" and (url == GMAIL_DRAFT_SEND or url.startswith(GOOGLE_DOCS + "/"))):
             check_gmail_write(method, url)
             check_drive_write(method, url)
         drive_create = method == "POST" and url == DRIVE_CREATE

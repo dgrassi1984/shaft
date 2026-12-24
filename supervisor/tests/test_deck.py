@@ -664,7 +664,7 @@ class DeckTest(test_app_api.AppTest):
             self.assertIn(b"PK\x03\x04test", upload.data)
             account["scope"] = ""
             response = self.error(self.api(url, "POST", request), 409, "refused")
-            self.assertIn("Exporting to Google Slides needs Log in again.", response["message"])
+            self.assertIn("Exporting to Google Slides and changing Google Docs need Log in again.", response["message"])
             opened.assert_called_once()
         self.assertEqual(broker.DRIVE_TOOLS, ("drive_search", "drive_read", "drive_download"))
         self.assertFalse([tool for tool in broker.SPECS if re.search(r"slides|deck|drive_(?:write|create|upload)", tool)])
