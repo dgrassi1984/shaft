@@ -59,7 +59,7 @@ public final class MannerListener: @unchecked Sendable {
         lock.withLock {
             guard on, let first = turn.pieces.first else { return nil }
             let from = max(first.audio?.lowerBound ?? measuredUntil, measuredUntil)
-            measuredUntil = turn.endedAt
+            measuredUntil = max(measuredUntil, turn.endedAt)
             guard from.isFinite, from < turn.endedAt else { return nil }
             let words = MannerAlignment.align(turn.pieces, frames: tracker.heard(from: from, to: turn.endedAt)) ?? []
             return tracker.summary(words: words, text: turn.pieces.map(\.text).joined(separator: " "),

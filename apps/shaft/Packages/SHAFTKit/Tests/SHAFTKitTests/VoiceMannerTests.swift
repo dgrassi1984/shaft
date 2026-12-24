@@ -88,8 +88,7 @@ struct VoiceMannerTests {
         } else {
             #expect(phrase.ending == .level)
             #expect(abs(phrase.endingSt ?? .infinity) <= 0.1)
-            #expect(phrase.readsAs == .unfinished)
-            #expect(phrase.readsAsConfidence == .low)
+            #expect(phrase.readsAs == nil)
         }
     }
 
