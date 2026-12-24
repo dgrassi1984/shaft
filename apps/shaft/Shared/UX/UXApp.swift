@@ -23,13 +23,18 @@ enum UXApp {
         started = true
         #if os(iOS)
         UXLog.shared.surface = UIDevice.current.userInterfaceIdiom == .pad ? .ipad : .iphone
-        if UIApplication.shared.applicationState != .background { launchStart = processStart() }
+        // A scene app is still "background" here whoever opened it: a launch by hand is told by its scene, which comes to
+        // the front at once (openedAtOnce). A process the system warmed up began long before anyone asked for it.
+        let begun = Date().timeIntervalSince1970
+        let warmed = ProcessInfo.processInfo.environment["ActivePrewarm"] == "1"
+        launchStart = warmed ? begun : processStart()
         for name in [UIScene.willEnterForegroundNotification, UIScene.didActivateNotification,
                      UIScene.didEnterBackgroundNotification] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { note in
                 let scene = note.object as? UIScene
                 MainActor.assumeIsolated {
                     guard let scene else { return }
+                    if name != UIScene.didEnterBackgroundNotification { openedAtOnce(since: begun) }
                     let background = name == UIScene.didEnterBackgroundNotification
                     if let car = scene as? CPTemplateApplicationScene {
                         carVisibility(car, inFront: !background)
@@ -106,6 +111,14 @@ enum UXApp {
     }
 
     #if os(iOS)
+    private static var opened = false
+
+    private static func openedAtOnce(since begun: TimeInterval) {
+        guard !opened else { return }
+        opened = true
+        if Date().timeIntervalSince1970 - begun > 3 { launchStart = nil }   // begun for a notification, opened later
+    }
+
     private static var phoneInFront = false
     private static var cars: Set<ObjectIdentifier> = []
     private static var visibleCars: Set<ObjectIdentifier> = []

@@ -322,7 +322,9 @@ extension UXLog {
         var found: [Segment] = []
         for url in ordered {
             guard let data = try? Data(contentsOf: url) else { return [] }
-            found.append(Segment(url: url, count: data.split(separator: 10).count, bytes: data.count))
+            // One row a line. Counted, not split: the whole queue (20 MB at most) is read once, as the app opens.
+            let count = data.withUnsafeBytes { $0.reduce(0) { $1 == 10 ? $0 + 1 : $0 } }
+            found.append(Segment(url: url, count: count, bytes: data.count))
         }
         segments = found
         if let last = found.last, let serial = Int(last.batch.prefix(19)) { lastBatch = max(lastBatch, serial) }

@@ -6,7 +6,7 @@ import AppKit
 
 // The apps' own Button, Toggle, Picker and Link. A type of this module hides SwiftUI's of the same name, so every
 // control written in the apps is one of these, with nothing to remember at the call site: it draws SwiftUI's control
-// and, while "Log everything" is on (Settings, This device), records its use in the interaction log (docs/app-api.md,
+// and, while "Log everything" is on (Settings, General), records its use in the interaction log (docs/app-api.md,
 // the interaction log) with its place in the source.
 //
 // What is recorded is the string catalog's key ("Delete %@?"), never the text shown: a name put into a title is an
