@@ -12,7 +12,7 @@ chunk directory. See the [meeting API](app-api.md#20-meetings) for request and r
 
 ## Record on iPhone or iPad
 
-Open **Meetings** from the chat switcher on iPhone (it opens over the chat, **Back** returns to it) or the sidebar on
+Open **Meetings** from the conversation list on iPhone (it opens over the chat, **Back** returns to it) or the sidebar on
 iPad (it shows where a chat does: the meetings beside the meeting open). Tell the people in the meeting
 that you are recording, then tap **Record**. SHAFT records one channel from the microphone. iOS keeps
 other apps' audio and phone call audio out of the recording. End voice mode before recording a meeting.

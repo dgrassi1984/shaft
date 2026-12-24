@@ -59,6 +59,16 @@ struct NativeChromePinTests {
         #expect(!phone.contains(".navigationDestination(item:"))
     }
 
+    /// Bug (2026-12-24): the phone's button at the top left brought the conversations up from the bottom, at half height.
+    /// They come from the button's side, at full height; and with no sheet its presentation cannot hang on their list, as
+    /// it did for a minute (2026-12-23). Over a pushed screen a swipe to the right is Back, not the drawer.
+    @Test func thePhonesConversationsAreADrawerNotASheet() throws {
+        let ios = try shared("iOS/IOSRoot.swift")
+        #expect(ios.contains("PhoneDrawer(isOpen: $switching, opens: place == .chat && path.isEmpty)"))
+        #expect(!ios.contains(".sheet(isPresented: $switching)"))
+        #expect(!ios.contains(".presentationDetents("))
+    }
+
     /// Bug (2026-12-01): on the Mac the Reminders `List` (an NSTableView) inserted the rows that loaded after it appeared
     /// at its 24 pt estimate and never measured them again until the window was resized: only each title showed, its
     /// details and Done/Snooze/Cancel cut off. The Mac lays them out in a ScrollView; iOS keeps its List, which sizes.
