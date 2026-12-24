@@ -43,7 +43,8 @@ struct WatchVoiceTurn: Sendable {
     /// It ended with the hold: its words say whose it was.
     private var doubtful = false
     /// It began over the reply; and the reply ended meanwhile, so there is nothing to go on with.
-    private var overReply = false, replyOver = false
+    private(set) var overReply = false
+    private var replyOver = false
     /// The reply's last sentences said aloud.
     private var spoken: [String] = []
     /// A voice over the reply must be louder than this: raised past its own voice each time that was taken for yours.

@@ -10,13 +10,16 @@ public struct WatchVoicePart: Sendable, Equatable {
     public var last: Bool
     /// 16 kHz mono PCM16, little endian.
     public var pcm: Data
+    /// It began over the reply or right after it: the reply's own voice may be in it.
+    public var over: Bool
 
-    public init(instance: String, utterance: UUID, index: Int, last: Bool, pcm: Data) {
+    public init(instance: String, utterance: UUID, index: Int, last: Bool, pcm: Data, over: Bool = false) {
         self.instance = instance
         self.utterance = utterance
         self.index = index
         self.last = last
         self.pcm = pcm
+        self.over = over
     }
 
     public init?(_ dictionary: [String: Any]) {
@@ -24,11 +27,13 @@ public struct WatchVoicePart: Sendable, Equatable {
               !instance.isEmpty, let id = dictionary["utterance"] as? String, let utterance = UUID(uuidString: id),
               let index = dictionary["index"] as? Int, let last = dictionary["last"] as? Bool,
               let pcm = dictionary["pcm"] as? Data else { return nil }
-        self.init(instance: instance, utterance: utterance, index: index, last: last, pcm: pcm)
+        self.init(instance: instance, utterance: utterance, index: index, last: last, pcm: pcm,
+                  over: dictionary["over"] as? Bool == true)
     }
 
     public var dictionary: [String: Any] {
-        ["op": "voice", "instance": instance, "utterance": utterance.uuidString, "index": index, "last": last, "pcm": pcm]
+        ["op": "voice", "instance": instance, "utterance": utterance.uuidString, "index": index, "last": last, "pcm": pcm,
+         "over": over]
     }
 }
 

@@ -55,18 +55,28 @@ public final class MannerListener: @unchecked Sendable {
         lock.withLock { if on { tracker.hear(buffer, endingAt: endingAt) } }
     }
 
+    /// Measured on a copy: the microphone, which takes the same lock, never waits for it.
     func manner(of turn: SaidTurn) -> SpokenManner? {
-        lock.withLock {
+        let taken: (MannerTracker, TimeInterval)? = lock.withLock {
             guard on, let first = turn.pieces.first else { return nil }
             let from = max(first.audio?.lowerBound ?? measuredUntil, measuredUntil)
             measuredUntil = max(measuredUntil, turn.endedAt)
             guard from.isFinite, from < turn.endedAt else { return nil }
-            let words = MannerAlignment.align(turn.pieces, frames: tracker.heard(from: from, to: turn.endedAt)) ?? []
-            return tracker.summary(words: words, text: turn.pieces.map(\.text).joined(separator: " "),
-                                   from: from, to: turn.endedAt, excluding: turn.playing,
-                                   previousSpeechEndedAt: turn.answeringSpeechEndedAt)
+            return (tracker, from)
         }
+        guard var (measured, from) = taken else { return nil }
+        // Text and sound do not agree: neither would how it ended.
+        guard let words = MannerAlignment.align(turn.pieces, frames: measured.heard(from: from, to: turn.endedAt))
+        else { return nil }
+        let manner = measured.summary(words: words, text: turn.pieces.map(\.text).joined(separator: " "),
+                                      from: from, to: turn.endedAt, excluding: turn.playing,
+                                      previousSpeechEndedAt: turn.answeringSpeechEndedAt)
+        lock.withLock { if on { tracker.learn(from: measured) } }
+        return manner.map { SpokenManner(phrases: $0.phrases.suffix(Self.mostPhrases)) }
     }
+
+    /// As many as the server takes (supervisor/manner.py, MAX_PHRASES): of a very long turn, the last ones.
+    static let mostPhrases = 40
 
     /// A whole recording transcribed elsewhere (the watch's), 16 kHz mono: how it was said, as `text`.
     public func manner(of samples: [Int16], saying text: String) -> SpokenManner? {

@@ -15,9 +15,9 @@ final class WatchRelay: NSObject {
     private let meetings: IOSMeetingRecorder
     private let uploadMeetings: @MainActor () async -> Void
     private var voiceClips = WatchVoiceClips()
-    /// How the last thing said on the watch to each instance was said, until its words come back to be sent.
+    /// How the last thing said on the watch to each instance was said, until those very words come back to be sent.
     private var mannerListeners: [String: MannerListener] = [:]
-    private var lastManner: [String: SpokenManner] = [:]
+    private var lastManner: [String: (text: String, manner: SpokenManner)] = [:]
     private static let pairFirst = "Open SHAFT on your iPhone and pair it first."
 
     init(model: AppModel, meetings: IOSMeetingRecorder, uploadMeetings: @escaping @MainActor () async -> Void) {
@@ -85,7 +85,10 @@ final class WatchRelay: NSObject {
             var clips: WatchReplyPayload?
             if var reply = await WatchDesk.handle(request, client: client,
                                                  language: { VoicePreferences.language(for: $0) },
-                                                 manner: { self.lastManner.removeValue(forKey: $0)?.fitted(to: $1) },
+                                                 manner: { instance, text in
+                                                     let last = self.lastManner.removeValue(forKey: instance)
+                                                     return last?.text == text ? last?.manner.fitted(to: text) : nil
+                                                 },
                                                  answer: { value in
                 var value = value
                 if var reply = value.reply {
@@ -152,7 +155,9 @@ final class WatchRelay: NSObject {
                 let listener = mannerListeners[instance] ?? MannerListener()
                 mannerListeners[instance] = listener
                 listener.enable(client.hearsManner(instance))
-                lastManner[instance] = await Task.detached { listener.manner(of: samples, saying: text) }.value
+                if !part.over, let manner = await Task.detached(operation: { listener.manner(of: samples, saying: text) }).value {
+                    lastManner[instance] = (text, manner)
+                }
                 result = WatchVoiceAnswer(text: text)
             } catch let error as APIError where error.isUnpaired {
                 result = WatchVoiceAnswer(error: Self.pairFirst)

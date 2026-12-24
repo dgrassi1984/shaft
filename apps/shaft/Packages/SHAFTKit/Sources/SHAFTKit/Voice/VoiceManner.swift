@@ -443,6 +443,14 @@ struct MannerTracker {
         return phrases.isEmpty ? nil : SpokenManner(phrases: phrases)
     }
 
+    /// What a summary made on a copy of this learnt of the speaker's usual voice.
+    mutating func learn(from copy: MannerTracker) {
+        usualPitch = copy.usualPitch
+        usualLevel = copy.usualLevel
+        usualPace = copy.usualPace
+        summarizedThrough = copy.summarizedThrough
+    }
+
     mutating func reset() { self = Self() }
 
     private static func segments(words: [TranscriptEvent.Word], text: String, range: ClosedRange<TimeInterval>,

@@ -41,6 +41,7 @@ enum MannerAlignment {
             for start in 0..<words.count where cost[start].isFinite {
                 for end in (start + 1)...words.count {
                     let expected = (upTo[end] - upTo[start]) * unit
+                    if expected > 3 * length, end > start + 1 { break }
                     var price = cost[start] + pow(log(expected / length), 2) * min(length, expected) * 10
                     if index < stretches.count - 1, end < words.count, !words[end - 1].breaks { price += 1 }
                     if let audio = words[start].audio { price += 4 * max(0, audio.lowerBound - stretch.upperBound - 0.3) }

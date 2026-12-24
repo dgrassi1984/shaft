@@ -170,6 +170,44 @@ struct MannerWiringTests {
         #expect(listener.manner(of: firstTurn) == nil)
     }
 
+    /// More stretches of voice than words: nothing is said of a turn whose text is not what was heard.
+    @Test func listenerAbstainsWhenTextAndSoundDisagree() throws {
+        let listener = MannerListener()
+        listener.enable(true)
+        for end in [1.6, 3.2, 4.8] { listener.hear(try tone(), endingAt: end) }
+        let turn = SaidTurn(pieces: [.init(text: "Take that", audio: 0.3...4.6)], endedAt: 4.6)
+        #expect(listener.manner(of: turn) == nil)
+    }
+
+    @Test func aVeryLongTurnSendsNoMorePhrasesThanTheServerTakes() throws {
+        let listener = MannerListener()
+        listener.enable(true)
+        var pieces: [SaidTurn.Piece] = []
+        for index in 1...50 {
+            let end = 1.6 * Double(index)
+            listener.hear(try tone(), endingAt: end)
+            pieces.append(.init(text: "Take that road.", audio: (end - 1.3)...(end - 0.2)))
+        }
+        let manner = try #require(listener.manner(of: SaidTurn(pieces: pieces, endedAt: 79.8)))
+        #expect(manner.phrases.count == MannerListener.mostPhrases)
+    }
+
+    @Test func aWatchClipSaysWhenItBeganOverTheReply() throws {
+        let part = WatchVoicePart(instance: "example", utterance: UUID(), index: 0, last: true, pcm: Data([0, 0]), over: true)
+        #expect(WatchVoicePart(part.dictionary) == part)
+        var older = part.dictionary
+        older["over"] = nil
+        #expect(try #require(WatchVoicePart(older)).over == false)
+    }
+
+    @Test func coworkKnowsWhenItsOwnVoiceWasPlaying() {
+        var voice = CoworkOwnVoice()
+        voice.started(1, text: "Fatto.", at: 10)
+        voice.finished(1, at: 11)
+        #expect(voice.played(until: 20).contains { $0.contains(11.3) })
+        #expect(!voice.played(until: 20).contains { $0.contains(13) })
+    }
+
     private func transcript(_ text: String, at: TimeInterval, audio: ClosedRange<TimeInterval>? = nil,
                             final: Bool = true) -> VoiceInput {
         .transcript(TranscriptEvent(text: text, isFinal: final, at: at, audio: audio))

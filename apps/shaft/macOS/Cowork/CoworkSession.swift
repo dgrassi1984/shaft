@@ -1008,7 +1008,7 @@ final class CoworkSession {
         // Before the capture is cleared; with the name he called it by, which `fitted` takes out with the words not sent.
         let manner = capture.startedAt.flatMap { began in
             source?.0.manner(of: SaidTurn(pieces: [.init(text: capture.text, audio: min(began, lastWord)...lastWord)],
-                                          endedAt: lastWord))
+                                          endedAt: lastWord, playing: ownVoice.played(until: now)))
         }
         liveID = nil
         clear()

@@ -30,6 +30,8 @@ final class WatchVoiceSession {
     @ObservationIgnored private var unmeasured = Data()
     @ObservationIgnored private var time: TimeInterval = 0
     @ObservationIgnored private var lastTurn: TimeInterval = 0
+    /// The reply was last sounding then.
+    @ObservationIgnored private var spokeAt = -TimeInterval.infinity
     @ObservationIgnored private var utterance: Utterance?
     @ObservationIgnored private var opening = 0
 
@@ -37,6 +39,7 @@ final class WatchVoiceSession {
     private struct Utterance {
         let id = UUID()
         var pcm: Data
+        let over: Bool
         var sent = 0
         var index = 0
         var ended = false
@@ -96,6 +99,7 @@ final class WatchVoiceSession {
         unmeasured = Data()
         time = 0
         lastTurn = 0
+        spokeAt = -.infinity
         show()
     }
 
@@ -150,6 +154,7 @@ final class WatchVoiceSession {
                 recent = Data((recent + frame).suffix(Int(WatchVoiceAudio.micRate * WatchVoiceTurn.preRoll) * 2))
             }
             act(turn.level(Self.level(frame), at: time))
+            if turn.state == .speaking { spokeAt = time }
         }
         send()
         if turn.state == .hearing || turn.state == .speaking { lastTurn = time }
@@ -171,7 +176,7 @@ final class WatchVoiceSession {
         for action in actions {
             switch action {
             case .begin:
-                utterance = Utterance(pcm: recent)
+                utterance = Utterance(pcm: recent, over: turn.overReply || time - spokeAt < 1)
                 problem = nil
                 recent = Data()
             case .finish:
@@ -220,7 +225,7 @@ final class WatchVoiceSession {
         let end = min(current.pcm.count, current.sent + WatchVoicePart.maxBytes)
         let part = WatchVoicePart(instance: instance, utterance: current.id, index: current.index,
                                   last: current.ended && end == current.pcm.count,
-                                  pcm: current.pcm.subdata(in: current.sent..<end))
+                                  pcm: current.pcm.subdata(in: current.sent..<end), over: current.over)
         utterance?.sending = true
         Task {
             let answer = await Self.ask(part)
