@@ -262,6 +262,7 @@ final class CoworkHotKeys {
     private func handleCancel(_ id: UInt32, pressed: Bool) {
         if pressed {
             guard cancelKeysDown.insert(id).inserted else { return }
+            UXLog.shared.record(.control, "shortcut", ["action": .word("cowork_cancel"), "via": .word("key")])
             session.cancelTalk()
         } else {
             cancelKeysDown.remove(id)
@@ -341,6 +342,12 @@ final class CoworkHotKeys {
     private func handle(_ action: CoworkShortcutAction, pressed: Bool) {
         if pressed {
             guard keysDown.insert(action).inserted else { return }
+            let name: UXWord = switch action {
+            case .toggle: "cowork_toggle"
+            case .hold: "cowork_hold"
+            case .send: "cowork_send"
+            }
+            UXLog.shared.record(.control, "shortcut", ["action": .word(name), "via": .word("key")])
         } else {
             guard keysDown.remove(action) != nil else { return }
         }

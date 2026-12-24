@@ -142,7 +142,11 @@ struct QuickOpenPanel: View {
         .clipShape(shape)
         .overlay { shape.strokeBorder(Color.hairline, lineWidth: 1) }
         .shadow(color: .black.opacity(0.18), radius: 20, y: 8)
-        .onAppear { focused = true }
+        .uxScreen("quick_open")
+        .onAppear {
+            UXLog.shared.record(.notice, "window", ["kind": .word("quick_open")])
+            focused = true
+        }
         .task { await load() }
     }
 

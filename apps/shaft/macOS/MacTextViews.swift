@@ -162,7 +162,11 @@ final class ComposerNSTextView: NSTextView {
     private(set) var keyFlags: NSEvent.ModifierFlags = []
 
     override var acceptsFirstResponder: Bool { !behindTab && super.acceptsFirstResponder }
-    override func becomeFirstResponder() -> Bool { !behindTab && super.becomeFirstResponder() }
+    override func becomeFirstResponder() -> Bool {
+        guard !behindTab, super.becomeFirstResponder() else { return false }
+        UXLog.shared.record(.compose, "focus")
+        return true
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -261,6 +265,7 @@ final class ComposerNSTextView: NSTextView {
     func pasteFiles(from board: NSPasteboard) -> Bool {
         let files = Self.pasteAttachments(on: board)
         guard !files.isEmpty else { return false }
+        UXLog.shared.record(.compose, "attach", ["kind": .word("paste")])
         coordinator?.paste(files)
         return true
     }
@@ -290,6 +295,7 @@ final class ComposerNSTextView: NSTextView {
         guard !behindTab else { return false }
         let files = Self.dropAttachments(on: sender.draggingPasteboard)
         guard !files.isEmpty else { return super.performDragOperation(sender) }
+        UXLog.shared.record(.compose, "attach", ["kind": .word("drop")])
         coordinator?.paste(files)
         return true
     }

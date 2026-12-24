@@ -47,7 +47,10 @@ struct PhoneDrawer<Page: View, Panel: View>: View {
                 Color.black.opacity(0.4 * progress)
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
-                    .onTapGesture { isOpen = false }
+                    .onTapGesture {
+                        UXLog.shared.record(.control, "drawer_close")
+                        isOpen = false
+                    }
                     .accessibilityHidden(true)      // the panel has its own Close
                 panel
                     .frame(width: width)
@@ -96,7 +99,12 @@ struct PhoneDrawer<Page: View, Panel: View>: View {
         guard dragging else { return }
         dragging = false
         let open = velocity.map { DrawerMotion.opens(progress: progress, velocity: $0, width: width) } ?? isOpen
-        if open == isOpen { settle() } else { isOpen = open }
+        if open == isOpen {
+            settle()
+        } else {
+            UXLog.shared.record(.control, open ? "drawer_open" : "drawer_close")
+            isOpen = open
+        }
     }
 
     private func settle() {

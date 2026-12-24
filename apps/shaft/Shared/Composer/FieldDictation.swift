@@ -72,6 +72,46 @@ final class FieldDictation {
         return new
     }
 
+    @ObservationIgnored private var listeningAt: TimeInterval?
+    @ObservationIgnored private var firstTypedAt: TimeInterval?
+    @ObservationIgnored private var wroteDictation = false
+    @ObservationIgnored private var writingDictation = false
+
+    static func noteEdit(in chat: ChatStore, answer: Int? = nil, text: String) {
+        let main = of(chat)
+        let field = of(chat, answer: answer)
+        if text.isEmpty {
+            if chat.draft.text.isEmpty, chat.draft.quotes.allSatisfy({ $0.answer.isEmpty }) {
+                main.firstTypedAt = nil
+                main.wroteDictation = false
+            }
+        } else if !field.writingDictation, main.firstTypedAt == nil {
+            main.firstTypedAt = ProcessInfo.processInfo.systemUptime
+        }
+    }
+
+    static func recordSend(in chat: ChatStore) {
+        let main = of(chat)
+        defer {
+            main.firstTypedAt = nil
+            main.wroteDictation = false
+        }
+        guard UXLog.shared.isOn else { return }
+        let ms = main.firstTypedAt.map { Int((ProcessInfo.processInfo.systemUptime - $0) * 1000) }
+        let draft = chat.draft
+        UXLog.shared.record(.compose, "send", ms: ms, [
+            "chars": .int(draft.text.count), "attachments": .int(draft.attachments.count),
+            "dictated": .flag(main.wroteDictation), "quotes": .int(draft.quotes.count),
+        ])
+    }
+
+    private func writeDictation(_ value: String, to target: Binding<String>) {
+        writingDictation = true
+        defer { writingDictation = false }
+        if let chat, !value.isEmpty { Self.of(chat).wroteDictation = true }
+        target.wrappedValue = value
+    }
+
     /// The dictation last started: the one that listens, if any does.
     private static weak var latest: FieldDictation?
     /// The last run still letting go of the microphone: the next start, in this field or another, waits for it.
@@ -212,6 +252,8 @@ final class FieldDictation {
             return
         }
         phase = .listening
+        listeningAt = ProcessInfo.processInfo.systemUptime
+        UXLog.shared.record(.compose, "dictation", ["phase": .word("start")])
         if let client, audioCapture != nil {
             Task { await client.warmTranscription() }
         }
@@ -313,7 +355,7 @@ final class FieldDictation {
             let current = target.wrappedValue
             tracked.trackFieldEdit(to: current)
             if let updated = tracked.apply(refined: refined, to: current), updated != current {
-                target.wrappedValue = updated
+                writeDictation(updated, to: target)
             }
         }
         finishRefining(generation: mine)
@@ -493,7 +535,7 @@ final class FieldDictation {
         let new = text.text
         guard new != field.wrappedValue else { return }
         written = new
-        field.wrappedValue = new
+        writeDictation(new, to: field)
     }
 
     private func cancelRefinement() {
@@ -551,6 +593,11 @@ final class FieldDictation {
     /// claim goes back only once the microphone and the audio session are let go. When `tail` is non-zero, the audio
     /// tap keeps feeding the capture briefly before stopping so trailing syllables reach the WAV.
     private func letGo(tail: Duration = .zero, flush: Bool = false) {
+        if let listeningAt {
+            let ms = Int((ProcessInfo.processInfo.systemUptime - listeningAt) * 1000)
+            UXLog.shared.record(.compose, "dictation", ms: ms, ["phase": .word("stop")])
+            self.listeningAt = nil
+        }
         let source = source
         let graph = graph
         let wasClaimed = claimed

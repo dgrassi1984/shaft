@@ -39,6 +39,7 @@ struct VoicePicker: View {
                 }
             }
         }
+        .uxScreen("voice.picker")
         .task {
             await load()                  // the server's voices first: listing this device's can take long
             installed = await InstalledVoices.report().filter {

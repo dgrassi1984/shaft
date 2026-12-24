@@ -1,16 +1,27 @@
 import AppKit
+import SHAFTKit
 
 /// An `NSMenuItem` that runs a closure: the text views' own menu items.
+@MainActor
 final class MenuAction: NSObject {
     private let body: () -> Void
+    private let place: UXPlace
 
-    private init(_ body: @escaping () -> Void) { self.body = body }
+    private init(_ body: @escaping () -> Void, at place: UXPlace) {
+        self.body = body
+        self.place = place
+    }
 
     // Not `perform(_:)`: that is NSObject's performSelector:, which took the menu item for a selector and aborted.
-    @objc private func runAction(_ sender: Any?) { body() }
+    @objc private func runAction(_ sender: Any?) {
+        let via: UXWord = NSApp.currentEvent?.type == .keyDown ? "key" : "pointer"
+        UXLog.shared.record(.control, "menu", at: place, ["via": .word(via)])
+        body()
+    }
 
-    static func item(_ title: String, symbol: String? = nil, _ run: @escaping () -> Void) -> NSMenuItem {
-        let action = MenuAction(run)
+    static func item(_ title: String, symbol: String? = nil, file: StaticString = #fileID,
+                     line: UInt = #line, function: StaticString = #function, _ run: @escaping () -> Void) -> NSMenuItem {
+        let action = MenuAction(run, at: UXPlace(file: file, line: line, function: function))
         let item = NSMenuItem(title: title, action: #selector(runAction(_:)), keyEquivalent: "")
         item.target = action
         item.representedObject = action            // the item keeps its target alive

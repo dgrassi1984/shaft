@@ -162,6 +162,7 @@ struct TabStrip: View {
             .animation(reduceMotion || drag != nil ? nil : Design.Motion.spring, value: index)
             .id(tab.id)
             .onTapGesture {
+                UXControlLog.used("tab", title: nil, at: UXPlace(file: #fileID, line: #line, function: #function))
                 if LinkWindows.click == .window { state.popOut(tab.id) } else { model.select(tab.id) }
             }
             .gesture(dragging(tab))
@@ -174,9 +175,18 @@ struct TabStrip: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(state.changed(tab) ? "\(tab.title), changed" : tab.title)
             .accessibilityAddTraits(shown ? [.isButton, .isSelected] : .isButton)
-            .accessibilityAction { model.select(tab.id) }
-            .accessibilityAction(named: "Close Tab") { state.tabs.close(tab.id) }
-            .accessibilityAction(named: "Show Beside Chat") { model.split(tab.id, side: model.besideSide) }
+            .accessibilityAction {
+                UXControlLog.used("tab", title: nil, at: UXPlace(file: #fileID, line: #line, function: #function))
+                model.select(tab.id)
+            }
+            .accessibilityAction(named: "Close Tab") {
+                UXControlLog.used("tab_close", title: nil, at: UXPlace(file: #fileID, line: #line, function: #function))
+                state.tabs.close(tab.id)
+            }
+            .accessibilityAction(named: "Show Beside Chat") {
+                UXControlLog.used("tab_split", title: nil, at: UXPlace(file: #fileID, line: #line, function: #function))
+                model.split(tab.id, side: model.besideSide)
+            }
             .accessibilityActions {
                 if state.canPinToSidebar(tab) {
                     let pinned = state.pinnedInSidebar(tab)

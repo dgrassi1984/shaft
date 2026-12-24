@@ -28,6 +28,7 @@ struct SetupWizard: View {
                 Rectangle().fill(Color.hairline).frame(width: 1).ignoresSafeArea()
                 VStack(spacing: 0) {
                     content
+                        .uxScreen(logScreen)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     footer
                 }
@@ -36,6 +37,20 @@ struct SetupWizard: View {
             .onAppear(perform: resume)
             // The window closed: the reads, the check and a sign-in stop; a write already sent finishes (SetupSteps).
             .onDisappear { setup.steps.stop() }
+        }
+    }
+
+    private var logScreen: UXWord {
+        if connecting { return "setup.pairing" }
+        return switch setup.state.step {
+        case .welcome: "setup.welcome"
+        case .install: "setup.install"
+        case .model: "setup.model"
+        case .instance: "setup.instance"
+        case .access: "setup.access"
+        case .voiceAndScreen: "setup.voice_and_screen"
+        case .alone: "setup.alone"
+        case .hello: "setup.hello"
         }
     }
 
