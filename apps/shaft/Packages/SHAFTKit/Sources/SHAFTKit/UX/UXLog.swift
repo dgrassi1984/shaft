@@ -380,7 +380,7 @@ extension UXLog {
         let retained = loadSegments()
         var bytes = retained.reduce(0) { $0 + $1.bytes }
         for segment in retained {
-            guard bytes > diskLimit, removeFile(segment.url) else { break }
+            guard bytes > diskLimit, segment.url != open, removeFile(segment.url) else { break }
             bytes -= segment.bytes
         }
     }

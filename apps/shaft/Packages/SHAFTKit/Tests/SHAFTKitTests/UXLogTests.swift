@@ -144,7 +144,7 @@ struct UXLogTests {
         var first: URL?
         for index in 0..<12 {
             log.record(.control, "button", ["index": .int(index)])
-            log.flush()
+            _ = log.closeSegment()
             let files = try fixture.files()
             if index == 0 { first = files.first }
             let bytes = try files.reduce(0) { try $0 + Data(contentsOf: $1).count }
