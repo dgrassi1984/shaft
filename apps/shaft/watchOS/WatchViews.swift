@@ -185,7 +185,37 @@ private struct WatchMeetingView: View {
     }
 }
 
-/// One instance: 🎙 opens the watch's dictation; the reply shows below and is read aloud.
+/// The open conversation: whose turn it is, and End.
+private struct WatchConversationView: View {
+    let instance: String
+    @Environment(WatchModel.self) private var model
+
+    var body: some View {
+        let voice = model.voice
+        VStack(alignment: .leading, spacing: 6) {
+            if voice.paused {
+                Label("Paused", systemImage: "pause.fill")
+                Button("Resume", systemImage: "mic.fill") { Task { await voice.resume() } }
+            } else {
+                switch voice.state {
+                case .listening: Label("Listening…", systemImage: "mic.fill").foregroundStyle(.green)
+                case .hearing: Label("You're talking…", systemImage: "waveform").foregroundStyle(.green)
+                case .understanding: Label("Writing it down…", systemImage: "ellipsis")
+                case .waiting: Label("\(instance) is thinking…", systemImage: "ellipsis")
+                case .speaking: Label("\(instance) is speaking. Talk to interrupt.", systemImage: "speaker.wave.2.fill")
+                }
+            }
+            if let said = voice.said {
+                Text(said).font(.caption2).foregroundStyle(.secondary)
+            }
+            Button("End", systemImage: "xmark", role: .destructive) { voice.end() }
+        }
+        .font(.footnote)
+    }
+}
+
+/// One instance, two ways to talk to it: a conversation that keeps listening after each reply, or the watch's dictation
+/// for one message. The reply shows below and is read aloud.
 struct TalkView: View {
     let instance: String
     @Environment(WatchModel.self) private var model
@@ -193,14 +223,24 @@ struct TalkView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                TextFieldLink(prompt: Text("Speak to \(instance)")) {
-                    Label("Talk", systemImage: "mic.fill")
-                        .frame(maxWidth: .infinity)
-                } onSubmit: { text in
-                    if !model.meetings.recordingAudio { model.send(text, to: instance) }
+                if model.voice.isOpen {
+                    WatchConversationView(instance: instance)
+                } else {
+                    Button { Task { await model.voice.start(instance) } } label: {
+                        Label("Conversation", systemImage: "waveform").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.meetings.recordingAudio || model.voice.starting)
+                    TextFieldLink(prompt: Text("Speak to \(instance)")) {
+                        Label("Dictate", systemImage: "mic.fill").frame(maxWidth: .infinity)
+                    } onSubmit: { text in
+                        if !model.meetings.recordingAudio { model.send(text, to: instance) }
+                    }
+                    .disabled(model.meetings.recordingAudio || model.voice.starting)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(model.meetings.recordingAudio)
+                if let problem = model.voice.problem {
+                    Text(problem).font(.footnote).foregroundStyle(.orange)
+                }
                 if model.meetings.recordingAudio {
                     Text("Stop recording to talk or play replies.").font(.footnote).foregroundStyle(.secondary)
                 }
@@ -214,7 +254,7 @@ struct TalkView: View {
         .onAppear { model.talkOpened(instance) }
         .onDisappear { model.talkClosed(instance) }
         .onChange(of: model.meetings.recordingAudio) { _, recording in
-            if !recording { model.speakDeferred(instance) }
+            if recording { model.voice.end() } else { model.speakDeferred(instance) }
         }
     }
 
@@ -228,8 +268,8 @@ struct TalkView: View {
     @ViewBuilder private var status: some View {
         switch model.phase(of: instance) {
         case .idle:
-            if !model.meetings.recordingAudio {
-                Text("Tap Talk and speak.").font(.footnote).foregroundStyle(.secondary)
+            if !model.meetings.recordingAudio, !model.voice.isOpen {
+                Text("Conversation keeps listening after each reply. Dictate sends one message.").font(.footnote).foregroundStyle(.secondary)
             }
         case .sending(let text):
             Label("Sending…", systemImage: "arrow.up.circle")
@@ -245,15 +285,17 @@ struct TalkView: View {
             checkProblem
             Button("Check again", systemImage: "arrow.clockwise") { model.loadLatest(instance) }
         case .reply(let reply):
-            HStack {
-                if model.speaker.speaking {
-                    Button("Stop", systemImage: "stop.fill") { model.speaker.stop() }
-                } else {
-                    Button("Play", systemImage: "play.fill") { model.speaker.speak(reply) }
+            if !model.voice.isOpen {
+                HStack {
+                    if model.speaker.speaking {
+                        Button("Stop", systemImage: "stop.fill") { model.speaker.stop() }
+                    } else {
+                        Button("Play", systemImage: "play.fill") { model.speaker.speak(reply) }
+                    }
                 }
+                .labelStyle(.iconOnly)
+                .disabled(model.meetings.recordingAudio)
             }
-            .labelStyle(.iconOnly)
-            .disabled(model.meetings.recordingAudio)
             if !reply.text.isEmpty || reply.map == nil {
                 Text(reply.text.isEmpty ? AttributedString("(no words in the reply)") : reply.screenText)
                     .font(.footnote)

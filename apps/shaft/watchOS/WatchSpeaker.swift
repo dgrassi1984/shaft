@@ -10,6 +10,8 @@ import Observation
 @Observable
 final class WatchSpeaker: NSObject {
     private(set) var speaking = false
+    /// While a conversation is open, its sound: the reply plays through it, so that the microphone does not hear it.
+    @ObservationIgnored var output: WatchVoiceAudio?
     @ObservationIgnored private let synthesizer = AVSpeechSynthesizer()
     @ObservationIgnored private var reading: Task<Void, Never>?
     /// What the current sentence waits on: the synthesizer's or the player's end, or a stall.
@@ -46,14 +48,16 @@ final class WatchSpeaker: NSObject {
         clips[key, default: [:]][clip.index] = clip.audio
     }
 
-    func speak(_ reply: WatchReplyPayload) {
+    /// `sentence` is called as each begins, `finished` when the reply was read to its end (not when it was stopped).
+    func speak(_ reply: WatchReplyPayload, sentence said: ((String) -> Void)? = nil, finished: (() -> Void)? = nil) {
         stop()
         let sentences = (reply.spoken.isEmpty ? [reply.text] : reply.spoken)
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        guard !sentences.isEmpty else { return }
+        guard !sentences.isEmpty else { finished?(); return }
         let voice = reply.voice.flatMap { AVSpeechSynthesisVoice(identifier: $0) }
             ?? AVSpeechSynthesisVoice(language: reply.language)
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
+        // A conversation has set the session for its microphone.
+        if output == nil { try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio) }
         speaking = true
         let key = Self.key(reply.instance, reply.mid)
         // The clips follow the spoken sentences one to one; with no spoken sentences there are none.
@@ -71,6 +75,7 @@ final class WatchSpeaker: NSObject {
                     if clip == nil { serverQuiet = true }
                 }
                 guard !Task.isCancelled else { return }
+                said?(sentence)
                 if let clip, !clip.isEmpty, await self.play(clip, speed: speed) { continue }
                 guard !Task.isCancelled else { return }
                 await self.say(sentence, voice: voice, speed: speed)
@@ -78,6 +83,7 @@ final class WatchSpeaker: NSObject {
             guard let self, !Task.isCancelled else { return }
             self.speaking = false
             self.reading = nil
+            finished?()
         }
     }
 
@@ -94,6 +100,7 @@ final class WatchSpeaker: NSObject {
     /// Play one clip to its end; false when it cannot be played or fails on the way (the synthesizer says the sentence
     /// instead). A clip that never reports its end (an interruption) is over a moment after its length.
     private func play(_ clip: Data, speed: Double) async -> Bool {
+        if let output { return await output.play(clip, speed: speed) }
         guard let player = try? AVAudioPlayer(data: clip, fileTypeHint: AVFileType.m4a.rawValue) else { return false }
         player.delegate = self
         player.enableRate = true                     // set before playing: the instance's speed, with the pitch kept
@@ -115,6 +122,7 @@ final class WatchSpeaker: NSObject {
     }
 
     private func say(_ sentence: String, voice: AVSpeechSynthesisVoice?, speed: Double) async {
+        if let output { _ = await output.say(sentence, voice: voice, speed: speed); return }
         let utterance = AVSpeechUtterance(sentence, spokenBy: voice)
         utterance.rate = VoiceSpeed.utteranceRate(speed)
         self.utterance = utterance
@@ -147,6 +155,7 @@ final class WatchSpeaker: NSObject {
         reading?.cancel()
         reading = nil
         speaking = false
+        output?.stopSpeech()
         player?.stop()
         player = nil
         synthesizer.stopSpeaking(at: .immediate)
