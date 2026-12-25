@@ -1306,6 +1306,9 @@ The tablet must be paired with the operator's reMarkable account (on the tablet:
 SHAFT Mac app pairs from Settings → reMarkable and from the setup wizard's access step; the web Access page (**Your
 reMarkable**) and the instance's Access settings in the apps change the per-instance switch.
 
+SHAFT keeps the client (`bin/rmapi`), the reading environment (`venv/`), the pairing tokens (`rmapi.conf`) and the
+client's cache of the document list (`tree.cache`) in `.supervisor/remarkable/`. Pairing or unpairing clears the cache.
+
 - **Tools**, offered only while the switch is on and the tablet is paired: `remarkable_send(path, title?, folder?,
   replaces?)` uploads a PDF or EPUB of its folder into the tablet's home (My files) or a folder, made when missing; a
   name already there gets " (2)", " (3)"…. With `replaces`, a document's id, the new version takes the old one's folder
