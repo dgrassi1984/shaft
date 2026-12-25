@@ -5449,7 +5449,7 @@ class Broker:
     # -- the operator's hosts over SSH (supervisor/ssh.py) ---------------------------------------------------------
     def ssh_hosts(self) -> list[dict]:
         from . import ssh
-        return ssh.hosts(self.name) if self.grants_allowed and not self.as_of else []
+        return ssh.hosts(self.name) if getattr(self, "grants_allowed", False) and not self.as_of else []
 
     def _ssh_hosts(self) -> str:
         return "Hosts you may reach (ssh_run, ssh_copy):\n" + "\n".join(
