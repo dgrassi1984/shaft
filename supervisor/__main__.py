@@ -1779,6 +1779,78 @@ def cmd_shortcuts(target: str | None, action: str | None, shortcut: str | None, 
     return 0
 
 
+def cmd_ssh(target: str | None, action: str | None, what: str | None, to: str | None, key: str | None) -> int:
+    """Show or change the hosts an instance may reach over SSH (supervisor/ssh.py)."""
+    from . import ssh
+
+    def show(name: str) -> None:
+        rows = ssh.shown(name)
+        print(f"{name}: " + ("no SSH hosts" if not rows else ""))
+        for g in rows:
+            print(f"  {g['label']} ({g['id']}): {g['user']}@{g['host']}:{g['port']}, "
+                  + ("asks you each time" if g["mode"] == "ask" else "runs freely")
+                  + (", BLOCKED: another host key, see `trust`" if g["state"] != "ok" else "")
+                  + (f", last test failed: {g['problem']}" if g["problem"] else ""))
+            print(f"    {g['public_key']}")
+
+    def confirmed(host: str, port: int) -> str:
+        """The host's key, once the operator has seen its fingerprint: typed (--key) or answered here."""
+        found = ssh.scan(host, port)
+        if key is not None:
+            if key not in (found["fingerprint"], found["host_key"]):
+                raise SystemExit(f"{host} shows {found['fingerprint']}, not {key}: nothing changed")
+        else:
+            print(f"{host} shows the {found['key_type']} key {found['fingerprint']}")
+            if input("Is it that host's? [y/N] ").strip().lower() != "y":
+                raise SystemExit("nothing changed")
+        return found["host_key"]
+
+    if not target:
+        for name in instance_names():
+            show(name)
+        return 0
+    instance_root(target)
+    if not action:
+        show(target)
+        return 0
+    try:
+        if action == "log":
+            ident = ssh.resolve(target, what)["id"] if what else None
+            for r in ssh.runs(target, ident):
+                print(f"{r['ts']}  {r['label']}  {r['how']}  {r['state']}"
+                      + (f" exit {r['exit']}" if r["exit"] is not None else "") + f"  {json.dumps(r['what'], ensure_ascii=False)}")
+            return 0
+        if not what:
+            raise SystemExit(f"shaft ssh {target} {action} <host name>")
+        if action == "add":
+            user, at, address = (to or "").rpartition("@")
+            host, colon, port = address.rpartition(":") if address.count(":") == 1 or "]:" in address else (address, "", "")
+            if not at or not host or colon and not port.isdigit():
+                raise SystemExit(f"shaft ssh {target} add <name> user@host[:port]")
+            number = int(port) if colon else 22
+            row = ssh.add(target, what, host, number, user, confirmed(host, number))
+            log(f"{target}: SSH host {row['label']} ({row['user']}@{row['host']}:{row['port']}) added by the operator")
+            print("Add this line to ~/.ssh/authorized_keys of that user on the host, then "
+                  f"`shaft ssh {target} test {json.dumps(what)}`:")
+        else:
+            row = ssh.resolve(target, what)
+            if action == "test":
+                row = ssh.test(target, row["id"])
+                print(f"not connected: {row['problem']}" if row["problem"] else "connected")
+                return 1 if row["problem"] else 0
+            if action in ssh.MODES:
+                ssh.set_mode(target, row["id"], action)
+            elif action == "trust":
+                ssh.trust(target, row["id"], confirmed(row["host"], row["port"]))
+            else:
+                ssh.remove(target, row["id"])
+            log(f"{target}: SSH host {row['label']}: {action} by the operator")
+    except (ssh.Refused, PermissionError) as e:
+        raise SystemExit(str(e)) from None
+    show(target)
+    return 0
+
+
 def cmd_gchat(target: str | None, action: str | None, alias: str | None) -> int:
     """Show or change the operator's Google Chat grants."""
     from . import google
@@ -3108,6 +3180,14 @@ def main(argv: list[str]) -> int:
     p.add_argument("--available", action="store_true", help="list this Mac's shortcuts with their identifiers")
     p.add_argument("action", nargs="?", choices=("grant", "revoke", "off"))
     p.add_argument("shortcut", nargs="?", help="its name or identifier (shaft shortcuts available)")
+    p = sub.add_parser("ssh", help="the hosts an instance may reach over SSH: '<name> add <host name> user@host[:port]', "
+                                   "'<name> test|ask|free|trust|remove <host name>', '<name> log [host name]'; "
+                                   "alone lists them")
+    p.add_argument("target", nargs="?", help="an instance")
+    p.add_argument("action", nargs="?", choices=("add", "test", "ask", "free", "trust", "remove", "log"))
+    p.add_argument("what", nargs="?", help="the host's name")
+    p.add_argument("to", nargs="?", help="add: user@host[:port]")
+    p.add_argument("--key", help="add, trust: the fingerprint you expect, instead of being asked")
     p = sub.add_parser("tailnet", help="which tailnet host:port an instance may call (http_request, with one of its "
                                        "keys only): '<name> grant|revoke HOST:PORT', '<name> off'; '<name>' shows "
                                        "its hosts and the keys that go there; alone lists every grant")
@@ -3363,6 +3443,8 @@ def _dispatch(args, parser) -> int:
         return cmd_messenger(args.target, args.action, args.app, args.chat, args.every, args.chats, args.allow)
     if args.cmd == "shortcuts":
         return cmd_shortcuts(args.target, args.action, args.shortcut, args.available)
+    if args.cmd == "ssh":
+        return cmd_ssh(args.target, args.action, args.what, args.to, args.key)
     if args.cmd == "claude-notes":
         return cmd_claude_notes(args.target, args.action)
     if args.cmd == "contacts":

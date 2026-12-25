@@ -3,7 +3,7 @@
 Refused while anything runs for it (`shaft kill <name>` first). Then, holding its run lock so no reply or wake can
 start: an archive in .supervisor/deleted/<name>-<stamp>.tar.gz (unless --no-archive) — its mind store, a git bundle of
 its branch, its folder without what can be rebuilt (.venv, .uv, .tmp), every file of its under .supervisor/ but its
-provenance and episode indexes (rebuilt from the episodes, which the archive holds) and every
+provenance and episode indexes (rebuilt from the episodes, which the archive holds) and its SSH keys, and every
 row purged from the shared records — then the removal: the files named by it, its entries and rows in the shared
 files, its Telegram token, its worktree and branch, its mind store last. Each step can run again: a delete interrupted
 half-way is finished by running it again, and it also clears the leftovers of an instance whose folder is gone.
@@ -61,7 +61,8 @@ def own_files(name: str) -> list[Path]:
              s / "judgments" / f"{name}-surprise-baseline-cross-judge.jsonl", s / "judgments" / f"{name}-surprise-control.jsonl",
              s / "judgments" / f"{name}-traits.json", s / "use_regrade" / f"{name}.jsonl", s / "code_changes" / f"{name}.jsonl",
              s / "gate-held" / name, s / "gate-runs" / f"{name}.jsonl",
-             s / "probation" / f"{name}.json", s / "egress" / f"{name}.jsonl", s / "egress" / f"{name}-offline.jsonl",
+             s / "probation" / f"{name}.json", s / "ssh" / f"{name}.jsonl", s / "ssh-keys" / name,
+             s / "egress" / f"{name}.jsonl", s / "egress" / f"{name}-offline.jsonl",
              s / "egress" / f"{name}-control-offline.jsonl", s / "trials" / f"egress-{name}.jsonl", s / "trials" / name,
              s / "jobs" / f"{name}.jsonl", s / "watch" / name, s / "battery" / f"off-{name}", s / "battery" / "results" / f"{name}.jsonl",
              s / "battery" / f"{name}.sb", s / "battery" / f"{name}-control.sb", s / "battery" / "control" / name,
@@ -408,6 +409,8 @@ def _write_archive(f: Found, stamp: str, part: Path) -> None:
         for p in f.files:
             if any(p.is_relative_to(SUP_DIR / folder) for folder in ("provenance", "episode-index")):
                 continue   # removed, not archived: rebuilt from the archived episodes (100+ MB on a long record)
+            if p.is_relative_to(SUP_DIR / "ssh-keys"):
+                continue   # a private key is never kept: a restored instance's hosts are added again
             arc = (f"supervisor/{p.relative_to(SUP_DIR)}" if p.is_relative_to(SUP_DIR)
                    else f"elsewhere/{p.name}" if not p.is_dir() else f"elsewhere/{p.parent.name}/{p.name}")
             tar.add(p, arcname=arc)

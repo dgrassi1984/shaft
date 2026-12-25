@@ -20,6 +20,8 @@ struct AccessStepView: View {
     @State private var settingUpGoogle = false
     @State private var addingKey = false
     @State private var keysStore: InstanceKeysStore?
+    @State private var sshStore: InstanceSSHStore?
+    @State private var sshSheet: InstanceSSHSheetTarget?
 
     static let botFather = URL(string: "https://t.me/BotFather")!
     static let scrapeBadger = URL(string: "https://scrapebadger.com")!
@@ -119,9 +121,41 @@ struct AccessStepView: View {
                         }
                     }
                 }
+                if let ssh = currentSSHStore, let hosts = ssh.hosts {
+                    VStack(alignment: .leading, spacing: Design.Space.s4) {
+                        HStack(spacing: Design.Space.s8) {
+                            Text("SSH hosts").foregroundStyle(Color.textPrimary)
+                            Button("Add Host…") { sshSheet = InstanceSSHSheetTarget(store: ssh, destination: .add) }
+                                .disabled(steps.granting.running)
+                        }
+                        Text("You can add more later in its Settings › Access.")
+                            .font(.callout).foregroundStyle(Color.textSecondary)
+                        if !hosts.isEmpty {
+                            Text("Added: \(hosts.map(\.label).joined(separator: ", "))")
+                                .font(.caption).foregroundStyle(Color.brand)
+                        }
+                    }
+                } else if let ssh = currentSSHStore, let error = ssh.loadError {
+                    Text(verbatim: error).foregroundStyle(Color.warning)
+                    Button("Try again") { Task { await ssh.load() } }
+                }
             }
         }
         .onAppear(perform: prepare)
+        .task(id: sshInstance) {
+            guard let instance = sshInstance, let client = session.store?.client else { return }
+            if let currentSSHStore {
+                await currentSSHStore.load()
+            } else {
+                sshSheet = nil
+                let ssh = InstanceSSHStore(client: client, instance: instance)
+                sshStore = ssh
+                await ssh.load()
+            }
+        }
+        .sheet(item: $sshSheet) { target in
+            if target.store === currentSSHStore { target.sheet() }
+        }
         .sheet(isPresented: $settingUpGoogle) {
             GoogleSetupSheet(setup: setup, session: session, steps: steps) { settingUpGoogle = false }
         }
@@ -130,6 +164,16 @@ struct AccessStepView: View {
                 InstanceKeySheet(store: keysStore)
             }
         }
+    }
+
+    private var sshInstance: String? {
+        session.store == nil ? nil : setup.state.createdInstance
+    }
+
+    private var currentSSHStore: InstanceSSHStore? {
+        guard let sshStore, let instance = sshInstance, let client = session.store?.client,
+              sshStore.matches(client: client, instance: instance) else { return nil }
+        return sshStore
     }
 
     /// A checkbox per printer of this Mac, its default one ticked until the operator changes them.

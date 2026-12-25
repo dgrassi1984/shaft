@@ -115,6 +115,8 @@ struct InstanceSettingsView: View {
     @State private var accessSaving = false
     @State private var voice = VoiceSettingsModel()
     @State private var keysStore: InstanceKeysStore?
+    @State private var sshStore: InstanceSSHStore?
+    @State private var sshSheet: InstanceSSHSheetTarget?
     @State private var keySheet: InstanceKeySheetTarget?
     @State private var confirmingDeleteKey: InstanceKey?
     @State private var ordersStore: InstanceOrdersStore?
@@ -162,6 +164,19 @@ struct InstanceSettingsView: View {
         .task { await store.load() }
         .task { await loadAccess() }
         .task { await loadKeys() }
+        .task(id: store.instance) {
+            if let currentSSHStore {
+                await currentSSHStore.load()
+            } else {
+                sshSheet = nil
+                let ssh = InstanceSSHStore(client: instances.client, instance: store.instance)
+                sshStore = ssh
+                await ssh.load()
+            }
+        }
+        .sheet(item: $sshSheet) { target in
+            if target.store === currentSSHStore { target.sheet() }
+        }
         .modifier(ServiceSettingsControls(store: services, confirming: $confirmingRestart))
         .modifier(InstanceKeysControls(store: keysStore, sheet: $keySheet, confirmingDelete: $confirmingDeleteKey))
         .modifier(InstanceOrdersControls(store: ordersStore, confirmingDrop: $confirmingDropOrder))
@@ -183,6 +198,11 @@ struct InstanceSettingsView: View {
         } message: {
             Text(accessChangeError ?? "")
         }
+    }
+
+    private var currentSSHStore: InstanceSSHStore? {
+        guard let sshStore, sshStore.matches(client: instances.client, instance: store.instance) else { return nil }
+        return sshStore
     }
 
     private var ordersBusy: Bool {
@@ -311,6 +331,7 @@ struct InstanceSettingsView: View {
             case .voice: VoiceSettingsSection(store: store, client: instances.client, settings: settings, model: voice)
             case .access:
                 InstanceAccessSection(client: instances.client, instance: store.instance,
+                                      sshStore: currentSSHStore, sshSheet: $sshSheet,
                                       access: $access, error: $accessError, saving: $accessSaving,
                                       changeError: $accessChangeError, load: loadAccess)
             case .keys:
@@ -602,6 +623,8 @@ struct InstanceSettingsView: View {
 private struct InstanceAccessSection: View {
     let client: APIClient
     let instance: String
+    let sshStore: InstanceSSHStore?
+    @Binding var sshSheet: InstanceSSHSheetTarget?
     @Binding var access: AccessResponse?
     @Binding var error: String?
     @Binding var saving: Bool
@@ -660,6 +683,7 @@ private struct InstanceAccessSection: View {
             if let printers = access.printers { printersSection(printers, problem: access.printersProblem) }
             if let available = access.shortcutsAvailable { shortcutsSection(access, available: available) }
             if let tailnet = access.tailnet { tailnetSection(tailnet) }
+            if let sshStore { InstanceSSHSection(store: sshStore, sheet: $sshSheet) }
         } else {
             Section {
                 if let error {

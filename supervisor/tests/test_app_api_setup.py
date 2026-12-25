@@ -17,7 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 from supervisor import (actions, app_api, calendar, cloudllm, core, drive_presets, event_threads, google, mail,
-                        messages_reader, mind, opconfig, planchannel, printing, setup, shortcuts, web_chat, web_config)
+                        messages_reader, mind, opconfig, planchannel, printing, setup, shortcuts, ssh, web_chat, web_config)
 from supervisor.tests.test_app_api import AppTest, write_or_check_fixtures
 from supervisor.tests.test_web import ME
 from supervisor.tests.test_web_local import LocalTest
@@ -852,7 +852,7 @@ class AccessTest(SetupTest):
                                     "problem": messages_reader.PROBLEMS["needs-app"]}
                                    for app, name in (("signal", "Signal"), ("whatsapp", "WhatsApp"))],
                                "shortcuts": [], "shortcuts_available": [],
-                               "shortcuts_problem": "Shortcuts is not on this computer (macOS only)",
+                               "shortcuts_problem": "Shortcuts is not on this computer (macOS only)", "ssh": [],
                                "tailnet": {"hosts": [], "not_live": [], "problem": None, "editable": True},
                                "google_accounts": []})
 
@@ -1351,6 +1351,19 @@ class SetupFixturesTest(SetupTest):
         with mock.patch.object(shortcuts, "available", return_value=[reminder, lights]), \
                 mock.patch.object(printing, "printers", return_value=[]):
             out["access"] = self.get("/app/v1/access/wisp")
+        host = {"id": "h-1a2b3c4d", "label": "Example box", "host": "box.example.com", "port": 22, "user": "wisp",
+                "mode": "ask", "state": "ok", "key_type": "ssh-ed25519", "fingerprint": "SHA256:" + "A" * 43,
+                "public_key": "restrict ssh-ed25519 AAAAexample shaft-wisp-h-1a2b3c4d", "tested": "2026-12-19T11:51:32+01:00",
+                "problem": None}
+        run = {"run": "r1", "ts": "2026-12-19T11:52:00", "what": "uptime", "how": "approved", "state": "done", "exit": 0,
+               "seconds": 0.4}
+        with mock.patch.object(ssh, "shown", return_value=[host, host | {
+                "id": "h-5e6f7a8b", "label": "Changed box", "mode": "free", "state": "host_key_changed", "tested": None,
+                "problem": "it shows another host key"}]), mock.patch.object(ssh, "get"), \
+                mock.patch.object(ssh, "runs", return_value=[run, run | {"run": "r2", "how": "free", "state": "running",
+                                                                         "exit": None, "seconds": None}]):
+            out["ssh-hosts"] = self.get("/app/v1/ssh/wisp")
+            out["ssh-log"] = self.get("/app/v1/ssh/wisp/h-1a2b3c4d/log")
         with mock.patch.object(mail, "labels", return_value={"Assistant": "L1", "Receipts": "L2"}):
             out["google-labels"] = self.get("/app/v1/google/work/labels")
         with mock.patch.object(calendar, "calendars", return_value=[

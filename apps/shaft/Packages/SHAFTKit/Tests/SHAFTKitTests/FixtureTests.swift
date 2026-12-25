@@ -774,6 +774,9 @@ enum FixtureShape {
         if keys == ["deleted", "archive"] { return roundTrip(DeleteInstanceResponse.self) }
         if keys == ["names"] { return roundTrip(SetupSecretNames.self) }
         if keys == ["keys"] { return roundTrip(InstanceKeys.self) }
+        if keys == ["hosts"] || keys == ["hosts", "added"] { return roundTrip(SSHHosts.self) }
+        if keys == ["host", "port", "host_key", "key_type", "fingerprint"] { return roundTrip(SSHScan.self) }
+        if keys == ["runs"] { return roundTrip(SSHRunLog.self) }
         if has("provider", "covers", "off") { return roundTrip(ProviderUseResponse.self) }
         if has("provider", "ok", "models") { return roundTrip(ProviderCheckResponse.self) }
         if has("instance", "browser", "google_accounts") { return roundTrip(AccessResponse.self) }

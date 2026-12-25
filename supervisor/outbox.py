@@ -15,6 +15,9 @@ with app "gmail", holds the version the card shows under `mail`.
 Google Docs: a change the operator applies, on its card (docs_card.py); its row here, with app "gdoc", holds the change
 and the paragraphs the card shows under `doc`.
 
+SSH: a command or a file copy the operator lets run once, on its card (ssh_card.py); its row here, with app "ssh", holds
+it under `job`.
+
   new(name, app, ...)          a pending draft, with its id
   get(name, id) / of_card(name, file)
   update(name, id, **fields)   under the store's lock
@@ -37,7 +40,7 @@ from urllib.parse import quote
 from . import core
 
 ID_RE = re.compile(r"d-[0-9a-f]{12}")
-APPS = ("gchat", "whatsapp", "gmail", "browser", "gdoc")
+APPS = ("gchat", "whatsapp", "gmail", "browser", "gdoc", "ssh")
 SEND, DISCARD = "Send as me", "Don't send"      # the card's options: a label is what the answer carries back
 TEXT_MAX = 4_000
 KEEP = 200                                # drafts kept per instance: the oldest settled ones go first
@@ -74,7 +77,7 @@ def _load(name: str) -> list[dict]:
 
 
 def _save(name: str, drafts: list[dict]) -> None:
-    settled = [d for d in drafts if d.get("state") not in ("pending", "running")]
+    settled = [d for d in drafts if d.get("state") not in ("pending", "running", "approved")]
     drop = {d["id"] for d in settled[:max(0, len(drafts) - KEEP)]}
     path = _path(name)
     tmp = path.with_suffix(".tmp")
@@ -84,14 +87,14 @@ def _save(name: str, drafts: list[dict]) -> None:
 
 def new(name: str, app: str, *, conversation: str, label: str, text: str, account: str = "", space: str = "",
         talk: str | None = None, turn: str = "", mail: dict | None = None, act: dict | None = None, doc: dict | None = None,
-        now: datetime | None = None) -> dict:
+        job: dict | None = None, now: datetime | None = None) -> dict:
     """A pending draft. `conversation` is the instance's handle, `label` the conversation's name as the operator
     knows it; `talk`/`turn` say in which conversation and which reply of it the draft was made (sendable)."""
     if app not in APPS:
         raise ValueError(f"app is one of {', '.join(APPS)}")
     text = text.strip()
-    if app in ("gmail", "gdoc"):
-        text = ""   # its text is in `mail` (an email may have none) or in `doc`
+    if app in ("gmail", "gdoc", "ssh"):
+        text = ""   # its text is in `mail` (an email may have none), `doc` or `job`
     elif not text:
         raise Refused("a draft needs text")
     if len(text) > (7000 if app == "browser" else TEXT_MAX):
@@ -100,7 +103,8 @@ def new(name: str, app: str, *, conversation: str, label: str, text: str, accoun
              "text": text, "state": "pending", "created": (now or datetime.now()).isoformat(timespec="seconds"),
              "talk": talk, "turn": turn, **({"account": account, "space": space} if app == "gchat" else {}),
              **({"account": account, "mail": mail} if app == "gmail" else {}),
-             **({"account": account, "doc": doc} if app == "gdoc" else {})}
+             **({"account": account, "doc": doc} if app == "gdoc" else {}),
+             **({"job": job} if app == "ssh" else {})}
     if app == "browser":
         draft["act"] = act
     with _locked(name):

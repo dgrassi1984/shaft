@@ -1174,7 +1174,7 @@ def answer_question(n: str, login: str, data: dict) -> dict:
 
 
 def _answer_question(n: str, login: str, data: dict, *, client: str, source: str = "") -> dict:
-    from . import docs_card, messages, outbox, questions, receipts, reply_links, web_chat
+    from . import docs_card, messages, outbox, questions, receipts, reply_links, ssh_card, web_chat
     from .core import SUP_DIR
     import fcntl
     mid, cid, file = (data.get(k) for k in ("mid", "cid", "file"))
@@ -1191,8 +1191,8 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
         fcntl.flock(lock, fcntl.LOCK_EX)
         stored = dict(questions.answers())
         draft = outbox.of_card(n, file) or outbox.mail_of(n, question) or outbox.browser_of(n, question) \
-            or docs_card.of_message(n, question)
-        if draft and draft.get("app") not in ("gchat", "gmail", "browser", "gdoc"):
+            or docs_card.of_message(n, question) or ssh_card.of_message(n, question)
+        if draft and draft.get("app") not in ("gchat", "gmail", "browser", "gdoc", "ssh"):
             draft = None
         if data.get("mail") is not None and not (draft and draft["app"] == "gmail"):
             raise Refusal(400, "bad_answer", "mail is only accepted on an email draft.")
@@ -1202,6 +1202,8 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
             raise Refusal(400, "bad_answer", "Do it cannot include extra text.")
         if draft and draft["app"] == "gdoc" and data.get("picked") == [0] and data.get("other"):
             raise Refusal(400, "bad_answer", "Apply cannot include extra text.")
+        if draft and draft["app"] == "ssh" and data.get("picked") == [0] and data.get("other"):
+            raise Refusal(400, "bad_answer", "Run cannot include extra text.")
         if old := stored.get(file):
             if old["mid"] == mid or draft and draft["app"] == "browser":
                 return {"said": old["said"], "answer": {**old["answer"], "ts": stamp(old["answer"]["ts"])}}
@@ -1227,10 +1229,12 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
         # A Chat draft's card: Send sends it now, as the operator, before the answer is kept — a send that fails
         # keeps nothing, and the card stays to try again.
         # A Google Doc's card is quoted by its first line: which change it was, not all of it again.
-        asked = {**question, "text": question["text"].split("\n", 1)[0]} if draft and draft["app"] == "gdoc" else question
+        asked = {**question, "text": question["text"].split("\n", 1)[0]} \
+            if draft and draft["app"] in ("gdoc", "ssh") else question
         text = questions.reply_text(asked, answer) + (
             _mail_answered(n, draft, answer, data.get("mail")) if draft and draft["app"] == "gmail"
             else _doc_answered(n, draft, answer) if draft and draft["app"] == "gdoc"
+            else _ssh_answered(n, draft, answer) if draft and draft["app"] == "ssh"
             else _draft_answered(n, draft, answer, data.get("text")))
         # Recorded before it is delivered: a store that cannot be written stops the delivery, so a second device can
         # never deliver a different answer because the first one's was not kept. A refused delivery takes it back.
@@ -1251,6 +1255,9 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
             elif isinstance(e, web_chat.Refused) and draft and draft["app"] == "browser":
                 said = outbox.get(n, draft["id"])["outcome"] + f" The instance was not told: {e}"
             else:
+                if draft and draft["app"] == "ssh":
+                    from . import ssh_card
+                    ssh_card.take_back(n, draft["id"])
                 stored.pop(file)
                 questions.save_answers(stored)
                 if isinstance(e, web_chat.Refused):
@@ -1398,6 +1405,17 @@ def _doc_answered(n: str, draft: dict, answer: dict) -> str:
     except Exception as e:   # Google's refusal or a network failure: said as it is, so he can retry or log in again
         what = str(e) if isinstance(e, (google.ApiError, google.AccountError)) else f"{type(e).__name__}: {e}"
         raise Refusal(502, "not_applied", f"{no}: {what}", **fix_of(e)) from None
+
+
+def _ssh_answered(n: str, draft: dict, answer: dict) -> str:
+    """What an SSH card's answer did (ssh_card.py), said to the instance after the answer. Run only approves: the
+    instance's own run then does it. Asked again after a delivery that failed, it says the same."""
+    from . import ssh_card
+    settle = ssh_card.approve if answer["picked"] == [0] else ssh_card.decline
+    settled = settle(n, draft["id"], answer["ts"])
+    if answer["picked"] == [0] and settled["state"] != "approved":
+        raise Refusal(409, "not_run", ssh_card.said(settled))
+    return "\n\n" + ssh_card.told(settled)
 
 
 def _mail_draft(req: Request, n: str) -> Response:
@@ -4148,6 +4166,67 @@ def _delete_key(req: Request, n: str) -> Response:
     return _keys_verb(req, n, ["delete", name])
 
 
+# -- SSH hosts (§18.6.4) ----------------------------------------------------------------------------------------------
+def _ssh_hosts(n: str, **more) -> Response:
+    from . import ssh
+    rows = ssh.shown(n)
+    return _json(200, {"hosts": [{**r, "tested": stamp(r["tested"]) if r["tested"] else None} for r in rows], **more})
+
+
+def _ssh_fields(req: Request, *names: str) -> dict:
+    data = _body(req)
+    if set(data) != set(names):
+        raise Refusal(400, "bad_request", f"Takes {', '.join(names) or 'no field'}.")
+    return data
+
+
+def _ssh(req: Request, n: str) -> Response:
+    from . import ssh
+    if req.method == "GET":
+        return _ssh_hosts(n)
+    data = _ssh_fields(req, "label", "host", "port", "user", "host_key")
+    try:
+        row = ssh.add(n, **data)
+    except ssh.Refused as e:
+        raise Refusal(409, "refused", str(e)) from None
+    log(f"{_who(req)}: operator added the SSH host {row['label']} ({row['user']}@{row['host']}:{row['port']}) for {n}")
+    return _ssh_hosts(n, added=row["id"])
+
+
+def _ssh_scan(req: Request, n: str) -> Response:
+    from . import ssh
+    data = _ssh_fields(req, "host", "port")
+    try:
+        return _json(200, ssh.scan(data["host"], data["port"]))
+    except ssh.Refused as e:
+        raise Refusal(409, "refused", str(e)) from None
+
+
+def _ssh_host(req: Request, n: str, ident: str, act: str) -> Response:
+    from . import ssh
+    try:
+        if act == "log":
+            ssh.get(n, ident)
+            return _json(200, {"runs": [{"id": r["run"], "at": stamp(r["ts"]), "what": r["what"], "how": r["how"],
+                                         "state": r["state"], "exit": r["exit"], "seconds": r["seconds"]}
+                                        for r in ssh.runs(n, ident)]})
+        data = _ssh_fields(req, *{"mode": ("mode",), "trust": ("host_key",)}.get(act, ()))
+        if act == "test":
+            row = ssh.test(n, ident)
+        elif act == "mode":
+            row = ssh.set_mode(n, ident, data["mode"])
+        elif act == "trust":
+            row = ssh.trust(n, ident, data["host_key"])
+        else:
+            row = ssh.remove(n, ident)
+    except LookupError as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except ssh.Refused as e:
+        raise Refusal(409, "refused", str(e)) from None
+    log(f"{_who(req)}: operator {act} {data.get('mode', '')} the SSH host {row['label']} of {n}")
+    return _ssh_hosts(n)
+
+
 # -- standing orders -------------------------------------------------------------------------------------------------
 def _orders_verb(req: Request, n: str, action: str, *values: str) -> Response:
     from . import actions
@@ -4577,6 +4656,10 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/access/{N}", {"GET": _get_access, "POST": _set_access}),
     (rf"/keys/{N}", {"GET": _get_keys, "POST": _set_key}),
     (rf"/keys/{N}/delete", {"POST": _delete_key}),
+    (rf"/ssh/{N}", {"GET": _ssh, "POST": _ssh}),
+    (rf"/ssh/{N}/scan", {"POST": _ssh_scan}),
+    (rf"/ssh/{N}/(?P<ident>h-[0-9a-f]{{8}})/(?P<act>log)", {"GET": _ssh_host}),
+    (rf"/ssh/{N}/(?P<ident>h-[0-9a-f]{{8}})/(?P<act>test|mode|trust|remove)", {"POST": _ssh_host}),
     (rf"/urgent-alerts/{N}", {"GET": _get_alerts}),
     (rf"/urgent-alerts/{N}/cancel", {"POST": _cancel_alert}),
     (rf"/orders/{N}", {"GET": _get_orders, "POST": _add_order}),

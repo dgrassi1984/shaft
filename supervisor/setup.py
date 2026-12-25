@@ -20,7 +20,7 @@ def access(name: str) -> dict:
     when present; claude_notes is whether its inbox takes notes from the operator's Claude sessions; shortcuts are the
     granted Shortcuts ({id, name, present}), shortcuts_available this Mac's ({id, name}) and shortcuts_problem why
     they could not be listed, or null; tailnet {hosts: [{host, port, keys}], not_live, problem, editable} (§18.6)."""
-    from . import browser, google, tailnet, telegram, web_config
+    from . import browser, google, ssh, tailnet, telegram, web_config
     a = web_config.access(name)
     filed = [g for g in a["meetings"] if g["account"] is not None]
     env = core.secrets_env()
@@ -55,6 +55,7 @@ def access(name: str) -> dict:
             "messengers": a["messengers"],   # Signal and WhatsApp on this Mac: what each needs, what is granted
             "shortcuts": a["shortcuts"], "shortcuts_available": a["shortcuts_available"],
             "shortcuts_problem": a["shortcuts_problem"],
+            "ssh": ssh.shown(name),
             # tailnet host:port it may call with one of its keys (tailnet.py): key names only, never a value
             "tailnet": tailnet.access(name),
             "google_accounts": [_google_account(alias, data) for alias, data in sorted(a["google_accounts"].items())]}
@@ -153,6 +154,9 @@ def _granted(a: dict) -> list[str]:
     if a["shortcuts"]:
         lines.append("their Shortcuts " + ", ".join(g["name"] for g in a["shortcuts"]) + ", which you may run on their "
                      "Mac with shortcut_run, as them")
+    if a.get("ssh"):
+        lines.append("SSH on their hosts " + ", ".join(g["label"] for g in a["ssh"]) + ", where you may run commands with "
+                     "ssh_run" + (" (they approve each one on a card unless the host is set to run freely)"))
     if a["telegram"]:
         lines.append("a Telegram bot of your own, through which they can talk with you")
     return lines

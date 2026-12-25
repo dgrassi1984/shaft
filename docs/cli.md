@@ -318,6 +318,13 @@ scope) and Claude Desktop (`claude_desktop_config.json`), `uninstall` removes bo
 `--available` lists this Mac's shortcuts, `revoke` takes one back from the next call, `off` takes all. See
 [Shortcuts](integrations.md#the-operators-shortcuts-shaft-shortcuts).
 
+`shaft ssh <name> add <host name> user@host[:port]` grants an SSH host. The port defaults to 22. Check the
+fingerprint when prompted, or pass the expected fingerprint with `--key`. Install the printed public key line on
+the host, then use `shaft ssh <name> test <host name>`.
+`shaft ssh <name> ask|free|trust|remove <host name>` sets the approval mode, confirms a new host key, or revokes the
+grant. `trust` also accepts `--key`. `shaft ssh <name> log [<host name>]` shows recent runs. `shaft ssh <name>` lists
+that instance's hosts, and `shaft ssh` lists every instance's hosts. See [SSH hosts](integrations.md#ssh-hosts-shaft-ssh).
+
 `shaft share` shows, grants, or revokes read-only shared folders: any number, each seen as `shared/<label>/`; `off`
 with a folder (its path or label) removes that one, `off` alone all of them. `shaft secret set` prompts for a host-bound
 key, or reads its value from stdin. The value is a non-empty line of printable ASCII. `--hosts` takes comma-separated
