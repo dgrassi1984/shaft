@@ -115,6 +115,8 @@ struct InstanceSettingsView: View {
     @State private var accessSaving = false
     @State private var voice = VoiceSettingsModel()
     @State private var keysStore: InstanceKeysStore?
+    @State private var sshStore: InstanceSSHStore?
+    @State private var sshSheet: InstanceSSHSheetTarget?
     @State private var keySheet: InstanceKeySheetTarget?
     @State private var confirmingDeleteKey: InstanceKey?
     @State private var ordersStore: InstanceOrdersStore?
@@ -162,6 +164,19 @@ struct InstanceSettingsView: View {
         .task { await store.load() }
         .task { await loadAccess() }
         .task { await loadKeys() }
+        .task(id: store.instance) {
+            if let currentSSHStore {
+                await currentSSHStore.load()
+            } else {
+                sshSheet = nil
+                let ssh = InstanceSSHStore(client: instances.client, instance: store.instance)
+                sshStore = ssh
+                await ssh.load()
+            }
+        }
+        .sheet(item: $sshSheet) { target in
+            if target.store === currentSSHStore { target.sheet() }
+        }
         .modifier(ServiceSettingsControls(store: services, confirming: $confirmingRestart))
         .modifier(InstanceKeysControls(store: keysStore, sheet: $keySheet, confirmingDelete: $confirmingDeleteKey))
         .modifier(InstanceOrdersControls(store: ordersStore, confirmingDrop: $confirmingDropOrder))
@@ -183,6 +198,11 @@ struct InstanceSettingsView: View {
         } message: {
             Text(accessChangeError ?? "")
         }
+    }
+
+    private var currentSSHStore: InstanceSSHStore? {
+        guard let sshStore, sshStore.matches(client: instances.client, instance: store.instance) else { return nil }
+        return sshStore
     }
 
     private var ordersBusy: Bool {
@@ -312,7 +332,8 @@ struct InstanceSettingsView: View {
             case .access:
                 InstanceAccessSection(client: instances.client, instance: store.instance,
                                       access: $access, error: $accessError, saving: $accessSaving,
-                                      changeError: $accessChangeError, load: loadAccess)
+                                      changeError: $accessChangeError, load: loadAccess,
+                                      sshStore: currentSSHStore, sshSheet: $sshSheet)
             case .keys:
                 if let keysStore {
                     InstanceKeysSection(store: keysStore, sheet: $keySheet, confirmingDelete: $confirmingDeleteKey)
@@ -607,6 +628,8 @@ private struct InstanceAccessSection: View {
     @Binding var saving: Bool
     @Binding var changeError: String?
     let load: () async -> Void
+    let sshStore: InstanceSSHStore?
+    @Binding var sshSheet: InstanceSSHSheetTarget?
     @Environment(InstancesStore.self) private var instances
     /// This device's location sharing: switching an instance's "Your location" on turns it on here, which asks for
     /// the system's location permission. Absent where the app gives none (the demo).
@@ -660,6 +683,7 @@ private struct InstanceAccessSection: View {
             if let printers = access.printers { printersSection(printers, problem: access.printersProblem) }
             if let available = access.shortcutsAvailable { shortcutsSection(access, available: available) }
             if let tailnet = access.tailnet { tailnetSection(tailnet) }
+            if let sshStore { InstanceSSHSection(store: sshStore, sheet: $sshSheet) }
         } else {
             Section {
                 if let error {

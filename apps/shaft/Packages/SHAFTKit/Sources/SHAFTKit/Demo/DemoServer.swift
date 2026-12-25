@@ -183,6 +183,29 @@ private final class DemoState: @unchecked Sendable {
         var created: String?
     }
 
+    private struct DemoSSHHost {
+        let id: String
+        let label: String
+        let host: String
+        let port: Int
+        let user: String
+        var mode = "ask"
+        var changed = false
+        var tested: String?
+        var problem: String?
+        var runs: [[String: Any]] = []
+
+        var json: [String: Any] {
+            [
+                "id": id, "label": label, "host": host, "port": port, "user": user, "mode": mode,
+                "state": changed ? "host_key_changed" : "ok", "key_type": "ssh-ed25519",
+                "fingerprint": changed ? "SHA256:ExamplePreviousHostKey" : DemoState.demoSSHFingerprint,
+                "public_key": "restrict ssh-ed25519 AAAAExamplePublicKey shaft-example-\(id)",
+                "tested": tested as Any? ?? NSNull(), "problem": problem as Any? ?? NSNull(),
+            ]
+        }
+    }
+
     private struct DemoOrder {
         var id: String
         var text: String
@@ -330,6 +353,8 @@ private final class DemoState: @unchecked Sendable {
     private static let orderMaxOrders = 40
 
     private static let sampleTailnetHost = TailnetHost(host: "box.tail-net.ts.net", port: 443)
+    private static let demoSSHKey = "ssh-ed25519 AAAAExampleHostKey"
+    private static let demoSSHFingerprint = "SHA256:ExampleCurrentHostKey"
     private let lock = NSRecursiveLock()
     private let now = Date()
     let replyNow: @Sendable () -> Date
@@ -345,6 +370,7 @@ private final class DemoState: @unchecked Sendable {
     private var eventThreadsQuiet: Set<String> = []
     private var tailnetHosts: [String: Set<TailnetHost>] = [:]
     private var instanceKeys: [String: [DemoKey]] = [:]
+    private var sshHosts: [String: [DemoSSHHost]] = [:]
     private var activeOrders: [String: [DemoOrder]] = [:]
     private var droppedOrders: [String: [DemoOrder]] = [:]
     private var nextOrderNumber: [String: Int] = [:]
@@ -456,6 +482,13 @@ private final class DemoState: @unchecked Sendable {
             DemoKey(name: "github", kind: "key", hosts: ["api.github.com"],
                     header: "Authorization", scheme: "Bearer", address: nil,
                     created: "2026-12-19T11:51:32"),
+        ]
+        sshHosts["tundra"] = [
+            DemoSSHHost(id: "h-0a1b2c3d", label: "Example box", host: "box.example.com", port: 22,
+                        user: "example", changed: true, runs: [
+                            ["id": "run-example", "at": DemoData.stamp(now), "what": "uptime",
+                             "how": "approved", "state": "done", "exit": 0, "seconds": 0.1],
+                        ]),
         ]
         activeOrders["tundra"] = [
             DemoOrder(id: "o28",
@@ -1575,6 +1608,62 @@ private final class DemoState: @unchecked Sendable {
         return .json(instanceKeysJSON(instance))
     }
 
+    private func demoSSH(_ instance: String, method: String, route: [String], json: [String: Any]) -> DemoResponse {
+        var hosts = sshHosts[instance, default: []]
+        let badRequest = DemoResponse.error(400, code: "bad_request", message: "Invalid SSH request.")
+        let keyMismatch = DemoResponse.error(409, code: "refused", message: "Scan and confirm the current host key.")
+        func listing(added: String? = nil) -> DemoResponse {
+            var answer: [String: Any] = ["hosts": hosts.map(\.json)]
+            if let added { answer["added"] = added }
+            return .json(answer)
+        }
+        if route.isEmpty && method == "GET" { return listing() }
+        if (route.isEmpty || route == ["scan"]) && method == "POST" {
+            guard let host = json["host"] as? String, !host.isEmpty,
+                  let port = json["port"] as? Int, (1...65535).contains(port) else { return badRequest }
+            if route == ["scan"] {
+                return .json(["host": host, "port": port, "host_key": Self.demoSSHKey,
+                              "key_type": "ssh-ed25519", "fingerprint": Self.demoSSHFingerprint])
+            }
+            guard let label = json["label"] as? String, !label.isEmpty,
+                  let user = json["user"] as? String, !user.isEmpty else { return badRequest }
+            guard json["host_key"] as? String == Self.demoSSHKey else { return keyMismatch }
+            guard !hosts.contains(where: { $0.label == label }) else {
+                return .error(409, code: "refused", message: "That SSH host label is taken.")
+            }
+            let id = "h-" + String(UUID().uuidString.lowercased().prefix(8))
+            hosts.append(DemoSSHHost(id: id, label: label, host: host, port: port, user: user))
+            sshHosts[instance] = hosts
+            return listing(added: id)
+        }
+        guard route.count == 2, let index = hosts.firstIndex(where: { $0.id == route[0] }) else {
+            return .error(404, code: "not_found", message: "No such SSH host.")
+        }
+        switch (method, route[1]) {
+        case ("GET", "log"):
+            return .json(["runs": hosts[index].runs])
+        case ("POST", "test"):
+            if hosts[index].changed {
+                hosts[index].problem = "The host key changed."
+            } else {
+                hosts[index].tested = DemoData.stamp(now)
+                hosts[index].problem = nil
+            }
+        case ("POST", "mode"):
+            guard let mode = json["mode"] as? String, ["ask", "free"].contains(mode) else { return badRequest }
+            hosts[index].mode = mode
+        case ("POST", "trust"):
+            guard json["host_key"] as? String == Self.demoSSHKey else { return keyMismatch }
+            hosts[index].changed = false
+        case ("POST", "remove"):
+            hosts.remove(at: index)
+        default:
+            return .unavailable
+        }
+        sshHosts[instance] = hosts
+        return listing()
+    }
+
     private func standingOrdersJSON(_ instance: String) -> [String: Any] {
         [
             "orders": activeOrders[instance, default: []].map(\.json),
@@ -2055,6 +2144,8 @@ private final class DemoState: @unchecked Sendable {
                 return setDemoInstanceKey(name, json: json)
             case ("POST", "keys") where parts.count == 3 && action == "delete":
                 return deleteDemoInstanceKey(name, json: json)
+            case (_, "ssh"):
+                return demoSSH(name, method: method, route: Array(parts.dropFirst(2)), json: json)
             case ("GET", "map") where parts.count == 2:
                 return .json(["usual": usualRoads[name, default: []]])
             case ("POST", "map") where parts.count == 3 && action == "usual":
