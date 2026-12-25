@@ -160,15 +160,15 @@ class BrokerTest(Case):
         def broken(body):
             yield b'data: {"choices": [{"delta": {"content": "hello"}}]}\n'
             yield b'\n'
-            raise codexcli.CodexFailure("Codex agent text disagrees with deltas")
+            raise codexcli.CodexFailure("Codex process died")
         self.channel.stream.side_effect = broken
         with mock.patch.object(cloudllm, "openrouter_stream") as fallback:
             h, _ = self.call(stream=True)
         h.send_response.assert_called_once_with(200)
         data = [json.loads(line[5:]) for line in h.wfile.getvalue().splitlines() if line.startswith(b'data:')]
-        self.assertEqual(data[-1], {"error": {"message": "Codex agent text disagrees with deltas"}})
+        self.assertEqual(data[-1], {"error": {"message": "Codex process died"}})
         self.assertNotIn(b'[DONE]', h.wfile.getvalue())
-        self.assertEqual(self.b.channel_down, "Codex agent text disagrees with deltas")
+        self.assertEqual(self.b.channel_down, "Codex process died")
         fallback.assert_not_called()
 
     def test_a_reply_to_the_operator_may_use_the_weekly_reserve(self):

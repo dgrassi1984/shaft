@@ -2,6 +2,7 @@
 import io
 import json
 from pathlib import Path
+import queue
 import sys
 import tempfile
 import unittest
@@ -264,6 +265,34 @@ class ChannelTest(unittest.TestCase):
         result = next(r['bridge_result'] for r in self.wire() if 'bridge_result' in r)
         self.assertEqual(result['result']['content'], [{'type': 'text', 'text': 'ready'}])
         self.assertEqual(sum(c.args[2] for c in self.record.call_args_list), 22)
+
+    def test_text_during_hold_is_buffered_into_the_next_step(self):
+        """Antigravity dropped reply text received while a tool call was held."""
+        c = self.channel
+        c._tool_names = {'echo'}
+        c._bridge = DummyBridge(None, [], self.root)
+        request = body()
+        with mock.patch.object(c, '_open_session', return_value='s'):
+            old = c._select(request)
+        c._bridge_call(c._bridge, {'params': {'name': 'echo'}}, queue.Queue())
+
+        def chunk(text):
+            c._dispatch({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': 's',
+                'update': {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': text}}}})
+
+        with c._cv:
+            c._finish(old, 'tool_calls')
+            chunk('early ')
+        request['messages'] += [assistant(c._completion(old)),
+                                {'role': 'tool', 'tool_call_id': old.calls[0]['id'], 'content': 'ready'}]
+        step = c._select(request)
+        with c._cv:
+            chunk('later')
+            step.turn_ended = True
+            c._finish(step, 'stop')
+        self.assertIn(b'"content": "early later"', b''.join(c.stream(request)))
+        self.assertEqual(old.text, '')
+        self.assertEqual(step.deltas, [])
 
     def test_cancel_held_call_books_late_usage_and_next_prompt_works(self):
         self.real_bridge()

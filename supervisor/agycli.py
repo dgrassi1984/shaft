@@ -128,6 +128,7 @@ class Channel(claudecli.Channel):
     """ACP protocol with Claude's process-bound workers and held MCP call lifecycle."""
     prefix, label = 'antigravity', LABEL
     calls_need_turn = True
+    _stream_text = False  # Check for silent model errors before returning text.
 
     def __init__(self, broker_name, usage_name, log):
         super().__init__(broker_name, usage_name, log)
@@ -407,10 +408,7 @@ class Channel(claudecli.Channel):
             content = update['content']
             if content.get('type') == 'text':
                 self._turn['text'] += content['text']
-                step = self._turn['step']
-                if not step.event.is_set():
-                    # Buffer until the end so a silent model error never becomes a streamed reply.
-                    step.text += content['text']
+                self._append_text(self._turn['step'], content['text'])
 
     def _cancel_turn(self, turn, wait_s=None):
         if not self._turn or self._turn['id'] != turn:

@@ -471,10 +471,10 @@ class Channel(planchannel.Channel):
             self._usage(turn, update['usage'])
         elif kind == 'turn_completed' and turn and update.get('usage'):
             self._usage(turn, update['usage'], True)
-        elif kind == 'agent_message_chunk' and not step.event.is_set():
+        elif kind == 'agent_message_chunk':
             content = update.get('content') or {}
             if content.get('type') == 'text':
-                step.text += content['text']
+                self._append_text(step, content['text'])
 
     def _bridge_call(self, bridge, value, answer):
         with self._cv:
