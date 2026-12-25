@@ -143,7 +143,8 @@ final class WatchVoiceAudio {
         opening?.cancel()
         opening = nil
         silence?.cancel()
-        // Made anew, unless the engine only stopped: that one can start again on the new route.
+        // An engine that only stopped is kept. Turning echo cancellation on stops a new engine a tenth of a second after
+        // its start: made anew for each stop, it never stays open (2026-12-25, some eight openings a second and no sound).
         if loss == .stopped { rest() } else { dropEngine() }
         endSentence(.broke)
         switch step {

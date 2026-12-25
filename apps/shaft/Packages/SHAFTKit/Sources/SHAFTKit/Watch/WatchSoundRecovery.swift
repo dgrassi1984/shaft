@@ -4,8 +4,9 @@ import Foundation
 /// the next step out.
 ///
 /// The system stops a running engine whenever the microphone's or the speaker's format moves, and taking its own sound
-/// out of the microphone (echo cancellation) moves them soon after the start. So a stop is ordinary: the sound is opened
-/// again, more than once, as the route may still be settling. Whether echo cancellation works at all on a watch is not
+/// out of the microphone (echo cancellation) moves them a tenth of a second after the start. So a stop is ordinary: the
+/// sound is opened again, more than once, as the route may still be settling. Whether echo cancellation works at all on a
+/// watch is not
 /// documented. When the sound does not stay open with it, the conversation goes on without: it then does not listen while
 /// the reply is read. Only what another app or a call took, or what stays closed after all this, waits for Resume.
 public struct WatchSoundRecovery: Equatable, Sendable {
