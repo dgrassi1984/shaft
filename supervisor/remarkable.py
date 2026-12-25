@@ -8,6 +8,7 @@ SHAFT's own environment for it. Everything lives in `.supervisor/remarkable/`:
   venv/            Python with rmscene and PyMuPDF, for remarkable_worker.py
   rmapi.conf       the device and user tokens of the pairing (0600). An instance never sees it: the broker runs the
                    client for it, and only on the operator's switch for that instance (core.remarkable_enabled).
+  tree.cache       the client's cache of the document list (0600), dropped when the pairing changes
 
 The operator pairs once (pair(code)) with an 8-letter code from CONNECT_URL; the free cloud is enough (without
 Connect a document not opened for 50 days stops syncing, which a printout never reaches).
@@ -56,9 +57,14 @@ SUFFIXES = frozenset({".pdf", ".epub"})
 MAX_BYTES = 100_000_000          # the cloud's own web upload cap
 NAME_CHARS = 120
 CALL_TIMEOUT_S = 120
+# A listing without the cache makes hundreds of requests, and now and then the cloud never answers one of them: start
+# over soon. The last try is long for a large library on a slow link. Together they stay under the 120 s that an
+# instance's call and a scheduled job get.
+LIST_ATTEMPTS_S = (20, 20, 65)
 PAIR_TIMEOUT_S = 60
 WORKER_TIMEOUT_S = 300
 WORKER = Path(__file__).with_name("remarkable_worker.py")
+CLIENT_TREE_CACHE = Path("Library/Caches/rmapi/tree.cache")
 
 NOT_SET_UP = "the reMarkable is not set up on the SHAFT server: pair it in the SHAFT app (Settings → reMarkable) or run `shaft remarkable pair` there"
 
@@ -69,6 +75,10 @@ class RemarkableError(RuntimeError):
 
 class Unreached(RemarkableError):
     """The cloud gave no answer: whether the request was carried out is not known."""
+
+
+class _ClientTimeout(RemarkableError):
+    """The rmapi subprocess timed out."""
 
 
 def home() -> Path:
@@ -184,16 +194,55 @@ def _said(proc: subprocess.CompletedProcess) -> str:
     return text[-400:] or f"exit {proc.returncode}"
 
 
+def _tree_cache() -> Path:
+    return home() / "tree.cache"
+
+
+def _seed_tree_cache(scratch_cache: Path) -> bytes | None:
+    try:
+        data = _tree_cache().read_bytes()
+        scratch_cache.parent.mkdir(parents=True, exist_ok=True)
+        scratch_cache.write_bytes(data)
+    except OSError:
+        return None   # a cold listing still works
+    return data
+
+
+def _keep_tree_cache(scratch_cache: Path, seed: bytes | None) -> None:
+    kept = _tree_cache()
+    try:
+        data = scratch_cache.read_bytes()
+        if data == seed or not isinstance(json.loads(data), dict):
+            return
+        try:
+            if kept.read_bytes() == data:
+                return
+        except OSError:
+            pass
+        # Publish whole files so another process can copy the cache while this one updates it.
+        with tempfile.NamedTemporaryFile(dir=kept.parent, prefix=".tree-", delete_on_close=False) as staged:
+            staged.write(data)
+            staged.flush()
+            os.replace(staged.name, kept)
+    except (OSError, ValueError, RecursionError):
+        pass   # the cache is only a way to save cloud requests
+
+
 def _call(args: list[str], cwd: str | None = None, timeout: int = CALL_TIMEOUT_S) -> str:
     """Run the client non-interactively (-ni: it never waits for a code) and return its output, or raise in words."""
     if not installed() or not paired():
         raise RemarkableError(NOT_SET_UP)
     with tempfile.TemporaryDirectory(prefix="rmapi-") as scratch:
+        scratch_cache = Path(scratch) / CLIENT_TREE_CACHE
+        seed = _seed_tree_cache(scratch_cache)
         try:
             proc = subprocess.run([str(rmapi()), "-ni", *args], cwd=cwd or scratch, env=_env(scratch),
                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
-            raise RemarkableError(f"the reMarkable cloud did not answer within {timeout} s") from None
+            raise _ClientTimeout(f"the reMarkable cloud did not answer within {timeout} s") from None
+        # rmapi writes in place, so a failed run may have left an incomplete cache; one unpaired meanwhile leaves none
+        if proc.returncode == 0 and paired():
+            _keep_tree_cache(scratch_cache, seed)
     if proc.returncode != 0:
         said = _said(proc)
         if "missing token" in said or "Unauthorized" in said or "401" in said:
@@ -236,6 +285,7 @@ def pair(code: str) -> list[str]:
         raise RemarkableError(f"the reMarkable cloud did not accept the code ({_said(proc)[-200:]}): codes work once "
                               f"and expire; make a new one at {CONNECT_URL}")
     config().chmod(0o600)
+    _tree_cache().unlink(missing_ok=True)   # may be another account's; a refused code keeps it with the pairing
     return [*done, "paired with the reMarkable cloud"]
 
 
@@ -244,11 +294,19 @@ def unpair() -> bool:
     the operator removes it at my.remarkable.com.)"""
     there = config().exists()
     config().unlink(missing_ok=True)
+    _tree_cache().unlink(missing_ok=True)
     return there
 
 
 def _nodes(path: str = "/") -> list[dict]:
-    out = _call(["-json", "find", path])   # -json is the client's own flag, before the command
+    for timeout in LIST_ATTEMPTS_S:
+        try:
+            out = _call(["-json", "find", path], timeout=timeout)   # -json is the client's flag, before the command
+        except _ClientTimeout:
+            continue
+        break
+    else:
+        raise _ClientTimeout(f"the reMarkable cloud did not answer within {sum(LIST_ATTEMPTS_S):g} s")
     try:
         rows = json.loads(out)
     except json.JSONDecodeError:

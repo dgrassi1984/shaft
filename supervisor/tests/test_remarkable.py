@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
-from supervisor import actions, app_api, broker, core, remarkable, setup, web_config
+from supervisor import actions, app_api, broker, core, jobs, remarkable, setup, web_config
 from supervisor.__main__ import main
 from supervisor.tests import test_app_api
 from supervisor.tests.test_remarkable_sync import Cloud
@@ -47,6 +47,11 @@ class ModuleTest(test_app_api.AppTest):
         remarkable.python().write_text("")
         remarkable.config().write_text("devicetoken: abc\nusertoken: def\n")
 
+    def fake_cache_client(self, script):
+        remarkable.rmapi().write_text('#!/bin/sh\nset -eu\n'
+                                      'cache="$HOME/Library/Caches/rmapi/tree.cache"\n'
+                                      'mkdir -p "${cache%/*}"\n' + script)
+
     def test_status_reads_the_install_and_the_pairing(self):
         self.assertEqual(remarkable.status()["paired"], False)
         self.assertEqual(remarkable.status()["problem"], remarkable.NOT_SET_UP)
@@ -68,6 +73,7 @@ class ModuleTest(test_app_api.AppTest):
     def test_pair_gives_the_code_on_stdin_and_forgets_a_refused_one(self):
         seen = []
         remarkable.home().mkdir(parents=True)
+        cache = remarkable.home() / "tree.cache"
 
         def fake_run(args, **kw):
             seen.append((args, kw))
@@ -85,15 +91,31 @@ class ModuleTest(test_app_api.AppTest):
             self.assertFalse(remarkable.config().exists())
             self.assertIn("failed to create a new device token", str(refused.exception))
             self.assertNotIn("Enter one-time code", str(refused.exception))
+            cache.write_text('{}')
             self.assertEqual(remarkable.pair(" GoodCode "), ["paired with the reMarkable cloud"])
+            self.assertFalse(cache.exists())
         args, kw = seen[-1]
         self.assertNotIn("goodcode", " ".join(args))    # never on a command line
         self.assertEqual(kw["env"]["RMAPI_CONFIG"], str(remarkable.config()))
         self.assertNotIn("OPENROUTER_API_KEY", kw["env"])
         self.assertEqual(remarkable.config().stat().st_mode & 0o777, 0o600)
 
+    def test_unpair_drops_the_cache(self):
+        self.pair_files()
+        cache = remarkable.home() / "tree.cache"
+        cache.write_text('{}')
+        self.assertTrue(remarkable.unpair())
+        self.assertFalse(remarkable.paired())
+        self.assertFalse(cache.exists())
+        self.pair_files()   # a listing still running while the operator unpairs
+        self.fake_cache_client('printf \'{"root": 1}\' > "$cache"\nrm "$RMAPI_CONFIG"\necho "[]"\n')
+        self.assertEqual(remarkable.documents(), [])
+        self.assertFalse(cache.exists())
+
     def test_a_refused_code_keeps_a_working_pairing(self):
         self.pair_files()
+        cache = remarkable.home() / "tree.cache"
+        cache.write_text('{}')
         kept = remarkable.config().read_bytes()
 
         def refuse(args, **kw):
@@ -104,6 +126,7 @@ class ModuleTest(test_app_api.AppTest):
             with self.assertRaises(remarkable.RemarkableError):
                 remarkable.pair("expiredc")
         self.assertEqual(remarkable.config().read_bytes(), kept)
+        self.assertTrue(cache.exists())
         self.assertTrue(remarkable.paired())
 
     def test_a_client_that_cannot_start_keeps_the_pairing(self):
@@ -135,6 +158,70 @@ class ModuleTest(test_app_api.AppTest):
         self.assertIs(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
         self.assertEqual([d["id"] for d in docs], ["d2", "d1"])           # newest first, trash left out
         self.assertEqual(docs[0]["folder"], "Work")
+
+    def test_the_next_client_sees_the_cache_and_unchanged_bytes_are_left_in_place(self):
+        self.pair_files()
+        self.fake_cache_client('test ! -e "$cache"\nprintf \'{"root": 1}\' > "$cache"\necho "[]"\n')
+        self.assertEqual(remarkable.documents(), [])
+        kept = remarkable.home() / "tree.cache"
+        before = kept.stat()
+        self.assertEqual(before.st_mode & 0o777, 0o600)
+        self.assertEqual(kept.read_bytes(), b'{"root": 1}')
+        self.fake_cache_client('test "$(cat "$cache")" = \'{"root": 1}\'\necho "[]"\n')
+        self.assertEqual(remarkable.documents(), [])
+        self.assertEqual(kept.stat().st_ino, before.st_ino)
+
+    def test_an_unusable_cache_does_not_fail_the_call(self):
+        self.pair_files()
+        kept = remarkable.home() / "tree.cache"
+        kept.mkdir()   # neither reading it as a file nor replacing it with one can succeed
+        self.fake_cache_client('test ! -e "$cache"\nprintf \'{}\' > "$cache"\necho "[]"\n')
+        self.assertEqual(remarkable.documents(), [])
+        self.assertTrue(kept.is_dir())
+        self.assertEqual(list(kept.parent.glob(".tree-*")), [])
+
+    def test_only_a_successful_client_with_a_json_object_can_replace_the_cache(self):
+        self.pair_files()
+        kept = remarkable.home() / "tree.cache"
+        kept.write_bytes(b'{"old": true}')
+        for data in ('not JSON', '[]'):
+            with self.subTest(data=data):
+                self.fake_cache_client(f'printf \'{data}\' > "$cache"\necho "[]"\n')
+                self.assertEqual(remarkable.documents(), [])
+                self.assertEqual(kept.read_bytes(), b'{"old": true}')
+
+        self.fake_cache_client('printf \'{"new": true}\' > "$cache"\necho refused >&2\nexit 1\n')
+        with mock.patch.object(remarkable, "_call", wraps=remarkable._call) as call:
+            with self.assertRaisesRegex(remarkable.RemarkableError, "cloud refused: refused"):
+                remarkable.documents()
+        call.assert_called_once()
+        self.assertEqual(kept.read_bytes(), b'{"old": true}')
+
+    def test_a_stalled_listing_is_retried_with_the_last_good_cache(self):
+        self.pair_files()
+        kept = remarkable.home() / "tree.cache"
+        kept.write_bytes(b'{"old": true}')
+        self.fake_cache_client('test "$(cat "$cache")" = \'{"old": true}\'\n'
+                               'if [ ! -e "$0.attempted" ]; then\n'
+                               '    printf \'{"new": true}\' > "$cache"\n'
+                               '    touch "$0.attempted"\n'
+                               '    exec sleep 15\n'
+                               'fi\n'
+                               'echo "[]"\n')
+        with mock.patch.object(remarkable, "LIST_ATTEMPTS_S", (0.5, 1)):
+            self.assertEqual(remarkable.documents(), [])
+        self.assertTrue(remarkable.rmapi().with_suffix(".attempted").exists())
+        self.assertEqual(kept.read_bytes(), b'{"old": true}')
+
+    def test_stalls_on_every_try_report_the_total_within_the_job_limit(self):
+        attempts = remarkable.LIST_ATTEMPTS_S
+        self.assertLess(sum(attempts), jobs.TIMEOUT_S)
+        self.pair_files()
+        stall = subprocess.TimeoutExpired("rmapi", 0)
+        with mock.patch.object(subprocess, "run", side_effect=stall) as run:
+            with self.assertRaisesRegex(remarkable.RemarkableError, r"within 105 s$"):
+                remarkable.documents()
+        self.assertEqual([call.kwargs["timeout"] for call in run.call_args_list], list(attempts))
 
     def test_find_by_id_name_or_one_match(self):
         with mock.patch.object(remarkable, "_nodes", return_value=NODES):
