@@ -3985,6 +3985,8 @@ variable path parts. Catalog keys use format placeholders for arguments.
 The app records requests that change something or fail, and reads of 250 ms or more. A periodic read is recorded when
 it fails or takes over a second; one the server holds open is recorded only when it fails. An outage is one failed read,
 then a `wait` named `offline` with its length. Main-thread stalls are recorded while the app is in front.
+The iPhone also records a `notice` named `watch_sound` each time the Apple Watch's conversation loses its sound: why
+(`loss`), the system's error (`code`), how long it had been open (`ms`) and whether it now waits for Resume (`paused`).
 
 The server adds the platform, version and build as `p`, `v` and `b`. Reports read daily files by local arrival
 date and deduplicate by `(s, q)`. See [interaction log safety](safety.md#native-app-interaction-log).
