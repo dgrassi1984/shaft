@@ -328,8 +328,9 @@ def execute(name: str, grant: dict, command: str, stdin: bytes = b"", timeout: f
     def read(stream, into: bytearray) -> None:
         with contextlib.suppress(OSError, ValueError):
             while data := stream.read1(65536):
-                into += data[:max(0, output_max - len(into))]
-                if len(into) >= output_max:
+                room = output_max - len(into)
+                into += data[:room]
+                if len(data) > room:
                     over.set()
 
     def write() -> None:
@@ -414,7 +415,8 @@ def test(name: str, ident: str) -> dict:
             r = execute(name, grant, "true", timeout=30)
             if r.code != 0:
                 said = " ".join(r.err.decode("utf-8", "replace").split())[:300]
-                problem = "It did not answer in 30 seconds." if r.stopped else \
+                problem = {"timeout": "It did not answer in 30 seconds.",
+                           "output": "Connected, but the login itself printed far too much."}.get(r.stopped) or \
                     f"Connected, but the test command ended with {r.code}" + (f": {said}" if said else ".")
         except Refused as e:
             problem = str(e)

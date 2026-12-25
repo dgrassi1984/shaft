@@ -259,6 +259,8 @@ class RunTest(SSHCase):
         self.add()
         with mock.patch.object(ssh, "OUTPUT_MAX", 10_000):
             self.refused("ssh_run", "more than", host="Example box", command="yes")
+            self.assertIn("exit 0", self.run_ok("head -c 10000 /dev/zero | tr '\\0' x"))   # just the limit is not over it
+            self.refused("ssh_run", "more than", host="Example box", command="head -c 10001 /dev/zero | tr '\\0' x")
         said = self.run_ok("seq 1 5000")
         rel = said.split("saved whole at ")[1].split(". ")[0]
         self.assertEqual((self.root / rel).read_text(), "".join(f"{i}\n" for i in range(1, 5001)))
