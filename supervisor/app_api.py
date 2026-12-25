@@ -1174,7 +1174,7 @@ def answer_question(n: str, login: str, data: dict) -> dict:
 
 
 def _answer_question(n: str, login: str, data: dict, *, client: str, source: str = "") -> dict:
-    from . import docs_card, messages, outbox, questions, receipts, reply_links, ssh_card, web_chat
+    from . import action_ticket, docs_card, messages, outbox, questions, receipts, reply_links, web_chat
     from .core import SUP_DIR
     import fcntl
     mid, cid, file = (data.get(k) for k in ("mid", "cid", "file"))
@@ -1191,8 +1191,8 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
         fcntl.flock(lock, fcntl.LOCK_EX)
         stored = dict(questions.answers())
         draft = outbox.of_card(n, file) or outbox.mail_of(n, question) or outbox.browser_of(n, question) \
-            or docs_card.of_message(n, question) or ssh_card.of_message(n, question)
-        if draft and draft.get("app") not in ("gchat", "gmail", "browser", "gdoc", "ssh"):
+            or docs_card.of_message(n, question) or outbox.ticket_of(n, question)
+        if draft and draft.get("app") not in ("gchat", "gmail", "browser", "gdoc", "ssh", "confirm"):
             draft = None
         if data.get("mail") is not None and not (draft and draft["app"] == "gmail"):
             raise Refusal(400, "bad_answer", "mail is only accepted on an email draft.")
@@ -1202,8 +1202,9 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
             raise Refusal(400, "bad_answer", "Do it cannot include extra text.")
         if draft and draft["app"] == "gdoc" and data.get("picked") == [0] and data.get("other"):
             raise Refusal(400, "bad_answer", "Apply cannot include extra text.")
-        if draft and draft["app"] == "ssh" and data.get("picked") == [0] and data.get("other"):
-            raise Refusal(400, "bad_answer", "Run cannot include extra text.")
+        if draft and draft["app"] in ("ssh", "confirm") and data.get("picked") == [0] and data.get("other"):
+            label = question["choices"]["options"][0]["label"]
+            raise Refusal(400, "bad_answer", f"{label} cannot include extra text.")
         if old := stored.get(file):
             if old["mid"] == mid or draft and draft["app"] == "browser":
                 return {"said": old["said"], "answer": {**old["answer"], "ts": stamp(old["answer"]["ts"])}}
@@ -1228,13 +1229,13 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
                 raise Refusal(404, "not_found", "No such thread from this instance.")
         # A Chat draft's card: Send sends it now, as the operator, before the answer is kept — a send that fails
         # keeps nothing, and the card stays to try again.
-        # A Google Doc's card is quoted by its first line: which change it was, not all of it again.
+        # Quote the first line of a document proposal or approval card.
         asked = {**question, "text": question["text"].split("\n", 1)[0]} \
-            if draft and draft["app"] in ("gdoc", "ssh") else question
+            if draft and draft["app"] in ("gdoc", "ssh", "confirm") else question
         text = questions.reply_text(asked, answer) + (
             _mail_answered(n, draft, answer, data.get("mail")) if draft and draft["app"] == "gmail"
             else _doc_answered(n, draft, answer) if draft and draft["app"] == "gdoc"
-            else _ssh_answered(n, draft, answer) if draft and draft["app"] == "ssh"
+            else _ticket_answered(n, draft, answer) if draft and draft["app"] in ("ssh", "confirm")
             else _draft_answered(n, draft, answer, data.get("text")))
         # Recorded before it is delivered: a store that cannot be written stops the delivery, so a second device can
         # never deliver a different answer because the first one's was not kept. A refused delivery takes it back.
@@ -1255,9 +1256,8 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
             elif isinstance(e, web_chat.Refused) and draft and draft["app"] == "browser":
                 said = outbox.get(n, draft["id"])["outcome"] + f" The instance was not told: {e}"
             else:
-                if draft and draft["app"] == "ssh":
-                    from . import ssh_card
-                    ssh_card.take_back(n, draft["id"])
+                if draft and draft["app"] in ("ssh", "confirm"):
+                    action_ticket.take_back(draft["app"], n, draft["id"])
                 stored.pop(file)
                 questions.save_answers(stored)
                 if isinstance(e, web_chat.Refused):
@@ -1407,15 +1407,19 @@ def _doc_answered(n: str, draft: dict, answer: dict) -> str:
         raise Refusal(502, "not_applied", f"{no}: {what}", **fix_of(e)) from None
 
 
-def _ssh_answered(n: str, draft: dict, answer: dict) -> str:
-    """What an SSH card's answer did (ssh_card.py), said to the instance after the answer. Run only approves: the
-    instance's own run then does it. Asked again after a delivery that failed, it says the same."""
-    from . import ssh_card
-    settle = ssh_card.approve if answer["picked"] == [0] else ssh_card.decline
-    settled = settle(n, draft["id"], answer["ts"])
+def _ticket_answered(n: str, draft: dict, answer: dict) -> str:
+    """Approve or decline a ticket and tell the instance. Its next tool call can redeem the approval."""
+    from . import action_ticket, ssh_card
+    settle = action_ticket.approve if answer["picked"] == [0] else action_ticket.decline
+    app, id = draft["app"], draft["id"]
+    settled = settle(app, n, id, answer["ts"])
     if answer["picked"] == [0] and settled["state"] != "approved":
-        raise Refusal(409, "not_run", ssh_card.said(settled))
-    return "\n\n" + ssh_card.told(settled)
+        raise Refusal(409, "not_run", action_ticket.said(settled))
+    if app == "ssh":
+        return "\n\n" + ssh_card.told(settled)
+    if settled["state"] == "approved":
+        return f"\n\n(Action request {id}: approved. Call action_approved(id='{id}') now to carry it out, once.)"
+    return f"\n\n(Action request {id}: {action_ticket.said(settled)})"
 
 
 def _mail_draft(req: Request, n: str) -> Response:
@@ -3729,7 +3733,7 @@ GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", 
                 "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "docs": {"alias", "what"}, "chat": {"alias", "writable", "signed"},
                 "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
                 "messenger": {"app", "what", "all"}, "reminders": set(), "event_threads": set(),
-                "event_threads_quiet": set(), "location": set(), "printing": set(), "printer": {"what"}, "apple_reminders": {"what", "all"}, "remarkable": set(), "browser_tabs": set(), "browser_tabs_alone": set(), "browser_act": set(),
+                "event_threads_quiet": set(), "location": set(), "ask_first": set(), "printing": set(), "printer": {"what"}, "apple_reminders": {"what", "all"}, "remarkable": set(), "browser_tabs": set(), "browser_tabs_alone": set(), "browser_act": set(),
                 "browser_never": {"what"}, "screen": set(), "screen_alone": set(), "screen_never": {"what"}, "tailnet": {"what"}}
 GRANT_VERBS = {"mail": "mail", "mail_watch": "mail", "calendar": "calendar", "drive": "gdrive", "docs": "gdocs", "chat": "gchat", "meetings": "meetings"}
 
@@ -3782,8 +3786,8 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
         except screen.Refused as e:
             raise Refusal(400, "bad_request", str(e)) from None
         return [["screen", n, "never" if action == "grant" else "allow", app]]
-    if grant == "location":
-        return [["location", n, "on" if action == "grant" else "off"]]
+    if grant in ("location", "ask_first"):
+        return [[grant.replace("_", "-"), n, "on" if action == "grant" else "off"]]
     if grant == "apple_reminders":
         every = data.get("all") is True
         if every == ("what" in data):

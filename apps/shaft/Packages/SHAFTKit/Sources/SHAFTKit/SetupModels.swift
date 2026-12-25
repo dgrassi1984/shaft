@@ -190,6 +190,8 @@ public struct AccessResponse: Codable, Sendable, Equatable {
     public var eventThreadsQuiet: Bool?
     /// Whether it may see the operator's shared location, nil on older servers.
     public var location: Bool?
+    /// The instance's confirmation setting, nil on older servers.
+    public var askFirst: AskFirst?
     /// The instance's reMarkable grant and the tablet's pairing, nil on older servers.
     public var remarkable: RemarkableAccess?
     /// Whether it may print files of its folder on the server Mac's printers, nil on older servers.
@@ -212,6 +214,11 @@ public struct AccessResponse: Codable, Sendable, Equatable {
     /// The hosts it may reach over SSH. The apps draw them from their own route (InstanceSSHStore).
     public var ssh: [SSHHost]?
     public var googleAccounts: [GoogleAccount]
+
+    public struct AskFirst: Codable, Sendable, Equatable {
+        public var on: Bool
+        public var overreach: Bool
+    }
 
     public struct Messenger: Codable, Sendable, Equatable, Identifiable {
         public var app: String

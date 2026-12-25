@@ -366,6 +366,7 @@ private final class DemoState: @unchecked Sendable {
     private var calendarMuted: Set<String> = []
     private var eventStart: Date { now.addingTimeInterval(2 * 3600) }
     private var eventEnd: Date { eventStart.addingTimeInterval(3600) }
+    private var askFirstEnabled: Set<String> = []
     private var eventThreadsEnabled: Set<String> = ["ada"]
     private var eventThreadsQuiet: Set<String> = []
     private var tailnetHosts: [String: Set<TailnetHost>] = [:]
@@ -1497,6 +1498,7 @@ private final class DemoState: @unchecked Sendable {
         return ["instance": name, "browser": ["run": false], "web_search": false, "telegram": false,
                 "mail": [], "calendar": [], "drive": [], "chat": [],
                 "google_accounts": [["alias": "example", "address": "operator@example.com", "scopes": []]],
+                "ask_first": ["on": askFirstEnabled.contains(name), "overreach": false],
                 "event_threads": eventThreadsEnabled.contains(name),
                 "event_threads_quiet": eventThreadsQuiet.contains(name),
                 "tailnet": ["hosts": hosts, "not_live": [], "problem": NSNull(), "editable": true]]
@@ -2198,6 +2200,13 @@ private final class DemoState: @unchecked Sendable {
                 return .json(urgentAlertsJSON(name))
             case ("POST", "urgent-alerts") where parts.count == 3 && action == "cancel":
                 return cancelDemoUrgentAlert(name, json: json)
+            case ("POST", "access") where parts.count == 2 && json["grant"] as? String == "ask_first":
+                switch json["action"] as? String {
+                case "grant": askFirstEnabled.insert(name)
+                case "revoke": askFirstEnabled.remove(name)
+                default: return .unavailable
+                }
+                return .json(accessJSON(name))
             case ("POST", "access") where parts.count == 2 && json["grant"] as? String == "event_threads":
                 switch json["action"] as? String {
                 case "grant": eventThreadsEnabled.insert(name)

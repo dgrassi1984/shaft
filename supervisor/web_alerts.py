@@ -50,7 +50,7 @@ def _cid_of_message(row: dict) -> str:
 def event(m: dict) -> dict:
     """What the notification shows: who, whether it asks, its first line; it opens the instance's From feed."""
     name, cid = m["from"], _cid_of_message(m)
-    from . import docs_card, outbox, ssh_card
+    from . import docs_card, outbox
     from .web_md import first_line
     first = first_line(messages.text_without_attachments(m)) or "(a file)"   # the text, not its Markdown
     out = {"title": f"{name} {'asks' if m.get('kind') == 'question' else 'says'}", "body": first[:160],
@@ -58,10 +58,9 @@ def event(m: dict) -> dict:
             "cid": cid, "tag": f"{name}-{m['file']}", "_receipt": {"file": m["file"]}}
     if m.get("time_sensitive") is True:
         out.update(title=f"Urgent from {name}", time_sensitive=True)
-    # An email is never sent, a document changed, nor a command run on a host, from a notification's button, which shows only a first line: the
-    # card is opened.
+    # Notifications show only the first line. Open the full card for mail, Docs and action tickets.
     if m.get("kind") == "question" and m.get("choices") and not (outbox.mail_of(name, m) or docs_card.of_message(name, m)
-                                                                    or ssh_card.of_message(name, m)):
+                                                                    or outbox.ticket_of(name, m)):
         out["question"] = {"file": m["file"], "cid": cid, "choices": m["choices"]}
     return out
 

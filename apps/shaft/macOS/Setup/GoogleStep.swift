@@ -557,6 +557,7 @@ struct GoogleSetupSheet: View {
 
     static func describe(_ grant: AccessGrant) -> String {
         switch grant.grant {
+        case "ask_first": AccessRow.askFirst.title
         case "mail": "the label \(grant.what ?? "")"
         case "calendar": "the calendar \(grant.what ?? "")" + (grant.writable == true ? " (can change events)" : "")
         case "drive": grant.all == true ? "Drive, with files shared with you" : "Drive, its own files"

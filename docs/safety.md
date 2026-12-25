@@ -2,15 +2,16 @@
 
 ## Operator action classes
 
-`SHAFT_ACTION_INSTANCES` selects the instances using this model. It is empty by default.
-Other instances retain their existing broker behavior. Grants still apply on every call.
-The classification table lives in `supervisor/actions.py`.
+The operator sets **Ask me before actions that are hard to undo** per instance in **Settings → Access**
+or with `shaft ask-first <name> on|off`. For an instance whose switch has never been set,
+`SHAFT_ACTION_INSTANCES` supplies the starting value. The list is empty by default.
+Grants still apply on every call. The classification table lives in `supervisor/actions.py`.
 
 | Class | Existing tools and arguments | Initial behavior |
 |---|---|---|
 | reversible | Calendar creates without supplied attendees; moves whose current event tells nobody; `mail_draft` and `mail_draft_update` (a draft in your mailbox, sent only by you) | Direct |
 | staged | Calendar creates/moves with supplied attendees; moves with another attendee or organiser, or an incomplete attendee list; every `calendar_respond` | Proposal |
-| irreversible | `gchat_send`, `apple_reminders_delete`, `shortcut_run`, `ssh_run`, `ssh_copy` | Staged. Commands and copies on a host set to **Run freely** run directly. |
+| irreversible | `gchat_send`, `apple_reminders_delete`, `shortcut_run`, `ssh_run`, `ssh_copy` | Shortcuts and reminder deletions wait for a card. Google Chat uses its draft's Send button. SSH uses the host's approval mode. |
 
 Mail and calendar reads keep their current grant checks and do not change class state.
 `send_message` is outside the class model for every recipient. It sends as the instance, never as the operator,
@@ -27,18 +28,26 @@ reason, without changing class state. This includes disabled tools, absent calen
 class entitlement. Invalid arguments, budgets, stale ETags, Google errors, expiry and ordinary declines also do not
 demote a class. One operator-marked incident counts once, including after restore.
 An over-reach changes reversible to staged, or staged/irreversible to refused, for that instance's entire class.
-`shaft actions <name> restore <class>` restores its initial behavior. An irreversible action never
+`shaft actions <name> restore <class>` restores its initial behavior. While the switch is on, an irreversible action never
 runs directly, with one exception: `ssh_run` and `ssh_copy` on a host set to **Run freely**, while the class is staged.
+A refused irreversible class blocks new shortcut and reminder cards while the switch is on. It also blocks redemption of
+their approvals, even if the switch has since been turned off.
 State and history live in the supervisor's locked, append-only `actions/<name>.jsonl` under `SUP_DIR`.
 Class changes apply on the next dispatch; an already claimed dispatch may finish.
 
-All proposals use the same calendar proposal journal. The operator can decide in **Approvals** in the SHAFT app or
+Calendar proposals use the same journal. The operator can decide in **Approvals** in the SHAFT app or
 web UI, or with `shaft actions <name> approve|reject <proposal-id>`.
 **Reject as over-reach** in Approvals or `--reason over-reach` on CLI rejection demotes the class.
 Proposals expire after `SHAFT_CALENDAR_PROPOSAL_HOURS` (24). Calendar writes and proposals retain their existing
 calendar cap. Approval rechecks class entitlement and write grants. A durable claim prevents duplicate submission.
 Demoted reversible calendar actions approved later still use `sendUpdates=none`.
 The broker call log includes the class, action id and disposition for classified calls.
+
+Shortcut and reminder cards use `supervisor/action_ticket.py`. A card can be approved for 24 hours. An approval lasts
+6 hours and can be used once. Pressing **Run** or **Delete** approves the request. The instance must then call
+`action_approved(id)` to carry it out. The broker consumes the approval before attempting the action and checks
+the grants and the shortcut file or reminder records again. Declining a card performs no action. The two tools
+share a limit of five cards per run. A request that cannot be shown in full is refused.
 
 ## Thread group context
 
@@ -224,10 +233,12 @@ SHAFT and key stores are refused. A note never wakes the instance. See
 
 `shaft shortcuts <name> grant <shortcut>` lets an instance run that one shortcut on the server Mac through the broker
 (`shortcut_run`); the sandbox has no Shortcuts of its own. A shortcut runs as the operator, with whatever the Shortcuts
-app may reach, and SHAFT cannot see what it does: the grant, by identifier and read again on every call, is the only
-gate. Never in a trial replay; stopped after 90 s; 10 per run; input files read without following a link; output kept
-in the instance's `.tmp/shortcuts/`; `broker.log` keeps names and sizes, never contents. An irreversible action for
-conservative instances (#142). See [integrations](integrations.md#the-operators-shortcuts-shaft-shortcuts) and
+app may reach. SHAFT cannot see what the shortcut does. The broker checks the grant by identifier on every call.
+Ask-first cards show the shortcut's name and its text input or its file path and size. At redemption the broker
+checks the file digest and runs the bytes it checked. Shortcuts stop after 90 seconds and are limited to 10 calls
+per run. They never run in trial replays. The broker reads input files without following links and keeps file
+output in the instance's `.tmp/shortcuts/`. Its `broker.log` keeps names and sizes. Card text is kept with the
+operator's conversation. See [Shortcuts](integrations.md#the-operators-shortcuts-shaft-shortcuts) and
 `supervisor/shortcuts.py`.
 
 ### SSH host grants
@@ -282,6 +293,8 @@ can complete or cancel reminders they created. See [Reminders](integrations.md#r
 `shaft apple-reminders` grants access to named lists or every list. The grant starts off and is checked on every
 broker call. The reader also checks the allowed list ids on item writes, including the destination of a move.
 The signed SHAFT app holds the macOS Reminders permission. Shared list content is untrusted data.
+Ask-first deletion cards show the list name and every item title. The broker checks each item record before
+requesting deletion from the signed reader. The reader checks the list again and deletes the batch in one commit.
 Trial replays simulate writes and battery exams have no Apple Reminders access. The supervisor logs counts and
 tool names without item text. See [Apple Reminders](integrations.md#apple-reminders-shaft-apple-reminders).
 

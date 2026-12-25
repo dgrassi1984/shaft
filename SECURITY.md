@@ -70,7 +70,7 @@ All Google credentials stay with the supervisor; the broker checks the grant on 
   what a hostile email asked for: read its recipients and attachments before you send it.
 - **Operator calendars:** read access per calendar. Write grants let an instance create and move events. A change that
   involves other attendees, and every reply to an invitation, becomes a proposal that waits for your approval. For
-  instances listed in `SHAFT_ACTION_INSTANCES`, an action you mark as over-reach also demotes that class of action to
+  instances with ask-first on, an action the operator marks as over-reach also demotes that class of action to
   approval-only or refused until you restore it.
 - **Operator Drive:** Drive read grants are per account. The supervisor holds a whole-Drive read token. `own` reach covers files
   the account owns, its Shared Drives, and same-domain files only when Drive reports that the account can create
@@ -98,7 +98,8 @@ All Google credentials stay with the supervisor; the broker checks the grant on 
   Only the operator can confirm a speaker name and enrol a voiceprint. [Meeting access](docs/meetings.md#instance-access)
 - **Operator Shortcuts.** Grant shortcuts one at a time with `shaft shortcuts`. Each runs on the server Mac as the
   operator, outside the instance sandbox, with the Shortcuts app's permissions. SHAFT cannot inspect what it does.
-  Trial replays and instances in `SHAFT_ACTION_INSTANCES` cannot run granted shortcuts.
+  Trial replays cannot run granted shortcuts. With ask-first on, the operator approves the shortcut and its input
+  on a card. The instance redeems that approval once. The broker checks the grant and any input file digest again.
   [Shortcuts risks](docs/integrations.md#the-shortcuts-risks-you-accept).
 - **Notes from Claude.** Enable per instance with `shaft claude-notes`. `shaft mcp serve` runs over standard input
   and output as the operator. It accepts notes only for granted instances and exposes no conversation or memory
@@ -108,7 +109,9 @@ All Google credentials stay with the supervisor; the broker checks the grant on 
   reminders the operator created.
 - **Apple Reminders.** The signed SHAFT app reads and edits lists on the server's Mac. Grants are per list or all
   lists, off by default. The broker checks every call and the reader checks the grants on writes. Shared list text
-  can contain hostile instructions. Other people in a shared list see changes and deletions. See
+  can contain hostile instructions. Other people in a shared list see changes and deletions.
+  With ask-first on, the operator approves the list and item titles on a card. The broker checks the item records
+  before asking the signed reader to delete them.
   [Apple Reminders](docs/integrations.md#apple-reminders-shaft-apple-reminders).
 - **Instance-owned Google accounts:** an account you create for the instance. Its Gmail access can read, send, label
   and trash mail; its Drive access covers the account's files and files shared with it, including sharing, trashing

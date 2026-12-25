@@ -9,6 +9,8 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import mock
 
 from supervisor import actions, broker, calendar_proposals as proposals, channel, core, google, messages, web_actions, web_views
@@ -24,6 +26,28 @@ class DefaultSelectionTest(unittest.TestCase):
         self.assertEqual(actions._names(''), ())
 
 
+class AskFirstTest(unittest.TestCase):
+    def setUp(self):
+        folder = self.enterContext(TemporaryDirectory())
+        self.enterContext(mock.patch.object(core, "SUP_DIR", Path(folder)))
+
+    def test_explicit_false_wins_over_the_knob(self):
+        with mock.patch.object(actions, "ACTION_INSTANCES", ("example",)):
+            actions.set_asks_first("example", False)
+            self.assertFalse(actions.asks_first("example"))
+            self.assertIs(core._tool_settings("example")["ask_first"], False)
+
+    def test_explicit_true_works_without_the_knob(self):
+        with mock.patch.object(actions, "ACTION_INSTANCES", ()):
+            actions.set_asks_first("example", True)
+            self.assertTrue(actions.asks_first("example"))
+
+    def test_absent_setting_falls_back_to_the_knob(self):
+        with mock.patch.object(actions, "ACTION_INSTANCES", ("example",)):
+            self.assertTrue(actions.asks_first("example"))
+            self.assertFalse(actions.asks_first("other"))
+
+
 class ClassificationTest(unittest.TestCase):
     """#142: each existing operator tool has an explicit classification, including reads."""
 
@@ -31,7 +55,7 @@ class ClassificationTest(unittest.TestCase):
         self.assertEqual(set(actions.OPERATOR_TOOLS),
                          set(broker.MAIL_ALL_TOOLS + broker.CALENDAR_TOOLS + broker.DRIVE_TOOLS + broker.GDOC_TOOLS
                              + broker.GCHAT_TOOLS + broker.MESSENGER_TOOLS + broker.BROWSER_TAB_TOOLS + broker.BROWSER_ACT_TOOLS + broker.SCREEN_TOOLS
-                             + broker.SHORTCUT_TOOLS + broker.SSH_TOOLS + broker.PRINT_TOOLS + broker.REMARKABLE_TOOLS + broker.APPLE_REMINDERS_TOOLS + broker.DRAFT_TOOLS + broker.MAP_TOOLS))
+                             + broker.SHORTCUT_TOOLS + broker.SSH_TOOLS + broker.PRINT_TOOLS + broker.REMARKABLE_TOOLS + broker.APPLE_REMINDERS_TOOLS + broker.DRAFT_TOOLS + broker.MAP_TOOLS + ("action_approved",)))
         # a Chat draft only shows the operator a card; sending it posts as the operator to someone else
         self.assertEqual(actions.classify('gchat_draft', {}), 'reversible')
         self.assertEqual(actions.classify('whatsapp_draft', {}), 'reversible')
@@ -39,7 +63,7 @@ class ClassificationTest(unittest.TestCase):
         self.assertEqual(actions.classify('gdoc_edit', {}), 'reversible')
         for tool in ('gdoc_list', 'gdoc_read'):
             self.assertIsNone(actions.classify(tool, {}))
-        # a shortcut runs as the operator and may send or delete: never direct for a conservative instance
+        # a shortcut runs as the operator and may send or delete: asks first when the switch is on
         self.assertEqual(actions.classify('shortcut_run', {}), 'irreversible')
         self.assertIsNone(actions.classify('shortcut_list', {}))
         # printing neither sends as the operator nor deletes; prints only on granted printers, and over-reach still demotes it
@@ -63,6 +87,12 @@ class ClassificationTest(unittest.TestCase):
             self.assertEqual(actions.classify('calendar_move', {}, event=event, address=read.ME), 'staged')
         self.assertEqual(actions.classify('calendar_respond', {}), 'staged')
         self.assertIsNone(actions.classify('http_request', {'method': 'DELETE'}))  # instance-owned credentials
+
+    def test_irreversible_tools(self):
+        self.assertEqual({tool for tool, cls in actions.OPERATOR_TOOLS.items() if cls == "irreversible"},
+                         {"gchat_send", "shortcut_run", "apple_reminders_delete", "ssh_run", "ssh_copy"},
+                         "Adding an irreversible tool means updating the switch's text in the apps and docs/safety.md.")
+        self.assertEqual(actions.OPERATOR_TOOLS["action_approved"], "read")
 
 
 class ActionTest(write.WriteCase):

@@ -343,8 +343,7 @@ class PrintingBrokerAndApiTest(test_app_api.AppTest):
             actions.overreach(INSTANCE, call_id)
             r = self.broker.call("print_file", {"path": "report.pdf"})
         self.assertFalse(r["ok"])
-        self.assertIn("staged", r["error"])
-        self.assertIn("conservative actions", r["error"])
+        self.assertIn("blocked for you until the operator restores it", r["error"])
         self.assertEqual(len(self.lp_calls), 1)
 
     def test_replay_broker_reads_printers_but_never_prints(self):

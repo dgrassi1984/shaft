@@ -1382,7 +1382,7 @@ def _remarkable(name: str) -> dict:
 
 def access(name: str) -> dict:
     """What the Access page shows, from the readers the CLI verbs use."""
-    from . import apple_reminders, battery, cloudllm, google, jobs
+    from . import actions, apple_reminders, battery, cloudllm, google, jobs
     from .core import event_threads_enabled, event_threads_quiet, location_enabled, reminders_enabled
     from .core import (calendar_grants, claude_notes, gdocs_grants, gdrive_grants, gchat_grants, describe_key, disabled_tools, instance_root,
                        mail_grants, mail_watch, read_secrets, meetings_grants, shared_folders)
@@ -1400,6 +1400,7 @@ def access(name: str) -> dict:
             "reminders": reminders_enabled(name), "event_threads": event_threads_enabled(name),
             "event_threads_quiet": event_threads_quiet(name),
             "apple_reminders": apple_reminders.access(name),
+            "ask_first": actions.ask_first_access(name),
             "location": location_enabled(name), "remarkable": _remarkable(name), **_printers(name), "browser_tabs": tabs.access(name), "screen": screen.access(name), **_shortcuts(name), "messengers": _messengers(name),
             "tailnet": tailnet.access(name),
             "google_accounts": {alias: {k: data.get(k) for k in ("address", "client", "scope", "created")}

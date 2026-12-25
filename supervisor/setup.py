@@ -15,7 +15,7 @@ from . import core
 
 def access(name: str) -> dict:
     """{instance, folders: [{label, path}], folder, browser: {installed, run}, web_search, telegram, mail, calendar, drive, docs, chat, meetings, meetings_unfiled,
-    claude_notes, reminders, event_threads, event_threads_quiet, location, printing, printers, printers_problem,
+    claude_notes, reminders, event_threads, event_threads_quiet, location, ask_first, printing, printers, printers_problem,
     browser_tabs, screen, messengers, shortcuts, shortcuts_available, shortcuts_problem, google_accounts, mail_watch}: mail_watch the labels chosen for its mail watch; meetings lists granted filed accounts
     when present; claude_notes is whether its inbox takes notes from the operator's Claude sessions; shortcuts are the
     granted Shortcuts ({id, name, present}), shortcuts_available this Mac's ({id, name}) and shortcuts_problem why
@@ -45,6 +45,7 @@ def access(name: str) -> dict:
             "meetings_unfiled": {"account": None} in a["meetings"],
             "claude_notes": a["claude_notes"], "reminders": a["reminders"], "event_threads": a["event_threads"],
             "event_threads_quiet": a["event_threads_quiet"],
+            "ask_first": a["ask_first"],
             "location": a["location"], "printing": a["printing"],
             # the operator's reMarkable (remarkable.py): this instance's switch and whether the tablet is paired
             "remarkable": a["remarkable"],
@@ -154,6 +155,13 @@ def _granted(a: dict) -> list[str]:
     if a["shortcuts"]:
         lines.append("their Shortcuts " + ", ".join(g["name"] for g in a["shortcuts"]) + ", which you may run on their "
                      "Mac with shortcut_run, as them")
+    lists = a.get("apple_reminders") or {}
+    asked = ["shortcut_run"] if a["shortcuts"] else []
+    if lists.get("all") or any(r.get("granted") for r in lists.get("lists", [])):
+        asked.append("apple_reminders_delete")
+    if asked and a.get("ask_first", {}).get("on"):
+        lines.append(" and ".join(asked) + ", each on a card the operator answers first: once they approve, call "
+                     "action_approved with the request id")
     if a.get("ssh"):
         lines.append("SSH on their hosts " + ", ".join(g["label"] for g in a["ssh"]) + ", where you may run commands with "
                      "ssh_run" + (" (they approve each one on a card unless the host is set to run freely)"))

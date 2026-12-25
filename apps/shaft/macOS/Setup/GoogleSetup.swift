@@ -361,7 +361,13 @@ final class GoogleSetup {
                 latest = try await client.access(name)
                 guard let self, self.generation == mine, let now = latest else { return }
                 steps.received(access: now)
-                for change in GoogleGrants.plan(alias: Self.alias, chosen: chosen, current: now, picks: picks) {
+                var changes = GoogleGrants.plan(alias: Self.alias, chosen: chosen, current: now, picks: picks)
+                // This sheet can apply access before the wizard's Continue.
+                if now.askFirst?.on == false, steps.accessChecked.contains(.askFirst),
+                   changes.contains(where: { $0.action == "grant" }) {
+                    changes.insert(AccessGrant(grant: AccessRow.askFirst.rawValue), at: 0)
+                }
+                for change in changes {
                     self.sending = change
                     do {
                         let answer = try await client.grantAccess(name, change)
@@ -483,7 +489,8 @@ enum GoogleScopes {
              Scope(url: "https://www.googleapis.com/auth/chat.messages.readonly", required: true),
              Scope(url: "https://www.googleapis.com/auth/chat.memberships.readonly", required: true),
              Scope(url: "https://www.googleapis.com/auth/chat.messages.create", required: false)]
-        case .folder, .browser, .messengers, .web, .telegram, .reminders, .appleReminders, .location, .printers, .remarkable: []
+        case .askFirst, .folder, .browser, .messengers, .web, .telegram, .reminders, .appleReminders, .location,
+             .printers, .remarkable: []
         }
     }
 
@@ -495,7 +502,8 @@ enum GoogleScopes {
         case .calendar: API(title: "Google Calendar API", id: "calendar-json.googleapis.com")
         case .drive: driveAPI
         case .chat: API(title: "Google Chat API", id: "chat.googleapis.com")
-        case .folder, .browser, .messengers, .web, .telegram, .reminders, .appleReminders, .location, .printers, .remarkable: nil
+        case .askFirst, .folder, .browser, .messengers, .web, .telegram, .reminders, .appleReminders, .location,
+             .printers, .remarkable: nil
         }
     }
 

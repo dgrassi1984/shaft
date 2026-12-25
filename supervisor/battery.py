@@ -79,6 +79,7 @@ EXAM_OFF = {"send_message", "list_instances", "delegate_coding", "secret_set", "
             "nothing_to_do",                   # an exam is not a cycle: it must not slow the live instance's wakes
             *MAIL_ALL_TOOLS, *CALENDAR_TOOLS, *DRIVE_TOOLS, *GDOC_TOOLS, *GCHAT_TOOLS,
             *MAP_TOOLS,                        # keyed by the live instance's name: the operator's saved roads and maps
+            "action_approved",                 # redeems a live approval
             *SSH_TOOLS,                        # runs on the operator's hosts
             *MESSENGER_TOOLS}               # the operator's mail, calendars, Drive, Google Chat, Signal and WhatsApp
                                             # never reach an exam (its broker has none either: root= is set)

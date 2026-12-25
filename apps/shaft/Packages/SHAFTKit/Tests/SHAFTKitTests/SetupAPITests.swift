@@ -243,6 +243,34 @@ struct SetupAPITests {
                 NSDictionary(dictionary: ["grant": "messenger", "action": "revoke", "app": "whatsapp", "all": true]))
     }
 
+    @Test func askFirstDecodesWhenPresentAndIsOptionalForOlderServers() throws {
+        let legacy = #"""
+            {"instance":"example","browser":{"run":false},"web_search":false,"telegram":false,
+             "mail":[],"calendar":[],"drive":[],"chat":[],"google_accounts":[]}
+            """#
+        let current = legacy.dropLast() + #","ask_first":{"on":true,"overreach":true}}"#
+        let decoder = SHAFTJSON.decoder()
+        #expect(try decoder.decode(AccessResponse.self, from: Data(legacy.utf8)).askFirst == nil)
+        let setting = try #require(decoder.decode(AccessResponse.self, from: Data(current.utf8)).askFirst)
+        #expect(setting.on && setting.overreach)
+    }
+
+    @Test(arguments: ["grant", "revoke"])
+    func askFirstSendsOnlyGrantAndAction(_ action: String) async throws {
+        let server = StubServer { _ in
+            .json(200, #"""
+                {"instance":"example","browser":{"run":false},"web_search":false,"telegram":false,
+                 "mail":[],"calendar":[],"drive":[],"chat":[],"google_accounts":[],
+                 "ask_first":{"on":\#(action == "grant"),"overreach":false}}
+                """#)
+        }
+        let access = try await server.client.grantAccess("example", AccessGrant(grant: "ask_first", action: action))
+        #expect(access.askFirst?.on == (action == "grant"))
+        let request = try #require(server.requests.first)
+        #expect((request.method, request.path) == ("POST", "/app/v1/access/example"))
+        #expect(request.json as? [String: String] == ["grant": "ask_first", "action": action])
+    }
+
     @Test func appleRemindersDecodeRequestsAndTolerateUnknownStatesAndOlderServers() async throws {
         let legacy = """
             {"instance":"example","browser":{"run":false},"web_search":false,"telegram":false,

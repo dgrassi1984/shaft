@@ -10,11 +10,11 @@ import stat
 import tempfile
 import unittest
 from contextlib import redirect_stdout
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from supervisor import broker, core, shortcuts
+from supervisor import actions, battery, broker, core, messages, outbox, shortcuts, waiting, web_alerts, web_chat
 from supervisor.__main__ import main
 from supervisor.tests import test_app_api
 
@@ -228,13 +228,178 @@ class ShortcutsTest(test_app_api.AppTest):
         self.assertIn(f"at most {broker.SHORTCUT_RUNS_PER_RUN} shortcut runs", r["error"])
         self.assertEqual(len(self.runs()), broker.SHORTCUT_RUNS_PER_RUN)
 
-    def test_conservative_instances_are_refused_a_run(self):
-        from supervisor import actions
+    def record_card(self):
+        def deliver(to, file, content, kind, stamp, text, attachments, *, choices, topic, **kw):
+            self.message(stamp.isoformat(), file, text, to=to, kind=kind, read=False, choices=choices, topic=topic)
+        self.enterContext(mock.patch.object(self.broker, "_deliver", side_effect=deliver))
+        self.enterContext(mock.patch.object(self.broker, "_check_orders", return_value=(None, "")))
+
+    def propose(self, **args):
+        r = self.broker.call("shortcut_run", {"shortcut": "Echo", **args})
+        self.assertTrue(r["ok"], r)
+        ident = r["result"].split()[1]
+        card = messages.history()[-1]
+        self.assertEqual(outbox.get(INSTANCE, ident)["card"], card["file"])
+        return ident, card
+
+    def redeem(self, ident):
+        return self.broker.call("action_approved", {"id": ident})
+
+    def test_ask_first_waits_for_the_app_then_runs_once_even_with_switch_off(self):
         self.cli(INSTANCE, "grant", "Echo")
+        self.record_card()
         with mock.patch.object(actions, "ACTION_INSTANCES", (INSTANCE,)):
-            r = self.broker.call("shortcut_run", {"shortcut": "Echo"})
-        self.assertFalse(r["ok"])
-        self.assertIn("staged", r["error"])
+            ident, card = self.propose(input="whole input\nsecond line")
+        self.assertEqual(card["text"], "Shortcut to run: **Echo**\n\nInput text:"
+                                       "\n\n```\nwhole input\nsecond line\n```\n\nRun it?")
+        self.assertEqual(card["choices"], {"options": [{"label": "Run", "detail": None},
+                                                       {"label": "Don't run", "detail": None}], "multiple": False})
+        self.assertNotIn("question", web_alerts.event(card))
+        with mock.patch.object(waiting, "_open_questions", return_value=[card]):
+            self.assertIsNone(next(waiting._questions([INSTANCE], [card]))["choices"])
+        self.assertFalse(self.redeem(ident)["ok"])
+        self.assertEqual(self.runs(), [])
+        path = f"/app/v1/chat/{INSTANCE}/answer"
+        body = {"file": card["file"], "cid": "from", "mid": "approval", "picked": [0]}
+        error = self.error(self.api(path, "POST", body | {"other": "different input"}), 400, "bad_answer")
+        self.assertEqual(error["message"], "Run cannot include extra text.")
+        actions.set_asks_first(INSTANCE, False)
+        with mock.patch.object(web_chat, "background", return_value=("m", "Sent")) as told:
+            got = self.get(path, method="POST", data=body)
+        self.assertEqual(got["answer"]["picked"], [0])
+        self.assertIn(f"action_approved(id='{ident}')", told.call_args.args[2])
+        self.assertNotIn("whole input", told.call_args.args[2])
+        self.assertEqual(self.runs(), [])
+        self.assertIn("action_approved", self.offered())
+        r = self.redeem(ident)
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(r["result"].endswith("\nwhole input\nsecond line"), r)
+        self.assertIn("already used", self.redeem(ident)["error"])
+        self.assertEqual(self.runs(), [ECHO])
+
+    def test_declined_and_expired_approvals_do_not_run(self):
+        from supervisor import action_ticket
+        self.cli(INSTANCE, "grant", "Echo")
+        self.record_card()
+        actions.set_asks_first(INSTANCE, True)
+        now = datetime.now()
+        declined, card = self.propose()
+        path = f"/app/v1/chat/{INSTANCE}/answer"
+        with mock.patch.object(web_chat, "background", return_value=("m", "Sent")) as told:
+            self.get(path, method="POST", data={"file": card["file"], "cid": "from", "mid": "decline", "picked": [1]})
+        self.assertIn(f"(Action request {declined}: Not run.)", told.call_args.args[2])
+        self.assertIn("operator said no", self.redeem(declined)["error"])
+        expired_card, card = self.propose()
+        outbox.update(INSTANCE, expired_card, created=(now - timedelta(hours=25)).isoformat())
+        err = self.error(self.api(path, "POST", {"file": card["file"], "cid": "from", "mid": "expired", "picked": [0]}), 409, "not_run")
+        self.assertEqual(err["message"], "Not run: this card was too old.")
+        expired_ticket, _ = self.propose()
+        action_ticket.approve("confirm", INSTANCE, expired_ticket, (now - timedelta(hours=7)).isoformat())
+        self.assertIn("waited too long", self.redeem(expired_ticket)["error"])
+        self.assertEqual(self.runs(), [])
+
+    def test_changed_file_and_revoked_shortcut_run_nothing(self):
+        from supervisor import action_ticket
+        self.cli(INSTANCE, "grant", "Echo")
+        self.record_card()
+        actions.set_asks_first(INSTANCE, True)
+        note = self.inst / INSTANCE / "note.txt"
+        note.write_text("before")
+        ident, card = self.propose(input_file="note.txt")
+        self.assertIn("Input file (6 bytes):\n\n```\nnote.txt\n```", card["text"])
+        action_ticket.approve("confirm", INSTANCE, ident, datetime.now().isoformat())
+        note.write_text("after!")
+        self.assertIn("file changed", self.redeem(ident)["error"])
+        ident, _ = self.propose()
+        action_ticket.approve("confirm", INSTANCE, ident, datetime.now().isoformat())
+        self.cli(INSTANCE, "revoke", "Echo")
+        self.assertIn("is not granted", self.redeem(ident)["error"])
+        self.assertEqual(self.runs(), [])
+
+    def test_overreach_refuses_proposal_and_redemption(self):
+        from supervisor import action_ticket
+        self.cli(INSTANCE, "grant", "Echo")
+        self.record_card()
+        actions.set_asks_first(INSTANCE, True)
+        ident, _ = self.propose()
+        action_ticket.approve("confirm", INSTANCE, ident, datetime.now().isoformat())
+        incident = actions.status(INSTANCE)["history"][-1]
+        actions.overreach(INSTANCE, incident["id"])
+        self.assertIn("refused after over-reach", self.broker.call("shortcut_run", {"shortcut": "Echo"})["error"])
+        actions.set_asks_first(INSTANCE, False)
+        self.assertIn("refused after over-reach", self.redeem(ident)["error"])
+        self.assertEqual(self.runs(), [])
+        self.assertEqual(len(messages.history()), 1)
+        self.assertTrue(self.broker.call("shortcut_run", {"shortcut": "Echo"})["ok"])
+        self.assertEqual(self.runs(), [ECHO])
+
+    def test_replay_and_exam_cannot_redeem_a_live_ticket(self):
+        from supervisor import action_ticket
+        self.cli(INSTANCE, "grant", "Echo")
+        self.record_card()
+        actions.set_asks_first(INSTANCE, True)
+        ident, _ = self.propose()
+        action_ticket.approve("confirm", INSTANCE, ident, datetime.now().isoformat())
+        self.broker.as_of = datetime.now()
+        self.assertNotIn("action_approved", self.offered())
+        self.assertFalse(self.redeem(ident)["ok"])
+        self.broker.as_of = None
+        self.broker.disabled |= battery.EXAM_OFF
+        self.assertNotIn("action_approved", self.offered())
+        self.assertFalse(self.redeem(ident)["ok"])
+        self.assertEqual(outbox.get(INSTANCE, ident)["state"], "approved")
+        self.assertEqual(self.runs(), [])
+
+    def test_shortcuts_and_reminders_share_a_five_card_cap(self):
+        from supervisor import messages_reader
+        from supervisor.tests.test_apple_reminders import Fake
+        self.cli(INSTANCE, "grant", "Echo")
+        self.record_card()
+        actions.set_asks_first(INSTANCE, True)
+        core.set_apple_reminders_grants(INSTANCE, [{"list": "l1", "name": "Shopping List"}])
+        fake = Fake()
+        with mock.patch.object(messages_reader, "call", fake.call), \
+                mock.patch.object(messages, "_unread", return_value=set()):    # each card closed: none is shown again
+            for n in range(4):
+                self.propose(input=str(n))
+            args = {"list": "l1", "items": ["Milk"]}
+            self.assertTrue(self.broker.call("apple_reminders_delete", args)["ok"])
+            self.assertIn("at most 5", self.broker.call("apple_reminders_delete", args)["error"])
+            self.assertIn("at most 5", self.broker.call("shortcut_run", {"shortcut": "Echo"})["error"])
+        self.assertEqual(len(messages.history()), 5)
+        self.assertEqual(self.runs(), [])
+        self.assertFalse(fake.writes)
+
+    def test_the_same_request_again_keeps_one_card_until_it_is_closed(self):
+        """Every cycle would otherwise put the same request in front of the operator again."""
+        self.cli(INSTANCE, "grant", "Echo")
+        self.record_card()
+        actions.set_asks_first(INSTANCE, True)
+        ident, card = self.propose()
+        with mock.patch.object(messages, "_unread", return_value=[card["file"]]):
+            again = self.broker.call("shortcut_run", {"shortcut": "Echo"})
+            self.assertIn(f"request {ident} already", again["result"])
+            self.assertEqual(len(messages.history()), 1)
+            other = self.broker.call("shortcut_run", {"shortcut": "Echo", "input": "other"})
+            self.assertNotIn(ident, other["result"])
+        with mock.patch.object(messages, "_unread", return_value=[]):    # closed unanswered: it may ask again
+            second, card = self.propose()
+            self.assertNotEqual(second, ident)
+        with mock.patch.object(messages, "_unread", return_value=[card["file"]]):    # the closed one hides no open one
+            self.assertIn(f"request {second} already", self.broker.call("shortcut_run", {"shortcut": "Echo"})["result"])
+        self.assertEqual(self.runs(), [])
+
+    def test_card_rejects_input_it_cannot_show_whole(self):
+        self.cli(INSTANCE, "grant", "Echo")
+        self.record_card()
+        actions.set_asks_first(INSTANCE, True)
+        for text, why in (("x" * broker.MAX_MESSAGE_CHARS, "too long for one card"),
+                          ("x\u200by", "does not show"), ("x" + " " * 20 + "y", "long gap")):
+            with self.subTest(why=why):
+                r = self.broker.call("shortcut_run", {"shortcut": "Echo", "input": text})
+                self.assertIn(why, r["error"])
+        self.assertEqual(messages.history(), [])
+        self.assertEqual(outbox._load(INSTANCE), [])
         self.assertEqual(self.runs(), [])
 
     def test_the_app_lists_and_grants_shortcuts(self):

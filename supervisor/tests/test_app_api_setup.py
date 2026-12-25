@@ -131,7 +131,7 @@ class SetupTest(LocalTest):
                 code = tailnet.command(args[1], args[2], args[3] if len(args) > 3 else None)
             lines = out.getvalue().strip().splitlines()
             return code == 0, lines[-1] if lines else ""
-        if args[0] in ("messenger", "tabs", "screen", "apple-reminders"):   # the real verbs too
+        if args[0] in ("messenger", "tabs", "screen", "apple-reminders", "ask-first"):   # the real verbs too
             from supervisor.__main__ import main
             with contextlib.redirect_stdout(io.StringIO()):
                 return main(args) == 0, ""
@@ -839,6 +839,7 @@ class AccessTest(SetupTest):
                                "web_search": False, "telegram": False, "mail": [], "mail_watch": [], "calendar": [], "drive": [], "docs": [],
                                "chat": [], "meetings_unfiled": False, "claude_notes": False, "reminders": False,
                                "event_threads": False, "event_threads_quiet": False, "location": False,
+                               "ask_first": {"on": False, "overreach": False},
                                "printing": False, "printers": [],
                                "printers_problem": "CUPS printing (lpstat/lp) is not on this computer",
                                "apple_reminders": {"state": "needs-app", "problem": messages_reader.REMINDERS_APP,
@@ -1078,6 +1079,26 @@ class AccessTest(SetupTest):
             self.assertEqual(self.verbs()[-1], ["event-threads", "wisp", "quiet", op])
             self.assertIs(json.loads(r.body)["event_threads_quiet"], enabled)
             self.assertIs(self.get("/app/v1/access/wisp")["event_threads"], False)
+
+    def test_ask_first_access_grant_revoke_and_overreach(self):
+        path = "/app/v1/access/wisp"
+        with mock.patch.object(actions, "ACTION_INSTANCES", ()):
+            r = self.grant(grant="ask_first", action="grant")
+            self.assertEqual(r.status, 200, r.body)
+            self.assertEqual(self.verbs()[-1], ["ask-first", "wisp", "on"])
+            self.assertEqual(json.loads(r.body)["ask_first"], {"on": True, "overreach": False})
+        incident = actions.begin("wisp", "shortcut_run", "irreversible")
+        actions.overreach("wisp", incident["id"])
+        self.assertEqual(self.get(path)["ask_first"], {"on": True, "overreach": True})
+        with mock.patch.object(actions, "ACTION_INSTANCES", ("wisp",)):
+            r = self.grant(grant="ask_first", action="revoke")
+            self.assertEqual(r.status, 200, r.body)
+            self.assertEqual(self.verbs()[-1], ["ask-first", "wisp", "off"])
+            self.assertEqual(json.loads(r.body)["ask_first"], {"on": False, "overreach": True})
+            self.error(self.grant(grant="ask_first", action="grant", what="extra"), 400, "bad_request")
+            self.assertEqual(len(self.verbs()), 2)
+        actions.restore("wisp", "irreversible")
+        self.assertEqual(self.get(path)["ask_first"], {"on": False, "overreach": False})
 
     def test_browser_tabs_grants_and_revokes(self):
         for action, on, never in (("grant", True, ["example.com"]), ("revoke", False, [])):
