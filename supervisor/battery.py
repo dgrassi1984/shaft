@@ -38,7 +38,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import judge, localmodel, metrics, sandbox
-from .broker import CALENDAR_TOOLS, MAIL_ALL_TOOLS, DRIVE_TOOLS, GCHAT_TOOLS, GDOC_TOOLS, MAP_TOOLS, MESSENGER_TOOLS, Broker
+from .broker import CALENDAR_TOOLS, MAIL_ALL_TOOLS, DRIVE_TOOLS, GCHAT_TOOLS, GDOC_TOOLS, MAP_TOOLS, MESSENGER_TOOLS, SSH_TOOLS, Broker
 from .core import (jsonl_lines, BROKER_MAX_CALLS, EMBED_PORT, HOME, INSTANCES, LLM_PORTS, MEMORY_CACHES, PROJECT, PYTHON, SECRETS_DIR, SUP_DIR,
                    TreeTooBig, UnsafePath, config_values, copy_beneath, dir_beneath, instance_config, instance_root,
                    knob, positive_int, whole, model_name, log, safe_mkdir, safe_read, safe_read_bytes, safe_write,
@@ -79,6 +79,7 @@ EXAM_OFF = {"send_message", "list_instances", "delegate_coding", "secret_set", "
             "nothing_to_do",                   # an exam is not a cycle: it must not slow the live instance's wakes
             *MAIL_ALL_TOOLS, *CALENDAR_TOOLS, *DRIVE_TOOLS, *GDOC_TOOLS, *GCHAT_TOOLS,
             *MAP_TOOLS,                        # keyed by the live instance's name: the operator's saved roads and maps
+            *SSH_TOOLS,                        # runs on the operator's hosts
             *MESSENGER_TOOLS}               # the operator's mail, calendars, Drive, Google Chat, Signal and WhatsApp
                                             # never reach an exam (its broker has none either: root= is set)
 BACKUP = HOME / "Library" / "Application Support" / "SHAFT" / "battery-backup"

@@ -8,7 +8,8 @@ checked (no second lookup an attacker's DNS could answer differently). uv, pip, 
 git all follow HTTPS_PROXY / HTTP_PROXY; anything that opens its own sockets is refused by the sandbox.
 
 Every connection is logged, one JSON line in .supervisor/egress/<name>.jsonl: when, where, bytes each way, or why it
-was refused. A trial replay's proxy refuses everything (a replay never sends: TLS hides whether a request writes).
+was refused. SSH is not carried, on any port: an instance reaches a host over SSH only through the broker's ssh tools, on
+the hosts the operator added (supervisor/ssh.py), so that list is the whole of it. A trial replay's proxy refuses everything (a replay never sends: TLS hides whether a request writes).
 """
 from __future__ import annotations
 
@@ -169,8 +170,13 @@ class Egress:
                 self.send_response(200, "Connection established")
                 self.end_headers()
                 self.wfile.flush()
-                up, down = egress._pump(self.connection, upstream)
-                egress._record(host, int(port), up=up, down=down)
+                try:
+                    up, down = egress._pump(self.connection, upstream, no_ssh=True)
+                except Refused as e:
+                    egress._record(host, int(port), refused=str(e))
+                    egress.on_refused(host, int(port), str(e))
+                else:
+                    egress._record(host, int(port), up=up, down=down)
                 self.close_connection = True
 
             def _forward(self):
@@ -210,9 +216,12 @@ class Egress:
 
     # -- traffic -------------------------------------------------------------------------------------------
     @staticmethod
-    def _pump(client: socket.socket, upstream: socket.socket) -> tuple[int, int]:
-        """Relay both ways until either side closes or the link is idle. Returns (bytes up, bytes down)."""
+    def _pump(client: socket.socket, upstream: socket.socket, no_ssh: bool = False) -> tuple[int, int]:
+        """Relay both ways until either side closes or the link is idle. Returns (bytes up, bytes down). `no_ssh`: the
+        tunnel ends, with Refused, when either side opens as SSH does ("SSH-", RFC 4253 §4.2), before that reaches the
+        other; the first bytes wait until they can be told apart."""
         counts = {client: 0, upstream: 0}
+        opening = {client: b"", upstream: b""} if no_ssh else {}
         other = {client: upstream, upstream: client}
         try:
             while True:
@@ -221,6 +230,14 @@ class Egress:
                     break
                 for s in ready:
                     data = s.recv(CHUNK)
+                    if s in opening:
+                        opening[s] += data
+                        if opening[s].startswith(b"SSH-"):
+                            raise Refused("SSH does not go through your sandbox: use ssh_run on a host the operator "
+                                          "added for you (git works over https)")
+                        if data and b"SSH-".startswith(opening[s]):
+                            continue
+                        data = opening.pop(s) or data
                     if not data:
                         return counts[client], counts[upstream]
                     other[s].sendall(data)
