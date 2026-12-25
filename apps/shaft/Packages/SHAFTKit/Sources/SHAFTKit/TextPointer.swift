@@ -74,19 +74,22 @@ public enum TextPointer {
         min(a.maxY, b.maxY) - max(a.minY, b.minY) >= min(a.height, b.height) / 2
     }
 
-    /// Whether the heading is the nearest, across, of the texts on its own row, and above or below the text. Numbers
-    /// sit at the right of a column whose heading may sit at its left, so they need not overlap.
+    /// Whether the text, above or below the heading, is in its column: columns are lined up at the left, the right or the
+    /// middle, so of the headings on that row the text's is the one it lines up with best. Numbers lined up at the right
+    /// under headings at the left line up with none: they are in the column that starts before them.
     private static func heads(_ heading: Int, _ index: Int, in texts: [ScreenText]) -> Bool {
         let place = texts[index].frame
         guard !sameRow(texts[heading].frame, place) else { return false }
-        func distance(_ other: Int) -> CGFloat {
+        let headings = texts.indices.filter { sameRow(texts[$0].frame, texts[heading].frame) }
+        func offset(_ other: Int) -> CGFloat {
             let frame = texts[other].frame
-            return max(0, frame.minX - place.maxX, place.minX - frame.maxX)
+            return min(abs(frame.minX - place.minX), abs(frame.maxX - place.maxX), abs(frame.midX - place.midX))
         }
-        let mine = distance(heading)
-        return texts.indices.allSatisfy {
-            $0 == heading || !sameRow(texts[$0].frame, texts[heading].frame) || distance($0) > mine
-        }
+        let close = place.height / 2
+        let aligned = headings.filter { offset($0) <= close }
+        if !aligned.isEmpty { return aligned == [heading] }
+        let before = headings.filter { texts[$0].frame.minX <= place.minX + close }
+        return before.max { texts[$0].frame.minX < texts[$1].frame.minX } == heading
     }
 
     /// The texts that are it; only when none is, the texts it is a part of, as whole words and whole numbers.
@@ -99,12 +102,15 @@ public enum TextPointer {
         return folded.indices.flatMap { index in folded[index].ranges(of: wanted).map { Hit(index: index, range: $0) } }
     }
 
-    /// A long passage wraps over lines: the most of its first words, at least four, that are on one.
+    /// A long passage wraps over lines: the most of its first words, at least four, that end one. A line that goes on
+    /// with other words is another passage.
     private static func opening(of text: String, in texts: [ScreenText]) -> [Hit] {
         let words = text.split(whereSeparator: \.isWhitespace)
         guard words.count > 4 else { return [] }
         for count in stride(from: words.count - 1, through: 4, by: -1) {
-            let hits = matches(words.prefix(count).joined(separator: " "), in: texts)
+            let hits = matches(words.prefix(count).joined(separator: " "), in: texts).filter { hit in
+                hit.range.map { !texts[hit.index].text[$0.upperBound...].contains { $0.isLetter || $0.isNumber } } ?? true
+            }
             if !hits.isEmpty { return hits }
         }
         return []
@@ -158,7 +164,8 @@ public enum TextPointer {
                 let next = source.index(after: index)
                 return next < source.endIndex && source[next].isNumber
             }
-            return (before == "-" && after.isNumber)
+            return Self.plain[before] ?? before == "-" && after.isNumber && !(beforeIndex > source.startIndex
+                && joins(source[source.index(before: beforeIndex)]))   // a minus, not the dash of 10-20
         }
     }
 }
@@ -179,10 +186,12 @@ public struct ScreenWindow: Equatable, Sendable {
 }
 
 public enum SharedWindowPolicy {
-    /// Whether another app's window lies over `place`, so an outline there would be on the wrong window. SHAFT's own
+    /// Whether another window lies over `place`, so an outline there would be on the wrong window. SHAFT's own floating
     /// panels do not count: the outline is one of them.
     public static func isCovered(_ place: CGRect, of id: UInt32, in windows: [ScreenWindow], except pid: Int32) -> Bool {
-        windows.prefix { $0.id != id }.contains { $0.pid != pid && $0.layer >= 0 && $0.layer < 20 && $0.frame.intersects(place) }
+        windows.prefix { $0.id != id }.contains {
+            ($0.pid != pid || $0.layer == 0) && $0.layer >= 0 && $0.layer < 20 && $0.frame.intersects(place)
+        }
     }
 
     /// Whether two samples of the same place show different content; a blinking cursor alone does not.

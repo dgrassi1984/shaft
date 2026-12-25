@@ -11,6 +11,8 @@ final class ScreenHost: NSObject {
     private(set) var isLinked = false
     /// The window the operator shares with an instance, when he shares one.
     let shared = SharedWindow()
+    @ObservationIgnored private var mustLink = false
+    @ObservationIgnored private var linkedSharing: SharedWindow.Session?
     private var client: APIClient?
     private var polling: Task<Void, Never>?
     private var previousApp: NSRunningApplication?
@@ -30,7 +32,8 @@ final class ScreenHost: NSObject {
         shared.changed = { [weak self] in
             // At once, not at the next poll: the instance may answer his next message within a second.
             guard let self, let client else { return }
-            Task { try? await self.link(client) }
+            mustLink = true
+            Task { try? await self.link(client) }   // failed, the relay does it before it asks for work again
         }
         let workspace = NSWorkspace.shared
         remember(workspace.frontmostApplication)
@@ -87,10 +90,13 @@ final class ScreenHost: NSObject {
         let device = String((Host.current().localizedName ?? "Mac").unicodeScalars.prefix(100))
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         let sharing = shared.session
+        mustLink = false
+        defer { if shared.session != sharing { mustLink = true } }
         let supported = try await client.linkScreen(
             host: host, device: device, version: String(version.unicodeScalars.prefix(100)),
             permission: CGPreflightScreenCaptureAccess(),
             sharing: sharing.map { .init(instance: $0.instance, app: $0.window.app) })
+        linkedSharing = sharing
         guard self.client === client else { return }
         shared.isSupported = supported
         if shared.session != sharing { try await link(client) }   // changed meanwhile: the last word is the current one
@@ -99,16 +105,20 @@ final class ScreenHost: NSObject {
     private func relay(_ client: APIClient) async {
         var linkedPermission: Bool?
         var pendingAnswer: ScreenAnswer?
+        var answersSession: SharedWindow.Session?
         var delay = 1
 
         while !Task.isCancelled {
             do {
                 let permission = CGPreflightScreenCaptureAccess()
-                if linkedPermission != permission {
+                if linkedPermission != permission || mustLink || linkedSharing != shared.session {
                     try await link(client)
                     try Task.checkCancellation()
                     linkedPermission = permission
                     isLinked = true
+                }
+                if let session = answersSession, session != shared.session, let answer = pendingAnswer {
+                    pendingAnswer = answer.withdrawn()   // he stopped sharing before it was sent
                 }
                 if let answer = pendingAnswer {
                     do {
@@ -122,7 +132,14 @@ final class ScreenHost: NSObject {
                     let idle = ScreenCapturePolicy.localIdleTime()
                     if let work = try await client.screenWork(host: host, idleSeconds: idle) {
                         try Task.checkCancellation()
-                        pendingAnswer = work.args.shared == true ? await sharedAnswer(work) : await capture(work)
+                        // The Mac decides: an instance he shares a window with sees that window, also when the server had
+                        // not heard of it yet.
+                        let session = shared.session.flatMap { $0.instance == work.args.instance ? $0 : nil }
+                        answersSession = session
+                        pendingAnswer = session != nil || work.args.shared == true ? await sharedAnswer(work) : await capture(work)
+                        if session == nil, shared.session?.instance == work.args.instance {   // shared while it was captured
+                            pendingAnswer = pendingAnswer?.withdrawn()
+                        }
                     }
                     delay = 1
                 } catch let error as APIError where error.status == 409 {

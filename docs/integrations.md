@@ -1154,8 +1154,9 @@ people's messages; SHAFT labels it as not written by the operator. Nothing click
 **Share one window.** In the Mac app, + → Share a Window… in a conversation shares one window with that instance. It
 needs the same switch. While it lasts:
 
-- `screen_look` shows the instance only that window, with the text the Mac reads in it. No image is saved, on the server
-  or in the instance's folder. The question goes to the vision model at once.
+- `screen_look` shows the instance only that window, with the text the Mac reads in it. SHAFT keeps no
+  copy of the image: it passes through temporary files that are deleted once read. The question goes to the vision model
+  at once.
 - `screen_point(text, row="", column="", note="")` outlines a text in it for about 25 seconds: a cell, a clause, a
   button. The Mac finds the text itself and outlines it only if it is there once, so a wrong guess points at nothing.
   In a table, `row` and `column` tell two equal cells apart. The outline follows the window, hides while another window

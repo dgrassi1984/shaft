@@ -176,6 +176,11 @@ public struct ScreenAnswer: Encodable, Sendable {
         (self.host, self.id, ok, result, self.error, self.message) = (host, id, false, nil, error, message)
     }
 
+    /// The same answer refused: the operator started or stopped sharing before it was sent.
+    public func withdrawn() -> ScreenAnswer {
+        .init(host: host, id: id, error: .notShared, message: "What the operator shares changed. Ask again.")
+    }
+
     func body() throws -> Data {
         let encoder = SHAFTJSON.encoder()
         let data = try encoder.encode(self)

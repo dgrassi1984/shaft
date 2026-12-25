@@ -19,11 +19,12 @@ final class SharedWindow {
     }
 
     struct Session: Equatable {
+        let id = UUID()   // the same window shared again is another session
         let instance: String
         let window: Choice
     }
 
-    enum Trouble: Error { case notShared, paused, noPermission, failed }
+    enum Trouble: Error { case notShared, paused, noPermission }
 
     private(set) var session: Session?
     /// The window is out of sight (minimised, hidden, another desktop, the screen locked): nothing is read meanwhile.
@@ -46,9 +47,12 @@ final class SharedWindow {
         var size: CGSize           // of the window then
         var sample: [UInt8]
         let ends: ContinuousClock.Instant
-        /// The place no longer looks as it did: hidden until the text is found again.
+        /// Its row no longer looks as it did: hidden until the text is found again.
         var isStale = false
+        /// The window at the last check, and when it was last read, so one that stays as it is is read once.
         var last: [UInt8] = []
+        var read: [UInt8] = []
+        var checked = ContinuousClock.now
     }
 
     private static let pointerLasts: Duration = .seconds(25)
@@ -117,17 +121,20 @@ final class SharedWindow {
         let bundle = session.window.bundle
         pointer = nil
         outline.hide()
-        guard let frame = frame(of: session) else { throw Trouble.paused }
+        guard let frame = self.frame(of: session) else { throw Trouble.paused }
         let image = try await capture()
         var rows: [String] = []
         guard let place = try await Self.place(of: args, in: image, size: frame.size, matches: { rows = $0 }) else {
+            guard self.session == session else { throw Trouble.notShared }
             return .init(pointed: false, bundle: bundle, matches: rows)
         }
         guard self.session == session else { throw Trouble.notShared }
         let found = Pointer(request: args, place: place, size: frame.size, sample: Self.sample(image, place, of: frame.size),
                             ends: .now + Self.pointerLasts)
         pointer = found
-        if self.frame(of: session)?.size == frame.size { await check() }   // drawn where the window is by now
+        await check()                                       // drawn where the window is by now
+        guard self.session == session else { throw Trouble.notShared }
+        guard outline.isShown else { throw Trouble.paused }  // covered, or it changed meanwhile: nothing is outlined
         return .init(pointed: true, bundle: bundle)
     }
 
@@ -169,6 +176,11 @@ final class SharedWindow {
         var now = was
         if shown.frame.size != now.size { now.isStale = true }
         if now.isStale { outline.hide() }
+        // It follows a moving window at every check; what the window shows is looked at twice a second.
+        guard outline.isShown == false || ContinuousClock.now - now.checked >= .milliseconds(450) else {
+            return draw(now, in: shown.frame, windows: windows)
+        }
+        now.checked = .now
         guard let image = try? await capture() else { return outline.hide() }
         if !now.isStale, SharedWindowPolicy.differs(Self.sample(image, now.place, of: now.size), now.sample) {
             now.isStale = true
@@ -179,11 +191,14 @@ final class SharedWindow {
             let whole = Self.sample(image, CGRect(origin: .zero, size: shown.frame.size), of: shown.frame.size)
             let still = !SharedWindowPolicy.differs(whole, now.last)
             now.last = whole
-            if still, let place = try? await Self.place(of: now.request, in: image, size: shown.frame.size, matches: { _ in }) {
-                now.place = place
-                now.size = shown.frame.size
-                now.sample = Self.sample(image, place, of: shown.frame.size)
-                now.isStale = false
+            if still, SharedWindowPolicy.differs(whole, now.read) {
+                now.read = whole
+                if let place = try? await Self.place(of: now.request, in: image, size: shown.frame.size, matches: { _ in }) {
+                    now.place = place
+                    now.size = shown.frame.size
+                    now.sample = Self.sample(image, place, of: shown.frame.size)
+                    now.isStale = false
+                }
             }
         }
         // Stopped, or another pointer asked for, while this one was read.
@@ -191,7 +206,7 @@ final class SharedWindow {
         pointer = now
         if now.isStale { return outline.hide() }
         let latest = Self.onScreen()
-        guard let frame = frame(of: session), frame.size == now.size else {
+        guard let frame = self.frame(of: session), frame.size == now.size else {
             return outline.hide()
         }
         draw(now, in: frame, windows: latest)
@@ -207,6 +222,14 @@ final class SharedWindow {
             outline.show(place.insetBy(dx: -4, dy: -3), note: pointer.request.note ?? "")
         }
     }
+
+    #if DEBUG
+    /// For the scripted runs (MacDevDriver).
+    var devState: String {
+        "shared \(session.map { "\($0.window.title) with \($0.instance)" } ?? "nothing"), paused \(isPaused), "
+            + "outline \(outline.shownAt.map { "\($0)" } ?? "hidden")"
+    }
+    #endif
 
     // MARK: Reading the window
 
@@ -275,13 +298,14 @@ final class SharedWindow {
         }
     }
 
-    /// A small grey picture of one place of the window, to tell whether it still shows the same.
+    /// A small grey picture of the whole row a place is on, to tell whether it still shows the same: a table scrolled by a
+    /// row can show an equal cell in the same place.
     private static func sample(_ image: CGImage, _ place: CGRect, of size: CGSize) -> [UInt8] {
         guard size.width > 0, size.height > 0 else { return [] }
         let x = CGFloat(image.width) / size.width, y = CGFloat(image.height) / size.height
-        let crop = CGRect(x: place.minX * x, y: place.minY * y, width: place.width * x, height: place.height * y).integral
+        let crop = CGRect(x: 0, y: place.minY * y, width: size.width * x, height: place.height * y).integral
         guard let part = image.cropping(to: crop) else { return [] }
-        let width = 64, height = 32
+        let width = 256, height = place.height < size.height / 2 ? 16 : 128
         var pixels = [UInt8](repeating: 0, count: width * height)
         let drawn = pixels.withUnsafeMutableBytes { bytes in
             guard let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
@@ -320,6 +344,7 @@ final class SharedWindow {
 private final class OutlinePanel {
     private var panel: NSPanel?
     private var hiding: Task<Void, Never>?
+    private var drawn: OutlineView?
     private static let noteHeight: CGFloat = 24
 
     /// `place` is in the window server's coordinates: points from the top left of the main display.
@@ -331,7 +356,11 @@ private final class OutlinePanel {
         let above: CGFloat = words.isEmpty ? 0 : Self.noteHeight
         let width = max(place.width, words.isEmpty ? 0 : 320)
         let frame = NSRect(x: place.minX, y: height - place.maxY, width: width, height: place.height + above)
-        panel.contentView = NSHostingView(rootView: OutlineView(size: place.size, note: words))
+        let view = OutlineView(size: place.size, note: words)
+        if drawn != view {
+            drawn = view
+            panel.contentView = NSHostingView(rootView: view)
+        }
         panel.setFrame(frame, display: true)
         panel.orderFrontRegardless()
         if let time {
@@ -341,6 +370,11 @@ private final class OutlinePanel {
             }
         }
     }
+
+    var isShown: Bool { panel?.isVisible == true }
+
+    /// Where it is on screen now, in AppKit's coordinates.
+    var shownAt: NSRect? { panel?.isVisible == true ? panel?.frame : nil }
 
     func hide() {
         hiding?.cancel()
@@ -363,7 +397,7 @@ private final class OutlinePanel {
     }
 }
 
-private struct OutlineView: View {
+private struct OutlineView: View, Equatable {
     let size: CGSize
     let note: String
 
@@ -407,6 +441,11 @@ private final class SharingPanel {
         if let screen = NSScreen.main?.visibleFrame {
             panel.setFrameOrigin(NSPoint(x: screen.midX - 210, y: screen.minY + 16))
         }
+        #if DEBUG   // a scripted run shows nothing in front of the operator
+        if ProcessInfo.processInfo.environment["SHAFT_DEV_DRIVE"] != nil {
+            panel.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))
+        }
+        #endif
         panel.orderFrontRegardless()
         self.panel = panel
     }

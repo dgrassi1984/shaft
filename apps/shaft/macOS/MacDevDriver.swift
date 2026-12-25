@@ -139,6 +139,10 @@ import WebKit
 ///                                   sentence spoken, status line, substitution, last delay, muted
 ///     voicewait <state> <seconds>   wait up to <seconds> for the voice session to reach <state> (listening,
 ///                                   userTalking, thinking, speaking, ended, idle); logs it reached or timed out
+///     sharewindow <instance> | <title>  share the first window whose title starts so with the instance, as the sheet does
+///     sharestate                    log what is shared, whether it is paused, and where the outline is drawn
+///     sharestop                     what Stop on the sharing panel does
+///     sharesheet <instance> | <name>  the Share a Window sheet drawn off screen, as settingsshot does
 ///     wait <seconds>
 ///     quit
 @MainActor
@@ -736,14 +740,30 @@ enum MacDevDriver {
             UserDefaults.standard.set(SettingsPane.contacts.rawValue, forKey: SettingsPane.storageKey)
             state.contactsDevRequest.show(route)
             openSettings()
-        case "settingsshot", "instancesettingsshot":
+        case "sharewindow":
+            let parts = rest.components(separatedBy: " | ")
+            guard parts.count == 2 else { return log("sharewindow <instance> | <title>") }
+            do {
+                let windows = try await SharedWindow.choices(never: [])
+                guard let window = windows.first(where: { $0.title.hasPrefix(parts[1]) }) else {
+                    return log("no such window among \(windows.count)")
+                }
+                delegate.screenHost.shared.start(window, with: parts[0])
+                log("sharing \(window.app) · \(window.title), server takes it \(delegate.screenHost.shared.isSupported)")
+            } catch { log("no windows: \(error)") }
+        case "sharestate": log(delegate.screenHost.shared.devState)
+        case "sharestop": delegate.screenHost.shared.stop()
+        case "settingsshot", "instancesettingsshot", "sharesheet":
             // Settings (or an instance's: `instancesettingsshot <instance> <pane> | <name>`) drawn in a window of its
             // own, off every screen: nothing comes in front of the operator's work.
             let parts = rest.components(separatedBy: " | ")
             guard parts.count == 2 else { return log("\(verb) [<instance>] <pane> | <name>") }
             var arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
             let root: AnyView
-            if verb == "instancesettingsshot" {
+            if verb == "sharesheet" {
+                guard let store = model.session?.store else { return log("no instances store") }
+                root = AnyView(ShareWindowSheet(shared: delegate.screenHost.shared, instance: parts[0], client: store.client))
+            } else if verb == "instancesettingsshot" {
                 let words = parts[0].split(separator: " ").map(String.init)
                 guard words.count == 2, let instances = model.session?.store else { return log("no instances store") }
                 arguments[InstanceSettingsPane.storageKey] = words[1]

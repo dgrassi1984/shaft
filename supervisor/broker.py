@@ -6640,6 +6640,10 @@ class Broker:
         if not asked["text"] or any(len(v) > screen.POINT_CHARS for v in asked.values()):
             raise screen.Refused(f"Give the text to point at, each field at most {screen.POINT_CHARS} characters.")
         got = screen.point(self.name, **asked, never=screen_settings(self.name)["never"])
+        if problem := self._screen_problem():      # switched off, or the app blocked, while the Mac was being asked
+            raise screen.Refused(problem)
+        if got["bundle"] in screen_settings(self.name)["never"]:
+            raise screen.Refused(screen._ERRORS["never"])
         if got["pointed"]:
             return "Outlined in the window he shares. It goes away by itself, or when the window changes there."
         if not got["matches"]:

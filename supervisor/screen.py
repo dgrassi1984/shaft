@@ -39,8 +39,8 @@ _ERRORS = {
     "failed": "The SHAFT app on the operator's Mac could not capture the screen.",
     "not-shared": "The operator is not sharing a window with you. He can start it with + → Share a Window… in this "
                   "conversation, in the SHAFT app on his Mac.",
-    "paused": "The window the operator shares is out of sight now (minimised, hidden or on another desktop). Ask him to "
-              "bring it back.",
+    "paused": "The window the operator shares, or the place in it, is out of sight now (minimised, hidden, covered or on "
+              "another desktop). Nothing is outlined. Ask him to bring it back.",
 }
 
 Refused = hostspool.Refused
@@ -178,7 +178,7 @@ def point(name: str, text: str, row: str, column: str, note: str, never: list[st
     result = _ask(host, hosts, "point", {"scope": "window", "never": never, "instance": name, "shared": True, "text": text,
                                          "row": row, "column": column, "note": note}, timeout)
     matches = result.get("matches")
-    return {"pointed": result.get("pointed") is True,
+    return {"pointed": result.get("pointed") is True, "bundle": result.get("bundle"),
             "matches": [_plain(m, 300) for m in matches[:5]] if isinstance(matches, list) else []}
 
 

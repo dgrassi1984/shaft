@@ -35,6 +35,12 @@ struct TextPointerTests {
         #expect(index(TextPointer.find("12.50", row: "Rent", column: "May", in: sheet)) == 4)
         #expect(index(TextPointer.find("12.50", row: "Rent", column: "June", in: sheet)) == 5)
         #expect(TextPointer.find("12.50", row: "Rent", in: sheet) == .many(["Rent | 12.50 | 12.50", "Rent | 12.50 | 12.50"]))
+        #expect(index(TextPointer.find("Rent", column: "Item", in: sheet)) == 3)
+        // Right under right: a wide number reaches under the heading before its own.
+        let right = [ScreenText("May", .init(x: 170, y: 0, width: 26, height: 12)), ScreenText("June", .init(x: 268, y: 0, width: 28, height: 12)),
+                     ScreenText("7", .init(x: 190, y: 20, width: 6, height: 12)), ScreenText("7", .init(x: 290, y: 20, width: 6, height: 12))]
+        #expect(index(TextPointer.find("7", column: "May", in: right)) == 2)
+        #expect(index(TextPointer.find("7", column: "June", in: right)) == 3)
         // A label that was not read never widens the search back to every place.
         #expect(TextPointer.find("112.50", row: "Travel", in: sheet) == .none)
         #expect(TextPointer.find("112.50", column: "June", in: sheet) == .none)
@@ -51,6 +57,7 @@ struct TextPointerTests {
             #expect(line.text[try #require(hit.range)] == shown)
         }
         #expect(TextPointer.find("5", in: [ScreenText("-5", .init(x: 0, y: 0, width: 20, height: 10))]) == .none)
+        #expect(TextPointer.find("5", in: [ScreenText("\u{2212}5", .init(x: 0, y: 0, width: 20, height: 10))]) == .none)
         #expect(TextPointer.find("is", in: [ScreenText("is it, or is it not", .init(x: 0, y: 0, width: 90, height: 10))])
                 == .many(["is it, or is it not", "is it, or is it not"]))
     }
@@ -60,6 +67,8 @@ struct TextPointerTests {
                      ScreenText("liability to direct damages only.", .init(x: 0, y: 18, width: 300, height: 14))]
         #expect(index(TextPointer.find("The parties agree to limit liability to direct damages", in: lines)) == 0)
         #expect(TextPointer.find("The parties agree never", in: lines) == .none)
+        // A line that goes on otherwise is another clause.
+        #expect(TextPointer.find("The parties agree to terminate this contract", in: lines) == .none)
     }
 
     @Test func readsRowsFromTopToBottomAndLeftToRight() {
@@ -77,7 +86,8 @@ struct TextPointerTests {
         #expect(!covered())   // a window behind it does not matter
         #expect(covered(.init(id: 2, pid: 20, layer: 0, frame: all)))
         #expect(covered(.init(id: 2, pid: 10, layer: 0, frame: all)))   // a dialog of the same app
-        #expect(!covered(.init(id: 2, pid: 99, layer: 3, frame: all)))   // SHAFT's own
+        #expect(!covered(.init(id: 2, pid: 99, layer: 3, frame: all)))   // SHAFT's own panels
+        #expect(covered(.init(id: 2, pid: 99, layer: 0, frame: all)))    // its chat window
         #expect(!covered(.init(id: 2, pid: 20, layer: 25, frame: all)))   // the menu bar's level
         #expect(!covered(.init(id: 2, pid: 20, layer: 0, frame: .init(x: 200, y: 0, width: 100, height: 500))))
     }
