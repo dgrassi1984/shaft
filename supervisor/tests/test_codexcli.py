@@ -720,10 +720,10 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual(len([r for r in self.rows() if r.get("id") == 1001]), 1)
 
     def test_steer_no_active_turn_keeps_text_received_before_and_during_steer(self):
-        """A no-active-turn steer discarded the text already received from the old turn."""
+        """Guard against lost carried text or stale item IDs after a no-active-turn steer."""
         self.use([[{"call": 1}, {"usage": 10}, {"wait": True}, {"delta": "be", "id": "early"}, {"usage": 20}],
                   [{"text": "before", "id": "early", "deltas": ["fore"]}],
-                  [{"text": "after", "id": "early"}]],
+                  [{"text": "after", "id": "early", "deltas": []}]],
                  wait_for_steer=True, actions_before_steer_error=True,
                  steer_error={"code": -32600, "message": "no active turn to steer"})
         request = body()
@@ -736,6 +736,39 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual(assistant(self.channel.complete(delta))["content"], "before\n\nafter")
         self.assertEqual(held.text, "")
         self.assertEqual(len(self.requests("turn/start")), 2)
+
+    def test_steer_no_active_turn_rejects_empty_replacement_with_carried_text(self):
+        """Carried text masked an empty replacement turn."""
+        self.use([[{"call": 1}], [{"text": "before"}], []],
+                 wait_for_steer=True, actions_before_steer_error=True,
+                 steer_error={"code": -32600, "message": "no active turn to steer"})
+        request = body()
+        first = self.channel.complete(request)
+        delta = self.extend(request, first, [("call-1", "shown")], ["continue"])
+        with self.assertRaisesRegex(codex.CodexFailure, "returned an empty step"):
+            self.channel.complete(delta)
+
+    def test_steer_no_active_turn_discards_text_from_failed_turn(self):
+        """Text from a turn that failed during steering leaked into its replacement."""
+        self.use([[{"call": 1}], [{"text": "before"}, {"finish": "failed"}], [{"text": "after"}]],
+                 wait_for_steer=True, actions_before_steer_error=True,
+                 steer_error={"code": -32600, "message": "no active turn to steer"})
+        request = body()
+        first = self.channel.complete(request)
+        delta = self.extend(request, first, [("call-1", "shown")], ["continue"])
+        self.assertEqual(assistant(self.channel.complete(delta))["content"], "after")
+
+    def test_same_turn_can_finish_with_only_carried_text(self):
+        """An empty-step check must accept text carried within the same turn."""
+        self.use([[{"call": 1}, {"wait": True}, {"text": "before"}, {"usage": 10}], []])
+        request = body()
+        first = self.channel.complete(request)
+        held = self.channel._step
+        self.binary.with_suffix(".release").touch()
+        with self.channel._cv:
+            self.assertTrue(self.channel._cv.wait_for(lambda: held.usage["prompt_tokens"] == 10, timeout=WAIT_S))
+        delta = self.extend(request, first, [("call-1", "shown")])
+        self.assertEqual(assistant(self.channel.complete(delta))["content"], "before")
 
     def test_other_steer_error_marks_step_failed_and_repeat_fails(self):
         self.use([[{"call": 1}, {"usage": 10}]], wait_for_steer=True,

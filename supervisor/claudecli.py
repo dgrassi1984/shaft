@@ -499,7 +499,10 @@ class Channel(planchannel.Channel):
             streamed = turn['text'].get(ident) or {}
             for block in blocks:
                 if block['type'] == 'text' and self._accepts_text(step):
-                    previous = streamed.pop(min(streamed)) if streamed else ''
+                    index = min(streamed, default=None)
+                    previous = streamed.get(index, '')
+                    if index is not None and previous in block['text']:
+                        streamed.pop(index)
                     self._append_text(step, self._text_suffix(previous, block['text']))
             return
         if kind == 'stream_event':

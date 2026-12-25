@@ -438,7 +438,7 @@ class Channel:
 
     def _finish(self, step, finish=None):
         step.finish = finish
-        if not step.text and not step.calls and not step.error:
+        if (not step.text or step.text_separator) and not step.calls and not step.error:
             step.error = self._failure(f"{self.label} returned an empty step")
         # Held calls can still emit usage (S3); record that step when it is next extended or closed.
         if finish != "tool_calls":
@@ -552,7 +552,7 @@ class Channel:
                                           [url for m in messages for url in _split(m.get("content"))[1]])
                             else:
                                 self._record(step)
-                                prefix = step.text + step.late
+                                prefix = "" if step.error else step.text + step.late
                                 step = Step(body["model"], anchor)
                                 self._step = step
                                 if prefix:

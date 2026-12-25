@@ -471,7 +471,7 @@ class Channel(planchannel.Channel):
             self._usage(turn, update['usage'])
         elif kind == 'turn_completed' and turn and update.get('usage'):
             self._usage(turn, update['usage'], True)
-        elif kind == 'agent_message_chunk' and self._accepts_text(step):
+        elif kind == 'agent_message_chunk':
             content = update.get('content') or {}
             if content.get('type') == 'text':
                 self._append_text(step, content['text'])

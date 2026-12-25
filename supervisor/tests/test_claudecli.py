@@ -628,6 +628,15 @@ class MappingTest(unittest.TestCase):
                 self.response(ident, blocks[2:] if split else blocks)
         self.assertEqual(self.c._step.deltas, ['before', 'aft', 'er'] * 2)
 
+    def test_unstreamed_block_does_not_consume_later_block_delta(self):
+        """A text block without deltas consumed a later block's delta and duplicated its prefix."""
+        self.start_message()
+        self.text_delta(2, 'aft')
+        self.response(blocks=[{'type': 'text', 'text': 'before'},
+                              {'type': 'tool_use', 'name': 'mcp__shaft__echo'},
+                              {'type': 'text', 'text': 'after'}])
+        self.assertEqual(self.c._step.text, 'after')
+
     def test_disagreeing_text_deltas_keep_streamed_text(self):
         """A final Claude text mismatch failed the reply after its deltas were sent."""
         self.start_message()
