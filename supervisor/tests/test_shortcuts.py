@@ -250,7 +250,7 @@ class ShortcutsTest(test_app_api.AppTest):
         self.record_card()
         with mock.patch.object(actions, "ACTION_INSTANCES", (INSTANCE,)):
             ident, card = self.propose(input="whole input\nsecond line")
-        self.assertEqual(card["text"], "Shortcut to run:\n\n```\nEcho\n```\n\nInput text:"
+        self.assertEqual(card["text"], "Shortcut to run: **Echo**\n\nInput text:"
                                        "\n\n```\nwhole input\nsecond line\n```\n\nRun it?")
         self.assertEqual(card["choices"], {"options": [{"label": "Run", "detail": None},
                                                        {"label": "Don't run", "detail": None}], "multiple": False})
@@ -358,9 +358,10 @@ class ShortcutsTest(test_app_api.AppTest):
         actions.set_asks_first(INSTANCE, True)
         core.set_apple_reminders_grants(INSTANCE, [{"list": "l1", "name": "Shopping List"}])
         fake = Fake()
-        with mock.patch.object(messages_reader, "call", fake.call):
-            for _ in range(4):
-                self.propose()
+        with mock.patch.object(messages_reader, "call", fake.call), \
+                mock.patch.object(messages, "_unread", return_value=set()):    # each card closed: none is shown again
+            for n in range(4):
+                self.propose(input=str(n))
             args = {"list": "l1", "items": ["Milk"]}
             self.assertTrue(self.broker.call("apple_reminders_delete", args)["ok"])
             self.assertIn("at most 5", self.broker.call("apple_reminders_delete", args)["error"])
@@ -368,6 +369,22 @@ class ShortcutsTest(test_app_api.AppTest):
         self.assertEqual(len(messages.history()), 5)
         self.assertEqual(self.runs(), [])
         self.assertFalse(fake.writes)
+
+    def test_the_same_request_again_keeps_one_card_until_it_is_closed(self):
+        """Every cycle would otherwise put the same request in front of the operator again."""
+        self.cli(INSTANCE, "grant", "Echo")
+        self.record_card()
+        actions.set_asks_first(INSTANCE, True)
+        ident, card = self.propose()
+        with mock.patch.object(messages, "_unread", return_value=[card["file"]]):
+            again = self.broker.call("shortcut_run", {"shortcut": "Echo"})
+            self.assertIn(f"request {ident} already", again["result"])
+            self.assertEqual(len(messages.history()), 1)
+            other = self.broker.call("shortcut_run", {"shortcut": "Echo", "input": "other"})
+            self.assertNotIn(ident, other["result"])
+        with mock.patch.object(messages, "_unread", return_value=[]):    # closed unanswered: it may ask again
+            self.assertNotIn(ident, self.broker.call("shortcut_run", {"shortcut": "Echo"})["result"])
+        self.assertEqual(self.runs(), [])
 
     def test_card_rejects_input_it_cannot_show_whole(self):
         self.cli(INSTANCE, "grant", "Echo")

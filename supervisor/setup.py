@@ -155,7 +155,9 @@ def _granted(a: dict) -> list[str]:
     if a["shortcuts"]:
         lines.append("their Shortcuts " + ", ".join(g["name"] for g in a["shortcuts"]) + ", which you may run on their "
                      "Mac with shortcut_run, as them")
-    if a.get("ask_first", {}).get("on"):
+    lists = a.get("apple_reminders") or {}
+    if a.get("ask_first", {}).get("on") and (a["shortcuts"] or lists.get("all")
+                                             or any(r.get("granted") for r in lists.get("lists", []))):
         lines.append("shortcut_run and apple_reminders_delete put a card in front of the operator. "
                      "After approval, call action_approved with the request id")
     if a.get("ssh"):

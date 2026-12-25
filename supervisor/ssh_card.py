@@ -5,16 +5,14 @@ host key: the instance then redeems it with ssh_approved (broker), so its output
 Nothing runs from the press itself.
 
   propose(broker, grant, job, note)   shows the card
-  approve / decline(name, id, at)     the operator's answer (app_api)
   claim(name, id)                     the instance redeems a ticket: once, before anything runs
   told(name, draft)                   what the instance is told after the answer
-  of_message(name, m)                 the request whose card a logged message is
 
 A job is {"kind": "run", "command", "input", "timeout"} or {"kind": "get"|"put", "remote", "local", "size", "sha256"}.
 """
 from __future__ import annotations
 
-from . import action_ticket, outbox, ssh
+from . import action_ticket, ssh
 from .action_ticket import block as _block, plain as _plain, said
 
 RUN, DECLINE = "Run", "Don't run"
@@ -53,22 +51,6 @@ def propose(broker, grant: dict, job: dict, note) -> str:
     return (f"request {draft['id']} is on a card in front of the operator, with Run and Don't run. Nothing has run on "
             f"{grant['label']}. If he presses Run you are told: then call ssh_approved(id='{draft['id']}'), which runs it. "
             "Say it is waiting; do not ask again.")
-
-
-def of_message(name: str, message: dict) -> dict | None:
-    return outbox.typed_of(name, message, "ssh")
-
-
-def approve(name: str, draft_id: str, at: str) -> dict:
-    return action_ticket.approve("ssh", name, draft_id, at)
-
-
-def decline(name: str, draft_id: str, at: str) -> dict:
-    return action_ticket.decline("ssh", name, draft_id, at)
-
-
-def take_back(name: str, draft_id: str) -> dict:
-    return action_ticket.take_back("ssh", name, draft_id)
 
 
 def claim(name: str, draft_id) -> dict:

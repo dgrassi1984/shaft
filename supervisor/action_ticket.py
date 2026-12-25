@@ -63,6 +63,14 @@ def _settle(app: str, name: str, draft_id: str, change) -> dict:
         return row
 
 
+def waiting(app: str, name: str, job: dict) -> dict | None:
+    """The request for this same job whose card the operator still has open, or None."""
+    from . import messages
+    found = next((d for d in outbox._load(name) if d["app"] == app and d["state"] == "pending" and d.get("card")
+                  and d["job"] == job and not _older(d["created"], CARD_HOURS)), None)
+    return found if found and found["card"] in messages._unread("operator") else None
+
+
 def approve(app: str, name: str, draft_id: str, at: str) -> dict:
     def change(row: dict) -> None:
         if row["state"] == "pending":

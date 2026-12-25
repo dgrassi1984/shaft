@@ -733,7 +733,7 @@ class BrokerTest(test_app_api.AppTest):
             with mock.patch.object(self.broker, "_action_route", return_value={"mode": "staged"}):
                 for tool in ("remarkable_move", "remarkable_trash"):
                     held = self.broker.call(tool, {"documents": ["d1"], **({"folder": "Work"} if "move" in tool else {})})
-                    self.assertIn("staged", held["error"])
+                    self.assertIn("blocked for you until the operator restores it", held["error"])
             self.assertEqual(len(commits), done)
         for tool in ("remarkable_move", "remarkable_trash"):
             self.assertEqual(actions.classify(tool, {}), "reversible")

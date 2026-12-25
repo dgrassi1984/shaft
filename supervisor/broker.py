@@ -1012,6 +1012,7 @@ SPECS["action_approved"] = _spec(
     "Use the request id after you are told they approved. Each approval can be used once.",
     {"id": {"type": "string", "description": "the approved request id"}}, ["id"])
 ACTION_CARDS_PER_RUN = 5
+ACTION_BLOCKED = "blocked for you until the operator restores it (he marked an action as going too far)"
 
 # The hosts the operator lets it reach over SSH (supervisor/ssh.py): offered only with a host, never in a trial replay.
 # The supervisor connects, with a key the instance never sees; ssh_card.py asks the operator where the host is in `ask`.
@@ -5429,7 +5430,7 @@ class Broker:
         action = self._action_route("shortcut_run", {})
         data, suffix = self._shortcut_input(input, input_file)
         if action and action["mode"] == "staged":
-            text = f"Shortcut to run:\n\n{ticket.block(ticket.visible(hit['name'], 'the shortcut name'))}"
+            text = f"Shortcut to run: **{ticket.plain(' '.join(ticket.visible(hit['name'], 'the shortcut name').split()))}**"
             job = {"tool": "shortcut_run", "shortcut": hit["id"]}
             if input_file:
                 path = Path(str(input_file).strip()).as_posix()
@@ -5487,13 +5488,16 @@ class Broker:
         if len(text) > MAX_MESSAGE_CHARS:
             raise ValueError("this is too long for one card: show less in one request")
         with self._action_card_lock:
+            if waiting := ticket.waiting("confirm", self.name, job):    # a later cycle asking again: one card is enough
+                return (f"request {waiting['id']} already has this on a card in front of the operator. Nothing has run. "
+                        f"If approved, call action_approved(id='{waiting['id']}').")
             if self._action_cards >= ACTION_CARDS_PER_RUN:
                 raise PermissionError(f"at most {ACTION_CARDS_PER_RUN} action confirmation cards per run")
             choices = {"options": [{"label": accept}, {"label": decline}]}
             draft = ticket.show(self, "confirm", conversation, label, job, text, choices)
             self._action_cards += 1
         return (f"request {draft['id']} is on a card in front of the operator, with {accept} and {decline}. "
-                f"Nothing has run. If approved, call action_approved(id='{draft['id']}'). Say it is waiting.")
+                f"Nothing has run. If approved, call action_approved(id='{draft['id']}'). Say it is waiting; do not ask again.")
 
     def _action_approved(self, id: str) -> str:   # noqa: A002
         from . import action_ticket
@@ -5739,7 +5743,7 @@ class Broker:
         data = core.read_beneath(self._root(), rel.parts, PRINT_FILE_BYTES)
         action = self._action_route("print_file", {})
         if action is not None and action["mode"] != "direct":
-            raise PermissionError(f"printing is {action['mode']} for you: not printed")
+            raise PermissionError(f"printing is {ACTION_BLOCKED}: not printed")
         target = hit["name"]
         job_id = self._print_submit(data, suffix, target, validated_copies, validated_pages, two_sided, rel.name)
         copies_text = f", {validated_copies} copies" if validated_copies != 1 else ""
@@ -5784,7 +5788,7 @@ class Broker:
     def _apple_reminders_direct(self, tool):
         action = self._action_route(tool, {})
         if action is not None and action["mode"] != "direct":
-            raise PermissionError("Changing Apple Reminders is " + action["mode"] + " for you. Nothing was changed.")
+            raise PermissionError(f"Changing Apple Reminders is {ACTION_BLOCKED}. Nothing was changed.")
 
     def _apple_write(self, op, *args):
         from . import apple_reminders as ar
@@ -5870,8 +5874,8 @@ class Broker:
         if action and action["mode"] == "staged":
             from . import action_ticket as ticket
             items_by_id = {item["id"]: item for item in universe}
-            text = "Apple Reminders list:\n\n" + ticket.block(ticket.visible(row["title"], "the list name"))
-            text += "\n\nItems to delete:\n\n" + "\n\n".join(
+            title = ticket.plain(ar.one_line(ticket.visible(row["title"], "the list name")))
+            text = f"To delete from your Apple Reminders list **{title}**:\n\n" + "\n\n".join(
                 ticket.block(ticket.visible(items_by_id[id]["title"], "an item title")) for id in ids)
             job = {"tool": "apple_reminders_delete", "list": row["id"],
                    "items": {id: self._apple_item_digest(items_by_id[id]) for id in ids}}
@@ -5915,8 +5919,7 @@ class Broker:
     def _remarkable_direct(self, tool: str) -> None:
         action = self._action_route(tool, {})
         if action is not None and action["mode"] != "direct":
-            raise PermissionError(f"changing the reMarkable is {action['mode']} for you: "
-                                  "nothing was changed")
+            raise PermissionError(f"changing the reMarkable is {ACTION_BLOCKED}: nothing was changed")
 
     def _remarkable_send(self, path: str, title: str = "", folder: str = "", replaces: str = "") -> str:
         from . import core, remarkable
@@ -6619,9 +6622,8 @@ class Broker:
         stays the operator's own way to send a Chat draft."""
         action = self._action_route(tool, {})
         if action is not None and action["mode"] != "direct":
-            raise PermissionError(f"{action['class']} actions are {action['mode']} for you: "
-                                  + ("the operator presses Send on the draft's card instead" if tool == "gchat_send"
-                                     else "no draft was made"))
+            raise PermissionError("not sent: the operator presses Send on the draft's card instead" if tool == "gchat_send"
+                                  else f"drafting is {ACTION_BLOCKED}: no draft was made")
 
     @staticmethod
     def _draft_text(text) -> str:

@@ -1210,8 +1210,9 @@ The web Access page and the instance's **Settings → Access** in the Mac, iPhon
 ### The Shortcuts risks you accept
 
 A granted shortcut runs with everything you gave the Shortcuts app: your contacts, messages, files, Home and accounts.
-SHAFT cannot tell what a shortcut does. Grant ones whose worst case you accept. The card shows the input so
-the operator can decide whether to approve the run. What it returns reaches the instance as data, which may carry prompt injection.
+SHAFT cannot tell what a shortcut does. Grant ones whose worst case you accept: with ask-first off, the instance runs
+them whenever it chooses, in its own cycles too. With it on, each run waits for your approval of the name and input on
+the card. What it returns reaches the instance as data, which may carry prompt injection.
 
 ### The other way: a Shortcut that talks to an instance
 

@@ -357,7 +357,7 @@ class CardTextTest(unittest.TestCase):
         self.assertEqual(args[2], {"options": [{"label": "Run"}, {"label": "Don't run"}]})
         with self.assertRaisesRegex(ssh.Refused, "the operator has not answered its card yet"):
             ssh_card.claim(NAME, ident)
-        row = ssh_card.approve(NAME, ident, datetime.now().isoformat())
+        row = action_ticket.approve("ssh", NAME, ident, datetime.now().isoformat())
         self.assertEqual(ssh_card.told(row), f"(SSH request {ident} on Example box: approved. "
                          f"Call ssh_approved(id='{ident}') now to run it, once.)")
         with self.assertRaisesRegex(outbox.Refused, "no request"):
@@ -413,8 +413,8 @@ class CardTest(SSHCase):
     def test_dont_run_takes_back_an_approval_not_used(self):
         self.add("ask")
         ident = self.ask()
-        ssh_card.approve(NAME, ident, "2026-12-25T10:00:00")
-        self.assertEqual(ssh_card.decline(NAME, ident, "2026-12-25T10:01:00")["state"], "discarded")
+        action_ticket.approve("ssh", NAME, ident, "2026-12-25T10:00:00")
+        self.assertEqual(action_ticket.decline("ssh", NAME, ident, "2026-12-25T10:01:00")["state"], "discarded")
 
     def test_run_takes_no_extra_text(self):
         self.add("ask")
