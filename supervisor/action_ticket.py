@@ -102,7 +102,8 @@ def one_card(name: str):
 
 def approve(app: str, name: str, draft_id: str, at: str) -> dict:
     def change(row: dict) -> None:
-        if row["state"] == "pending":
+        if row["state"] in ("pending", "allowed"):   # allowed: an earlier Allow that was not kept as the answer
+            allowances.end_draft(name, draft_id)
             if _older(row["created"], CARD_HOURS):
                 row.update(state="expired")
             else:
@@ -110,9 +111,24 @@ def approve(app: str, name: str, draft_id: str, at: str) -> dict:
     return _settle(app, name, draft_id, change)
 
 
+def cannot_allow(name: str, draft: dict) -> str:
+    """Why this card can no longer allow its request for a while, or "": the access it had may be gone since."""
+    from . import actions, core, ssh
+    tool, where = draft["job"].get("tool") or ("ssh_run" if draft["job"]["kind"] == "run" else "ssh_copy"), draft["conversation"]
+    if draft["app"] == "ssh":
+        granted = any(g["id"] == where and g["host_key"] == draft["job"]["host_key"] for g in ssh.hosts(name))
+    else:
+        granted = any(g["id"] == where for g in core.shortcut_grants(name))
+    if not granted:
+        return "Not allowed: the access this needs changed since the card was shown."
+    if actions.status(name)["classes"][actions.classify(tool, {})] == "refused":
+        return "Not allowed: you marked an action as going too far, and these actions are refused until you restore them."
+    return ""
+
+
 def allow(app: str, name: str, draft_id: str, at: str) -> dict:
-    """The same request may run without a card for the card's terms. The allowance is made with the answer, under the
-    store's lock: one is never there without the other."""
+    """The same request may run without a card for the card's terms. A crash before the answer is kept leaves the card
+    open with this in force: any other answer to it ends it (approve, decline)."""
     def change(row: dict) -> None:
         if row["state"] == "pending":
             if _older(row["created"], CARD_HOURS):
@@ -124,10 +140,9 @@ def allow(app: str, name: str, draft_id: str, at: str) -> dict:
 
 
 def decline(app: str, name: str, draft_id: str, at: str) -> dict:
-    """Not run, an approval not used yet included. An allowance whose answer was not kept (a crash between the two
-    files) ends with it."""
+    """Not run, an approval not used yet included."""
     def change(row: dict) -> None:
-        if row["state"] in ("pending", "approved"):
+        if row["state"] in ("pending", "approved", "allowed"):
             allowances.end_draft(name, draft_id)
             row.update(state="discarded", discarded=at)
     return _settle(app, name, draft_id, change)

@@ -5517,9 +5517,13 @@ class Broker:
                 f"Nothing has run. If approved, call action_approved(id='{draft['id']}'). Say it is waiting; do not ask again.")
 
     def _action_approved(self, id: str) -> str:   # noqa: A002
-        from . import action_ticket
+        from . import action_ticket, outbox
         if not self._can_redeem_action():
             raise PermissionError("action_approved is only available in live runs with operator access")
+        if outbox.get(self.name, id)["job"].get("tool") == "shortcut_run":
+            self.counts["shortcut_run"] = self.counts.get("shortcut_run", 0) + 1
+            if self.counts["shortcut_run"] > SHORTCUT_RUNS_PER_RUN:
+                raise PermissionError(f"at most {SHORTCUT_RUNS_PER_RUN} shortcut runs per run")
         job = action_ticket.claim("confirm", self.name, id)["job"]
         tool = job["tool"]
         if tool in self.disabled or tool in core.disabled_tools(self.name):
@@ -5586,6 +5590,7 @@ class Broker:
             return self._ssh_execute(grant, job, "free")
         if self._can_redeem_action() and allowances.take(self.name, "ssh", grant["id"],
                                                          {**job, "host_key": grant["host_key"]}):
+            self._action_route(tool, {}, approved=True)
             return self._ssh_execute(grant, job, "allowed")
         shown = getattr(self, "ssh_cards", 0)
         if shown >= SSH_CARDS_PER_RUN:
@@ -5595,11 +5600,15 @@ class Broker:
         return said
 
     def _ssh_approved(self, id: str) -> str:   # noqa: A002
-        from . import ssh, ssh_card
+        from . import core, ssh, ssh_card
         draft = ssh_card.claim(self.name, id)
         grant, job = ssh.resolve(self.name, draft["conversation"]), draft["job"]
         if grant["host_key"] != job["host_key"]:
             raise ssh.Refused("nothing was run: the host's key changed since the operator approved this; ask again")
+        tool = "ssh_run" if job["kind"] == "run" else "ssh_copy"
+        if tool in self.disabled or tool in core.disabled_tools(self.name):
+            raise PermissionError(f"{tool} is switched off. Nothing has run.")
+        self._action_route(tool, {}, approved=True)
         return self._ssh_execute(grant, job, "allowed" if draft["state"] == "allowed" else "approved")
 
     def _ssh_execute(self, grant: dict, job: dict, how: str) -> str:

@@ -34,7 +34,7 @@ import os
 import re
 import secrets
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
@@ -78,7 +78,9 @@ def _load(name: str) -> list[dict]:
 
 
 def _save(name: str, drafts: list[dict]) -> None:
-    settled = [d for d in drafts if d.get("state") not in ("pending", "running", "approved")]
+    week = (datetime.now() - timedelta(days=8)).isoformat()   # an allowed request can be redeemed for 7 days
+    settled = [d for d in drafts if d.get("state") not in ("pending", "running", "approved")
+               and not (d.get("state") == "allowed" and d["approved"] > week)]
     drop = {d["id"] for d in settled[:max(0, len(drafts) - KEEP)]}
     path = _path(name)
     tmp = path.with_suffix(".tmp")

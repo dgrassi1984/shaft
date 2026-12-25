@@ -53,13 +53,14 @@ share a limit of five cards per run. A request that cannot be shown in full is r
 
 Shortcut and SSH cards also offer **Allow for 7 days**: exactly that request may run without a card, at most 20 times
 (`supervisor/allowances.py`). It covers the same shortcut with the same input, or the same command or copy on the same
-host with the same key. A file is compared by content. Anything else shows a card. Sending as the operator, deleting
+host with the same key. A file is compared by content. Only how long a command may take (90 seconds at most) can
+differ. Anything else shows a card. The instance can use it in replies, in its own cycles and from its scheduled jobs. Sending as the operator, deleting
 reminders, browser actions and document changes have no such option.
 
 An allowance adds no access. Each run checks the grant, the host key and the action class again. A use is counted under a
 lock before the action starts, so a failed run counts and simultaneous runs cannot exceed the limit. It ends at its time or
 run limit, when the operator stops it (**Settings → Access → Allowed without asking**, or `shaft allowances <name> stop <id>`),
-when the shortcut or host is removed, or when an action is marked as an over-reach. Restoring the class or the access
+when the shortcut or host is removed, when the host gets a new key, or when an action is marked as an over-reach. Restoring the class or the access
 does not bring it back. A run already started may finish. `.supervisor/allowances/<name>.jsonl` records each allowed attempt
 and each one an ended allowance no longer covered, with the reason and without the request's text.
 

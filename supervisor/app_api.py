@@ -1414,6 +1414,8 @@ def _ticket_answered(n: str, draft: dict, answer: dict) -> str:
     picked = action_ticket.choice(draft, answer["picked"])
     settle = {"run": action_ticket.approve, "allow": action_ticket.allow, "decline": action_ticket.decline}[picked]
     app, id = draft["app"], draft["id"]
+    if picked == "allow" and (why := action_ticket.cannot_allow(n, draft)):
+        raise Refusal(409, "not_run", why)
     settled = settle(app, n, id, answer["ts"])
     if picked != "decline" and settled["state"] != {"run": "approved", "allow": "allowed"}[picked]:
         raise Refusal(409, "not_run", action_ticket.said(settled))

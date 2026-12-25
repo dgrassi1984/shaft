@@ -1537,7 +1537,7 @@ def cmd_allowances(target: str, action: str | None, ident: str | None) -> int:
     if not now["active"]:
         print(f"{target}: nothing may run again without a card")
     for r in now["log"]:
-        print(f"  {r['ts'][:16].replace('T', ' ')}  {r['label']}: " + ("ran" if r["allowed"] else f"asked: {r['why']}"))
+        print(f"  {r['ts'][:16].replace('T', ' ')}  {r['label']}: " + ("allowed" if r["allowed"] else f"not covered: {r['why']}"))
     return 0
 
 

@@ -275,11 +275,15 @@ def remove(name: str, ident: str) -> dict:
         if ID_RE.fullmatch(ident) and folder.is_dir():
             shutil.rmtree(folder)
         raise
-    left = _change(name, lambda rows: [g for g in rows if g["id"] != ident])
-    from . import allowances
-    allowances.keep_access(name, "ssh", {g["id"] for g in left})
+    _end_allowances(name, ident)
+    _change(name, lambda rows: [g for g in rows if g["id"] != ident])
     shutil.rmtree(folder)
     return row
+
+
+def _end_allowances(name: str, ident: str) -> None:
+    from . import allowances
+    allowances.keep_access(name, "ssh", {g["id"] for g in hosts(name)} - {ident})
 
 
 def set_mode(name: str, ident: str, mode) -> dict:
@@ -292,6 +296,8 @@ def trust(name: str, ident: str, host_key) -> dict:
     row = get(name, ident)
     key = check_host_key(host_key)
     _refuse_this_mac(row["host"], key)
+    if key != row["host_key"]:
+        _end_allowances(name, ident)
     return _update(name, ident, host_key=key, changed=False, tested=None, problem=None)
 
 

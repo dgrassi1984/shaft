@@ -4,6 +4,7 @@ granted shortcut runs, by identifier, never in a replay, and broker.log never ke
 from __future__ import annotations
 
 import io
+import json
 import os
 import shutil
 import stat
@@ -350,6 +351,39 @@ class ShortcutsTest(test_app_api.AppTest):
         with ThreadPoolExecutor(8) as pool:
             got = list(pool.map(lambda _: allowances.take(INSTANCE, "confirm", ECHO, {"input": "on"}), range(12)))
         self.assertEqual(sum(g is not None for g in got), 3)
+
+    def test_an_allowance_given_again_keeps_its_count_and_one_over_stays_over(self):
+        draft = {"id": "d-1", "app": "confirm", "conversation": ECHO, "label": "Echo", "job": {"input": "on"},
+                 "allow": {"days": 7, "uses": 3}}
+        take = lambda: allowances.take(INSTANCE, "confirm", ECHO, {"input": "on"})      # noqa: E731
+        allowances.create(INSTANCE, draft)
+        take(), take()
+        allowances.end_draft(INSTANCE, "d-1")                   # the answer's delivery failed: the card is open again
+        self.assertEqual(allowances.create(INSTANCE, draft)["used"], 2)
+        now = allowances.time.time()
+        with mock.patch.object(allowances.time, "time", return_value=now + 8 * 86400):
+            allowances.keep_access(INSTANCE, "confirm", set())
+        self.assertIsNone(take())                               # the clock set back does not bring it back
+
+    def test_redeeming_an_allowed_shortcut_counts_toward_the_runs_per_run(self):
+        self.cli(INSTANCE, "grant", "Echo")
+        self.record_card()
+        actions.set_asks_first(INSTANCE, True)
+        self.allow(input="on")
+        ident = next(d["id"] for d in outbox._load(INSTANCE) if d["state"] == "allowed")
+        self.broker.counts["shortcut_run"] = broker.SHORTCUT_RUNS_PER_RUN - 1
+        self.assertTrue(self.broker.call("action_approved", {"id": ident})["ok"])
+        self.assertIn("shortcut runs per run", self.broker.call("action_approved", {"id": ident})["error"])
+        self.assertEqual(len(self.runs()), 1)
+
+    def test_an_allowed_request_is_kept_while_it_can_be_redeemed(self):
+        rows = [{"id": f"d-{i:012x}", "state": "used"} for i in range(outbox.KEEP + 5)]
+        rows.insert(0, {"id": "d-old", "state": "allowed", "approved": "2026-01-01T10:00:00"})
+        rows.insert(1, {"id": "d-new", "state": "allowed", "approved": datetime.now().isoformat()})
+        outbox.store().mkdir(parents=True, exist_ok=True)
+        outbox._save(INSTANCE, rows)
+        kept = json.loads(outbox._path(INSTANCE).read_text())
+        self.assertEqual([r["id"] for r in kept if r["state"] == "allowed"], ["d-new"])
 
     def test_a_replay_takes_no_use_of_an_allowance(self):
         self.cli(INSTANCE, "grant", "Echo")

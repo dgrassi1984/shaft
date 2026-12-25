@@ -155,9 +155,9 @@ def _demote(name, stream, rows, action):
     state = 'staged' if action['class'] == 'reversible' else 'refused'
     row = dict(kind='overreach', action=action['id'], tool=action['tool'], **{'class': action['class']},
                state=state, reason='over-reach', ts=datetime.now().astimezone().isoformat())
-    _append(stream, row)
     from . import allowances
-    allowances.end_all(name, 'over-reach')   # restoring the class later brings none of them back
+    allowances.end_all(name, 'over-reach')   # first: restoring the class later brings none of them back
+    _append(stream, row)
 
 
 def overreach(name, action_id):

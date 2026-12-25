@@ -911,11 +911,11 @@ private struct InstanceAccessSection: View {
                                 Text(attempt.ts.formatted(date: .abbreviated, time: .shortened))
                                     .foregroundStyle(Color.textSecondary)
                                 if attempt.allowed {
-                                    AccessNote("Started without asking")
+                                    AccessNote("Allowed without asking")
                                 } else if attempt.why.isEmpty {
-                                    AccessNote("Asked again")
+                                    AccessNote("Not covered any more")
                                 } else {
-                                    AccessNote("Asked again: \(attempt.why)")
+                                    AccessNote("Not covered any more: \(attempt.why)")
                                 }
                             }
                         }

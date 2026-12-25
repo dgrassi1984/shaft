@@ -60,13 +60,18 @@ def _rows(name: str):
         rows = json.loads(text)
         yield rows
         now = time.time()
-        kept = json.dumps([r for r in rows if not (e := _ended(r, now)) or now - _end_time(r, e) < KEEP_S],
-                          ensure_ascii=False, indent=1)
+        for r in rows:          # what is over stays over, whatever the clock says later
+            if not r.get("ended") and (why := _ended(r, now)):
+                r.update(ended=why, ended_at=now)
+        kept = json.dumps([r for r in rows if not r.get("ended") or now - r["ended_at"] < KEEP_S], ensure_ascii=False,
+                          indent=1)
         if kept != text:
             tmp = path.with_suffix(".tmp")
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w") as out:
                 out.write(kept)
+                out.flush()
+                os.fsync(out.fileno())   # a use is counted before its action runs, also across a power cut
             os.replace(tmp, path)
 
 
@@ -75,12 +80,8 @@ def _ended(row: dict, now: float) -> str:
     return row.get("ended") or ("expired" if now >= row["expires"] else "used up" if row["used"] >= row["uses"] else "")
 
 
-def _end_time(row: dict, why: str) -> float:
-    return row.get("ended_at") or row["expires"]
-
-
 def _same(job: dict) -> dict:
-    """What must be equal. The time limit of a command is not on its card, so it does not count."""
+    """What must be equal. How long a command may take (at most ssh.RUN_TIMEOUT_S) is not on its card and may differ."""
     return {k: v for k, v in job.items() if k != "timeout"}
 
 
@@ -101,7 +102,9 @@ def create(name: str, draft: dict) -> dict:
         given = draft["allow"]
         row = {"id": f"a-{secrets.token_hex(6)}", "draft": draft["id"], "app": draft["app"],
                "where": draft["conversation"], "label": draft["label"], "job": draft["job"], "created": now,
-               "expires": now + given["days"] * 86400, "uses": given["uses"], "used": 0}
+               "expires": now + given["days"] * 86400, "uses": given["uses"],
+               # an answer taken back and given again goes on from the runs already made
+               "used": sum(r["used"] for r in rows if r["draft"] == draft["id"])}
         rows.append(row)
         return dict(row)
 
@@ -127,7 +130,7 @@ def _end(name: str, which, why: str) -> list[dict]:
         return []
     with _rows(name) as rows:
         now = time.time()
-        hit = [r for r in rows if not _ended(r, now) and which(r)]
+        hit = [r for r in rows if not _ended(r, now) and which(r)]    # one already over is marked so by _rows
         for r in hit:
             r.update(ended=why, ended_at=now)
         return [dict(r) for r in hit]
