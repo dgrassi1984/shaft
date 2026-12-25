@@ -54,25 +54,29 @@
     "on": false,
     "overreach": false
   },
+  "allowances": {
+    "active": [],
+    "log": []
+  },
   "location": false,
   "printing": false,
+  "remarkable": {
+    "on": false,
+    "paired": false,
+    "connect_url": "https://my.remarkable.com/device/desktop/connect"
+  },
   "apple_reminders": {
     "state": "needs-app",
     "problem": "this Mac has no SHAFT app that can read Apple Reminders: install or update SHAFT in Applications",
     "all": false,
     "lists": []
   },
-  "remarkable": {
-    "on": false,
-    "paired": false,
-    "connect_url": "https://my.remarkable.com/device/desktop/connect"
-  },
   "printers": [],
   "printers_problem": null,
   "browser_tabs": {
     "on": false,
-    "act": false,
     "alone": false,
+    "act": false,
     "never": [],
     "linked": []
   },

@@ -45,7 +45,7 @@ def access(name: str) -> dict:
             "meetings_unfiled": {"account": None} in a["meetings"],
             "claude_notes": a["claude_notes"], "reminders": a["reminders"], "event_threads": a["event_threads"],
             "event_threads_quiet": a["event_threads_quiet"],
-            "ask_first": a["ask_first"],
+            "ask_first": a["ask_first"], "allowances": a["allowances"],
             "location": a["location"], "printing": a["printing"],
             # the operator's reMarkable (remarkable.py): this instance's switch and whether the tablet is paired
             "remarkable": a["remarkable"],

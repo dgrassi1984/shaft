@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from supervisor import (actions, app_api, calendar, cloudllm, core, drive_presets, event_threads, google, mail,
+from supervisor import (actions, allowances, app_api, calendar, cloudllm, core, drive_presets, event_threads, google, mail,
                         messages_reader, mind, opconfig, planchannel, printing, setup, shortcuts, ssh, web_chat, web_config)
 from supervisor.tests.test_app_api import AppTest, write_or_check_fixtures
 from supervisor.tests.test_web import ME
@@ -131,7 +131,7 @@ class SetupTest(LocalTest):
                 code = tailnet.command(args[1], args[2], args[3] if len(args) > 3 else None)
             lines = out.getvalue().strip().splitlines()
             return code == 0, lines[-1] if lines else ""
-        if args[0] in ("messenger", "tabs", "screen", "apple-reminders", "ask-first"):   # the real verbs too
+        if args[0] in ("messenger", "tabs", "screen", "apple-reminders", "ask-first", "allowances"):   # the real verbs too
             from supervisor.__main__ import main
             with contextlib.redirect_stdout(io.StringIO()):
                 return main(args) == 0, ""
@@ -839,7 +839,7 @@ class AccessTest(SetupTest):
                                "web_search": False, "telegram": False, "mail": [], "mail_watch": [], "calendar": [], "drive": [], "docs": [],
                                "chat": [], "meetings_unfiled": False, "claude_notes": False, "reminders": False,
                                "event_threads": False, "event_threads_quiet": False, "location": False,
-                               "ask_first": {"on": False, "overreach": False},
+                               "ask_first": {"on": False, "overreach": False}, "allowances": {"active": [], "log": []},
                                "printing": False, "printers": [],
                                "printers_problem": "CUPS printing (lpstat/lp) is not on this computer",
                                "apple_reminders": {"state": "needs-app", "problem": messages_reader.REMINDERS_APP,
@@ -1099,6 +1099,19 @@ class AccessTest(SetupTest):
             self.assertEqual(len(self.verbs()), 2)
         actions.restore("wisp", "irreversible")
         self.assertEqual(self.get(path)["ask_first"], {"on": False, "overreach": False})
+
+    def test_an_allowance_is_shown_and_stopped_but_never_made_here(self):
+        row = allowances.create("wisp", {"id": "d-1", "app": "ssh", "conversation": "h-1", "label": "Example box",
+                                         "job": {"kind": "run", "command": "uptime", "input": ""},
+                                         "allow": {"days": 7, "uses": 20}})
+        shown = self.get("/app/v1/access/wisp")["allowances"]["active"]
+        self.assertEqual([(r["id"], r["app"], r["detail"], r["used"], r["uses"]) for r in shown],
+                         [(row["id"], "ssh", "uptime", 0, 20)])
+        self.error(self.grant(grant="allowance", action="grant", what=row["id"]), 400, "bad_request")
+        r = self.grant(grant="allowance", action="revoke", what=row["id"])
+        self.assertEqual(r.status, 200, r.body)
+        self.assertEqual(self.verbs()[-1], ["allowances", "wisp", "stop", row["id"]])
+        self.assertEqual(json.loads(r.body)["allowances"]["active"], [])
 
     def test_browser_tabs_grants_and_revokes(self):
         for action, on, never in (("grant", True, ["example.com"]), ("revoke", False, [])):

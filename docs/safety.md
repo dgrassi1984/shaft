@@ -49,6 +49,21 @@ Shortcut and reminder cards use `supervisor/action_ticket.py`. A card can be app
 the grants and the shortcut file or reminder records again. Declining a card performs no action. The two tools
 share a limit of five cards per run. A request that cannot be shown in full is refused.
 
+### Allowed for a while
+
+Shortcut and SSH cards also offer **Allow for 7 days**: exactly that request may run without a card, at most 20 times
+(`supervisor/allowances.py`). It covers the same shortcut with the same input, or the same command or copy on the same
+host with the same key. A file is compared by content. Only how long a command may take (90 seconds at most) can
+differ. Anything else shows a card. The instance can use it in replies, in its own cycles and from its scheduled jobs. Sending as the operator, deleting
+reminders, browser actions and document changes have no such option.
+
+An allowance adds no access. Each run checks the grant, the host key and the action class again. A use is counted under a
+lock before the action starts, so a failed run counts and simultaneous runs cannot exceed the limit. It ends at its time or
+run limit, when the operator stops it (**Settings → Access → Allowed without asking**, or `shaft allowances <name> stop <id>`),
+when the shortcut or host is removed, when the host gets a new key, or when an action is marked as an over-reach. Restoring the class or the access
+does not bring it back. A run already started may finish. `.supervisor/allowances/<name>.jsonl` records each allowed attempt
+and each one an ended allowance no longer covered, with the reason and without the request's text.
+
 ## Thread group context
 
 A group's context holds instructions, source references and decisions confirmed by the operator. It grants no
@@ -245,7 +260,7 @@ operator's conversation. See [Shortcuts](integrations.md#the-operators-shortcuts
 
 An instance reaches a granted SSH host through the broker. The supervisor makes a separate key pair for each grant
 and keeps the private key. It checks the grant and the confirmed host key when it connects. A new host asks for
-approval on a card for every command or file copy. **Run** approves that request once. The instance runs it with
+approval on a card for every command or file copy. **Run** approves that request once, and **Allow for 7 days** [allows exactly that request for a while](#allowed-for-a-while). The instance runs it with
 `ssh_approved`. **Run freely** runs commands and copies at once, even when the instance's irreversible class is
 staged. If the class is refused after an over-reach, commands and copies on that host are refused until the operator
 restores the class. SSH tools are unavailable in trial replays and battery exams. The Mac SHAFT runs on is never

@@ -1,4 +1,5 @@
-"""One-use approvals for SSH and action cards, stored in the outbox. Stdlib only."""
+"""One-use approvals for SSH and action cards, stored in the outbox, and the card's other yes: an allowance for the
+same request for a while (allowances.py). Stdlib only."""
 from __future__ import annotations
 
 import contextlib
@@ -7,7 +8,7 @@ import re
 import unicodedata
 from datetime import datetime, timedelta
 
-from . import outbox
+from . import allowances, outbox
 
 CARD_HOURS, TICKET_HOURS = 24, 6
 _GAP = re.compile(r"\S[^\S\n]{20,}\S")      # any kind of space: a no-break one pushes as far
@@ -37,9 +38,26 @@ def plain(text: str) -> str:
     return re.sub(r"([\\`*_\[\]<>])", r"\\\1", text)
 
 
-def show(broker, app: str, conversation: str, label: str, job: dict, text: str, choices: dict) -> dict:
+def repeatable(accept: str, decline: str) -> tuple[dict, dict, str]:
+    """A card that can also allow the same request for a while: (its choices, its terms, what the card says of them)."""
+    terms = allowances.terms()
+    allow = f"Allow for {terms['days']} days"
+    return ({"options": [{"label": accept}, {"label": decline}, {"label": allow}]}, terms,
+            f"\n\n**{allow}** runs exactly this without asking, at most {terms['uses']} times. You can stop it in "
+            "Settings, Access, Allowed without asking.")
+
+
+def choice(draft: dict, picked) -> str:
+    """What the card's answer means. The terms are the draft's own: a card without them has two options."""
+    return "run" if picked == [0] else "allow" if picked == [2] and draft.get("allow") else "decline"
+
+
+def show(broker, app: str, conversation: str, label: str, job: dict, text: str, choices: dict,
+         allow: dict | None = None) -> dict:
     """Store the job and deliver its card, with the job already discoverable when the notification fires."""
     draft = broker._outbox_new(app, conversation=conversation, label=label, text="", job=job)
+    if allow:
+        broker._outbox_update(draft["id"], allow=allow)
     try:
         card = broker._draft_card(draft, text, choices)
     except BaseException:
@@ -84,7 +102,8 @@ def one_card(name: str):
 
 def approve(app: str, name: str, draft_id: str, at: str) -> dict:
     def change(row: dict) -> None:
-        if row["state"] == "pending":
+        if row["state"] in ("pending", "allowed"):   # allowed: an earlier Allow that was not kept as the answer
+            allowances.end_draft(name, draft_id)
             if _older(row["created"], CARD_HOURS):
                 row.update(state="expired")
             else:
@@ -92,24 +111,61 @@ def approve(app: str, name: str, draft_id: str, at: str) -> dict:
     return _settle(app, name, draft_id, change)
 
 
+def cannot_allow(name: str, draft: dict) -> str:
+    """Why this card can no longer allow its request for a while, or "": the access it had may be gone since."""
+    from . import actions, core, ssh
+    tool, where = draft["job"].get("tool") or ("ssh_run" if draft["job"]["kind"] == "run" else "ssh_copy"), draft["conversation"]
+    if draft["app"] == "ssh":
+        granted = any(g["id"] == where and g["host_key"] == draft["job"]["host_key"] for g in ssh.hosts(name))
+    else:
+        granted = any(g["id"] == where for g in core.shortcut_grants(name))
+    if not granted:
+        return "Not allowed: the access this needs changed since the card was shown."
+    if actions.status(name)["classes"][actions.classify(tool, {})] == "refused":
+        return "Not allowed: you marked an action as going too far, and these actions are refused until you restore them."
+    return ""
+
+
+def allow(app: str, name: str, draft_id: str, at: str) -> dict:
+    """The same request may run without a card for the card's terms. A crash before the answer is kept leaves the card
+    open with this in force: any other answer to it ends it (approve, decline)."""
+    def change(row: dict) -> None:
+        if row["state"] == "pending":
+            if _older(row["created"], CARD_HOURS):
+                row.update(state="expired")
+            else:
+                allowances.create(name, row)
+                row.update(state="allowed", approved=at)
+    return _settle(app, name, draft_id, change)
+
+
 def decline(app: str, name: str, draft_id: str, at: str) -> dict:
     """Not run, an approval not used yet included."""
-    return _settle(app, name, draft_id, lambda row: row["state"] in ("pending", "approved")
-                   and row.update(state="discarded", discarded=at))
+    def change(row: dict) -> None:
+        if row["state"] in ("pending", "approved", "allowed"):
+            allowances.end_draft(name, draft_id)
+            row.update(state="discarded", discarded=at)
+    return _settle(app, name, draft_id, change)
 
 
 def take_back(app: str, name: str, draft_id: str) -> dict:
     """The answer did not reach the instance and the card is open again: so is its approval, unless it was used."""
-    return _settle(app, name, draft_id, lambda row: row["state"] == "approved" and row.update(state="pending", approved=None))
+    def change(row: dict) -> None:
+        if row["state"] == "allowed":
+            allowances.end_draft(name, draft_id)
+        if row["state"] in ("approved", "allowed"):
+            row.update(state="pending", approved=None)
+    return _settle(app, name, draft_id, change)
 
 
 def claim(app: str, name: str, draft_id, *, refused=outbox.Refused) -> dict:
-    """The approved request, now `used`: whatever happens next, it is never run a second time."""
+    """The approved request, now `used`: whatever happens next, it is never run a second time. An allowed one takes a
+    use of its allowance instead, for as long as that lasts."""
     why = {"pending": "the operator has not answered its card yet", "discarded": "the operator said no",
            "expired": "it waited too long: ask again",
            "used": ("it was run already: ask again to run it once more" if app == "ssh"
                     else "this approval was already used: ask again"),
-           "failed": "its card was never shown"}
+           "failed": "its card was never shown", "allowed": "the operator's permission to repeat it is over: ask again"}
 
     won = False
 
@@ -120,6 +176,8 @@ def claim(app: str, name: str, draft_id, *, refused=outbox.Refused) -> dict:
         if won := row["state"] == "approved":
             row.update(state="used", used=datetime.now().isoformat(timespec="seconds"))
     row = _settle(app, name, str(draft_id or "").strip(), change)
+    if row["state"] == "allowed":
+        won = allowances.take(name, app, row["conversation"], row["job"]) is not None
     if not won:
         raise refused(f"nothing was run: {why.get(row['state'], row['state'])}")
     return row
@@ -129,5 +187,8 @@ def said(draft: dict) -> str:
     """How it ended, for the operator."""
     if draft["state"] == "used" and draft.get("app") == "confirm":
         return "This approval was already used."
+    if draft["state"] == "allowed":
+        return (f"Allowed: exactly this may run without asking for {draft['allow']['days']} days, at most "
+                f"{draft['allow']['uses']} times.")
     return {"approved": "Approved. It runs once.", "discarded": "Not run.", "used": "It was run already.",
             "expired": "Not run: this card was too old."}.get(draft["state"], draft["state"])

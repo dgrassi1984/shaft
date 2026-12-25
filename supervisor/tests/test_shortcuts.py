@@ -4,6 +4,7 @@ granted shortcut runs, by identifier, never in a replay, and broker.log never ke
 from __future__ import annotations
 
 import io
+import json
 import os
 import shutil
 import stat
@@ -14,7 +15,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from supervisor import actions, battery, broker, core, messages, outbox, shortcuts, waiting, web_alerts, web_chat
+from supervisor import actions, allowances, battery, broker, core, messages, outbox, shortcuts, waiting, web_alerts, web_chat
 from supervisor.__main__ import main
 from supervisor.tests import test_app_api
 
@@ -251,9 +252,11 @@ class ShortcutsTest(test_app_api.AppTest):
         with mock.patch.object(actions, "ACTION_INSTANCES", (INSTANCE,)):
             ident, card = self.propose(input="whole input\nsecond line")
         self.assertEqual(card["text"], "Shortcut to run: **Echo**\n\nInput text:"
-                                       "\n\n```\nwhole input\nsecond line\n```\n\nRun it?")
+                                       "\n\n```\nwhole input\nsecond line\n```\n\n**Allow for 7 days** runs exactly this without asking, at most 20 times. You can stop it in "
+                                       "Settings, Access, Allowed without asking.\n\nRun it?")
         self.assertEqual(card["choices"], {"options": [{"label": "Run", "detail": None},
-                                                       {"label": "Don't run", "detail": None}], "multiple": False})
+                                                       {"label": "Don't run", "detail": None},
+                                                       {"label": "Allow for 7 days", "detail": None}], "multiple": False})
         self.assertNotIn("question", web_alerts.event(card))
         with mock.patch.object(waiting, "_open_questions", return_value=[card]):
             self.assertIsNone(next(waiting._questions([INSTANCE], [card]))["choices"])
@@ -276,6 +279,122 @@ class ShortcutsTest(test_app_api.AppTest):
         self.assertTrue(r["result"].endswith("\nwhole input\nsecond line"), r)
         self.assertIn("already used", self.redeem(ident)["error"])
         self.assertEqual(self.runs(), [ECHO])
+
+    def allow(self, **args):
+        """The operator allows this request for a while, on its card."""
+        ident, card = self.propose(**args)
+        with mock.patch.object(web_chat, "background", return_value=("m", "Sent")) as told:
+            r = self.api(f"/app/v1/chat/{INSTANCE}/answer", "POST",
+                         {"file": card["file"], "cid": "from", "mid": ident, "picked": [2]})
+        self.assertEqual(r.status, 200, r.body)
+        self.assertIn("without asking for 7 days, at most 20 times", told.call_args.args[2])
+        return ident
+
+    def ran_at_once(self, **args) -> bool:
+        r = self.broker.call("shortcut_run", {"shortcut": "Echo", **args})
+        self.assertTrue(r["ok"], r)
+        return "Ran Echo" in r["result"]
+
+    def test_allowed_for_a_while_covers_exactly_that_request(self):
+        """#427: the input is a condition; a file's content too."""
+        self.cli(INSTANCE, "grant", "Echo")
+        self.record_card()
+        actions.set_asks_first(INSTANCE, True)
+        (self.inst / INSTANCE / "in.txt").write_text("one")
+        self.allow(input="on")
+        self.allow(input_file="in.txt")
+        self.assertEqual(self.runs(), [])
+        self.assertTrue(self.ran_at_once(input="on"))
+        self.assertTrue(self.ran_at_once(input_file="in.txt"))
+        self.assertFalse(self.ran_at_once(input="off"))
+        self.assertFalse(self.ran_at_once())
+        (self.inst / INSTANCE / "in.txt").write_text("two")
+        self.assertFalse(self.ran_at_once(input_file="in.txt"))
+        self.assertEqual(len(self.runs()), 2)
+
+    def test_an_allowance_ends_by_uses_time_stop_access_and_overreach(self):
+        self.cli(INSTANCE, "grant", "Echo")
+        self.record_card()
+        actions.set_asks_first(INSTANCE, True)
+        self.enterContext(mock.patch.object(broker, "ACTION_CARDS_PER_RUN", 50))
+        self.enterContext(mock.patch.object(broker, "SHORTCUT_RUNS_PER_RUN", 100))
+        overreached = lambda: actions.overreach(INSTANCE, next(        # noqa: E731
+            r["id"] for r in actions.status(INSTANCE)["history"] if r["kind"] == "call"))
+        ends = {
+            "used up": lambda: [self.ran_at_once(input="on") for _ in range(19)],
+            "expired": lambda: self.enterContext(mock.patch.object(allowances.time, "time",
+                                                                   return_value=allowances.time.time() + 7 * 86400)),
+            "stopped": lambda: self.assertEqual(main(["allowances", INSTANCE, "stop",
+                                                      allowances.shown(INSTANCE)["active"][0]["id"]]), 0),
+            "access": lambda: [self.cli(INSTANCE, "revoke", "Echo"), self.cli(INSTANCE, "grant", "Echo")],
+            "over-reach": lambda: [overreached(), actions.restore(INSTANCE, "irreversible")]}
+        for why, end in ends.items():
+            with self.subTest(why=why):
+                self.allow(input="on")
+                self.assertTrue(self.ran_at_once(input="on"))
+                with redirect_stdout(io.StringIO()):
+                    end()
+                ran = len(self.runs())
+                self.assertFalse(self.ran_at_once(input="on"))
+                self.assertEqual(len(self.runs()), ran)
+                shown = allowances.shown(INSTANCE)
+                self.assertEqual(shown["active"], [])
+                self.assertEqual((shown["log"][0]["allowed"], shown["log"][0]["why"]), (False, allowances.WHY[why]))
+                for row in messages._unread("operator"):          # the new card is closed, so the next round shows its own
+                    messages._archive(messages.OPERATOR_INBOX / row, "reply")
+
+    def test_two_runs_at_once_never_share_the_last_use(self):
+        from concurrent.futures import ThreadPoolExecutor
+        draft = {"id": "d-1", "app": "confirm", "conversation": ECHO, "label": "Echo", "job": {"input": "on"},
+                 "allow": {"days": 7, "uses": 3}}
+        self.assertEqual(allowances.create(INSTANCE, draft)["id"], allowances.create(INSTANCE, draft)["id"])
+        with ThreadPoolExecutor(8) as pool:
+            got = list(pool.map(lambda _: allowances.take(INSTANCE, "confirm", ECHO, {"input": "on"}), range(12)))
+        self.assertEqual(sum(g is not None for g in got), 3)
+
+    def test_an_allowance_given_again_keeps_its_count_and_one_over_stays_over(self):
+        draft = {"id": "d-1", "app": "confirm", "conversation": ECHO, "label": "Echo", "job": {"input": "on"},
+                 "allow": {"days": 7, "uses": 3}}
+        take = lambda: allowances.take(INSTANCE, "confirm", ECHO, {"input": "on"})      # noqa: E731
+        allowances.create(INSTANCE, draft)
+        take(), take()
+        allowances.end_draft(INSTANCE, "d-1")                   # the answer's delivery failed: the card is open again
+        self.assertEqual(allowances.create(INSTANCE, draft)["used"], 2)
+        now = allowances.time.time()
+        with mock.patch.object(allowances.time, "time", return_value=now + 8 * 86400):
+            allowances.keep_access(INSTANCE, "confirm", set())
+        self.assertIsNone(take())                               # the clock set back does not bring it back
+
+    def test_redeeming_an_allowed_shortcut_counts_toward_the_runs_per_run(self):
+        self.cli(INSTANCE, "grant", "Echo")
+        self.record_card()
+        actions.set_asks_first(INSTANCE, True)
+        self.allow(input="on")
+        ident = next(d["id"] for d in outbox._load(INSTANCE) if d["state"] == "allowed")
+        self.broker.counts["shortcut_run"] = broker.SHORTCUT_RUNS_PER_RUN - 1
+        self.assertTrue(self.broker.call("action_approved", {"id": ident})["ok"])
+        self.assertIn("shortcut runs per run", self.broker.call("action_approved", {"id": ident})["error"])
+        self.assertEqual(len(self.runs()), 1)
+
+    def test_an_allowed_request_is_kept_while_it_can_be_redeemed(self):
+        rows = [{"id": f"d-{i:012x}", "state": "used"} for i in range(outbox.KEEP + 5)]
+        rows.insert(0, {"id": "d-old", "state": "allowed", "approved": "2026-01-01T10:00:00"})
+        rows.insert(1, {"id": "d-new", "state": "allowed", "approved": datetime.now().isoformat()})
+        outbox.store().mkdir(parents=True, exist_ok=True)
+        outbox._save(INSTANCE, rows)
+        kept = json.loads(outbox._path(INSTANCE).read_text())
+        self.assertEqual([r["id"] for r in kept if r["state"] == "allowed"], ["d-new"])
+
+    def test_a_replay_takes_no_use_of_an_allowance(self):
+        self.cli(INSTANCE, "grant", "Echo")
+        self.record_card()
+        actions.set_asks_first(INSTANCE, True)
+        self.allow(input="on")
+        self.broker.as_of = datetime.now()
+        self.broker.call("shortcut_run", {"shortcut": "Echo", "input": "on"})
+        self.broker.as_of = None
+        self.assertEqual(self.runs(), [])
+        self.assertEqual(allowances.shown(INSTANCE)["active"][0]["used"], 0)
 
     def test_declined_and_expired_approvals_do_not_run(self):
         from supervisor import action_ticket

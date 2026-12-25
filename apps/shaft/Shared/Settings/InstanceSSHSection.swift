@@ -55,7 +55,7 @@ struct InstanceSSHSection: View {
             } header: {
                 Text("SSH hosts")
             } footer: {
-                Text("SHAFT makes the connection, so the instance never sees the key. It reaches only these hosts.")
+                Text("SHAFT makes the connection, so the instance never sees the key. It reaches only these hosts. On a card, Run approves one run. You can also allow the same request for a while.")
                     .foregroundStyle(Color.textSecondary)
             }
             .listRowBackground(Color.elevated)
@@ -348,6 +348,7 @@ private struct SSHHostHistorySheet: View {
                                 Text(state(run.state))
                                 switch run.how {
                                 case "approved": Text("Approved")
+                                case "allowed": Text("Allowed for a while")
                                 case "free": Text("Ran freely")
                                 default: Text("Unknown approval mode")
                                 }

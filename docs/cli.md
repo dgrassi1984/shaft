@@ -314,6 +314,10 @@ scope) and Claude Desktop (`claude_desktop_config.json`), `uninstall` removes bo
 [notes from your Claude sessions](integrations.md#notes-from-your-claude-sessions-shaft-mcp).
 
 `shaft ask-first [<name> [on|off]]` shows or changes whether an instance asks before actions that are hard to undo.
+
+`shaft allowances <name>` lists the requests you let an instance repeat without a card and the last attempts.
+`shaft allowances <name> stop <id>` ends one at once.
+
 Without arguments it lists all instances. An explicit setting overrides `SHAFT_ACTION_INSTANCES`. With it on,
 shortcut runs and Apple Reminders deletions ask for approval in chat.
 See [operator action classes](safety.md#operator-action-classes).

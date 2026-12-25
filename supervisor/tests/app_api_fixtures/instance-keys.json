@@ -3,7 +3,10 @@
     {
       "name": "drive",
       "kind": "google",
-      "hosts": ["docs.googleapis.com", "www.googleapis.com"],
+      "hosts": [
+        "docs.googleapis.com",
+        "www.googleapis.com"
+      ],
       "header": "Authorization",
       "scheme": "Bearer",
       "address": "assistant@example.com",
@@ -12,7 +15,9 @@
     {
       "name": "github",
       "kind": "key",
-      "hosts": ["api.github.com"],
+      "hosts": [
+        "api.github.com"
+      ],
       "header": "Authorization",
       "scheme": "Bearer",
       "address": null,

@@ -1205,7 +1205,7 @@ The web Access page and the instance's **Settings → Access** in the Mac, iPhon
 - **Log**: `broker.log` keeps the shortcut's name and the input's size, never the input or the output.
 - **Confirmation**: with ask-first on, `shortcut_run` shows the shortcut name and the whole text input or the file
   path and size. **Run** approves it. The instance calls `action_approved(id)` to run it once. The broker checks
-  the grant and the file digest again. See [operator action classes](safety.md#operator-action-classes).
+  the grant and the file digest again. **Allow for 7 days** [allows exactly that request for a while](safety.md#allowed-for-a-while). See [operator action classes](safety.md#operator-action-classes).
 
 ### The Shortcuts risks you accept
 
@@ -1231,7 +1231,7 @@ Create a separate user on the host for SHAFT, without `sudo`.
 2. Compare the displayed fingerprint with the host's fingerprint from a source you trust. Confirm it only if they match.
 3. Copy the full public key line into `~/.ssh/authorized_keys` for that login user on the host. Then choose **Test**.
 4. Leave **Ask me each time** on to review every command and file copy on its own card. **Run** approves only that
-   request, once. Switch to **Run freely** to run commands and copies at once, even when the instance's irreversible
+   request, once. **Allow for 7 days** [allows exactly that request for a while](safety.md#allowed-for-a-while). Switch to **Run freely** to run commands and copies at once, even when the instance's irreversible
    class is staged. If an over-reach puts the class in the refused state, those requests are refused until the operator
    restores the class.
 
@@ -1239,7 +1239,7 @@ If the host key changes, SHAFT refuses the connection. In **SSH hosts**, compare
 fingerprint before trusting it, then test again. To revoke access, remove the host from **SSH hosts**. SHAFT deletes
 its key. Remove the public key line from the host's `authorized_keys` too.
 
-**History** on a host shows what ran or was attempted, when, whether it was approved or ran freely, and the result.
+**History** on a host shows what ran or was attempted, when, whether it was approved, allowed for a while or ran freely, and the result.
 Use `shaft ssh <name> log` to see recent runs across hosts. The log can include full commands, so keep passwords
 out of commands.
 

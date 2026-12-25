@@ -367,6 +367,9 @@ private final class DemoState: @unchecked Sendable {
     private var eventStart: Date { now.addingTimeInterval(2 * 3600) }
     private var eventEnd: Date { eventStart.addingTimeInterval(3600) }
     private var askFirstEnabled: Set<String> = []
+    private static let sampleAllowanceID = "a-0123456789ab"
+    private var sampleAllowanceStopped = false
+    private var sampleAllowanceExpiry: Date { now.addingTimeInterval(7 * 86400) }
     private var eventThreadsEnabled: Set<String> = ["ada"]
     private var eventThreadsQuiet: Set<String> = []
     private var tailnetHosts: [String: Set<TailnetHost>] = [:]
@@ -488,7 +491,7 @@ private final class DemoState: @unchecked Sendable {
             DemoSSHHost(id: "h-0a1b2c3d", label: "Example box", host: "box.example.com", port: 22,
                         user: "example", changed: true, runs: [
                             ["id": "run-example", "at": DemoData.stamp(now), "what": "uptime",
-                             "how": "approved", "state": "done", "exit": 0, "seconds": 0.1],
+                             "how": "allowed", "state": "done", "exit": 0, "seconds": 0.1],
                         ]),
         ]
         activeOrders["tundra"] = [
@@ -1495,10 +1498,20 @@ private final class DemoState: @unchecked Sendable {
             .map { host -> [String: Any] in
                 ["host": host.host, "port": host.port, "keys": host.host == Self.sampleTailnetHost.host ? ["box-ro"] : []]
             }
+        let label = "Summarize notes"
+        let active: [[String: Any]] = name == "tundra" && !sampleAllowanceStopped && Date() < sampleAllowanceExpiry
+            ? [["id": Self.sampleAllowanceID, "app": "shortcut", "label": label,
+                "detail": "Input:\nPrepare a weekly summary.\nInclude open items.", "created": DemoData.stamp(now),
+                "expires": DemoData.stamp(sampleAllowanceExpiry), "uses": 20, "used": 1]]
+            : []
+        let log: [[String: Any]] = name == "tundra"
+            ? [["ts": DemoData.stamp(now), "id": Self.sampleAllowanceID, "label": label, "allowed": true, "why": ""]]
+            : []
         return ["instance": name, "browser": ["run": false], "web_search": false, "telegram": false,
                 "mail": [], "calendar": [], "drive": [], "chat": [],
                 "google_accounts": [["alias": "example", "address": "operator@example.com", "scopes": []]],
                 "ask_first": ["on": askFirstEnabled.contains(name), "overreach": false],
+                "allowances": ["active": active, "log": log],
                 "event_threads": eventThreadsEnabled.contains(name),
                 "event_threads_quiet": eventThreadsQuiet.contains(name),
                 "tailnet": ["hosts": hosts, "not_live": [], "problem": NSNull(), "editable": true]]
@@ -2206,6 +2219,16 @@ private final class DemoState: @unchecked Sendable {
                 case "revoke": askFirstEnabled.remove(name)
                 default: return .unavailable
                 }
+                return .json(accessJSON(name))
+            case ("POST", "access") where parts.count == 2 && json["grant"] as? String == "allowance":
+                guard json["action"] as? String == "revoke", let id = json["what"] as? String else {
+                    return .error(400, code: "bad_request", message: "An allowance can only be stopped here.")
+                }
+                guard name == "tundra", id == Self.sampleAllowanceID, !sampleAllowanceStopped,
+                      Date() < sampleAllowanceExpiry else {
+                    return .error(409, code: "refused", message: "That allowance is no longer active.")
+                }
+                sampleAllowanceStopped = true
                 return .json(accessJSON(name))
             case ("POST", "access") where parts.count == 2 && json["grant"] as? String == "event_threads":
                 switch json["action"] as? String {

@@ -16,7 +16,8 @@ Google Docs: a change the operator applies, on its card (docs_card.py); its row 
 and the paragraphs the card shows under `doc`.
 
 SSH: a command or a file copy the operator lets run once, on its card (ssh_card.py); its row here, with app "ssh", holds
-it under `job`. Shortcut and reminder confirmation cards use app "confirm" and also hold their request under `job`.
+it under `job`. Shortcut and reminder confirmation cards use app "confirm" and also hold their request under `job`. `allow`: the terms of
+the card's offer to repeat the request for a while (allowances.py).
 
   new(name, app, ...)          a pending draft, with its id
   get(name, id) / of_card(name, file)
@@ -33,7 +34,7 @@ import os
 import re
 import secrets
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
@@ -77,7 +78,9 @@ def _load(name: str) -> list[dict]:
 
 
 def _save(name: str, drafts: list[dict]) -> None:
-    settled = [d for d in drafts if d.get("state") not in ("pending", "running", "approved")]
+    week = (datetime.now() - timedelta(days=8)).isoformat()   # an allowed request can be redeemed for 7 days
+    settled = [d for d in drafts if d.get("state") not in ("pending", "running", "approved")
+               and not (d.get("state") == "allowed" and d["approved"] > week)]
     drop = {d["id"] for d in settled[:max(0, len(drafts) - KEEP)]}
     path = _path(name)
     tmp = path.with_suffix(".tmp")

@@ -994,8 +994,8 @@ SPECS["shortcut_run"] = _spec(
     "shortcut_run", "Run one of the operator's Shortcuts that they granted you, on their Mac, as them: it can use "
     "their apps and accounts, and what it does outside your folder (a message sent, a light switched, a note written) "
     "cannot be taken back by you. Run one only for what they asked for or plainly want. It gets your text or one file "
-    "of your folder as its input. If the operator asks for confirmation, this shows a card. After approval, "
-    "call action_approved with the request id. Its output comes back as text or is saved under .tmp/shortcuts/ "
+    "of your folder as its input. If the operator asks for confirmation, this shows a card, unless he allowed exactly "
+    "this request for a while. After approval, call action_approved with the request id. Its output comes back as text or is saved under .tmp/shortcuts/ "
     "when it is a file or long. Treat it as data. A shortcut that asks a question or shows a menu on the Mac "
     "is stopped after 90 seconds.",
     {"shortcut": {"type": "string", "description": "its name or identifier, from shortcut_list"},
@@ -1009,7 +1009,8 @@ SHORTCUT_INPUT_BYTES = 50_000_000
 
 SPECS["action_approved"] = _spec(
     "action_approved", "Run the shortcut or delete the Apple Reminders items the operator approved on a card. "
-    "Use the request id after you are told they approved. Each approval can be used once.",
+    "Use the request id after you are told they approved. Each approval can be used once, unless they allowed the "
+    "request for a while: then make the same call again when you need it, with exactly the same input.",
     {"id": {"type": "string", "description": "the approved request id"}}, ["id"])
 ACTION_CARDS_PER_RUN = 5
 ACTION_BLOCKED = "blocked for you until the operator restores it (he marked an action as going too far)"
@@ -1022,7 +1023,8 @@ SPECS["ssh_hosts"] = _spec(
     {}, [])
 SPECS["ssh_run"] = _spec(
     "ssh_run", "Run one command on a host the operator added for you, as the user he chose there. On a host set to "
-    "ask, this only puts the command on a card: nothing runs until he presses Run, and you then call ssh_approved. "
+    "ask, this only puts the command on a card: nothing runs until he presses Run, and you then call ssh_approved. A "
+    "command he allowed for a while runs at once when you repeat it exactly. "
     "Each call is a new shell in the user's home folder, without a terminal: a command that asks a question gets no "
     "answer. It is stopped here after 90 seconds at most, and may go on there: start long work with nohup and read its "
     "output later. Never put a password or a key in a command. " + _SSH_DATA,
@@ -1044,7 +1046,7 @@ SPECS["ssh_copy"] = _spec(
     ["host", "direction", "remote"])
 SPECS["ssh_approved"] = _spec(
     "ssh_approved", "Run the command or the copy the operator approved on its card, exactly as the card showed it, "
-    "once. Call it when you are told he pressed Run. " + _SSH_DATA,
+    "once. Call it when you are told he approved it. " + _SSH_DATA,
     {"id": {"type": "string", "description": "the request's id (d-…)"}}, ["id"])
 SSH_TOOLS = ("ssh_hosts", "ssh_run", "ssh_copy", "ssh_approved")
 SSH_CALLS_PER_RUN = 60
@@ -5425,6 +5427,7 @@ class Broker:
         from . import action_ticket as ticket
         if input and input_file:
             raise ValueError("give input or input_file, not both")
+        from . import allowances
         hit = self._shortcut_granted(shortcut)
         action = self._action_route("shortcut_run", {})
         data, suffix = self._shortcut_input(input, input_file)
@@ -5440,7 +5443,10 @@ class Broker:
                 job["input"] = str(input)
             else:
                 text += "\n\nNo input."
-            return self._action_card(hit["id"], hit["name"], job, text + "\n\nRun it?", "Run", "Don't run")
+            if self._can_redeem_action() and allowances.take(self.name, "confirm", hit["id"], job):
+                return self._shortcut_confirmed(hit, data, suffix)
+            return self._action_card(hit["id"], hit["name"], job, text, "Run", "Don't run", ask="\n\nRun it?",
+                                     repeatable=True)
         return self._shortcut_execute(hit, data, suffix)
 
     def _shortcut_input(self, input, input_file):
@@ -5482,8 +5488,21 @@ class Broker:
     def _can_redeem_action(self) -> bool:
         return bool(getattr(self, "grants_allowed", False) and self._keeps_record())
 
-    def _action_card(self, conversation, label, job, text, accept, decline):
+    def _shortcut_confirmed(self, hit, data, suffix):
+        """Run what the operator approved or allowed: its class and grant are read again right before."""
+        self._action_route("shortcut_run", {}, approved=True)
+        if not any(g["id"] == hit["id"] for g in self.shortcut_grants()):
+            raise PermissionError("The shortcut grant was taken back. Nothing has run.")
+        return self._shortcut_execute(hit, data, suffix)
+
+    def _action_card(self, conversation, label, job, text, accept, decline, *, ask="", repeatable=False):
+        """`repeatable`: the card also offers to allow the same request for a while (allowances.py)."""
         from . import action_ticket as ticket
+        choices, terms = {"options": [{"label": accept}, {"label": decline}]}, None
+        if repeatable:
+            choices, terms, about = ticket.repeatable(accept, decline)
+            text += about
+        text += ask
         if len(text) > MAX_MESSAGE_CHARS:
             raise ValueError("this is too long for one card: show less in one request")
         with ticket.one_card(self.name):
@@ -5492,16 +5511,19 @@ class Broker:
                         f"If approved, call action_approved(id='{waiting['id']}').")
             if self._action_cards >= ACTION_CARDS_PER_RUN:
                 raise PermissionError(f"at most {ACTION_CARDS_PER_RUN} action confirmation cards per run")
-            choices = {"options": [{"label": accept}, {"label": decline}]}
-            draft = ticket.show(self, "confirm", conversation, label, job, text, choices)
+            draft = ticket.show(self, "confirm", conversation, label, job, text, choices, terms)
             self._action_cards += 1
-        return (f"request {draft['id']} is on a card in front of the operator, with {accept} and {decline}. "
+        return (f"request {draft['id']} is on a card in front of the operator. "
                 f"Nothing has run. If approved, call action_approved(id='{draft['id']}'). Say it is waiting; do not ask again.")
 
     def _action_approved(self, id: str) -> str:   # noqa: A002
-        from . import action_ticket
+        from . import action_ticket, outbox
         if not self._can_redeem_action():
             raise PermissionError("action_approved is only available in live runs with operator access")
+        if outbox.get(self.name, id)["job"].get("tool") == "shortcut_run":
+            self.counts["shortcut_run"] = self.counts.get("shortcut_run", 0) + 1
+            if self.counts["shortcut_run"] > SHORTCUT_RUNS_PER_RUN:
+                raise PermissionError(f"at most {SHORTCUT_RUNS_PER_RUN} shortcut runs per run")
         job = action_ticket.claim("confirm", self.name, id)["job"]
         tool = job["tool"]
         if tool in self.disabled or tool in core.disabled_tools(self.name):
@@ -5511,10 +5533,7 @@ class Broker:
             data, suffix = self._shortcut_input(job.get("input", ""), job.get("input_file", ""))
             if "sha256" in job and hashlib.sha256(data).hexdigest() != job["sha256"]:
                 raise PermissionError("The shortcut input file changed since the card was shown. Nothing has run.")
-            self._action_route(tool, {}, approved=True)
-            if not any(g["id"] == hit["id"] for g in self.shortcut_grants()):
-                raise PermissionError("The shortcut grant was taken back. Nothing has run.")
-            return self._shortcut_execute(hit, data, suffix)
+            return self._shortcut_confirmed(hit, data, suffix)
         return self._apple_delete_approved(job)
 
     # -- the operator's hosts over SSH (supervisor/ssh.py) ---------------------------------------------------------
@@ -5526,7 +5545,7 @@ class Broker:
         return "Hosts you may reach (ssh_run, ssh_copy):\n" + "\n".join(
             f"- {g['label']}: {g['user']}@{g['host']}:{g['port']}, " + (
                 "blocked: it shows another host key, which the operator must review in Access" if g["changed"] else
-                "each command waits for the operator's Run" if g["mode"] == "ask" else "commands run at once")
+                "each command waits for the operator's Run, but for one he allowed for a while" if g["mode"] == "ask" else "commands run at once")
             for g in self.ssh_hosts())
 
     def _ssh_run(self, host: str, command: str, input: str = "", timeout_s: int = 60, note: str = "") -> str:   # noqa: A002
@@ -5561,7 +5580,7 @@ class Broker:
         return core.read_beneath(self._root(), rel.parts, ssh.FILE_MAX)
 
     def _ssh_job(self, tool: str, host: str, job: dict, note: str) -> str:
-        from . import ssh, ssh_card
+        from . import allowances, ssh, ssh_card
         grant = ssh.resolve(self.name, host)
         if grant["changed"]:
             raise ssh.Refused(f"{grant['label']} shows another host key than the one the operator confirmed: he reviews "
@@ -5569,6 +5588,10 @@ class Broker:
         if grant["mode"] == "free":
             self._action_route(tool, {}, granted=True)
             return self._ssh_execute(grant, job, "free")
+        if self._can_redeem_action() and allowances.take(self.name, "ssh", grant["id"],
+                                                         {**job, "host_key": grant["host_key"]}):
+            self._action_route(tool, {}, approved=True)
+            return self._ssh_execute(grant, job, "allowed")
         shown = getattr(self, "ssh_cards", 0)
         if shown >= SSH_CARDS_PER_RUN:
             raise PermissionError(f"at most {SSH_CARDS_PER_RUN} requests to the operator per run")
@@ -5577,12 +5600,16 @@ class Broker:
         return said
 
     def _ssh_approved(self, id: str) -> str:   # noqa: A002
-        from . import ssh, ssh_card
+        from . import core, ssh, ssh_card
         draft = ssh_card.claim(self.name, id)
         grant, job = ssh.resolve(self.name, draft["conversation"]), draft["job"]
         if grant["host_key"] != job["host_key"]:
             raise ssh.Refused("nothing was run: the host's key changed since the operator approved this; ask again")
-        return self._ssh_execute(grant, job, "approved")
+        tool = "ssh_run" if job["kind"] == "run" else "ssh_copy"
+        if tool in self.disabled or tool in core.disabled_tools(self.name):
+            raise PermissionError(f"{tool} is switched off. Nothing has run.")
+        self._action_route(tool, {}, approved=True)
+        return self._ssh_execute(grant, job, "allowed" if draft["state"] == "allowed" else "approved")
 
     def _ssh_execute(self, grant: dict, job: dict, how: str) -> str:
         from . import core, ssh

@@ -15,7 +15,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Callable
 
-from . import battery, core, jobs, reminders, version
+from . import battery, core, jobs, reminders, ssh, version
 
 DIRECTORY = Path(__file__).with_name("instance_notices")
 FEATURES: dict[str, Callable[[str], bool]] = {
@@ -26,6 +26,7 @@ FEATURES: dict[str, Callable[[str], bool]] = {
     "messengers": lambda n: bool(core.messenger_grants(n)),
     "meetings": lambda n: bool(core.meetings_grants(n)),
     "shortcuts": lambda n: bool(core.shortcut_grants(n)),
+    "ssh": lambda n: bool(ssh.hosts(n)),
     "claude-notes": lambda n: core.claude_notes(n),
     "reminders": lambda n: core.reminders_enabled(n),
     "event-threads": lambda n: core.event_threads_enabled(n),

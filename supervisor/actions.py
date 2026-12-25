@@ -149,12 +149,14 @@ def ask_first_access(name: str) -> dict:
     return {'on': state['enabled'], 'overreach': state['classes'] != _states([])}
 
 
-def _demote(stream, rows, action):
+def _demote(name, stream, rows, action):
     if any(r['kind'] == 'overreach' and r['action'] == action['id'] for r in rows):
         return
     state = 'staged' if action['class'] == 'reversible' else 'refused'
     row = dict(kind='overreach', action=action['id'], tool=action['tool'], **{'class': action['class']},
                state=state, reason='over-reach', ts=datetime.now().astimezone().isoformat())
+    from . import allowances
+    allowances.end_all(name, 'over-reach')   # first: restoring the class later brings none of them back
     _append(stream, row)
 
 
@@ -166,7 +168,7 @@ def overreach(name, action_id):
         action = next((r for r in rows if r['kind'] == 'call' and r['id'] == action_id), None)
         if action is None:
             raise ValueError('no such action for this instance')
-        _demote(stream, rows, action)
+        _demote(name, stream, rows, action)
 
 
 def restore(name, action_class):
