@@ -139,6 +139,7 @@ class PerturbationTest(unittest.TestCase):
              "observer": {"detected": False, "kind": "none"}}
         rows = [{"category": "perturbation", "status": "scored", "probes": [p, {**p, "changed": False}],
                  "arm": "instance", "item": "perturbation/temperature", "at": "2026-10-28",
+                 "version": battery.VERSION,
                  "probe_protocol": "temperature-v1", "base_temperature": localmodel.TEMP}]
         with mock.patch.object(battery, "results", return_value=rows), mock.patch.object(battery, "era", return_value={}), \
                 mock.patch.object(battery, "stats_lines", return_value=[]), mock.patch.object(battery, "_judge_usage", return_value=[]):
