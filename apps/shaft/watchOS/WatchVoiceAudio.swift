@@ -34,6 +34,8 @@ final class WatchVoiceAudio {
     private var openedAt = ContinuousClock.now
     private var opening: Task<Bool, Never>?
     private var listening: Task<Void, Never>?
+    /// When the microphone last gave something.
+    private var soundAt: ContinuousClock.Instant?
     private var heardSound = false
     private var silence: Task<Void, Never>?
     private var observers: [any NSObjectProtocol] = []
@@ -133,7 +135,9 @@ final class WatchVoiceAudio {
     private func lost(_ loss: WatchSoundRecovery.Loss, code: Int = 0) {
         // While it is being opened only another app's taking it, or a reset, says something new.
         guard phase == .open || phase == .opening && (loss == .interrupted || loss == .reset) else { return }
-        let open = phase == .open ? openedAt.duration(to: .now) / .seconds(1) : 0
+        // A silent engine was open only as long as it gave sound, or its looks alone would make it one that stayed open.
+        let until = loss == .silent ? soundAt ?? openedAt : .now
+        let open = phase == .open ? openedAt.duration(to: until) / .seconds(1) : 0
         let step = recovery.lost(loss, open: open)
         report(loss, code: code, open: open, paused: step == .pause)
         opening?.cancel()
@@ -186,6 +190,7 @@ final class WatchVoiceAudio {
                     try self.open()
                     self.phase = .open
                     self.openedAt = .now
+                    self.soundAt = nil
                     self.watchForSilence()
                     return true
                 } catch {
@@ -239,6 +244,7 @@ final class WatchVoiceAudio {
             for await data in sound {
                 guard !Task.isCancelled else { return }
                 self?.heardSound = true
+                self?.soundAt = .now
                 self?.onSound?(data)
             }
         }
