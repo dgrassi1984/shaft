@@ -2098,6 +2098,8 @@ Stop widget pushes to this device. `{"removed": bool}`. Unpairing removes both r
 - Each thread compares its own `web_chat.feed` last stamp and count with its mark. From compares
   `web_chat.from_feed` last stamp and count. A newer stamp, or more instance items at the same stamp, is unread.
   Marks without a count keep timestamp-only comparison. The operator's own messages do not make a feed unread.
+  Stopped replies with no text, maps, documents, artifacts or attachments are excluded from the stamp and count.
+  Failed replies count even when they have no text.
 - On first read, per-device marks merge into the operator marks. The newest timestamp wins per conversation;
   equal timestamps use the higher count. A legacy per-instance mark applies to the shown chat and Main.
   New seen writes affect only the requested feed and never move its timestamp or count backward.
@@ -3636,9 +3638,13 @@ The top-level `replies` is the total number of unread replies, including those o
 |---|---|---|
 | `key` | str | Feed item key. |
 | `ts` | timestamp | Reply timestamp. |
-| `text` | str | Full reply text as Markdown from the feed. Empty for a file-only or map-only reply. |
+| `text` | str | Full reply text as Markdown from the feed, or the fallback below. Empty for a file-only or map-only reply. |
 | `attachments` | array | The reply's files, each `{name, bytes, image, text, url}` as in §4.4. Empty when none. |
 | `maps` | array, optional | The same map boxes as the assistant feed item (see [Maps](#maps)). Omitted when none. |
+
+With no text, files or maps, `text` gives the failure reason for a failed reply. Otherwise it lists the documents
+and artifacts the reply created or changed, one per line. Document names link to their files.
+If there is nothing to list, it says "(no answer)".
 
 Timestamps use §1.6.
 
@@ -4021,6 +4027,7 @@ returned when it is not one: the routes answer 404). `whole`: every turn (`?all=
     `/chatfiles/<cid>/<k>/<j>` and `/files/<file>/<j>`; the JSON to `/app/v1/file/<path>` (the file URL-encoded).
 - `version` and `live` are computed in `build`, over the whole chat, before the window.
 - Internal `last_count` counts instance items at `last` over the whole feed; `summary` counts the same span.
+  Both exclude stopped replies with nothing to read (§12).
   The serialiser removes it, and it does not enter the revisions.
 - `last` and `web_chat.summary(name)["last"]` come from one helper (`web_chat.last_from(chat, sent)`), so unread never
   drifts from the rail; a test pins them equal.
