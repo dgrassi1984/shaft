@@ -90,6 +90,10 @@ reach through that proxy; a socket of the instance's own is refused by the sandb
 `.supervisor/egress/<name>.jsonl` (`record(kind='egress')`, the panel's *internet* row). Trial replays and
 battery exams get a proxy that refuses everything.
 
+The proxy refuses connections that start with an SSH banner on any port. Use HTTPS for git from the sandbox.
+The proxy does not detect SSH hidden inside TLS. The broker's [SSH host grants](#ssh-host-grants) let an instance
+run commands on hosts the operator chose.
+
 `SHAFT_TAILNET_GRANTS` is a separate exception for the broker's `http_request`.
 It permits only the granted host:port pairs for that instance, with one of the instance's
 host-bound keys supplied through `auth`. The egress proxy and `fetch_page` still refuse
@@ -224,6 +228,15 @@ gate. Never in a trial replay; stopped after 90 s; 10 per run; input files read 
 in the instance's `.tmp/shortcuts/`; `broker.log` keeps names and sizes, never contents. An irreversible action for
 conservative instances (#142). See [integrations](integrations.md#the-operators-shortcuts-shaft-shortcuts) and
 `supervisor/shortcuts.py`.
+
+### SSH host grants
+
+An instance reaches a granted SSH host through the broker. The supervisor makes a separate key pair for each grant
+and keeps the private key. It checks the grant and the confirmed host key when it connects. A new host asks for
+approval on a card for every command or file copy. **Run** approves that request once. The instance runs it with
+`ssh_approved`. **Run freely** skips the card when the instance's action policy allows it. SSH tools are unavailable
+in trial replays and battery exams. The Mac SHAFT runs on is never accepted as a host. The remote account's permissions determine what the instance can do on the host. See
+[SSH hosts](integrations.md#ssh-hosts-shaft-ssh), `supervisor/ssh.py`, and `supervisor/ssh_card.py`.
 
 ### Calendar grants
 
@@ -466,6 +479,7 @@ call allowance.
 | Calendar | 30 calls per run; `SHAFT_CALENDAR_WRITES_PER_DAY`, default 20, counts write attempts and proposals per day. |
 | Meetings | 30 calls per run, including continuation pages. |
 | Shortcuts | 10 `shortcut_run` calls per run. Each times out after 90 seconds. |
+| SSH hosts | 60 SSH tool calls and 5 approval cards per run. The supervisor waits up to 90 seconds for a command or copy. |
 | Reminders | 5 `reminder_create` calls per run and at most 50 active reminders per instance. |
 | Image descriptions | 10 calls per run; each image file at most 30 MiB. |
 | Coding delegation | 2 tasks per cycle; the daily allowance checks admission, not a running task's final cost. |

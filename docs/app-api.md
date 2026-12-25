@@ -2923,6 +2923,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `shortcuts` | [{`id`, `name`, `present`: bool or null}] | the operator's Shortcuts it may run (`shaft shortcuts`), by identifier, with their names now; `present` false: no longer on the Mac, null: the Mac's shortcuts could not be listed |
 | `shortcuts_available` | [{`id`, `name`}] | every shortcut on the server Mac, in the Shortcuts app's order (empty when they could not be listed) |
 | `shortcuts_problem` | str or null | why they could not be listed (no Shortcuts on this computer, or `shortcuts list` failed) |
+| `ssh` | [host] | granted SSH host objects (§18.6.4). |
 | `tailnet` | {`hosts`: [{`host`, `port`, `keys`: [str]}], `not_live`: [str], `problem`: str or null, `editable`: bool} | the tailnet host:port pairs it may call through `http_request` with one of its keys (`SHAFT_TAILNET_GRANTS`, `shaft tailnet`); `keys`: the names (never the values) of its keys that may be sent to that host, empty when none does (its requests there are then refused); `not_live`: the running services (`api`, `web`) still holding other grants until they restart (cycles read them when they start); `problem`: the setting's value is unusable (it reads as no grant); `editable` false: the environment sets it, which wins over the settings file |
 | `google_accounts` | [{`alias`, `address`, `scopes`: [str]}] | the operator's Google logins, with the scopes they granted (`gmail.readonly`, `calendar.readonly`, …) |
 
@@ -3048,7 +3049,8 @@ has its own key pair for this instance; no answer ever carries the private half.
   "tested": "2026-12-25T10:00:00+01:00", "problem": null}]}
 ```
 
-- `mode`: `ask` (each command waits for Run on a card) or `free` (commands run at once, in autonomous cycles too).
+- `mode`: `ask` (each command waits for Run on a card) or `free` (commands run at once, in autonomous
+  cycles too, unless the instance's action policy sends every such action to a card).
   A new host is always `ask`.
 - `state`: `ok` or `host_key_changed`. In the second nothing connects until the operator trusts the new key.
 - `fingerprint`: of the host key the operator confirmed. `public_key` is the whole line for the user's
@@ -3069,8 +3071,8 @@ Requests:
   `{"id", "at", "what", "how": "approved"|"free", "state": "running"|"done"|"failed"|"unknown", "exit": int|null,
   "seconds": float|null}`. `what` is the command, or the file copied and where.
 
-Errors: `400 bad_request`, `404 not_found` for a host id that is gone, `409 refused` with the reason (the host does not
-answer, it is this Mac, the label is taken).
+Errors: `400 bad_request`, `404 not_found` for a host id that is gone, `409 refused` with the reason (a value it
+cannot use, the host does not answer, it is this Mac, the label is taken).
 
 A command's card is an ordinary question with the choices Run and Don't run.
 

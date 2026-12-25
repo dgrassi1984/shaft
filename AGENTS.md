@@ -48,6 +48,8 @@ duplicate tests. The default gate timeout is 300 seconds.
   credentials. Check label grants on every returned, read, or downloaded mail thread.
   Check Drive grants and reach on every file. For Google Docs proposals, check the per-document grant and write
   only on the operator's Apply, against the displayed paragraphs and the revision just read.
+- An instance reaches only the SSH hosts the operator grants, through the broker's SSH tools. It never holds the key.
+  A new host asks on a card before every command or copy, and each approval can run that request once. The sandbox has no SSH of its own.
 
 ## Hard boundaries
 

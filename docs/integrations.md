@@ -1216,6 +1216,30 @@ The SHAFT app on iPhone, iPad and Mac offers **Send to SHAFT instance**, **Open 
 and returns a confirmation. An iPhone cannot list
 or run your Shortcuts from an app; instances run them only on the server Mac.
 
+## SSH hosts (`shaft ssh`)
+
+An instance can run commands and copy files on the hosts you grant it. It can do anything the login user can do.
+Create a separate user on the host for SHAFT, without `sudo`.
+
+1. In the app, in the instance's **Settings → Access → SSH hosts**, choose **Add Host…** and enter a name for the grant, the host address, the SSH port,
+   and the login user on the host. The new instance setup on the Mac offers the same step.
+2. Compare the displayed fingerprint with the host's fingerprint from a source you trust. Confirm it only if they match.
+3. Copy the full public key line into `~/.ssh/authorized_keys` for that login user on the host. Then choose **Test**.
+4. Leave **Ask me each time** on to review every command and file copy on its own card. **Run** approves only that
+   request, once. Switch to **Run freely** to let the instance act without a card when its action policy allows it.
+
+If the host key changes, SHAFT refuses the connection. In **SSH hosts**, compare the new fingerprint with the host's
+fingerprint before trusting it, then test again. To revoke access, remove the host from **SSH hosts**. SHAFT deletes
+its key. Remove the public key line from the host's `authorized_keys` too.
+
+**History** on a host shows what ran or was attempted, when, whether it was approved or ran freely, and the result.
+Use `shaft ssh <name> log` to see recent runs across hosts. The log can include full commands, so keep passwords
+out of commands.
+
+For hosts on the LAN, macOS may ask for Local Network permission on the SHAFT Mac. A block can show up as
+`No route to host`. File copies need a POSIX shell on the host. SHAFT waits at most 90 seconds for a command.
+The command may still be running on the host after SHAFT stops waiting.
+
 ## Meeting transcripts
 
 The broker offers `meeting_search`, `meeting_read`, and `meeting_propose_speaker` to instances with meeting

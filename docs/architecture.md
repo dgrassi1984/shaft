@@ -84,6 +84,10 @@ The operator's Apply goes through `app_api._doc_answered` to `docs_card.apply`.
 `gdoc_edit.apply` compares the paragraphs with the card and passes the revision it just read to
 `google.Account.edit_google_doc`.
 
+`supervisor/ssh.py` stores SSH host grants and keys, runs commands and copies files, and logs runs.
+`supervisor/ssh_card.py` shows approval cards and issues one-use approvals. `Broker._ssh_approved` claims an approval
+before it runs the request.
+
 Local inference uses the configured local model service. Cloud calls use the operator's
 allowed model menu and provider policy in `supervisor/cloudllm.py`. Self-hosted models
 use `supervisor/selfhosted.py` and the servers named in `SHAFT_SELF_HOSTED`.

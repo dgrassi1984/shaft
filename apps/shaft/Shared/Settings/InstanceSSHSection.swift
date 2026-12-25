@@ -55,7 +55,7 @@ struct InstanceSSHSection: View {
             } header: {
                 Text("SSH hosts")
             } footer: {
-                Text("SHAFT connects for it: it never sees the key. It reaches only these hosts.")
+                Text("SHAFT makes the connection, so the instance never sees the key. It reaches only these hosts.")
                     .foregroundStyle(Color.textSecondary)
             }
             .listRowBackground(Color.elevated)
