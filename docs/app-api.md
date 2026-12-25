@@ -2729,6 +2729,11 @@ verb's **stdin**, never into its arguments, a log line or an answer.
 | GET | `/orders/<n>` | | 200, the orders object (§18.6.2) |
 | POST | `/orders/<n>` | `{text}` | 200, the fresh orders object (§18.6.2) |
 | POST | `/orders/<n>/drop` | `{id}` | 200, the fresh orders object (§18.6.2) |
+| GET | `/ssh/<n>` | | 200, the SSH hosts object (§18.6.4) |
+| POST | `/ssh/<n>/scan` | `{host, port}` | 200, the key the host shows (§18.6.4) |
+| POST | `/ssh/<n>` | `{label, host, port, user, host_key}` | 200, the fresh SSH hosts object, with `added` (§18.6.4) |
+| POST | `/ssh/<n>/<id>/test\|mode\|trust\|remove` | see §18.6.4 | 200, the fresh SSH hosts object (§18.6.4) |
+| GET | `/ssh/<n>/<id>/log` | | 200, `{"runs": [run]}` (§18.6.4) |
 | GET | `/urgent-alerts/<n>` | | 200, the urgent alerts object (§18.6.3) |
 | POST | `/urgent-alerts/<n>/cancel` | `{id}` | 200, the fresh urgent alerts object (§18.6.3) |
 | GET | `/google/<alias>/labels` | | 200, `{"alias", "labels": [str]}` (§18.7) |
@@ -3030,6 +3035,44 @@ Only the operator's request in the chat being answered can authorize an alert. T
 `POST /urgent-alerts/<n>/cancel` takes only `{"id": "u1"}`. An invalid id is `400 bad_request`, an unknown
 instance or alert is `404 not_found`, and an already ended alert is `409 refused`. On an older server, GET returns
 404. The app says to update the server.
+
+#### 18.6.4 SSH hosts
+
+The hosts an instance may reach over SSH (`supervisor/ssh.py`). The supervisor connects, never the instance. Every host
+has its own key pair for this instance; no answer ever carries the private half.
+
+```json
+{"hosts": [{"id": "h-0a1b2c3d", "label": "Example box", "host": "box.example.com", "port": 22, "user": "example",
+  "mode": "ask", "state": "ok", "key_type": "ssh-ed25519", "fingerprint": "SHA256:…",
+  "public_key": "restrict ssh-ed25519 AAAA… shaft-example-h-0a1b2c3d",
+  "tested": "2026-12-25T10:00:00+01:00", "problem": null}]}
+```
+
+- `mode`: `ask` (each command waits for Run on a card) or `free` (commands run at once, in autonomous cycles too).
+  A new host is always `ask`.
+- `state`: `ok` or `host_key_changed`. In the second nothing connects until the operator trusts the new key.
+- `fingerprint`: of the host key the operator confirmed. `public_key` is the whole line for the user's
+  `~/.ssh/authorized_keys` on the host.
+- `tested`: when a test last succeeded, or null. `problem`: why the last test failed, or null.
+
+Requests:
+
+- `POST /ssh/<n>/scan {host, port}` changes nothing and answers `{"host", "port", "host_key", "key_type", "fingerprint"}`:
+  the key the host shows now. The app shows the fingerprint and sends `host_key` back only when the operator confirms.
+- `POST /ssh/<n> {label, host, port, user, host_key}` makes the key pair and adds the host. `added` is the new id.
+- `POST /ssh/<n>/<id>/test {}` connects once and runs `true`. A failed test is still a 200: `problem` says why.
+- `POST /ssh/<n>/<id>/mode {"mode": "ask"|"free"}`.
+- `POST /ssh/<n>/<id>/trust {host_key}` replaces the confirmed host key after a new scan.
+- `POST /ssh/<n>/<id>/remove {}` deletes the grant and the private key at once. The line on the host stays until the
+  operator deletes it there; it opens nothing any more.
+- `GET /ssh/<n>/<id>/log` answers the newest 100 runs, newest first:
+  `{"id", "at", "what", "how": "approved"|"free", "state": "running"|"done"|"failed"|"unknown", "exit": int|null,
+  "seconds": float|null}`. `what` is the command, or the file copied and where.
+
+Errors: `400 bad_request`, `404 not_found` for a host id that is gone, `409 refused` with the reason (the host does not
+answer, it is this Mac, the label is taken).
+
+A command's card is an ordinary question with the choices Run and Don't run.
 
 ### 18.7 `GET /google/<alias>/labels` and `/calendars`
 
