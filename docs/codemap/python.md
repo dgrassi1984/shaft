@@ -22,7 +22,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `apps/shaft/Shared/make_icons.py` | — | `main` |
 | `relay/test/two_servers.py` | — | `serve`, `stop`, `bodies`, `main` |
 | `supervisor/__main__.py` | — | `cmd_first_reply`, `cmd_new`, `cmd_delete`, `cmd_update`, `cmd_setup`, `cmd_status`, `cmd_listen`, `cmd_alerts`, `cmd_limits`, `cmd_jobs`, `cmd_tools`, `cmd_channel`, `cmd_urgent_alerts`, `cmd_orders`, `cmd_secret`, `cmd_share`, `cmd_google`, `cmd_mail`, `cmd_gdocs`, `cmd_gdrive`, `cmd_claude_notes`, `cmd_contacts`, `cmd_reminders`, `cmd_event_threads`, `cmd_location`, `cmd_ask_first`, `cmd_remarkable`, `cmd_apple_reminders`, `cmd_printing`, `cmd_tabs`, `cmd_screen`, `cmd_shortcuts`, `cmd_ssh`, `cmd_gchat`, `cmd_messenger`, `cmd_calendar`, `run_many`, `cmd_mind`, `cmd_battery`, `cmd_night_replay`, `cmd_trial`, `cmd_feedback`, `cmd_ux`, `cmd_codex`, `cmd_grok`, `cmd_claude`, `cmd_antigravity`, `main` |
-| `supervisor/action_ticket.py` | — | `visible`, `block`, `plain`, `show`, `approve`, `decline`, `take_back`, `claim`, `said` |
+| `supervisor/action_ticket.py` | — | `visible`, `block`, `plain`, `show`, `waiting`, `one_card`, `approve`, `decline`, `take_back`, `claim`, `said` |
 | `supervisor/actions.py` | — | `restart_lock`, `asks_first`, `set_asks_first`, `classify`, `status`, `ask_first_access`, `overreach`, `restore`, `refuse`, `begin`, `say`, `log_name`, `run_now`, `run_json`, `run_detached`, `busy_instances`, `service_guard`, `guard_reason`, `force_question`, `log_forced`, `cli_guard`, `trial_cost_estimate`, `aa_trial_question`, `battery_refusal`, `update_question` |
 | `supervisor/agycli.py` | `Channel` | `serves`, `models`, `home`, `child_env`, `logged_in`, `efforts` |
 | `supervisor/alongside.py` | `Alongside` | `active`, `elsewhere`, `reserved_elsewhere`, `busy`, `allowed`, `talking`, `between_turns`, `settling`, `deferring`, `leave_unscrubbed`, `unscrubbed`, `baseline`, `leave_config`, `left_config`, `config_settled` |
@@ -190,7 +190,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/speech.py` | `Unavailable`, `Refused`, `Disconnected`, `Manager`, `Pocket`, `SegmentPause`, `Zonos` | `state_path`, `state`, `emotional`, `available`, `segments`, `respell`, `prepare`, `pcm16`, `speaker_ids`, `stop_all`, `stream`, `warm` |
 | `supervisor/speech_setup.py` | — | `command` |
 | `supervisor/ssh.py` | `Refused`, `Result` | `check_label`, `check_host`, `check_port`, `check_user`, `check_host_key`, `fingerprint`, `hosts`, `get`, `resolve`, `keys_dir`, `scan`, `add`, `remove`, `set_mode`, `trust`, `execute`, `test`, `remote_path`, `get_command`, `put_command`, `log_path`, `logged`, `runs`, `shown` |
-| `supervisor/ssh_card.py` | — | `visible`, `card_text`, `propose`, `of_message`, `approve`, `decline`, `take_back`, `claim`, `told` |
+| `supervisor/ssh_card.py` | — | `visible`, `card_text`, `propose`, `claim`, `told` |
 | `supervisor/superseded.py` | — | `is_his`, `lines`, `words_since`, `case`, `look`, `history` |
 | `supervisor/surprise.py` | — | `flag`, `kind_of`, `episodes`, `events`, `recurrence`, `cycles`, `baseline`, `report`, `command`, `inward`, `fold`, `ledger`, `disposition`, `disposition_text`, `p2_class`, `stats_lines`, `write_ledger`, `coin_comparison`, `m5_report`, `m5_command` |
 | `supervisor/tabs.py` | `ActionError` | `hostname`, `visible`, `openable`, `unavailable`, `access`, `link`, `browsers`, `work`, `answer`, `open_page`, `close`, `call`, `controls`, `remember`, `foreign` |
